@@ -54,6 +54,20 @@ describe("graph build cursor over REST", () => {
   });
 });
 
+describe("snapshot restore over REST", () => {
+  it("refuses a mode it does not know instead of merging", async () => {
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const payloads: unknown[] = [];
+    sdk.fns.set("mem::snapshot-restore", async (payload: unknown) => { payloads.push(payload); return { success: true }; });
+    const post = async (body: object) => (await sdk.fns.get("api::snapshot-restore")!({ body, headers: {}, query_params: {} }) as { status_code: number }).status_code;
+    for (const body of [{}, { commitHash: 7 }, { commitHash: "abc1234", mode: "replce" }, { commitHash: "abc1234", mode: 1 }]) expect(await post(body)).toBe(400);
+    expect(await post({ commitHash: "abc1234" })).toBe(200);
+    expect(await post({ commitHash: "abc1234", mode: "replace", force: true })).toBe(200);
+    expect(payloads).toEqual([{ commitHash: "abc1234", mode: undefined, force: false }, { commitHash: "abc1234", mode: "replace", force: true }]);
+  });
+});
+
 describe("agentmemory status no longer depends on /export", () => {
   const cli = readFileSync("src/cli.ts", "utf-8");
 

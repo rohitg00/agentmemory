@@ -11,6 +11,8 @@ import {
 } from "../src/functions/search.js";
 import { indexObservationSession } from "../src/state/obs-index.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { KV } from "../src/state/schema.js";
 import type { Memory, AuditEntry, Facet } from "../src/types.js";
 
 function mockKV() {
@@ -491,5 +493,31 @@ describe("mem::governance-delete with observation ids", () => {
       failures: [{ id: "obs_stuck", error: "delete_failed" }],
     });
     expect((result as { notFound: string[] }).notFound.sort()).toEqual(["obs_gone", "obs_unknown"]);
+  });
+
+  it("finds an observation whose index entry was never written, and passes cleanup failures on", async () => {
+    const sdk = mockSdk();
+    const { kv } = createGraphIndexState();
+    registerGovernanceFunction(sdk as never, kv);
+    const cleanupFailures = [{ id: "obs_1", error: "cleanup_failed" }];
+    const forget = vi.fn(async () => ({ success: true, notFound: [], cleanupFailed: 1, cleanupFailures }));
+    sdk.registerFunction("mem::forget", forget);
+    for (const id of ["s1", "s2"]) await kv.set(KV.sessions, id, { id });
+    await kv.set(KV.observations("s2"), "obs_1", { id: "obs_1" });
+    expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["obs_1", "obs_none"] })).toMatchObject({
+      success: true, deleted: 1, notFound: ["obs_none"], cleanupFailed: 1, cleanupFailures,
+    });
+    expect(forget).toHaveBeenCalledWith({ sessionId: "s2", observationIds: ["obs_1"] });
+  });
+
+  it("reports an observation as failed, not as missing, when the store cannot be read", async () => {
+    const sdk = mockSdk();
+    const { kv } = createGraphIndexState();
+    registerGovernanceFunction(sdk as never, kv);
+    await kv.set(KV.sessions, "s1", { id: "s1" });
+    vi.spyOn(kv, "listKeys").mockRejectedValue(new Error("state unavailable"));
+    expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["obs_1"] })).toMatchObject({
+      success: false, deleted: 0, notFound: [], failures: [{ id: "obs_1", error: "lookup_failed" }],
+    });
   });
 });

@@ -113,11 +113,11 @@ async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
   );
 }
 
-// A link from a node to itself says nothing about how connected the node is.
+// Counts both ends of every link, also when they are the same node. The ranked
+// query takes such links out again.
 function degreesOf(liveEdges: GraphEdge[]): Map<string, number> {
   const degree = new Map<string, number>();
   for (const e of liveEdges) {
-    if (e.sourceNodeId === e.targetNodeId) continue;
     degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);
     degree.set(e.targetNodeId, (degree.get(e.targetNodeId) ?? 0) + 1);
   }
@@ -589,10 +589,8 @@ export async function persistGraphDelta(
         snap.stats.edgesByType[edge.type] =
           (snap.stats.edgesByType[edge.type] ?? 0) + 1;
         newEdgeCount += 1;
-        if (edge.sourceNodeId !== edge.targetNodeId) {
-          await applyDegreeDelta(kv, snap, edge.sourceNodeId, +1);
-          await applyDegreeDelta(kv, snap, edge.targetNodeId, +1);
-        }
+        await applyDegreeDelta(kv, snap, edge.sourceNodeId, +1);
+        await applyDegreeDelta(kv, snap, edge.targetNodeId, +1);
         newEdgesForTopCheck.push(edge);
       }
     }

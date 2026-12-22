@@ -10,11 +10,11 @@ import {
   GRAPH_BATCH_MAX_OBSERVATIONS,
   GRAPH_MAX_LLM_FAILURES,
 } from "../src/functions/graph-extraction.js";
-import { GRAPH_BUILD_BUDGET_MS, registerGraphFunction, type GraphBuildResult, type GraphExtractResult } from "../src/functions/graph.js";
+import { GRAPH_BUILD_BUDGET_MS, persistGraphDelta, registerGraphFunction, type GraphBuildResult, type GraphExtractResult } from "../src/functions/graph.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { KV } from "../src/state/schema.js";
-import type { CompressedObservation, GraphCoverage, GraphEdge, GraphNode, GraphQueryResult } from "../src/types.js";
+import type { CompressedObservation, GraphCoverage, GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../src/types.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 
 const observation = (id: string, over: Partial<CompressedObservation> = {}): CompressedObservation => ({
@@ -64,6 +64,12 @@ describe("graph prompt batches", () => {
       expect(batch.observations.length).toBeLessThanOrEqual(GRAPH_BATCH_MAX_OBSERVATIONS);
       expect(bytes(batch.prompt)).toBeLessThanOrEqual(GRAPH_BATCH_MAX_BYTES);
     }
+  });
+
+  it("treats a larger batch size as the limit, and keeps a smaller one", () => {
+    const rows = Array.from({ length: GRAPH_BATCH_MAX_OBSERVATIONS + 1 }, (_, i) => observation(`o${i}`));
+    expect(batchForGraphPrompt(rows, 100).map((batch) => batch.observations.length)).toEqual([GRAPH_BATCH_MAX_OBSERVATIONS, 1]);
+    expect(batchForGraphPrompt(rows.slice(0, 5), 2)).toHaveLength(3);
   });
 
   it("shortens one oversized multibyte observation instead of dropping it or splitting a character", () => {
@@ -335,5 +341,19 @@ describe("a stored link from a node to itself", () => {
     expect(page.fromSnapshot).toBe(true);
     expect(page.edges.map(({ id }) => id)).toEqual(["ab"]);
     expect(page.degrees).toEqual({ a: 1, b: 1 });
+  });
+
+  it("does not count toward the degree in a snapshot from an earlier version", async () => {
+    const { kv, call } = await setup();
+    const at = "2026-12-22T10:00:00.000Z";
+    const node = (id: string) => ({ id, type: "concept" as const, name: id, properties: {}, sourceObservationIds: [], createdAt: at });
+    await persistGraphDelta(kv, ["loop", "a", "b"].map(node), [["loop", "loop"], ["a", "b"]].map(([source, target], i) => ({
+      id: `e${i}`, type: "uses" as const, sourceNodeId: source!, targetNodeId: target!, weight: 0.5, sourceObservationIds: [], createdAt: at,
+    })));
+    const stored = (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))!;
+    await kv.set(KV.graphSnapshot, "current", { ...stored, topDegrees: { loop: 2, a: 1, b: 1 } });
+    const page = await call<GraphQueryResult>("mem::graph-query", {});
+    expect(page).toMatchObject({ fromSnapshot: true, degrees: { a: 1, b: 1, loop: 0 } });
+    expect(page.nodes.at(-1)!.id).toBe("loop");
   });
 });

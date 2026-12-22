@@ -972,8 +972,9 @@ export function registerReflectFunctions(
           if (!current) return;
           const bounded = boundedInsight(current);
           const insight = bounded ?? { ...current };
-          const newConfidence = Math.max(0.05, insight.confidence - insight.decayRate * weeksDue(current));
-          const decays = !current.deleted && newConfidence !== insight.confidence;
+          const weeks = weeksDue(current);
+          const newConfidence = Math.max(0.05, insight.confidence - insight.decayRate * weeks);
+          const decays = weeks > 0 && newConfidence !== insight.confidence;
           if (!bounded && !decays) return;
           if (decays) {
             insight.confidence = Math.round(newConfidence * 1000) / 1000;

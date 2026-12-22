@@ -26,6 +26,33 @@ export async function unindexObservationSession(
   await kv.delete(KV.obsSessionIndex(shardFor(obsId)), obsId);
 }
 
+const LOCATE_CHUNK = 16;
+
+/**
+ * The session of each observation that exists. Capture keeps an observation even
+ * when its index entry could not be written, so what the index does not know is
+ * looked up in the sessions themselves. Throws when a session cannot be read.
+ */
+export async function locateObservations(kv: StateKV, ids: string[]): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  for (const id of ids) {
+    const sessionId = await lookupObservationSession(kv, id);
+    if (sessionId) found.set(id, sessionId);
+  }
+  // Only observations have this prefix, so an unknown memory ID costs no scan.
+  const missing = new Set(ids.filter((id) => !found.has(id) && id.startsWith("obs_")));
+  if (missing.size === 0) return found;
+  const sessions = await kv.list<{ id: string }>(KV.sessions);
+  for (let start = 0; start < sessions.length && missing.size > 0; start += LOCATE_CHUNK) {
+    await Promise.all(sessions.slice(start, start + LOCATE_CHUNK).map(async ({ id: sessionId }) => {
+      for (const id of await kv.listKeys(KV.observations(sessionId))) {
+        if (missing.delete(id)) found.set(id, sessionId);
+      }
+    }));
+  }
+  return found;
+}
+
 export async function lookupObservationSession(
   kv: StateKV,
   obsId: string,

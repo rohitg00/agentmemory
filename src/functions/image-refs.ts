@@ -27,9 +27,10 @@ export async function incrementImageRef(kv: StateKV, filePath: string): Promise<
 }
 
 /**
- * Makes the image of a restored record usable again: counts the record if `count`
- * is set, and puts a saved vector back unless the image has one. The quota cleanup
- * deletes files under the same lock, so a file seen here stays.
+ * Makes the image of a restored record usable again. Counts the record if `count`
+ * is set, even without the file, because a later capture can write the same file
+ * again. Puts a saved vector back if the image has a file and no vector. The quota
+ * cleanup deletes files under the same lock, so a file seen here stays.
  */
 export async function restoreImageRef(
   kv: StateKV,
@@ -38,9 +39,8 @@ export async function restoreImageRef(
 ): Promise<void> {
   if (!isManagedImagePath(filePath)) return;
   return withKeyedLock(`imgRef:${filePath}`, async () => {
-    if (!existsSync(filePath)) return;
     if (count) await addImageRef(kv, filePath);
-    if (vector && !await kv.get(KV.imageEmbeddings, filePath)) await kv.set(KV.imageEmbeddings, filePath, vector);
+    if (vector && existsSync(filePath) && !await kv.get(KV.imageEmbeddings, filePath)) await kv.set(KV.imageEmbeddings, filePath, vector);
   });
 }
 

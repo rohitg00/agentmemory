@@ -78,7 +78,7 @@ export function batchForGraphPrompt(
     const item = promptObservation(observation);
     // Counts the prompt's fixed text once per item, so the sum never falls short.
     const size = promptBytes([item]);
-    if (members.length >= maxObservations || bytes + size > GRAPH_BATCH_MAX_BYTES) close();
+    if (members.length >= Math.min(maxObservations, GRAPH_BATCH_MAX_OBSERVATIONS) || bytes + size > GRAPH_BATCH_MAX_BYTES) close();
     members.push(observation);
     items.push(item);
     bytes += size;

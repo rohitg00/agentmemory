@@ -178,10 +178,14 @@ async function readRanking(reader: GraphIndexReader): Promise<GraphSnapshot | nu
   if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false)) return null;
   const topEdges = snap.topEdges.filter(e => seen.has(e.sourceNodeId) && seen.has(e.targetNodeId));
   if (topEdges.length > totalEdges || (seen.size === totalNodes && topEdges.length !== totalEdges)) return null;
-  const topNodes = [...snap.topNodes].sort((a, b) => snap.topDegrees[b.id]! - snap.topDegrees[a.id]!);
-  // Older extractions stored links from a node to itself. They count toward the
-  // totals checked above but are never shown.
-  return { ...snap, topNodes, topEdges: topEdges.filter(e => e.sourceNodeId !== e.targetNodeId) };
+  // A link from a node to itself counts toward the totals checked above and twice
+  // toward the stored degree, but it is never shown.
+  const topDegrees = { ...snap.topDegrees };
+  for (const e of topEdges) {
+    if (e.sourceNodeId === e.targetNodeId) topDegrees[e.sourceNodeId] = Math.max(0, topDegrees[e.sourceNodeId]! - 2);
+  }
+  const topNodes = [...snap.topNodes].sort((a, b) => topDegrees[b.id]! - topDegrees[a.id]!);
+  return { ...snap, topNodes, topDegrees, topEdges: topEdges.filter(e => e.sourceNodeId !== e.targetNodeId) };
 }
 
 function rankedPage(snap: GraphSnapshot, offset: number, limit: number): GraphQueryResult {

@@ -35,13 +35,17 @@ import { logger } from "../logger.js";
 // memories, access logs and the graph. Version 2 adds the other exported
 // collections and KEYED_SCOPES.
 const SNAPSHOT_SCHEMA_VERSION = 2;
-// Stores that exports do not carry, kept by key. The coverage and cluster records
-// say what the model has already read, so they must match the restored graph and
-// insights. Image vectors cannot be rebuilt from text, unlike the search indexes.
-const KEYED_SCOPES = [
-  KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.routineRuns, KV.reflectClusters,
-  KV.imageRefs, KV.imageEmbeddings, KV.graphEdgeHistory, KV.graphCoverage,
+// Stores that exports do not carry, kept by key. PROGRESS_SCOPES say what the model
+// has already read. A snapshot reads them before the graph and insights they stand
+// for: a record that is too old only repeats work, one that is too new would claim
+// work that the snapshot does not hold. Image vectors cannot be rebuilt from text,
+// unlike the search indexes.
+const PROGRESS_SCOPES = [KV.graphCoverage, KV.reflectClusters] as const;
+const RECORD_SCOPES = [
+  KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.routineRuns,
+  KV.imageRefs, KV.imageEmbeddings, KV.graphEdgeHistory,
 ] as const;
+const KEYED_SCOPES = [...PROGRESS_SCOPES, ...RECORD_SCOPES] as const;
 const ACTIVE_SESSION_MS = 10 * 60 * 1000;
 const SNAPSHOT_BUSY = "Snapshot already in progress";
 
@@ -73,10 +77,10 @@ type SnapshotArchive = Partial<ExportData> & {
   keyed?: KeyedRows;
 };
 
-async function readKeyedScopes(kv: StateKV): Promise<KeyedRows> {
+async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<KeyedRows> {
   const keyed: KeyedRows = {};
   if (typeof kv.listKeys !== "function") return keyed;
-  for (const scope of KEYED_SCOPES) {
+  for (const scope of scopes) {
     const keys = await kv.listKeys(scope);
     const values = await kv.getMany(scope, keys);
     keyed[scope] = Object.fromEntries(
@@ -163,6 +167,7 @@ export function registerSnapshotFunction(
         await ensureGitRepo(snapshotDir);
         const ts = new Date().toISOString();
 
+        const progress = await readKeyedScopes(kv, PROGRESS_SCOPES);
         const sessions = await kv.list<Session>(KV.sessions);
         const memories = await collectAll<Memory>(kv, KV.memories);
         const graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
@@ -195,7 +200,7 @@ export function registerSnapshotFunction(
           graphEdges,
           observations,
           accessLogs,
-          keyed: await readKeyedScopes(kv),
+          keyed: { ...progress, ...await readKeyedScopes(kv, RECORD_SCOPES) },
         } as SnapshotArchive;
         archive.counts = archiveCounts(archive);
 
@@ -284,6 +289,21 @@ export function registerSnapshotFunction(
     return JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
   }
 
+  // Returns what went wrong, or null.
+  async function applyArchive(archive: SnapshotArchive): Promise<string | null> {
+    const imported = await createImporter(state, { checkOnly: false })({ exportData: exportPart(archive), strategy: "replace" });
+    if (!imported.success) return ("error" in imported && imported.error) || "unknown error";
+    // The import published a new graph generation.
+    const live = await pinGraphState(state);
+    await replaceKeyedScopes(live, archive.keyed ?? {});
+    const counts = archiveCounts(archive);
+    const missing: string[] = [];
+    for (const [name, scope] of COUNTED_SCOPES) {
+      if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
+    }
+    return missing.length > 0 ? `the store has fewer records than the snapshot: ${missing.join(", ")}` : null;
+  }
+
   // Makes the store equal to the snapshot. The state it replaces is committed and
   // read back first, so nothing is deleted unless the restore can itself be undone.
   async function replaceWithSnapshot(kv: StateKV, commitHash: string, archive: SnapshotArchive, force: boolean) {
@@ -314,20 +334,10 @@ export function registerSnapshotFunction(
       return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
     }
 
-    const imported = await createImporter(state, { checkOnly: false })({ exportData: exportPart(archive), strategy: "replace" });
-    if (!imported.success) {
-      return { success: false, previousCommit, error: `The restore stopped: ${"error" in imported ? imported.error : "unknown error"}` };
-    }
-    // The import published a new graph generation.
-    const live = await pinGraphState(state);
-    await replaceKeyedScopes(live, archive.keyed ?? {});
-
-    const missing: string[] = [];
-    for (const [name, scope] of COUNTED_SCOPES) {
-      if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
-    }
-    if (missing.length > 0) {
-      return { success: false, previousCommit, error: `The restored store has fewer records than the snapshot: ${missing.join(", ")}` };
+    const failure = await applyArchive(archive).catch((err) => err instanceof Error ? err.message : String(err));
+    if (failure) {
+      logger.error("Snapshot restore failed", { error: failure, previousCommit });
+      return { success: false, previousCommit, error: `The restore stopped: ${failure}` };
     }
     await recordAudit(kv, "import", "mem::snapshot-restore", [], { commitHash, mode: "replace", previousCommit, counts });
     logger.info("Snapshot restored", { commitHash, mode: "replace", previousCommit });

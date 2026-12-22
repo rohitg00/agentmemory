@@ -153,11 +153,15 @@ describe("skill-extract", () => {
         narrative: "",
       }))),
     );
-    mockProvider.summarize.mockResolvedValue("<no-skill/>");
-
-    const result = await handlers["mem::skill-extract"]({ sessionId: "s1" });
-    expect(result.success).toBe(true);
-    expect(result.extracted).toBe(false);
+    const draft = "<skill><trigger>t</trigger><title>Draft</title><steps><step>one</step><step>two</step></steps></skill>";
+    for (const response of ["<no-skill/>", `${draft}\n<no-skill/>`]) {
+      mockProvider.summarize.mockResolvedValue(response);
+      const result = await handlers["mem::skill-extract"]({ sessionId: "s1" });
+      expect(result.success).toBe(true);
+      expect(result.extracted).toBe(false);
+    }
+    mockProvider.summarize.mockResolvedValue(`<no-skill/>\n${draft}`);
+    expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: true });
   });
 
   it("skill-list returns sorted by strength", async () => {

@@ -11942,11 +11942,15 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "commitHash": {},
+                  "commitHash": {
+                    "type": "string"
+                  },
                   "force": {
                     "type": "boolean"
                   },
-                  "mode": {}
+                  "mode": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "commitHash"

@@ -503,7 +503,7 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
         ? `The ${scope} data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and changes that are not saved do not survive a restart.`
         : `The ${scope} data file is ${size}. The state worker cannot save one scope past 1 GiB.`,
       fix: scope === KV.insights
-        ? "agentmemory trims oversized insight records shortly after it starts and then once a day. Keep it running for an hour, then check this size again."
+        ? "agentmemory trims oversized insight records shortly after it starts and then once a day. Keep it running for an hour, then check this size again. If INSIGHT_DECAY_ENABLED=false is set, remove it and restart first."
         : "Back up the data directory, then remove records you no longer need. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md",
     });
   }

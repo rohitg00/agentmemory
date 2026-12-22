@@ -2871,13 +2871,17 @@ export function registerApiTriggers(
     async (req: HttpRequest<{ commitHash: string; mode?: string; force?: boolean }>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.commitHash) {
+      if (typeof req.body?.commitHash !== "string" || !req.body.commitHash) {
         return { status_code: 400, body: { error: "commitHash is required" } };
+      }
+      const mode = typeof req.body.mode === "string" ? req.body.mode : undefined;
+      if (req.body.mode !== undefined && mode !== "merge" && mode !== "replace") {
+        return { status_code: 400, body: { error: "mode must be merge or replace" } };
       }
       try {
         const result = await sdk.trigger({ function_id: "mem::snapshot-restore", payload: {
           commitHash: req.body.commitHash,
-          mode: req.body.mode,
+          mode,
           force: req.body.force === true,
         } });
         return { status_code: 200, body: result };

@@ -52,6 +52,15 @@ describe("insights written before their size was capped", () => {
     expect(await sweep()).toMatchObject({ trimmed: 0 });
   });
 
+  it("are trimmed without decay when none is due yet", async () => {
+    const { kv, sweep } = setup();
+    await kv.set(KV.insights, "weak", insight("weak", { confidence: 0.01, reinforcements: 0, sourceMemoryIds: names("m", 500) }));
+    expect(await sweep()).toMatchObject({ trimmed: 1, decayed: 0, softDeleted: 0 });
+    const weak = (await kv.get<Insight>(KV.insights, "weak"))!;
+    expect(weak).toMatchObject({ confidence: 0.01 });
+    expect(weak.deleted).toBeUndefined();
+  });
+
   it("are never loaded as one collection", async () => {
     const { kv, calls, sweep, search } = setup();
     await kv.set(KV.insights, "one", insight("one"));

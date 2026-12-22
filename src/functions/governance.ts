@@ -8,7 +8,7 @@ import { recordAudit, safeAudit, queryAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
-import { lookupObservationSession } from "../state/obs-index.js";
+import { locateObservations } from "../state/obs-index.js";
 import { logger } from "../logger.js";
 const BULK_FILTER_KEYS = ["type", "dateFrom", "dateTo", "project", "qualityBelow"];
 const BULK_CONTROL_KEYS = ["dryRun", "reason"];
@@ -33,6 +33,7 @@ async function deleteMemoryRecord(
 type ForgetResult = {
   notFound?: string[];
   failures?: DeleteFailure[];
+  cleanupFailures?: DeleteFailure[];
 };
 
 // Search returns observations beside memories, so an ID given for deletion can
@@ -42,22 +43,31 @@ async function forgetObservations(
   sdk: IIIClient,
   kv: StateKV,
   ids: string[],
-): Promise<{ deleted: string[]; notFound: string[]; failures: DeleteFailure[] }> {
+): Promise<{ deleted: string[]; notFound: string[]; failures: DeleteFailure[]; cleanupFailures: DeleteFailure[] }> {
   const bySession = new Map<string, string[]>();
+  const deleted: string[] = [];
   const notFound: string[] = [];
+  const failures: DeleteFailure[] = [];
+  const cleanupFailures: DeleteFailure[] = [];
+  let located: Map<string, string>;
+  try {
+    located = await locateObservations(kv, ids);
+  } catch (err) {
+    logger.warn("Observation lookup failed", { error: errorMessage(err) });
+    return { deleted, notFound, failures: ids.map((id) => ({ id, error: "lookup_failed" })), cleanupFailures };
+  }
   for (const id of ids) {
-    const sessionId = await lookupObservationSession(kv, id);
+    const sessionId = located.get(id);
     if (sessionId) bySession.set(sessionId, [...(bySession.get(sessionId) ?? []), id]);
     else notFound.push(id);
   }
-  const deleted: string[] = [];
-  const failures: DeleteFailure[] = [];
   for (const [sessionId, observationIds] of bySession) {
     try {
       const result = await sdk.trigger<unknown, ForgetResult>({
         function_id: "mem::forget",
         payload: { sessionId, observationIds },
       });
+      cleanupFailures.push(...(result?.cleanupFailures ?? []));
       const missing = new Set(result?.notFound ?? []);
       const failed = new Set((result?.failures ?? []).map((failure) => failure.id));
       for (const id of observationIds) {
@@ -70,7 +80,7 @@ async function forgetObservations(
       for (const id of observationIds) failures.push({ id, error: "delete_failed" });
     }
   }
-  return { deleted, notFound, failures };
+  return { deleted, notFound, failures, cleanupFailures };
 }
 
 export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
@@ -104,7 +114,7 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const observations = await forgetObservations(sdk, kv, unresolved);
-      const { notFound } = observations;
+      const { notFound, cleanupFailures } = observations;
       failures.push(...observations.failures);
 
       // Sweeping notFound ids too lets a retried delete clean up after a
@@ -147,6 +157,8 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
         notFound,
         failed: failures.length,
         failures: failures.length > 0 ? failures : undefined,
+        cleanupFailed: cleanupFailures.length,
+        cleanupFailures: cleanupFailures.length > 0 ? cleanupFailures : undefined,
       };
     },
   );

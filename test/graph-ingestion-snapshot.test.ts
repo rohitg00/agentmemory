@@ -440,8 +440,12 @@ describe("Git snapshot ingestion", () => {
         expect(await r.call("mem::snapshot-restore", { commitHash: previousCommit })).toMatchObject({ success: true, mode: "merge" });
         expect(await found()).toEqual(["obs-lost", "obs-newer"]);
         expect(await r.call("mem::vision-search", { queryImageRef: lost })).toMatchObject({ success: true });
-        expect(await Promise.all([lost, shared, gone].map((ref) => r.kv.get(KV.imageRefs, ref)))).toEqual([1, 2, null]);
+        expect(await Promise.all([lost, shared, gone].map((ref) => r.kv.get(KV.imageRefs, ref)))).toEqual([1, 2, 1]);
       }
+      // The same screenshot, taken again, writes the missing file for both observations.
+      await capture("obs-again", "gone");
+      await r.call("mem::snapshot-restore", { commitHash: previousCommit });
+      expect(await r.kv.get(KV.imageRefs, gone)).toBe(2);
     });
 
     it("leaves out an image that the quota cleanup deletes during the merge", async () => {
@@ -461,8 +465,41 @@ describe("Git snapshot ingestion", () => {
       expect(await r.call("mem::snapshot-restore", { commitHash: previousCommit })).toMatchObject({ success: true });
       r.intercept();
       expect(existsSync(filePath)).toBe(false);
-      expect(await r.kv.get(KV.imageRefs, filePath)).toBeNull();
       expect((await r.call("mem::vision-search", { queryText: "x" })).results).toEqual([]);
+    });
+
+    it("does not claim graph work that finished while the snapshot was being read", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      await r.kv.delete(KV.graphCoverage, "session");
+      let finished = false;
+      r.intercept(async (id, payload) => {
+        if (finished || id !== "state::list" || payload.scope !== KV.accessLog) return;
+        finished = true;
+        await r.kv.set(KV.graphCoverage, "session", { sessionId: "session", observations: { "obs-old": { text: "t", llm: true } }, updatedAt: at });
+        await r.kv.set(KV.reflectClusters, "late", { id: "late" });
+      });
+      const { snapshot } = await r.call("mem::snapshot-create");
+      r.intercept();
+      expect(finished).toBe(true);
+      const { keyed } = JSON.parse(r.git("show", `${snapshot.commitHash}:state.json`));
+      expect([keyed[KV.graphCoverage], keyed[KV.reflectClusters]]).toEqual([{}, {}]);
+    });
+
+    it("returns the undo commit when a write fails halfway", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.memories, "mem-new", memory("mem-new", "made later"));
+      let armed = true;
+      r.intercept(async (id, payload) => {
+        if (armed && id === "state::set" && payload.scope === KV.slots) throw new Error("disk full");
+      });
+      const failed = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(failed).toMatchObject({ success: false, previousCommit: expect.any(String), error: "The restore stopped: disk full" });
+      armed = false;
+      expect(await r.call("mem::snapshot-restore", { commitHash: failed.previousCommit, mode: "replace" })).toMatchObject({ success: true });
+      expect((await r.kv.list<Memory>(KV.memories)).map(({ id }) => id).sort()).toEqual(["mem-new", "mem-old"]);
     });
 
     it("refuses a snapshot that lost some of its keyed records", async () => {
