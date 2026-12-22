@@ -863,10 +863,13 @@ export function registerGraphFunction(
 
       try {
         const outcome = await withKeyedLock("graph:persist", async () => {
+          // Read each 200-row page in four round trips. The two scopes
+          // together issue at most 100 concurrent gets during a rebuild.
+          const reads = { concurrency: 50 };
           const [nodes, edges] = await withTimeout(
             Promise.all([
-              collectAll<GraphNode>(kv, KV.graphNodes),
-              collectAll<GraphEdge>(kv, KV.graphEdges),
+              collectAll<GraphNode>(kv, KV.graphNodes, reads),
+              collectAll<GraphEdge>(kv, KV.graphEdges, reads),
             ]),
             LIVE_ENUMERATION_BUDGET_MS,
             "graph-snapshot-rebuild enumeration",

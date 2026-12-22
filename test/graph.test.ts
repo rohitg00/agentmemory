@@ -65,12 +65,14 @@ const testObs: CompressedObservation = {
 
 describe("Graph Functions", () => {
   let sdk: ReturnType<typeof mockSdk>;
+  let state: ReturnType<typeof createGraphIndexState>;
   let kv: ReturnType<typeof mockKV>;
   const ORIG_GRAPH_FLAG = process.env["GRAPH_EXTRACTION_ENABLED"];
 
   beforeEach(async () => {
     sdk = mockSdk();
-    kv = mockKV();
+    state = createGraphIndexState();
+    kv = state.kv;
     await initializeGraphIndex(kv, { status: "ready" });
     vi.clearAllMocks();
     process.env["GRAPH_EXTRACTION_ENABLED"] = "true";
@@ -412,6 +414,37 @@ describe("Graph Functions", () => {
         });
       }
     }
+
+    it("rebuilds a paged snapshot within the deadline despite per-read latency", async () => {
+      await seed(101, 202);
+      await sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
+      const edge = await kv.get<GraphEdge>("mem:graph:edges", "e_201");
+      await kv.set("mem:graph:edges", "e_201", { ...edge, weight: 2 });
+      // Scale up the round trip instead of seeding tens of thousands of rows.
+      state.calls.length = 0;
+      vi.useFakeTimers();
+      let active = 0, peak = 0;
+      state.intercept(async (id, { scope }) => {
+        if (id !== "state::get" || (scope !== "mem:graph:nodes" && scope !== "mem:graph:edges")) return;
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setTimeout(resolve, 450));
+        active--;
+      });
+      try {
+        const rebuild = sdk.trigger("mem::graph-snapshot-rebuild");
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(await rebuild).toMatchObject({ success: true, totalNodes: 101, totalEdges: 202 });
+        expect(state.calls.some(call => call.id === "state::list")).toBe(false);
+        expect(peak).toBeGreaterThan(0);
+        expect(peak).toBeLessThanOrEqual(100);
+      } finally {
+        state.intercept();
+        vi.useRealTimers();
+      }
+      const page = await sdk.trigger("mem::graph-query", { overview: true }) as GraphQueryResult;
+      expect(page.fromSnapshot).toBe(true);
+      expect(page.edges.find(e => e.id === "e_201")?.weight).toBe(2);
+    });
 
     it("snapshot-rebuild persists top-degree subgraph + aggregate stats", async () => {
       await seed(50, 100);

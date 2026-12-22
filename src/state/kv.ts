@@ -115,10 +115,10 @@ export function orderLikeInsertion<T>(values: T[]): T[] {
     .map((entry) => entry.value)
 }
 
-export async function collectAll<T = unknown>(kv: StateKV, scope: string): Promise<T[]> {
+export async function collectAll<T = unknown>(kv: StateKV, scope: string, opts?: { concurrency?: number }): Promise<T[]> {
   if (typeof kv.iterate !== 'function') return kv.list<T>(scope)
   const out: T[] = []
-  for await (const page of kv.iterate<T>(scope)) out.push(...page)
+  for await (const page of kv.iterate<T>(scope, opts)) out.push(...page)
   if (kv.backend === 'redis') return orderLikeInsertion(out)
   return out
 }
