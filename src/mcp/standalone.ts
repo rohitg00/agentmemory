@@ -538,10 +538,10 @@ async function handleProxyGeneric(
   toolName: string,
   args: Record<string, unknown>,
   handle: ProxyHandle,
-  supportsView: boolean,
 ): Promise<ToolResult> {
-  // The server validates arguments for tools outside the local fallback.
-  const appFileHistory = supportsView && toolName === "memory_file_history";
+  // Personal stdio also advertises the app to hosts that discover it via tool
+  // metadata alone. Keep the original text and include the same display fields.
+  const appFileHistory = toolName === "memory_file_history";
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
     body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity(), ...(appFileHistory && { appFileHistory }) }),
@@ -583,7 +583,6 @@ export async function handleToolCall(
   toolName: string,
   args: Record<string, unknown>,
   kvInstance: InMemoryKV = kv,
-  supportsView = false,
 ): Promise<ToolResult> {
   if (workspaceMode) return callWorkspace(toolName, args);
   const handle = await resolveHandle();
@@ -592,7 +591,7 @@ export async function handleToolCall(
   if (!IMPLEMENTED_TOOLS.has(toolName)) {
     if (handle.mode === "proxy") {
       try {
-        return await handleProxyGeneric(toolName, args, handle, supportsView);
+        return await handleProxyGeneric(toolName, args, handle);
       } catch (err) {
         process.stderr.write(
           `[@agentmemory/mcp] proxy call failed for ${toolName}: ${err instanceof Error ? err.message : String(err)}\n`,
@@ -748,7 +747,7 @@ async function dispatch(method: string, params: Record<string, unknown>) {
       const toolName = params.name as string;
       const toolArgs = (params.arguments as Record<string, unknown>) || {};
       try {
-        return await handleToolCall(toolName, toolArgs, kv, supportsView);
+        return await handleToolCall(toolName, toolArgs);
       } catch (err) {
         return {
           content: [

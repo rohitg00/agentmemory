@@ -66,10 +66,10 @@ describe("maintenance reports", () => {
     expect(page.entries.map(item => item.meter)).toEqual([{ value: 7, max: 10 }, { value: 0.75, max: 1 }]);
     expect(page.entries[0].label).toContain("Strength 7/10");
     expect(page.entries[1].label).toContain("Confidence 75%");
-    for (const strength of [0, 1, 10]) {
+    for (const [strength, expected] of [[0, 0], [0.65, 6.5], [1, 10], [4, 4], [10, 10]]) {
       const [item] = maintenance.memory_verify({ memory: { id: "m", strength } }, {}).entries;
-      expect(item.meter).toEqual({ value: strength, max: 10 });
-      expect(item.label).toContain(`Strength ${strength}/10`);
+      expect(item.meter).toEqual({ value: expected, max: 10 });
+      expect(item.label).toContain(`Strength ${expected}/10`);
     }
     expect(metrics(page)).toEqual({ Citations: 1 });
     checkPrivacy(page);

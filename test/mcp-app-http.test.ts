@@ -51,14 +51,15 @@ it("serves Apps over authenticated HTTP only for requests that negotiate them", 
   expect(trigger).not.toHaveBeenCalled();
 });
 
-it("passes only display fields from the daemon to opted-in HTTP and stdio clients", async () => {
+it("serves filterable file history to opted-in HTTP and metadata-only personal stdio hosts", async () => {
   const version = "2026-07-28";
   const name = "memory_file_history";
-  const args = { files: "retry.ts" };
+  const args = { files: "retry.ts,queue.ts" };
   const obs = { title: "Retry", type: "file_edit", narrative: "One\n## Decision\nTwo" };
-  const context = `## retry.ts\n- [file_edit] Retry: ${obs.narrative}`;
+  const queue = { file: "queue.ts", observations: [{ ...obs, title: "Queue" }] };
+  const context = `## retry.ts\n- [file_edit] Retry: ${obs.narrative}\n## queue.ts\n- [file_edit] Queue: ${obs.narrative}`;
   const trigger = vi.fn().mockResolvedValue({
-    context, files: [{ file: "retry.ts", observations: [{ ...obs, sessionId: "opaque", obsId: "hidden", importance: 8 }] }],
+    context, files: [{ file: "retry.ts", observations: [{ ...obs, sessionId: "opaque", obsId: "hidden", importance: 8 }] }, queue],
   });
   const handlers = new Map<string, Function>();
   registerMcpEndpoints({
@@ -74,14 +75,15 @@ it("passes only display fields from the daemon to opted-in HTTP and stdio client
       },
     },
   }));
-  const check = (results: Record<string, unknown>[]) => {
-    for (const result of results) expect(result.content).toEqual([{ type: "text", text: context }]);
-    expect(results[0].structuredContent).toEqual({ files: [{ file: "retry.ts", observations: [obs] }] });
-    expect(results[1]).not.toHaveProperty("structuredContent");
+  const check = (result: Record<string, unknown>) => {
+    expect(result.content).toEqual([{ type: "text", text: context }]);
+    expect(result.structuredContent).toEqual({ files: [{ file: "retry.ts", observations: [obs] }, queue] });
   };
   const headers = { "content-type": "application/json", "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name };
   const http = await Promise.all(calls.map(body => handlers.get("mcp::http")!({ method: "POST", headers, body })));
-  check(http.map(response => response.body.result));
+  check(http[0].body.result);
+  expect(http[1].body.result).not.toHaveProperty("structuredContent");
+  expect(http[1].body.result.content).toEqual(http[0].body.result.content);
 
   const daemon = createServer(async (req, res) => {
     let raw = "";
@@ -100,10 +102,13 @@ it("passes only display fields from the daemon to opted-in HTTP and stdio client
           AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_FORCE_PROXY: "1",
         },
       }, (error, stdout) => error ? reject(error) : resolve(stdout));
-      child.stdin!.end(calls.map(call => JSON.stringify(call)).join("\n") + "\n");
+      const legacy = { id: 2, jsonrpc: "2.0", method: "tools/call", params: { name, arguments: args } };
+      child.stdin!.end([...calls, legacy].map(call => JSON.stringify(call)).join("\n") + "\n");
     });
-    check(output.trim().split("\n").map(line => JSON.parse(line).result));
-    expect(trigger).toHaveBeenCalledTimes(4);
+    const replies = output.trim().split("\n").map(line => JSON.parse(line).result);
+    expect(replies).toHaveLength(3);
+    replies.forEach(check);
+    expect(trigger).toHaveBeenCalledTimes(5);
   } finally {
     daemon.close();
   }

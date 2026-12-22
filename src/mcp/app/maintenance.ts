@@ -92,19 +92,22 @@ function verify(data: Fields) {
   function add(row: Fields, group: string) {
     const title = display(row.title, row.project, row.id, row.observationId);
     if (!title) return;
-    const score = group === "Memory" ? row.strength : row.confidence;
+    const raw = group === "Memory" ? row.strength : row.confidence;
     const max = group === "Memory" ? 10 : 1;
-    const rated = typeof score === "number" && score >= 0 && score <= max;
+    const rated = typeof raw === "number" && raw >= 0 && raw <= max;
+    // Match the viewer: workflows and working memory use normalized strengths.
+    const score = rated && group === "Memory" ? Math.round((raw <= 1 ? raw * 10 : raw) * 10) / 10 : raw;
+    const rating = rated && typeof score === "number" ? { value: score, max } : undefined;
     const label = [
       group, display(row.type, row.status), count(row.version) && `v${row.version}`,
       row.isLatest === false && "Earlier version",
-      rated && (group === "Memory" ? `Strength ${score}/10` : `Confidence ${Math.round(score * 100)}%`),
+      rating && (group === "Memory" ? `Strength ${rating.value}/10` : `Confidence ${Math.round(rating.value * 100)}%`),
     ].filter(Boolean).join(" · ");
     const refs = [display(row.id, row.observationId), display(row.sessionProject), display(row.sessionId)];
     entries.push(entry(title, label, {
       group, time: time(row.timestamp ?? row.createdAt ?? row.startedAt),
       body: refs.filter(v => v && v !== title).join(" · "),
-      meter: rated ? { value: score, max } : undefined,
+      meter: rating,
     }));
   }
   add(fields(data.memory), "Memory");
