@@ -68,10 +68,10 @@
   overflow: hidden;
 }
 
-.diagram svg {
+.diagram > svg {
   width: 100%;
-  padding: 16px 0 6px;
-  background: radial-gradient(var(--line-2) .75px, transparent 1px) center / 14px 14px;
+  padding: 10px 0 4px;
+  background: radial-gradient(var(--line-2) .7px, transparent 1px) center / 14px 14px;
 }
 
 .labels {
@@ -89,26 +89,43 @@
 .labels strong { font-weight: 560; }
 
 .diagram figcaption {
+  display: flex;
   align-items: center;
-  padding: 14px 20px;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 10px 5px 16px;
+  min-height: 54px;
   border-top: 1px solid var(--line);
   color: var(--ink-2);
   font-size: var(--t-14);
   text-align: center;
 }
 
+.diagram figcaption .descriptions {
+  align-items: center;
+  flex: 1;
+}
+
+.replay {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+
 @media (hover: hover) and (pointer: fine) {
+  .replay:hover { color: var(--accent-ink); background: var(--accent-soft); }
   .grid a:hover { color: var(--accent-ink); }
   .modes button:hover { color: var(--ink); }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .packet { animation: pass 360ms var(--ease-out); }
-  .packet + .packet { animation-delay: 120ms; animation-fill-mode: backwards; }
-}
+:global(html:not(.js)) .replay { display: none; }
 
-@keyframes pass {
-  from { opacity: 0; transform: translateX(-16px); }
+@media (prefers-reduced-motion: reduce) {
+  .replay { display: none; }
+  .modes button { transition: none; }
 }
 
 @media (max-width: 900px) {
@@ -120,6 +137,6 @@
 @media (max-width: 520px) {
   .modes { width: 100%; }
   .modes button { flex: auto; padding-inline: 6px; min-height: 42px; }
-  .diagram figcaption { padding: 12px; }
+  .diagram figcaption { padding: 8px; }
   .labels { font-size: .8125rem; }
 }

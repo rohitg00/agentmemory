@@ -44,6 +44,30 @@ describe("release status", () => {
     expect(await check({ ...row, retag: undefined, find: async () => undefined }, "1.9.0")).toMatchObject({ found: "missing", fix: "publish" });
   });
 
+  it("requires the active MCP Registry release to install the matching npm package over stdio", async () => {
+    const registry = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "MCP Registry")!;
+    const pkg = { registryType: "npm", identifier: "@agentmemory/mcp", version: "1.2.3", transport: { type: "stdio" } };
+    const server = { name: "io.github.rohitg00/agentmemory", version: pkg.version, packages: [pkg] };
+    const serve = (entry = server, status = "active", isLatest = true) => vi.stubGlobal("fetch", vi.fn(async () =>
+      Response.json({ server: entry, _meta: { "io.modelcontextprotocol.registry/official": { status, isLatest } } })));
+    serve();
+    expect(await check(registry, "1.2.3")).toMatchObject({ state: "ok", found: "1.2.3" });
+    expect(fetch).toHaveBeenCalledWith("https://registry.modelcontextprotocol.io/v0.1/servers/io.github.rohitg00%2Fagentmemory/versions/latest", expect.anything());
+    expect(await check(registry, "1.2.4")).toMatchObject({ state: "behind", found: "1.2.3" });
+    serve({ ...server, name: "io.github.other/agentmemory" });
+    expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind", found: "wrong server" });
+    for (const override of [{ version: "1.2.2" }, { identifier: "@other/mcp" }, { registryType: "oci" }, { transport: { type: "streamable-http" } }]) {
+      serve({ ...server, packages: [{ ...pkg, ...override }] });
+      expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind", found: "package mismatch" });
+    }
+    serve(server, "deprecated");
+    expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind" });
+    serve(server, "active", false);
+    expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind" });
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
+    expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
+  });
+
   it("checks the latest Orca plugin version independently of the repository tag", async () => {
     const orca = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Orca directory")!;
     const serve = (versions: string[]) => vi.stubGlobal("fetch", async () => Response.json({

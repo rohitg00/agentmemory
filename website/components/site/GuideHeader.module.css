@@ -73,3 +73,14 @@
   .head h1 { margin: 18px 0 10px; }
   .actions { column-gap: 16px; margin-top: 8px; }
 }
+
+.head[data-interactive] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
+  gap: clamp(28px, 3vw, 64px);
+}
+
+@media (max-width: 930px) {
+  .head[data-interactive] { grid-template-columns: minmax(0, 1fr); }
+  .head[data-interactive] > div:first-child { padding-right: 0; }
+  .head[data-interactive] h1 { max-width: 20ch; }
+}

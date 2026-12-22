@@ -1,7 +1,7 @@
 {
   "name": "agentmemory",
   "displayName": "agentmemory",
-  "version": "0.9.38",
+  "version": "0.9.39",
   "description": "Persistent memory for Devin CLI and Devin Desktop. Search past work and save decisions using your local server over MCP. Enable hooks separately for automatic capture. Not supported in cloud sessions. For cloud MCP, use a reachable server with scoped credentials.",
   "logo": "assets/icon.svg",
   "author": {

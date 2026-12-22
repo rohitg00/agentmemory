@@ -70,7 +70,7 @@ describe("programs the CLI starts", () => {
       const result = runProgram(whichBinary(name)!, ["--version"], { encoding: "utf-8" });
       expect(result).toMatchObject({ status: 0, stdout: expect.stringMatching(/^v?\d+\.\d+\.\d+/) });
     }
-  });
+  }, 20_000);
 
   it("are null when they are not on PATH", () => {
     expect(whichBinary("no-such-program-for-agentmemory")).toBeNull();

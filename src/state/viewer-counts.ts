@@ -55,11 +55,6 @@ function isLiveLesson(lesson: Lesson | null | undefined): boolean {
   return Boolean(lesson) && lesson!.deleted !== true;
 }
 
-async function listOrEmpty<T>(kv: StateKV, scope: string): Promise<T[]> {
-  const rows = await kv.list<T>(scope).catch(() => [] as T[]);
-  return Array.isArray(rows) ? rows : [];
-}
-
 export async function readViewerGraphMetadata(kv: StateKV): Promise<{
   generation: string | null;
   stats: GraphSnapshot["stats"] | null;
@@ -83,35 +78,52 @@ export async function readViewerGraphMetadata(kv: StateKV): Promise<{
   throw new Error("Graph generation changed while reading index metadata");
 }
 
-async function readCounts(kv: StateKV): Promise<ViewerCounts> {
+async function readCounts(kv: StateKV): Promise<{ snapshot: ViewerCounts; complete: boolean }> {
+  let complete = true;
+  async function listOrEmpty<T>(scope: string): Promise<T[]> {
+    const rows = await kv.list<T>(scope).catch(() => null);
+    if (Array.isArray(rows)) return rows;
+    complete = false;
+    return [];
+  }
+
+  async function countOrZero(scope: string): Promise<number> {
+    if (typeof kv.count !== "function") return (await listOrEmpty(scope)).length;
+    const count = await kv.count(scope).catch(() => null);
+    if (typeof count === "number") return count;
+    complete = false;
+    return 0;
+  }
+
   const [sessions, memories, lessons, actions, crystals, semantic, procedural, graph] =
     await Promise.all([
-      listOrEmpty<Session>(kv, KV.sessions),
-      listOrEmpty<Memory>(kv, KV.memories),
-      listOrEmpty<Lesson>(kv, KV.lessons),
-      listOrEmpty<unknown>(kv, KV.actions),
-      listOrEmpty<unknown>(kv, KV.crystals),
-      listOrEmpty<unknown>(kv, KV.semantic),
-      listOrEmpty<unknown>(kv, KV.procedural),
+      listOrEmpty<Session>(KV.sessions),
+      listOrEmpty<Memory>(KV.memories),
+      listOrEmpty<Lesson>(KV.lessons),
+      countOrZero(KV.actions),
+      countOrZero(KV.crystals),
+      countOrZero(KV.semantic),
+      countOrZero(KV.procedural),
       readViewerGraphMetadata(kv).catch(() => null),
     ]);
   const scopedSessions = sessions.filter(inAgentScope);
   const scopedMemories = memories.filter(inAgentScope);
-  return {
+  const snapshot: ViewerCounts = {
     sessions: scopedSessions.length,
     activeSessions: scopedSessions.filter((s) => s.status === "active").length,
     observations: scopedSessions.reduce((sum, s) => sum + (s.observationCount || 0), 0),
     memories: scopedMemories.length,
     latestMemories: scopedMemories.filter((m) => m.isLatest !== false).length,
     lessons: lessons.filter(isLiveLesson).length,
-    actions: actions.length,
-    crystals: crystals.length,
-    semantic: semantic.length,
-    procedural: procedural.length,
+    actions,
+    crystals,
+    semantic,
+    procedural,
     graphNodes: graph?.stats?.totalNodes ?? null,
     graphEdges: graph?.stats?.totalEdges ?? null,
     updatedAt: new Date().toISOString(),
   };
+  return { snapshot, complete };
 }
 
 export async function getViewerCounts(kv: StateKV): Promise<ViewerCounts> {
@@ -126,11 +138,10 @@ export async function getViewerCounts(kv: StateKV): Promise<ViewerCounts> {
         changedWhileLoading = false;
         result = await readCounts(kv);
       }
-      // A second concurrent change can exhaust the bounded refresh attempts.
-      // Return this read, but let the next request refresh instead of caching it.
-      counts = changedWhileLoading ? null : result;
+      // Don't cache a transient zero or a snapshot invalidated on the final attempt.
+      counts = result.complete && !changedWhileLoading ? result.snapshot : null;
       changedWhileLoading = false;
-      return result;
+      return result.snapshot;
     })().finally(() => {
       loading = null;
     });

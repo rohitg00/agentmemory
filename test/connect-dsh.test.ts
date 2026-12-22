@@ -76,6 +76,7 @@ describe("connect: DeepSeek Harness", () => {
         : ["-y", "@agentmemory/mcp"],
     );
     expect(patch).toContain("AGENTMEMORY_URL:");
+    expect(patch).not.toContain("localhost:3111");
   });
 
   it("forwards the selected daemon and secret at dsh boot without storing credentials", async () => {

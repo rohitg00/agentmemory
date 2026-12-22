@@ -7,7 +7,6 @@ import {
   realpathSync,
   statSync,
   writeFileSync,
-  copyFileSync,
   renameSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -22,7 +21,7 @@ const MCP_COMMAND =
 export const AGENTMEMORY_MCP_BLOCK = {
   ...MCP_COMMAND,
   env: {
-    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-http://localhost:3111}",
+    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}",
     AGENTMEMORY_SECRET: "${AGENTMEMORY_SECRET:-}",
     AGENTMEMORY_TOOLS: "${AGENTMEMORY_TOOLS:-all}",
   },
@@ -43,7 +42,7 @@ export const AGENTMEMORY_COPILOT_MCP_BLOCK = {
   type: "local" as const,
   ...COPILOT_MCP_COMMAND,
   env: {
-    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-http://localhost:3111}",
+    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}",
     AGENTMEMORY_SECRET: "${AGENTMEMORY_SECRET:-}",
     AGENTMEMORY_TOOLS: "${AGENTMEMORY_TOOLS:-all}",
   },
@@ -76,12 +75,22 @@ export function resolveZedConfigDir(home: string = homedir()): string {
   return join(process.env["APPDATA"] || join(home, "AppData", "Roaming"), "Zed");
 }
 
-export function resolveDshHome(home: string = homedir()): string {
-  const override = process.env["DSH_HOME"];
-  const value = override?.trim() ? override : join(home, ".dsh");
+// A home directory an environment variable can move, with a leading ~ read as the user's home.
+function resolveHomeOverride(override: string | undefined, fallback: string, home: string): string {
+  const value = override?.trim() ? override : fallback;
   if (value === "~") return resolve(home);
   if (value.startsWith("~/") || value.startsWith("~\\")) return resolve(join(home, value.slice(2)));
   return resolve(value);
+}
+
+export function resolveDshHome(home: string = homedir()): string {
+  return resolveHomeOverride(process.env["DSH_HOME"], join(home, ".dsh"), home);
+}
+
+// T3 Code's data directory. `t3 --base-dir` and T3CODE_HOME move it; settings live in `userdata` under it.
+// T3 Code trims the value before it reads it, so a padded one must name the same directory here.
+export function resolveT3Home(home: string = homedir()): string {
+  return resolveHomeOverride(process.env["T3CODE_HOME"]?.trim(), join(home, ".t3"), home);
 }
 
 export function backupsDir(): string {
@@ -104,10 +113,20 @@ export function backupFile(
   ext = "json",
 ): string {
   ensureBackupsDir();
-  const stamp = timestampSlug();
-  const target = join(backupsDir(), `${agent}-${stamp}.${ext}`);
-  copyFileSync(sourcePath, target);
-  return target;
+  const content = readFileSync(sourcePath);
+  const stem = join(backupsDir(), `${agent}-${timestampSlug()}`);
+  // Settings can hold tokens, and their own folder may be what kept other accounts out, so the copy is created for its
+  // owner only, never opened up first. It is created only when the name is free: two runs in one millisecond each get
+  // their own file, and neither can remove the other's.
+  for (let n = 0; ; n++) {
+    const target = `${stem}${n === 0 ? "" : `-${n}`}.${ext}`;
+    try {
+      writeFileSync(target, content, { mode: 0o600, flag: "wx" });
+      return target;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
 }
 
 function stripJsonComments(text: string): string {
