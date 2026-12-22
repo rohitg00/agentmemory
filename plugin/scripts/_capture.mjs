@@ -306,6 +306,12 @@ function reportBlockedTransport(endpoint) {
 	}
 	return true;
 }
+let rejectedLoginNoticeShown = false;
+function reportRejectedLogin(status) {
+	if (rejectedLoginNoticeShown || status !== 401 && status !== 403) return;
+	rejectedLoginNoticeShown = true;
+	process.stderr.write(`[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`);
+}
 function hookAuthHeaders(endpoint) {
 	const h = { "Content-Type": "application/json" };
 	if (endpoint.secret) h["Authorization"] = `Bearer ${endpoint.secret}`;
@@ -1281,6 +1287,7 @@ async function captureObservation(body, timeoutMs) {
 		return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");
 	}
 	const { outcome, mark, status } = result;
+	reportRejectedLogin(status);
 	if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
 	if ((mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
 	return outcome;

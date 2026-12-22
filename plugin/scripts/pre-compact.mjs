@@ -319,6 +319,12 @@ function reportBlockedTransport(endpoint) {
 	}
 	return true;
 }
+let rejectedLoginNoticeShown = false;
+function reportRejectedLogin(status) {
+	if (rejectedLoginNoticeShown || status !== 401 && status !== 403) return;
+	rejectedLoginNoticeShown = true;
+	process.stderr.write(`[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`);
+}
 function hookAuthHeaders(endpoint) {
 	const h = { "Content-Type": "application/json" };
 	if (endpoint.secret) h["Authorization"] = `Bearer ${endpoint.secret}`;
@@ -394,13 +400,13 @@ async function main() {
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
 	const project = resolveProject(hookCwd(data));
 	if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") try {
-		await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+		reportRejectedLogin((await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
 			redirect: "error",
 			method: "POST",
 			headers: authHeaders(),
 			body: JSON.stringify({}),
 			signal: AbortSignal.timeout(5e3)
-		});
+		})).status);
 	} catch {}
 	if (!contextInjectionEnabled()) return;
 	const budget = preCompactBudget();
@@ -417,6 +423,7 @@ async function main() {
 			}),
 			signal: AbortSignal.timeout(5e3)
 		});
+		reportRejectedLogin(res.status);
 		if (res.ok) {
 			const result = await res.json();
 			if (result.context) process.stdout.write(result.context);

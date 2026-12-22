@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 // Inlined from ./sdk-guard so each hook bundles to a single self-contained
@@ -92,7 +92,7 @@ async function main() {
       redirect: "error",
       ...init,
       signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-    }).catch(() => {});
+    }).then((res) => reportRejectedLogin(res.status)).catch(() => {});
     return;
   }
 
@@ -102,6 +102,7 @@ async function main() {
       ...init,
       signal: AbortSignal.timeout(INJECT_TIMEOUT_MS),
     });
+    reportRejectedLogin(res.status);
     if (res.ok) {
       const result = (await res.json()) as { context?: string };
       if (result.context) {
