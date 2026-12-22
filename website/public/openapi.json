@@ -5241,7 +5241,15 @@
                   "fileImport": {
                     "type": "boolean"
                   },
-                  "strategy": {}
+                  "strategy": {
+                    "type": "string",
+                    "enum": [
+                      "merge",
+                      "replace",
+                      "skip"
+                    ],
+                    "default": "merge"
+                  }
                 },
                 "required": [
                   "exportData"

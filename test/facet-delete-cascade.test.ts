@@ -4,9 +4,15 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("../src/functions/image-refs.js", () => ({
-  decrementImageRef: vi.fn(async () => {}),
-}));
+vi.mock("../src/functions/image-refs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/functions/image-refs.js")>();
+  return {
+    ...actual,
+    createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
+    decrementImageRef: vi.fn(async () => {}),
+    releaseOwnedImageRefs: vi.fn(async () => {}),
+  };
+});
 
 import {
   deleteFacetsForTargets,

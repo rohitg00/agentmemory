@@ -8,8 +8,20 @@ vi.mock("../src/state/keyed-mutex.js", () => ({
   withKeyedLock: <T>(_key: string, fn: () => Promise<T>) => fn(),
 }));
 
-const decrementImageRef = vi.fn(async () => {});
-vi.mock("../src/functions/image-refs.js", () => ({ decrementImageRef }));
+const { decrementImageRef } = vi.hoisted(() => ({
+  decrementImageRef: vi.fn(async () => {}),
+}));
+vi.mock("../src/functions/image-refs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/functions/image-refs.js")>();
+  return {
+    ...actual,
+    createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
+    decrementImageRef,
+    releaseOwnedImageRefs: async (kv: unknown, sdk: unknown, _ownerId: string, paths: string[]) => {
+      for (const path of paths) await decrementImageRef(kv, sdk, path);
+    },
+  };
+});
 
 import { registerRememberFunction } from "../src/functions/remember.js";
 import {
@@ -313,6 +325,30 @@ describe("mem::forget search-index cleanup", () => {
     expect(result.cleanupFailed).toBe(1);
     const audits = await kv.list<{ targetIds: string[] }>(currentAuditScope());
     expect(audits[0].targetIds).toEqual(["mem_img"]);
+  });
+
+  it("releases every distinct image path owned by a forgotten memory", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerRememberFunction(sdk as never, kv as never);
+    decrementImageRef.mockClear();
+
+    await kv.set("mem:memories", "mem_img", {
+      ...makeMemory("mem_img"),
+      imageData: "img_data",
+      imageRef: "img_ref",
+    });
+    await sdk.trigger({ function_id: "mem::forget", payload: { memoryId: "mem_img" } });
+    expect(decrementImageRef.mock.calls.map((call) => call[2])).toEqual(["img_data", "img_ref"]);
+
+    decrementImageRef.mockClear();
+    await kv.set("mem:memories", "mem_same", {
+      ...makeMemory("mem_same"),
+      imageData: "img_same",
+      imageRef: "img_same",
+    });
+    await sdk.trigger({ function_id: "mem::forget", payload: { memoryId: "mem_same" } });
+    expect(decrementImageRef.mock.calls.map((call) => call[2])).toEqual(["img_same"]);
   });
 
   it("flushes persistence immediately when a memory is forgotten", async () => {

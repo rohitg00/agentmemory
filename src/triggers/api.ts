@@ -2227,8 +2227,12 @@ export function registerApiTriggers(
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.exportData || typeof req.body.exportData !== "object") {
+      if (!req.body?.exportData || typeof req.body.exportData !== "object" || Array.isArray(req.body.exportData)) {
         return { status_code: 400, body: { error: "exportData is required" } };
+      }
+      const strategy = req.body.strategy;
+      if (strategy !== undefined && (typeof strategy !== "string" || !["merge", "replace", "skip"].includes(strategy))) {
+        return { status_code: 400, body: { error: "strategy must be merge, replace, or skip" } };
       }
       const expectedEmbeddingProvider = req.body.expectedEmbeddingProvider;
       if (expectedEmbeddingProvider !== undefined && typeof expectedEmbeddingProvider !== "string") {
@@ -2241,7 +2245,9 @@ export function registerApiTriggers(
       const result = await sdk.trigger({
         function_id: "mem::import",
         payload: {
-          exportData: req.body.exportData, strategy: req.body.strategy, expectedEmbeddingProvider,
+          exportData: req.body.exportData,
+          strategy,
+          expectedEmbeddingProvider,
           ...(fileImport === true && { fileImport: true }),
         },
       });

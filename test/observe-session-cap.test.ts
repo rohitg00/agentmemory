@@ -34,12 +34,25 @@ vi.mock("../src/functions/search.js", () => ({
   },
 }));
 
-vi.mock("../src/functions/image-refs.js", () => ({
-  incrementImageRef: async () => {},
-  decrementImageRef: async (_kv: unknown, _sdk: unknown, ref: string) => {
-    releasedImageRefs.push(ref);
-  },
-}));
+vi.mock("../src/functions/image-refs.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/functions/image-refs.js")>();
+  return {
+    ...actual,
+    createImageReferenceScan: () => ({ rowOwners: async () => [], drop: () => {} }),
+    incrementImageRef: async () => {},
+    acquireImageRef: async () => "incremented",
+    releaseImageRef: async (_kv: unknown, _sdk: unknown, _ownerId: string, ref: string) => {
+      releasedImageRefs.push(ref);
+    },
+    releaseOwnedImageRef: async (_kv: unknown, _sdk: unknown, _ownerId: string, ref: string) => {
+      releasedImageRefs.push(ref);
+    },
+    decrementImageRef: async (_kv: unknown, _sdk: unknown, ref: string) => {
+      releasedImageRefs.push(ref);
+    },
+    recordPendingRelease: async () => "attempt",
+  };
+});
 
 import { mockKV, mockSdk, currentAuditScope } from "./helpers/mocks.js";
 import { indexObservationSession, lookupObservationSession } from "../src/state/obs-index.js";

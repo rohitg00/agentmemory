@@ -150,6 +150,26 @@ export type ObservationType =
   | "image"
   | "other";
 
+export interface ImageRefOwner {
+  ownerId: string;
+  imageRef: string;
+  createdAt: string;
+  token?: string;
+}
+
+export interface ImageRefRelease {
+  ownerId: string;
+  imageRef: string;
+  createdAt: string;
+  pin?: boolean;
+  adopted?: boolean;
+  removeOwnerOnly?: boolean;
+  ownerToken?: string;
+  unlinkUnused?: boolean;
+  preserveEmbeddings?: boolean;
+  attemptId?: string;
+}
+
 export interface Memory {
   id: string;
   createdAt: string;

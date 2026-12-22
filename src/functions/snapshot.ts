@@ -18,10 +18,20 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
+import {
+  createImageReferenceScan,
+  endImagePins,
+  imageReferencePaths,
+  memoryImageOwner,
+  observationImageOwner,
+  pinImageRef,
+  unpinImageRef,
+  writeOwnedImageRow,
+} from "./image-refs.js";
 import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
@@ -216,21 +226,65 @@ export function registerSnapshotFunction(
               }
             }
           }
-          for (const memory of archive.memories ?? []) {
-            await kv.set(KV.memories, memory.id, memory);
-            getSearchIndex().remove(memory.id);
-            vectorIndexRemove(memory.id);
-            memoryIds.add(memory.id);
-          }
-          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
-            await withKeyedLock(`obs:${sessionId}`, async () => {
-              for (const observation of observations) {
-                await kv.set(KV.observations(sessionId), observation.id, observation);
-                getSearchIndex().remove(observation.id);
-                vectorIndexRemove(observation.id);
-                observationSessions.set(observation.id, sessionId);
-              }
-            });
+          const imageScan = createImageReferenceScan(kv);
+          const imagePinOwnerId = `snapshot_pin_${generateId("img")}`;
+          const imagePins: string[] = [];
+          const incomingImages = new Set([
+            ...(archive.memories ?? []).flatMap(imageReferencePaths),
+            ...Object.values(archive.observations ?? {}).flatMap((rows) => rows.flatMap(imageReferencePaths)),
+          ]);
+          try {
+            for (const path of incomingImages) {
+              imagePins.push(path);
+              await pinImageRef(kv, imagePinOwnerId, path);
+            }
+            const memories = archive.memories ?? [];
+            if (memories.length) {
+              const memoryLockKeys = ["mem:remember", ...memories.map((memory) => `mem:memory:${memory.id}`)];
+              await withKeyedLocks(memoryLockKeys, async () => {
+                for (const memory of memories) {
+                  await writeOwnedImageRow(kv, sdk, KV.memories, memory.id, memoryImageOwner(memory.id), memory, imageScan, {
+                    onCommitted: () => {
+                      getSearchIndex().remove(memory.id);
+                      vectorIndexRemove(memory.id);
+                      memoryIds.add(memory.id);
+                    },
+                  });
+                }
+              });
+            }
+            for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
+              await withKeyedLock(`obs:${sessionId}`, async () => {
+                for (const observation of observations) {
+                  await writeOwnedImageRow(
+                    kv,
+                    sdk,
+                    KV.observations(sessionId),
+                    observation.id,
+                    observationImageOwner(sessionId, observation.id),
+                    observation,
+                    imageScan,
+                    {
+                      onCommitted: () => {
+                        getSearchIndex().remove(observation.id);
+                        vectorIndexRemove(observation.id);
+                        observationSessions.set(observation.id, sessionId);
+                      },
+                    },
+                  );
+                }
+              });
+            }
+          } finally {
+            for (const path of imagePins) {
+              await unpinImageRef(kv, sdk, imagePinOwnerId, path, { scan: imageScan }).catch((err) => {
+                logger.warn("Could not release snapshot image pin", {
+                  imageRef: path,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              });
+            }
+            endImagePins(imagePinOwnerId);
           }
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });

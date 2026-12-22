@@ -270,8 +270,11 @@ describe("Git snapshot ingestion", () => {
     const save = vi.fn(async () => {});
     setIndexPersistence({ scheduleSave: vi.fn(), save });
     const commitHash = r.archive({ memories: [memory("mem_retry", "restoredkeyword")] });
+    let restored = false;
     r.intercept(async (id, p) => {
-      if (id === "state::get" && p.scope === KV.memories && p.key === "mem_retry") throw new Error("synthetic index read failure");
+      if (p.scope !== KV.memories || p.key !== "mem_retry") return;
+      if (id === "state::set") restored = true;
+      if (restored && id === "state::get") throw new Error("synthetic index read failure");
     });
     expect(await r.call("mem::snapshot-restore", { commitHash })).toMatchObject({ success: false, error: "synthetic index read failure" });
     expect(getSearchIndex().has("mem_retry")).toBe(false);

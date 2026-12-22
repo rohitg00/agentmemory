@@ -4,7 +4,7 @@ import { VectorIndex } from "../src/state/vector-index.js";
 import { KV } from "../src/state/schema.js";
 import {
   backfillVectorBacklog, getPendingVectorBackfillCount, getSearchIndex,
-  indexRecords, rebuildKeywordIndex, setEmbeddingProvider, setIndexPersistence,
+  indexRecordKeywords, indexRecords, indexVectorJobs, rebuildKeywordIndex, setEmbeddingProvider, setIndexPersistence,
   setPendingVectorBackfillCount, setVectorIndex, vectorIndexAddBatchGuarded,
   vectorIndexAddGuarded, vectorIndexRemove,
 } from "../src/functions/search.js";
@@ -54,6 +54,22 @@ afterEach(() => {
 });
 
 describe("search indexing async write ownership", () => {
+  it("commits imported keywords before deferred vector work and never re-adds a deleted row", async () => {
+    const entered = deferred<void>();
+    const pending = deferred<Float32Array[]>();
+    embedding.embedBatch.mockImplementationOnce(async () => { entered.resolve(); return pending.promise; });
+    const prepared = await indexRecordKeywords([observation("imported", "visiblezebra")], []);
+    expect(getSearchIndex().search("visiblezebra").map((r) => r.obsId)).toEqual(["imported"]);
+    const vectorsPending = indexVectorJobs(prepared.vectorJobs);
+    await entered.promise;
+    getSearchIndex().remove("imported");
+    vectorIndexRemove("imported");
+    pending.resolve([oldVector()]);
+    await vectorsPending;
+    expect(getSearchIndex().has("imported")).toBe(false);
+    expect(vectors.has("imported")).toBe(false);
+  });
+
   it("keeps newer keywords/vectors and deletion while accepting unaffected rows from the same old batch", async () => {
     const entered = deferred<void>();
     const pending = deferred<Float32Array[]>();

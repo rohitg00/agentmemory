@@ -12,6 +12,13 @@ import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
 import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  observationImageOwner,
+  releaseOwnedImageRefs,
+} from "./image-refs.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
 import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
@@ -270,7 +277,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       let deletedSession = false;
       let deletedSummary = false;
       let indexCleaned = false;
-      const { decrementImageRef } = await import("./image-refs.js");
+      const imageScan = createImageReferenceScan(kv);
 
       const recordFailure = (id: string, err: unknown) => {
         logger.warn("Forget failed", {
@@ -329,10 +336,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         indexCleaned = true;
         await unindexObservationSession(kv, obsId).catch(() => {});
         await cleanup(obsId, async () => {
-          if (obs.imageData) await decrementImageRef(kv, sdk, obs.imageData);
-          if (obs.imageRef && obs.imageRef !== obs.imageData) {
-            await decrementImageRef(kv, sdk, obs.imageRef);
-          }
+          await releaseOwnedImageRefs(kv, sdk, observationImageOwner(sessionId, obsId), imageReferencePaths(obs), imageScan);
         });
         return true;
       };
@@ -342,7 +346,11 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         await attempt(memoryId, async () => {
           const mem = await withKeyedLock("mem:remember", async () => {
             const current = await kv.get<Memory>(KV.memories, memoryId);
-            if (current) await kv.delete(KV.memories, memoryId);
+            if (!current) return current;
+            await kv.delete(KV.memories, memoryId);
+            await cleanup(memoryId, async () => {
+              await releaseOwnedImageRefs(kv, sdk, memoryImageOwner(memoryId), imageReferencePaths(current), imageScan);
+            });
             return current;
           });
           if (!mem) {
@@ -356,7 +364,6 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await cleanup(memoryId, async () => {
             await deleteAccessLog(kv, memoryId);
             await deleteFacetsForTargets(kv, [memoryId]);
-            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef);
           });
           return true;
         });

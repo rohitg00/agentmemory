@@ -430,60 +430,94 @@ export async function indexRecords(
   observations: CompressedObservation[],
   memories: Memory[],
 ): Promise<number> {
+  const prepared = await indexRecordKeywords(observations, memories)
+  await indexVectorJobs(prepared.vectorJobs)
+  return prepared.count
+}
+
+export async function indexRecordKeywords(
+  observations: CompressedObservation[],
+  memories: Memory[],
+): Promise<{ count: number; vectorJobs: VectorBackfillJob[] }> {
   const idx = getSearchIndex()
   const vectorEnabled = Boolean(vectorIndex && currentEmbeddingProvider)
-  const batchSize = getRebuildEmbedBatchSize()
-  const revisions = new Map<Memory | CompressedObservation, SearchIndexRevision>()
   let count = 0
+  const vectorJobs: VectorBackfillJob[] = []
   for (const memory of memories) {
     if (memory.isLatest === false || !memory.title || !memory.content) continue
     idx.add(memoryToObservation(memory), "memory", memory.project)
-    if (vectorEnabled) revisions.set(memory, idx.watchRevision(memory.id))
     count++
+    if (vectorEnabled) {
+      let revision: SearchIndexRevision | undefined
+      try {
+        const text = observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts })
+        revision = idx.watchRevision(memory.id)
+        vectorJobs.push({
+          id: memory.id,
+          revision,
+          sessionId: memory.sessionIds?.[0] ?? "memory",
+          text,
+          context: { kind: "memory", logId: memory.id },
+        })
+      } catch (err) {
+        revision?.release()
+        logger.warn("Skipping vector job because embedding text failed", {
+          id: memory.id,
+          kind: "memory",
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
   }
   for (const obs of observations) {
     if (!obs.title || !obs.narrative) continue
     idx.add(obs)
-    if (vectorEnabled) revisions.set(obs, idx.watchRevision(obs.id))
     count++
+    if (vectorEnabled) {
+      let revision: SearchIndexRevision | undefined
+      try {
+        const text = observationEmbedText(obs)
+        revision = idx.watchRevision(obs.id)
+        vectorJobs.push({
+          id: obs.id,
+          revision,
+          sessionId: obs.sessionId,
+          text,
+          context: { kind: "observation", logId: obs.id },
+        })
+      } catch (err) {
+        revision?.release()
+        logger.warn("Skipping vector job because embedding text failed", {
+          id: obs.id,
+          kind: "observation",
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
   }
   if (count > 0) scheduleIndexSave()
+  return { count, vectorJobs }
+}
+
+export async function indexVectorJobs(vectorJobs: VectorBackfillJob[]): Promise<void> {
+  const batchSize = getRebuildEmbedBatchSize()
   const pending: VectorBackfillJob[] = []
   const flush = async (): Promise<void> => {
     if (pending.length === 0) return
     await vectorIndexAddBatchGuarded(pending)
     pending.length = 0
   }
-  const enqueue = async (job: VectorBackfillJob): Promise<void> => {
-    pending.push(job)
-    if (pending.length >= batchSize) await flush()
-  }
   try {
-    for (const memory of memories) {
-      const revision = revisions.get(memory)
-      if (!revision?.isCurrent()) continue
-      await enqueue({
-        id: memory.id, revision,
-        sessionId: memory.sessionIds?.[0] ?? 'memory',
-        text: observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }),
-        context: { kind: "memory", logId: memory.id },
-      })
-    }
-    for (const obs of observations) {
-      const revision = revisions.get(obs)
-      if (!revision?.isCurrent()) continue
-      await enqueue({
-        id: obs.id, revision, sessionId: obs.sessionId,
-        text: observationEmbedText(obs),
-        context: { kind: "observation", logId: obs.id },
-      })
+    for (const job of vectorJobs) {
+      if (job.revision && !job.revision.isCurrent()) continue
+      pending.push(job)
+      if (pending.length >= batchSize) await flush()
     }
     await flush()
-    if (count > 0 && vectorEnabled) scheduleIndexSave()
+    if (vectorJobs.length > 0) scheduleIndexSave()
   } finally {
-    for (const revision of revisions.values()) revision.release()
+    for (const job of vectorJobs) job.revision?.release()
   }
-  return count
 }
 
 export async function findUnindexedObservations(

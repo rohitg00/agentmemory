@@ -18,6 +18,13 @@ import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
+import {
+  createImageReferenceScan,
+  imageReferencePaths,
+  memoryImageOwner,
+  observationImageOwner,
+  releaseImageRef,
+} from "./image-refs.js";
 import { logger } from "../logger.js";
 
 interface EvictionConfig {
@@ -121,7 +128,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::evict", 
     async (data: { dryRun?: boolean }): Promise<EvictionStats> => {
       const dryRun = data?.dryRun ?? false;
-      const { releaseImageRef } = await import("./image-refs.js");
+      const imageScan = createImageReferenceScan(kv);
       let indexCleaned = false;
       const removeObservation = (
         sessionId: string,
@@ -277,8 +284,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 continue;
               }
               await unindexObservationSession(kv, o.id).catch(() => {});
-              if (removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageData);
-              if (removed.imageRef && removed.imageRef !== removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageRef);
+              for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, observationImageOwner(session.id, o.id), imagePath, imageScan);
               await recordAudit(kv, "delete", "mem::evict", [o.id], {
                 resource: "observation",
                 reason: "low_importance_old_observation",
@@ -325,8 +331,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 continue;
               }
               await unindexObservationSession(kv, o.id).catch(() => {});
-              if (removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageData);
-              if (removed.imageRef && removed.imageRef !== removed.imageData) await releaseImageRef(kv, sdk, o.id, removed.imageRef);
+              for (const imagePath of imageReferencePaths(removed)) await releaseImageRef(kv, sdk, observationImageOwner(o.sessionId, o.id), imagePath, imageScan);
               await recordAudit(kv, "delete", "mem::evict", [o.id], {
                 resource: "observation",
                 reason: "project_observation_cap",
@@ -369,7 +374,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 getSearchIndex().remove(mem.id);
                 vectorIndexRemove(mem.id);
                 indexCleaned = true;
-                if (deleted.imageRef) await releaseImageRef(kv, sdk, mem.id, deleted.imageRef);
+                for (const imagePath of imageReferencePaths(deleted)) await releaseImageRef(kv, sdk, memoryImageOwner(mem.id), imagePath, imageScan);
                 await recordAudit(kv, "delete", "mem::evict", [mem.id], {
                   resource: "memory",
                   reason: "expired_memory",
@@ -408,7 +413,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 getSearchIndex().remove(mem.id);
                 vectorIndexRemove(mem.id);
                 indexCleaned = true;
-                if (deleted.imageRef) await releaseImageRef(kv, sdk, mem.id, deleted.imageRef);
+                for (const imagePath of imageReferencePaths(deleted)) await releaseImageRef(kv, sdk, memoryImageOwner(mem.id), imagePath, imageScan);
                 await recordAudit(kv, "delete", "mem::evict", [mem.id], {
                   resource: "memory",
                   reason: "old_non_latest_memory",

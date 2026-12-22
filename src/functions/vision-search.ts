@@ -2,8 +2,10 @@ import type { IIIClient } from "iii-sdk";
 import type { EmbeddingProvider } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
+import { imageRefKey } from "./image-refs.js";
 import { logger } from "../logger.js";
 
 interface StoredEmbedding {
@@ -37,32 +39,44 @@ export function registerVisionSearchFunctions(
       if (!isManagedImagePath(data.imageRef)) {
         return { success: false, error: "imageRef must point to a file under the managed image store" };
       }
-      const refCount = await kv.get<number>(KV.imageRefs, data.imageRef);
+      const imageRef = imageRefKey(data.imageRef);
+      const refCount = await kv.get<number>(KV.imageRefs, imageRef);
       if (!refCount || Number(refCount) < 1) {
         return { success: false, error: "imageRef not registered in mem:image-refs" };
       }
       try {
-        const vec = await imageProvider.embedImage(data.imageRef);
-        const stored: StoredEmbedding = {
-          imageRef: data.imageRef,
-          vector: Array.from(vec),
-          modelName: imageProvider.name,
-          dimensions: imageProvider.dimensions,
-          updatedAt: new Date().toISOString(),
-          sessionId: data.sessionId,
-          observationId: data.observationId,
-        };
-        await kv.set(KV.imageEmbeddings, data.imageRef, stored);
-        await recordAudit(kv, "vision_embed", "mem::vision-embed", [data.imageRef], {
+        const vec = await imageProvider.embedImage(imageRef);
+        const linked = data.sessionId !== undefined || data.observationId !== undefined;
+        const stored = await withKeyedLock(`imgRef:${imageRef}`, async () => {
+          const currentRef = await kv.get<number>(KV.imageRefs, imageRef);
+          if (!currentRef || Number(currentRef) < 1) return null;
+          // A re-embed that names no capture, such as another spelling of the path, keeps the stored one.
+          const previous = linked ? null : await kv.get<StoredEmbedding>(KV.imageEmbeddings, imageRef);
+          const next: StoredEmbedding = {
+            imageRef,
+            vector: Array.from(vec),
+            modelName: imageProvider.name,
+            dimensions: imageProvider.dimensions,
+            updatedAt: new Date().toISOString(),
+            sessionId: data.sessionId ?? previous?.sessionId,
+            observationId: data.observationId ?? previous?.observationId,
+          };
+          await kv.set(KV.imageEmbeddings, imageRef, next);
+          return next;
+        });
+        if (!stored) {
+          return { success: false, error: "imageRef not registered in mem:image-refs" };
+        }
+        await recordAudit(kv, "vision_embed", "mem::vision-embed", [imageRef], {
           modelName: imageProvider.name,
           dimensions: stored.dimensions,
-          sessionId: data.sessionId,
-          observationId: data.observationId,
+          sessionId: stored.sessionId,
+          observationId: stored.observationId,
         });
-        return { success: true, imageRef: data.imageRef, dimensions: stored.dimensions };
+        return { success: true, imageRef, dimensions: stored.dimensions };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        logger.warn("vision-embed failed", { imageRef: data.imageRef, error: msg });
+        logger.warn("vision-embed failed", { imageRef, error: msg });
         return { success: false, error: msg };
       }
     },
@@ -99,11 +113,12 @@ export function registerVisionSearchFunctions(
           if (!isManagedImagePath(data.queryImageRef)) {
             return { success: false, error: "queryImageRef must point to a file under the managed image store" };
           }
-          const refCount = await kv.get<number>(KV.imageRefs, data.queryImageRef);
+          const queryRef = imageRefKey(data.queryImageRef);
+          const refCount = await kv.get<number>(KV.imageRefs, queryRef);
           if (!refCount || Number(refCount) < 1) {
             return { success: false, error: "queryImageRef not registered in mem:image-refs" };
           }
-          queryVec = await imageProvider.embedImage(data.queryImageRef);
+          queryVec = await imageProvider.embedImage(queryRef);
         } else {
           return { success: false, error: "queryText, queryImageRef, or queryImageBase64 required" };
         }

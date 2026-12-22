@@ -13,6 +13,7 @@ import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
 import * as search from "../src/functions/search.js";
+import { VectorIndex } from "../src/state/vector-index.js";
 import type {
   Session,
   CompressedObservation,
@@ -365,9 +366,15 @@ describe("Export/Import Functions", () => {
   it("restores the remaining collections before starting potentially slow embeddings", async () => {
     const lesson = { ...testLesson, content: "Restored lesson" };
     let atIndex: unknown;
-    const checkAtIndex = vi.spyOn(search, "indexRecords").mockImplementationOnce(async () => {
-      atIndex = await kv.get(KV.lessons, lesson.id);
-      return 1;
+    search.setVectorIndex(new VectorIndex());
+    search.setEmbeddingProvider({
+      name: "test",
+      dimensions: 2,
+      embed: async () => new Float32Array([1, 0]),
+      embedBatch: async (texts) => {
+        atIndex = await kv.get(KV.lessons, lesson.id);
+        return texts.map(() => new Float32Array([1, 0]));
+      },
     });
     try {
       await sdk.trigger("mem::import", { strategy: "replace", exportData: {
@@ -376,7 +383,8 @@ describe("Export/Import Functions", () => {
       } });
       expect(atIndex).toEqual(lesson);
     } finally {
-      checkAtIndex.mockRestore();
+      search.setVectorIndex(null);
+      search.setEmbeddingProvider(null);
     }
   });
 

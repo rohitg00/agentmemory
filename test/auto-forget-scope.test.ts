@@ -13,6 +13,7 @@ import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
 import { registerRetentionFunctions } from "../src/functions/retention.js";
 import { deleteImage } from "../src/utils/image-store.js";
 import { getSearchIndex } from "../src/functions/search.js";
+import { memoryImageOwner } from "../src/functions/image-refs.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
 import { singleFlight } from "../src/functions/status.js";
 import { sharesMemoryScope } from "../src/state/memory-utils.js";
@@ -223,6 +224,8 @@ describe("image refs are released only after the memory delete succeeds", () => 
       "mem_img",
       makeMemory({ id: "mem_img", forgetAfter: "2020-01-01T00:00:00Z", imageRef: "/tmp/img.png" }),
     );
+    const { acquireImageRef } = await import("../src/functions/image-refs.js");
+    await acquireImageRef(kv as never, memoryImageOwner("mem_img"), "/tmp/img.png");
     await sdk.trigger("mem::auto-forget", {});
     expect(deleteImage).toHaveBeenCalledWith("/tmp/img.png");
     expect(await kv.get("mem:memories", "mem_img")).toBeNull();
@@ -271,7 +274,7 @@ describe("image refs are released only after the memory delete succeeds", () => 
     expect(getSearchIndex().has("mem_img")).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith(
       "Image reference release failed after delete",
-      expect.objectContaining({ ownerId: "mem_img", imageRef: "/tmp/img.png" }),
+      expect.objectContaining({ ownerId: memoryImageOwner("mem_img"), imageRef: "/tmp/img.png" }),
     );
   });
 
@@ -301,7 +304,45 @@ describe("image refs are released only after the memory delete succeeds", () => 
     expect(getSearchIndex().has("mem_img")).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith(
       "Image reference release failed after delete",
-      expect.objectContaining({ ownerId: "mem_img" }),
+      expect.objectContaining({ ownerId: memoryImageOwner("mem_img") }),
     );
+  });
+
+  it("excludes concurrently deleted expired memories from contradiction superseding", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerAutoForgetFunction(sdk as never, kv as never);
+    const older = makeMemory({
+      id: "mem_older_live",
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+      content: "shared database connection pool sizing rule",
+    });
+    const expired = makeMemory({
+      id: "mem_expired_gone",
+      createdAt: "2026-02-01T00:00:00Z",
+      updatedAt: "2026-02-01T00:00:00Z",
+      forgetAfter: "2020-01-01T00:00:00Z",
+      content: "shared database connection pool sizing rule",
+    });
+    await kv.set("mem:memories", older.id, older);
+    await kv.set("mem:memories", expired.id, expired);
+
+    const baseGet = kv.get;
+    kv.get = async (scope, key) => {
+      if (scope === "mem:memories" && key === expired.id) {
+        await kv.delete("mem:memories", expired.id);
+        return null;
+      }
+      return baseGet(scope, key);
+    };
+
+    const result = (await sdk.trigger("mem::auto-forget", {})) as {
+      ttlExpired: string[];
+      contradictions: unknown[];
+    };
+    expect(result.ttlExpired).toEqual([]);
+    expect(result.contradictions).toEqual([]);
+    expect(await baseGet<Memory>("mem:memories", older.id)).toMatchObject({ isLatest: true });
   });
 });
