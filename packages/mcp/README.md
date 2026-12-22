@@ -40,25 +40,40 @@ Both commands do the same thing.
 
 ## Explore results in the conversation
 
-In a client that renders [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/),
-try asking “Compare the pagination options we discussed” or “What changed
-in the last few sessions?” The personal stdio server attaches a memory
-explorer to `memory_recall`, `memory_smart_search`, `memory_sessions` and,
-when the daemon offers it, `memory_timeline`. In T3 Code, use
-`agentmemory connect t3code` and start a new thread with an Apps-capable provider.
+In T3 Code, use `agentmemory connect t3code` and start a new thread with
+a provider that renders [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/).
+The available views follow the tools enabled on your connection.
+
+| Try asking | In the result |
+| --- | --- |
+| Compare the pagination options we discussed. | Pick two sources, swap sides or filter by a file. |
+| What changed in the last few sessions? | Browse the timeline, commits and file history. |
+| What depends on the order service? | Follow incoming and outgoing edges on the graph page. Related memories show distance and confidence separately. |
+| What patterns and lessons keep coming up? | Filter project frequencies, insights, lessons and facets by category. |
+| What work is blocked? | Inspect ranked actions, priorities, dependencies, signals and checkpoints. |
+| Check the health of my memory store. | Filter diagnostics by status, inspect audit history or check slot capacity. |
+| Which checks are left on the workspace job? | Inspect the current revision, lease deadline and checkpoint progress. |
 
 - Switch between the original order, a timeline and a two-source comparison.
   Filtering works on the returned page. Clients advertising the UI extension
   can also pass `view: "list"`, `"timeline"` or `"compare"` on recall and
   smart search without changing retrieval.
-- **Read full source** requests a compact result through `memory_smart_search`
+- **Read full text** expands a compact result through `memory_smart_search`
   when the host can call tools and the search scope can be preserved.
 - **Use next turn** sends selected source IDs to a host that supports structured
   model context. It does not send the note bodies, start a turn or write a memory.
 
-The app has no external network dependencies. Text-only clients keep the
-same results. Workspace connections and direct HTTP connections do not
-serve the explorer.
+Operations that change state show their reported outcome. A receipt never
+repeats the operation. Exports show inventory counts, not a second copy of
+the records. Workspace views use a separate resource namespace and have no
+personal memory actions. They do not display lease receipts or job instructions.
+These display rules do not change the underlying tool response.
+
+The app is bundled locally with no external requests. Personal stdio clients
+discover the views through tool metadata. Workspace stdio clients must opt in
+to `io.modelcontextprotocol/ui`. Streamable HTTP clients must advertise the
+same capability on each `2026-07-28` request. Older HTTP clients, the plugin
+REST bridge and text-only clients keep their existing text results.
 
 ## Skills over MCP
 

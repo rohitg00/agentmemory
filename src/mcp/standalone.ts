@@ -6,7 +6,7 @@ import { parse, resolve } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
 import { createStdioTransport, JsonRpcError } from "./transport.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
-import { memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
+import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { installCrashHandlers } from "./crash-log.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
@@ -677,29 +677,43 @@ export async function handleToolsList(): Promise<{ tools: unknown[] }> {
   return { tools: fallback };
 }
 
-const capabilities = {
-  tools: { listChanged: false },
-  ...(!workspaceMode && { resources: {}, ...skillCapabilities }),
-};
 let legacySupportsView = false;
 
 async function dispatch(method: string, params: Record<string, unknown>) {
+  if (method === "initialize") legacySupportsView = supportsMemoryApp(params.capabilities);
+  const meta = params._meta as Record<string, unknown> | undefined;
+  const supportsView = meta?.["io.modelcontextprotocol/protocolVersion"] === undefined
+    ? legacySupportsView
+    : supportsMemoryApp(meta["io.modelcontextprotocol/clientCapabilities"]);
+  const extensions = {
+    ...(!workspaceMode && skillCapabilities.extensions),
+    ...(supportsView && { "io.modelcontextprotocol/ui": {} }),
+  };
+  const resources = !workspaceMode || supportsView;
+  const capabilities = {
+    tools: { listChanged: false },
+    ...(resources && { resources: {}, extensions }),
+  };
   if (!workspaceMode) {
     const skill = handleSkillRequest(method, params);
     if (skill) return skill;
-    if (method === "resources/list") return { resources: [...listSkillResources(), memoryApp], ttlMs: 300_000, cacheScope: "public" };
-    if (method === "resources/templates/list") return { resourceTemplates: [], ttlMs: 300_000, cacheScope: "public" };
-    if (method === "resources/read" && params.uri === memoryApp.uri) return readMemoryApp();
-    if (method === "resources/read") throw new JsonRpcError(-32602, "Unknown resource");
+  }
+  if (resources) {
+    if (method === "resources/list") return { resources: workspaceMode ? [] : [...listSkillResources(), memoryApp], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/templates/list") return { resourceTemplates: [appTemplate(workspaceMode)], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/read") {
+      const app = readMemoryApp(params.uri, workspaceMode);
+      if (!app) throw new JsonRpcError(-32602, "Unknown resource");
+      return app;
+    }
   }
   switch (method) {
     case "server/discover":
       return {
         supportedVersions,
-        capabilities, ttlMs: 300_000, cacheScope: "public",
+        capabilities, ttlMs: 0, cacheScope: "private",
       };
     case "initialize": {
-      legacySupportsView = supportsMemoryApp(params.capabilities);
       const requested = params.protocolVersion;
       const protocolVersion =
         typeof requested === "string" &&
@@ -719,12 +733,8 @@ async function dispatch(method: string, params: Record<string, unknown>) {
 
     case "tools/list": {
       const list = await handleToolsList();
-      if (workspaceMode) return list;
-      const meta = params._meta as Record<string, unknown> | undefined;
-      const supportsView = meta?.["io.modelcontextprotocol/protocolVersion"] === undefined
-        ? legacySupportsView
-        : supportsMemoryApp(meta["io.modelcontextprotocol/clientCapabilities"]);
-      return { tools: list.tools.map(tool => withMemoryApp(tool, supportsView)) };
+      if (!resources) return list;
+      return { tools: list.tools.map(tool => withMemoryApp(tool, supportsView, workspaceMode)) };
     }
 
     case "tools/call": {

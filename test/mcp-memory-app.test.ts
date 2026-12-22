@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
 import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { expandedEntry, expansion, filterEntries, pageFor, unpack } from "../src/mcp/app/results.js";
-import { withMemoryApp } from "../src/mcp/memory-app.js";
+import { presenters, present } from "../src/mcp/app/present.js";
+import { readMemoryApp, withMemoryApp } from "../src/mcp/memory-app.js";
 import { getAllTools } from "../src/mcp/tools-registry.js";
 
 const uri = "ui://agentmemory/memory-explorer.html";
@@ -56,17 +57,37 @@ describe("memory explorer over stdio", () => {
     expect(unpack(before.result)).toMatchObject({ format: "full", results: [] });
   });
 
-  it("decorates only the four read tools in a daemon inventory without changing the original definitions", () => {
-    const inventory = getAllTools();
-    const names = inventory.filter(tool => withMemoryApp(tool, true) !== tool).map(tool => tool.name);
-    expect(names.sort()).toEqual(["memory_recall", "memory_sessions", "memory_smart_search", "memory_timeline"]);
-    expect(inventory.every(tool => !("_meta" in tool))).toBe(true);
+  it("binds every known tool to its own result renderer or the shared recall explorer", () => {
+    const inventory = [...getAllTools(), ...getAllTools("workspace")];
+    expect(Object.keys(presenters).sort()).toEqual(inventory.map(tool => tool.name).sort());
+    for (const tool of inventory) {
+      const workspace = tool.name.startsWith("workspace_");
+      const listed = withMemoryApp(tool, true, workspace) as Parameters<typeof getToolUiResourceUri>[0];
+      const url = getToolUiResourceUri(listed);
+      expect(url).toBeDefined();
+      const html = readMemoryApp(url, workspace)?.contents[0].text;
+      expect(html?.includes(`data-tool="${url === uri ? "" : tool.name}"`), tool.name).toBe(true);
+      expect(readMemoryApp(url, !workspace)).toBeUndefined();
+      expect(tool).not.toHaveProperty("_meta");
+      expect(listed.annotations).toEqual(tool.annotations);
+    }
+    expect(withMemoryApp({ name: "memory_unknown" }, true)).toEqual({ name: "memory_unknown" });
+    expect(() => present("__proto__", {}, {})).toThrow();
   });
 
-  it("does not expose personal UI resources in workspace mode", () => {
-    const [, list, read] = run([["initialize", { capabilities }], ["tools/list"], ["resources/read", { uri }]], true);
-    expect(JSON.stringify(list.result)).not.toContain("ui://");
-    expect(read.error.code).toBe(-32601);
+  it("negotiates only the isolated workspace apps and no personal skills", () => {
+    const workspaceUri = "ui://agentmemory-workspace/workspace_search.html";
+    const [, plain, init, list, templates, read, denied, skills] = run([
+      ["initialize"], ["tools/list"], ["initialize", { capabilities }], ["tools/list"],
+      ["resources/templates/list"], ["resources/read", { uri: workspaceUri }], ["resources/read", { uri }], ["skills/list"],
+    ], true);
+    expect(JSON.stringify(plain.result)).not.toContain("ui://");
+    expect(init.result.capabilities.extensions).toEqual({ "io.modelcontextprotocol/ui": {} });
+    expect(list.result.tools.find((t: { name: string }) => t.name === "workspace_search")._meta.ui.resourceUri).toBe(workspaceUri);
+    expect(templates.result.resourceTemplates[0].uriTemplate).toBe("ui://agentmemory-workspace/{tool}.html");
+    expect(read.result.contents[0].text.includes('data-tool="workspace_search"')).toBe(true);
+    expect(denied.error.code).toBe(-32602);
+    expect(skills.error.code).toBe(-32601);
   });
 });
 

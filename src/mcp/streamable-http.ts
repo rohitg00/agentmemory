@@ -4,6 +4,7 @@ import { logger } from "../logger.js";
 import { checkAuth } from "../triggers/api.js";
 import { VERSION } from "../version.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
+import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { READ_ONLY_TOOLS } from "./tools-registry.js";
 import { JsonRpcError } from "./transport.js";
 
@@ -188,15 +189,23 @@ function initializeResult(params: JsonObject, skills = false): JsonObject {
   };
 }
 
-function discoverResult(skills = false): JsonObject {
+function discoverResult(skills = false, apps = false): JsonObject {
+  const extensions = {
+    ...(skills && skillCapabilities.extensions),
+    ...(apps && { "io.modelcontextprotocol/ui": {} }),
+  };
   return {
     supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
-    capabilities: { tools: {}, resources: {}, prompts: {}, ...(skills ? skillCapabilities : {}) },
+    capabilities: { tools: {}, resources: {}, prompts: {}, ...((skills || apps) && { extensions }) },
   };
 }
 
 async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
   const { req, method, params, modern } = call;
+  // HTTP is stateless. Only opt in on requests carrying their own UI capabilities.
+  const apps = modern && isObject(params._meta) && supportsMemoryApp(params._meta[META_CLIENT_CAPABILITIES]);
+  const workspace = apps && deps.isKnownTool("workspace_search");
+  const cache = apps ? PRIVATE_LIVE : PUBLIC_LIST;
   if (deps.skills) {
     const result = handleSkillRequest(method, params);
     if (result) return succeed(result);
@@ -211,15 +220,19 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
 
   switch (method) {
     case "server/discover":
-      return succeed(discoverResult(deps.skills), PUBLIC_LIST);
+      return succeed(discoverResult(deps.skills, apps), cache);
     case "initialize":
       if (modern) break;
       return succeed(initializeResult(params, deps.skills));
     case "ping":
       if (modern) break;
       return succeed({});
-    case "tools/list":
-      return list(deps.rest.listTools);
+    case "tools/list": {
+      const result = await list(deps.rest.listTools);
+      if (!apps || !result.ok || !Array.isArray(result.result.tools)) return result;
+      const tools = result.result.tools.map(tool => withMemoryApp(tool, true, workspace));
+      return succeed({ ...result.result, tools }, PRIVATE_LIVE);
+    }
     case "resources/list":
     case "resources/templates/list": {
       const res = await rest(deps.rest.listResources);
@@ -230,6 +243,7 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const resources = entries.filter(isObject);
       if (method === "resources/list") {
         const concrete = resources.filter((entry) => !isTemplate(entry));
+        if (apps && !workspace) concrete.push(memoryApp);
         if (deps.skills) {
           try {
             concrete.push(...listSkillResources());
@@ -238,12 +252,13 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
             return succeed({ resources: concrete }, PRIVATE_LIVE);
           }
         }
-        return succeed({ resources: concrete }, PUBLIC_LIST);
+        return succeed({ resources: concrete }, cache);
       }
       const resourceTemplates = resources
         .filter(isTemplate)
         .map(({ uri, ...rest }) => ({ ...rest, uriTemplate: uri }));
-      return succeed({ resourceTemplates }, PUBLIC_LIST);
+      if (apps) resourceTemplates.push(appTemplate(workspace));
+      return succeed({ resourceTemplates }, cache);
     }
     case "prompts/list":
       return list(deps.rest.listPrompts);
@@ -267,6 +282,10 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
     case "resources/read": {
       const uri = params["uri"];
       if (typeof uri !== "string" || !uri) return fail(INVALID_PARAMS, "uri is required");
+      if (apps && (uri.startsWith("ui://agentmemory/") || uri.startsWith("ui://agentmemory-workspace/"))) {
+        const resource = readMemoryApp(uri, workspace);
+        return resource ? succeed(resource, PRIVATE_LIVE) : fail(INVALID_PARAMS, "Unknown resource");
+      }
       const res = await rest(deps.rest.readResource, { uri });
       if (isSuccess(res) && isObject(res.body)) return succeed(res.body, PRIVATE_LIVE);
       if (res.status_code !== 404) return restFailure(res);

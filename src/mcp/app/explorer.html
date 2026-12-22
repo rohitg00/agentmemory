@@ -6,7 +6,7 @@
   <title>agentmemory · Memory explorer</title>
   <!-- styles -->
 </head>
-<body>
+<body data-tool="">
 <main>
   <header>
     <svg class="horizon" aria-hidden="true" viewBox="0 0 300 126">
@@ -48,11 +48,13 @@
       <path stroke="var(--bg)" stroke-dasharray="1 3" opacity=".55" d="M44 122h99m-19-6h52m44 8h80m-55-7h43m-32-6h44"/>
     </svg>
     <div class="brand"><span aria-hidden="true"><!-- logo --></span>agentmemory<span id="scope"></span></div>
-    <h2 id="heading">Looking up memories…</h2>
+    <h2 id="heading">Loading result…</h2>
     <p id="count" role="status"></p>
   </header>
+  <dl id="metrics"></dl>
   <div class="toolbar">
     <nav id="controls" aria-label="Result view" hidden>
+      <button id="map" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="2.5"/><circle cx="15" cy="4" r="2.5"/><circle cx="15" cy="16" r="2.5"/><path d="M6 9l7-4M6 11l7 4"/></svg>Map</button>
       <button id="list"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h1m3 0h10M3 10h1m3 0h10M3 16h1m3 0h10"/></svg>List</button>
       <button id="timeline"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>Timeline</button>
       <button id="compare"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/></svg>Compare</button>
@@ -68,6 +70,7 @@
     <input type="search" id="filter" placeholder="Filter by text, file or source ID" aria-label="Filter these results" maxlength="256">
     <button id="clear">Clear</button>
   </div>
+  <div id="groups" role="group" aria-label="Filter by category"></div>
   <p id="notice"></p>
   <p id="message" role="status"></p>
   <section id="results" aria-label="Memory results"></section>

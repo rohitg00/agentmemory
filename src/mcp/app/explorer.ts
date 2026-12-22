@@ -1,23 +1,20 @@
 import { App, applyDocumentTheme } from "@modelcontextprotocol/ext-apps";
 import { VERSION } from "../../version.js";
-import { expandedEntry, expansion, filterEntries, pageFor, unpack, type Entry, type Page, type View } from "./results.js";
+import { expandedEntry, expansion, filterEntries, unpack, type Entry, type Page, type View } from "./results.js";
+import { categories, element, meter, metrics, neighborhood } from "./panels.js";
+import { present } from "./present.js";
 
+const tool = document.body.dataset.tool || "memory_recall";
+const workspace = tool.startsWith("workspace_");
 const app = new App({ name: "agentmemory", version: VERSION }, { availableDisplayModes: ["inline", "fullscreen"] });
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const filter = get<HTMLInputElement>("filter");
 const search = get<HTMLButtonElement>("search");
 const results = get("results");
 const message = get("message");
-const views: View[] = ["list", "timeline", "compare"];
+const views: View[] = ["list", "timeline", "compare", "map"];
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 const timestamps = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = "") {
-  const el = document.createElement(tag);
-  el.className = className;
-  el.textContent = text;
-  return el;
-}
 
 function icon(path: string) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -57,15 +54,20 @@ function describe(entry: Entry, parent: HTMLElement, side?: number) {
   if (entry.clipped) meta.append("Excerpt");
   const title = element("div", "title", entry.title);
   parent.append(meta, title);
+  const progress = meter(entry);
+  if (progress) parent.append(progress);
   return title;
 }
 
-function describeMatches(matches: Entry[], total: number) {
-  if (!matches.length) return total ? `0 of ${total} sources` : "No results returned";
+function describeMatches(matches: Entry[], page: Page) {
+  const { entries: { length: total }, noun = "source" } = page;
+  if (!total) return page.notice || page.metrics?.length ? "" : "No results returned";
+  if (total === 1 && page.noun && !page.graph) return "";
   const count = matches.length < total ? `${matches.length} of ${total}` : `${total}`;
   const times = matches.flatMap(entry => entry.time === undefined ? [] : [entry.time]);
   const range = times.length ? `   ·   ${dates.formatRange(Math.min(...times), Math.max(...times))}` : "";
-  return `${count} ${total === 1 ? "source" : "sources"}${range}`;
+  const plural = noun === "memory" ? "memories" : `${noun}s`;
+  return `${count} ${total === 1 ? noun : plural}${range}`;
 }
 
 let input: Record<string, unknown> | undefined;
@@ -92,6 +94,11 @@ function show(page: Page) {
   const caps = app.getHostCapabilities();
   let view = page.initial;
   let limit = 5;
+  const resetLimit = () => { limit = 5; draw(); };
+  const drawMap = neighborhood(results, page, resetLimit);
+  const byCategory = categories(get("groups"), entries, resetLimit);
+  metrics(get("metrics"), page.metrics);
+  document.body.classList.toggle("compact", entries.length <= 1 && !!page.noun);
   let selected = new Set<Entry>();
   const loading = new Set<Entry>();
   const unavailable = new Set<Entry>();
@@ -166,7 +173,7 @@ function show(page: Page) {
       }
       parent.append(files);
     }
-    if (!entry.source) return;
+    if (workspace || !entry.source) return;
     const actions = element("div", "actions");
     const trace = element("details", "trace");
     const summary = element("summary", "", "Source");
@@ -208,6 +215,12 @@ function show(page: Page) {
   }
 
   function row(entry: Entry) {
+    if (!entry.source && !entry.body && !entry.files.length) {
+      const item = element("div", "record static");
+      item.tabIndex = -1;
+      describe(entry, item);
+      return item;
+    }
     const item = element("details", entry.anchor ? "record pivot" : "record");
     item.dataset.row = String(entries.indexOf(entry));
     const summary = element("summary", "");
@@ -263,20 +276,23 @@ function show(page: Page) {
   }
 
   function draw() {
-    const matches = filterEntries(entries, filter.value);
+    const matches = byCategory(filterEntries(entries, filter.value));
     const timed = matches.filter(item => item.time !== undefined).length;
-    const single = matches.length < 2;
-    const current = single || (view === "timeline" && timed < 2) ? "list" : view;
+    const unavailableViews = { list: false, compare: matches.length < 2, timeline: timed < 2, map: !matches.length };
+    const current = unavailableViews[view] ? "list" : view;
     for (const name of views) {
       const button = get<HTMLButtonElement>(name);
-      button.hidden = name === "timeline" && !entries.some(entry => entry.time !== undefined);
-      button.disabled = (name === "compare" && single) || (name === "timeline" && timed < 2);
+      button.hidden = (name === "map" && !drawMap)
+        || (name === "timeline" && (!!drawMap || !entries.some(entry => entry.time !== undefined)));
+      button.disabled = unavailableViews[name];
       button.setAttribute("aria-pressed", String(name === current));
     }
-    get("count").textContent = describeMatches(matches, entries.length);
+    get("count").textContent = describeMatches(matches, page);
     results.className = current;
     results.replaceChildren();
+    let available = matches.length;
     if (entries.length && !matches.length) results.append(element("p", "empty", "No sources match this filter."));
+    else if (current === "map" && drawMap) available = drawMap(matches, limit);
     else if (current === "compare") compare(matches);
     else {
       if (current === "timeline") matches.sort((a, b) => (b.time ?? -Infinity) - (a.time ?? -Infinity));
@@ -285,7 +301,7 @@ function show(page: Page) {
       results.append(...matches.slice(0, visible).map(row));
       limit = visible;
     }
-    get("more").hidden = current === "compare" || limit >= matches.length;
+    get("more").hidden = current === "compare" || limit >= available;
     updatePins();
   }
 
@@ -293,12 +309,13 @@ function show(page: Page) {
   search.onclick = () => setFilter(get("find").hidden ? "" : undefined);
   get("clear").onclick = () => setFilter();
   filter.onkeydown = event => { if (event.key === "Escape") setFilter(); };
-  filter.oninput = () => { limit = 5; draw(); };
+  filter.oninput = resetLimit;
   get("more").onclick = () => {
     const previous = limit;
     limit += 5;
     draw();
-    results.querySelectorAll<HTMLElement>(".record > summary")[previous]?.focus();
+    const next = results.querySelectorAll<HTMLElement>(".record, .neighbor")[previous];
+    (next?.querySelector("summary") ?? next)?.focus();
   };
   draw();
 }
@@ -309,23 +326,26 @@ function reset(title: string) {
     void shareSources(new Set()).catch(() => { message.textContent = "Could not clear the previous source selection."; });
   }
   get("heading").textContent = title;
+  document.body.classList.remove("compact");
   get("controls").hidden = get("more").hidden = search.hidden = get("find").hidden = true;
-  for (const id of ["scope", "count", "notice", "message", "results"]) get(id).replaceChildren();
+  for (const id of ["scope", "count", "metrics", "groups", "notice", "message", "results"]) get(id).replaceChildren();
 }
 
 app.addEventListener("hostcontextchanged", hostChanged);
 app.addEventListener("toolinput", params => {
-  input = params.arguments;
-  reset("Looking up memories…");
-  if (typeof input?.project === "string") get("scope").textContent = input.project;
+  reset("Loading result…");
+  const args = params.arguments ?? {};
+  const keys = ["project", "agentId", "targetLayer", "cwd", "view", "query", "queryText", "anchor", "startNodeId", "label", "actionId", "sketchId", "dryRun"];
+  input = workspace ? {} : Object.fromEntries(keys.filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
+  if (typeof args.project === "string") get("scope").textContent = args.project;
 });
 app.addEventListener("toolresult", reply => {
-  if (currentPage) reset("Looking up memories…");
+  if (currentPage) reset("Loading result…");
   try {
-    show(pageFor(unpack(reply), input ?? {}));
+    show(present(tool, reply, input ?? {}));
   } catch {
-    reset(reply.isError ? "Memory lookup failed. See the tool response." : "Could not display this result. See the text response.");
+    reset(reply.isError ? "Request failed. See the tool response." : "Could not display this result. See the text response.");
   }
 });
-app.addEventListener("toolcancelled", () => reset("Memory lookup cancelled."));
+app.addEventListener("toolcancelled", () => reset("Request cancelled."));
 app.connect().then(hostChanged).catch(() => reset("Could not connect. See the text response."));

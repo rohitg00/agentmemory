@@ -24,7 +24,7 @@ body, h2, p { margin: 0 }
 [hidden] { display: none !important }
 .actions:empty, #notice:empty { display: none }
 #message:empty, #count:empty { padding: 0; margin: 0 }
-main { max-width: 1000px; margin: auto; background: var(--surface) }
+main { position: relative; max-width: 1000px; margin: auto; background: var(--surface) }
 button, input, select { font: inherit; color: inherit; border: 0; padding: 0; background: none }
 button, select, summary { cursor: pointer; touch-action: manipulation }
 button, .trace > summary {
@@ -77,8 +77,8 @@ h2 { font-weight: 560; color: var(--ink); font-size: clamp(21px, 4vw, 29px); let
 #count { margin-top: 6px; font-size: 13px; color: var(--muted); white-space: pre-wrap; font-variant-numeric: tabular-nums }
 .toolbar, nav, #find, .actions, .meta { display: flex; align-items: center }
 .toolbar { padding: 0 var(--pad); gap: 6px; border-bottom: 1px solid var(--line); min-height: 46px }
-.toolbar:has(nav[hidden]) { min-height: 0; position: relative; border: 0 }
-.toolbar:has(nav[hidden]) #expand { position: absolute; right: 13px; bottom: 8px; background: var(--surface); color: var(--ink) }
+.toolbar:has(nav[hidden]) { min-height: 0; border: 0 }
+.toolbar:has(nav[hidden]) #expand { position: absolute; right: 18px; top: 8px; background: var(--surface); color: var(--ink) }
 nav { gap: clamp(14px, 3.5vw, 28px); margin-right: auto }
 nav button { min-height: 46px; position: relative; border-radius: 0; color: var(--muted); font-size: 14px }
 nav button[aria-pressed="true"] { box-shadow: inset 0 -2px var(--orange); color: var(--ink); font-weight: 570 }
@@ -140,7 +140,7 @@ summary::-webkit-details-marker { display: none }
 .record > summary { position: relative; padding-right: 25px }
 .record > summary::after { top: 50%; margin-top: -6px }
 .record[open] > summary::after { transform: rotate(225deg); margin-top: -2px }
-.record:not([open]) .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+details.record:not([open]) .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
 .record .pin { margin-left: 0 }
 .record .actions { padding-top: 12px }
 .list .record > summary::before {
@@ -158,6 +158,50 @@ summary::-webkit-details-marker { display: none }
 .timeline .record > summary::before { content: ""; position: absolute; left: -27px; top: 4px; width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--muted); background: var(--surface) }
 .timeline .record[open] > summary::before, .timeline .pivot > summary::before { background: var(--orange); border-color: var(--orange); box-shadow: 0 0 0 4px var(--wash) }
 .anchor { color: var(--accent) }
+.compact header { padding: 13px 53px 13px var(--pad) }
+.compact .brand { padding: 0 }
+.compact .horizon, #metrics:empty, #groups:empty { display: none }
+.compact h2 { margin-top: 6px; font-size: 19px; letter-spacing: -.025em }
+.compact .record, .list .static { padding-left: var(--pad) }
+.compact .record > summary::before { display: none }
+.timeline .static::after {
+  content: ""; position: absolute; top: 20px; left: var(--pad);
+  width: 9px; height: 9px; border-radius: 50%; background: var(--surface); border: 1px solid var(--muted);
+}
+#metrics {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(128px, 50%), 1fr));
+  margin: 0; background: var(--line); gap: 1px; border-bottom: 1px solid var(--line);
+}
+#metrics > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; padding: 11px var(--pad); background: var(--surface) }
+#metrics dt { font-size: 12px; color: var(--muted) }
+#metrics dd { font-size: 22px; line-height: 1.35; margin: 0; font-weight: 550; letter-spacing: -.035em; color: var(--ink); font-variant-numeric: tabular-nums }
+#groups { display: flex; gap: 6px; padding: 10px var(--pad); flex-wrap: wrap; border-bottom: 1px solid var(--line) }
+#groups button { padding: 4px 10px; color: var(--muted); font-size: 12px; min-height: 32px }
+#groups button span { font: 11px var(--mono) }
+#groups button[aria-pressed="true"] { background: var(--wash); color: var(--accent) }
+#groups select { background-color: var(--bg); padding: 7px; max-width: 100%; border-radius: 6px; border: 1px solid var(--line) }
+.meter { display: flex; align-items: center; gap: 12px; margin-top: 8px; font: 11px var(--mono); color: var(--muted) }
+.meter progress { appearance: none; flex: 1; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: var(--sunk) }
+.meter progress::-webkit-progress-bar { background: var(--sunk) }
+.meter progress::-webkit-progress-value { background: var(--orange) }
+.meter progress::-moz-progress-bar { background: var(--orange) }
+.map {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: center;
+  gap: 46px; padding: var(--pad);
+  background: radial-gradient(var(--rule) .65px, transparent .9px) 0 0 / 10px 10px var(--bg);
+}
+.node { position: relative; padding: 13px; background: var(--surface); border: 1px solid var(--orange); border-radius: 10px }
+.node select { display: block; max-width: 100%; width: 100%; color: var(--ink); font-size: 16px; font-weight: 560; padding-block: 5px; text-overflow: ellipsis }
+.branches { position: relative; display: grid; gap: 10px; border-left: 1px solid var(--rule); padding-left: 21px }
+.branches::before, .neighbor::before { position: absolute; background: var(--rule); content: ""; height: 1px; top: 50%; left: -22px; width: 22px }
+.branches::before { left: -47px; width: 47px; background: var(--orange) }
+.neighbor {
+  position: relative; background: var(--surface); border: 1px solid var(--line); padding: 10px 13px;
+  flex-direction: column; align-items: start; text-align: left; gap: 2px;
+}
+.neighbor:focus-visible, .neighbor:hover { border-color: var(--orange) }
+.relation { color: var(--accent); font: 12px var(--mono) }
+.peer { color: var(--ink); font-size: 14px }
 #more { border-top: 1px solid var(--line); border-radius: 0; width: 100%; min-height: 44px; color: var(--accent) }
 @media (hover: hover) {
   button:not(:disabled):hover, summary:hover .title, .trace summary:hover, .picker:hover { color: var(--accent) }
@@ -169,6 +213,12 @@ summary::-webkit-details-marker { display: none }
   .horizon { top: 0; width: min(37%, 150px); mask-image: linear-gradient(to right, transparent, black 40%), linear-gradient(to top, transparent, black 28%); mask-composite: intersect }
   h2 { margin-top: 21px }
   .compare { grid-template-columns: 1fr }
+  .map { grid-template-columns: 1fr; gap: 0 }
+  .branches { margin-left: 16px; padding-top: 12px }
+  .branches::before { display: none }
+  #metrics { grid-template-columns: repeat(auto-fit, minmax(42%, 1fr)) }
+  #metrics > div:only-child { grid-column: 1 / -1 }
+  #groups select { font-size: 16px }
   article + article { border-left: 0; border-top: 1px solid var(--line) }
   .swap { top: 10px; left: auto; right: var(--pad); transform: rotate(90deg) }
   article:first-child .meta { padding-right: 38px }

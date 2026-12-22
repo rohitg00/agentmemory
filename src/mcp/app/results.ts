@@ -1,5 +1,5 @@
-export type View = "list" | "timeline" | "compare";
-type Fields = Record<string, unknown>;
+export type View = "list" | "timeline" | "compare" | "map";
+export type Fields = Record<string, unknown>;
 type Source = { obsId: string; sessionId?: string } | { sessionId: string } | { lessonId: string };
 
 export interface Entry {
@@ -14,6 +14,8 @@ export interface Entry {
   anchor?: boolean;
   expandable?: boolean;
   excerpt?: string[];
+  group?: string;
+  meter?: { value: number; max: number };
 }
 
 export interface Page {
@@ -21,24 +23,41 @@ export interface Page {
   heading: string;
   notice: string;
   initial: View;
+  noun?: string;
+  metrics?: { label: string; value: number | string }[];
+  graph?: { focus: number; links: { from: number; to: number; relation: string }[] };
 }
 
-function fields(value: unknown): Fields {
+export type Presenter = (data: Fields, input: Fields) => Page;
+
+export function fields(value: unknown): Fields {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
 }
 
-function text(...values: unknown[]): string {
+export function text(...values: unknown[]): string {
   for (const value of values) if (typeof value === "string" && value.trim()) return value;
   return "";
 }
 
-function strings(value: unknown): string[] {
+export function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter(item => typeof item === "string" && item.trim()) : [];
 }
 
-function time(value: unknown) {
-  const ms = Date.parse(text(value));
+export function time(value: unknown) {
+  const ms = typeof value === "number" ? new Date(value).getTime() : Date.parse(text(value));
   return Number.isFinite(ms) ? ms : undefined;
+}
+
+export function rows(value: unknown): Fields[] {
+  return Array.isArray(value) ? value.map(fields).filter(row => Object.keys(row).length > 0) : [];
+}
+
+export function entry(title: string, label: string, extra: Partial<Entry> = {}): Entry {
+  return { title, label, body: "", files: [], ...extra };
+}
+
+export function page(heading: string, entries: Entry[], options: Partial<Page> = {}): Page {
+  return { heading, entries: entries.filter(item => item.title), initial: "list", notice: "", ...options };
 }
 
 function result(raw: unknown): Entry {
@@ -63,7 +82,7 @@ function result(raw: unknown): Entry {
   };
 }
 
-function session(raw: unknown): Entry {
+export function session(raw: unknown): Entry {
   const row = fields(raw);
   const summary = fields(row.summary);
   const sessionId = text(row.id);
@@ -97,11 +116,16 @@ function citation(raw: unknown): Entry {
   return { ...entry, label: "Evidence", title: quotes[0] ?? "", body: quotes.slice(1).join("\n…\n") };
 }
 
-export function unpack(reply: { isError?: boolean; structuredContent?: unknown; content?: unknown }): Fields {
-  if (reply.isError) throw new Error("Tool failed");
+export interface ToolReply { isError?: boolean; structuredContent?: unknown; content?: unknown }
+
+export function unpack(reply: ToolReply, tool = ""): Fields {
+  if (reply.isError && tool !== "memory_reflect") throw new Error("Tool failed");
   if (reply.structuredContent) return fields(reply.structuredContent);
   const block = Array.isArray(reply.content) && reply.content.find(item => item?.type === "text");
-  return fields(JSON.parse(text(block?.text)));
+  const raw = text(block?.text);
+  if (tool === "memory_file_history" || raw.startsWith("Team memory not enabled")) return { plainText: raw };
+  const parsed = JSON.parse(raw);
+  return Array.isArray(parsed) ? { items: parsed } : fields(parsed);
 }
 
 export function pageFor(data: Fields, input: Fields): Page {
@@ -162,7 +186,7 @@ export function expansion(entry: Entry, input: Fields) {
 export function filterEntries(entries: Entry[], filter: string): Entry[] {
   const term = filter.trim().toLowerCase();
   return entries.filter(item => !term ||
-    [item.title, item.label, item.body, ...item.files, ...Object.values(item.source ?? {}), ...item.excerpt ?? []]
+    [item.title, item.label, item.group ?? "", item.body, ...item.files, ...Object.values(item.source ?? {}), ...(item.excerpt ?? [])]
       .some(value => value.toLowerCase().includes(term)));
 }
 
