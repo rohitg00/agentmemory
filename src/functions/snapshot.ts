@@ -22,9 +22,11 @@ import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { imageRefsOf, incrementImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
@@ -93,6 +95,19 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows): Promise<void> 
       if (!Object.hasOwn(rows, key)) await kv.delete(scope, key);
     }
     for (const [key, value] of Object.entries(rows)) await kv.set(scope, key, value);
+  }
+}
+
+// A record that a merge adds counts for its images again, or the image cleanup
+// could delete them, and their saved vectors make them searchable. Counting comes
+// before the record is written, so an interrupted merge can only count too much.
+async function claimImages(kv: StateKV, scope: string, record: Memory | CompressedObservation, vectors: Record<string, unknown>): Promise<void> {
+  const images = [...imageRefsOf(record)].filter((ref) => isManagedImagePath(ref) && existsSync(ref));
+  if (images.length === 0) return;
+  const counted = imageRefsOf(await kv.get<Memory | CompressedObservation>(scope, record.id));
+  for (const ref of images) {
+    if (!counted.has(ref)) await incrementImageRef(kv, ref);
+    if (vectors[ref] && !await kv.get(KV.imageEmbeddings, ref)) await kv.set(KV.imageEmbeddings, ref, vectors[ref]);
   }
 }
 
@@ -343,6 +358,7 @@ export function registerSnapshotFunction(
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
+        const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};
         let restoreError: unknown;
         try {
           if (archive.sessions) {
@@ -363,6 +379,7 @@ export function registerSnapshotFunction(
             }
           }
           for (const memory of archive.memories ?? []) {
+            await claimImages(kv, KV.memories, memory, imageVectors);
             await kv.set(KV.memories, memory.id, memory);
             getSearchIndex().remove(memory.id);
             vectorIndexRemove(memory.id);
@@ -371,6 +388,7 @@ export function registerSnapshotFunction(
           for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
             await withKeyedLock(`obs:${sessionId}`, async () => {
               for (const observation of observations) {
+                await claimImages(kv, KV.observations(sessionId), observation, imageVectors);
                 await kv.set(KV.observations(sessionId), observation.id, observation);
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);

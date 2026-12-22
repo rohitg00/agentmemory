@@ -5,6 +5,11 @@ import { deleteImage, touchImage } from "../utils/image-store.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
 
+/** The images that a record counts for, and that deleting it releases. */
+export function imageRefsOf(record: { imageData?: string; imageRef?: string } | null | undefined): Set<string> {
+  return new Set([record?.imageData, record?.imageRef].filter((ref): ref is string => typeof ref === "string" && ref.length > 0));
+}
+
 export async function getImageRefCount(kv: StateKV, filePath: string): Promise<number> {
   const count = await kv.get<number>(KV.imageRefs, filePath);
   return count ? Number(count) : 0;

@@ -16,7 +16,7 @@ With `SNAPSHOT_ENABLED=true`, `POST /agentmemory/snapshot/create` commits the st
 
 `POST /agentmemory/snapshot/restore` takes a `commitHash` and a `mode`:
 
-- `merge` is the default. It writes the snapshot's sessions, observations, memories, access logs and graph over the current store and keeps everything made since.
+- `merge` is the default. It writes the snapshot's sessions, observations, memories, access logs and graph over the current store and keeps everything made since. Images of the restored records are searchable again if their files are still on disk.
 - `replace` returns the store to the snapshot and deletes records made since. It first commits the current state, checks that this commit can be restored, and returns it as `previousCommit`, so you can go back. Images captured since stay on disk for that until the image store needs the space. It refuses a snapshot from a version that did not save every store, a snapshot whose record counts do not match, and a store with a session that captured something in the last ten minutes. Pass `"force": true` to replace the store while a session is active.
 
 ### Workspace recovery

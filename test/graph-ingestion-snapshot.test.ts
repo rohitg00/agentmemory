@@ -2,12 +2,14 @@ import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
+import { incrementImageRef } from "../src/functions/image-refs.js";
 import { readIndexedEntity } from "../src/functions/graph-index-temporal.js";
 import { registerRoutinesFunction } from "../src/functions/routines.js";
 import { registerVisionSearchFunctions } from "../src/functions/vision-search.js";
+import { IMAGES_DIR, saveImageToDisk } from "../src/utils/image-store.js";
 import { getSearchIndex, indexRecords, setEmbeddingProvider, setIndexPersistence, setVectorIndex } from "../src/functions/search.js";
 import { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
@@ -15,6 +17,17 @@ import { SearchIndex } from "../src/state/search-index.js";
 import { VectorIndex } from "../src/state/vector-index.js";
 import { setGraphGenerationListener } from "../src/state/graph-generation.js";
 import type { CompressedObservation, GraphEdge, GraphNode, Memory } from "../src/types.js";
+
+// The image store lives in the home directory, which is read when it is imported.
+const home = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "am-snapshot-home-"));
+  process.env.HOME = process.env.USERPROFILE = dir;
+  return dir;
+});
+afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
@@ -299,6 +312,7 @@ describe("Git snapshot ingestion", () => {
   });
 
   describe("replace mode", () => {
+    const clip = { name: "clip", dimensions: 2, embed: async () => new Float32Array([1, 0]), embedImage: async () => new Float32Array([1, 0]) };
     const at = new Date(Date.now() - 3_600_000).toISOString();
     const seed = async (kv: StateKV) => {
       await kv.set(KV.sessions, "session", { id: "session", project: "p", cwd: "/p", startedAt: at, status: "completed", observationCount: 1 });
@@ -365,9 +379,7 @@ describe("Git snapshot ingestion", () => {
       const r = await setup();
       await seed(r.kv);
       registerRoutinesFunction(r.sdk as never, r.kv);
-      registerVisionSearchFunctions(r.sdk as never, r.kv, {
-        name: "clip", dimensions: 2, embed: async () => new Float32Array([1, 0]), embedImage: async () => new Float32Array([1, 0]),
-      } as never);
+      registerVisionSearchFunctions(r.sdk as never, r.kv, clip as never);
       const image = (id: string) => ({ imageRef: `${id}.png`, vector: [1, 0], modelName: "clip", dimensions: 2, updatedAt: at, sessionId: "session", observationId: id });
       const images = async () => (await r.call("mem::vision-search", { queryText: "x" })).results.map((row: { observationId: string }) => row.observationId);
       const history = async () => {
@@ -400,6 +412,36 @@ describe("Git snapshot ingestion", () => {
       expect(await r.call("mem::routine-status", { runId: after.run.id })).toMatchObject({ success: true });
       expect(await history()).toEqual(["old"]);
       expect((await images()).sort()).toEqual(["obs-new", "obs-old"]);
+    });
+
+    it("makes images searchable again when the undo commit is merged instead", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      registerVisionSearchFunctions(r.sdk as never, r.kv, clip as never);
+      expect(IMAGES_DIR.startsWith(home)).toBe(true);
+      const capture = async (id: string, text: string) => {
+        const { filePath } = await saveImageToDisk(Buffer.from(text).toString("base64"));
+        await r.kv.set(KV.observations("session"), id, { ...observation(id, id), imageData: filePath, imageRef: filePath });
+        await incrementImageRef(r.kv, filePath);
+        await r.call("mem::vision-embed", { imageRef: filePath, sessionId: "session", observationId: id });
+        return filePath;
+      };
+      const found = async () => (await r.call("mem::vision-search", { queryText: "x" })).results.map((row: { observationId: string }) => row.observationId).sort();
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const lost = await capture("obs-lost", "lost");
+      const shared = await capture("obs-shared", "shared");
+      const gone = await capture("obs-gone", "gone");
+      const { previousCommit } = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(await found()).toEqual([]);
+      await capture("obs-newer", "shared");
+      rmSync(gone);
+
+      for (let merges = 0; merges < 2; merges++) {
+        expect(await r.call("mem::snapshot-restore", { commitHash: previousCommit })).toMatchObject({ success: true, mode: "merge" });
+        expect(await found()).toEqual(["obs-lost", "obs-newer"]);
+        expect(await r.call("mem::vision-search", { queryImageRef: lost })).toMatchObject({ success: true });
+        expect(await Promise.all([lost, shared, gone].map((ref) => r.kv.get(KV.imageRefs, ref)))).toEqual([1, 2, null]);
+      }
     });
 
     it("refuses a snapshot that lost some of its keyed records", async () => {
