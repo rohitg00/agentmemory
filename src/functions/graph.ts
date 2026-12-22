@@ -24,6 +24,191 @@ import { logger } from "../logger.js";
 import { scrubRecord } from "./privacy.js";
 const DEFAULT_GRAPH_QUERY_LIMIT = 500;
 
+// One LLM extraction call must stay bounded no matter how long the
+// session was: cap each batch by observation count (matching the
+// api::graph-build default) and by prompt bytes, then run batches
+// sequentially so no observation is silently dropped.
+export const GRAPH_EXTRACT_MAX_OBSERVATIONS_PER_BATCH = 25;
+export const GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH = 24 * 1024;
+
+type GraphPromptObservation = {
+  id?: string;
+  title: string;
+  narrative: string;
+  // Imported observations may lack these lists entirely; the prompt
+  // renderer and heuristic extractor both treat a missing list as
+  // empty, and batching must do the same instead of throwing.
+  concepts?: string[];
+  files?: string[];
+  type: string;
+};
+
+type NormalizedGraphPromptObservation = {
+  id?: string;
+  title: string;
+  narrative: string;
+  concepts: string[];
+  files: string[];
+  type: string;
+};
+
+function normalizeGraphPromptObservation(
+  observation: GraphPromptObservation,
+): NormalizedGraphPromptObservation {
+  return {
+    id: observation.id,
+    title: observation.title ?? "",
+    narrative: observation.narrative ?? "",
+    concepts: [...(observation.concepts ?? [])],
+    files: [...(observation.files ?? [])],
+    type: observation.type ?? "",
+  };
+}
+
+// Measure the prompt exactly as it will be sent: prefix, per-item
+// numbering/labels, array and batch separators, and the optional
+// no-think suffix are all inside the byte budget.
+function renderedGraphPromptBytes(
+  batch: NormalizedGraphPromptObservation[],
+): number {
+  return Buffer.byteLength(buildGraphExtractionPrompt(batch), "utf8");
+}
+
+// Longest prefix of `value` whose UTF-8 encoding fits `maxBytes`,
+// never splitting a character.
+function truncateUtf8(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
+  let bytes = 0;
+  let end = 0;
+  for (const char of value) {
+    const charBytes = Buffer.byteLength(char, "utf8");
+    if (bytes + charBytes > maxBytes) break;
+    bytes += charBytes;
+    end += char.length;
+  }
+  return value.slice(0, end);
+}
+
+// Longest prefix of `list` for which `fits` holds. Rendered size is
+// monotonic in prefix length, so binary search is exact.
+function longestFittingPrefix(
+  list: string[],
+  fits: (prefix: string[]) => boolean,
+): string[] {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(list.slice(0, mid))) lo = mid;
+    else hi = mid - 1;
+  }
+  return list.slice(0, lo);
+}
+
+// Shrink one oversized observation's prompt copy until its rendered
+// single-item prompt fits the cap: narrative first (UTF-8 aware),
+// then trailing concepts/files, then title/type as a last resort so
+// no single item can ever exceed the cap.
+function fitGraphPromptObservation(
+  item: NormalizedGraphPromptObservation,
+): NormalizedGraphPromptObservation {
+  const cap = GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH;
+  const fits = (candidate: NormalizedGraphPromptObservation): boolean =>
+    renderedGraphPromptBytes([candidate]) <= cap;
+  if (fits(item)) return item;
+
+  const narrativeBudget =
+    cap - renderedGraphPromptBytes([{ ...item, narrative: "" }]);
+  let fitted: NormalizedGraphPromptObservation = {
+    ...item,
+    narrative: truncateUtf8(item.narrative, Math.max(0, narrativeBudget)),
+  };
+  if (fits(fitted)) return fitted;
+
+  // Metadata alone exceeds the cap. Drop trailing files/concepts,
+  // keeping as much of each list as fits.
+  fitted = { ...fitted, narrative: "" };
+  const originalFiles = fitted.files;
+  if (fits({ ...fitted, files: [] })) {
+    fitted = {
+      ...fitted,
+      files: longestFittingPrefix(originalFiles, (files) =>
+        fits({ ...fitted, files }),
+      ),
+    };
+  } else {
+    fitted = { ...fitted, files: [] };
+    fitted = {
+      ...fitted,
+      concepts: longestFittingPrefix(fitted.concepts, (concepts) =>
+        fits({ ...fitted, concepts }),
+      ),
+    };
+    fitted = {
+      ...fitted,
+      files: longestFittingPrefix(originalFiles, (files) =>
+        fits({ ...fitted, files }),
+      ),
+    };
+  }
+
+  if (!fits(fitted)) {
+    const titleBudget =
+      cap - renderedGraphPromptBytes([{ ...fitted, title: "" }]);
+    fitted = {
+      ...fitted,
+      title: truncateUtf8(fitted.title, Math.max(0, titleBudget)),
+    };
+  }
+  if (!fits(fitted)) {
+    const typeBudget =
+      cap - renderedGraphPromptBytes([{ ...fitted, type: "" }]);
+    fitted = {
+      ...fitted,
+      type: truncateUtf8(fitted.type, Math.max(0, typeBudget)),
+    };
+  }
+  if (!fits(fitted)) {
+    fitted = { ...fitted, title: "", concepts: [], files: [], type: "" };
+  }
+
+  // Restore as much narrative as the bounded metadata leaves room for.
+  const remainingBudget =
+    cap - renderedGraphPromptBytes([{ ...fitted, narrative: "" }]);
+  return {
+    ...fitted,
+    narrative: truncateUtf8(item.narrative, Math.max(0, remainingBudget)),
+  };
+}
+
+export function batchGraphExtractionObservations(
+  observations: GraphPromptObservation[],
+): NormalizedGraphPromptObservation[][] {
+  const batches: NormalizedGraphPromptObservation[][] = [];
+  let batch: NormalizedGraphPromptObservation[] = [];
+  for (const observation of observations) {
+    // A single oversized observation still gets one bounded call:
+    // only its prompt copy is shrunk, and its id rides along so the
+    // parser can cite exactly the observations in each batch.
+    const item = fitGraphPromptObservation(
+      normalizeGraphPromptObservation(observation),
+    );
+    if (
+      batch.length > 0 &&
+      (batch.length >= GRAPH_EXTRACT_MAX_OBSERVATIONS_PER_BATCH ||
+        renderedGraphPromptBytes([...batch, item]) >
+          GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH)
+    ) {
+      batches.push(batch);
+      batch = [];
+    }
+    batch.push(item);
+  }
+  if (batch.length > 0) batches.push(batch);
+  return batches;
+}
+
 const SNAPSHOT_TOP_NODES = DEFAULT_GRAPH_QUERY_LIMIT;
 const SNAPSHOT_KEY = "current";
 
@@ -738,35 +923,67 @@ export function registerGraphFunction(
 
       const llmEnabled =
         isGraphExtractionEnabled() && !provider.name.includes("noop");
+      // Failure is tracked with a flag, not the message text: an
+      // empty error message is still a failure, and it must not
+      // mask a later batch's error message.
+      let llmFailed = false;
       let llmError: string | undefined;
+      let llmBatches = 0;
       if (llmEnabled) {
-        const prompt = buildGraphExtractionPrompt(
+        const batches = batchGraphExtractionObservations(
           data.observations.map((o) => ({
+            id: o.id,
             title: o.title,
             narrative: o.narrative,
-            concepts: o.concepts,
-            files: o.files,
+            concepts: o.concepts ?? [],
+            files: o.files ?? [],
             type: o.type,
           })),
         );
-        try {
-          const response = await provider.compress(
-            GRAPH_EXTRACTION_SYSTEM,
-            prompt,
-          );
-          const parsed = parseGraphXml(response, obsIds);
-          nodes = nodes.concat(parsed.nodes);
-          edges = edges.concat(parsed.edges);
-        } catch (err) {
-          llmError = err instanceof Error ? err.message : String(err);
-          logger.error("LLM graph extraction failed", { error: llmError });
+        llmBatches = batches.length;
+        for (const batch of batches) {
+          try {
+            const response = await provider.compress(
+              GRAPH_EXTRACTION_SYSTEM,
+              buildGraphExtractionPrompt(batch),
+            );
+            // Provenance is per batch: cite only the observations
+            // this call actually saw. Request-wide obsIds are kept
+            // for the audit record below.
+            const parsed = parseGraphXml(
+              response,
+              batch
+                .map((o) => o.id)
+                .filter((id): id is string => Boolean(id)),
+            );
+            nodes = nodes.concat(parsed.nodes);
+            edges = edges.concat(parsed.edges);
+          } catch (err) {
+            // Keep going: later batches may succeed, and the caller
+            // is told the LLM pass was not fully successful below.
+            llmFailed = true;
+            const msg = err instanceof Error ? err.message : String(err);
+            if (!llmError && msg) llmError = msg;
+            logger.error("LLM graph extraction failed", { error: msg });
+          }
         }
       }
+      const llmVerdict = {
+        llm: llmEnabled && !llmFailed,
+        ...(llmFailed
+          ? { llmFailed: llmError ?? "LLM extraction failed" }
+          : {}),
+        llmBatches,
+      };
 
       if (nodes.length === 0 && edges.length === 0) {
-        return llmError
-          ? { success: false, error: llmError }
-          : { success: true, nodesAdded: 0, edgesAdded: 0 };
+        return llmFailed
+          ? {
+              success: false,
+              error: llmError ?? "LLM extraction failed",
+              ...llmVerdict,
+            }
+          : { success: true, nodesAdded: 0, edgesAdded: 0, ...llmVerdict };
       }
 
       try {
@@ -786,12 +1003,13 @@ export function registerGraphFunction(
           edges: edges.length,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
-          llm: llmEnabled && !llmError,
+          llm: llmEnabled && !llmFailed,
         });
         return {
           success: true,
           nodesAdded: nodes.length,
           edgesAdded: edges.length,
+          ...llmVerdict,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

@@ -6,7 +6,12 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { registerGraphFunction } from "../src/functions/graph.js";
+import {
+  batchGraphExtractionObservations,
+  GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH,
+  registerGraphFunction,
+} from "../src/functions/graph.js";
+import { buildGraphExtractionPrompt } from "../src/prompts/graph-extraction.js";
 import { pinGraphState } from "../src/state/graph-generation.js";
 import type {
   CompressedObservation,
@@ -199,6 +204,243 @@ describe("Graph Functions", () => {
     expect(result.nodesByType.file).toBe(1);
     expect(result.nodesByType.function).toBe(1);
     expect(result.edgesByType.uses).toBe(1);
+  });
+
+  it("graph-extract batches a long session instead of one unbounded LLM prompt", async () => {
+    const observations = Array.from({ length: 60 }, (_, i) => ({
+      ...testObs,
+      id: `obs_${i}`,
+      title: `Edit file ${i}`,
+      narrative: "x".repeat(2_000),
+    }));
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations,
+    })) as { success: boolean; llm: boolean; llmBatches: number };
+
+    expect(result.success).toBe(true);
+    expect(result.llm).toBe(true);
+    expect(result.llmBatches).toBeGreaterThan(1);
+    expect(mockProvider.compress.mock.calls.length).toBe(result.llmBatches);
+    for (const [, prompt] of mockProvider.compress.mock.calls) {
+      expect(Buffer.byteLength(prompt as string, "utf8")).toBeLessThanOrEqual(
+        GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH,
+      );
+    }
+  });
+
+  it("graph-extract reports llmFailed instead of plain success when the LLM call fails", async () => {
+    mockProvider.compress.mockRejectedValueOnce(
+      new Error("context length exceeded"),
+    );
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [{ ...testObs, concepts: ["auth"], files: ["src/a.ts"] }],
+    })) as { success: boolean; llm: boolean; llmFailed?: string };
+
+    // Heuristic nodes still persist, but the verdict is explicit.
+    expect(result.success).toBe(true);
+    expect(result.llm).toBe(false);
+    expect(result.llmFailed).toContain("context length exceeded");
+  });
+
+  it("batchGraphExtractionObservations caps count and bytes and truncates one oversized narrative", () => {
+    const make = (narrative: string) => ({
+      title: "t",
+      narrative,
+      concepts: [] as string[],
+      files: [] as string[],
+      type: "file_edit",
+    });
+    expect(
+      batchGraphExtractionObservations(
+        Array.from({ length: 60 }, () => make("small")),
+      ).map((b) => b.length),
+    ).toEqual([25, 25, 10]);
+    const oversized = batchGraphExtractionObservations([
+      make("y".repeat(100_000)),
+    ]);
+    expect(oversized).toHaveLength(1);
+    expect(oversized[0][0].narrative.length).toBeLessThan(25 * 1024);
+    expect(
+      Buffer.byteLength(buildGraphExtractionPrompt(oversized[0]), "utf8"),
+    ).toBeLessThanOrEqual(GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH);
+  });
+
+  it("batchGraphExtractionObservations keeps the rendered prompt within the byte cap", () => {
+    const make = (
+      overrides: Partial<{
+        title: string;
+        narrative: string;
+        concepts: string[];
+        files: string[];
+        type: string;
+      }> = {},
+    ) => ({
+      title: "t",
+      narrative: "",
+      concepts: [] as string[],
+      files: [] as string[],
+      type: "file_edit",
+      ...overrides,
+    });
+    const renderedBytes = (
+      batches: ReturnType<typeof batchGraphExtractionObservations>,
+    ) =>
+      batches.map((batch) =>
+        Buffer.byteLength(buildGraphExtractionPrompt(batch), "utf8"),
+      );
+
+    // Formatting overhead (prefix, labels, numbering) is inside the
+    // budget: this narrative alone is near the cap, so the rendered
+    // prompt must be shrunk to fit, not sent over budget.
+    const nearLimit = batchGraphExtractionObservations([
+      make({ narrative: "x".repeat(24_564) }),
+    ]);
+    expect(renderedBytes(nearLimit)[0]).toBeLessThanOrEqual(
+      GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH,
+    );
+    expect(nearLimit[0][0].narrative.length).toBeGreaterThan(24_000);
+
+    // The optional no-think suffix is reserved too.
+    const origNoThink = process.env["AGENTMEMORY_LLM_NOTHINK"];
+    process.env["AGENTMEMORY_LLM_NOTHINK"] = "1";
+    try {
+      const withSuffix = batchGraphExtractionObservations([
+        make({ narrative: "x".repeat(100_000) }),
+      ]);
+      expect(renderedBytes(withSuffix)[0]).toBeLessThanOrEqual(
+        GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH,
+      );
+    } finally {
+      if (origNoThink === undefined)
+        delete process.env["AGENTMEMORY_LLM_NOTHINK"];
+      else process.env["AGENTMEMORY_LLM_NOTHINK"] = origNoThink;
+    }
+
+    // Multi-byte narrative is truncated by UTF-8 bytes, retaining a
+    // substantial prefix without splitting a character.
+    const cjk = batchGraphExtractionObservations([
+      make({ narrative: "\u6f22".repeat(20_000) }),
+    ]);
+    expect(renderedBytes(cjk)[0]).toBeLessThanOrEqual(
+      GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH,
+    );
+    expect(cjk[0][0].narrative.length).toBeGreaterThan(8_000);
+    expect(cjk[0][0].narrative).not.toContain("\ufffd");
+
+    // Oversized concepts/files are bounded as well: narrative
+    // truncation alone cannot fit this item.
+    const metadata = batchGraphExtractionObservations([
+      make({
+        narrative: "small",
+        concepts: Array.from({ length: 500 }, (_, i) =>
+          `concept-${i}-${"c".repeat(100)}`,
+        ),
+        files: Array.from({ length: 500 }, (_, i) =>
+          `src/file-${i}-${"f".repeat(100)}.ts`,
+        ),
+      }),
+    ]);
+    expect(metadata).toHaveLength(1);
+    expect(renderedBytes(metadata)[0]).toBeLessThanOrEqual(
+      GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH,
+    );
+    expect(
+      metadata[0][0].concepts.length + metadata[0][0].files.length,
+    ).toBeLessThan(1_000);
+
+    // Imported observations without concepts/files do not throw.
+    const missing = batchGraphExtractionObservations([
+      { title: "t", narrative: "n", type: "file_edit" },
+      make({ narrative: "populated", concepts: ["auth"] }),
+    ]);
+    expect(missing[0][0].concepts).toEqual([]);
+    expect(missing[0][0].files).toEqual([]);
+    expect(renderedBytes(missing)[0]).toBeLessThanOrEqual(
+      GRAPH_EXTRACT_MAX_PROMPT_BYTES_PER_BATCH,
+    );
+  });
+
+  it("graph-extract cites only each batch's own observations as provenance", async () => {
+    const observations = Array.from({ length: 60 }, (_, i) => ({
+      ...testObs,
+      id: `obs_${i}`,
+      title: `Edit file ${i}`,
+      narrative: "x".repeat(2_000),
+    }));
+    // Only the first batch's call returns this entity; later batches
+    // fall back to the default mock response.
+    mockProvider.compress.mockResolvedValueOnce(
+      `<entities><entity type="function" name="first-batch-only"/></entities><relationships></relationships>`,
+    );
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations,
+    })) as { success: boolean; llmBatches: number };
+
+    expect(result.success).toBe(true);
+    expect(result.llmBatches).toBeGreaterThan(1);
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const firstBatchNode = nodes.find((n) => n.name === "first-batch-only");
+    expect(firstBatchNode).toBeDefined();
+    const sourceIds = firstBatchNode!.sourceObservationIds ?? [];
+    expect(sourceIds).toContain("obs_0");
+    expect(sourceIds).not.toContain("obs_59");
+    expect(sourceIds.length).toBeLessThanOrEqual(25);
+  });
+
+  it("graph-extract tolerates imported observations without concepts/files", async () => {
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [
+        {
+          ...testObs,
+          id: "obs_missing_lists",
+          concepts: undefined,
+          files: undefined,
+        } as unknown as CompressedObservation,
+        {
+          ...testObs,
+          id: "obs_populated",
+          concepts: ["auth"],
+          files: ["src/a.ts"],
+        },
+      ],
+    })) as { success: boolean; llm: boolean };
+
+    expect(result.success).toBe(true);
+    expect(result.llm).toBe(true);
+  });
+
+  it("graph-extract counts an empty LLM error message as failure", async () => {
+    mockProvider.compress.mockRejectedValueOnce(new Error(""));
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [testObs],
+    })) as {
+      success: boolean;
+      llm: boolean;
+      llmFailed?: string;
+      error?: string;
+    };
+
+    expect(result.success).toBe(false);
+    expect(result.llm).toBe(false);
+    expect(result.llmFailed).toBe("LLM extraction failed");
+    expect(result.error).toBe("LLM extraction failed");
+  });
+
+  it("graph-extract keeps a later batch error after an empty first error", async () => {
+    const observations = Array.from({ length: 26 }, (_, i) => ({
+      ...testObs,
+      id: `obs_${i}`,
+    }));
+    mockProvider.compress
+      .mockRejectedValueOnce(new Error(""))
+      .mockRejectedValueOnce(new Error("second batch failed"));
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations,
+    })) as { success: boolean; llm: boolean; llmFailed?: string };
+
+    expect(result.success).toBe(false);
+    expect(result.llm).toBe(false);
+    expect(result.llmFailed).toContain("second batch failed");
   });
 
   it("graph-extract returns error for empty observations", async () => {
