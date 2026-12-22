@@ -810,9 +810,11 @@ export function registerGraphFunction(
     const response = hardDeadline === undefined
       ? await call()
       : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline);
-    // An empty block is an answer. A draft, a refusal, or a block cut off before
-    // its first entity is not, and must not mark the batch as done.
-    if (!/<entity[\s/>]|<entities\s*\/>|<\/entities\s*>/.test(withoutReasoning(response))) {
+    // The last block is the answer, also when it is empty. A refusal, or a block cut
+    // off before its first entity, is not, and must not mark the batch as done.
+    const answer = withoutReasoning(response);
+    const last = answer.slice(Math.max(0, answer.lastIndexOf("<entities")));
+    if (!/<entity[\s/>]|<entities\s*\/>|<\/entities\s*>/.test(last)) {
       throw new Error("The response has no <entities> block");
     }
     return parseGraphXml(response, obsIds);
