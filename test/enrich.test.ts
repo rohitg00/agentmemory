@@ -223,6 +223,26 @@ expect(result.complete).toBe(true);
     expect(result.complete).toBe(false);
   });
 
+  it("marks the response incomplete when search resolves at the context cutoff", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const memory = makeMemory({ id: "mem_late", type: "decision", content: "Late search context." });
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "Ready file context." }));
+    sdk.overrideTrigger("mem::search", async () => new Promise((resolve) => {
+      setTimeout(() => resolve({ results: [{ observation: { id: memory.id, narrative: memory.content } }] }), 150);
+    }));
+
+    const pending = sdk.trigger("mem::enrich", {
+      sessionId: "ses_1",
+      files: ["src/handler.ts"],
+      enrichTimeoutMs: 200,
+    }) as Promise<{ context: string; complete: boolean }>;
+    await vi.advanceTimersByTimeAsync(150);
+    const response = await pending;
+    expect(response.context).toContain("Ready file context.");
+    expect(response.context).not.toContain(memory.content);
+    expect(response.complete).toBe(false);
+  });
   it("returns search context completed before the enrichment deadline", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);

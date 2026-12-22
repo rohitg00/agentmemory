@@ -99,6 +99,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       const searchDeadline = started + Math.min(ENRICH_RERANK_BUDGET_MS, contextBudget);
 
       let fileContext = { context: "" };
+      let fileContextCompletedBeforeDeadline = false;
       const fileContextPromise = sdk
         .trigger<{ sessionId: string; files: string[]; project?: string }, { context: string }>({
           function_id: "mem::file-context",
@@ -110,9 +111,13 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         })
         .then((value) => {
           fileContext = value;
+          fileContextCompletedBeforeDeadline = Date.now() < contextDeadline;
           return value;
         })
-        .catch(() => fileContext);
+        .catch(() => {
+          fileContextCompletedBeforeDeadline = Date.now() < contextDeadline;
+          return fileContext;
+        });
 
       const searchQueries: string[] = [
         ...data.files.map((f) => f.split("/").pop() || f),
@@ -120,7 +125,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       ].filter((q) => q.length > 0);
 
       let searchResult: { results: Array<{ observation: { id: string; narrative: string } }> } = { results: [] };
-      let searchCompletedBeforeDeadline = false;
+      let searchCompletedBeforeDeadline = searchQueries.length === 0;
       const searchPromise =
         searchQueries.length > 0
           ? sdk
@@ -143,10 +148,14 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
                 searchCompletedBeforeDeadline = Date.now() < contextDeadline;
                 return value;
               })
-              .catch(() => searchResult)
+              .catch(() => {
+                searchCompletedBeforeDeadline = Date.now() < contextDeadline;
+                return searchResult;
+              })
           : Promise.resolve(searchResult);
 
       let bugMemories: Memory[] = [];
+      let bugMemoriesCompletedBeforeDeadline = data.files.length === 0;
       const bugMemoriesPromise = (data.files.length ? readBugs() : Promise.resolve([]))
         .then((memories) =>
           memories
@@ -166,9 +175,13 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         )
         .then((value) => {
           bugMemories = value;
+          bugMemoriesCompletedBeforeDeadline = Date.now() < contextDeadline;
           return value;
         })
-        .catch(() => bugMemories);
+        .catch(() => {
+          bugMemoriesCompletedBeforeDeadline = Date.now() < contextDeadline;
+          return bugMemories;
+        });
 
       let timer: ReturnType<typeof setTimeout> | undefined;
       const allSourcesCompleted = await Promise.race([
@@ -229,7 +242,9 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         : [];
       if (deliveredSearchIds.length > 0) void recordAccessBatch(kv, deliveredSearchIds);
 
-      return { context, truncated, complete: allSourcesCompleted };
+      const complete = allSourcesCompleted && fileContextCompletedBeforeDeadline &&
+        searchCompletedBeforeDeadline && bugMemoriesCompletedBeforeDeadline;
+      return { context, truncated, complete };
     },
   );
 }
