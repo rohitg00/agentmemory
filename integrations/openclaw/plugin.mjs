@@ -186,10 +186,16 @@ function isLoopbackUrl(url) {
 
 function sameEndpoint(a, b) {
   try {
-    return new URL(a).href.replace(/\/+$/, "") === new URL(b).href.replace(/\/+$/, "");
+    return stripTrailingSlashes(new URL(a).href) === stripTrailingSlashes(new URL(b).href);
   } catch {
     return false;
   }
+}
+
+function stripTrailingSlashes(value) {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "/") end -= 1;
+  return value.slice(0, end);
 }
 
 // Standalone equivalent of managedDaemonSecret in src/secret-store.ts.
@@ -249,7 +255,7 @@ function createClient(cfg, api) {
     if (discovered && cfg.secret_env) {
       throw new Error("agentmemory: set base_url or AGENTMEMORY_URL explicitly before using a named credential with a custom daemon.");
     }
-    return { url: (override || file.url || DEFAULT_BASE_URL).replace(/\/+$/, ""), host, file, discovered };
+    return { url: stripTrailingSlashes(override || file.url || DEFAULT_BASE_URL), host, file, discovered };
   };
   const baseUrl = endpoint().url;
   let parsed;
