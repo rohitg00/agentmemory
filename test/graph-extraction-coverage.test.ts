@@ -108,6 +108,7 @@ describe("mem::graph-extract", () => {
     ["only its reasoning holds a graph", `<think>${answer("draft")}</think>I could not extract the graph.`],
     ["it was cut off before the first entity", "<entities>\n  "],
     ["a draft is complete but the final answer was cut off", `${answer("draft")}\nFinal answer:\n<entities>`],
+    ["the final answer after a draft has no entities block", `${answer("draft")}\nFinal answer:\n<relationships></relationships>`],
   ])("asks again when %s", async (_, response) => {
     const { call, add, compress, kv } = await setup();
     await add("s1", [observation("a")]);
@@ -123,6 +124,21 @@ describe("mem::graph-extract", () => {
     compress.mockResolvedValue(response);
     expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ success: true, llm: true });
     expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ batches: 0 });
+  });
+
+  it.each([
+    ["a heading between the blocks", (entities: string, links: string) => `**Entities**\n${entities}\n\n**Relationships**\n${links}`],
+    ["comments that name a tag", (entities: string, links: string) => `${entities}\n<!-- links between the <entities> above -->\n${links.replace("<relationship ", "<!-- from <entities> --><relationship ")}`],
+    ["an entities block that was never closed", (entities: string, links: string) => `${entities.replace("</entities>", "")}\n${links}`],
+  ])("reads the whole answer with %s", async (_, format) => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValue(format(
+      '<entities><entity type="library" name="Next.js"/><entity type="library" name="React"/></entities>',
+      '<relationships><relationship type="uses" source="Next.js" target="React" weight="0.9"/></relationships>',
+    ));
+    expect(await call("mem::graph-extract", { observations: [observation("a", { files: [] })] })).toMatchObject({ success: true, llm: true });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).map(({ name }) => name).sort()).toEqual(["Next.js", "React"]);
+    expect(await kv.list<GraphEdge>(KV.graphEdges)).toMatchObject([{ type: "uses" }]);
   });
 
   it("stores one link for a pair that two batches name in opposite order", async () => {

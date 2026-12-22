@@ -19,28 +19,49 @@ export function withoutReasoning(response: string): string {
   return response.replace(REASONING, "").replace(REASONING_TAIL, "");
 }
 
+export interface AnswerBlock {
+  name: string;
+  content: string;
+  // False when the response ended before the closing tag.
+  complete: boolean;
+}
+
 /**
- * The part of a model response that holds its answer. A model can draft or quote
- * the format before it answers, so only the last run of wrapper blocks counts; a
- * wrapper cut off by the token limit counts up to where it stops. A response
- * without any wrapper is returned whole, minus its reasoning.
+ * The wrapper blocks that make up a model's answer. A model can draft or quote the
+ * format before it answers, so a block that comes again after other text starts
+ * the answer over. Text between different blocks, such as a heading, does not.
  */
-export function answerText(response: string, ...wrappers: string[]): string {
+export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlock[] {
   const text = withoutReasoning(response);
   const names = wrappers.filter((name) => VALID_TAG.test(name)).join("|");
-  const opening = `<(?:${names})(?=[\\s/>])[^>]*>`;
   const block = new RegExp(
     `<(${names})(?=[\\s/>])[^>]*?(?:/>|>([\\s\\S]*?)(?:</\\1\\s*>|$))`,
     "g",
   );
-  let run: string[] = [];
-  let end = -1;
+  let blocks: AnswerBlock[] = [];
+  let end = 0;
   for (const match of text.matchAll(block)) {
-    if (end >= 0 && text.slice(end, match.index).trim()) run = [];
-    run.push((match[2] ?? "").split(new RegExp(opening)).pop()!);
+    const name = match[1]!;
+    if (text.slice(end, match.index).trim() && blocks.some((earlier) => earlier.name === name)) blocks = [];
+    blocks.push({
+      name,
+      // A draft that was never closed runs into the block that replaces it.
+      content: (match[2] ?? "").split(new RegExp(`<${name}(?=[\\s/>])[^>]*>`)).pop()!,
+      complete: match[2] === undefined || new RegExp(`</${name}\\s*>$`).test(match[0]),
+    });
     end = match.index + match[0].length;
   }
-  return end < 0 ? text : run.join("\n");
+  return blocks;
+}
+
+/**
+ * The text inside a response's answer blocks. A block cut off by the token limit
+ * counts up to where it stops. A response without any wrapper is returned whole,
+ * minus its reasoning.
+ */
+export function answerText(response: string, ...wrappers: string[]): string {
+  const blocks = answerBlocks(response, ...wrappers);
+  return blocks.length ? blocks.map(({ content }) => content).join("\n") : withoutReasoning(response);
 }
 
 export function getXmlTag(xml: string, tag: string): string {

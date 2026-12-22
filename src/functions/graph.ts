@@ -16,7 +16,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
-import { answerText, withoutReasoning } from "../prompts/xml.js";
+import { answerBlocks, answerText, withoutReasoning } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import {
   batchForGraphPrompt,
@@ -807,16 +807,19 @@ export function registerGraphFunction(
 
   async function llmPass(prompt: string, obsIds: string[], hardDeadline?: number) {
     const call = () => provider.compress(GRAPH_EXTRACTION_SYSTEM, prompt);
-    const response = hardDeadline === undefined
+    const response = (hardDeadline === undefined
       ? await call()
-      : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline);
-    // The last block is the answer, also when it is empty. A refusal, or a block cut
-    // off before its first entity, is not, and must not mark the batch as done.
-    const answer = withoutReasoning(response);
-    const last = answer.slice(Math.max(0, answer.lastIndexOf("<entities")));
-    if (!/<entity[\s/>]|<entities\s*\/>|<\/entities\s*>/.test(last)) {
-      throw new Error("The response has no <entities> block");
-    }
+      : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline))
+      // A comment can name a tag without opening it.
+      .replace(/<!--[\s\S]*?-->/g, "");
+    // An empty block is an answer. A refusal, or a block cut off before its first
+    // entity, is not, and must not mark the batch as done.
+    const blocks = answerBlocks(response, "entities", "relationships");
+    const hasEntity = (text: string) => /<entity[\s/>]/.test(text);
+    const answered = blocks.length
+      ? blocks.some(({ name, content, complete }) => name === "entities" && (complete || hasEntity(content)))
+      : hasEntity(withoutReasoning(response));
+    if (!answered) throw new Error("The response has no <entities> block");
     return parseGraphXml(response, obsIds);
   }
 
