@@ -155,13 +155,16 @@ describe("skill-extract", () => {
     );
     const draft = "<skill><trigger>t</trigger><title>Draft</title><steps><step>one</step><step>two</step></steps></skill>";
     const unclosed = draft.replace("</skill>", "");
-    for (const response of ["<no-skill/>", `${draft}\n<no-skill/>`, `${unclosed}\n<no-skill/>`]) {
+    const steps = "<steps><step>one</step><step>two</step></steps>";
+    const outside = `${draft.replace(steps, "")}\nFor example: ${steps}`;
+    for (const response of ["<no-skill/>", `${draft}\n<no-skill/>`, `${unclosed}\n<no-skill/>`, outside]) {
       mockProvider.summarize.mockResolvedValue(response);
       const result = await handlers["mem::skill-extract"]({ sessionId: "s1" });
       expect(result.success).toBe(true);
       expect(result.extracted).toBe(false);
     }
-    for (const response of [`<no-skill/>\n${draft}`, `<no-skill>\n${draft}`, unclosed]) {
+    const quoting = draft.replace("one", "<![CDATA[Write <no-skill /> to the fixture]]>");
+    for (const response of [`<no-skill/>\n${draft}`, `<no-skill>\n${draft}`, unclosed, `${unclosed}\n${draft}`, quoting]) {
       mockProvider.summarize.mockResolvedValue(response);
       expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: true });
     }

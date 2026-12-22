@@ -58,6 +58,11 @@ Concepts: ${summary.concepts.join(", ")}
 ${obsText}`;
 }
 
+// A closed skill is one match, so a tag quoted in its steps is not an answer. A
+// skill that was never closed matches by its opening tag alone.
+const SKILL_ANSWER =
+  /<skill(?=[\s>])[^>]*>((?:(?!<skill[\s>])[\s\S])*?)<\/skill\s*>|<(?:no-)?skill(?=[\s/>])/g;
+
 function parseSkillXml(
   response: string,
 ): {
@@ -67,12 +72,11 @@ function parseSkillXml(
   expectedOutcome: string;
   tags: string[];
 } | null {
-  // The two answers exclude each other, so the last one opened counts, also after
-  // one that was never closed.
+  // A skill and a refusal exclude each other, so the last answer counts.
   const answer = withoutReasoning(response);
-  const last = [...answer.matchAll(/<(?:no-)?skill(?=[\s/>])/g)].at(-1);
+  const last = [...answer.matchAll(SKILL_ANSWER)].at(-1);
   if (last?.[0] === "<no-skill") return null;
-  const xml = answer.slice(last?.index ?? 0);
+  const xml = last?.[1] ?? answer.slice(last?.index ?? 0);
 
   const triggerMatch = xml.match(/<trigger>([\s\S]*?)<\/trigger>/);
   const titleMatch = xml.match(/<title>([\s\S]*?)<\/title>/);
