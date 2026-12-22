@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createImporter } from "../src/functions/export-import.js";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
 import { incrementImageRef } from "../src/functions/image-refs.js";
@@ -11,12 +12,14 @@ import { registerRoutinesFunction } from "../src/functions/routines.js";
 import { registerVisionSearchFunctions } from "../src/functions/vision-search.js";
 import { IMAGES_DIR, saveImageToDisk } from "../src/utils/image-store.js";
 import { getSearchIndex, indexRecords, setEmbeddingProvider, setIndexPersistence, setVectorIndex } from "../src/functions/search.js";
+import { SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { VectorIndex } from "../src/state/vector-index.js";
 import { setGraphGenerationListener } from "../src/state/graph-generation.js";
 import type { CompressedObservation, GraphEdge, GraphNode, Memory } from "../src/types.js";
+import { VERSION } from "../src/version.js";
 
 // The image store lives in the home directory, which is read when it is imported.
 const home = await vi.hoisted(async () => {
@@ -495,7 +498,10 @@ describe("Git snapshot ingestion", () => {
       ["observations", KV.observations("session"), "obs-late", observation("obs-late", "late")],
       ["sessions", KV.sessions, "late", { id: "late", project: "p", cwd: "/p", startedAt: at, status: "active", observationCount: 0 }],
       ["memories", KV.memories, "mem-late", memory("mem-late", "late")],
-    ])("deletes nothing when %s are saved after the undo commit", async (name, scope, key, row) => {
+      ["profiles", KV.profiles, "late", { project: "late", updatedAt: at }],
+      ["graphNodes", KV.graphNodes, "late", node("late")],
+      ["observations", KV.observations("session"), "obs-old", { ...observation("obs-old", "kept"), narrative: "compressed late", compressedAt: at }],
+    ])("deletes nothing when %s are saved or changed after the undo commit (%s, %s)", async (name, scope, key, row) => {
       const r = await setup();
       await seed(r.kv);
       const { snapshot } = await r.call("mem::snapshot-create");
@@ -508,14 +514,45 @@ describe("Git snapshot ingestion", () => {
       });
       const stopped = await restore();
       r.intercept();
-      expect(stopped).toMatchObject({ success: false, error: expect.stringContaining(`new records (${name})`) });
-      expect(await r.kv.get(scope, key)).not.toBeNull();
+      expect(stopped).toMatchObject({ success: false, error: expect.stringContaining(`records (${name})`) });
+      expect(await r.kv.get(scope, key)).toEqual(row);
       expect(await r.kv.get(KV.memories, "mem-new")).not.toBeNull();
 
       const { success, previousCommit } = await restore();
       expect(success).toBe(true);
-      expect(await r.kv.get(scope, key)).toBeNull();
+      expect(await r.kv.get(scope, key)).not.toEqual(row);
       expect(r.git("show", `${previousCommit}:state.json`)).toContain(`"${key}"`);
+    });
+
+    it("keeps the image count of a session that starts during the replace", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const shared = join(IMAGES_DIR, "shared.png");
+      await r.kv.set(KV.observations("session"), "obs-image", { ...observation("obs-image", "image"), imageRef: shared });
+      await r.kv.set(KV.imageRefs, shared, 1);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let captured = false;
+      r.intercept(async (id, payload) => {
+        if (captured || id !== "state::delete" || payload.scope !== KV.memories) return;
+        captured = true;
+        await incrementImageRef(r.kv, shared);
+        await r.kv.set(KV.sessions, "late", { id: "late", project: "p", cwd: "/p", startedAt: at, status: "active", observationCount: 1 });
+        await r.kv.set(KV.observations("late"), "obs-late", { ...observation("obs-late", "late"), sessionId: "late", imageRef: shared });
+      });
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      r.intercept();
+      expect(captured).toBe(true);
+      expect(await r.kv.get(KV.observations("late"), "obs-late")).not.toBeNull();
+      expect(await r.kv.get(KV.imageRefs, shared)).toBe(2);
+    });
+
+    it("refuses an undo archive whose observations are too large to be written back", async () => {
+      const r = await setup();
+      const huge = { ...observation("obs-huge", "huge"), narrative: "x".repeat(SAFE_PAYLOAD_BYTES) };
+      const exportData = { version: VERSION, exportedAt: at, sessions: [], memories: [], summaries: [], observations: { session: [huge] } };
+      const check = (undo: unknown) => createImporter(r.kv, { checkOnly: true })({ exportData: undo as never, strategy: "replace" });
+      expect(await check(exportData)).toMatchObject({ success: false });
+      expect(await check({ ...exportData, observations: {} })).toEqual({ success: true });
     });
 
     it("keeps a slot written after the undo commit", async () => {

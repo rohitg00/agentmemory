@@ -55,7 +55,7 @@ const MIN_ATTEMPT_FLOOR_MS = 100;
 // away, so trying again costs nothing. The others get one: a rate limit is still
 // full a second later, and a gateway or server error can arrive after the
 // upstream accepted and billed the request.
-const RETRIES_BY_STATUS: Record<number, number> = {
+export const RETRIES_BY_STATUS: Record<number, number> = {
   408: 1,
   429: 1,
   500: 1,

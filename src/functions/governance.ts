@@ -122,21 +122,27 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
       if (deletedIds.length > 0) await flushIndexSave();
 
       if (deleted > 0 || failures.length > 0) {
-        await recordAudit(
-          kv,
-          "delete",
-          "mem::governance-delete",
-          [...deletedIds, ...observations.deleted],
-          {
-            reason: data.reason || "manual deletion",
-            deleted,
-            observationsDeleted: observations.deleted.length,
-            requested: data.memoryIds.length,
-            notFound: notFound.length,
-            failed: failures.length,
-            failures: failures.length > 0 ? failures : undefined,
-          },
-        );
+        try {
+          await recordAudit(
+            kv,
+            "delete",
+            "mem::governance-delete",
+            [...deletedIds, ...observations.deleted],
+            {
+              reason: data.reason || "manual deletion",
+              deleted,
+              observationsDeleted: observations.deleted.length,
+              requested: data.memoryIds.length,
+              notFound: notFound.length,
+              failed: failures.length,
+              failures: failures.length > 0 ? failures : undefined,
+            },
+          );
+        } catch (err) {
+          // The records are gone by now, so this must not hide what was deleted.
+          logger.warn("Governance delete audit failed", { error: errorMessage(err) });
+          cleanupFailures.push({ id: "mem::governance-delete", error: "audit_failed" });
+        }
       }
 
       logger.info("Governance delete", {

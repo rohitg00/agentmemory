@@ -26,7 +26,7 @@ import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
-import { imageRefsOf, restoreImageRef } from "./image-refs.js";
+import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
@@ -96,10 +96,27 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
   for (const scope of KEYED_SCOPES) {
     const rows = keyed[scope];
     if (!rows) continue;
+    if (scope === KV.imageRefs) {
+      await replaceImageCounts(kv, rows, undo[scope] ?? {});
+      continue;
+    }
     for (const key of await kv.listKeys(scope)) {
       if (!Object.hasOwn(rows, key) && Object.hasOwn(undo[scope] ?? {}, key)) await kv.delete(scope, key);
     }
     for (const [key, value] of Object.entries(rows)) await kv.set(scope, key, value);
+  }
+}
+
+// A session that starts during the replace stays, and so do its images. What a live
+// count holds beyond the replaced records in `undo` belongs to such a session.
+async function replaceImageCounts(kv: StateKV, counts: Record<string, unknown>, undo: Record<string, unknown>): Promise<void> {
+  for (const ref of new Set([...Object.keys(counts), ...await kv.listKeys(KV.imageRefs)])) {
+    await withKeyedLock(`imgRef:${ref}`, async () => {
+      const added = Math.max(0, await getImageRefCount(kv, ref) - Number(undo[ref] ?? 0));
+      const count = Number(counts[ref] ?? 0) + added;
+      if (count > 0) await kv.set(KV.imageRefs, ref, count);
+      else await kv.delete(KV.imageRefs, ref);
+    });
   }
 }
 

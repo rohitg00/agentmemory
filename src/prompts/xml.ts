@@ -42,12 +42,15 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
   let end = 0;
   for (const match of text.matchAll(block)) {
     const name = match[1]!;
+    const body = match[2] ?? "";
+    // A draft that was never closed runs into the block that replaces it.
+    const reopened = [...body.matchAll(new RegExp(`<${name}(?=[\\s/>])[^>]*>`, "g"))].at(-1);
+    const selfClosed = match[2] === undefined || reopened?.[0].endsWith("/>") === true;
     if (text.slice(end, match.index).trim() && blocks.some((earlier) => earlier.name === name)) blocks = [];
     blocks.push({
       name,
-      // A draft that was never closed runs into the block that replaces it.
-      content: (match[2] ?? "").split(new RegExp(`<${name}(?=[\\s/>])[^>]*>`)).pop()!,
-      complete: match[2] === undefined || new RegExp(`</${name}\\s*>$`).test(match[0]),
+      content: selfClosed ? "" : body.slice(reopened ? reopened.index + reopened[0].length : 0),
+      complete: selfClosed || new RegExp(`</${name}\\s*>$`).test(match[0]),
     });
     end = match.index + match[0].length;
   }

@@ -85,6 +85,27 @@ describe("mem::forget audit coverage", () => {
     expect(row.details.sessionDeleted).toBe(false);
   });
 
+  it("reports what it deleted when the audit row cannot be written", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerRememberFunction(sdk as never, kv as never);
+    for (const id of ["obs_a", "obs_b"]) await kv.set("mem:obs:sess_1", id, { id });
+    const set = kv.set;
+    kv.set = async (scope, key, data) => {
+      if (scope === currentAuditScope()) throw new Error("audit unavailable");
+      return set(scope, key, data);
+    };
+
+    expect(await sdk.trigger({
+      function_id: "mem::forget",
+      payload: { sessionId: "sess_1", observationIds: ["obs_a", "obs_gone"] },
+    })).toMatchObject({
+      success: true, deleted: 1, notFound: ["obs_gone"],
+      cleanupFailed: 1, cleanupFailures: [{ id: "sess_1", error: "audit_failed" }],
+    });
+    expect(await kv.list("mem:obs:sess_1")).toEqual([{ id: "obs_b" }]);
+  });
+
   it("emits one batched audit row when an entire session is forgotten", async () => {
     const sdk = mockSdk();
     const kv = mockKV();

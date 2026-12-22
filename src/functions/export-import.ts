@@ -311,22 +311,38 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
   sdk.registerFunction("mem::import", createImporter(state));
 }
 
-/** The first collection with a live record that `saved` does not hold, or null. */
+interface SavedRow {
+  id?: string;
+  sessionId?: string;
+  project?: string;
+  compressedAt?: string;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+/** The first collection with a live record that `saved` does not hold as it is now, or null. */
 function findUnsaved(
   saved: ExportData,
-  live: Partial<Record<keyof ExportData, ReadonlyArray<{ id?: string; sessionId?: string }>>>,
+  live: Partial<Record<keyof ExportData, readonly SavedRow[]>>,
   observations: ReadonlyArray<{ session: Session; obs: CompressedObservation[] }>,
+  graph: { graphNodes: string[]; graphEdges: string[] },
 ): string | null {
+  const keyOf = (row: SavedRow) => row.id ?? row.sessionId ?? row.project;
+  const revisionOf = (row: SavedRow) => row.compressedAt ?? row.updatedAt ?? row.createdAt;
+  const holdsAll = (savedRows: readonly SavedRow[], rows: readonly SavedRow[]) => {
+    const held = new Map(savedRows.map((row) => [keyOf(row), revisionOf(row)]));
+    return rows.every((row) => held.has(keyOf(row)) && held.get(keyOf(row)) === revisionOf(row));
+  };
   for (const [name, rows] of Object.entries(live)) {
-    const savedRows = (saved[name as keyof ExportData] ?? []) as Array<{ id?: string; sessionId?: string }>;
-    const held = new Set(savedRows.map((row) => row.id ?? row.sessionId));
-    if (rows.some((row) => !held.has(row.id ?? row.sessionId))) return name;
+    if (!holdsAll((saved[name as keyof ExportData] ?? []) as SavedRow[], rows)) return name;
   }
-  const missed = observations.some(({ session, obs }) => {
-    const held = new Set(saved.observations[session.id]?.map((row) => row.id));
-    return obs.some((row) => !held.has(row.id));
-  });
-  return missed ? "observations" : null;
+  if (!observations.every(({ session, obs }) => holdsAll(saved.observations[session.id] ?? [], obs))) return "observations";
+  // A graph row changes whenever something mentions it again, so only new ones count.
+  for (const name of ["graphNodes", "graphEdges"] as const) {
+    const held = new Set(saved[name]?.map(({ id }) => id));
+    if (graph[name].some((id) => !held.has(id))) return name;
+  }
+  return null;
 }
 
 // Snapshot restore calls this directly, because its archives can be larger than
@@ -494,7 +510,13 @@ export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean;
           error: `Too many access logs (max ${MAX_ACCESS_LOGS})`,
         };
       }
-      if (snapshot?.checkOnly) return { success: true };
+      if (snapshot?.checkOnly) {
+        for (const rows of Object.values(importData.observations)) {
+          const planned = budgetImportedObservationSources(rows, [], strategy);
+          if (!planned.success) return planned;
+        }
+        return { success: true };
+      }
 
       const writtenSessions: string[] = [];
       const stats = {
@@ -607,12 +629,14 @@ export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean;
           const unsaved = snapshot?.undo && findUnsaved(snapshot.undo, {
             sessions: existing, memories, summaries, actions, actionEdges, routines, signals, checkpoints,
             sentinels, sketches, crystals, facets, lessons, insights,
-            semanticMemories: semanticRows, proceduralMemories: proceduralRows,
-          }, obsBySession);
+            semanticMemories: semanticRows, proceduralMemories: proceduralRows, profiles,
+          }, obsBySession, {
+            graphNodes: await kv.listKeys(KV.graphNodes), graphEdges: await kv.listKeys(KV.graphEdges),
+          });
           if (unsaved) {
             return {
               success: false as const,
-              error: `new records (${unsaved}) were saved while the restore was starting. Nothing was changed. End the active sessions, then try again.`,
+              error: `records (${unsaved}) were saved or changed while the restore was starting. Nothing was changed. End the active sessions, then try again.`,
             };
           }
           // Collect observation deletes across all sessions, then run them in

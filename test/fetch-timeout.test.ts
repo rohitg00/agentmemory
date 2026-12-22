@@ -341,6 +341,22 @@ describe("header text that HTTP cannot send", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each([[429, 2], [500, 2], [503, 3], [529, 3]])("sends an Anthropic call that keeps getting a %i %i times", async (status, attempts) => {
+    const answer = { id: "m", type: "message", role: "assistant", model: "m", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } };
+    let calls = 0;
+    let failures = Infinity;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => ++calls <= failures
+      ? new Response("{}", { status, headers: { "retry-after-ms": "1" } })
+      : new Response(JSON.stringify(answer), { headers: { "Content-Type": "application/json" } }));
+    const provider = new AnthropicProvider("key", "m", 100);
+    await expect(provider.compress("s", "p")).rejects.toMatchObject({ status });
+    expect(calls).toBe(attempts);
+    calls = 0;
+    failures = attempts - 1;
+    expect(await provider.compress("s", "p")).toBe("ok");
+    fetch.mockRestore();
+  });
+
   it("does not limit the request body", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     await expect(fetchWithTimeout("https://example.com", { method: "POST", headers: { "X-Key": "abc" }, body: "em dash — 日本語 🎉" })).resolves.toBeInstanceOf(Response);

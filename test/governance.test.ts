@@ -12,6 +12,7 @@ import {
 import { indexObservationSession } from "../src/state/obs-index.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { currentAuditScope } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import type { Memory, AuditEntry, Facet } from "../src/types.js";
 
@@ -511,6 +512,25 @@ describe("mem::governance-delete with observation ids", () => {
       success: true, deleted: 1, notFound: ["obs_none"], cleanupFailed: 1, cleanupFailures,
     });
     expect(forget).toHaveBeenCalledWith({ sessionId: "s2", observationIds: ["obs_1"] });
+  });
+
+  it("reports what it deleted when no audit row can be written", async () => {
+    const sdk = mockSdk();
+    const { kv } = createGraphIndexState();
+    registerGovernanceFunction(sdk as never, kv);
+    const lost = { id: "s1", error: "audit_failed" };
+    sdk.registerFunction("mem::forget", async () => ({ success: true, notFound: [], cleanupFailed: 1, cleanupFailures: [lost] }));
+    await kv.set(KV.memories, "mem_1", makeMemory("mem_1"));
+    await indexObservationSession(kv, "obs_1", "s1");
+    const set = kv.set.bind(kv);
+    vi.spyOn(kv, "set").mockImplementation(async (scope: string, key: string, value: unknown) => {
+      if (scope === currentAuditScope()) throw new Error("audit unavailable");
+      return set(scope, key, value) as never;
+    });
+    expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["mem_1", "obs_1"] })).toMatchObject({
+      success: true, deleted: 2, observationsDeleted: 1, failed: 0,
+      cleanupFailed: 2, cleanupFailures: [lost, { id: "mem::governance-delete", error: "audit_failed" }],
+    });
   });
 
   it("reports an observation as failed, not as missing, when the store cannot be read", async () => {

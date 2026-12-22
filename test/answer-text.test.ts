@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
-import { answerText } from "../src/prompts/xml.js";
+import { answerBlocks, answerText } from "../src/prompts/xml.js";
 import { readSummaryFields } from "../src/prompts/summary.js";
 import { registerConsolidationPipelineFunction } from "../src/functions/consolidation-pipeline.js";
 import { KV } from "../src/state/schema.js";
@@ -30,6 +30,13 @@ describe("answerText", () => {
   it("returns nothing for an empty or self-closing answer after a draft", () => {
     expect(answerText("<facts>draft</facts> None apply: <facts></facts>", "facts")).toBe("");
     expect(answerText("<facts>draft</facts> None apply: <facts/>", "facts")).toBe("");
+  });
+
+  it("takes content and completeness from the block that replaces an unclosed draft", () => {
+    const last = (response: string) => answerBlocks(response, "facts").at(-1);
+    expect(last("<facts>draft <facts/>")).toEqual({ name: "facts", content: "", complete: true });
+    expect(last("<facts>draft <facts>real</facts>")).toEqual({ name: "facts", content: "real", complete: true });
+    expect(last("<facts>draft <facts>real")).toEqual({ name: "facts", content: "real", complete: false });
   });
 
   it("does not take a longer tag name for the wrapper", () => {

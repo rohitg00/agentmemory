@@ -1,7 +1,18 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { MemoryProvider } from '../types.js'
 import { getEnvVar } from '../config.js'
-import { assertHeaderText, HARD_BUDGET_CAP_MS, llmTimeoutBudgetMs, withinDeadline } from './_fetch.js'
+import { assertHeaderText, HARD_BUDGET_CAP_MS, llmTimeoutBudgetMs, RETRIES_BY_STATUS, withinDeadline } from './_fetch.js'
+
+// The SDK allows two retries whatever the status is. The header by which a server
+// can forbid a retry applies the limits of the fetch-based providers to it.
+async function fetchWithRetryLimit(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const response = await fetch(input, init)
+  const retried = Number(new Headers(init?.headers).get('X-Stainless-Retry-Count') ?? 0)
+  if (response.ok || retried < (RETRIES_BY_STATUS[response.status] ?? 1)) return response
+  const headers = new Headers(response.headers)
+  headers.set('x-should-retry', 'false')
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
 
 export class AnthropicProvider implements MemoryProvider {
   name = 'anthropic'
@@ -10,7 +21,7 @@ export class AnthropicProvider implements MemoryProvider {
   private maxTokens: number
 
   constructor(private apiKey: string, model: string, maxTokens: number, baseURL?: string) {
-    this.client = new Anthropic({ apiKey, ...(baseURL ? { baseURL } : {}) })
+    this.client = new Anthropic({ apiKey, fetch: fetchWithRetryLimit, ...(baseURL ? { baseURL } : {}) })
     this.model = model
     this.maxTokens = maxTokens
   }
@@ -52,7 +63,7 @@ export class AnthropicProvider implements MemoryProvider {
       : HARD_BUDGET_CAP_MS
     const deadline = Date.now() + budgetMs
     return withinDeadline(
-      this.client.messages.create(params, { signal: AbortSignal.timeout(budgetMs), maxRetries: 1 }),
+      this.client.messages.create(params, { signal: AbortSignal.timeout(budgetMs) }),
       deadline,
     )
   }
