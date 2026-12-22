@@ -10,7 +10,6 @@ export interface DiagramFacts {
   hooks: number;
   rrfK: number;
   tokenBudget: number;
-  maxPerSession: number;
 }
 
 type Layer = { d: LayerDef; ox: number; oy: number; w: number; dd: number; i: number };
@@ -80,94 +79,12 @@ const AGENT_LOGOS: Record<string, string> = {
   Orca: "orca",
 };
 
-function architecture(f: DiagramFacts): string {
-  const W = 960, H = 650;
-  const p: string[] = [];
-  p.push(txt(W / 2, 26, "YOUR CODING AGENTS", { size: 11, cls: "acc sans", weight: 700, anchor: "middle", ls: 1.6 }));
-  const agents = ["Claude Code", "Codex", "Cursor", "Copilot CLI", "OpenCode", "Gemini CLI", "Pi", "Hermes", "OpenClaw", "Orca"];
-  const cw = 84, gap = 8, x0 = (W - (agents.length * cw + (agents.length - 1) * gap)) / 2;
-  agents.forEach((a, i) => {
-    const x = x0 + i * (cw + gap);
-    const logo = AGENT_LOGOS[a];
-    p.push(`<rect x="${x}" y="36" width="${cw}" height="46" rx="8" class="chip"/>`);
-    if (logo) p.push(icon(logo, x + cw / 2 - 8, 43, 16));
-    p.push(txt(x + cw / 2, logo ? 73 : 64, a, { size: 11.5, weight: 600, anchor: "middle" }));
-    p.push(`<path d="M${x + cw / 2} 82 V94" class="line" stroke-width="1.2"/>`);
-  });
-  p.push(`<path d="M${x0 + cw / 2} 94 H${x0 + 9 * (cw + gap) + cw / 2}" class="line" stroke-width="1.2"/>`);
-  p.push(`<path d="M480 94 V166" class="line" stroke-width="1.2"/><circle cx="480" cy="94" r="3" class="dot"/><circle cx="480" cy="166" r="3.5" class="dot"/>`);
-  p.push(txt(492, 118, "hooks · MCP · REST, bearer secret", { size: 12, cls: "muted sans" }));
-
-  p.push(`<rect x="16" y="128" width="928" height="360" rx="14" class="zone" stroke-width="1.4" stroke-dasharray="6 5"/>`);
-  p.push(txt(36, 152, "YOUR MACHINE", { size: 11, cls: "acc sans", weight: 700, ls: 1.6 }));
-  p.push(`<path d="M148 141 V156" class="line"/>`);
-  p.push(txt(160, 152, "binds to 127.0.0.1 by default", { size: 12.5, weight: 600 }));
-  p.push(txt(924, 152, "No external LLM or embedding calls by default", { size: 12, cls: "muted sans", anchor: "end" }));
-
-  p.push(`<rect x="36" y="166" width="600" height="104" rx="10" class="hotcard" stroke-width="1.4"/>`);
-  p.push(txt(56, 196, "agentmemory server", { size: 17, weight: 700 }));
-  p.push(`<rect x="238" y="181" width="52" height="20" rx="10" class="pill"/>`);
-  p.push(txt(264, 195, `:${f.restPort}`, { size: 11, cls: "pilltx mono", weight: 700, anchor: "middle" }));
-  p.push(txt(56, 224, `REST · ${f.restEndpoints} endpoints  ·  MCP · ${f.mcpTools} tools, ${f.resources} resources, ${f.prompts} prompts`, { size: 12.5 }));
-  p.push(txt(56, 248, "iii Worker Compose supervises the HTTP, state and agentmemory workers", { size: 12, cls: "muted sans" }));
-
-  p.push(`<path d="M636 218 H660" class="line" stroke-width="1.2"/><circle cx="636" cy="218" r="2.5" class="dot"/><circle cx="660" cy="218" r="2.5" class="dot"/>`);
-  p.push(`<rect x="660" y="166" width="264" height="104" rx="10" class="card"/>`);
-  p.push(txt(680, 196, "Viewer", { size: 17, weight: 700 }));
-  p.push(`<rect x="742" y="181" width="52" height="20" rx="10" class="pill"/>`);
-  p.push(txt(768, 195, `:${f.viewerPort}`, { size: 11, cls: "pilltx mono", weight: 700, anchor: "middle" }));
-  p.push(txt(680, 224, "Sessions, memories, graph, replay", { size: 12.5 }));
-  p.push(txt(680, 248, `Live events streamed from :${f.restPort}`, { size: 12, cls: "muted sans" }));
-
-  p.push(`<path d="M336 270 V294 M176 294 H784 M176 294 V318 M480 294 V318 M784 294 V318" class="line" stroke-width="1.2"/>`);
-  p.push(`<circle cx="336" cy="270" r="3" class="dot"/>`);
-  [176, 480, 784].forEach((x) => p.push(`<circle cx="${x}" cy="318" r="3" class="dot"/>`));
-
-  type Box = { lines: string[]; corner?: string; logos?: string[]; note?: string };
-  const lanes: Array<{ x: number; name: string; glyph: string; tag: string; hot?: boolean; top: Box; env: string; bot: Box }> = [
-    {
-      x: 36, name: "CAPTURE", glyph: "hook", tag: "hook events", hot: true,
-      top: { lines: ["Capture pipeline", "Durable inbox, offline spool", "Secrets stripped before storage", "Synthetic compression, no LLM"] },
-      env: "AGENTMEMORY_LLM_PROVIDER",
-      bot: { lines: ["LLM provider", "Summaries and consolidation"], logos: ["anthropic", "openai", "gemini", "openrouter", "minimax"], note: "+ Agent SDK" },
-    },
-    {
-      x: 340, name: "RECALL", glyph: "search", tag: `RRF fusion, k = ${f.rrfK}`,
-      top: { lines: ["Hybrid search", "BM25, always on", "Graph from an active index", `Prefer ${f.maxPerSession} observations per session`] },
-      env: "EMBEDDING_PROVIDER",
-      bot: { lines: ["Embedding provider", "Local all-MiniLM-L6-v2, or"], logos: ["huggingface", "gemini", "openai", "voyage", "cohere"], note: "+ OpenRouter" },
-    },
-    {
-      x: 644, name: "STORE", glyph: "store", tag: "versioned",
-      top: { lines: ["State store", "File store, no database service", "Four memory tiers, decay, TTL", "Git snapshots and rollback"], corner: "git" },
-      env: "AGENTMEMORY_STATE_BACKEND",
-      bot: { lines: ["Redis and peers", "Redis state backend", "Mesh sync between instances", "Shared secret on both peers"], corner: "redis" },
-    },
-  ];
-  for (const l of lanes) {
-    p.push(`<rect x="${l.x}" y="318" width="280" height="306" rx="12" class="${l.hot ? "hot" : "wash"}"/>`);
-    p.push(icon(l.glyph, l.x + 14, 330, 15, "glyph"));
-    p.push(txt(l.x + 36, 342, l.name, { size: 11, cls: "acc sans", weight: 700, ls: 1.6 }));
-    p.push(txt(l.x + 266, 342, l.tag, { size: 11.5, cls: "muted sans", weight: 600, anchor: "end" }));
-    const box = (y: number, b: Box): void => {
-      p.push(`<rect x="${l.x + 12}" y="${y}" width="256" height="96" rx="8" class="card"/>`);
-      p.push(txt(l.x + 26, y + 26, b.lines[0], { size: 14.5, weight: 700 }));
-      b.lines.slice(1).forEach((s, i) => p.push(txt(l.x + 26, y + 48 + i * 18, s, { size: 12, cls: i === 0 ? "ink sans" : "muted sans" })));
-      if (b.corner) p.push(icon(b.corner, l.x + 240, y + 12, 18));
-      if (b.logos) {
-        b.logos.forEach((name, i) => p.push(icon(name, l.x + 26 + i * 26, y + 62, 17)));
-        if (b.note) p.push(txt(l.x + 26 + b.logos.length * 26 + 4, y + 75, b.note, { size: 11.5, cls: "muted sans" }));
-      }
-    };
-    box(356, l.top);
-    const ew = l.env.length * 6.7 + 22;
-    p.push(`<rect x="${l.x + 140 - ew / 2}" y="477" width="${ew}" height="22" rx="11" class="chip"/>`);
-    p.push(txt(l.x + 140, 492, l.env, { size: 11, cls: "acc mono", weight: 600, anchor: "middle" }));
-    box(514, l.bot);
-  }
-
-  return svgWrap(W, H, p.join("\n"),
-    "agentmemory architecture: coding agents connect through hooks, MCP and REST to a local server on its REST port with a viewer beside it; capture, recall and store lanes each have a local default and an opt-in provider.");
+// Drawn by hand, so only the counts in it follow the source.
+function architecture(f: DiagramFacts, drawn: string): string {
+  return drawn
+    .replace(/\d+(?= registered MCP tools<)/g, String(f.mcpTools))
+    .replace(/\d+(?= REST endpoints<)/g, String(f.restEndpoints))
+    .replace(/(?<=\(k = )\d+(?=\)<)/g, String(f.rrfK));
 }
 
 function iso(f: DiagramFacts): string {
@@ -383,9 +300,9 @@ ${body}
 `;
 }
 
-export function renderReadmeDiagrams(f: DiagramFacts): Record<string, string> {
+export function renderReadmeDiagrams(f: DiagramFacts, architectureSvg: string): Record<string, string> {
   return {
-    "assets/diagrams/architecture.svg": architecture(f),
+    "assets/diagrams/architecture.svg": architecture(f, architectureSvg),
     "assets/diagrams/pipeline.svg": pipeline(f),
     "assets/diagrams/stack.svg": iso(f),
   };
