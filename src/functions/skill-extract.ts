@@ -10,7 +10,7 @@ import { KV, fingerprintId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
-import { answerBlocks, withoutReasoning } from "../prompts/xml.js";
+import { withoutReasoning } from "../prompts/xml.js";
 
 const SKILL_EXTRACT_SYSTEM = `You are a skill extraction engine. Given a completed multi-step task session, extract a reusable procedural skill document.
 
@@ -67,10 +67,12 @@ function parseSkillXml(
   expectedOutcome: string;
   tags: string[];
 } | null {
-  // The two answers exclude each other, so only the last block counts.
-  const last = answerBlocks(response, "skill", "no-skill").at(-1);
-  if (last?.name === "no-skill") return null;
-  const xml = last?.content ?? withoutReasoning(response);
+  // The two answers exclude each other, so the last one opened counts, also after
+  // one that was never closed.
+  const answer = withoutReasoning(response);
+  const last = [...answer.matchAll(/<(?:no-)?skill(?=[\s/>])/g)].at(-1);
+  if (last?.[0] === "<no-skill") return null;
+  const xml = answer.slice(last?.index ?? 0);
 
   const triggerMatch = xml.match(/<trigger>([\s\S]*?)<\/trigger>/);
   const titleMatch = xml.match(/<title>([\s\S]*?)<\/title>/);

@@ -534,6 +534,20 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
     });
 
+    it("succeeds, and can be undone, with an access log whose record was forgotten", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const log = (memoryId: string) => ({ memoryId, count: 1, lastAt: at, recent: [1] });
+      for (const id of ["mem-old", "obs-forgotten"]) await r.kv.set(KV.accessLog, id, log(id));
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.memories, "mem-new", memory("mem-new", "made later"));
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(restored).toMatchObject({ success: true });
+      expect(await r.kv.listKeys(KV.accessLog)).toEqual(["mem-old"]);
+      expect(await r.call("mem::snapshot-restore", { commitHash: restored.previousCommit, mode: "replace" })).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.memories, "mem-new")).not.toBeNull();
+    });
+
     it("counts the images of the records it saved, not of the store a moment later", async () => {
       const r = await setup();
       await seed(r.kv);
@@ -556,7 +570,7 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.get(KV.imageRefs, shared)).toBe(2);
     });
 
-    it.each(["lessons", "profiles", KV.commits])("refuses a snapshot that has no %s and no count for them", async (name) => {
+    it.each(["lessons", "profiles", "accessLogs", KV.commits])("refuses a snapshot that has no %s and no count for them", async (name) => {
       const r = await setup();
       await seed(r.kv);
       await r.call("mem::snapshot-create");

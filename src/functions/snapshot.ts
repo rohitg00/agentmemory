@@ -141,7 +141,7 @@ function replaceRefusal(archive: SnapshotArchive): string | null {
   }
   const counts = archiveCounts(archive);
   // A collection without a count was never saved, and replacing would empty it.
-  const damaged = COUNTED_SCOPES.map(([name]) => name).concat("observations")
+  const damaged = COUNTED_SCOPES.map(([name]) => name).concat("observations", "accessLogs")
     .filter((name) => archive.counts?.[name] === undefined || counts[name] !== archive.counts[name]);
   return damaged.length > 0 ? `The snapshot does not match its own record counts (${damaged.join(", ")}).` : null;
 }
@@ -151,12 +151,13 @@ function exportPart(archive: SnapshotArchive): ExportData {
   return exportData as ExportData;
 }
 
+// Counted again after a replace. Access logs are not: one whose record was forgotten
+// has nothing to attach to, so the import leaves it out.
 const COUNTED_SCOPES: ReadonlyArray<readonly [string, string]> = [
   ["sessions", KV.sessions],
   ["memories", KV.memories],
   ["summaries", KV.summaries],
   ["profiles", KV.profiles],
-  ["accessLogs", KV.accessLog],
   ...EXPORT_COLLECTIONS,
   ...KEYED_SCOPES.map((scope) => [scope, scope] as const),
 ];

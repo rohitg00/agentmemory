@@ -154,14 +154,17 @@ describe("skill-extract", () => {
       }))),
     );
     const draft = "<skill><trigger>t</trigger><title>Draft</title><steps><step>one</step><step>two</step></steps></skill>";
-    for (const response of ["<no-skill/>", `${draft}\n<no-skill/>`]) {
+    const unclosed = draft.replace("</skill>", "");
+    for (const response of ["<no-skill/>", `${draft}\n<no-skill/>`, `${unclosed}\n<no-skill/>`]) {
       mockProvider.summarize.mockResolvedValue(response);
       const result = await handlers["mem::skill-extract"]({ sessionId: "s1" });
       expect(result.success).toBe(true);
       expect(result.extracted).toBe(false);
     }
-    mockProvider.summarize.mockResolvedValue(`<no-skill/>\n${draft}`);
-    expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: true });
+    for (const response of [`<no-skill/>\n${draft}`, `<no-skill>\n${draft}`, unclosed]) {
+      mockProvider.summarize.mockResolvedValue(response);
+      expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: true });
+    }
     mockProvider.summarize.mockResolvedValue(`${draft}\n<no-skill/>\n${draft.replace("Draft", "Final")}`);
     expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ extracted: true, skill: { name: "Final" } });
   });
