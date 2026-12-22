@@ -69,6 +69,8 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     vi.stubEnv("APPDATA", join(home, "AppData", "Roaming"));
     vi.stubEnv("CLAUDE_CONFIG_DIR", "");
     vi.stubEnv("COPILOT_HOME", "");
+    // Muse Code's settings follow this variable, and Linux runners set it to the real config directory.
+    vi.stubEnv("XDG_CONFIG_HOME", "");
     Object.defineProperty(process, "platform", { value: "win32" });
     pluginRootOverride.value = null;
     for (const fn of Object.values(log)) fn.mockClear();
