@@ -12,6 +12,7 @@ import {
 } from "../src/functions/graph-extraction.js";
 import { GRAPH_BUILD_BUDGET_MS, persistGraphDelta, registerGraphFunction, type GraphBuildResult, type GraphExtractResult } from "../src/functions/graph.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { KV } from "../src/state/schema.js";
 import type { CompressedObservation, GraphCoverage, GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../src/types.js";
@@ -296,7 +297,8 @@ describe("mem::graph-build", () => {
       result = await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000, cursor: cursors.at(-1) });
       cursors.push(result.cursor);
     } while (result.truncated && cursors.length < 10);
-    expect(cursors).toEqual(["s2", undefined]);
+    // The second call reads s4 past its budget and leaves it to the third.
+    expect(cursors).toEqual(["s2", "s3", undefined]);
     expect(result).toMatchObject({ batches: 1, remainingSessions: 0 });
     expect(prompts().at(-1)).toContain("Edit s4-a");
     vi.restoreAllMocks();
@@ -330,6 +332,25 @@ describe("mem::graph-build", () => {
     });
     compress.mockImplementation(async () => { clock += 400; return answer("x"); });
     expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 })).toMatchObject({ batches: 1, truncated: true });
+    vi.restoreAllMocks();
+  });
+
+  it("starts no batch for a further session once reading it used up the budget", async () => {
+    const { kv, call, add, compress } = await setup();
+    for (const id of ["s1", "s2"]) await add(id, [observation(`${id}-a`)]);
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const list = kv.list.bind(kv);
+    vi.spyOn(kv, "list").mockImplementation(async (scope: string) => {
+      if (scope.startsWith("mem:obs:")) clock += 700;
+      return list(scope) as never;
+    });
+    const first = await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 });
+    expect(first).toMatchObject({ success: true, batches: 1, remainingSessions: 1, truncated: true, cursor: "s1" });
+    expect(compress).toHaveBeenCalledTimes(1);
+    expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000, cursor: first.cursor })).toMatchObject({
+      success: true, batches: 1, remainingSessions: 0, truncated: false,
+    });
     vi.restoreAllMocks();
   });
 
@@ -385,11 +406,17 @@ describe("a stored link from a node to itself", () => {
       kv.set(KV.graphEdges, id, { id, type: "uses", sourceNodeId, targetNodeId, weight: 0.5, sourceObservationIds: [], createdAt: at });
     await link("self", "loop", "loop");
     for (let i = 0; i < 500; i += 2) await link(`e${i}`, `n${i}`, `n${i + 1}`);
+    const overview = async () => {
+      const page = await call<GraphQueryResult>("mem::graph-query", { limit: 500 });
+      return { fromSnapshot: page.fromSnapshot, loop: page.nodes.some(({ id }) => id === "loop"), edges: page.edges.length };
+    };
     await call("mem::graph-snapshot-rebuild", { force: true });
-    const page = await call<GraphQueryResult>("mem::graph-query", { limit: 500 });
-    expect(page.fromSnapshot).toBe(true);
-    expect(page.nodes.map(({ id }) => id)).not.toContain("loop");
-    expect(page.edges).toHaveLength(250);
+    expect(await overview()).toEqual({ fromSnapshot: true, loop: false, edges: 250 });
+    const another = { id: "again", type: "related_to" as const, sourceNodeId: "loop", targetNodeId: "loop", weight: 0.5, sourceObservationIds: [], createdAt: at };
+    await persistGraphDelta(kv, [], [another]);
+    expect(await overview()).toEqual({ fromSnapshot: true, loop: false, edges: 250 });
+    await persistGraphRecords(kv, [], [{ ...another, id: "restored", type: "imports" }]);
+    expect(await overview()).toEqual({ fromSnapshot: true, loop: false, edges: 250 });
   });
 
   it("does not count toward the degree in a snapshot from an earlier version", async () => {
@@ -400,7 +427,7 @@ describe("a stored link from a node to itself", () => {
       id: `e${i}`, type: "uses" as const, sourceNodeId: source!, targetNodeId: target!, weight: 0.5, sourceObservationIds: [], createdAt: at,
     })));
     const stored = (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))!;
-    await kv.set(KV.graphSnapshot, "current", { ...stored, topDegrees: { loop: 2, a: 1, b: 1 } });
+    await kv.set(KV.graphSnapshot, "current", { ...stored, topDegrees: { loop: 2, a: 1, b: 1 }, selfLinksExcluded: undefined });
     const page = await call<GraphQueryResult>("mem::graph-query", {});
     expect(page).toMatchObject({ fromSnapshot: true, degrees: { a: 1, b: 1, loop: 0 } });
     expect(page.nodes.at(-1)!.id).toBe("loop");

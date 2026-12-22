@@ -178,10 +178,10 @@ async function readRanking(reader: GraphIndexReader): Promise<GraphSnapshot | nu
   if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false)) return null;
   const topEdges = snap.topEdges.filter(e => seen.has(e.sourceNodeId) && seen.has(e.targetNodeId));
   if (topEdges.length > totalEdges || (seen.size === totalNodes && topEdges.length !== totalEdges)) return null;
-  // A link from a node to itself counts toward the totals checked above and twice
-  // toward the stored degree, but it is never shown.
+  // A link from a node to itself counts toward the totals checked above, but it is
+  // never shown. Snapshots from earlier versions also count it twice in the degree.
   const topDegrees = { ...snap.topDegrees };
-  for (const e of topEdges) {
+  for (const e of snap.selfLinksExcluded ? [] : topEdges) {
     if (e.sourceNodeId === e.targetNodeId) topDegrees[e.sourceNodeId] = Math.max(0, topDegrees[e.sourceNodeId]! - 2);
   }
   const topNodes = [...snap.topNodes].sort((a, b) => topDegrees[b.id]! - topDegrees[a.id]!);

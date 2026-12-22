@@ -66,6 +66,7 @@ function emptySnapshot(): GraphSnapshot {
     topNodes: [],
     topEdges: [],
     topDegrees: {},
+    selfLinksExcluded: true,
     stats: {
       totalNodes: 0,
       totalEdges: 0,
@@ -113,11 +114,12 @@ async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
   );
 }
 
-// Counts both ends of every link, also when they are the same node. The ranked
-// query takes such links out again.
+// Links from a node to itself are never shown, so they do not help a node into the
+// top list.
 function degreesOf(liveEdges: GraphEdge[]): Map<string, number> {
   const degree = new Map<string, number>();
   for (const e of liveEdges) {
+    if (e.sourceNodeId === e.targetNodeId) continue;
     degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);
     degree.set(e.targetNodeId, (degree.get(e.targetNodeId) ?? 0) + 1);
   }
@@ -131,12 +133,10 @@ function buildSnapshotFromArrays(
   const liveNodes = nodes.filter((n) => !n.stale);
   const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
   // topDegrees keeps the per-top-node values for a synchronous re-sort after
-  // incremental edge writes. Links from a node to itself are never shown, so they
-  // do not help a node into the top list.
+  // incremental edge writes.
   const degree = degreesOf(liveEdges);
-  const rank = degreesOf(liveEdges.filter((e) => e.sourceNodeId !== e.targetNodeId));
   const ranked = [...liveNodes]
-    .sort((a, b) => (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0))
+    .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0))
     .slice(0, SNAPSHOT_TOP_NODES);
   const rankedIds = new Set(ranked.map((n) => n.id));
   const topEdges = liveEdges.filter(
@@ -159,6 +159,7 @@ function buildSnapshotFromArrays(
     topNodes: ranked,
     topEdges,
     topDegrees,
+    selfLinksExcluded: true,
     stats: {
       totalNodes: liveNodes.length,
       totalEdges: liveEdges.length,
@@ -590,8 +591,10 @@ export async function persistGraphDelta(
         snap.stats.edgesByType[edge.type] =
           (snap.stats.edgesByType[edge.type] ?? 0) + 1;
         newEdgeCount += 1;
-        await applyDegreeDelta(kv, snap, edge.sourceNodeId, +1);
-        await applyDegreeDelta(kv, snap, edge.targetNodeId, +1);
+        if (!snap.selfLinksExcluded || edge.sourceNodeId !== edge.targetNodeId) {
+          await applyDegreeDelta(kv, snap, edge.sourceNodeId, +1);
+          await applyDegreeDelta(kv, snap, edge.targetNodeId, +1);
+        }
         newEdgesForTopCheck.push(edge);
       }
     }
@@ -751,8 +754,10 @@ export async function compactGraphProvenance(
 
 interface GraphExtractOptions {
   batchSize?: number;
-  // No batch starts after this time.
+  // After this time only the first batch starts, and not even that one when the
+  // caller has made progress elsewhere (`mayStopFirst`).
   deadline?: number;
+  mayStopFirst?: boolean;
 }
 
 interface GraphBatchResult {
@@ -881,8 +886,8 @@ export function registerGraphFunction(
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
       : [{ observations, prompt: undefined }];
-    const { deadline } = options;
-    // The first batch always runs, so it gets the full grace even when reading the
+    const { deadline, mayStopFirst = false } = options;
+    // A first batch that has to run gets the full grace even when reading the
     // session used up the budget.
     const hardDeadline = deadline === undefined ? undefined : Math.max(deadline, Date.now()) + GRAPH_BATCH_GRACE_MS;
     const total = { nodes: 0, edges: 0, newNodes: 0, newEdges: 0 };
@@ -892,7 +897,7 @@ export function registerGraphFunction(
     let llmFailed: string | undefined;
     let error: string | undefined;
     for (const batch of batches) {
-      if (done > 0 && deadline !== undefined && Date.now() >= deadline) break;
+      if ((done > 0 || mayStopFirst) && deadline !== undefined && Date.now() >= deadline) break;
       try {
         const result = await extractBatch(kv, batch.observations, batch.prompt, hardDeadline);
         for (const key of ["nodes", "edges", "newNodes", "newEdges"] as const) total[key] += result[key];
@@ -983,7 +988,9 @@ export function registerGraphFunction(
             total.busySessions++;
             continue;
           }
-          const result = await extractSession(sessionId, { batchSize: data?.batchSize, deadline });
+          const result = await extractSession(sessionId, {
+            batchSize: data?.batchSize, deadline, mayStopFirst: next > first,
+          });
           total.batches += result.batches;
           total.nodes += result.nodesAdded;
           total.edges += result.edgesAdded;

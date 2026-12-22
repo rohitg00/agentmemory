@@ -33,6 +33,8 @@ function mockKV() {
       const entries = store.get(scope);
       return entries ? (Array.from(entries.values()) as T[]) : [];
     },
+    listGroups: async (): Promise<string[]> => [...store.keys()],
+    listKeys: async (scope: string): Promise<string[]> => [...(store.get(scope)?.keys() ?? [])],
   };
 }
 
@@ -471,15 +473,15 @@ describe("governance deletes count only what was really deleted", () => {
 describe("mem::governance-delete with observation ids", () => {
   it("forgets the observations in their own sessions and reports each id truthfully", async () => {
     const sdk = mockSdk();
-    const kv = mockKV();
-    registerGovernanceFunction(sdk as never, kv as never);
+    const { kv } = createGraphIndexState();
+    registerGovernanceFunction(sdk as never, kv);
     const forget = vi.fn(async ({ observationIds }: { sessionId: string; observationIds: string[] }) => ({
       success: true, notFound: observationIds.filter((id) => id === "obs_gone"), failures: observationIds.includes("obs_stuck") ? [{ id: "obs_stuck", error: "delete_failed" }] : undefined,
     }));
     sdk.registerFunction("mem::forget", forget);
     await kv.set("mem:memories", "mem_1", makeMemory("mem_1"));
     for (const [id, session] of [["obs_1", "s1"], ["obs_2", "s2"], ["obs_gone", "s1"], ["obs_stuck", "s2"]] as const) {
-      await indexObservationSession(kv as never, id, session);
+      await indexObservationSession(kv, id, session);
     }
     const result = await sdk.trigger("mem::governance-delete", {
       memoryIds: ["mem_1", "obs_1", "obs_2", "obs_gone", "obs_stuck", "obs_unknown", "obs_1"],
@@ -495,14 +497,15 @@ describe("mem::governance-delete with observation ids", () => {
     expect((result as { notFound: string[] }).notFound.sort()).toEqual(["obs_gone", "obs_unknown"]);
   });
 
-  it("finds an observation whose index entry was never written, and passes cleanup failures on", async () => {
+  it.each([true, false])("finds an observation without an index entry and passes cleanup failures on (session record: %s)", async (recorded) => {
     const sdk = mockSdk();
     const { kv } = createGraphIndexState();
     registerGovernanceFunction(sdk as never, kv);
     const cleanupFailures = [{ id: "obs_1", error: "cleanup_failed" }];
     const forget = vi.fn(async () => ({ success: true, notFound: [], cleanupFailed: 1, cleanupFailures }));
     sdk.registerFunction("mem::forget", forget);
-    for (const id of ["s1", "s2"]) await kv.set(KV.sessions, id, { id });
+    if (recorded) for (const id of ["s1", "s2"]) await kv.set(KV.sessions, id, { id });
+    await kv.set(KV.observations("s1"), "obs_other", { id: "obs_other" });
     await kv.set(KV.observations("s2"), "obs_1", { id: "obs_1" });
     expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["obs_1", "obs_none"] })).toMatchObject({
       success: true, deleted: 1, notFound: ["obs_none"], cleanupFailed: 1, cleanupFailures,
@@ -516,7 +519,7 @@ describe("mem::governance-delete with observation ids", () => {
     registerGovernanceFunction(sdk as never, kv);
     const forget = vi.fn(async () => ({ success: true, notFound: [] }));
     sdk.registerFunction("mem::forget", forget);
-    await kv.set(KV.sessions, "s1", { id: "s1" });
+    await kv.set(KV.observations("s1"), "obs_known", { id: "obs_known" });
     await indexObservationSession(kv, "obs_known", "s1");
     vi.spyOn(kv, "listKeys").mockRejectedValue(new Error("state unavailable"));
     expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["obs_known", "obs_1"] })).toMatchObject({

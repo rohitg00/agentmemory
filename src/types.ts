@@ -635,6 +635,9 @@ export interface GraphSnapshot {
   // Keys are limited to the top-N set; non-top nodes track their
   // degree in KV.graphNodeDegree only.
   topDegrees: Record<string, number>;
+  // Set when the degrees leave out links from a node to itself, which are never
+  // shown. Snapshots from earlier versions count such a link twice until a rebuild.
+  selfLinksExcluded?: boolean;
   stats: {
     totalNodes: number;
     totalEdges: number;
