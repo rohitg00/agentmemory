@@ -79,8 +79,13 @@ const AGENT_LOGOS: Record<string, string> = {
   Orca: "orca",
 };
 
-// Drawn by hand, so only the counts in it follow the source.
+// Drawn by hand, so only the ports and counts in it follow the source.
 function architecture(f: DiagramFacts, drawn: string): string {
+  const ports: Array<[string, number]> = [["Server", f.restPort], ["Web UI", f.viewerPort]];
+  for (const [label, port] of ports) {
+    const old = drawn.match(new RegExp(`>${label} (:\\d+)<`))?.[1];
+    if (old) drawn = drawn.replaceAll(`${old}<`, `:${port}<`);
+  }
   return drawn
     .replace(/\d+(?= registered MCP tools<)/g, String(f.mcpTools))
     .replace(/\d+(?= REST endpoints<)/g, String(f.restEndpoints))
