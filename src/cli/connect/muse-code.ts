@@ -63,14 +63,18 @@ function isBridge(entry: unknown): entry is Settings {
 
 // `cmd /c` reads its arguments as one command line, where these characters are syntax. An
 // npx option that holds one, such as a cache path with `&` in it, would not reach npx whole.
-const CMD_SYNTAX = /[&|<>^%"]/;
+const CMD_SYNTAX = /[&|<>^"]/;
 
 function isLegacy(entry: Settings): boolean {
   return isLegacyMcpCommand(entry["command"], entry["args"]);
 }
 
 function survivesCmd(entry: Settings): boolean {
-  return (entry["args"] as unknown[]).every((arg) => typeof arg === "string" && !CMD_SYNTAX.test(arg));
+  const args = entry["args"] as unknown[];
+  if (!args.every((arg): arg is string => typeof arg === "string" && !CMD_SYNTAX.test(arg))) return false;
+  // cmd fills in %NAME% anywhere on the line, which takes two percent signs. One alone, as in
+  // the %20 of a URL, stays as written.
+  return args.join(" ").split("%").length <= 2;
 }
 
 // What starts the bridge keeps the options the user gave npx, such as another registry. Only

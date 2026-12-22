@@ -134,6 +134,27 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     });
   });
 
+  // cmd fills in %NAME% pairs. One percent sign alone, as in a URL escape, stays as written.
+  it.each([
+    ["moves", "--registry=https://npm.example.com/team%20registry/", "installed"],
+    ["leaves", "--cache=%APPDATA%\\npm-cache", "stub"],
+  ])("%s a bare npx entry in Muse Code with the argument %s", async (_verb, option, kind) => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const args = ["-y", option, "@agentmemory/mcp"];
+    const text = JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: { transport: "stdio", command: "npx", args } } });
+    writeFileSync(path, text);
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+
+    expect((await adapter.install({ dryRun: false, force: false })).kind).toBe(kind);
+    if (kind === "stub") expect(readFileSync(path, "utf-8")).toBe(text);
+    else {
+      expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+        transport: "stdio", command: "cmd", args: ["/c", "npx", ...args], mode: "optional",
+      });
+    }
+  });
+
   // cmd reads `&` in an argument as the end of the command, so the entry cannot be moved behind it.
   it("leaves a bare npx entry in Muse Code whose arguments cmd would split, unless --force is passed", async () => {
     const path = join(home, ".config", "muse", "settings.json");
