@@ -13,6 +13,7 @@ export interface Entry {
   clipped?: boolean;
   anchor?: boolean;
   expandable?: boolean;
+  excerpt?: string[];
 }
 
 export interface Page {
@@ -158,6 +159,13 @@ export function expansion(entry: Entry, input: Fields) {
   };
 }
 
+export function filterEntries(entries: Entry[], filter: string): Entry[] {
+  const term = filter.trim().toLowerCase();
+  return entries.filter(item => !term ||
+    [item.title, item.label, item.body, ...item.files, ...Object.values(item.source ?? {}), ...item.excerpt ?? []]
+      .some(value => value.toLowerCase().includes(term)));
+}
+
 export function expandedEntry(entry: Entry, data: Fields): Entry | undefined {
   if (data.mode !== "expanded" || !Array.isArray(data.results) || data.results.length !== 1) return;
   const row = fields(data.results[0]);
@@ -167,5 +175,7 @@ export function expandedEntry(entry: Entry, data: Fields): Entry | undefined {
   if (!entry.source || !("obsId" in entry.source) || !full.source || !("obsId" in full.source)) return;
   if (full.source.obsId !== entry.source.obsId || full.layer !== entry.layer || !full.title) return;
   if (entry.source.sessionId && full.source.sessionId !== entry.source.sessionId) return;
-  return { ...full, expandable: false };
+  // Expansion can replace a matching quote or label, e.g. "Evidence" becomes "Decision".
+  const excerpt = [entry.title, entry.label, entry.body, ...entry.files];
+  return { ...full, expandable: false, excerpt };
 }

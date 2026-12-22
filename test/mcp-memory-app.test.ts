@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
 import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
-import { expandedEntry, expansion, pageFor, unpack } from "../src/mcp/app/results.js";
+import { expandedEntry, expansion, filterEntries, pageFor, unpack } from "../src/mcp/app/results.js";
 import { withMemoryApp } from "../src/mcp/memory-app.js";
 import { getAllTools } from "../src/mcp/tools-registry.js";
 
@@ -48,6 +48,8 @@ describe("memory explorer over stdio", () => {
     expect(resource).toMatchObject({ uri, mimeType: RESOURCE_MIME_TYPE, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } } });
     expect(resource.text).toBe(readFileSync("dist/memory-explorer.html", "utf8"));
     expect(resource.text).toContain("ui/initialize");
+    expect(resource.text.includes(readFileSync("website/public/icon.svg", "utf8").trim())).toBe(true);
+    expect(resource.text.match(/data:font\/woff2;base64,/g)).toHaveLength(2);
     expect(resource.text.match(/<script[^>]+src=|Parsed message|Sending message/)).toBeNull();
     expect(bad.error.code).toBe(-32602);
     expect(after.result).toEqual(before.result);
@@ -108,6 +110,17 @@ describe("adaptive views", () => {
     const page = pageFor({ results: [{ ...full, observation }, { ...compact, sessionId: "memory" }] }, {});
     expect(page.entries[0].body).toBe("<b>literal</b>\nFurther detail");
     expect(expansion(page.entries[1], {})?.arguments.expandIds).toEqual([{ obsId: "obs-a", sessionId: "memory" }]);
+  });
+
+  it("keeps an expanded source visible under the original evidence, quote and file filters", () => {
+    const evidence = [[{ obsId: "obs-a", sessionId: "s1" }, 12, "Original excerpt"]];
+    const [quote] = pageFor({ evidence }, {}).entries;
+    const [match] = filterEntries([quote], "Evidence");
+    const expanded = expandedEntry(match, { mode: "expanded", results: [full] })!;
+    for (const filter of ["Evidence", "original excerpt", "a.ts", "literal"]) {
+      expect(filterEntries([expanded], filter)).toEqual([expanded]);
+    }
+    expect(filterEntries([expanded], "unrelated")).toEqual([]);
   });
 
   it("keeps scope on expansion and refuses unsupported filters or a mismatched source", () => {

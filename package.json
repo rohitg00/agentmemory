@@ -141,6 +141,8 @@
     "tiny-segmenter": "^0.2.0"
   },
   "devDependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@huggingface/tokenizers": "0.2.0",
     "@modelcontextprotocol/client": "^2.6.0",
     "@modelcontextprotocol/ext-apps": "^2.2.0",
