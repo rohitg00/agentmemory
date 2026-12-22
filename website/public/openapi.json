@@ -4455,6 +4455,16 @@
               }
             }
           },
+          "500": {
+            "description": "Internal error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Unavailable or feature disabled",
             "content": {
