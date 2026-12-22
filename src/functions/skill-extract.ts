@@ -58,10 +58,11 @@ Concepts: ${summary.concepts.join(", ")}
 ${obsText}`;
 }
 
-// A closed skill is one match, so a tag quoted in its steps is not an answer. A
-// skill that was never closed matches by its opening tag alone.
+// A closed skill is one match, so a tag quoted in its steps is not an answer, and
+// CDATA in it is skipped as a whole. A skill that was never closed matches by its
+// opening tag alone.
 const SKILL_ANSWER =
-  /<skill(?=[\s>])[^>]*>((?:(?!<skill[\s>])[\s\S])*?)<\/skill\s*>|<(?:no-)?skill(?=[\s/>])/g;
+  /<skill(?=[\s>])[^>]*>((?:<!\[CDATA\[[\s\S]*?\]\]>|(?!<skill[\s>]|<!\[CDATA\[)[\s\S])*?)<\/skill\s*>|<(?:no-)?skill(?=[\s/>])/g;
 
 function parseSkillXml(
   response: string,

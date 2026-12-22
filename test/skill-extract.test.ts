@@ -164,7 +164,8 @@ describe("skill-extract", () => {
       expect(result.extracted).toBe(false);
     }
     const quoting = draft.replace("one", "<![CDATA[Write <no-skill /> to the fixture]]>");
-    for (const response of [`<no-skill/>\n${draft}`, `<no-skill>\n${draft}`, unclosed, `${unclosed}\n${draft}`, quoting]) {
+    const quotingItself = draft.replace("one", "<![CDATA[Append </skill> after <skill> in the fixture]]>");
+    for (const response of [`<no-skill/>\n${draft}`, `<no-skill>\n${draft}`, unclosed, `${unclosed}\n${draft}`, quoting, quotingItself]) {
       mockProvider.summarize.mockResolvedValue(response);
       expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: true });
     }
