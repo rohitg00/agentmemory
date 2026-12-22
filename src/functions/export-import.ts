@@ -311,11 +311,30 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
   sdk.registerFunction("mem::import", createImporter(state));
 }
 
+/** The first collection with a live record that `saved` does not hold, or null. */
+function findUnsaved(
+  saved: ExportData,
+  live: Partial<Record<keyof ExportData, ReadonlyArray<{ id?: string; sessionId?: string }>>>,
+  observations: ReadonlyArray<{ session: Session; obs: CompressedObservation[] }>,
+): string | null {
+  for (const [name, rows] of Object.entries(live)) {
+    const savedRows = (saved[name as keyof ExportData] ?? []) as Array<{ id?: string; sessionId?: string }>;
+    const held = new Set(savedRows.map((row) => row.id ?? row.sessionId));
+    if (rows.some((row) => !held.has(row.id ?? row.sessionId))) return name;
+  }
+  const missed = observations.some(({ session, obs }) => {
+    const held = new Set(saved.observations[session.id]?.map((row) => row.id));
+    return obs.some((row) => !held.has(row.id));
+  });
+  return missed ? "observations" : null;
+}
+
 // Snapshot restore calls this directly, because its archives can be larger than
 // one engine message. The record ceilings guard against outside payloads, so they
 // do not apply to a snapshot: a store that could be saved must be restorable.
-// `checkOnly` stops after the validation, before anything is written.
-export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean }) {
+// `checkOnly` stops after the validation, before anything is written. With `undo`,
+// the state saved just before, a replace deletes nothing that it does not hold.
+export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean; undo?: ExportData }) {
   const ceiling = (max: number) => (snapshot ? Infinity : max);
   return (
     async (data: {
@@ -585,6 +604,17 @@ export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean 
           const proceduralRows = await collectAll<{ id: string }>(kv, KV.procedural);
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
           const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
+          const unsaved = snapshot?.undo && findUnsaved(snapshot.undo, {
+            sessions: existing, memories, summaries, actions, actionEdges, routines, signals, checkpoints,
+            sentinels, sketches, crystals, facets, lessons, insights,
+            semanticMemories: semanticRows, proceduralMemories: proceduralRows,
+          }, obsBySession);
+          if (unsaved) {
+            return {
+              success: false as const,
+              error: `new records (${unsaved}) were saved while the restore was starting. Nothing was changed. End the active sessions, then try again.`,
+            };
+          }
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.

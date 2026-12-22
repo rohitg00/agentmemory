@@ -90,12 +90,13 @@ async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<
   return keyed;
 }
 
-async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows): Promise<void> {
+// Deletes only what `undo` holds, so a record made since then stays.
+async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows): Promise<void> {
   for (const scope of KEYED_SCOPES) {
     const rows = keyed[scope];
     if (!rows) continue;
     for (const key of await kv.listKeys(scope)) {
-      if (!Object.hasOwn(rows, key)) await kv.delete(scope, key);
+      if (!Object.hasOwn(rows, key) && Object.hasOwn(undo[scope] ?? {}, key)) await kv.delete(scope, key);
     }
     for (const [key, value] of Object.entries(rows)) await kv.set(scope, key, value);
   }
@@ -290,12 +291,12 @@ export function registerSnapshotFunction(
   }
 
   // Returns what went wrong, or null.
-  async function applyArchive(archive: SnapshotArchive): Promise<string | null> {
-    const imported = await createImporter(state, { checkOnly: false })({ exportData: exportPart(archive), strategy: "replace" });
+  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive): Promise<string | null> {
+    const imported = await createImporter(state, { undo: exportPart(undo) })({ exportData: exportPart(archive), strategy: "replace" });
     if (!imported.success) return ("error" in imported && imported.error) || "unknown error";
     // The import published a new graph generation.
     const live = await pinGraphState(state);
-    await replaceKeyedScopes(live, archive.keyed ?? {});
+    await replaceKeyedScopes(live, archive.keyed ?? {}, undo.keyed ?? {});
     const counts = archiveCounts(archive);
     const missing: string[] = [];
     for (const [name, scope] of COUNTED_SCOPES) {
@@ -334,7 +335,7 @@ export function registerSnapshotFunction(
       return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
     }
 
-    const failure = await applyArchive(archive).catch((err) => err instanceof Error ? err.message : String(err));
+    const failure = await applyArchive(archive, undo).catch((err) => err instanceof Error ? err.message : String(err));
     if (failure) {
       logger.error("Snapshot restore failed", { error: failure, previousCommit });
       return { success: false, previousCommit, error: `The restore stopped: ${failure}` };

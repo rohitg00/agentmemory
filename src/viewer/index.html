@@ -5567,7 +5567,7 @@
           g.rebuildResult = 'The build stopped early. Check the server log, then start it again to continue.';
         } else {
           g.rebuildResult = 'Built from ' + (result.sessions || 0) + ' sessions: ' + nodes + ' nodes and ' + edges + ' relations extracted.' +
-            (busy ? ' ' + busy + ' sessions are still being extracted.' : '') +
+            (busy ? ' ' + busy + ' sessions were already being extracted. Build again later to check them.' : '') +
             (llmFailed ? ' Some LLM calls failed, so those observations have file and concept links only. Check the server log.' : '');
         }
       } finally {

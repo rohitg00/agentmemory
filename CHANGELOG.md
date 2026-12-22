@@ -29,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Observations keep the `agentId` sent with them, and capture hooks send the `AGENT_ID` of their own machine, so agents that share a remote server are told apart (#1159 reported by @benjaml4).
 - `memory_governance_delete` also deletes captured observations by their `obs_` IDs (#833 reported by @moo0oong).
 - After a change of embedding model, agentmemory starts with keyword and graph search and keeps the saved vectors, instead of refusing to start (#455 reported by @nickdesi).
-- Insight records written before their source lists were capped shrink automatically, and listing, searching and sweeping insights no longer load the whole collection at once (#1548 reported by @7889545).
+- Insight records written before their source lists were capped shrink automatically, and listing, searching and sweeping insights read the collection in pages instead of one large message (#1548 reported by @7889545).
 - Listing every session reads the summaries in one call (#1326 reported by @jensenxu3).
 - An API key with a pasted dash or quote is reported by header name and position instead of as a "ByteString" error (#637 reported by @zalkrifa).
 - Semantic consolidation writes its facts together instead of one after another (#655 reported by @ftr5672227).

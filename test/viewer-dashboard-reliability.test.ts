@@ -455,7 +455,7 @@ describe("viewer navigation and shared components", () => {
     await rebuild();
     expect(sent).toEqual([{}, { cursor: "s1" }, { cursor: "s2" }]);
     expect(state.graph.rebuildResult).toContain("5 nodes and 3 relations");
-    expect(state.graph.rebuildResult).toContain("1 sessions are still being extracted");
+    expect(state.graph.rebuildResult).toContain("1 sessions were already being extracted. Build again later to check them.");
     expect(state.graph.rebuildResult).toContain("Some LLM calls failed");
   });
 

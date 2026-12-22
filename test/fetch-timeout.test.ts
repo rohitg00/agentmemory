@@ -330,6 +330,17 @@ describe("header text that HTTP cannot send", () => {
     fetch.mockRestore();
   });
 
+  it("ends an Anthropic call on time when the server asks for an hour's wait", async () => {
+    vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "300");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 429, headers: { "Retry-After": "3600" } }));
+    const started = Date.now();
+    await expect(new AnthropicProvider("key", "m", 100).compress("s", "p")).rejects.toThrow("ran past its deadline");
+    expect(Date.now() - started).toBeLessThan(3000);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fetch.mockRestore();
+    vi.unstubAllEnvs();
+  });
+
   it("does not limit the request body", async () => {
     const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
     await expect(fetchWithTimeout("https://example.com", { method: "POST", headers: { "X-Key": "abc" }, body: "em dash — 日本語 🎉" })).resolves.toBeInstanceOf(Response);

@@ -1,16 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import type { MemoryProvider } from '../types.js'
 import { getEnvVar } from '../config.js'
-import { assertHeaderText, HARD_BUDGET_CAP_MS, llmTimeoutBudgetMs } from './_fetch.js'
-
-// The SDK waits ten minutes per attempt, long past the 180 s invocation timeout.
-// One signal bounds every attempt, so a caller never outlives its own request.
-function requestOptions() {
-  const budgetMs = getEnvVar('AGENTMEMORY_LLM_TIMEOUT_MS')
-    ? llmTimeoutBudgetMs()
-    : HARD_BUDGET_CAP_MS
-  return { signal: AbortSignal.timeout(budgetMs), maxRetries: 1 }
-}
+import { assertHeaderText, HARD_BUDGET_CAP_MS, llmTimeoutBudgetMs, withinDeadline } from './_fetch.js'
 
 export class AnthropicProvider implements MemoryProvider {
   name = 'anthropic'
@@ -33,7 +24,7 @@ export class AnthropicProvider implements MemoryProvider {
   }
 
   async describeImage(imageData: string, mimeType: string, prompt: string): Promise<string> {
-    const response = await this.client.messages.create({
+    const response = await this.create({
       model: this.model,
       max_tokens: this.maxTokens,
       messages: [{
@@ -46,20 +37,34 @@ export class AnthropicProvider implements MemoryProvider {
           { type: 'text', text: prompt },
         ],
       }],
-    }, requestOptions())
+    })
 
     const textBlock = response.content.find((b) => b.type === 'text')
     return textBlock?.text ?? ''
   }
 
+  // The SDK waits ten minutes per attempt, long past the 180 s invocation timeout,
+  // so one signal bounds every attempt. It does not look at the signal while it
+  // waits out a Retry-After header, so the deadline ends that wait as well.
+  private create(params: Anthropic.MessageCreateParamsNonStreaming): Promise<Anthropic.Message> {
+    const budgetMs = getEnvVar('AGENTMEMORY_LLM_TIMEOUT_MS')
+      ? llmTimeoutBudgetMs()
+      : HARD_BUDGET_CAP_MS
+    const deadline = Date.now() + budgetMs
+    return withinDeadline(
+      this.client.messages.create(params, { signal: AbortSignal.timeout(budgetMs), maxRetries: 1 }),
+      deadline,
+    )
+  }
+
   private async call(systemPrompt: string, userPrompt: string): Promise<string> {
     assertHeaderText('x-api-key', this.apiKey)
-    const response = await this.client.messages.create({
+    const response = await this.create({
       model: this.model,
       max_tokens: this.maxTokens,
       system: systemPrompt,
       messages: [{ role: 'user', content: userPrompt }],
-    }, requestOptions())
+    })
 
     const textBlock = response.content.find((b) => b.type === 'text')
     return textBlock?.text ?? ''

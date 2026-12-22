@@ -311,7 +311,8 @@ describe("Git snapshot ingestion", () => {
     expect(Array.from(vectors.get("mem_vector")!.embedding)).toEqual([0, 1]);
   });
 
-  describe("replace mode", () => {
+  // Every test runs git several times, which is slow on Windows.
+  describe("replace mode", { timeout: 30_000 }, () => {
     const clip = { name: "clip", dimensions: 2, embed: async () => new Float32Array([1, 0]), embedImage: async () => new Float32Array([1, 0]) };
     const at = new Date(Date.now() - 3_600_000).toISOString();
     const seed = async (kv: StateKV) => {
@@ -484,6 +485,49 @@ describe("Git snapshot ingestion", () => {
       expect(finished).toBe(true);
       const { keyed } = JSON.parse(r.git("show", `${snapshot.commitHash}:state.json`));
       expect([keyed[KV.graphCoverage], keyed[KV.reflectClusters]]).toEqual([{}, {}]);
+    });
+
+    it.each([
+      ["observations", KV.observations("session"), "obs-late", observation("obs-late", "late")],
+      ["sessions", KV.sessions, "late", { id: "late", project: "p", cwd: "/p", startedAt: at, status: "active", observationCount: 0 }],
+      ["memories", KV.memories, "mem-late", memory("mem-late", "late")],
+    ])("deletes nothing when %s are saved after the undo commit", async (name, scope, key, row) => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.memories, "mem-new", memory("mem-new", "made later"));
+      const restore = () => r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace", force: true });
+      let listed = 0;
+      r.intercept(async (id, payload) => {
+        // The snapshot lists the sessions first, then the import does.
+        if (id === "state::list" && payload.scope === KV.sessions && ++listed === 2) await r.kv.set(scope, key, row);
+      });
+      const stopped = await restore();
+      r.intercept();
+      expect(stopped).toMatchObject({ success: false, error: expect.stringContaining(`new records (${name})`) });
+      expect(await r.kv.get(scope, key)).not.toBeNull();
+      expect(await r.kv.get(KV.memories, "mem-new")).not.toBeNull();
+
+      const { success, previousCommit } = await restore();
+      expect(success).toBe(true);
+      expect(await r.kv.get(scope, key)).toBeNull();
+      expect(r.git("show", `${previousCommit}:state.json`)).toContain(`"${key}"`);
+    });
+
+    it("keeps a slot written after the undo commit", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let written = false;
+      r.intercept(async (id, payload) => {
+        if (written || id !== "state::delete" || payload.scope !== KV.memories) return;
+        written = true;
+        await r.kv.set(KV.slots, "late", { label: "late" });
+      });
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      r.intercept();
+      expect(written).toBe(true);
+      expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
     });
 
     it("returns the undo commit when a write fails halfway", async () => {
