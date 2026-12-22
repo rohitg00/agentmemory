@@ -2587,7 +2587,7 @@ export function registerApiTriggers(
         return { status_code: 200, body: result };
       } catch (err) {
         if (isNotRegistered(err)) return graphDisabledResponse();
-        return { status_code: 500, body: { success: false, error: `The extraction gave no result: ${errorText(err)}` } };
+        return { status_code: 500, body: { success: false, error: `The extraction gave no result and can still be running: ${errorText(err)}. What it stores is kept.` } };
       }
     },
   );

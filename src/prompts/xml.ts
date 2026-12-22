@@ -17,7 +17,21 @@ const REASONING_TAIL = /^[\s\S]*<\/(?:think|thinking|thought|thoughts)\s*>/i;
 const REASONING_TAG = /^(?:think|thinking|thought|thoughts)$/i;
 
 export function withoutReasoning(response: string): string {
+  if (!REASONING_TAIL.test(response)) return response;
   return response.replace(REASONING, "").replace(REASONING_TAIL, "");
+}
+
+// Every start would search the whole rest for an end that does not come, so nothing
+// after the last end is searched.
+function blankOut(text: string, section: RegExp, end: string): string {
+  const last = text.lastIndexOf(end);
+  if (last < 0) return text;
+  const to = last + end.length;
+  return text.slice(0, to).replace(section, (quoted) => " ".repeat(quoted.length)) + text.slice(to);
+}
+
+export function blankComments(text: string): string {
+  return blankOut(text, /<!--[\s\S]*?-->/g, "-->");
 }
 
 interface Tag {
@@ -34,8 +48,8 @@ interface Tag {
 
 /** The tags in `text`, without those that a comment or a CDATA section only quotes. */
 function tagsIn(text: string, wrappers: string[]): Tag[] {
-  const markup = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, (quoted) => " ".repeat(quoted.length));
-  const tags = [...markup.matchAll(/<(\/?)([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s/>])[^>]*>/g)].map((match): Tag => ({
+  const markup = blankOut(blankComments(text), /<!\[CDATA\[[\s\S]*?\]\]>/g, "]]>");
+  const tags = [...markup.slice(0, markup.lastIndexOf(">") + 1).matchAll(/<(\/?)([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s/>])[^>]*>/g)].map((match): Tag => ({
     name: match[2]!, closing: match[1] === "/", empty: match[0].endsWith("/>"),
     from: match.index, to: match.index + match[0].length,
   }));
@@ -51,14 +65,16 @@ function tagsIn(text: string, wrappers: string[]): Tag[] {
   return tags;
 }
 
-// A fence, an outer tag, a number or a heading between two blocks lists them, as in one
-// pair per observation. Other text, such as "Now the answer:", starts the answer over.
-const LISTING = /^(?:`{3}[\w-]*|<[^>]*>|-{3,}|(?:#{1,6}\s|\*\*).*|(?:[A-Za-z]+ )?\[?\d+\]?(?:[.:)].*)?)$/;
-const REPLACEMENT = /\b(?:final|answer|draft|example|correct|corrected|revised|actual)\b/i;
+// A line between two blocks lists them, as in one pair per observation, when it starts
+// with an item number or is a fence, an outer tag or a heading. Other text, such as "Now
+// the answer:" or a heading "Final answer", starts the answer over.
+const NUMBERED = /^[-*#\s]*(?!(?:draft|attempt|version|revision|take|try|option)\b)(?:[a-z]+ )?[[(#]?\d/i;
+const HEADING = /^(?:`{3}[\w-]*|<[^>]*>|-{3,}|(?:#{1,6}\s|\*\*).*)$/;
+const ANNOUNCEMENT = /^\W*(?:(?:the|my|here|is|final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt|\d+)\b\W*)+$/i;
 
 function startsOver(between: string): boolean {
   return between.split("\n").map((line) => line.trim())
-    .some((line) => line !== "" && (!LISTING.test(line) || REPLACEMENT.test(line)));
+    .some((line) => line !== "" && !NUMBERED.test(line) && (!HEADING.test(line) || ANNOUNCEMENT.test(line)));
 }
 
 export interface AnswerBlock {
@@ -73,16 +89,22 @@ export interface AnswerBlock {
  * format before it answers, so a block that comes again after other text starts the
  * answer over, and one that opens again before it was closed starts itself over. Text
  * between different blocks does not. Blocks in the reasoning do not count. A tag inside
- * a child element, such as a narrative that names the format, is only text.
+ * a child element, such as a narrative that names the format, is only text, and so is
+ * one that only prose follows, such as "the <facts> block is empty".
  */
 export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlock[] {
   let blocks: AnswerBlock[] = [];
+  let replaced: AnswerBlock[] = [];
   let open: { name: string; start: number } | undefined;
   let end = 0;
   // Tags before this one belong to a child element or to the reasoning.
   let skipTo = 0;
   const close = (to: number, complete: boolean) => {
-    if (open) blocks.push({ name: open.name, content: response.slice(open.start, to), complete });
+    if (!open) return;
+    const content = response.slice(open.start, to);
+    if (complete || !content.trim() || /<[a-z]/i.test(content)) blocks.push({ name: open.name, content, complete });
+    else if (blocks.length === 0) blocks = replaced;
+    replaced = [];
     open = undefined;
   };
   for (const { name, closing, empty, from, to, closer, nextWrapper } of tagsIn(response, wrappers)) {
@@ -93,7 +115,10 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
         close(from, true);
       } else {
         if (open && open.name !== name) close(from, false);
-        if (!open && blocks.some((earlier) => earlier.name === name) && startsOver(response.slice(end, from))) blocks = [];
+        if (!open && blocks.some((earlier) => earlier.name === name) && startsOver(response.slice(end, from))) {
+          replaced = blocks;
+          blocks = [];
+        }
         open = { name, start: to };
         if (empty) close(to, true);
       }
@@ -105,7 +130,7 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
         if (!closer) continue;
         skipTo = closer.to;
         if (!response.slice(end, from).trim()) end = closer.to;
-      } else if (!open || !nextWrapper?.closing || nextWrapper.name !== open.name) {
+      } else if ((!open || !nextWrapper?.closing || nextWrapper.name !== open.name) && response.slice(to).trim()) {
         // Only the end of the reasoning arrived, so what came before was part of it.
         open = undefined;
         blocks = [];

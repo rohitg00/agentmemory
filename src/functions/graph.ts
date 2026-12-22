@@ -16,7 +16,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
-import { answerBlocks, answerText } from "../prompts/xml.js";
+import { answerBlocks, answerText, blankComments } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import {
   batchForGraphPrompt,
@@ -817,11 +817,9 @@ export function registerGraphFunction(
 
   async function llmPass(prompt: string, obsIds: string[], hardDeadline?: number) {
     const call = () => provider.compress(GRAPH_EXTRACTION_SYSTEM, prompt);
-    const response = (hardDeadline === undefined
+    const response = blankComments(hardDeadline === undefined
       ? await call()
-      : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline))
-      // A comment can name a tag without opening it.
-      .replace(/<!--[\s\S]*?-->/g, "");
+      : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline));
     // An empty block is an answer. A refusal, or a block cut off before its first
     // whole entity, is not, and must not mark the batch as done.
     const parsed = parseGraphXml(response, obsIds);
@@ -958,7 +956,7 @@ export function registerGraphFunction(
   sdk.registerFunction("mem::graph-extract",
     async (data: { observations?: CompressedObservation[]; sessionId?: string }) => {
       if (Array.isArray(data?.observations) && data.observations.length > 0) {
-        return extractAll(await pinGraphState(state), data.observations, { deadline: Date.now() + GRAPH_BUILD_BUDGET_MS });
+        return extractAll(await pinGraphState(state), data.observations, {});
       }
       if (typeof data?.sessionId === "string" && data.sessionId) return extractSession(data.sessionId, {});
       return { success: false, error: "No observations provided" };
