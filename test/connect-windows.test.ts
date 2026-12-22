@@ -134,6 +134,25 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     });
   });
 
+  // cmd reads `&` in an argument as the end of the command, so the entry cannot be moved behind it.
+  it("leaves a bare npx entry in Muse Code whose arguments cmd would split, unless --force is passed", async () => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const args = ["-y", "--cache=C:\\Research&Development\\npm-cache", "@agentmemory/mcp"];
+    const text = JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: { transport: "stdio", command: "npx", args } } });
+    writeFileSync(path, text);
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+
+    const kept = await adapter.install({ dryRun: false, force: false });
+    expect(kept).toMatchObject({ kind: "stub", reason: expect.stringContaining("--force") });
+    expect(readFileSync(path, "utf-8")).toBe(text);
+
+    expect((await adapter.install({ dryRun: false, force: true })).kind).toBe("installed");
+    expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+      transport: "stdio", ...WINDOWS_MCP, mode: "optional",
+    });
+  });
+
   it("claude-code writes a cmd-wrapped MCP server and quoted absolute hook commands", async () => {
     mkdirSync(join(home, ".claude"), { recursive: true });
     const root = spacedPluginRoot(home);

@@ -61,10 +61,22 @@ function isBridge(entry: unknown): entry is Settings {
   return isRecord(entry) && (isAgentmemoryMcpEntry(entry) || isLegacyMcpCommand(entry["command"], entry["args"]));
 }
 
+// `cmd /c` reads its arguments as one command line, where these characters are syntax. An
+// npx option that holds one, such as a cache path with `&` in it, would not reach npx whole.
+const CMD_SYNTAX = /[&|<>^%"]/;
+
+function isLegacy(entry: Settings): boolean {
+  return isLegacyMcpCommand(entry["command"], entry["args"]);
+}
+
+function survivesCmd(entry: Settings): boolean {
+  return (entry["args"] as unknown[]).every((arg) => typeof arg === "string" && !CMD_SYNTAX.test(arg));
+}
+
 // What starts the bridge keeps the options the user gave npx, such as another registry. Only
 // the bare `npx` that Windows cannot start is put behind `cmd`.
 function relaunched(entry: Settings): Settings {
-  if (!isLegacyMcpCommand(entry["command"], entry["args"])) return {};
+  if (!isLegacy(entry)) return {};
   const { command, args } = AGENTMEMORY_MCP_BLOCK;
   return { command, args: [...args.slice(0, args.indexOf("npx") + 1), ...(entry["args"] as string[])] };
 }
@@ -128,6 +140,12 @@ export const adapter: ConnectAdapter = {
       if (bridge && isCurrent(entry)) {
         logAlreadyWired(this.displayName, path);
         return { kind: "already-wired", mutatedPath: path, next: NEW_SESSION };
+      }
+      if (bridge && isLegacy(entry) && !survivesCmd(entry)) {
+        p.log.warn(
+          `The agentmemory entry in ${path} starts a bare npx, which Windows cannot start, and its arguments hold characters that cmd reads as commands. It was left unchanged.`,
+        );
+        return { kind: "stub", reason: "rewrite the agentmemory entry by hand, or run again with --force for the standard entry" };
       }
       // A server the user set up another way, such as a remote agentmemory over HTTP, is theirs to keep.
       if (!bridge && isServerEntry(entry)) {
