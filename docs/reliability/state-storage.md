@@ -20,6 +20,14 @@ Run `node --import tsx eval/runner/workspace-durability.ts` after building to me
 
 For a managed engine, `agentmemory status` prints `State store: <path>` for a configured file store (or `State store: redis` for Redis), prints `State store: unverified (...)` without failing if the Worker Compose file cannot be read, and logs an error and exits 1 when the Compose config is not persistent (an adapter other than `redis` or file-backed `kv`, a missing or relative `file_path`, or no store file on disk after the worker runs past the flush window). When the managed server's health endpoint answers, `agentmemory doctor` runs the same check and reports a non-persistent store as `state-store-not-persistent`; if the health endpoint does not answer, `doctor` skips the Compose file inspection and leaves the check unverified.
 
+## MCP local fallback
+
+The standalone MCP shim uses `~/.agentmemory/standalone.json` when it cannot reach the server. `STANDALONE_PERSIST_PATH` selects another file. Workspace mode (`AGENTMEMORY_WORKSPACE_TOKEN` set) never uses the local fallback file. This store is separate from the server's state.
+
+Fallback processes serialize persistence with a sibling `.lock` file and apply only their pending changes to the latest saved state. Restart all MCP hosts after upgrading so they use this protocol. When the file is readable, reads refresh from it without dropping pending local changes; when it is not readable, reads keep the last loaded state plus pending changes. An unreadable store or a lock still held after about 250 milliseconds makes persistence fail; pending changes stay in the running process for a later retry.
+
+Locks are never removed automatically based on age. If a hard kill leaves a lock behind, stop every MCP host using that fallback file, confirm no writer remains, and remove only the sibling `.lock` file before restarting. Keep the fallback file (`standalone.json` by default or the `STANDALONE_PERSIST_PATH` file). Removing a live writer's lock can cause data loss. Changes that never reached disk are lost when their process ends; surviving processes keep pending changes in memory and retry on a later persist.
+
 ## Redis
 
 For a CLI installation, add these settings to `~/.agentmemory/.env`, then restart AgentMemory:
