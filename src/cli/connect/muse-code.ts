@@ -31,8 +31,12 @@ const NEW_SESSION = "Start a new Muse Code session, then run /mcp to see agentme
 // aborts the whole run. Memory must never stop a run, so it is `optional`.
 // There is no `env` block: the docs describe ${VAR} without a fallback form, and the bridge
 // finds the local server and its secret by itself.
-const LAUNCH = { command: AGENTMEMORY_MCP_BLOCK.command, args: AGENTMEMORY_MCP_BLOCK.args, mode: "optional" };
-const ENTRY = { transport: "stdio", ...LAUNCH };
+const ENTRY = {
+  transport: "stdio",
+  command: AGENTMEMORY_MCP_BLOCK.command,
+  args: AGENTMEMORY_MCP_BLOCK.args,
+  mode: "optional",
+};
 
 type Settings = Record<string, unknown>;
 
@@ -57,10 +61,19 @@ function isBridge(entry: unknown): entry is Settings {
   return isRecord(entry) && (isAgentmemoryMcpEntry(entry) || isLegacyMcpCommand(entry["command"], entry["args"]));
 }
 
+// What starts the bridge keeps the options the user gave npx, such as another registry. Only
+// the bare `npx` that Windows cannot start is put behind `cmd`.
+function relaunched(entry: Settings): Settings {
+  if (!isLegacyMcpCommand(entry["command"], entry["args"])) return {};
+  const { command, args } = AGENTMEMORY_MCP_BLOCK;
+  return { command, args: [...args.slice(0, args.indexOf("npx") + 1), ...(entry["args"] as string[])] };
+}
+
 // A bridge entry that came from another agent's config, for example through Muse Code's
-// /migrate, is `required` there and can abort a run.
+// /migrate, is `required` there and can abort a run. One pasted from a server's docs has no
+// `transport`, which every Muse Code server takes.
 function isCurrent(entry: Settings): boolean {
-  return isAgentmemoryMcpEntry(entry) && entry["mode"] === "optional";
+  return isAgentmemoryMcpEntry(entry) && entry["mode"] === "optional" && entry["transport"] === "stdio";
 }
 
 export const adapter: ConnectAdapter = {
@@ -127,7 +140,8 @@ export const adapter: ConnectAdapter = {
       }
     }
 
-    // Without --force a bridge entry keeps what the user added to it, such as `env` for a remote server.
+    // Without --force a bridge entry keeps what the user added to it: `env` for a remote server,
+    // or options for npx.
     const refresh = bridge && !opts.force;
 
     if (opts.dryRun) {
@@ -144,7 +158,9 @@ export const adapter: ConnectAdapter = {
       logBackup(backupPath);
     }
 
-    servers["agentmemory"] = refresh ? { ...entry, ...LAUNCH } : { ...ENTRY };
+    servers["agentmemory"] = refresh
+      ? { ...entry, ...relaunched(entry), transport: "stdio", mode: "optional" }
+      : { ...ENTRY };
     next["mcp_servers"] = servers;
     writeJsonAtomic(path, next);
 

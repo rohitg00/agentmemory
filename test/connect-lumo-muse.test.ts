@@ -243,12 +243,26 @@ describe("connect: Muse Code", () => {
   // server that fails to start aborts the run.
   it("makes an existing bridge entry optional and keeps what the user added to it", async () => {
     const env = { AGENTMEMORY_URL: "https://memory.example.com" };
-    write(file(), { schema_version: 1, mcp_servers: { agentmemory: { transport: "stdio", command: COMMAND, args: ARGS, env } } });
+    const args = [...ARGS.slice(0, -1), "--registry=https://npm.example.com", "@agentmemory/mcp"];
+    write(file(), { schema_version: 1, mcp_servers: { agentmemory: { transport: "stdio", command: COMMAND, args, env } } });
     const adapter = await load();
 
     expect((await adapter.install(RUN)).kind).toBe("installed");
-    expect(read(file()).mcp_servers.agentmemory).toEqual({ ...ENTRY, env });
+    expect(read(file()).mcp_servers.agentmemory).toEqual({ ...ENTRY, args, env });
     expect((await adapter.install(RUN)).kind).toBe("already-wired");
+  });
+
+  it("adds the transport to a bridge entry pasted without one", async () => {
+    write(file(), { schema_version: 1, mcp_servers: { agentmemory: { command: COMMAND, args: ARGS, mode: "optional" } } });
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    expect(read(file()).mcp_servers.agentmemory).toEqual(ENTRY);
+  });
+
+  it("writes the standard entry over a bridge entry when --force is passed", async () => {
+    const args = [...ARGS.slice(0, -1), "--registry=https://npm.example.com", "@agentmemory/mcp"];
+    write(file(), { schema_version: 1, mcp_servers: { agentmemory: { ...ENTRY, args, enabled: false } } });
+    expect((await (await load()).install({ dryRun: false, force: true })).kind).toBe("installed");
+    expect(read(file()).mcp_servers.agentmemory).toEqual(ENTRY);
   });
 
   it("leaves a bridge the user switched off as it is", async () => {
