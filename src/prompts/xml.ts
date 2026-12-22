@@ -65,7 +65,7 @@ function tagsIn(text: string): Tag[] {
 // the answer:" or a heading "Final answer", starts the answer over.
 const NUMBERED = /^[-*#\s]*(?!(?:draft|attempt|version|revision|take|try|option)\b)(?:[a-z]+ )?[[(#]?\d/i;
 const HEADING = /^(?:`{3}[\w-]*|<[^>]*>|-{3,}|(?:#{1,6}\s|\*\*).*)$/;
-const ANNOUNCEMENT = /^\W*(?:(?:the|my|here|is|final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt|\d+)\b\W*)+$/i;
+const ANNOUNCEMENT = /^(?!`{3})\W*(?:(?:the|my|here|is|final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt|xml|json|format|block|below|only|\d+)\b\W*)+$/i;
 
 function startsOver(between: string): boolean {
   return between.split("\n").map((line) => line.trim())
@@ -95,15 +95,19 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
   let end = 0;
   // Tags before this one belong to a child element or to the reasoning.
   let skipTo = 0;
+  const tags = tagsIn(response);
+  const first = tags.find(({ name }) => wrappers.includes(name));
+  const startsWithAnswer = first !== undefined && !response.slice(0, first.from).trim();
   const close = (to: number, complete: boolean) => {
     if (!open) return;
     const content = open.kept + response.slice(open.start, to);
-    if (complete || !content.trim() || /<[a-z]/i.test(content)) blocks.push({ name: open.name, content, complete });
+    // One that was cut off is empty or holds at least the start of a tag.
+    if (complete || !content.trim() || content.includes("<")) blocks.push({ name: open.name, content, complete });
     else if (blocks.length === 0) blocks = replaced;
     replaced = [];
     open = undefined;
   };
-  for (const { name, closing, empty, from, to, closer } of tagsIn(response)) {
+  for (const { name, closing, empty, from, to, closer } of tags) {
     if (from < skipTo) continue;
     if (wrappers.includes(name)) {
       if (closing) {
@@ -126,9 +130,9 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
       skipTo = closer.to;
       if (open) open = { name: open.name, kept: open.kept + response.slice(open.start, from), start: closer.to };
       else if (!response.slice(end, from).trim()) end = closer.to;
-    } else if (response.slice(to).trim()) {
+    } else if (!startsWithAnswer || response.slice(to).trim()) {
       // Only the end of the reasoning arrived, so what came before was part of it. The
-      // block goes on if no other one opens.
+      // block goes on if no other one opens. A stray tag after a bare answer is ignored.
       blocks = [];
       replaced = [];
       if (open) open = { name: open.name, kept: "", start: to };

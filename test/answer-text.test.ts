@@ -75,7 +75,7 @@ describe("an answer whose text names its own format", () => {
     expect(answerText(response, "facts").split("\n")).toEqual(["a", "b"]);
   });
 
-  it.each(["**Final answer**", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:"])("starts over after %j", (line) => {
+  it.each(["**Final answer**", "### Final answer (XML)", "## Output", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:"])("starts over after %j", (line) => {
     expect(answerText(`<facts>a</facts>\n${line}\n<facts>b</facts>`, "facts")).toBe("b");
   });
 
@@ -83,6 +83,16 @@ describe("an answer whose text names its own format", () => {
     expect(answerText("<facts><think><fact>draft</fact></think><fact>real</fact></facts>", "facts")).toBe("<fact>real</fact>");
     expect(answerText("<facts><fact>a</fact><think><fact>draft</fact></think><fact>b</fact></facts>", "facts")).toBe("<fact>a</fact><fact>b</fact>");
     expect(answerText("<facts><fact>draft</fact></think><fact>real</fact></facts>", "facts")).toBe("<fact>real</fact>");
+  });
+
+  it("does not go back to a draft when the final block was cut off at its first tag", () => {
+    for (const cut of ["", "\n  ", "<", "<fa"]) {
+      expect(answerBlocks(`<facts><fact>draft</fact></facts>\nFinal answer:\n<facts>${cut}`, "facts")).toEqual([{ name: "facts", content: cut, complete: false }]);
+    }
+  });
+
+  it("takes nothing from reasoning that no answer follows", () => {
+    expect(answerBlocks("Maybe this: <facts><fact>draft</fact></facts></think>\n", "facts")).toEqual([]);
   });
 
   it("reads an answer that the token limit cut off", () => {
