@@ -152,6 +152,7 @@ describe("mem::evict stale sessions", () => {
     const kv = mockKV(store);
     const { sdk, calls } = mockSdk();
     await kv.set(KV.summaryRepairs, sessionId, { sessionId, token: "old-repair", dueAt: 0, attempts: 0 });
+    await kv.set(KV.graphCoverage, sessionId, { sessionId, observations: {}, updatedAt: "" });
 
     registerEvictFunction(sdk as never, kv as never);
     sdk.registerFunction("event::session::stopped", async (payload) => {
@@ -176,6 +177,7 @@ describe("mem::evict stale sessions", () => {
     expect(result.staleSessions).toBe(1);
     expect(await kv.get(KV.sessions, sessionId)).toBeNull();
     expect(await kv.get(KV.summaryRepairs, sessionId)).toBeNull();
+    expect(await kv.get(KV.graphCoverage, sessionId)).toBeNull();
     const audits = await kv.list<{
       details: { reason: string };
     }>(currentAuditScope());
@@ -188,6 +190,24 @@ describe("mem::evict stale sessions", () => {
     expect(calls.map((call) => call.function_id)).toContain(
       "mem::consolidate-pipeline",
     );
+  });
+
+  it("deletes the session row last, so an interrupted eviction can be repeated", async () => {
+    const sessionId = "ses_stale";
+    const kv = mockKV(storeForObservations(sessionId, []));
+    const { sdk } = mockSdk();
+    await kv.set(KV.graphCoverage, sessionId, { sessionId, observations: {}, updatedAt: "" });
+    registerEvictFunction(sdk as never, kv as never);
+    const remove = kv.delete;
+    kv.delete = async (scope, key) => {
+      if (scope === KV.graphCoverage) throw new Error("store unavailable");
+      return remove(scope, key);
+    };
+    const evict = () => sdk.trigger({ function_id: "mem::evict", payload: {} });
+    expect(await evict()).toMatchObject({ staleSessions: 0 });
+    kv.delete = remove;
+    expect(await evict()).toMatchObject({ staleSessions: 1 });
+    expect(await kv.get(KV.graphCoverage, sessionId)).toBeNull();
   });
 
   it.each([

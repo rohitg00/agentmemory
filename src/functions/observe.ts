@@ -77,7 +77,7 @@ async function evictForSessionCap(
     await unindexObservationSession(kv, victim.id).catch(() => {});
     const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
     for (const ref of refs) {
-      await decrementImageRef(kv, sdk, ref).catch((err) => {
+      await decrementImageRef(kv, sdk, ref, victim.id).catch((err) => {
         logger.warn("Session cap eviction image ref release failed", {
           sessionId,
           obsId: victim.id,
@@ -188,6 +188,9 @@ export function registerObserveFunction(
       const durable =
         typeof payload.observationId === "string" && /^obs_[A-Za-z0-9_]{8,80}$/.test(payload.observationId);
       const obsId = durable ? payload.observationId! : generateId("obs");
+      const requestAgentId = typeof payload.agentId === "string"
+        ? payload.agentId.trim().slice(0, 128)
+        : "";
 
       let dedupHash: string | undefined;
       if (dedupMap && typeof payload.eventId !== "string") {
@@ -215,6 +218,7 @@ export function registerObserveFunction(
           dedupInput,
           dedupOutput,
           {
+            actorId: requestAgentId || undefined,
             agentId: typeof d["agent_id"] === "string" && d["agent_id"] ? d["agent_id"] : undefined,
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
           },
@@ -315,9 +319,10 @@ export function registerObserveFunction(
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
         const existingSession = await kv.get<Partial<Session>>(KV.sessions, payload.sessionId);
-        const inheritedAgentId = existingSession
-          ? existingSession.agentId
-          : getAgentId();
+        // An identity sent with the observation itself says who acted, so it
+        // wins, without changing the session's own agent.
+        const inheritedAgentId = requestAgentId ||
+          (existingSession ? existingSession.agentId : getAgentId());
         if (inheritedAgentId) {
           raw.agentId = inheritedAgentId;
         }
@@ -332,17 +337,6 @@ export function registerObserveFunction(
             payload: { deltaBytes: bytesWritten },
             action: TriggerAction.Void(),
           });
-          if (process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
-            sdk.trigger({
-              function_id: "mem::vision-embed",
-              payload: {
-                imageRef: filePath,
-                sessionId: payload.sessionId,
-                observationId: obsId,
-              },
-              action: TriggerAction.Void(),
-            });
-          }
         }
 
         const finalizeIdleMs = getFinalizeIdleMs();
@@ -382,7 +376,7 @@ export function registerObserveFunction(
             // original write error (the more useful failure to diagnose).
             try {
               const { decrementImageRef } = await import("./image-refs.js");
-              await decrementImageRef(kv, sdk, raw.imageData);
+              await decrementImageRef(kv, sdk, raw.imageData, raw.id);
             } catch (rollbackError) {
               logger.error("Failed to roll back image ref after observation write failure", {
                 imageRef: raw.imageData,
@@ -391,6 +385,18 @@ export function registerObserveFunction(
             }
           }
           throw error;
+        }
+        // The embedding names only a capture that is stored.
+        if (raw.imageData && process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
+          sdk.trigger({
+            function_id: "mem::vision-embed",
+            payload: {
+              imageRef: raw.imageData,
+              sessionId: payload.sessionId,
+              observationId: obsId,
+            },
+            action: TriggerAction.Void(),
+          });
         }
 
         let evictedCount = 0;
@@ -529,7 +535,7 @@ export function registerObserveFunction(
             try {
               await sdk.trigger({
                 function_id: "mem::compress",
-                payload: { observationId: obsId, sessionId: payload.sessionId },
+                payload: { observationId: obsId, sessionId: payload.sessionId, queued: true },
                 action: TriggerAction.Void(),
               });
             } catch {

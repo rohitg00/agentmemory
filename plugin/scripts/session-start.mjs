@@ -266,6 +266,9 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
 function contextInjectionEnabled() {
 	const name = "AGENTMEMORY_INJECT_CONTEXT";
 	return (process.env[name] ?? readEnvFileValue(name)) === "true";
@@ -409,6 +412,7 @@ async function main() {
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || `ses_${Date.now().toString(36)}`;
 	const cwd = hookCwd(data) || process.cwd();
 	const project = resolveProject(cwd);
+	const agentId = hookAgentId();
 	const url = `${REST_URL}/agentmemory/session/start`;
 	const init = {
 		method: "POST",
@@ -416,7 +420,11 @@ async function main() {
 		body: JSON.stringify({
 			sessionId,
 			project,
-			cwd
+			cwd,
+			...agentId ? {
+				agentId,
+				contextScope: "default"
+			} : {}
 		})
 	};
 	if (!contextInjectionEnabled()) {

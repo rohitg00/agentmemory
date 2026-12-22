@@ -3787,7 +3787,7 @@
       "post": {
         "operationId": "postForget",
         "summary": "Delete observations",
-        "description": "Delete observations. Handled by the iii function `api::forget`, which calls `mem::forget`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "Delete observations. Handled by the iii function `api::forget`, which calls `mem::forget`. Requires the bearer secret.",
         "tags": [
           "forget"
         ],
@@ -4085,7 +4085,7 @@
       "delete": {
         "operationId": "deleteGovernanceMemories",
         "summary": "DELETE /agentmemory/governance/memories",
-        "description": "DELETE /agentmemory/governance/memories. Handled by the iii function `api::governance-delete`, which calls `mem::governance-delete`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "DELETE /agentmemory/governance/memories. Handled by the iii function `api::governance-delete`, which calls `mem::governance-delete`. Requires the bearer secret.",
         "tags": [
           "governance"
         ],
@@ -4168,7 +4168,7 @@
       "post": {
         "operationId": "postGraphBuild",
         "summary": "POST /agentmemory/graph/build",
-        "description": "POST /agentmemory/graph/build. Handled by the iii function `api::graph-build`, which calls `mem::graph-extract`. Requires the bearer secret.",
+        "description": "POST /agentmemory/graph/build. Handled by the iii function `api::graph-build`, which calls `mem::graph-build`. Requires the bearer secret.",
         "tags": [
           "graph"
         ],
@@ -4180,6 +4180,12 @@
                 "type": "object",
                 "properties": {
                   "batchSize": {
+                    "type": "number"
+                  },
+                  "cursor": {
+                    "type": "string"
+                  },
+                  "timeBudgetMs": {
                     "type": "number"
                   }
                 },
@@ -4195,6 +4201,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4219,8 +4235,28 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -4344,7 +4380,7 @@
       "post": {
         "operationId": "postGraphExtract",
         "summary": "POST /agentmemory/graph/extract",
-        "description": "POST /agentmemory/graph/extract. Handled by the iii function `api::graph-extract`, which calls `mem::graph-extract`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/graph/extract. Handled by the iii function `api::graph-extract`, which calls `mem::graph-extract`. Requires the bearer secret.",
         "tags": [
           "graph"
         ],
@@ -4411,6 +4447,16 @@
           },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -8121,6 +8167,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
                   "cwd": {
                     "type": "string"
                   },
@@ -11894,7 +11943,7 @@
       "post": {
         "operationId": "postSnapshotRestore",
         "summary": "POST /agentmemory/snapshot/restore",
-        "description": "POST /agentmemory/snapshot/restore. Handled by the iii function `api::snapshot-restore`, which calls `mem::snapshot-restore`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/snapshot/restore. Handled by the iii function `api::snapshot-restore`, which calls `mem::snapshot-restore`. Requires the bearer secret.",
         "tags": [
           "snapshot"
         ],
@@ -11906,6 +11955,12 @@
                 "type": "object",
                 "properties": {
                   "commitHash": {
+                    "type": "string"
+                  },
+                  "force": {
+                    "type": "boolean"
+                  },
+                  "mode": {
                     "type": "string"
                   }
                 },
@@ -11970,6 +12025,16 @@
           },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {

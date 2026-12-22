@@ -28,6 +28,12 @@ export function hookSetting(
   return filled(env[name]);
 }
 
+// The machine the agent runs on knows its identity. A shared daemon only knows
+// its own.
+export function hookAgentId(): string | undefined {
+  return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
+
 export function contextInjectionEnabled(): boolean {
   const name = "AGENTMEMORY_INJECT_CONTEXT";
   return (process.env[name] ?? readEnvFileValue(name)) === "true";

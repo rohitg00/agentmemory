@@ -40,7 +40,7 @@ import {
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, safeAudit } from "./audit.js";
 import {
   describeEmbeddingProvider,
   indexRecords,
@@ -82,7 +82,7 @@ async function runChunked<T>(
 const EXPORT_OVERSIZE_HINT =
   "narrow the range with ?maxSessions / ?offset, page the rest with ?collectionLimit / ?collectionOffset, or ask for a subset with ?collections=";
 
-const EXPORT_COLLECTIONS: ReadonlyArray<readonly [keyof ExportData, string]> = [
+export const EXPORT_COLLECTIONS: ReadonlyArray<readonly [keyof ExportData, string]> = [
   ["graphNodes", KV.graphNodes],
   ["graphEdges", KV.graphEdges],
   ["semanticMemories", KV.semantic],
@@ -308,7 +308,58 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     },
   );
 
-  sdk.registerFunction("mem::import", 
+  sdk.registerFunction("mem::import", createImporter(state));
+}
+
+const withOrigin = (rows: CompressedObservation[]) =>
+  rows.map((row) => ({ ...row, origin: importOrigin(row.origin, row.timestamp) }));
+
+interface SavedRow {
+  id?: string;
+  sessionId?: string;
+  project?: string;
+  compressedAt?: string;
+  updatedAt?: string;
+  createdAt?: string;
+}
+
+/** The first collection with a live record that `saved` does not hold as it is now, or null. */
+function findUnsaved(
+  saved: ExportData,
+  live: Partial<Record<keyof ExportData, readonly SavedRow[]>>,
+  observations: ReadonlyArray<{ session: Session; obs: CompressedObservation[] }>,
+  graph: { graphNodes: string[]; graphEdges: string[] },
+): string | null {
+  const keyOf = (row: SavedRow) => row.id ?? row.sessionId ?? row.project;
+  const revisionOf = (row: SavedRow) => row.compressedAt ?? row.updatedAt ?? row.createdAt;
+  const holdsAll = (savedRows: readonly SavedRow[], rows: readonly SavedRow[]) => {
+    const held = new Map(savedRows.map((row) => [keyOf(row), revisionOf(row)]));
+    return rows.every((row) => held.has(keyOf(row)) && held.get(keyOf(row)) === revisionOf(row));
+  };
+  for (const [name, rows] of Object.entries(live)) {
+    if (!holdsAll((saved[name as keyof ExportData] ?? []) as SavedRow[], rows)) return name;
+  }
+  if (!observations.every(({ session, obs }) => holdsAll(saved.observations[session.id] ?? [], obs))) return "observations";
+  // A graph row changes whenever something mentions it again, so only new ones count.
+  for (const name of ["graphNodes", "graphEdges"] as const) {
+    const held = new Set(saved[name]?.map(({ id }) => id));
+    if (graph[name].some((id) => !held.has(id))) return name;
+  }
+  return null;
+}
+
+// Snapshot restore calls this directly, because its archives can be larger than
+// one engine message. The record ceilings guard against outside payloads, so they
+// do not apply to a snapshot: a store that could be saved must be restorable.
+// `checkOnly` stops after the validation, before anything is written. With `undo`,
+// the state saved just before, a replace deletes nothing that it does not hold. It
+// adds the memories and observations that it deletes to `removed`.
+export function createImporter(
+  state: StateKV,
+  snapshot?: { checkOnly?: boolean; undo?: ExportData; removed?: Array<Memory | CompressedObservation> },
+) {
+  const ceiling = (max: number) => (snapshot ? Infinity : max);
+  return (
     async (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
@@ -348,11 +399,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         };
       }
 
-      const MAX_SESSIONS = 10_000;
-      const MAX_MEMORIES = 50_000;
-      const MAX_SUMMARIES = 10_000;
-      const MAX_TOTAL_OBSERVATIONS = 500_000;
-      const MAX_ACCESS_LOGS = 50_000;
+      const MAX_SESSIONS = ceiling(10_000);
+      const MAX_MEMORIES = ceiling(50_000);
+      const MAX_SUMMARIES = ceiling(10_000);
+      const MAX_TOTAL_OBSERVATIONS = ceiling(500_000);
+      const MAX_ACCESS_LOGS = ceiling(50_000);
 
       if (!Array.isArray(importData.sessions)) {
         return { success: false, error: "sessions must be an array" };
@@ -400,7 +451,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           error: `Too many summaries (max ${MAX_SUMMARIES})`,
         };
       }
-      const MAX_OBS_BUCKETS = 10_000;
+      const MAX_OBS_BUCKETS = ceiling(10_000);
       const obsBuckets = Object.keys(importData.observations);
       if (obsBuckets.length > MAX_OBS_BUCKETS) {
         return {
@@ -414,7 +465,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         if (!Array.isArray(obs)) {
           return { success: false, error: "observation values must be arrays" };
         }
-        if (obs.length > MAX_IMPORT_OBS_PER_SESSION) {
+        if (obs.length > ceiling(MAX_IMPORT_OBS_PER_SESSION)) {
           return {
             success: false,
             error:
@@ -465,6 +516,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           success: false,
           error: `Too many access logs (max ${MAX_ACCESS_LOGS})`,
         };
+      }
+      if (snapshot?.checkOnly) {
+        for (const rows of Object.values(importData.observations)) {
+          const planned = budgetImportedObservationSources(withOrigin(rows), [], strategy);
+          if (!planned.success) return planned;
+        }
+        return { success: true };
       }
 
       const writtenSessions: string[] = [];
@@ -535,13 +593,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
       const indexMems = new Map<Memory, SearchIndexRevision>();
-      const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+      // A memory that is forgotten between the read and the delete would give up its image twice.
+      const storeKeys = strategy === "replace" ? ["mem:remember", ...sessionKeys] : sessionKeys;
+      const writeSessions = () => withKeyedLocks(storeKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
-          const planned = budgetImportedObservationSources(observations.map((row) => ({
-            ...row, origin: importOrigin(row.origin, row.timestamp),
-          })), existing, strategy);
+          const planned = budgetImportedObservationSources(withOrigin(observations), existing, strategy);
           if (!planned.success) return planned;
           plannedObservations.set(sessionId, planned.observations);
           stats.sourceTruncated += planned.sourceTruncated;
@@ -559,7 +617,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             })))));
           }
           const memories = await collectAll<Memory>(kv, KV.memories);
-          const summaries = await kv.list<SessionSummary>(KV.summaries);
+          const summaries = await collectAll<SessionSummary>(kv, KV.summaries);
           const actions = await kv.list<Action>(KV.actions);
           const actionEdges = await kv.list<ActionEdge>(KV.actionEdges);
           const routines = await kv.list<Routine>(KV.routines);
@@ -575,6 +633,22 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const proceduralRows = await collectAll<{ id: string }>(kv, KV.procedural);
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
           const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
+          const unsaved = snapshot?.undo && findUnsaved(snapshot.undo, {
+            sessions: existing, memories, summaries, actions, actionEdges, routines, signals, checkpoints,
+            sentinels, sketches, crystals, facets, lessons, insights,
+            semanticMemories: semanticRows, proceduralMemories: proceduralRows, profiles,
+          }, obsBySession, {
+            graphNodes: await kv.listKeys(KV.graphNodes), graphEdges: await kv.listKeys(KV.graphEdges),
+          });
+          if (unsaved) {
+            return {
+              success: false as const,
+              error: `records (${unsaved}) were saved or changed while the restore was starting. Nothing was changed. End the active sessions, then try again.`,
+            };
+          }
+          for (const rows of [memories, ...obsBySession.map(({ obs }) => obs)]) {
+            for (const row of rows) snapshot?.removed?.push(row);
+          }
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.
@@ -590,8 +664,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           });
           // Keep the session inventory intact until a retry no longer needs it to find observations.
           await runChunked(existing, async (session) => {
-            await kv.delete(KV.sessions, session.id);
             await kv.delete(KV.summaryRepairs, session.id);
+            await kv.delete(KV.graphCoverage, session.id);
+            await kv.delete(KV.sessions, session.id);
             await removeSessionFromProjectIndex(kv, session.project, session.id).catch(() => {});
           });
           await runChunked(memories, async (m) => {
@@ -875,11 +950,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       }
 
       logger.info("Import complete", { strategy, ...stats });
-      await recordAudit(kv, "import", "mem::import", [], {
-        strategy,
-        stats,
-      });
+      // A restore still has stores to write, so a failed audit entry must not end it here.
+      await (snapshot ? safeAudit : recordAudit)(kv, "import", "mem::import", [], { strategy, stats });
       return { success: true, strategy, ...stats };
-    },
+    }
   );
 }

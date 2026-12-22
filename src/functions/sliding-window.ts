@@ -8,6 +8,7 @@ import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
+import { lastAnswerText } from "../prompts/xml.js";
 
 const SLIDING_WINDOW_SYSTEM = `You are a contextual enrichment engine. Given a primary observation and its surrounding context window (previous and next observations from the same session), produce an enriched version.
 
@@ -76,12 +77,13 @@ function buildWindowPrompt(
   return parts.join("\n");
 }
 
-function parseEnrichedXml(xml: string): {
+function parseEnrichedXml(response: string): {
   content: string;
   resolvedEntities: Record<string, string>;
   preferences: string[];
   contextBridges: string[];
 } | null {
+  const xml = lastAnswerText(response, "enriched");
   const contentMatch = xml.match(/<content>([\s\S]*?)<\/content>/);
   if (!contentMatch) return null;
 

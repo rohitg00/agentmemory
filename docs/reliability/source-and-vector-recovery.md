@@ -52,6 +52,13 @@ Incremental recovery plans only records after its saved cutoff and processes suc
 
 Run `npm run test:vector-recovery:packaged -- --tarball /path/to/package.tgz --engine /path/to/iii` after building and packing. The gate installs the tarball in an isolated home, runs the pinned native engine and a deterministic local embedding endpoint, and checks full recovery across forced restarts, opt-in withdrawal, provider outage, dimension changes, an empty saved checkpoint, an absent marker with checkpoint recovery intent, writes during backfill, and keyword search plus capture during recovery quarantine. `--dependencies /path/to/node_modules` reuses cached dependencies for offline runs; it does not establish clean-install compatibility.
 
+## Changing the embedding model
+
+Vectors from models of different widths cannot be compared. When the saved vectors do not fit the active model, agentmemory starts with keyword and graph search, leaves the saved vectors on disk and reports `vector-width-mismatch` in `agentmemory status`. Choose one and restart:
+
+- Switch back to the model that wrote the vectors. They load again, and records deleted in the meantime stay deleted.
+- Set `AGENTMEMORY_DROP_STALE_INDEX=true` and `AGENTMEMORY_VECTOR_BACKFILL=all` to discard them and embed every record with the current model. Remove `AGENTMEMORY_DROP_STALE_INDEX` afterwards.
+
 ## Verification
 
 Validation used main `ab3e4efd282659b87d31b36c8514c6bc6b871f0b` as the baseline and an installed package built from the fix branch. Synthetic records and a deterministic local embedding fixture exercised persistence, not semantic retrieval quality.

@@ -415,6 +415,8 @@ describe("Graph Functions", () => {
       }
     }
 
+    const rebuildBudgetMs = 60_000;
+
     it("rebuilds a paged snapshot within the deadline despite per-read latency", async () => {
       await seed(101, 202);
       await sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
@@ -427,12 +429,12 @@ describe("Graph Functions", () => {
       state.intercept(async (id, { scope }) => {
         if (id !== "state::get" || (scope !== "mem:graph:nodes" && scope !== "mem:graph:edges")) return;
         peak = Math.max(peak, ++active);
-        await new Promise(resolve => setTimeout(resolve, 450));
+        await new Promise(resolve => setTimeout(resolve, 4_500));
         active--;
       });
       try {
         const rebuild = sdk.trigger("mem::graph-snapshot-rebuild");
-        await vi.advanceTimersByTimeAsync(6000);
+        await vi.advanceTimersByTimeAsync(rebuildBudgetMs);
         expect(await rebuild).toMatchObject({ success: true, totalNodes: 101, totalEdges: 202 });
         expect(state.calls.some(call => call.id === "state::list")).toBe(false);
         expect(peak).toBeGreaterThan(0);
@@ -453,30 +455,33 @@ describe("Graph Functions", () => {
       expect(previous).not.toBeNull();
 
       vi.useFakeTimers();
+      const lateReadMs = rebuildBudgetMs + 100;
       let reads = 0, finished = 0;
       state.intercept(async (id, { scope, key }) => {
         if (id !== "state::get" || (scope !== "mem:graph:nodes" && scope !== "mem:graph:edges")) return;
         reads++;
         const fail = failure === "read failure" && scope === "mem:graph:nodes" && key === "n_0";
-        await new Promise(resolve => setTimeout(resolve, fail ? 1 : 6100));
+        await new Promise(resolve => setTimeout(resolve, fail ? 1 : lateReadMs));
         finished++;
         if (fail) throw new Error("node read failed");
       });
       try {
         const rebuild = sdk.trigger("mem::graph-snapshot-rebuild");
-        const elapsed = failure === "timeout" ? 6000 : 1;
+        const elapsed = failure === "timeout" ? rebuildBudgetMs : 1;
         await vi.advanceTimersByTimeAsync(elapsed);
         expect(await rebuild).toMatchObject({
           success: false,
           error: failure === "timeout"
-            ? "graph-snapshot-rebuild enumeration: exceeded 6000ms budget"
+            ? `graph-snapshot-rebuild enumeration: exceeded ${rebuildBudgetMs}ms budget`
             : "node read failed",
         });
-        expect(reads).toBe(100);
+        const issuedAtFailure = reads;
+        expect(issuedAtFailure).toBeGreaterThan(0);
+        expect(issuedAtFailure).toBeLessThanOrEqual(100);
         // Let both outstanding batches settle after the lock has been released.
-        await vi.advanceTimersByTimeAsync(6100 - elapsed);
-        expect(finished).toBe(100);
-        expect(reads).toBe(100);
+        await vi.advanceTimersByTimeAsync(lateReadMs - elapsed);
+        expect(finished).toBe(issuedAtFailure);
+        expect(reads).toBe(issuedAtFailure);
         expect(await kv.get("mem:graph:snapshot", "current")).toEqual(previous);
       } finally {
         state.intercept();

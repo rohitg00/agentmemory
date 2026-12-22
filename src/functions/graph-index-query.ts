@@ -175,11 +175,17 @@ async function readRanking(reader: GraphIndexReader): Promise<GraphSnapshot | nu
         !Number.isSafeInteger(snap.topDegrees[n.id]) || snap.topDegrees[n.id]! < 0) return null;
     seen.add(n.id);
   }
-  if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false || e.sourceNodeId === e.targetNodeId)) return null;
+  if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false)) return null;
   const topEdges = snap.topEdges.filter(e => seen.has(e.sourceNodeId) && seen.has(e.targetNodeId));
   if (topEdges.length > totalEdges || (seen.size === totalNodes && topEdges.length !== totalEdges)) return null;
-  const topNodes = [...snap.topNodes].sort((a, b) => snap.topDegrees[b.id]! - snap.topDegrees[a.id]!);
-  return { ...snap, topNodes, topEdges };
+  // A link from a node to itself counts toward the totals checked above, but it is
+  // never shown. Snapshots from earlier versions also count it twice in the degree.
+  const topDegrees = { ...snap.topDegrees };
+  for (const e of snap.selfLinksExcluded ? [] : topEdges) {
+    if (e.sourceNodeId === e.targetNodeId) topDegrees[e.sourceNodeId] = Math.max(0, topDegrees[e.sourceNodeId]! - 2);
+  }
+  const topNodes = [...snap.topNodes].sort((a, b) => topDegrees[b.id]! - topDegrees[a.id]!);
+  return { ...snap, topNodes, topDegrees, topEdges: topEdges.filter(e => e.sourceNodeId !== e.targetNodeId) };
 }
 
 function rankedPage(snap: GraphSnapshot, offset: number, limit: number): GraphQueryResult {

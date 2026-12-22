@@ -24,6 +24,7 @@ export const KV = {
   graphEdgeKey: "mem:graph:edge-key",
   graphNodeDegree: "mem:graph:node-degree",
   graphMembership: "mem:graph:membership",
+  graphCoverage: "mem:graph:coverage",
   graphRetrievalControl: "mem:graph:retrieval-control",
   graphRetrievalData: "mem:graph:retrieval-data",
   graphRetrievalDataShard: (index: number) => `mem:graph:retrieval-data:shard:${index.toString(16).padStart(2, "0")}`,

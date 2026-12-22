@@ -266,6 +266,9 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
 function endpointSettings(env = process.env) {
 	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
 	const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? void 0 : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
@@ -1273,9 +1276,11 @@ function startDrainChild() {
 async function captureObservation(body, timeoutMs) {
 	if (transportBlocked()) return "dropped";
 	const eventId = body.eventId ?? deriveEventId(body.hookType, body.sessionId, null, body.data);
+	const agentId = hookAgentId();
 	const payload = {
 		...body,
-		eventId
+		eventId,
+		...agentId ? { agentId } : {}
 	};
 	const queue = (reason) => appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
 	const deadline = Date.now() + timeoutMs;
