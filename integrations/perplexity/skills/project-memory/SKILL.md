@@ -52,7 +52,11 @@ Save only when the user asks, or after they confirm a decision.
 1. Write one short statement of the decision and its reason. Leave out credentials, raw transcripts and personal details that are not part of the decision.
 2. Save it in the project of this task, and on a workspace connection in the same scope. If the task had no recall, confirm them first.
 
-   Personal connection: call `memory_save` with the same project. Pass `agentId` only when the user names the agent that the decision is for.
+   Personal connection: call `memory_save` with the same project and an `agentId`. Use the agent that the user names. If they name none, use `perplexity`, so that the decision is recorded as saved from Perplexity and not as the server's own agent:
+
+   ```text
+   memory_save {"project":"payments","agentId":"perplexity","content":"Billing retries stop after 3 attempts, because the provider blocks the account after 5."}
+   ```
 
    Workspace connection: call `workspace_save` in the same scope as the recall, with the same `project`, the same `team` if the recall used one, and an `eventId` that you choose for this decision:
 
