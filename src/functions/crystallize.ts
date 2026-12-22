@@ -266,6 +266,12 @@ function buildChainText(actions: Action[], edges: ActionEdge[]): string {
   return lines.join("\n");
 }
 
+function stringItems(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
 function parseDigest(response: string): CrystalDigest {
   try {
     const jsonMatch = response.match(/\{[\s\S]*\}/);
@@ -281,15 +287,9 @@ function parseDigest(response: string): CrystalDigest {
     return {
       narrative:
         typeof parsed.narrative === "string" ? parsed.narrative : response,
-      keyOutcomes: Array.isArray(parsed.keyOutcomes)
-        ? (parsed.keyOutcomes as string[])
-        : [],
-      filesAffected: Array.isArray(parsed.filesAffected)
-        ? (parsed.filesAffected as string[])
-        : [],
-      lessons: Array.isArray(parsed.lessons)
-        ? (parsed.lessons as string[])
-        : [],
+      keyOutcomes: stringItems(parsed.keyOutcomes),
+      filesAffected: stringItems(parsed.filesAffected),
+      lessons: stringItems(parsed.lessons),
     };
   } catch {
     return {
