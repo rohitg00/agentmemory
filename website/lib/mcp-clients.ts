@@ -136,12 +136,6 @@ const clients: Omit<Agent, "support" | "connect">[] = [
     command: `qoder mcp add agentmemory -- ${run}`, skill: "qoder",
   },
   {
-    name: "Rovo CLI", aliases: ["Rovo Dev CLI"], logo: icon("atlassian"),
-    href: "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta",
-    detail: "Run rovo mcp to edit ~/.rovo/mcp.json. Merge this entry into the existing file. On Rovo Dev CLI, acli rovodev mcp opens ~/.rovodev/mcp.json, which takes the same entry.",
-    config: json("mcpServers", { transport: "stdio" }), skill: "rovodev",
-  },
-  {
     name: "Raycast", aliases: ["Raycast AI"], logo: icon("raycast"), href: "https://manual.raycast.com/ai/model-context-protocol",
     detail: "Run Install MCP Server in Raycast and choose Standard Input/Output. Enter npx as the command, then -y @agentmemory/mcp as the arguments. To import instead, save this JSON to a file and run Import MCP Servers.",
     config: json(),
@@ -150,6 +144,12 @@ const clients: Omit<Agent, "support" | "connect">[] = [
     name: "Raycast Agents", logo: icon("raycast"), href: "https://manual.raycast.com/agents/connectors",
     detail: "In Settings, open MCP Connectors and choose Add Custom Connector. Paste this JSON into the form, or enter npx as the command and -y @agentmemory/mcp as the arguments.",
     config: json(),
+  },
+  {
+    name: "Rovo CLI", aliases: ["Rovo Dev CLI"], logo: icon("atlassian"),
+    href: "https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta",
+    detail: "Run rovo mcp to edit ~/.rovo/mcp.json. Merge this entry into the existing file. On Rovo Dev CLI, acli rovodev mcp opens ~/.rovodev/mcp.json, which takes the same entry.",
+    config: json("mcpServers", { transport: "stdio" }), skill: "rovodev",
   },
   {
     name: "Tabnine CLI", logo: "https://github.com/codota.png", href: "https://docs.tabnine.com/main/getting-started/tabnine-agent/mcp-intro-and-setup/mcp-server-config",

@@ -9,7 +9,9 @@ import { workspaceTools } from "../src/mcp/workspace-tools.js";
 const ROOT = "integrations/perplexity";
 const manifest = JSON.parse(readFileSync(join(ROOT, "plugin.json"), "utf8"));
 const { version } = JSON.parse(readFileSync("package.json", "utf8"));
-const skills = readdirSync(join(ROOT, "skills"));
+const skills = readdirSync(join(ROOT, "skills"), { withFileTypes: true })
+  .filter((entry) => entry.isDirectory())
+  .map((entry) => entry.name);
 const skillText = (skill: string) => readFileSync(join(ROOT, "skills", skill, "SKILL.md"), "utf8");
 
 describe("Perplexity plugin", () => {

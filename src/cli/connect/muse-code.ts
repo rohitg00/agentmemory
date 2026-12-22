@@ -1,13 +1,16 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import * as p from "@clack/prompts";
+import { whichBinary } from "../global-install.js";
 import type { ConnectAdapter, ConnectOptions, ConnectResult } from "./types.js";
 import {
   AGENTMEMORY_MCP_BLOCK,
   backupFile,
   isAgentmemoryMcpEntry,
+  isLegacyMcpCommand,
   isRecord,
+  isServerEntry,
   logAlreadyWired,
   logBackup,
   logInstalled,
@@ -21,28 +24,38 @@ import {
 // carry "schema_version": 1, and Muse Code refuses to start on one that does not.
 // Sources: https://dev.meta.ai/docs/muse-code/extending and https://dev.meta.ai/docs/muse-code/configuration
 const DOCS = "https://dev.meta.ai/docs/muse-code/extending";
+const SCHEMA_VERSION = 1;
 const NEW_SESSION = "Start a new Muse Code session, then run /mcp to see agentmemory and its tools.";
 
 // A server is `required` unless it says otherwise, and a required server that fails to start
 // aborts the whole run. Memory must never stop a run, so it is `optional`.
 // There is no `env` block: the docs describe ${VAR} without a fallback form, and the bridge
 // finds the local server and its secret by itself.
-const ENTRY = {
-  transport: "stdio",
-  command: AGENTMEMORY_MCP_BLOCK.command,
-  args: AGENTMEMORY_MCP_BLOCK.args,
-  mode: "optional",
-};
+const LAUNCH = { command: AGENTMEMORY_MCP_BLOCK.command, args: AGENTMEMORY_MCP_BLOCK.args, mode: "optional" };
+const ENTRY = { transport: "stdio", ...LAUNCH };
 
 type Settings = Record<string, unknown>;
 
+// The XDG specification has a relative XDG_CONFIG_HOME ignored.
 function configDir(): string {
   const xdg = process.env["XDG_CONFIG_HOME"]?.trim();
-  return join(xdg || join(homedir(), ".config"), "muse");
+  return join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), ".config"), "muse");
 }
 
 function settingsPath(): string {
   return join(configDir(), "settings.json");
+}
+
+// The local bridge, also as an older agentmemory or a copied config wrote it: the bare `npx`
+// that Windows cannot start.
+function isBridge(entry: unknown): entry is Settings {
+  return isRecord(entry) && (isAgentmemoryMcpEntry(entry) || isLegacyMcpCommand(entry["command"], entry["args"]));
+}
+
+// A bridge entry that came from another agent's config, for example through Muse Code's
+// /migrate, is `required` there and can abort a run.
+function isCurrent(entry: Settings): boolean {
+  return isAgentmemoryMcpEntry(entry) && entry["mode"] === "optional";
 }
 
 export const adapter: ConnectAdapter = {
@@ -53,8 +66,10 @@ export const adapter: ConnectAdapter = {
   protocolNote:
     "Using MCP via ~/.config/muse/settings.json (XDG_CONFIG_HOME moves it), key mcp_servers. The server is optional, so a stopped agentmemory never aborts a run.",
 
+  // Muse Code runs on its defaults without a settings file, so a new install or a new
+  // XDG_CONFIG_HOME can have no config directory yet. The `muse` program then shows it is there.
   detect(): boolean {
-    return existsSync(configDir());
+    return existsSync(configDir()) || whichBinary("muse") !== null;
   },
 
   async install(opts: ConnectOptions): Promise<ConnectResult> {
@@ -66,32 +81,54 @@ export const adapter: ConnectAdapter = {
     // A missing file is fine for Muse Code. A file without the version is one it already rejects,
     // and which version its other settings were written for is the user's to say.
     if (existing && !("schema_version" in existing)) {
-      throw new Error(`${path} has no "schema_version", so Muse Code rejects it. Add "schema_version": 1, then run the command again.`);
+      throw new Error(`${path} has no "schema_version", so Muse Code rejects it. Add "schema_version": ${SCHEMA_VERSION}, then run the command again.`);
     }
-    const next: Settings = existing ? { ...existing } : { schema_version: 1 };
+    // The entry below is written for one settings schema. Under another one it could turn a
+    // working file into one that Muse Code refuses.
+    if (existing && existing["schema_version"] !== SCHEMA_VERSION) {
+      throw new Error(`${path} has "schema_version": ${JSON.stringify(existing["schema_version"])}, and this command knows version ${SCHEMA_VERSION} only, so the file was left unchanged.`);
+    }
+    const next: Settings = existing ? { ...existing } : { schema_version: SCHEMA_VERSION };
     const block = next["mcp_servers"];
     if (block !== undefined && !isRecord(block)) {
       throw new Error(`mcp_servers in ${path} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
     }
     const servers: Settings = { ...block };
     const entry = servers["agentmemory"];
+    const bridge = isBridge(entry);
 
-    if (entry !== undefined && !opts.force) {
-      if (isAgentmemoryMcpEntry(entry)) {
+    if (!opts.force) {
+      if (bridge && entry["enabled"] === false) {
+        p.log.warn(`agentmemory is switched off in ${this.displayName}. It was left off.`);
+        return {
+          kind: "already-wired",
+          mutatedPath: path,
+          next: `Set "enabled": true for agentmemory under mcp_servers in ${path}, then start a new Muse Code session.`,
+        };
+      }
+      if (bridge && isCurrent(entry)) {
         logAlreadyWired(this.displayName, path);
         return { kind: "already-wired", mutatedPath: path, next: NEW_SESSION };
       }
       // A server the user set up another way, such as a remote agentmemory over HTTP, is theirs to keep.
-      p.log.warn(`${this.displayName} already has its own server named agentmemory in ${path}. It was left unchanged.`);
-      return {
-        kind: "already-wired",
-        mutatedPath: path,
-        next: "To replace Muse Code's own agentmemory server with the local bridge, run the command again with --force.",
-      };
+      if (!bridge && isServerEntry(entry)) {
+        p.log.warn(`${this.displayName} already has its own server named agentmemory in ${path}. It was left unchanged.`);
+        return {
+          kind: "already-wired",
+          mutatedPath: path,
+          next: "To replace Muse Code's own agentmemory server with the local bridge, run the command again with --force.",
+        };
+      }
     }
 
+    // Without --force a bridge entry keeps what the user added to it, such as `env` for a remote server.
+    const refresh = bridge && !opts.force;
+
     if (opts.dryRun) {
-      p.log.info(`[dry-run] Would ${entry === undefined ? "add" : "replace"} mcp_servers.agentmemory in ${path}`);
+      let change = "replace";
+      if (entry === undefined) change = "add";
+      else if (refresh) change = "refresh";
+      p.log.info(`[dry-run] Would ${change} mcp_servers.agentmemory in ${path}`);
       return { kind: "installed", mutatedPath: path };
     }
 
@@ -99,16 +136,14 @@ export const adapter: ConnectAdapter = {
     if (existsSync(path)) {
       backupPath = backupFile(path, this.name);
       logBackup(backupPath);
-    } else {
-      mkdirSync(dirname(path), { recursive: true });
     }
 
-    servers["agentmemory"] = { ...ENTRY };
+    servers["agentmemory"] = refresh ? { ...entry, ...LAUNCH } : { ...ENTRY };
     next["mcp_servers"] = servers;
     writeJsonAtomic(path, next);
 
     const written = valueAt(readJsonSafe(path), ["mcp_servers", "agentmemory"]);
-    if (!isAgentmemoryMcpEntry(written)) {
+    if (!isRecord(written) || !isCurrent(written)) {
       p.log.error(`Verification failed: ${path} did not contain mcp_servers.agentmemory after write.`);
       return { kind: "skipped", reason: "verification-failed" };
     }

@@ -97,6 +97,12 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+// A server someone set up: a remote one has a `url`, a local one a `command`. Any other value
+// under a server's name starts nothing.
+export function isServerEntry(entry: unknown): entry is Record<string, unknown> {
+  return isRecord(entry) && (typeof entry["url"] === "string" || typeof entry["command"] === "string");
+}
+
 // The value under a chain of keys, or undefined as soon as one step is not an object.
 export function valueAt(root: unknown, keys: readonly string[]): unknown {
   return keys.reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), root);

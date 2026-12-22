@@ -4,20 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 // Two hosts that keep their MCP servers in a JSON file, each in its own shape:
-// Lumo Code   ~/.lumo/mcp.json              { mcpServers: { name: { command, args, env } } }
+// Lumo Code   ~/.lumo/mcp.json              { mcpServers: { name: { command, args } } }
 // Muse Code   ~/.config/muse/settings.json  { schema_version: 1, mcp_servers: { name: { transport, command, args, mode } } }
 
 const COMMAND = process.platform === "win32" ? "cmd" : "npx";
 const ARGS = process.platform === "win32" ? ["/c", "npx", "-y", "@agentmemory/mcp"] : ["-y", "@agentmemory/mcp"];
-const STANDARD_ENTRY = {
-  command: COMMAND,
-  args: ARGS,
-  env: {
-    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}",
-    AGENTMEMORY_SECRET: "${AGENTMEMORY_SECRET:-}",
-    AGENTMEMORY_TOOLS: "${AGENTMEMORY_TOOLS:-all}",
-  },
-};
+const LUMO_ENTRY = { command: COMMAND, args: ARGS };
 const RUN = { dryRun: false, force: false };
 const OTHER = { command: "npx", args: ["-y", "@modelcontextprotocol/server-memory"], env: {} };
 
@@ -62,14 +54,14 @@ describe("connect: Lumo Code", () => {
     expect((await load()).detect()).toBe(false);
   });
 
-  it("writes the standard entry, keeps other servers and reports a second run as already wired", async () => {
+  it("writes the entry, keeps other servers and reports a second run as already wired", async () => {
     write(file(), { mcpServers: { github: OTHER } });
     const adapter = await load();
     expect(adapter.detect()).toBe(true);
 
     const first = await adapter.install(RUN);
     expect(first.kind).toBe("installed");
-    expect(read(file())).toEqual({ mcpServers: { github: OTHER, agentmemory: STANDARD_ENTRY } });
+    expect(read(file())).toEqual({ mcpServers: { github: OTHER, agentmemory: LUMO_ENTRY } });
     expect(backups("lumo")).toHaveLength(1);
 
     const second = await adapter.install(RUN);
@@ -77,12 +69,37 @@ describe("connect: Lumo Code", () => {
     expect(backups("lumo")).toHaveLength(1);
   });
 
-  it("keeps a fallback on every variable, because Lumo Code leaves out a server that names an unset one", async () => {
+  it("keeps a remote agentmemory server the user added, unless --force is passed", async () => {
+    const remote = { url: "https://memory.example.com/agentmemory/mcp", headers: { Authorization: "Bearer ${MEMORY_TOKEN}" } };
+    write(file(), { mcpServers: { github: OTHER, agentmemory: remote } });
+    const before = readFileSync(file(), "utf-8");
+    const adapter = await load();
+
+    const kept = await adapter.install(RUN);
+    expect(kept).toMatchObject({ kind: "already-wired", next: expect.stringContaining("--force") });
+    expect(readFileSync(file(), "utf-8")).toBe(before);
+    expect(backups("lumo")).toHaveLength(0);
+
+    const replaced = await adapter.install({ dryRun: false, force: true });
+    expect(replaced.kind).toBe("installed");
+    expect(read(file())).toEqual({ mcpServers: { github: OTHER, agentmemory: LUMO_ENTRY } });
+    expect(backups("lumo")).toHaveLength(1);
+  });
+
+  it("replaces a value under the name that starts no server", async () => {
+    write(file(), { mcpServers: { agentmemory: {} } });
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    expect(read(file()).mcpServers.agentmemory).toEqual(LUMO_ENTRY);
+  });
+
+  // Lumo Code leaves out a server that names an unset variable with no fallback, and whether an
+  // empty fallback counts is not documented.
+  it("names no variable that Lumo Code might not resolve", async () => {
     mkdirSync(join(home, ".lumo"), { recursive: true });
     await (await load()).install(RUN);
-    for (const value of Object.values(read(file()).mcpServers.agentmemory.env as Record<string, string>)) {
-      expect(value).toMatch(/^\$\{[A-Z_]+:-[^}]*\}$/);
-    }
+    const entry = read(file()).mcpServers.agentmemory;
+    expect(entry).not.toHaveProperty("env");
+    expect(JSON.stringify(entry)).not.toContain("${");
   });
 });
 
@@ -90,9 +107,38 @@ describe("connect: Muse Code", () => {
   const load = async () => (await import("../src/cli/connect/muse-code.js")).adapter;
   const file = (root = join(home, ".config")) => join(root, "muse", "settings.json");
   const ENTRY = { transport: "stdio", command: COMMAND, args: ARGS, mode: "optional" };
+  const INSTALL = "../src/cli/global-install.js";
+  let museProgram: string | null;
 
-  it("does not detect when the Muse Code config directory is absent", async () => {
+  beforeEach(() => {
+    museProgram = null;
+    vi.doMock(INSTALL, async () => {
+      const actual = await vi.importActual<typeof import("../src/cli/global-install.js")>(INSTALL);
+      return { ...actual, whichBinary: (name: string) => (name === "muse" ? museProgram : actual.whichBinary(name)) };
+    });
+  });
+  afterEach(() => {
+    vi.doUnmock(INSTALL);
+  });
+
+  it("does not detect when Muse Code has no config directory and no program on PATH", async () => {
     expect((await load()).detect()).toBe(false);
+  });
+
+  // Muse Code runs on its defaults without a settings file, so a new install has no directory yet.
+  it("detects an installed Muse Code that has no config directory yet", async () => {
+    museProgram = "/usr/local/bin/muse";
+    expect((await load()).detect()).toBe(true);
+  });
+
+  it("connect muse-code creates the settings of a new profile", async () => {
+    museProgram = "/usr/local/bin/muse";
+    process.env["XDG_CONFIG_HOME"] = join(home, "new-profile");
+    const { resolveAdapter, runAdapter } = await import("../src/cli/connect/index.js");
+
+    const result = await runAdapter(resolveAdapter("muse-code")!, { ...RUN, guidelines: false });
+    expect(result).toMatchObject({ kind: "installed", mutatedPath: file(join(home, "new-profile")) });
+    expect(read(file(join(home, "new-profile")))).toEqual({ schema_version: 1, mcp_servers: { agentmemory: ENTRY } });
   });
 
   it("creates settings.json with the schema version Muse Code requires", async () => {
@@ -169,6 +215,55 @@ describe("connect: Muse Code", () => {
     const before = readFileSync(file(), "utf-8");
     await expect((await load()).install(RUN)).rejects.toThrow(/mcp_servers in .* is not an object/);
     expect(readFileSync(file(), "utf-8")).toBe(before);
+  });
+
+  it("leaves the file unchanged when the settings are not an object", async () => {
+    write(file(), "[]");
+    await expect((await load()).install(RUN)).rejects.toThrow(/not an object/);
+    expect(readFileSync(file(), "utf-8")).toBe("[]");
+  });
+
+  // The entry is written for schema version 1. Muse Code refuses a file whose version it does not know.
+  it.each([2, "1", null])("leaves a settings file with schema_version %j unchanged", async (version) => {
+    write(file(), { schema_version: version, mcp_servers: {} });
+    const before = readFileSync(file(), "utf-8");
+    await expect((await load()).install(RUN)).rejects.toThrow(/knows version 1 only/);
+    expect(readFileSync(file(), "utf-8")).toBe(before);
+    expect(backups("muse-code")).toHaveLength(0);
+  });
+
+  // A bridge entry brought over from another agent's config is `required`, and a required
+  // server that fails to start aborts the run.
+  it("makes an existing bridge entry optional and keeps what the user added to it", async () => {
+    const env = { AGENTMEMORY_URL: "https://memory.example.com" };
+    write(file(), { schema_version: 1, mcp_servers: { agentmemory: { transport: "stdio", command: COMMAND, args: ARGS, env } } });
+    const adapter = await load();
+
+    expect((await adapter.install(RUN)).kind).toBe("installed");
+    expect(read(file()).mcp_servers.agentmemory).toEqual({ ...ENTRY, env });
+    expect((await adapter.install(RUN)).kind).toBe("already-wired");
+  });
+
+  it("leaves a bridge the user switched off as it is", async () => {
+    write(file(), { schema_version: 1, mcp_servers: { agentmemory: { ...ENTRY, enabled: false } } });
+    const before = readFileSync(file(), "utf-8");
+    const result = await (await load()).install(RUN);
+    expect(result).toMatchObject({ kind: "already-wired", next: expect.stringContaining('"enabled": true') });
+    expect(readFileSync(file(), "utf-8")).toBe(before);
+  });
+
+  it("replaces a value under the name that starts no server", async () => {
+    write(file(), { schema_version: 1, mcp_servers: { agentmemory: null } });
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    expect(read(file()).mcp_servers.agentmemory).toEqual(ENTRY);
+  });
+
+  it("ignores a relative XDG_CONFIG_HOME, as the XDG specification says", async () => {
+    process.env["XDG_CONFIG_HOME"] = "relative-config";
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const result = await (await load()).install(RUN);
+    expect(result).toMatchObject({ kind: "installed", mutatedPath: file() });
+    expect(existsSync(join(process.cwd(), "relative-config"))).toBe(false);
   });
 
   it("dry-run writes nothing", async () => {

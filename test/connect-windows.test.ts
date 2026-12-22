@@ -111,6 +111,28 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     expect(cfg.mcpServers.agentmemory).toMatchObject(WINDOWS_MCP);
   });
 
+  // Lumo Code and Muse Code keep a server the user set up themselves. A bare npx entry is not one.
+  it("replaces a bare npx entry in Lumo Code", async () => {
+    const path = join(home, ".lumo", "mcp.json");
+    mkdirSync(join(home, ".lumo"), { recursive: true });
+    writeFileSync(path, JSON.stringify({ mcpServers: { agentmemory: { command: "npx", args: ["-y", "@agentmemory/mcp"] } } }));
+    const { adapter } = await import("../src/cli/connect/lumo.js");
+    expect((await adapter.install({ dryRun: false, force: false })).kind).toBe("installed");
+    expect(JSON.parse(readFileSync(path, "utf-8")).mcpServers.agentmemory).toMatchObject(WINDOWS_MCP);
+  });
+
+  it("starts a bare npx entry in Muse Code through cmd and keeps the rest of it", async () => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const legacy = { transport: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"], env: { AGENTMEMORY_TOOLS: "core" } };
+    writeFileSync(path, JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: legacy } }));
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+    expect((await adapter.install({ dryRun: false, force: false })).kind).toBe("installed");
+    expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+      ...legacy, ...WINDOWS_MCP, mode: "optional",
+    });
+  });
+
   it("claude-code writes a cmd-wrapped MCP server and quoted absolute hook commands", async () => {
     mkdirSync(join(home, ".claude"), { recursive: true });
     const root = spacedPluginRoot(home);

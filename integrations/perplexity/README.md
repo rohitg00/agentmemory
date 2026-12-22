@@ -13,10 +13,12 @@ Perplexity connects only to MCP servers at an `https://` address. It does not st
 
    | Connection | MCP server URL | Token | Tools |
    | --- | --- | --- | --- |
-   | Team or project scope | `https://<your-host>/agentmemory/workspace/mcp` | A [workspace token](../../docs/workspaces.md#provision-a-client) made for Perplexity | `workspace_*` tools, limited to the teams and projects you allow |
+   | Team scope (recommended) | `https://<your-host>/agentmemory/workspace/mcp` | A [workspace token](../../docs/workspaces.md#provision-a-client) made for Perplexity | `workspace_*` tools, limited to the teams and permissions you grant |
    | Your whole personal memory | `https://<your-host>/agentmemory/mcp` | The server secret (`AGENTMEMORY_SECRET`) | All personal `memory_*` tools, including delete and export |
 
-   Prefer the workspace token. Perplexity runs in the cloud, so give it the narrowest access that covers the task. The server secret opens everything the server holds.
+   Use the workspace token. Perplexity runs in the cloud and reads web pages in the same task, and a page can try to steer the agent. With the server secret, that reaches delete and export of everything the server holds.
+
+   A grant covers every project in its team, because the caller names the project on each call. Give Perplexity a team of its own, or a team that holds only what it may read, and grant `read` alone unless it must save.
 3. A Perplexity plan with custom connectors. In an organization, an administrator must turn on **Allow members to add custom connectors**.
 
 What a tool returns leaves your server and goes to Perplexity. Keep the memory viewer private, and never put the token in a prompt.

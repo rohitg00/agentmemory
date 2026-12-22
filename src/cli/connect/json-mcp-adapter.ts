@@ -7,6 +7,8 @@ import {
   AGENTMEMORY_MCP_BLOCK,
   backupFile,
   isAgentmemoryMcpEntry,
+  isLegacyMcpCommand,
+  isServerEntry,
   logAlreadyWired,
   logBackup,
   logInstalled,
@@ -33,6 +35,12 @@ export type JsonMcpAdapterConfig = {
   // Extra fields merged into the agentmemory entry. Droid requires
   // type: "stdio"; other hosts ignore unknown fields.
   extraEntryFields?: Record<string, unknown>;
+  // Keeps a server named agentmemory that is not the local bridge, such as a remote one the
+  // user added, unless --force is passed. Without this option such an entry is replaced.
+  keepOwnServer?: boolean;
+  // Leaves the `env` block out of the entry, for a host that is not known to accept the empty
+  // fallback in ${NAME:-}. The bridge finds the local server and its secret without the block.
+  omitEnv?: boolean;
   installHooks?: (opts: ConnectOptions) => ConnectResult;
 };
 
@@ -82,10 +90,23 @@ export function createJsonMcpAdapter(
         const hooks = runHooks(opts, "");
         return { kind: "already-wired", mutatedPath: config.configPath, ...(hooks && { hooks }) };
       }
+      const current: unknown = servers["agentmemory"];
+      // The bare `npx` an older agentmemory wrote on Windows is the bridge too, and is replaced.
+      const ownServer = isServerEntry(current) && !isLegacyMcpCommand(current["command"], current["args"]);
+      if (config.keepOwnServer && ownServer && !opts.force) {
+        p.log.warn(`${config.displayName} already has its own server named agentmemory in ${config.configPath}. It was left unchanged.`);
+        const hooks = runHooks(opts, "");
+        return {
+          kind: "already-wired",
+          mutatedPath: config.configPath,
+          ...(hooks && { hooks }),
+          next: `To replace ${config.displayName}'s own agentmemory server with the local bridge, run the command again with --force.`,
+        };
+      }
 
       if (opts.dryRun) {
         p.log.info(
-          `[dry-run] Would ${alreadyHas ? "overwrite" : "add"} ${wrapperKey}.agentmemory in ${config.configPath}`,
+          `[dry-run] Would ${current === undefined ? "add" : "overwrite"} ${wrapperKey}.agentmemory in ${config.configPath}`,
         );
         const hooks = runHooks(opts, "");
         return { kind: "installed", mutatedPath: config.configPath, ...(hooks && { hooks }) };
@@ -99,10 +120,12 @@ export function createJsonMcpAdapter(
         mkdirSync(dirname(config.configPath), { recursive: true });
       }
 
+      const { env, ...launch } = AGENTMEMORY_MCP_BLOCK;
       servers["agentmemory"] = {
-        ...AGENTMEMORY_MCP_BLOCK,
+        ...launch,
+        ...(!config.omitEnv && { env }),
         ...(config.extraEntryFields ?? {}),
-      };
+      } as McpEntry;
       next[wrapperKey] = servers;
       writeJsonAtomic(config.configPath, next);
 
