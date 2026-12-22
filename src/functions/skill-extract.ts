@@ -10,7 +10,7 @@ import { KV, fingerprintId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
-import { withoutReasoning } from "../prompts/xml.js";
+import { answerBlocks, withoutReasoning } from "../prompts/xml.js";
 
 const SKILL_EXTRACT_SYSTEM = `You are a skill extraction engine. Given a completed multi-step task session, extract a reusable procedural skill document.
 
@@ -58,12 +58,6 @@ Concepts: ${summary.concepts.join(", ")}
 ${obsText}`;
 }
 
-// A closed skill is one match, so a tag quoted in its steps is not an answer, and
-// CDATA in it is skipped as a whole. A skill that was never closed matches by its
-// opening tag alone.
-const SKILL_ANSWER =
-  /<skill(?=[\s>])[^>]*>((?:<!\[CDATA\[[\s\S]*?\]\]>|(?!<skill[\s>]|<!\[CDATA\[)[\s\S])*?)<\/skill\s*>|<(?:no-)?skill(?=[\s/>])/g;
-
 function parseSkillXml(
   response: string,
 ): {
@@ -74,10 +68,9 @@ function parseSkillXml(
   tags: string[];
 } | null {
   // A skill and a refusal exclude each other, so the last answer counts.
-  const answer = withoutReasoning(response);
-  const last = [...answer.matchAll(SKILL_ANSWER)].at(-1);
-  if (last?.[0] === "<no-skill") return null;
-  const xml = last?.[1] ?? answer.slice(last?.index ?? 0);
+  const last = answerBlocks(response, "skill", "no-skill").at(-1);
+  if (last?.name === "no-skill") return null;
+  const xml = last?.content ?? withoutReasoning(response);
 
   const triggerMatch = xml.match(/<trigger>([\s\S]*?)<\/trigger>/);
   const titleMatch = xml.match(/<title>([\s\S]*?)<\/title>/);

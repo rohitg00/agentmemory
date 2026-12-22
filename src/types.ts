@@ -621,7 +621,7 @@ export interface GraphCoverage {
   sessionId: string;
   // Keyed by observation id. `text` identifies the text that was extracted, so an
   // observation compressed later goes through extraction again.
-  observations: Record<string, { text: string; llm: boolean; failures?: number }>;
+  observations: Record<string, { text: string; llm: boolean; failures?: number; failedAt?: string }>;
   updatedAt: string;
 }
 

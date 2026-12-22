@@ -15,8 +15,30 @@ const REASONING = /<(think|thinking|thought|thoughts)>[\s\S]*?<\/\1\s*>/gi;
 // Some model templates open the reasoning block themselves, so only its end arrives.
 const REASONING_TAIL = /^[\s\S]*<\/(?:think|thinking|thought|thoughts)\s*>/i;
 
-export function withoutReasoning(response: string): string {
-  return response.replace(REASONING, "").replace(REASONING_TAIL, "");
+const TAG = /<(\/?)([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s/>])[^>]*>/g;
+
+/** The tags in `text`, without those that a comment or a CDATA section only quotes. */
+function tagsIn(text: string) {
+  const markup = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, (quoted) => " ".repeat(quoted.length));
+  return [...markup.matchAll(TAG)].map((match) => ({
+    name: match[2]!, closing: match[1] === "/", empty: match[0].endsWith("/>"),
+    from: match.index, to: match.index + match[0].length, closedAt: 0,
+  }));
+}
+
+/**
+ * The response without its reasoning. A lone closing tag stays, with the text before
+ * it, when it stands inside a block of one of the `wrappers`: the answer quotes it.
+ */
+export function withoutReasoning(response: string, ...wrappers: string[]): string {
+  const text = response.replace(REASONING, "");
+  const end = REASONING_TAIL.exec(text)?.[0].length ?? 0;
+  if (end === 0) return text;
+  const tags = tagsIn(text).filter(({ name }) => wrappers.includes(name));
+  const last = tags.filter(({ from }) => from < end).at(-1);
+  const next = tags.find(({ from }) => from >= end);
+  const quoted = last && next && !last.closing && next.closing && last.name === next.name;
+  return quoted ? text : text.slice(end);
 }
 
 export interface AnswerBlock {
@@ -29,31 +51,47 @@ export interface AnswerBlock {
 /**
  * The wrapper blocks that make up a model's answer. A model can draft or quote the
  * format before it answers, so a block that comes again after other text starts
- * the answer over. Text between different blocks, such as a heading, does not.
+ * the answer over, and one that opens again before it was closed starts itself over.
+ * Text between different blocks, such as a heading, does not. A tag inside a child
+ * element, such as a narrative that names the format, is only text.
  */
 export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlock[] {
-  const text = withoutReasoning(response);
-  const names = wrappers.filter((name) => VALID_TAG.test(name)).join("|");
-  const block = new RegExp(
-    `<(${names})(?=[\\s/>])[^>]*?(?:/>|>([\\s\\S]*?)(?:</\\1\\s*>|$))`,
-    "g",
-  );
-  let blocks: AnswerBlock[] = [];
-  let end = 0;
-  for (const match of text.matchAll(block)) {
-    const name = match[1]!;
-    const body = match[2] ?? "";
-    // A draft that was never closed runs into the block that replaces it.
-    const reopened = [...body.matchAll(new RegExp(`<${name}(?=[\\s/>])[^>]*>`, "g"))].at(-1);
-    const selfClosed = match[2] === undefined || reopened?.[0].endsWith("/>") === true;
-    if (text.slice(end, match.index).trim() && blocks.some((earlier) => earlier.name === name)) blocks = [];
-    blocks.push({
-      name,
-      content: selfClosed ? "" : body.slice(reopened ? reopened.index + reopened[0].length : 0),
-      complete: selfClosed || new RegExp(`</${name}\\s*>$`).test(match[0]),
-    });
-    end = match.index + match[0].length;
+  const text = withoutReasoning(response, ...wrappers);
+  const tags = tagsIn(text);
+  const following = new Map<string, (typeof tags)[number]>();
+  for (const tag of [...tags].reverse()) {
+    const next = following.get(tag.name);
+    if (!tag.closing && !tag.empty && next?.closing) tag.closedAt = next.from;
+    following.set(tag.name, tag);
   }
+
+  let blocks: AnswerBlock[] = [];
+  let open: { name: string; start: number } | undefined;
+  let end = 0;
+  let childEnd = 0;
+  const close = (to: number, complete: boolean) => {
+    if (open) blocks.push({ name: open.name, content: text.slice(open.start, to), complete });
+    open = undefined;
+  };
+  for (const { name, closing, empty, from, to, closedAt } of tags) {
+    if (open && from < childEnd) continue;
+    if (!wrappers.includes(name)) {
+      if (open) childEnd = closedAt;
+      continue;
+    }
+    if (closing) {
+      if (open?.name !== name) continue;
+      close(from, true);
+    } else {
+      if (open && open.name !== name) close(from, false);
+      if (!open && text.slice(end, from).trim() && blocks.some((earlier) => earlier.name === name)) blocks = [];
+      open = { name, start: to };
+      childEnd = 0;
+      if (empty) close(to, true);
+    }
+    end = to;
+  }
+  close(text.length, false);
   return blocks;
 }
 
@@ -64,7 +102,7 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
  */
 export function answerText(response: string, ...wrappers: string[]): string {
   const blocks = answerBlocks(response, ...wrappers);
-  return blocks.length ? blocks.map(({ content }) => content).join("\n") : withoutReasoning(response);
+  return blocks.length ? blocks.map(({ content }) => content).join("\n") : withoutReasoning(response, ...wrappers);
 }
 
 export function getXmlTag(xml: string, tag: string): string {

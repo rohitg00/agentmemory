@@ -29,6 +29,7 @@ import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingest
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
+import { stableStringify } from "../capture/event-id.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
 
@@ -91,7 +92,9 @@ async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<
   return keyed;
 }
 
-// Deletes only what `undo` holds, so a record made since then stays.
+// Replaces only what `undo` holds as it is now. The undo commit does not have a record
+// made or changed since then, so that one stays. Progress is always set back, because
+// it must not claim work that the restored store does not hold.
 async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows): Promise<void> {
   for (const scope of KEYED_SCOPES) {
     const rows = keyed[scope];
@@ -100,19 +103,26 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
       await replaceImageCounts(kv, rows, undo[scope] ?? {});
       continue;
     }
-    for (const key of await kv.listKeys(scope)) {
-      if (!Object.hasOwn(rows, key) && Object.hasOwn(undo[scope] ?? {}, key)) await kv.delete(scope, key);
+    const before = undo[scope] ?? {};
+    const isRecord = (RECORD_SCOPES as readonly string[]).includes(scope);
+    for (const key of new Set([...await kv.listKeys(scope), ...Object.keys(rows)])) {
+      // Slots are edited under this lock. For the other scopes it changes nothing.
+      await withKeyedLock(`slot:${key}`, async () => {
+        const live = isRecord ? await kv.get(scope, key) : null;
+        if (live !== null && stableStringify(live) !== stableStringify(before[key])) return;
+        if (Object.hasOwn(rows, key)) await kv.set(scope, key, rows[key]);
+        else if (Object.hasOwn(before, key)) await kv.delete(scope, key);
+      });
     }
-    for (const [key, value] of Object.entries(rows)) await kv.set(scope, key, value);
   }
 }
 
 // A session that starts during the replace stays, and so do its images. What a live
-// count holds beyond the replaced records in `undo` belongs to such a session.
-async function replaceImageCounts(kv: StateKV, counts: Record<string, unknown>, undo: Record<string, unknown>): Promise<void> {
+// count holds beyond the `removed` records belongs to such a session.
+async function replaceImageCounts(kv: StateKV, counts: Record<string, unknown>, removed: Record<string, unknown>): Promise<void> {
   for (const ref of new Set([...Object.keys(counts), ...await kv.listKeys(KV.imageRefs)])) {
     await withKeyedLock(`imgRef:${ref}`, async () => {
-      const added = Math.max(0, await getImageRefCount(kv, ref) - Number(undo[ref] ?? 0));
+      const added = Math.max(0, await getImageRefCount(kv, ref) - Number(removed[ref] ?? 0));
       const count = Number(counts[ref] ?? 0) + added;
       if (count > 0) await kv.set(KV.imageRefs, ref, count);
       else await kv.delete(KV.imageRefs, ref);
@@ -189,6 +199,9 @@ export function registerSnapshotFunction(
   // committing in the same git repo at once race on the index lock. An
   // overlapping call is a no-op success; the winner captures current state.
   let snapshotInFlight = false;
+  // A snapshot of a half-replaced store would look complete, and two restores would
+  // mix their records.
+  let restoring = false;
 
   const createSnapshot =
     async (data?: { message?: string }) => {
@@ -230,7 +243,7 @@ export function registerSnapshotFunction(
           timestamp: ts,
           sessions,
           memories,
-          summaries: await kv.list<SessionSummary>(KV.summaries),
+          summaries: await collectAll<SessionSummary>(kv, KV.summaries),
           profiles: await kv.list<ProjectProfile>(KV.profiles),
           ...Object.fromEntries(await Promise.all(
             EXPORT_COLLECTIONS
@@ -299,7 +312,8 @@ export function registerSnapshotFunction(
         snapshotInFlight = false;
       }
     };
-  sdk.registerFunction("mem::snapshot-create", createSnapshot);
+  sdk.registerFunction("mem::snapshot-create", async (data?: { message?: string }) =>
+    restoring ? { success: true, message: SNAPSHOT_BUSY } : createSnapshot({ message: data?.message }));
 
   sdk.registerFunction("mem::snapshot-list",  async () => {
     try {
@@ -332,11 +346,12 @@ export function registerSnapshotFunction(
 
   // Returns what went wrong, or null.
   async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive): Promise<string | null> {
-    const imported = await createImporter(state, { undo: exportPart(undo) })({ exportData: exportPart(archive), strategy: "replace" });
+    const removed: Array<Memory | CompressedObservation> = [];
+    const imported = await createImporter(state, { undo: exportPart(undo), removed })({ exportData: exportPart(archive), strategy: "replace" });
     if (!imported.success) return ("error" in imported && imported.error) || "unknown error";
     // The import published a new graph generation.
     const live = await pinGraphState(state);
-    await replaceKeyedScopes(live, archive.keyed ?? {}, undo.keyed ?? {});
+    await replaceKeyedScopes(live, archive.keyed ?? {}, { ...undo.keyed, [KV.imageRefs]: countImages(removed) });
     const counts = archiveCounts(archive);
     const missing: string[] = [];
     for (const [name, scope] of COUNTED_SCOPES) {
@@ -375,7 +390,10 @@ export function registerSnapshotFunction(
       return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
     }
 
-    const failure = await applyArchive(archive, undo).catch((err) => err instanceof Error ? err.message : String(err));
+    // The image cleanup waits for this lock. Until the counts are back, it would take
+    // the images of restored records for unused ones.
+    const failure = await withKeyedLock("system:cleanupLock", () => applyArchive(archive, undo))
+      .catch((err) => err instanceof Error ? err.message : String(err));
     if (failure) {
       logger.error("Snapshot restore failed", { error: failure, previousCommit });
       return { success: false, previousCommit, error: `The restore stopped: ${failure}` };
@@ -399,7 +417,9 @@ export function registerSnapshotFunction(
       if (mode !== "merge" && mode !== "replace") {
         return { success: false, error: "mode must be merge or replace" };
       }
+      if (restoring) return { success: false, error: "Another restore is running. Nothing was changed." };
 
+      restoring = true;
       try {
         const archive = await readArchive(data.commitHash);
         if (mode === "replace") return await replaceWithSnapshot(kv, data.commitHash, archive, data.force === true);
@@ -508,6 +528,8 @@ export function registerSnapshotFunction(
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Snapshot restore failed", { error: msg });
         return { success: false, error: msg };
+      } finally {
+        restoring = false;
       }
     },
   );

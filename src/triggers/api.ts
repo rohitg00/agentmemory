@@ -56,6 +56,7 @@ import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
+import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
 import { COMPACT_SCOPES, GRAPH_BUILD_BUDGET_MS, type GraphBuildResult, type GraphCompactScope } from "../functions/graph.js";
 import { getGraphCompactBootStatus } from "../functions/graph-compact-boot.js";
 import { scopesNearSaveLimit } from "../state/scope-size.js";
@@ -184,6 +185,13 @@ function graphFailureResponse(err: unknown): Response {
     return graphDisabledResponse();
   }
   return { status_code: 500, body: { error: message } };
+}
+
+// The engine names the reason in `code`. Anything else, such as a timeout, means that
+// the function is there.
+function isNotRegistered(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === undefined || code === "function_not_found";
 }
 
 function graphDisabledResponse(): Response {
@@ -2596,7 +2604,7 @@ export function registerApiTriggers(
       if (cursor !== undefined && !asNonEmptyString(cursor)) {
         return { status_code: 400, body: { error: "cursor must be the string that the previous call returned" } };
       }
-      const batchSize = Math.max(1, Math.min(100, Math.floor(Number(req.body?.batchSize)) || 25));
+      const batchSize = Math.max(1, Math.min(GRAPH_BATCH_MAX_OBSERVATIONS, Math.floor(Number(req.body?.batchSize)) || GRAPH_BATCH_MAX_OBSERVATIONS));
       const budgetMs = Math.max(1000, Math.floor(Number(req.body?.timeBudgetMs)) || GRAPH_BUILD_BUDGET_MS);
       try {
         const result = await sdk.trigger<unknown, GraphBuildResult>({
@@ -2604,8 +2612,9 @@ export function registerApiTriggers(
           payload: { batchSize, budgetMs, ...(cursor !== undefined ? { cursor } : {}) },
         });
         return { status_code: result?.busy ? 409 : result?.success === false ? 500 : 200, body: result };
-      } catch {
-        return graphDisabledResponse();
+      } catch (err) {
+        if (isNotRegistered(err)) return graphDisabledResponse();
+        return { status_code: 500, body: { success: false, error: `The build gave no result: ${errorText(err)}. What it stored is kept. Call it again to continue.` } };
       }
     },
   );
@@ -2885,8 +2894,12 @@ export function registerApiTriggers(
           force: req.body.force === true,
         } });
         return { status_code: 200, body: result };
-      } catch {
-        return { status_code: 404, body: { error: "Snapshots not enabled" } };
+      } catch (err) {
+        if (isNotRegistered(err)) return { status_code: 404, body: { error: "Snapshots not enabled" } };
+        return { status_code: 500, body: {
+          success: false,
+          error: `The restore gave no result and can still be running: ${errorText(err)}. Before a replace changes anything, it saves the store as "Before restoring ${req.body.commitHash}", which GET /agentmemory/snapshots lists.`,
+        } };
       }
     },
   );

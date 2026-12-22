@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { GRAPH_BUILD_BUDGET_MS } from "../src/functions/graph.js";
+import { upstreamTimeoutMs } from "../src/viewer/server.js";
 
 const viewer = readFileSync("src/viewer/index.html", "utf-8");
 
@@ -453,10 +455,21 @@ describe("viewer navigation and shared components", () => {
       `var graphRebuilding = false; async ${extractFunction("rebuildGraph")}; return rebuildGraph;`,
     )(state, { confirm: () => true }, async (_path: string, body: unknown) => { sent.push(body); return answers.shift(); }, () => {}, () => {});
     await rebuild();
-    expect(sent).toEqual([{}, { cursor: "s1" }, { cursor: "s2" }]);
+    expect(sent).toEqual([{ timeBudgetMs: 15000 }, { timeBudgetMs: 15000, cursor: "s1" }, { timeBudgetMs: 15000, cursor: "s2" }]);
     expect(state.graph.rebuildResult).toContain("5 nodes and 3 relations");
     expect(state.graph.rebuildResult).toContain("1 sessions were already being extracted. Build again later to check them.");
     expect(state.graph.rebuildResult).toContain("Some LLM calls failed");
+  });
+
+  it("Rebuild Graph waits for a whole call and says when another build is running", async () => {
+    expect(upstreamTimeoutMs("/agentmemory/graph/build")).toBeGreaterThan(GRAPH_BUILD_BUDGET_MS + 60_000);
+    expect(upstreamTimeoutMs("/agentmemory/graph/query")).toBe(10_000);
+    const state = { graph: { rebuildResult: "" } };
+    const rebuild = new Function("state", "window", "apiPost", "renderGraphOverview", "renderGraphView",
+      `var graphRebuilding = false; async ${extractFunction("rebuildGraph")}; return rebuildGraph;`,
+    )(state, { confirm: () => true }, async () => ({ success: false, busy: true }), () => {}, () => {});
+    await rebuild();
+    expect(state.graph.rebuildResult).toContain("Another build is running");
   });
 
   it("the graph never builds itself: loading only reads, a rebuild is always a user click", () => {

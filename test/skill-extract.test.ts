@@ -169,6 +169,11 @@ describe("skill-extract", () => {
       mockProvider.summarize.mockResolvedValue(response);
       expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: true });
     }
+    // Cut off by the token limit, with many quoted sections.
+    mockProvider.summarize.mockResolvedValue(`<skill>${"<step><![CDATA[run a]]></step>".repeat(2_000)}`);
+    expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: false });
+    mockProvider.summarize.mockResolvedValue(draft.replace("one", "Drop the text before </think>"));
+    expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ extracted: true, skill: { name: "Draft" } });
     const final = draft.replace("Draft", "Final").replace("one", "three").replace("two", "four");
     mockProvider.summarize.mockResolvedValue(`${draft}\n<no-skill/>\n${final}`);
     expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({

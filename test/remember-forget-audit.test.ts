@@ -17,6 +17,7 @@ import {
   setIndexPersistence,
 } from "../src/functions/search.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
+import { KV } from "../src/state/schema.js";
 import { currentAuditScope } from "./helpers/mocks.js";
 import type { Memory } from "../src/types.js";
 
@@ -115,11 +116,13 @@ describe("mem::forget audit coverage", () => {
     await kv.set("mem:summaries", "sess_1", { id: "sess_1" });
     await kv.set("mem:obs:sess_1", "obs_a", { id: "obs_a" });
     await kv.set("mem:obs:sess_1", "obs_b", { id: "obs_b" });
+    await kv.set(KV.graphCoverage, "sess_1", { sessionId: "sess_1", observations: {}, updatedAt: "" });
 
     await sdk.trigger({
       function_id: "mem::forget",
       payload: { sessionId: "sess_1" },
     });
+    expect(await kv.get(KV.graphCoverage, "sess_1")).toBeNull();
 
     const auditRows = await kv.list<{
       targetIds: string[];

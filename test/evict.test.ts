@@ -152,6 +152,7 @@ describe("mem::evict stale sessions", () => {
     const kv = mockKV(store);
     const { sdk, calls } = mockSdk();
     await kv.set(KV.summaryRepairs, sessionId, { sessionId, token: "old-repair", dueAt: 0, attempts: 0 });
+    await kv.set(KV.graphCoverage, sessionId, { sessionId, observations: {}, updatedAt: "" });
 
     registerEvictFunction(sdk as never, kv as never);
     sdk.registerFunction("event::session::stopped", async (payload) => {
@@ -176,6 +177,7 @@ describe("mem::evict stale sessions", () => {
     expect(result.staleSessions).toBe(1);
     expect(await kv.get(KV.sessions, sessionId)).toBeNull();
     expect(await kv.get(KV.summaryRepairs, sessionId)).toBeNull();
+    expect(await kv.get(KV.graphCoverage, sessionId)).toBeNull();
     const audits = await kv.list<{
       details: { reason: string };
     }>(currentAuditScope());

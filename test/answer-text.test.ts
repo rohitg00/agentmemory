@@ -44,6 +44,39 @@ describe("answerText", () => {
   });
 });
 
+describe("an answer whose text names its own format", () => {
+  it.each([
+    "Added a <summary> element to the page",
+    "Handles a stray </summary> tag",
+    "Cut the text before </think>",
+    "Replaced <summary/> with <title>",
+  ])("keeps a session summary that says %j", (narrative) => {
+    const response = `Here it is:\n<summary><title>T</title><narrative>${narrative}</narrative><files><file>a.ts</file></files></summary>`;
+    expect(readSummaryFields(response)).toMatchObject({ title: "T", narrative, filesModified: ["a.ts"] });
+  });
+
+  it("does not take a tag in a comment or a CDATA section for the wrapper", () => {
+    for (const quoted of ["<!-- not <facts/> -->", "<![CDATA[<facts/> and </think>]]>"]) {
+      expect(answerText(`<facts><fact>a</fact>${quoted}</facts>`, "facts")).toBe(`<fact>a</fact>${quoted}`);
+    }
+  });
+
+  it("reads the answer inside another element", () => {
+    expect(answerText("<response><facts>real</facts></response>", "facts")).toBe("real");
+  });
+
+  it("still drops a draft that the reasoning left open", () => {
+    expect(answerText("maybe <facts>draft </think><facts>real</facts>", "facts")).toBe("real");
+    expect(answerText("maybe <facts>draft</facts></think> No facts.", "facts").trim()).toBe("No facts.");
+  });
+
+  it("reads a long run of open tags in one pass", () => {
+    const started = performance.now();
+    expect(answerBlocks("<facts><fact>".repeat(5_000), "facts")).toHaveLength(1);
+    expect(performance.now() - started).toBeLessThan(2_000); // gstack-timing-ok: a quadratic parser takes far longer
+  });
+});
+
 describe("parsers behind it", () => {
   it("does not store a fact quoted before the answer", async () => {
     const kv = mockKV();

@@ -8,6 +8,7 @@ import {
   batchForGraphPrompt,
   GRAPH_BATCH_MAX_BYTES,
   GRAPH_BATCH_MAX_OBSERVATIONS,
+  GRAPH_LLM_RETRY_MS,
   GRAPH_MAX_LLM_FAILURES,
 } from "../src/functions/graph-extraction.js";
 import { GRAPH_BUILD_BUDGET_MS, persistGraphDelta, registerGraphFunction, type GraphBuildResult, type GraphExtractResult } from "../src/functions/graph.js";
@@ -108,6 +109,7 @@ describe("mem::graph-extract", () => {
   it.each([
     ["only its reasoning holds a graph", `<think>${answer("draft")}</think>I could not extract the graph.`],
     ["it was cut off before the first entity", "<entities>\n  "],
+    ["it was cut off inside the first entity", '<entities><entity type="concept" name="cut'],
     ["a draft is complete but the final answer was cut off", `${answer("draft")}\nFinal answer:\n<entities>`],
     ["a second entities block was cut off right after a complete one", `${answer("draft")}\n<entities>`],
     ["the final answer after a draft has no entities block", `${answer("draft")}\nFinal answer:\n<relationships></relationships>`],
@@ -217,6 +219,23 @@ describe("a session that stops after every turn", () => {
     compress.mockRejectedValue(new Error("rejected"));
     for (let i = 0; i < GRAPH_MAX_LLM_FAILURES + 3; i++) await call("mem::graph-extract", { sessionId: "s1" });
     expect(compress).toHaveBeenCalledTimes(GRAPH_MAX_LLM_FAILURES);
+
+    // The cause can have been the key or an outage.
+    compress.mockResolvedValue(answer("recovered"));
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + GRAPH_LLM_RETRY_MS + 1000);
+    expect(await call("mem::graph-build")).toMatchObject({ success: true, batches: 1, llm: true });
+    vi.restoreAllMocks();
+    await call("mem::graph-build");
+    expect(compress).toHaveBeenCalledTimes(GRAPH_MAX_LLM_FAILURES + 1);
+  });
+
+  it("goes on past an imported observation with fields of the wrong type", async () => {
+    const { kv, call, add, prompts } = await setup();
+    await add("s1", [observation("odd", { concepts: "one" as never, files: [7, "src/odd.ts"] as never, narrative: { text: "x" } as never })]);
+    await add("s2", [observation("good")]);
+    expect(await call("mem::graph-build")).toMatchObject({ success: true, batches: 2, remainingSessions: 0 });
+    expect(prompts()[0]).toContain("Edit odd");
+    expect((await kv.get<GraphCoverage>(KV.graphCoverage, "s2"))!.observations).toHaveProperty("good");
   });
 
   it("does not count calls that an open circuit breaker refused", async () => {
@@ -352,6 +371,35 @@ describe("mem::graph-build", () => {
       success: true, batches: 1, remainingSessions: 0, truncated: false,
     });
     vi.restoreAllMocks();
+  });
+
+  it("can stop inside a long session when the model is not asked", async () => {
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "false");
+    const { kv, call, add } = await setup();
+    await add("s1", Array.from({ length: GRAPH_BATCH_MAX_OBSERVATIONS + 5 }, (_, i) => observation(`o${i}`)));
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const set = kv.set.bind(kv);
+    vi.spyOn(kv, "set").mockImplementation(async (scope: string, key: string, value: unknown) => {
+      if (scope === KV.graphCoverage) clock += 2000;
+      return set(scope, key, value) as never;
+    });
+    expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 })).toMatchObject({ batches: 1, truncated: true });
+    expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 })).toMatchObject({ batches: 1, truncated: false });
+    vi.restoreAllMocks();
+  });
+
+  it("counts a session that is already being extracted and leaves it alone", async () => {
+    const { call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    let release!: (value: string) => void;
+    compress.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    const running = call("mem::graph-extract", { sessionId: "s1" });
+    await vi.waitFor(() => expect(compress).toHaveBeenCalled());
+    expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({ success: true, busySessions: 1, remainingSessions: 1, truncated: false });
+    release(answer("x"));
+    expect(await running).toMatchObject({ success: true });
+    expect(compress).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a second build while one is running", async () => {

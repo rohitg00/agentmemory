@@ -2832,12 +2832,12 @@
       }
     }
     async function apiGet(path) { return api(path); }
-    async function apiPost(path, body) {
-      return api(path, {
+    async function apiPost(path, body, opts) {
+      return api(path, Object.assign({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body || {})
-      });
+      }, opts || {}));
     }
     async function apiDelete(path, body) {
       return api(path, {
@@ -4987,7 +4987,7 @@
           what: 'A map of the files, functions, concepts, errors and decisions agents worked with, and how they relate. Each node links back to the observations and sessions it came from.',
           why: (store.counts && store.counts.sessions ? 'Nodes are added when a session ends: its observations are scanned for files and concepts. None of the ' + fmtNum(store.counts.sessions) + ' sessions has produced any yet. ' : 'No session has ended yet, and nothing was imported. ') + esc(graphLlmNote()),
           steps: [
-            { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on):', cmd: curlPost('graph/build', {}) },
+            { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on). While the answer has truncated: true, send the command again with its cursor:', cmd: curlPost('graph/build', {}) },
             { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo' }) },
             { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
@@ -5550,8 +5550,9 @@
       var nodes = 0, edges = 0, busy = 0, llmFailed = false, cursor, result;
       try {
         // The server works for a limited time per call and continues where it stopped.
+        // Short calls keep the number of sessions left up to date.
         do {
-          result = await apiPost('graph/build', cursor ? { cursor: cursor } : {});
+          result = await apiPost('graph/build', Object.assign({ timeBudgetMs: 15000 }, cursor ? { cursor: cursor } : {}), { readErrorBody: true });
           if (!result || !result.success) break;
           nodes += result.nodes || 0;
           edges += result.edges || 0;
@@ -5563,7 +5564,9 @@
             renderGraphOverview();
           }
         } while (result.truncated);
-        if (!result || !result.success) {
+        if (result && result.busy) {
+          g.rebuildResult = 'Another build is running on the server. Start this one again when it has finished.';
+        } else if (!result || !result.success) {
           g.rebuildResult = 'The build stopped early. Check the server log, then start it again to continue.';
         } else {
           g.rebuildResult = 'Built from ' + (result.sessions || 0) + ' sessions: ' + nodes + ' nodes and ' + edges + ' relations extracted.' +

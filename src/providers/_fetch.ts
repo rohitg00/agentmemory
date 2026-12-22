@@ -44,7 +44,7 @@ export function llmFallbackPending(): boolean {
 // timeout budget or the iii invocation timeout. A Retry-After above the cap ends
 // the retries, so a hostile header can't dominate the budget.
 const MAX_ATTEMPTS = 3;
-const MAX_RETRY_DELAY_MS = 5000;
+export const MAX_RETRY_DELAY_MS = 5000;
 // Absolute ceiling on the total budget, kept well under the iii 180s invocation
 // timeout so retries + sleeps + per-attempt timeouts can never overrun it.
 export const HARD_BUDGET_CAP_MS = 170000;
@@ -86,7 +86,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * or unparseable, so the caller falls back to exponential backoff. Negative
  * or past values clamp to 0.
  */
-function parseRetryAfter(header: string | null): number | undefined {
+export function parseRetryAfter(header: string | null): number | undefined {
   if (!header) return undefined;
   const trimmed = header.trim();
   if (trimmed === "") return undefined;

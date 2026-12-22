@@ -8,8 +8,10 @@ export const GRAPH_BATCH_MAX_OBSERVATIONS = 25;
 // About 6k tokens, so a batch and its answer also fit a small local model.
 export const GRAPH_BATCH_MAX_BYTES = 24 * 1024;
 const FIELD_MAX_BYTES = 4 * 1024;
-// An observation the provider keeps rejecting is left with its heuristic links.
+// An observation the provider keeps rejecting is left with its heuristic links. The
+// cause can also be a wrong key or an outage, so it gets another try after a while.
 export const GRAPH_MAX_LLM_FAILURES = 3;
+export const GRAPH_LLM_RETRY_MS = 60 * 60 * 1000;
 
 type PromptObservation = Parameters<typeof buildGraphExtractionPrompt>[0][number];
 
@@ -35,13 +37,16 @@ function clipList(values: string[], maxBytes: number): string[] {
   });
 }
 
+// An import checks only the ID of an observation, so its other fields can be anything.
 function promptObservation(observation: CompressedObservation): PromptObservation {
+  const text = (value: unknown) => (typeof value === "string" ? value : "");
+  const list = (value: unknown) => (Array.isArray(value) ? value.filter((item) => typeof item === "string") : []);
   const full: PromptObservation = {
-    type: observation.type ?? "",
-    title: observation.title ?? "",
-    narrative: observation.narrative ?? "",
-    concepts: observation.concepts ?? [],
-    files: observation.files ?? [],
+    type: text(observation.type),
+    title: text(observation.title),
+    narrative: text(observation.narrative),
+    concepts: list(observation.concepts),
+    files: list(observation.files),
   };
   if (promptBytes([full]) <= GRAPH_BATCH_MAX_BYTES) return full;
   const bounded = {
@@ -56,15 +61,29 @@ function promptObservation(observation: CompressedObservation): PromptObservatio
 
 export interface GraphBatch {
   observations: CompressedObservation[];
-  prompt: string;
+  // Absent when the model is not asked.
+  prompt?: string;
+}
+
+/** Batches for the heuristic links alone, so that a long session can stop halfway too. */
+export function batchWithoutPrompt(
+  observations: CompressedObservation[],
+  maxObservations = GRAPH_BATCH_MAX_OBSERVATIONS,
+): GraphBatch[] {
+  const size = Math.min(maxObservations, GRAPH_BATCH_MAX_OBSERVATIONS);
+  const batches: GraphBatch[] = [];
+  for (let start = 0; start < observations.length; start += size) {
+    batches.push({ observations: observations.slice(start, start + size) });
+  }
+  return batches;
 }
 
 /** Splits observations so that no prompt exceeds the count or byte limit. */
 export function batchForGraphPrompt(
   observations: CompressedObservation[],
   maxObservations = GRAPH_BATCH_MAX_OBSERVATIONS,
-): GraphBatch[] {
-  const batches: GraphBatch[] = [];
+): Array<GraphBatch & { prompt: string }> {
+  const batches: Array<GraphBatch & { prompt: string }> = [];
   let members: CompressedObservation[] = [];
   let items: PromptObservation[] = [];
   let bytes = 0;
@@ -116,7 +135,8 @@ export async function graphWork(
   const pending = titled.filter((row) => {
     const entry = covered[row.id];
     if (!entry || entry.text !== textFingerprint(row)) return true;
-    return llmEnabled && !entry.llm && (entry.failures ?? 0) < GRAPH_MAX_LLM_FAILURES;
+    return llmEnabled && !entry.llm && ((entry.failures ?? 0) < GRAPH_MAX_LLM_FAILURES ||
+      Date.now() - Date.parse(entry.failedAt ?? "") >= GRAPH_LLM_RETRY_MS);
   });
   const tried = (row: CompressedObservation) => Number(Object.hasOwn(covered, row.id));
   return { known, pending: pending.sort((a, b) => tried(a) - tried(b)) };
@@ -137,11 +157,13 @@ export async function markGraphCoverage(
   );
   for (const row of batch) {
     const text = textFingerprint(row);
-    const failures = observations[row.id]?.text === text ? observations[row.id]!.failures ?? 0 : 0;
+    const before = observations[row.id]?.text === text ? observations[row.id] : undefined;
     observations[row.id] = {
       text,
       llm: outcome === "llm",
-      ...(outcome === "failed" ? { failures: failures + 1 } : failures && outcome !== "llm" ? { failures } : {}),
+      ...(outcome === "failed"
+        ? { failures: (before?.failures ?? 0) + 1, failedAt: new Date().toISOString() }
+        : before?.failures && outcome !== "llm" ? { failures: before.failures, failedAt: before.failedAt } : {}),
     };
   }
   await kv.set<GraphCoverage>(KV.graphCoverage, sessionId, {

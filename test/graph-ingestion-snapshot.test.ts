@@ -14,6 +14,7 @@ import { IMAGES_DIR, saveImageToDisk } from "../src/utils/image-store.js";
 import { getSearchIndex, indexRecords, setEmbeddingProvider, setIndexPersistence, setVectorIndex } from "../src/functions/search.js";
 import { SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import { StateKV } from "../src/state/kv.js";
+import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { VectorIndex } from "../src/state/vector-index.js";
@@ -524,15 +525,21 @@ describe("Git snapshot ingestion", () => {
       expect(r.git("show", `${previousCommit}:state.json`)).toContain(`"${key}"`);
     });
 
-    it("keeps the image count of a session that starts during the replace", async () => {
+    it.each([false, true])("keeps the image count of a session that starts during the replace (its image was forgotten just before: %s)", async (forgotten) => {
       const r = await setup();
       await seed(r.kv);
       const shared = join(IMAGES_DIR, "shared.png");
       await r.kv.set(KV.observations("session"), "obs-image", { ...observation("obs-image", "image"), imageRef: shared });
       await r.kv.set(KV.imageRefs, shared, 1);
       const { snapshot } = await r.call("mem::snapshot-create");
+      let listed = 0;
       let captured = false;
       r.intercept(async (id, payload) => {
+        // The snapshot lists the sessions first, then the import does.
+        if (forgotten && id === "state::list" && payload.scope === KV.sessions && ++listed === 2) {
+          await r.kv.delete(KV.observations("session"), "obs-image");
+          await r.kv.delete(KV.imageRefs, shared);
+        }
         if (captured || id !== "state::delete" || payload.scope !== KV.memories) return;
         captured = true;
         await incrementImageRef(r.kv, shared);
@@ -571,6 +578,70 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
     });
 
+    it("keeps a slot that changes while the records are indexed", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.slots, "persona", { label: "persona", content: "newer" });
+      let edited = false;
+      r.intercept(async (id, payload) => {
+        if (edited || id !== "state::set" || payload.scope !== KV.memories) return;
+        edited = true;
+        await r.kv.set(KV.slots, "persona", { label: "persona", content: "edited meanwhile" });
+      });
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      r.intercept();
+      expect(edited).toBe(true);
+      expect(await r.kv.get(KV.slots, "persona")).toMatchObject({ content: "edited meanwhile" });
+    });
+
+    it("lets no snapshot, other restore or image cleanup in while it runs", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const commits = () => Number(r.git("rev-list", "--count", "HEAD"));
+      let seen: { snapshot: unknown; restore: unknown; commits: number } | undefined;
+      let cleaned = false;
+      let cleanup: Promise<unknown> | undefined;
+      r.intercept(async (id, payload) => {
+        if (seen || id !== "state::delete" || payload.scope !== KV.memories) return;
+        seen = { snapshot: null, restore: null, commits: commits() };
+        seen.snapshot = await r.call("mem::snapshot-create");
+        seen.restore = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash });
+        cleanup = withKeyedLock("system:cleanupLock", async () => { cleaned = true; });
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        expect(cleaned).toBe(false);
+      });
+      await r.kv.set(KV.memories, "mem-new", memory("mem-new", "made later"));
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      r.intercept();
+      await cleanup;
+      expect(seen).toMatchObject({
+        snapshot: { success: true, message: "Snapshot already in progress" },
+        restore: { success: false, error: expect.stringContaining("Another restore is running") },
+      });
+      expect(commits()).toBe(seen!.commits);
+      expect(cleaned).toBe(true);
+      expect(await r.call("mem::snapshot-create")).toHaveProperty("snapshot");
+    });
+
+    it("changes nothing while another snapshot is being taken", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.memories, "mem-new", memory("mem-new", "made later"));
+      let refused: { success: boolean } | undefined;
+      r.intercept(async (id, payload) => {
+        if (refused || id !== "state::list" || payload.scope !== KV.accessLog) return;
+        refused = { success: true };
+        refused = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      });
+      await r.call("mem::snapshot-create");
+      r.intercept();
+      expect(refused).toMatchObject({ success: false, error: expect.stringContaining("nothing was changed") });
+      expect(await r.kv.get(KV.memories, "mem-new")).not.toBeNull();
+    });
+
     it("succeeds, and can be undone, with an access log whose record was forgotten", async () => {
       const r = await setup();
       await seed(r.kv);
@@ -594,7 +665,7 @@ describe("Git snapshot ingestion", () => {
       let forgotten = false;
       r.intercept(async (id, payload) => {
         // Observations are read by now.
-        if (forgotten || id !== "state::list" || payload.scope !== KV.summaries) return;
+        if (forgotten || id !== "state::list_keys" || payload.scope !== KV.summaries) return;
         forgotten = true;
         await r.kv.delete(KV.observations("session"), "obs-a");
         await r.kv.set(KV.imageRefs, shared, 1);

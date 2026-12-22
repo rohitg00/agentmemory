@@ -54,7 +54,39 @@ describe("graph build cursor over REST", () => {
   });
 });
 
+describe("graph build answers over REST", () => {
+  const build = async (answer: () => Promise<unknown>, body: object = {}) => {
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const payloads: unknown[] = [];
+    sdk.fns.set("mem::graph-build", async (payload: unknown) => { payloads.push(payload); return answer(); });
+    const response = await sdk.fns.get("api::graph-build")!({ body, headers: {}, query_params: {} }) as { status_code: number; body: { error?: string } };
+    return { ...response, payloads };
+  };
+
+  it("tells a running build, a failed one and one that gave no answer apart", async () => {
+    expect((await build(async () => ({ success: false, busy: true }))).status_code).toBe(409);
+    expect((await build(async () => ({ success: false, error: "store" }))).status_code).toBe(500);
+    const late = await build(async () => { throw Object.assign(new Error("invocation timed out"), { code: "timeout" }); });
+    expect(late).toMatchObject({ status_code: 500, body: { error: expect.stringContaining("invocation timed out") } });
+    const missing = await build(async () => { throw Object.assign(new Error("no such function"), { code: "function_not_found" }); });
+    expect(missing.body.error).toBe("Knowledge graph not enabled");
+  });
+
+  it("limits a batch to what one prompt takes", async () => {
+    expect((await build(async () => ({ success: true }), { batchSize: 500 })).payloads).toEqual([expect.objectContaining({ batchSize: 25 })]);
+  });
+});
+
 describe("snapshot restore over REST", () => {
+  it("does not say that snapshots are off when a restore takes too long", async () => {
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, mockKV() as never);
+    sdk.fns.set("mem::snapshot-restore", async () => { throw Object.assign(new Error("invocation timed out"), { code: "timeout" }); });
+    const response = await sdk.fns.get("api::snapshot-restore")!({ body: { commitHash: "abc1234", mode: "replace" }, headers: {}, query_params: {} });
+    expect(response).toMatchObject({ status_code: 500, body: { success: false, error: expect.stringMatching(/can still be running.*"Before restoring abc1234"/s) } });
+  });
+
   it("refuses a mode it does not know instead of merging", async () => {
     const sdk = mockSdk({ looseTrigger: true });
     registerApiTriggers(sdk as never, mockKV() as never);

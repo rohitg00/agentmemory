@@ -95,6 +95,16 @@ describe("live compression", () => {
     expect(peak()).toBe(1);
   });
 
+  it("turns a call away when too many are waiting", async () => {
+    vi.stubEnv("AGENTMEMORY_COMPRESS_CONCURRENCY", "1");
+    const { run, compress } = await setup();
+    void run("running");
+    await vi.waitFor(() => expect(compress).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 1000; i++) void run(`w${i}`);
+    expect(await run("late")).toMatchObject({ success: false, error: "compression_backlog", retryable: true });
+    expect(compress).toHaveBeenCalledTimes(1);
+  });
+
   it("gives up the slot of a call that never ends", async () => {
     vi.stubEnv("AGENTMEMORY_COMPRESS_CONCURRENCY", "1");
     vi.stubEnv("AGENTMEMORY_COMPRESS_TIMEOUT_MS", "1000");

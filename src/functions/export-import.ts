@@ -311,6 +311,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
   sdk.registerFunction("mem::import", createImporter(state));
 }
 
+const withOrigin = (rows: CompressedObservation[]) =>
+  rows.map((row) => ({ ...row, origin: importOrigin(row.origin, row.timestamp) }));
+
 interface SavedRow {
   id?: string;
   sessionId?: string;
@@ -349,8 +352,12 @@ function findUnsaved(
 // one engine message. The record ceilings guard against outside payloads, so they
 // do not apply to a snapshot: a store that could be saved must be restorable.
 // `checkOnly` stops after the validation, before anything is written. With `undo`,
-// the state saved just before, a replace deletes nothing that it does not hold.
-export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean; undo?: ExportData }) {
+// the state saved just before, a replace deletes nothing that it does not hold. It
+// adds the memories and observations that it deletes to `removed`.
+export function createImporter(
+  state: StateKV,
+  snapshot?: { checkOnly?: boolean; undo?: ExportData; removed?: Array<Memory | CompressedObservation> },
+) {
   const ceiling = (max: number) => (snapshot ? Infinity : max);
   return (
     async (data: {
@@ -512,7 +519,7 @@ export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean;
       }
       if (snapshot?.checkOnly) {
         for (const rows of Object.values(importData.observations)) {
-          const planned = budgetImportedObservationSources(rows, [], strategy);
+          const planned = budgetImportedObservationSources(withOrigin(rows), [], strategy);
           if (!planned.success) return planned;
         }
         return { success: true };
@@ -590,9 +597,7 @@ export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean;
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
-          const planned = budgetImportedObservationSources(observations.map((row) => ({
-            ...row, origin: importOrigin(row.origin, row.timestamp),
-          })), existing, strategy);
+          const planned = budgetImportedObservationSources(withOrigin(observations), existing, strategy);
           if (!planned.success) return planned;
           plannedObservations.set(sessionId, planned.observations);
           stats.sourceTruncated += planned.sourceTruncated;
@@ -610,7 +615,7 @@ export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean;
             })))));
           }
           const memories = await collectAll<Memory>(kv, KV.memories);
-          const summaries = await kv.list<SessionSummary>(KV.summaries);
+          const summaries = await collectAll<SessionSummary>(kv, KV.summaries);
           const actions = await kv.list<Action>(KV.actions);
           const actionEdges = await kv.list<ActionEdge>(KV.actionEdges);
           const routines = await kv.list<Routine>(KV.routines);
@@ -638,6 +643,9 @@ export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean;
               success: false as const,
               error: `records (${unsaved}) were saved or changed while the restore was starting. Nothing was changed. End the active sessions, then try again.`,
             };
+          }
+          for (const rows of [memories, ...obsBySession.map(({ obs }) => obs)]) {
+            for (const row of rows) snapshot?.removed?.push(row);
           }
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback

@@ -27,7 +27,7 @@ import {
 import { getConsolidationDecayDays, getReflectBudgetMs, isConsolidationEnabled } from "../config.js";
 import { logger } from "../logger.js";
 import { REFLECT_CALL_GRACE_MS } from "./reflect.js";
-import { answerText } from "../prompts/xml.js";
+import { answerBlocks, answerText } from "../prompts/xml.js";
 
 // Covers reflect's reads and writes around its LLM calls.
 const REFLECT_TRIGGER_HEADROOM_MS = 60_000;
@@ -350,7 +350,10 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     }
   }
 
-  const empty = /^<procedures>\s*<\/procedures>$/.test(response.trim());
+  const answer = answerText(response, "procedures");
+  const blocks = answerBlocks(response, "procedures");
+  const closed = blocks.every((block) => block.complete);
+  const empty = blocks.length > 0 && closed && !answer.trim();
   const existing = empty ? [] : await collectAll<ProceduralMemory>(kv, KV.procedural);
   const byWorkflow = new Map<string, ProceduralMemory>();
   for (const row of existing) {
@@ -363,9 +366,8 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
   const now = new Date().toISOString();
   let newProcedures = 0;
   const procRegex = /<procedure\s+name="([^"]+)"\s+trigger="([^"]+)">([\s\S]*?)<\/procedure>/g;
-  const remainder = response.replace(procRegex, "").trim();
-  let complete = !remainder || /^<procedures>\s*<\/procedures>$/.test(remainder);
-  for (const [, name, trigger, block] of answerText(response, "procedures").matchAll(procRegex)) {
+  let complete = closed && !answer.replace(procRegex, "").trim();
+  for (const [, name, trigger, block] of answer.matchAll(procRegex)) {
     const stepRegex = /<step>([^<]+)<\/step>/g;
     const steps = [...block.matchAll(stepRegex)].map(m => m[1].trim()).filter(Boolean);
     if (!steps.length || block.replace(stepRegex, "").trim()) {

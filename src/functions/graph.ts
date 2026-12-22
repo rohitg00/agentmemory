@@ -16,10 +16,11 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
-import { answerBlocks, answerText, withoutReasoning } from "../prompts/xml.js";
+import { answerBlocks, answerText } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import {
   batchForGraphPrompt,
+  batchWithoutPrompt,
   graphWork,
   markGraphCoverage,
   type GraphPassOutcome,
@@ -820,15 +821,15 @@ export function registerGraphFunction(
       // A comment can name a tag without opening it.
       .replace(/<!--[\s\S]*?-->/g, "");
     // An empty block is an answer. A refusal, or a block cut off before its first
-    // entity, is not, and must not mark the batch as done.
+    // whole entity, is not, and must not mark the batch as done.
+    const parsed = parseGraphXml(response, obsIds);
     const blocks = answerBlocks(response, "entities", "relationships");
-    const hasEntity = (text: string) => /<entity[\s/>]/.test(text);
     const last = blocks.filter(({ name }) => name === "entities").at(-1);
-    const answered = blocks.length
-      ? last !== undefined && (last.complete || hasEntity(last.content))
-      : hasEntity(withoutReasoning(response));
+    const answered = last
+      ? last.complete || parseGraphXml(last.content, obsIds).nodes.length > 0
+      : blocks.length === 0 && parsed.nodes.length > 0;
     if (!answered) throw new Error("The response has no <entities> block");
-    return parseGraphXml(response, obsIds);
+    return parsed;
   }
 
   async function extractBatch(
@@ -885,7 +886,7 @@ export function registerGraphFunction(
     const llmEnabled = llmPassEnabled();
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
-      : [{ observations, prompt: undefined }];
+      : batchWithoutPrompt(observations, options.batchSize);
     const { deadline, mayStopFirst = false } = options;
     // A first batch that has to run gets the full grace even when reading the
     // session used up the budget.

@@ -320,6 +320,7 @@ describe("header text that HTTP cannot send", () => {
   it.each([
     ["fetch-based providers", () => fetchWithTimeout("https://example.com", { headers: { Authorization: "Bearer sk-secret — work" } })],
     ["the Anthropic SDK", () => new AnthropicProvider("sk-secret — work", "m", 100).compress("s", "p")],
+    ["an Anthropic image call", () => new AnthropicProvider("sk-secret — work", "m", 100).describeImage("", "image/png", "p")],
   ])("names the header and the cause for %s, without the key", async (_name, call) => {
     const fetch = vi.spyOn(globalThis, "fetch");
     const error = await call().then(() => null, (err: Error) => err);
@@ -330,12 +331,19 @@ describe("header text that HTTP cannot send", () => {
     fetch.mockRestore();
   });
 
-  it("ends an Anthropic call on time when the server asks for an hour's wait", async () => {
+  it("returns an Anthropic refusal at once when the server asks for a long wait", async () => {
+    for (const wait of ["6", "3600"]) {
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 503, headers: { "Retry-After": wait } }));
+      await expect(new AnthropicProvider("key", "m", 100).compress("s", "p")).rejects.toMatchObject({ status: 503 });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      fetch.mockRestore();
+    }
+  });
+
+  it("ends an Anthropic call on time while it waits for a retry", async () => {
     vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "300");
-    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 429, headers: { "Retry-After": "3600" } }));
-    const started = Date.now();
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 429, headers: { "Retry-After": "5" } }));
     await expect(new AnthropicProvider("key", "m", 100).compress("s", "p")).rejects.toThrow("ran past its deadline");
-    expect(Date.now() - started).toBeLessThan(3000);
     expect(fetch).toHaveBeenCalledTimes(1);
     fetch.mockRestore();
     vi.unstubAllEnvs();
