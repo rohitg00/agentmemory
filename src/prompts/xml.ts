@@ -65,8 +65,8 @@ function tagsIn(text: string): Tag[] {
 // "Now the answer:" or a heading "Final answer", starts the answer over.
 const NUMBERED = /^[-*#\s]*(?!(?:draft|attempt|version|revision|take|try|option)\b)(?:[a-z]+ )?[[(#]?\d+(?:[\s*]*$|\s*\(|\s*[\]).:\u2013\u2014-](.*)$)/i;
 const HEADING = /^(?:`{3}[\w-]*|<[^>]*>|-{3,}|(?:#{1,6}\s|\*\*).*)$/;
-const ANNOUNCING = "final|correct|corrected|revised|updated|improved|complete|actual|draft|example|answer|output|response|result|version|attempt";
-const FORMAT_WORDS = "the|my|here|is|and|xml|json|format|block|below|only|list|graph|facts?|entities|relationships|procedures?|insights?|\\d+";
+const ANNOUNCING = "here|final|correct|corrected|revised|updated|improved|complete|actual|draft|example|answer|output|response|result|version|attempt";
+const FORMAT_WORDS = "the|my|is|are|and|xml|json|format|block|below|only|list|graph|facts?|entities|relationships|procedures?|insights?|\\d+";
 // Nothing but these words, and at least one that says more than the format.
 const ANNOUNCEMENT = new RegExp(`^(?!\`{3}|<)(?=.*\\b(?:${ANNOUNCING})\\b)\\W*(?:(?:${ANNOUNCING}|${FORMAT_WORDS})\\b\\W*)+$`, "i");
 
