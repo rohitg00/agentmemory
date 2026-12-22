@@ -108,6 +108,7 @@ describe("mem::graph-extract", () => {
     ["only its reasoning holds a graph", `<think>${answer("draft")}</think>I could not extract the graph.`],
     ["it was cut off before the first entity", "<entities>\n  "],
     ["a draft is complete but the final answer was cut off", `${answer("draft")}\nFinal answer:\n<entities>`],
+    ["a second entities block was cut off right after a complete one", `${answer("draft")}\n<entities>`],
     ["the final answer after a draft has no entities block", `${answer("draft")}\nFinal answer:\n<relationships></relationships>`],
   ])("asks again when %s", async (_, response) => {
     const { call, add, compress, kv } = await setup();

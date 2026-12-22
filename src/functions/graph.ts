@@ -818,8 +818,9 @@ export function registerGraphFunction(
     // entity, is not, and must not mark the batch as done.
     const blocks = answerBlocks(response, "entities", "relationships");
     const hasEntity = (text: string) => /<entity[\s/>]/.test(text);
+    const last = blocks.filter(({ name }) => name === "entities").at(-1);
     const answered = blocks.length
-      ? blocks.some(({ name, content, complete }) => name === "entities" && (complete || hasEntity(content)))
+      ? last !== undefined && (last.complete || hasEntity(last.content))
       : hasEntity(withoutReasoning(response));
     if (!answered) throw new Error("The response has no <entities> block");
     return parseGraphXml(response, obsIds);
