@@ -3,6 +3,8 @@ import { hasCjk, segmentCjk } from "./cjk-segmenter.js";
 
 export const KV = {
   sessions: "mem:sessions",
+  pendingForget: "mem:selective-forget:pending",
+  forgottenObservations: "mem:selective-forget:deleted",
   observations: (sessionId: string) => `mem:obs:${sessionId}`,
   memories: "mem:memories",
   summaries: "mem:summaries",

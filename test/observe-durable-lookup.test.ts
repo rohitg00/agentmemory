@@ -91,6 +91,22 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("durable observation lookup", () => {
+  it.each([SESSION, "other"])("reserves a vacant ID until cleanup finishes in %s", async owner => {
+    const f = fixture();
+    f.data.get(SCOPE)!.delete(ID);
+    f.data.set(KV.pendingForget, new Map([[owner, { sessionId: owner, ids: [ID] }]]));
+    await expect(f.observe()).rejects.toThrow(/deletion still pending/);
+    expect(f.data.get(SCOPE)!.has(ID)).toBe(false);
+    expect(indexed.has(ID)).toBe(false);
+    f.data.set(KV.forgottenObservations, new Map([[ID, { sessionId: owner, deleted: true }]]));
+    f.data.get(KV.pendingForget)!.clear();
+    if (owner === SESSION) {
+      await expect(f.observe()).resolves.toMatchObject({ observationId: ID });
+    } else {
+      await expect(f.observe()).rejects.toThrow(/owner/);
+    }
+  });
+
   it("replays a stored record without listing its session", async () => {
     const f = fixture();
     const before = structuredClone(f.data);

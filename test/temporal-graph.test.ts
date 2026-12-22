@@ -127,7 +127,11 @@ describe("TemporalGraph", () => {
     expect(storedEdges[0].version).toBe(1);
   });
 
-  it("appends new edge version instead of overwriting", async () => {
+  it.each([
+    ["2025-01-01", "2024-01-01", undefined],
+    ["2099-01-01", "2024-01-01", "2099-01-01"],
+    ["2097-01-01", "2098-01-01", "2098-01-01"],
+  ] as const)("preserves history before a replacement valid from %s", async (validFrom, previousStart, expectedEnd) => {
     const { registerTemporalGraphFunctions } = await import(
       "../src/functions/temporal-graph.js"
     );
@@ -157,7 +161,7 @@ describe("TemporalGraph", () => {
       sourceObservationIds: ["obs_0"],
       createdAt: "2024-01-01T00:00:00Z",
       tcommit: "2024-01-01T00:00:00Z",
-      tvalid: "2024-01-01",
+      tvalid: previousStart,
       version: 1,
       isLatest: true,
     };
@@ -171,7 +175,7 @@ describe("TemporalGraph", () => {
     </entity>
   </entities>
   <relationships>
-    <relationship type="works_at" source="Alice" target="Acme Corp" weight="0.95" valid_from="2025-01-01" valid_to="current">
+    <relationship type="works_at" source="Alice" target="Acme Corp" weight="0.95" valid_from="${validFrom}" valid_to="current">
       <reasoning>Alice was promoted to senior engineer</reasoning>
       <sentiment>positive</sentiment>
     </relationship>
@@ -214,7 +218,12 @@ describe("TemporalGraph", () => {
     const newEdge = allEdges.find((e) => e.id !== "ge_old");
     expect(newEdge?.isLatest).toBe(true);
     expect(newEdge?.version).toBe(2);
-    expect(newEdge?.tvalid).toBe("2025-01-01");
+    expect(newEdge?.tvalid).toBe(validFrom);
+    expect(oldEdge?.tvalidEnd).toBe(expectedEnd ?? newEdge?.tcommit);
+    if (validFrom === "2099-01-01") {
+      const before = await sdk.trigger("mem::temporal-query", { entityName: "Alice", asOf: "2098-12-31" });
+      expect(before.currentEdges).toMatchObject([{ id: existingEdge.id }]);
+    }
   });
 
   it("temporal query returns current state", async () => {
@@ -507,5 +516,74 @@ describe("temporal predecessor reconciliation", () => {
     expect(fixture.store.get(KV.graphEdges)?.size).toBe(300);
     expect([...fixture.store.get(KV.graphEdges)!.values()].every(row => (row as GraphEdge).isLatest === true)).toBe(true);
     expect(fixture.store.get(KV.graphEdgeHistory)?.size ?? 0).toBe(0);
+  });
+
+  it.each([undefined, "2025-01-01T00:00:00.000Z"])("restores an earlier version with original end %s", async end => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { detachForgottenSources } = await import("../src/functions/graph.js");
+    const kv = await mockKV([makeNode("a", "Alice"), makeNode("b", "Acme")], [
+      makeEdge("earlier", { sourceObservationIds: ["first"], tvalidEnd: end }),
+    ]);
+    const sdk = mockSdk();
+    registerTemporalGraphFunctions(sdk as never, kv, provider);
+    expect(await sdk.trigger("mem::temporal-graph-extract", input)).toMatchObject({ success: true });
+    expect(await kv.get(KV.graphEdges, "earlier")).toMatchObject({ isLatest: false });
+    await detachForgottenSources(kv, new Set(["obs"]), "session");
+    const restored = await kv.get<GraphEdge>(KV.graphEdges, "earlier");
+    expect(restored).toMatchObject({ isLatest: true, sourceObservationIds: ["first"] });
+    expect(restored?.supersededBy).toBeUndefined();
+    expect(restored?.tvalidEnd).toBe(end);
+    expect(await kv.get(KV.graphEdgeHistory, "earlier")).toBeNull();
+    expect(await sdk.trigger("mem::temporal-query", { entityName: "Alice" })).toMatchObject({
+      currentEdges: [{ id: "earlier" }],
+    });
+  });
+
+  it("relinks surviving versions across multiple forgotten successors", async () => {
+    const { detachForgottenSources } = await import("../src/functions/graph.js");
+    const first = makeEdge("first", {
+      isLatest: false, supersededBy: "lost-1", supersessionClosed: true,
+      sourceObservationIds: ["keep"], tvalidEnd: "2025-01-01T00:00:00.000Z",
+    });
+    const lost = {
+      sourceObservationIds: ["remove"], sourceIdsComplete: true,
+      sourceIdsWitness: JSON.stringify(["remove"]), isLatest: false,
+    };
+    const last = makeEdge("last", { isLatest: true, sourceObservationIds: ["keep"] });
+    const kv = await mockKV([], [
+      first, makeEdge("lost-1", { ...lost, supersededBy: "lost-2" }),
+      makeEdge("lost-2", { ...lost, supersededBy: "last" }), last,
+    ]);
+    await kv.set(KV.graphEdgeHistory, first.id, first);
+    await detachForgottenSources(kv, new Set(["remove"]), "session");
+    for (const scope of [KV.graphEdges, KV.graphEdgeHistory]) {
+      expect(await kv.get(scope, first.id)).toMatchObject({
+        isLatest: false, supersededBy: last.id, tvalidEnd: last.createdAt,
+      });
+    }
+    expect(await kv.get(KV.graphEdges, last.id)).toEqual(last);
+  });
+
+  it("bounds a dense rebuilt sample and leaves room for the next forget journal", async () => {
+    const { detachForgottenSources, persistGraphDelta } = await import("../src/functions/graph.js");
+    const { kv, store } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    await persistGraphDelta(kv, [
+      { ...makeNode("a"), sourceObservationIds: ["first", "keep"] },
+      makeNode("b"), { ...makeNode("extra"), sourceObservationIds: ["second"] },
+    ], []);
+    // Seed the dense part directly so this test measures sample construction,
+    // not thousands of unrelated secondary index writes.
+    const context = { reasoning: "x".repeat(4200) };
+    store.set(KV.graphEdges, new Map(Array.from({ length: 2100 }, (_, i) =>
+      [String(i), makeEdge(String(i), { context })] as const)));
+    await detachForgottenSources(kv, new Set(["first"]), "session");
+    const sample = await kv.get<import("../src/types.js").GraphSnapshot>(KV.graphSnapshot, "current");
+    expect(sample).toMatchObject({ sampleIncomplete: true, stats: { totalNodes: 3, totalEdges: 2100 } });
+    expect(sample!.topEdges.length).toBeLessThanOrEqual(2000);
+    expect(Buffer.byteLength(JSON.stringify(sample))).toBeLessThanOrEqual(2 * 1024 * 1024);
+    await detachForgottenSources(kv, new Set(["second"]), "session");
+    expect(await kv.get(KV.graphNodes, "extra")).toBeNull();
+    expect(store.get(KV.graphEdges)?.size).toBe(2100);
   });
 });

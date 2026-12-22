@@ -16,7 +16,7 @@ import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } f
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
 import { withoutObservationSource } from "./observation-source.js";
-import { withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { watchKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import {
   getAgentId,
@@ -161,9 +161,11 @@ export async function rankMemoryIds(
   return { ids, mode: semantic.length > 0 ? "hybrid" : "keyword" }
 }
 
-export function vectorIndexRemove(id: string): void {
+export function vectorIndexRemove(id: string, sessionId?: string): void {
+  const entry = vectorIndex?.get(id);
+  if (entry && sessionId !== undefined && entry.sessionId !== sessionId) return;
   getSearchIndex().invalidateRevision(id);
-  if (!vectorIndex?.has(id)) indexPersistence?.removeWhileDisabled?.(id);
+  if (!entry) indexPersistence?.removeWhileDisabled?.(id, sessionId);
   vectorIndex?.remove(id);
 }
 
@@ -174,7 +176,7 @@ export function vectorIndexRemove(id: string): void {
 // until then so unit tests that exercise the delete paths in
 // isolation don't need to wire persistence.
 type IndexPersistenceHook = {
-  removeWhileDisabled?: (id: string) => void;
+  removeWhileDisabled?: (id: string, sessionId?: string) => void;
   scheduleSave: () => void;
   save: () => Promise<void>;
   status?: () => IndexPersistenceStatus;
@@ -728,24 +730,34 @@ async function runKeywordRebuild(
     return { documents, vectorJobs, fullBackfillPending, historicalVectorGaps }
   }
   const failedSessions: string[] = []
-  for (let batch = 0; batch < sessions.length; batch += 10) {
-    const chunk = sessions.slice(batch, batch + 10)
-    const results = await Promise.all(
-      chunk.map(async (s) => {
-        try {
-          return await kv.list<CompressedObservation>(KV.observations(s.id))
-        } catch {
-          failedSessions.push(s.id)
-          return [] as CompressedObservation[]
-        }
-      })
-    )
-    for (const obs of results.flat()) {
+  const publish = (rows: CompressedObservation[]) => {
+    for (const obs of rows) {
       if (!obs.title || !obs.narrative) continue
       idx.add(obs)
       if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
       consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
       documents++
+    }
+  }
+  for (let batch = 0; batch < sessions.length; batch += 10) {
+    const chunk = sessions.slice(batch, batch + 10)
+    // A stale add would invalidate a concurrent import's indexing revision.
+    // Keep the guard through the entire batch wait, then publish synchronously.
+    const results = await readKeywordBatch(kv, chunk.map(s => s.id))
+    const busy: string[] = []
+    for (const { id, rows, invalidated } of finishKeywordBatch(results)) {
+      if (rows) publish(rows)
+      else if (backfillEligible && invalidated) busy.push(id)
+      else failedSessions.push(id)
+    }
+    // Keyword-only retries cannot recover a discarded startup vector plan.
+    // Re-read just the contended sessions under their own lock before returning.
+    for (const id of busy) {
+      await withReentrantKeyedLock(`obs:${id}`, async () => {
+        const rows = await kv.list<CompressedObservation>(KV.observations(id)).catch(() => null)
+        if (rows) publish(rows)
+        else failedSessions.push(id)
+      })
     }
   }
   if (failedSessions.length > 0) {
@@ -859,6 +871,26 @@ async function listSessionObservations(kv: StateKV, scope: string, pageSize: num
   return out
 }
 
+async function readKeywordBatch(kv: StateKV, ids: string[], pageSize?: number) {
+  return Promise.all(ids.map(async id => {
+    const finish = watchKeyedLock(`obs:${id}`)
+    const scope = KV.observations(id)
+    try {
+      const rows = await (pageSize ? listSessionObservations(kv, scope, pageSize) : kv.list<CompressedObservation>(scope))
+      return { id, rows, finish }
+    } catch {
+      return { id, rows: null, finish }
+    }
+  }))
+}
+
+function finishKeywordBatch(results: Awaited<ReturnType<typeof readKeywordBatch>>) {
+  return results.map(({ id, rows, finish }) => {
+    const current = finish()
+    return { id, rows: current ? rows : null, invalidated: !current && rows !== null }
+  })
+}
+
 async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<void> {
   keywordRetry.runningGeneration = generation
   keywordRetry.attempts++
@@ -893,18 +925,17 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
     const pending = [...keywordRetry.sessions]
     for (let batch = 0; batch < pending.length; batch += KEYWORD_RETRY_CONCURRENCY) {
       const chunk = pending.slice(batch, batch + KEYWORD_RETRY_CONCURRENCY)
-      const results = await Promise.all(chunk.map((id) =>
-        listSessionObservations(kv, KV.observations(id), pageSize).catch(() => null)))
+      const results = await readKeywordBatch(kv, chunk, pageSize)
+      const ready = finishKeywordBatch(results)
       if (!current()) return
-      for (let i = 0; i < chunk.length; i++) {
-        const observations = results[i]
+      for (const { id, rows: observations } of ready) {
         if (!observations) continue
         for (const obs of observations) {
           if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
           idx.add(obs)
           added++
         }
-        keywordRetry.sessions.delete(chunk[i])
+        keywordRetry.sessions.delete(id)
       }
     }
   } catch (err) {

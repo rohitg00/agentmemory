@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CaptureVectors } from "../src/capture/vector-receipts.js";
-import { registerCaptureFunctions } from "../src/functions/capture.js";
+import { prepareCaptureVectors, registerCaptureFunctions } from "../src/functions/capture.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
+import { finishSelectiveForget } from "../src/functions/remember.js";
 import { getSearchIndex, rebuildKeywordIndex, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
 import { IndexPersistence } from "../src/state/index-persistence.js";
 import { KV } from "../src/state/schema.js";
@@ -98,15 +99,52 @@ describe("vector recovery before the iii file store flush", () => {
     expect(receipts()).toHaveLength(0);
   });
 
+  it.each(["owner", "other", "legacy"])("recovers a pending forget for %s with only a receipt on disk", async kind => {
+    const { obs } = await firstCapture();
+    const sessionId = kind === "legacy" ? obs.sessionId : kind;
+    if (kind === "legacy") {
+      const [file] = receipts();
+      renameSync(file, file.replace(/\.[0-9a-f]{32}\.vec$/, ".vec"));
+    }
+    const { kv, index } = boot();
+    expect(index.has(obs.id)).toBe(false);
+    expect(receipts()).toHaveLength(1);
+    await kv.set(KV.pendingForget, sessionId, { sessionId, ids: [obs.id] });
+    await finishSelectiveForget(kv as never, sessionId);
+    expect(await kv.get(KV.pendingForget, sessionId)).toBeNull();
+    expect(receipts()).toHaveLength(sessionId === obs.sessionId ? 0 : 1);
+    expect(index.captureVectors!.restore(index, obs, provider)).toBe(sessionId !== obs.sessionId);
+  });
+
+  it("retains receipt ownership across restarts with a different embedding model", async () => {
+    const { obs, controller } = await firstCapture();
+    controller.stop();
+    vi.stubEnv("OPENAI_EMBEDDING_MODEL", "model-b");
+    const { kv, index } = boot();
+    expect(index.has(obs.id)).toBe(false);
+    for (const sessionId of ["other", obs.sessionId]) {
+      await kv.set(KV.pendingForget, sessionId, { sessionId, ids: [obs.id] });
+      await finishSelectiveForget(kv as never, sessionId);
+      expect(await kv.get(KV.pendingForget, sessionId)).toBeNull();
+      expect(receipts()).toHaveLength(sessionId === obs.sessionId ? 0 : 1);
+    }
+  });
+
   it("honors a pending tombstone even when the first vector checkpoint never landed", async () => {
     const { obs } = await firstCapture();
-    const { kv, index } = boot();
+    const kv = { ...mockKV(), backend: "file" };
+    const index = new VectorIndex();
+    indexes.push(index);
+    setVectorIndex(index);
     expect(index.has(obs.id)).toBe(false);
     expect(receipts()).toHaveLength(1);
     await kv.set(KV.vectorPendingLog, obs.id, { id: obs.id, q: 1, t: 1 });
     const persistence = new IndexPersistence(kv as never, index);
+    const prepared = prepareCaptureVectors(kv as never, secret, 5000);
     const replay = await persistence.replayPendingLog(provider.dimensions);
     expect(replay).toMatchObject({ entries: 1, removed: 0 });
+    expect(receipts()).toHaveLength(0);
+    registerCaptureFunctions(mockSdk() as never, kv as never, { prepared });
     expect(receipts()).toHaveLength(0);
     expect(index.captureVectors!.restore(index, obs, provider)).toBe(false);
   });

@@ -60,7 +60,7 @@ import { getGraphCompactBootStatus } from "../functions/graph-compact-boot.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
 import { GraphIndexError } from "../state/graph-retrieval-index.js";
 import { registerGraphIndexApi } from "./graph-index-api.js";
-import { normalizeRememberFields, rememberFieldsError } from "../mcp/remember-arguments.js";
+import { forgetSelectionError, normalizeRememberFields, rememberFieldsError } from "../mcp/remember-arguments.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
@@ -429,7 +429,7 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
     const cached = scan.last && options.scanMaxAgeMs !== undefined && Date.now() - scan.last.at < options.scanMaxAgeMs
       ? scan.last.value
       : null;
-    const [health, functionMetrics, graph, unindexed, auditMigrationState, stateStore, capture, graphIndex] = await Promise.all([
+    const [health, functionMetrics, graph, unindexed, auditMigrationState, stateStore, capture, graphIndex, pendingForgetSessions] = await Promise.all([
       options.health !== undefined ? Promise.resolve(options.health) : valueWithin(getLatestHealth(kv), STATUS_CHECK_TIMEOUT_MS),
       deps.metricsStore ? valueWithin(deps.metricsStore.getAll(), STATUS_CHECK_TIMEOUT_MS) : Promise.resolve([]),
       valueWithin(
@@ -444,6 +444,8 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
       probeStateStore(kv),
       valueWithin(getCaptureController()?.status() ?? Promise.resolve(null), STATUS_CHECK_TIMEOUT_MS),
       valueWithin(getGraphIndexMigrationStatus(kv), STATUS_CHECK_TIMEOUT_MS),
+      valueWithin(typeof kv.count === "function" ? kv.count(KV.pendingForget)
+        : kv.list(KV.pendingForget).then(rows => rows.length), STATUS_CHECK_TIMEOUT_MS),
     ]);
     const observationsIndexed = [...idx.observationCountsBySession().values()].reduce((a, n) => a + n, 0);
     const documentKinds = idx.documentKindCounts();
@@ -505,7 +507,7 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
         ? { status: auditMigrationState.status, sizeBytes: auditMigrationState.legacySizeBytes }
         : null,
       indexPersistence: getIndexPersistenceStatus(),
-      stateStore,
+      stateStore: { ...stateStore, pendingForgetSessions },
       capture: capture ?? null,
       observeDedup: { skippedSinceStart: getDedupSkippedCount(), windowSeconds: Math.round(DEDUP_WINDOW_MS / 1000) },
     });
@@ -1885,6 +1887,12 @@ export function registerApiTriggers(
           body: { error: "sessionId or memoryId is required" },
         };
       }
+      const error = forgetSelectionError(req.body);
+      if (error) return { status_code: 400, body: { error } };
+      // A non-string session ID can otherwise coerce to a real observation bucket.
+      if (req.body.sessionId !== undefined && typeof req.body.sessionId !== "string") {
+        return { status_code: 400, body: { error: "sessionId must be a string" } };
+      }
       const result = await sdk.trigger({ function_id: "mem::forget", payload: req.body });
       return { status_code: 200, body: result };
     },
@@ -2570,7 +2578,8 @@ export function registerApiTriggers(
         const sessions = await kv.list<Session>(KV.sessions);
         let totalNodes = 0;
         let totalEdges = 0;
-        let batchesRun = 0;
+        let batchesAttempted = 0;
+        let batchesCompleted = 0;
         for (const session of sessions) {
           const sid = session?.id;
           if (typeof sid !== "string" || sid.length === 0) continue;
@@ -2579,16 +2588,16 @@ export function registerApiTriggers(
           if (compressed.length === 0) continue;
           for (let i = 0; i < compressed.length; i += batchSize) {
             const batch = compressed.slice(i, i + batchSize);
+            batchesAttempted++;
             try {
               const result = (await sdk.trigger({
                 function_id: "mem::graph-extract",
                 payload: { observations: batch },
               })) as { success?: boolean; nodesAdded?: number; edgesAdded?: number };
-              if (result?.success) {
-                totalNodes += Number(result.nodesAdded) || 0;
-                totalEdges += Number(result.edgesAdded) || 0;
-              }
-              batchesRun++;
+              if (result?.success !== true) throw new Error("Graph extraction did not complete");
+              totalNodes += Number(result.nodesAdded) || 0;
+              totalEdges += Number(result.edgesAdded) || 0;
+              batchesCompleted++;
             } catch (err) {
               logger.warn("graph-build batch failed", {
                 sessionId: sid,
@@ -2601,9 +2610,12 @@ export function registerApiTriggers(
         return {
           status_code: 200,
           body: {
-            success: true,
+            success: batchesAttempted === batchesCompleted,
             sessions: sessions.length,
-            batches: batchesRun,
+            batches: batchesCompleted,
+            batchesAttempted,
+            batchesCompleted,
+            batchesFailed: batchesAttempted - batchesCompleted,
             nodes: totalNodes,
             edges: totalEdges,
           },
@@ -3828,6 +3840,10 @@ export function registerApiTriggers(
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const result = await sdk.trigger({ function_id: "mem::mesh-receive", payload: req.body || {} });
+      // Older senders advance the checkpoint on any 2xx, ignoring the retry flag.
+      if ((result as { retry?: boolean })?.retry === true && req.headers?.["x-agentmemory-mesh-retry"] !== "1") {
+        return { status_code: 503, body: { error: "Graph sync incomplete. Retry this batch." } };
+      }
       return { status_code: 200, body: result };
     },
   );

@@ -1,3 +1,5 @@
+import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
+import { finishSelectiveForget, observationVersion, withForgetBarrier } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
@@ -6,6 +8,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
+  PendingForget,
   Session,
   Memory,
   GraphNode,
@@ -18,9 +21,9 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, recoverStoredClock, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
@@ -28,6 +31,23 @@ import { logger } from "../logger.js";
 const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
 const execFileAsync = promisify(execFile);
+
+// Only complete, identical restores can defer cleanup. Match the legacy
+// owner normalization used by finishSelectiveForget before it consumes IDs.
+function checkPendingRows(intent: PendingForget, rows: CompressedObservation[]) {
+  const pending = new Set(intent.ids);
+  const matched = new Set<string>();
+  const identical = rows.every(row => {
+    if (!pending.has(row.id)) return true;
+    const expected = intent.versions?.[row.id];
+    const { sessionId: _owner, ...legacy } = row;
+    if (!expected || (expected !== observationVersion({ ...row, sessionId: intent.sessionId }) &&
+        expected !== observationVersion(legacy))) return false;
+    matched.add(row.id);
+    return true;
+  });
+  if (!identical || matched.size !== pending.size) throw Error("Graph cleanup pending. Retry the import after cleanup.");
+}
 
 async function gitExec(dir: string, args: string[], maxBuffer?: number): Promise<string> {
   const { stdout } = await execFileAsync("git", args, { cwd: dir, maxBuffer });
@@ -88,7 +108,7 @@ export function registerSnapshotFunction(
           sessions,
           memories,
           graphNodes,
-          graphEdges,
+          graphEdges: graphEdges.map(recoverStoredClock),
           observations,
           accessLogs,
         };
@@ -174,9 +194,8 @@ export function registerSnapshotFunction(
     }
   });
 
-  sdk.registerFunction("mem::snapshot-restore", 
-    async (data: { commitHash: string } | undefined) => {
-      const kv = await pinGraphState(state);
+  sdk.registerFunction("mem::snapshot-restore",
+    (data: { commitHash: string } | undefined) => withRestoreOwnership(state, async (kv) => {
       if (!data || typeof data.commitHash !== "string" || !data.commitHash.trim()) {
         return { success: false, error: "commitHash is required" };
       }
@@ -194,47 +213,102 @@ export function registerSnapshotFunction(
           observations?: Record<string, CompressedObservation[]>;
           accessLogs?: AccessLogExport[];
         };
+        if (Array.isArray(archive.graphEdges)) archive.graphEdges = archive.graphEdges.map(recoverStoredClock);
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        await validateRestoreOwners(kv, archive.observations ?? {}, false,
+          [...(archive.graphNodes ?? []), ...(archive.graphEdges ?? [])]);
+        const hasGraph = !!(archive.graphNodes?.length || archive.graphEdges?.length);
+        const plannedWrites = new Map(Object.entries(archive.observations ?? {}));
+        // Snapshot creation omits empty buckets. A session write still needs
+        // the same journal checks and live count as an explicit empty bucket.
+        for (const { id } of archive.sessions ?? []) {
+          if (!plannedWrites.has(id)) plannedWrites.set(id, []);
+        }
+        const preview = () => withKeyedLock("graph:persist", async () => {
+          const journal = new Map<string, PendingForget>();
+          for (const intent of await collectAll<PendingForget>(kv, KV.pendingForget)) {
+            const { sessionId } = intent;
+            journal.set(sessionId, intent);
+            const rows = plannedWrites.get(sessionId);
+            if (rows) checkPendingRows(intent, rows);
+          }
+          if (hasGraph) await filterGraphSources(
+            kv, [...(archive.graphNodes ?? [])], [...(archive.graphEdges ?? [])], undefined, undefined, [],
+            { allowEmpty: true, retryOnPending: true, plannedWrites, journal },
+          );
+        });
+        if (hasGraph || plannedWrites.size) await preview();
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         let restoreError: unknown;
         try {
-          if (archive.sessions) {
-            for (const session of archive.sessions) {
-              await withKeyedLock(`obs:${session.id}`, () =>
-                kv.set(KV.sessions, session.id, session),
-              );
-              const project = session.project;
-              const startedAt = session.startedAt;
-              if (typeof project === "string" && typeof startedAt === "string") {
-                const agentId = session.agentId;
-                await addSessionToProjectIndex(kv, project, {
-                  id: session.id,
-                  startedAt,
-                  ...(typeof agentId === "string" ? { agentId } : {}),
-                }).catch(() => {});
+          const sessionKeys = [...plannedWrites.keys()].map(id => `obs:${id}`);
+          const writeSnapshot = async () => {
+            // A queued forget outside the archive can block a source or merge
+            // target. Recheck under the barrier before the first overwrite.
+            if (hasGraph) {
+              await preview();
+            } else {
+              for (const [sessionId, observations] of plannedWrites) {
+                const intent = await kv.get<PendingForget>(KV.pendingForget, sessionId);
+                if (intent) checkPendingRows(intent, observations);
               }
             }
-          }
-          for (const memory of archive.memories ?? []) {
-            await kv.set(KV.memories, memory.id, memory);
-            getSearchIndex().remove(memory.id);
-            vectorIndexRemove(memory.id);
-            memoryIds.add(memory.id);
-          }
-          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
-            await withKeyedLock(`obs:${sessionId}`, async () => {
-              for (const observation of observations) {
-                await kv.set(KV.observations(sessionId), observation.id, observation);
+            if (archive.sessions) {
+              for (const session of archive.sessions) {
+                await kv.set(KV.sessions, session.id, session);
+                const project = session.project;
+                const startedAt = session.startedAt;
+                if (typeof project === "string" && typeof startedAt === "string") {
+                  const agentId = session.agentId;
+                  await addSessionToProjectIndex(kv, project, {
+                    id: session.id,
+                    startedAt,
+                    ...(typeof agentId === "string" ? { agentId } : {}),
+                  }).catch(() => {});
+                }
+              }
+            }
+            for (const memory of archive.memories ?? []) {
+              await kv.set(KV.memories, memory.id, memory);
+              getSearchIndex().remove(memory.id);
+              vectorIndexRemove(memory.id);
+              memoryIds.add(memory.id);
+            }
+            for (const [sessionId, observations] of plannedWrites) {
+              const rows = observations.map(row => ({ ...row, sessionId }));
+              if (rows.length) await finishSelectiveForget(state, sessionId, rows);
+              for (const observation of rows) {
+                await withKeyedLock("graph:persist", async () => {
+                  await trackGraphRestore(kv, observation.id, sessionId, observationVersion(observation),
+                    undefined, observation, () => kv.set(KV.observations(sessionId), observation.id, observation));
+                });
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);
                 observationSessions.set(observation.id, sessionId);
               }
+              if (rows.length) await finishSelectiveForget(state, sessionId);
+              const session = await kv.get<Session>(KV.sessions, sessionId);
+              if (session) {
+                const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
+                if (session.observationCount !== observationCount) {
+                  await kv.set(KV.sessions, sessionId, { ...session, observationCount });
+                }
+              }
+            }
+            if (!hasGraph) return;
+            await retryPendingForget(kv);
+            await withKeyedLock("graph:persist", async () => {
+              const nodes = archive.graphNodes ?? [];
+              const edges = archive.graphEdges ?? [];
+              // Recovery finishes the forget, but cannot replay this snapshot.
+              await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
+                allowEmpty: true, retryOnPending: true,
+              });
+              await persistGraphRecords(kv, nodes, edges, { mode: "merge" });
             });
-          }
-          if (archive.graphNodes?.length || archive.graphEdges?.length) {
-            await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
-          }
+          };
+          await withKeyedLocks(sessionKeys, () => hasGraph ? withForgetBarrier(writeSnapshot) : writeSnapshot());
           for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);
           }
@@ -292,6 +366,6 @@ export function registerSnapshotFunction(
         logger.error("Snapshot restore failed", { error: msg });
         return { success: false, error: msg };
       }
-    },
+    }),
   );
 }

@@ -1,3 +1,9 @@
+export interface PendingForget {
+  versions?: Record<string, string>;
+  sessionId: string;
+  ids: string[];
+}
+
 export interface Session {
   id: string;
   project: string;
@@ -497,6 +503,9 @@ export interface GraphNode {
   name: string;
   properties: Record<string, unknown>;
   sourceObservationIds: string[];
+  sourceIdsComplete?: boolean;
+  /** Exact source set vouched for by a provenance-aware local writer. */
+  sourceIdsWitness?: string;
   createdAt: string;
   updatedAt?: string;
   aliases?: string[];
@@ -528,10 +537,15 @@ export interface GraphEdge {
   targetNodeId: string;
   weight: number;
   sourceObservationIds: string[];
+  sourceIdsComplete?: boolean;
+  /** Exact source set vouched for by a provenance-aware local writer. */
+  sourceIdsWitness?: string;
   createdAt: string;
   tcommit?: string;
   tvalid?: string;
   tvalidEnd?: string;
+  /** True only when a successor supplied the end of an otherwise open interval. */
+  supersessionClosed?: boolean;
   context?: EdgeContext;
   version?: number;
   supersededBy?: string;
@@ -1090,7 +1104,11 @@ export interface MeshPeer {
   id: string;
   url: string;
   name: string;
+  /** Conservative cutoff for older workers which use one timestamp for both directions. */
   lastSyncAt?: string;
+  /** Common cutoff across shared scopes in each direction. */
+  syncCheckpoints?: { push?: string; pull?: string };
+  scopeCheckpoints?: { push: Record<string, string>; pull: Record<string, string> };
   status: "connected" | "disconnected" | "syncing" | "error";
   sharedScopes: string[];
   syncFilter?: { project?: string };

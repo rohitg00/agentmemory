@@ -72,6 +72,22 @@ async function meshExport(
   });
 }
 
+describe("api::mesh-receive checkpoint compatibility", () => {
+  it("withholds HTTP success from older senders only while a retry is required", async () => {
+    const sdk = mockSdk();
+    registerApiTriggers(sdk as never, mockKV() as never, SECRET);
+    const receive = sdk._fns.get("api::mesh-receive")!;
+    const headers = { authorization: `Bearer ${SECRET}` };
+    const partial = { success: true, accepted: 1, retry: true };
+    sdk.registerFunction("mem::mesh-receive", () => partial);
+    expect((await receive({ headers })).status_code).toBe(503);
+    expect(await receive({ headers: { ...headers, "x-agentmemory-mesh-retry": "1" } }))
+      .toEqual({ status_code: 200, body: partial });
+    sdk.registerFunction("mem::mesh-receive", () => ({ success: true, accepted: 2 }));
+    expect((await receive({ headers })).status_code).toBe(200);
+  });
+});
+
 describe("api::mesh-export project scoping", () => {
   it("excludes other projects' memories from a project-scoped export", async () => {
     const kv = mockKV();

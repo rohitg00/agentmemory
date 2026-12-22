@@ -6,7 +6,7 @@ import { KV, generateId } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { indexObservationSession } from "../state/obs-index.js";
+import { assertObservationIdsAvailable, indexObservationSession, withObservationIds } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
@@ -293,7 +293,7 @@ export function registerObserveFunction(
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
-      return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+      const capture = async () => {
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;
@@ -305,6 +305,7 @@ export function registerObserveFunction(
           await restoreIndexEntries(stored);
           return { observationId: obsId, deduplicated: true, existing: true };
         }
+        if (durable) await assertObservationIdsAvailable(kv, payload.sessionId, [obsId]);
         if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
@@ -545,7 +546,9 @@ export function registerObserveFunction(
           compress: autoCompress ? "llm" : "synthetic",
         });
         return { observationId: obsId };
-      });
+      };
+      return withKeyedLock(`obs:${payload.sessionId}`, () =>
+        durable ? withObservationIds([obsId], capture) : capture());
     },
   );
 }

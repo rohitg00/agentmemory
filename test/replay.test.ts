@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseJsonlText } from "../src/replay/jsonl-parser.js";
+import { fingerprintId } from "../src/state/schema.js";
 import { projectTimeline } from "../src/replay/timeline.js";
 import { rawFromCompressed } from "../src/functions/replay.js";
 
@@ -191,6 +192,26 @@ describe("parseJsonlText metadata lines and re-import", () => {
     const ids = (t: string) => parseJsonlText(t).observations.map((o) => o.id);
     expect(ids(a)).toEqual(ids(a));
     expect(new Set([...ids(a), ...ids(b)]).size).toBe(4);
+  });
+
+  it("distinguishes different messages at one session position without depending on metadata timing", () => {
+    const parse = (content: string, late: boolean) => {
+      const entry = { type: "user", message: { role: "user", content } };
+      const sessionId = "shared";
+      const text = late
+        ? JSON.stringify(entry) + "\n" + JSON.stringify({ type: "system", sessionId })
+        : JSON.stringify({ ...entry, sessionId });
+      return parseJsonlText(text).observations[0].id;
+    };
+    expect(parse("one", true)).not.toBe(parse("two", false));
+    expect(parse("one", true)).toBe(parse("one", false));
+  });
+
+  it.each(["", "  "])("retains both legacy ID candidates for blank UUID %j", uuid => {
+    const aliases = new Map<string, string[]>();
+    const text = JSON.stringify({ type: "user", sessionId: "s", uuid, message: { role: "user", content: "hi" } });
+    const [obs] = parseJsonlText(text, undefined, aliases).observations;
+    expect(aliases.get(obs.id)).toEqual([fingerprintId("obs", "s:0:0"), fingerprintId("obs", uuid + ":0")]);
   });
 
   it("gives a timestampless entry the previous entry's time", () => {

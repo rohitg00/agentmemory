@@ -1,5 +1,5 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, supersessionEnd } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -12,7 +12,7 @@ import type {
   MemoryProvider,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
-import { boundSources } from "./graph.js";
+import { boundSources, completeSources, beginGraphWork, retryPendingForget, filterGraphSources } from "./graph.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
@@ -172,19 +172,20 @@ export function registerTemporalGraphFunctions(
         timestamp: string;
       }>;
     }) => {
-      const kv = await pinGraphState(state);
       if (!data.observations || data.observations.length === 0) {
         return { success: false, error: "No observations provided" };
       }
 
-      const items = data.observations
-        .map(
-          (o, i) =>
-            `[${i + 1}] Type: ${o.type}\nTimestamp: ${o.timestamp}\nTitle: ${o.title}\nNarrative: ${o.narrative}\nConcepts: ${(o.concepts ?? []).join(", ")}\nFiles: ${(o.files ?? []).join(", ")}`,
-        )
-        .join("\n\n");
-
+      const work = beginGraphWork(data.observations);
       try {
+        const kv = await pinGraphState(state);
+        const items = data.observations
+          .map(
+            (o, i) =>
+              `[${i + 1}] Type: ${o.type}\nTimestamp: ${o.timestamp}\nTitle: ${o.title}\nNarrative: ${o.narrative}\nConcepts: ${(o.concepts ?? []).join(", ")}\nFiles: ${(o.files ?? []).join(", ")}`,
+          )
+          .join("\n\n");
+
         const response = await provider.compress(
           TEMPORAL_EXTRACTION_SYSTEM,
           `Extract temporal knowledge graph from:\n\n${items}`,
@@ -193,7 +194,9 @@ export function registerTemporalGraphFunctions(
         const obsIds = data.observations.map((o) => o.id);
         const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
 
+        await retryPendingForget(kv);
         await withKeyedLock("graph:persist", async () => {
+          await filterGraphSources(kv, nodes, edges, work.invalid, { nodes: 0, edges: 0 }, work.inputs);
           const idRemap = new Map<string, string>();
           for (const node of nodes) {
             const reader = await createGraphIndexReader(kv);
@@ -211,6 +214,7 @@ export function registerTemporalGraphFunctions(
               const oldId = node.id;
               const merged = {
                 ...existing,
+                ...completeSources(node, existing),
                 sourceObservationIds: boundSources(
                   existing.sourceObservationIds ?? [],
                   node.sourceObservationIds ?? [],
@@ -225,12 +229,13 @@ export function registerTemporalGraphFunctions(
                 ],
               };
               if (merged.aliases.length === 0) delete (merged as any).aliases;
-              await persistGraphRecords(kv, [merged], []);
+              await persistGraphRecords(kv, [merged], [], { localExtraction: true });
               node.id = existing.id;
               idRemap.set(oldId, existing.id);
             } else {
+              Object.assign(node, completeSources(node));
               node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
-              await persistGraphRecords(kv, [node], []);
+              await persistGraphRecords(kv, [node], [], { localExtraction: true });
             }
           }
 
@@ -264,20 +269,21 @@ export function registerTemporalGraphFunctions(
               cursor = page.cursor ?? undefined;
             } while (cursor && !reader.exhausted);
             if (cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal edge reconciliation exceeded the graph read budget or changed revision");
+            Object.assign(edge, completeSources(edge));
             edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
             if (existingEdge) {
               const updatedOld = {
                 ...existingEdge,
                 isLatest: false,
-                tvalidEnd:
-                  existingEdge.tvalidEnd || new Date().toISOString(),
+                supersessionClosed: !existingEdge.tvalidEnd,
+                tvalidEnd: existingEdge.tvalidEnd || supersessionEnd(existingEdge, edge),
                 supersededBy: edge.id,
               };
               edge.version = (existingEdge.version || 1) + 1;
-              await persistGraphRecords(kv, [], [updatedOld, edge]);
+              await persistGraphRecords(kv, [], [updatedOld, edge], { localExtraction: true });
               await kv.set(KV.graphEdgeHistory, existingEdge.id, updatedOld);
             } else {
-              await persistGraphRecords(kv, [], [edge]);
+              await persistGraphRecords(kv, [], [edge], { localExtraction: true });
             }
           }
         });
@@ -295,6 +301,8 @@ export function registerTemporalGraphFunctions(
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Temporal graph extraction failed", { error: msg });
         return { success: false, error: msg };
+      } finally {
+        work.finish();
       }
     },
   );

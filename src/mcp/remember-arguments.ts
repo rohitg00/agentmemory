@@ -37,6 +37,20 @@ function isStringListInput(value: unknown): boolean {
     (Array.isArray(value) && value.every((item) => typeof item === "string"));
 }
 
+// An omitted selection permits whole-session deletion. Never normalize an
+// explicitly supplied empty or invalid list into an omitted selection.
+export function forgetSelectionError({ sessionId, observationIds }: {
+  sessionId?: unknown;
+  observationIds?: unknown;
+}): string | undefined {
+  if (observationIds === undefined) return;
+  if (typeof sessionId !== "string" || !sessionId.trim() ||
+      !Array.isArray(observationIds) || !observationIds.length ||
+      observationIds.some(id => typeof id !== "string" || !id.trim())) {
+    return "Invalid selective deletion";
+  }
+}
+
 export function rememberFieldsError(args: Record<string, unknown>): string | undefined {
   for (const field of ["concepts", "files"] as const) {
     if (!isStringListInput(args[field])) return `${field} must be a comma-separated string or an array of strings`;

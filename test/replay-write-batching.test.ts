@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { CompressedObservation } from "../src/types.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { KV } from "../src/state/schema.js";
+import { readObservationSession } from "../src/state/obs-index.js";
 import * as sessionLocks from "../src/state/keyed-mutex.js";
 
 vi.mock("../src/logger.js", () => ({
@@ -177,6 +178,9 @@ describe("JSONL observation write batching", () => {
       expect(observationsAtRead).toEqual([0, 19, 20]);
       expect(activeAtSecondWrite).toEqual([0]);
       expect(store.get(scope)?.size).toBe(20);
+      for (const id of store.get(scope)!.keys()) {
+        expect(await readObservationSession(kv as never, id)).toBe(sessionId);
+      }
     } finally {
       draining = true;
       for (const gate of gates) gate.resolve();
@@ -188,7 +192,7 @@ describe("JSONL observation write batching", () => {
 });
 
 describe("JSONL re-import", () => {
-  it("overwrites the same rows and counts only new observations", async () => {
+  it("counts only new observations and rejects UUID reuse by a different session", async () => {
     const folder = mkdtempSync(join(__dirname, "replay-reimport-"));
     process.env.AGENTMEMORY_IMPORT_ROOT = folder;
     const path = join(folder, "session.jsonl");
@@ -222,6 +226,11 @@ describe("JSONL re-import", () => {
       expect(await importJsonl({ path })).toMatchObject({ success: true, observations: 1 });
       expect(store.get(KV.observations(sessionId))?.size).toBe(4);
       expect((store.get(KV.sessions)?.get(sessionId) as { observationCount: number }).observationCount).toBe(4);
+      const other = "competing-session";
+      writeFileSync(path, JSON.stringify({ ...JSON.parse(line(0)), sessionId: other }));
+      await expect(importJsonl({ path })).rejects.toThrow("Observation owner mismatch");
+      expect(store.has(KV.observations(other))).toBe(false);
+      expect(store.get(KV.sessions)?.has(other)).toBe(false);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }

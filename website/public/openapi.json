@@ -3799,8 +3799,30 @@
                 "type": "object",
                 "properties": {
                   "memoryId": {},
-                  "observationIds": {},
-                  "sessionId": {}
+                  "observationIds": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  }
+                },
+                "dependentSchemas": {
+                  "observationIds": {
+                    "required": [
+                      "sessionId"
+                    ],
+                    "properties": {
+                      "sessionId": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
                 },
                 "anyOf": [
                   {

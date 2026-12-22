@@ -9,6 +9,7 @@ import type {
   Lesson,
 } from "../types.js";
 import { KV } from "../state/schema.js";
+import { memoryAccessOwners, stagingObservation } from "../state/obs-index.js";
 import { StateKV } from "../state/kv.js";
 import {
   ensureProjectSessionIndex,
@@ -236,11 +237,12 @@ export function registerContextFunction(
         ),
       );
 
+      const owners = obsResults.some(rows => rows.length) ? await memoryAccessOwners(kv) : new Set<string>();
       for (let j = 0; j < sessionsNeedingObs.length; j++) {
         const i = sessionsNeedingObs[j];
         const observations = obsResults[j];
         const important = observations.filter(
-          (o) => o.title && o.importance >= 5,
+          (o) => o.title && o.importance >= 5 && !stagingObservation(kv, o.id),
         );
 
         if (important.length > 0) {
@@ -256,7 +258,7 @@ export function registerContextFunction(
             content,
             tokens: estimateTokens(content),
             recency: new Date(sessions[i].startedAt).getTime(),
-            sourceIds: top.map((o) => o.id),
+            sourceIds: top.map((o) => o.id).filter(id => !owners.has(id)),
           });
         }
       }

@@ -44,7 +44,7 @@ import { SHUTDOWN_FLUSH_TIMEOUT_MS, SHUTDOWN_HARD_EXIT_MS, runStartupCleanup, se
 import { registerPrivacyFunction, withWriteScrubbing } from "./functions/privacy.js";
 import { withRegistrationDefaults } from "./runtime/registration.js";
 import { registerObserveFunction } from "./functions/observe.js";
-import { registerCaptureFunctions } from "./functions/capture.js";
+import { prepareCaptureVectors, registerCaptureFunctions } from "./functions/capture.js";
 import { registerImageQuotaCleanup } from "./functions/image-quota-cleanup.js";
 import { registerVisionSearchFunctions } from "./functions/vision-search.js";
 import { registerSlotsFunctions, isSlotsEnabled, isReflectEnabled } from "./functions/slots.js";
@@ -75,7 +75,7 @@ import { registerMigrateFunction } from "./functions/migrate.js";
 import { registerFileIndexFunction } from "./functions/file-index.js";
 import { registerConsolidateFunction } from "./functions/consolidate.js";
 import { registerPatternsFunction } from "./functions/patterns.js";
-import { registerRememberFunction } from "./functions/remember.js";
+import { registerRememberFunction, resumeSelectiveForget } from "./functions/remember.js";
 import { registerEvictFunction } from "./functions/evict.js";
 import { registerRelationsFunction } from "./functions/relations.js";
 import { registerTimelineFunction } from "./functions/timeline.js";
@@ -302,9 +302,87 @@ async function main() {
 
   initMetrics(meterAccessor as ((name: string) => import("@opentelemetry/api").Meter) | undefined);
 
+  // Restore the checkpoint and replay pending writes before forget recovery can clear its journal.
+  const indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
+  setIndexPersistence(indexPersistence);
+
+  const loaded = await indexPersistence.load().catch((err) => {
+    console.warn(`[agentmemory] Failed to load persisted vector index:`, err);
+    return null;
+  });
+  let vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, isVectorBackfillAllEnabled());
+  if (loaded?.vector && vectorIndex && loaded.vector.size > 0) {
+    // Persisted vectors carry whatever dimension the provider had when
+    // they were written. If the active provider declares a different
+    // dimension — or if the on-disk index contains a mix of dimensions
+    // (legacy indexes written before the live-API guard in this PR) —
+    // restoring would silently corrupt search: cosineSimilarity returns
+    // 0 on cross-dim pairs, so affected observations stop matching
+    // anything and recall degrades without an error. Walk every stored
+    // vector instead of trusting the first; refuse to load if anything
+    // is off.
+    const activeDim = embeddingProvider?.dimensions ?? 0;
+    const { mismatches, seenDimensions } =
+      activeDim > 0
+        ? loaded.vector.validateDimensions(activeDim)
+        : { mismatches: [], seenDimensions: new Set<number>() };
+
+    if (mismatches.length > 0) {
+      const sample = mismatches
+        .slice(0, 5)
+        .map((m) => `${m.obsId} (dim=${m.dim})`)
+        .join(", ");
+      const distinct = Array.from(seenDimensions).sort((a, b) => a - b).join(", ");
+      const dropStale = isDropStaleIndexEnabled();
+      if (dropStale) {
+        vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, true);
+        for (const [obsId] of loaded.vector.entries()) vectorIndex.markRemoved(obsId);
+        console.warn(
+          `[agentmemory] Persisted vector index has ${mismatches.length} of ` +
+            `${loaded.vector.size} vectors with the wrong dimension. Active ` +
+            `provider (${embeddingProvider?.name}) declares ${activeDim}; ` +
+            `dimensions seen on disk: ${distinct}. ` +
+            `AGENTMEMORY_DROP_STALE_INDEX=true is set — discarding the persisted ` +
+            `vectors. Live observations will rebuild the index over time.`,
+        );
+      } else {
+        throw new Error(
+          `[agentmemory] Refusing to start: persisted vector index has ` +
+            `${mismatches.length} of ${loaded.vector.size} vectors with the ` +
+            `wrong dimension. Active provider (${embeddingProvider?.name}) ` +
+            `declares ${activeDim}; dimensions seen on disk: ${distinct}. ` +
+            `First mismatched obsIds: ${sample}. Loading would silently corrupt ` +
+            `search (cross-dimension cosine returns 0). Choose one:\n` +
+            `  - Re-embed the existing index against the new provider, then start.\n` +
+            `  - Set AGENTMEMORY_DROP_STALE_INDEX=true to discard the persisted ` +
+            `vectors and rebuild from live observations.\n` +
+            `  - Switch the embedding provider back to the one that wrote the index.`,
+        );
+      }
+    } else {
+      vectorIndex.restoreFrom(loaded.vector);
+      bootLog(
+        `Loaded persisted vector index (${vectorIndex.size} vectors)`,
+      );
+    }
+  }
+
+  const preparedCapture = prepareCaptureVectors(kv, secret);
+  if (vectorIndex && loaded && loaded.state !== "unavailable") {
+    const replay = await indexPersistence.replayPendingLog(embeddingProvider?.dimensions ?? 0);
+    if (replay.skipped > 0) vectorBackfillSince = null;
+    if (indexPersistence.isRecoveryPaused()) vectorBackfillSince = undefined;
+    if (replay.entries > 0) {
+      bootLog(
+        `Recovered ${replay.added} vectors and ${replay.removed} removals written after the last index save, without calling the embedding provider` +
+          (replay.skipped > 0 ? ` (${replay.skipped} entries skipped)` : ""),
+      );
+    }
+  }
+
   registerPrivacyFunction(sdk);
   registerObserveFunction(sdk, kv, dedupMap, config.maxObservationsPerSession);
-  const capture = registerCaptureFunctions(sdk, kv, { restPort: config.restPort, secret });
+  const capture = registerCaptureFunctions(sdk, kv, { restPort: config.restPort, prepared: preparedCapture });
   registerImageQuotaCleanup(sdk, kv);
   registerVisionSearchFunctions(sdk, kv, imageEmbeddingProvider);
   if (isSlotsEnabled()) {
@@ -338,6 +416,7 @@ async function main() {
   registerFileIndexFunction(sdk, kv);
   registerConsolidateFunction(sdk, kv, provider);
   registerPatternsFunction(sdk, kv);
+  await resumeSelectiveForget(kv);
   registerRememberFunction(sdk, kv);
   registerEvictFunction(sdk, kv);
   registerSessionSweepFunction(sdk, kv);
@@ -494,82 +573,6 @@ async function main() {
   registerWorkspaceMcp(sdk, secret);
 
   const healthMonitor = registerHealthMonitor(sdk, kv);
-
-  const indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
-  setIndexPersistence(indexPersistence);
-
-  const loaded = await indexPersistence.load().catch((err) => {
-    console.warn(`[agentmemory] Failed to load persisted vector index:`, err);
-    return null;
-  });
-  let vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, isVectorBackfillAllEnabled());
-  if (loaded?.vector && vectorIndex && loaded.vector.size > 0) {
-    // Persisted vectors carry whatever dimension the provider had when
-    // they were written. If the active provider declares a different
-    // dimension — or if the on-disk index contains a mix of dimensions
-    // (legacy indexes written before the live-API guard in this PR) —
-    // restoring would silently corrupt search: cosineSimilarity returns
-    // 0 on cross-dim pairs, so affected observations stop matching
-    // anything and recall degrades without an error. Walk every stored
-    // vector instead of trusting the first; refuse to load if anything
-    // is off.
-    const activeDim = embeddingProvider?.dimensions ?? 0;
-    const { mismatches, seenDimensions } =
-      activeDim > 0
-        ? loaded.vector.validateDimensions(activeDim)
-        : { mismatches: [], seenDimensions: new Set<number>() };
-
-    if (mismatches.length > 0) {
-      const sample = mismatches
-        .slice(0, 5)
-        .map((m) => `${m.obsId} (dim=${m.dim})`)
-        .join(", ");
-      const distinct = Array.from(seenDimensions).sort((a, b) => a - b).join(", ");
-      const dropStale = isDropStaleIndexEnabled();
-      if (dropStale) {
-        vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, true);
-        for (const [obsId] of loaded.vector.entries()) vectorIndex.markRemoved(obsId);
-        console.warn(
-          `[agentmemory] Persisted vector index has ${mismatches.length} of ` +
-            `${loaded.vector.size} vectors with the wrong dimension. Active ` +
-            `provider (${embeddingProvider?.name}) declares ${activeDim}; ` +
-            `dimensions seen on disk: ${distinct}. ` +
-            `AGENTMEMORY_DROP_STALE_INDEX=true is set — discarding the persisted ` +
-            `vectors. Live observations will rebuild the index over time.`,
-        );
-      } else {
-        throw new Error(
-          `[agentmemory] Refusing to start: persisted vector index has ` +
-            `${mismatches.length} of ${loaded.vector.size} vectors with the ` +
-            `wrong dimension. Active provider (${embeddingProvider?.name}) ` +
-            `declares ${activeDim}; dimensions seen on disk: ${distinct}. ` +
-            `First mismatched obsIds: ${sample}. Loading would silently corrupt ` +
-            `search (cross-dimension cosine returns 0). Choose one:\n` +
-            `  - Re-embed the existing index against the new provider, then start.\n` +
-            `  - Set AGENTMEMORY_DROP_STALE_INDEX=true to discard the persisted ` +
-            `vectors and rebuild from live observations.\n` +
-            `  - Switch the embedding provider back to the one that wrote the index.`,
-        );
-      }
-    } else {
-      vectorIndex.restoreFrom(loaded.vector);
-      bootLog(
-        `Loaded persisted vector index (${vectorIndex.size} vectors)`,
-      );
-    }
-  }
-
-  if (vectorIndex && loaded && loaded.state !== "unavailable") {
-    const replay = await indexPersistence.replayPendingLog(embeddingProvider?.dimensions ?? 0);
-    if (replay.skipped > 0) vectorBackfillSince = null;
-    if (indexPersistence.isRecoveryPaused()) vectorBackfillSince = undefined;
-    if (replay.entries > 0) {
-      bootLog(
-        `Recovered ${replay.added} vectors and ${replay.removed} removals written after the last index save, without calling the embedding provider` +
-          (replay.skipped > 0 ? ` (${replay.skipped} entries skipped)` : ""),
-      );
-    }
-  }
 
   const auditMigration = startAuditMigration(kv).catch(() => {});
 

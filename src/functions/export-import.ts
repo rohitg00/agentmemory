@@ -1,15 +1,19 @@
+import { filterGraphSources, retryPendingForget, trackGraphRestore, validateRestoreOwners, withRestoreOwnership } from "./graph.js";
+import { beginReplacementJournal, finishSelectiveForget, observationVersion, validatePendingDuplicates, withForgetBarrier } from "./remember.js";
 import { pinGraphState } from "../state/graph-generation.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, recoverStoredClock, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
   Session,
+  PendingForget,
   CompressedObservation,
   Memory,
   SessionSummary,
   ProjectProfile,
   ExportData,
+  GraphEdge,
   Action,
   ActionEdge,
   Routine,
@@ -36,6 +40,7 @@ import {
 import {
   indexObservationSession,
   unindexObservationSession,
+  withObservationHandoffs,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
@@ -221,7 +226,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const collections: Partial<ExportData> = {};
       for (const [field, scope] of EXPORT_COLLECTIONS) {
         const rows = await collectAll<unknown>(kv, scope);
-        const items = sliceCollection(field, rows);
+        const page = sliceCollection(field, rows);
+        const items = field === "graphEdges" ? (page as GraphEdge[]).map(recoverStoredClock) : page;
         if (items.length === 0) continue;
         if (!budget.fits(items, field)) return refuse(field);
         (collections as Record<string, unknown>)[field] = items;
@@ -308,17 +314,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     },
   );
 
-  sdk.registerFunction("mem::import", 
-    async (data: {
+  sdk.registerFunction("mem::import",
+    (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
       expectedEmbeddingProvider?: string;
       fileImport?: boolean;
-    }) => {
+    }) => withRestoreOwnership(state, async (kv) => {
       if (data?.expectedEmbeddingProvider !== undefined && data.expectedEmbeddingProvider !== describeEmbeddingProvider()) {
         return { success: false, error: "embedding_provider_changed" };
       }
-      const kv = await pinGraphState(state);
       if (
         !data?.exportData ||
         typeof data.exportData !== "object" ||
@@ -479,17 +484,53 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       };
 
       const logsByTarget = new Map(importData.accessLogs?.map((log) => [log.memoryId, log]));
+      type AccessReceipt = string | { pair: string; retained: string };
+      const logFingerprint = (value: unknown) => fingerprintId("history", stableStringify(value));
+      // A memory owns its access key until retirement, even without a log.
+      const retainedHistory = new Map<string, AccessLogExport | null>();
+      const deferredHistory = new Map<string, { key: string; pair: string; history: AccessLogExport }>();
+      let journal: Awaited<ReturnType<typeof beginReplacementJournal>> | undefined;
       const restoreTarget = async (
         scope: string,
         row: Memory | CompressedObservation | Lesson,
         onWrite?: () => void | Promise<void>,
         source: unknown = row,
+        observationSession?: string,
+        replacementRow?: () => CompressedObservation | undefined,
       ) => {
         const { id } = row;
         const existing = strategy === "skip" ? await kv.get(scope, id) : null;
-        if (existing) stats.skipped++;
+        if (existing) {
+          stats.skipped++;
+          // A previous replacement may have written this observation before
+          // retiring the memory that owns its search key. Retry only an exact
+          // match, without treating it as another observation write.
+          const matches = () => {
+            const stored = stableStringify(existing);
+            if (stored === stableStringify(row)) return true;
+            const replacement = replacementRow?.();
+            return replacement && stored === stableStringify(replacement);
+          };
+          if (observationSession && matches()) {
+            await withKeyedLock(`mem:memory:${id}`, async () => {
+              const index = getSearchIndex();
+              const blocked = await kv.get(KV.memories, id);
+              if (!blocked && index.has(id)) return;
+              indexObs.get(id)?.revision?.release();
+              indexObs.set(id, { row: existing as CompressedObservation,
+                revision: blocked ? undefined : index.watchRevision(id) });
+            });
+          }
+        }
         const write = async () => {
-          await kv.set(scope, id, row);
+          if (observationSession) {
+            await withKeyedLock("graph:persist", async () => {
+              await trackGraphRestore(kv, id, observationSession, observationVersion(row), journal?.intents,
+                strategy === "merge" ? row as CompressedObservation : undefined, () => kv.set(scope, id, row));
+            });
+          } else {
+            await kv.set(scope, id, row);
+          }
           await onWrite?.();
         };
         // A missing log alone cannot distinguish a partial import from local data.
@@ -504,23 +545,35 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
         const history = normalizeAccessLog(log);
         await withKeyedLock(`mem:access:${id}`, async () => {
-          const pending = existing ? await kv.get<string>(KV.config, key) : null;
+          const pending = existing ? await kv.get<AccessReceipt>(KV.config, key) : null;
           if (existing && !pending) return;
           const receipt = fingerprintId("pair", stableStringify([
             importData.exportedAt, source, existing ?? row, history,
           ]));
           if (existing) {
-            if (pending !== receipt) return;
+            if ((typeof pending === "string" ? pending : pending?.pair) !== receipt) return;
           } else {
             // Stage recovery before changing the target. Only an identical local
             // row would match the receipt even if its overwrite were rejected.
             const previous = strategy === "skip" ? null : await kv.get(scope, id);
             const identical = previous != null && stableStringify(previous) === stableStringify(row);
             if (identical) await write();
-            await kv.set(KV.config, key, receipt);
+            const retained = observationSession ? retainedHistory.get(id) : undefined;
+            await kv.set(KV.config, key, retained !== undefined ? { pair: receipt, retained: logFingerprint(retained) } : receipt);
             if (!identical) await write();
           }
-          if (strategy === "skip" && await kv.get(KV.accessLog, id)) {
+          // An incoming observation can share a log key with a local memory.
+          // Keep the old history and the recovery receipt until publication.
+          if (observationSession && retainedHistory.has(id)) {
+            deferredHistory.set(id, { key, pair: receipt, history });
+            return;
+          }
+          // Only the unchanged log of a removed memory is safe to replace.
+          // A publication failure may still leave its original owner alive.
+          const handoff = pending && typeof pending !== "string" ? pending : null;
+          if (handoff && await kv.get(KV.memories, id)) return;
+          const current = strategy === "skip" ? await kv.get(KV.accessLog, id) : null;
+          if (current && (!handoff || handoff.retained !== logFingerprint(current))) {
             if (!existing) stats.skipped++;
           } else {
             await kv.set(KV.accessLog, id, history);
@@ -533,22 +586,97 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const sessionKeys = [...obsBuckets, ...importData.sessions.map((session) => session.id),
         ...importData.summaries.map((summary) => summary.sessionId), ...replaceSessions.map((session) => session.id)]
         .map((id) => `obs:${id}`);
-      const indexObs: CompressedObservation[] = [];
+      const graphRows = [...(importData.graphNodes ?? []), ...(importData.graphEdges ?? [])];
+      if (strategy === "replace") {
+        // Include orphan buckets in the ordered lock set. These reads are
+        // hints only. Validation rechecks markers under the graph lock.
+        const sources = new Set(graphRows.flatMap(row => row.sourceObservationIds ?? []));
+        try {
+          for (const id of sources) {
+            const marker = await kv.get<{ sessionId?: string }>(KV.forgottenObservations, id);
+            if (marker?.sessionId) sessionKeys.push(`obs:${marker.sessionId}`);
+          }
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      const indexObs = new Map<string, { row: CompressedObservation; revision?: SearchIndexRevision }>();
       const indexMems = new Map<Memory, SearchIndexRevision>();
-      const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+      const mergeGraph = strategy !== "replace" && graphRows.length > 0;
+      const reconcileGraph = async (plannedWrites?: ReadonlyMap<string, CompressedObservation[]>) => {
+        if (!journal) await retryPendingForget(kv);
+        const graph = await withKeyedLock("graph:persist", async () => {
+          // Filtering can trim rows. Preserve the original archive for retry.
+          const nodes = (importData.graphNodes ?? []).map(row => ({ ...row }));
+          const edges = (importData.graphEdges ?? []).map(row => ({ ...row }));
+          const replace = strategy === "replace";
+          // The durable journal includes sessions outside this archive's locks.
+          // Preview their sources and existing merge targets without publishing.
+          const pending = !replace && plannedWrites
+            ? new Map((await collectAll<PendingForget>(kv, KV.pendingForget)).map(intent => [intent.sessionId, intent]))
+            : journal?.intents;
+          await filterGraphSources(kv, nodes, edges, undefined, undefined, [], {
+            allowEmpty: true, freshGeneration: replace, journal: pending, retryOnPending: !replace, plannedWrites,
+          });
+          if (plannedWrites && !replace) return;
+          return persistGraphRecords(kv, nodes, edges, {
+            mode: strategy === "skip" ? "skip" : "merge",
+            replace, preflightReplacement: !!plannedWrites,
+          });
+        });
+        if (!plannedWrites && graph) stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
+      };
+      const staging = new Set<string>();
+      const writeSessions = async () => {
+        const retired = new Set(replaceSessions.map(session => session.id));
+        try {
+          await validateRestoreOwners(kv, importData.observations, strategy === "skip", graphRows,
+            strategy === "replace" ? retired : undefined);
+        } catch (error) {
+          return { success: false, error: error instanceof Error ? error.message : String(error) };
+        }
+        const importedRows = (sessionId: string) => importData.observations[sessionId]!.map((row) => ({
+          ...row, sessionId, origin: importOrigin(row.origin, row.timestamp),
+        }));
         const plannedObservations = new Map<string, CompressedObservation[]>();
-        for (const [sessionId, observations] of Object.entries(importData.observations)) {
+        for (const sessionId of Object.keys(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
-          const planned = budgetImportedObservationSources(observations.map((row) => ({
-            ...row, origin: importOrigin(row.origin, row.timestamp),
-          })), existing, strategy);
+          const planned = budgetImportedObservationSources(importedRows(sessionId), existing, strategy);
           if (!planned.success) return planned;
           plannedObservations.set(sessionId, planned.observations);
           stats.sourceTruncated += planned.sourceTruncated;
           stats.sourceOmitted += planned.sourceOmitted;
         }
-
         if (strategy === "replace") {
+          try {
+            await validatePendingDuplicates(state, plannedObservations);
+          } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        }
+        if (mergeGraph) {
+          try {
+            await reconcileGraph(plannedObservations);
+          } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        }
+        for (const [sessionId, rows] of plannedObservations) await finishSelectiveForget(state, sessionId, rows);
+
+        const replacementCounts = new Map<string, number>();
+        let replacedMemories: Memory[] = [];
+        if (strategy === "replace") {
+          journal = await beginReplacementJournal(state);
+          // Registered buckets are cleared. Unregistered buckets survive, so
+          // count the union by storage key while all observation locks are held.
+          for (const { id } of importData.sessions) {
+            const ids = new Set((plannedObservations.get(id) ?? []).map(row => row.id));
+            if (!retired.has(id)) {
+              for (const row of await collectAll<{ id: string }>(kv, KV.observations(id))) ids.add(row.id);
+            }
+            replacementCounts.set(id, ids.size);
+          }
+          if (graphRows.length) await reconcileGraph(plannedObservations);
           const existing = replaceSessions;
           const obsBySession: Array<{ session: Session; obs: CompressedObservation[] }> = [];
           for (let i = 0; i < existing.length; i += IMPORT_CHUNK_SIZE) {
@@ -558,7 +686,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               obs: await collectAll<CompressedObservation>(kv, KV.observations(session.id)),
             })))));
           }
-          const memories = await collectAll<Memory>(kv, KV.memories);
+          replacedMemories = await collectAll<Memory>(kv, KV.memories);
           const summaries = await kv.list<SessionSummary>(KV.summaries);
           const actions = await kv.list<Action>(KV.actions);
           const actionEdges = await kv.list<ActionEdge>(KV.actionEdges);
@@ -574,7 +702,16 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           const semanticRows = await collectAll<{ id: string }>(kv, KV.semantic);
           const proceduralRows = await collectAll<{ id: string }>(kv, KV.procedural);
           const profiles = await kv.list<ProjectProfile>(KV.profiles);
-          const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
+          const accessLogs = await collectAll<AccessLogExport>(kv, KV.accessLog);
+          for (const memory of replacedMemories) retainedHistory.set(memory.id, null);
+          for (const rows of plannedObservations.values()) {
+            for (const row of rows) if (retainedHistory.has(row.id)) staging.add(row.id);
+          }
+          const otherLogs = accessLogs.filter(log => {
+            if (!retainedHistory.has(log.memoryId)) return true;
+            retainedHistory.set(log.memoryId, log);
+            return false;
+          });
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.
@@ -595,15 +732,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
             await unindexObservationSession(kv, d.obsId).catch(() => {});
-            getSearchIndex().remove(d.obsId);
-            vectorIndexRemove(d.obsId);
+            // A failed replacement can leave this observation behind while
+            // the live memory still owns both search entries until retirement.
+            if (!retainedHistory.has(d.obsId)) {
+              getSearchIndex().remove(d.obsId);
+              vectorIndexRemove(d.obsId);
+            }
           });
-          await runChunked(memories, async (m) => {
-            await kv.delete(KV.memories, m.id);
-            getSearchIndex().remove(m.id);
-            vectorIndexRemove(m.id);
-          });
-          await flushIndexSave();
           await runChunked(summaries, (s) => kv.delete(KV.summaries, s.sessionId));
           await runChunked(actions, (a) =>
             kv.delete(KV.actions, a.id),
@@ -648,7 +783,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(profiles, (profile) =>
             kv.delete(KV.profiles, profile.project),
           );
-          await runChunked(accessLogs, (a) =>
+          await runChunked(otherLogs, (a) =>
             kv.delete(KV.accessLog, a.memoryId),
           );
         }
@@ -661,7 +796,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               return;
             }
           }
-          await kv.set(KV.sessions, session.id, session);
+          const count = replacementCounts.get(session.id);
+          await kv.set(KV.sessions, session.id, count === undefined ? session : { ...session, observationCount: count });
           writtenSessions.push(session.id);
           stats.sessions++;
           await addSessionToProjectIndex(kv, session.project, {
@@ -672,13 +808,37 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         });
 
         for (const [sessionId, obs] of plannedObservations) {
+          // Skip excludes existing rows from its source budget. Reconstruct
+          // the original replacement plan once, only on a source mismatch.
+          let replacement: ReturnType<typeof budgetImportedObservationSources> | undefined;
+          const archive = importData.observations[sessionId]!;
+          const replacementAt = (index: number) => {
+            replacement ??= budgetImportedObservationSources(importedRows(sessionId), [], "replace");
+            return replacement.success ? replacement.observations[index] : undefined;
+          };
           await runChunked(obs, (o, index) =>
             restoreTarget(KV.observations(sessionId), o, async () => {
               await indexObservationSession(kv, o.id, sessionId).catch(() => {});
               stats.observations++;
-              indexObs.push(o);
-            }, importData.observations[sessionId]![index]),
+              // The old memory owns both the access log and the search key
+              // until retirement. A failed publication must preserve both.
+              indexObs.get(o.id)?.revision?.release();
+              indexObs.set(o.id, { row: o,
+                revision: retainedHistory.has(o.id) ? undefined : getSearchIndex().watchRevision(o.id) });
+            }, archive[index], sessionId, o.source ? () => replacementAt(index) : undefined),
           );
+          if (journal) {
+            await journal.complete(sessionId, obs);
+            continue;
+          }
+          await finishSelectiveForget(state, sessionId);
+          const session = await kv.get<Session>(KV.sessions, sessionId);
+          if (session) {
+            const observationCount = (await collectAll(kv, KV.observations(sessionId))).length;
+            if (session.observationCount !== observationCount) {
+              await kv.set(KV.sessions, sessionId, { ...session, observationCount });
+            }
+          }
         }
 
         await runChunked(importData.summaries, async (summary) => {
@@ -695,19 +855,50 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           stats.summaries++;
         });
 
+        // Publish while the replacement still holds its observation locks.
+        // Otherwise a concurrent deletion could invalidate a confirmed write.
+        if (strategy === "replace") {
+          await reconcileGraph();
+          // A late graph failure must still leave consolidated memories intact.
+          await runChunked(replacedMemories, m =>
+            withKeyedLock(`mem:memory:${m.id}`, () => withKeyedLock(`mem:access:${m.id}`, async () => {
+              // Mesh can publish a newer row while the graph is being replaced.
+              const live = await kv.get<Memory>(KV.memories, m.id);
+              if (!live || stableStringify(live) !== stableStringify(m)) return;
+              // A read can create or update history during publication. Pin
+              // the final owner's log for skip recovery before transferring it.
+              const transfer = deferredHistory.get(m.id);
+              if (transfer) {
+                const current = await kv.get(KV.accessLog, m.id);
+                const retained = logFingerprint(current);
+                if (retained !== logFingerprint(retainedHistory.get(m.id))) {
+                  await kv.set(KV.config, transfer.key, { pair: transfer.pair, retained });
+                }
+              }
+              await kv.delete(KV.memories, m.id);
+              getSearchIndex().remove(m.id);
+              vectorIndexRemove(m.id);
+              // Start watching the transferred key while the session is locked.
+              const observation = indexObs.get(m.id);
+              if (observation) observation.revision = getSearchIndex().watchRevision(m.id);
+              if (transfer) {
+                await kv.set(KV.accessLog, m.id, transfer.history);
+                await kv.delete(KV.config, transfer.key);
+              } else await kv.delete(KV.accessLog, m.id);
+            })),
+          );
+          await flushIndexSave();
+        }
         return null;
-      });
-      try {
-        const preflightError = await writeSessions();
-        if (preflightError) return preflightError;
-        // Sessions from an older version have no title, and the naming at start runs only once per store.
-        // A session that "skip" left as it was keeps its row unchanged.
-        await runChunked(writtenSessions, async (id) => {
-          await nameSession(kv, id);
-        });
-
+      };
+      const writeMemories = async () => {
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {
+            // Any row still present after retirement belongs to a concurrent writer.
+            if (strategy === "replace" && await kv.get(KV.memories, memory.id)) {
+              stats.skipped++;
+              return;
+            }
             // Older exports + hand-edited dumps can omit sessionIds.
             const restored = {
               ...memory,
@@ -721,14 +912,24 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             });
           }),
         );
-
-        if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
-          const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
-            mode: strategy === "skip" ? "skip" : "merge",
-            replace: strategy === "replace",
-          });
-          stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
-        }
+      };
+      let deferredObservationIndexes = 0;
+      try {
+        // Match selective forget's lock order. New intents must wait from
+        // graph preview until publication, including those in other sessions.
+        const preflightError = await withKeyedLocks(sessionKeys, () => mergeGraph ? withForgetBarrier(async () => {
+          const error = await writeSessions();
+          if (error) return error;
+          await writeMemories();
+          await reconcileGraph();
+          return null;
+        }) : strategy === "replace" ? withObservationHandoffs(state, staging, writeSessions) : writeSessions());
+        if (preflightError) return preflightError;
+        // Naming reacquires the session lock. Leave skipped sessions alone.
+        await runChunked(writtenSessions, async (id) => {
+          await nameSession(kv, id);
+        });
+        if (!mergeGraph) await writeMemories();
         if (importData.semanticMemories) {
           await runChunked(importData.semanticMemories, async (sem) => {
             if (strategy === "skip") {
@@ -858,32 +1059,44 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           });
         }
       } finally {
+        journal?.close();
         // Keep slow embeddings behind all restore writes. runChunked settles
         // siblings before throwing, so these lists contain only committed rows.
-        if (indexObs.length || indexMems.size) {
+        if (indexObs.size || indexMems.size) {
           try {
             // A sync or deletion during the restore owns the newer search entry.
             const current: Memory[] = [];
             for (const [memory, revision] of indexMems) {
               if (revision.isCurrent()) current.push(memory);
             }
-            await indexRecords(indexObs, current);
+            const observations: CompressedObservation[] = [];
+            for (const { row, revision } of indexObs.values()) {
+              if (!revision) deferredObservationIndexes++;
+              else if (revision.isCurrent()) observations.push(row);
+            }
+            if (deferredObservationIndexes) logger.warn(
+              "Memory owns an imported observation search key. Retry with skip after resolving the ID collision.",
+              { deferredObservationIndexes },
+            );
+            await indexRecords(observations, current);
           } catch (err) {
             logger.warn("Import indexing failed; restart rebuild will recover", {
               error: err instanceof Error ? err.message : String(err),
             });
           } finally {
+            for (const { revision } of indexObs.values()) revision?.release();
             for (const revision of indexMems.values()) revision.release();
           }
         }
       }
 
-      logger.info("Import complete", { strategy, ...stats });
+      const result = { ...stats, ...(deferredObservationIndexes ? { deferredObservationIndexes } : {}) };
+      logger.info("Import complete", { strategy, ...result });
       await recordAudit(kv, "import", "mem::import", [], {
         strategy,
-        stats,
+        stats: result,
       });
-      return { success: true, strategy, ...stats };
-    },
+      return { success: true, strategy, ...result };
+    }),
   );
 }

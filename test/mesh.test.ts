@@ -12,6 +12,7 @@ vi.mock("node:dns/promises", () => ({
   },
 }));
 
+import { detachForgottenSources, pendingGraphCleanup } from "../src/functions/graph.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { KV } from "../src/state/schema.js";
 import type {
@@ -201,6 +202,90 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-sync", () => {
+    it("reports deferred work only for affected peers and preserves the aggregate retry flag", async () => {
+      const client = mockSdk();
+      const state = mockKV();
+      registerMeshFunction(client as never, state as never, "mesh-secret");
+      for (const name of ["waiting", "done"]) {
+        await client.trigger("mem::mesh-register", { name, url: "https://" + name + ".example.com" });
+      }
+      vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+        Response.json({ accepted: 1, retry: url.startsWith("https://waiting.") })));
+      try {
+        const result = await client.trigger("mem::mesh-sync", { direction: "push" }) as {
+          retry?: boolean; results: Array<{ peerName: string; retry?: boolean }>;
+        };
+        expect(result.retry).toBe(true);
+        expect(result.results.map(row => [row.peerName, row.retry])).toEqual([["waiting", true], ["done", undefined]]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it.each(["pending", "mixed", "forgotten", "trimmed", "edited"])(
+      "rechecks a predecessor whose source becomes %s between pull pages", async kind => {
+        const client = mockSdk(), state = mockKV();
+        registerMeshFunction(client as never, state as never, "mesh-secret");
+        const checkpoint = "2026-01-01T00:00:00.000Z";
+        const peer = { id: "peer", name: "peer", url: "https://peer.example.com", status: "connected",
+          sharedScopes: ["graph:edges"], lastSyncAt: checkpoint };
+        await state.set(KV.mesh, peer.id, peer);
+        await state.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+        const prior = { id: "v1", sourceNodeId: "a", targetNodeId: "b", type: "related_to", weight: 1,
+          createdAt: "2026-01-02T00:00:00Z", isLatest: false, supersededBy: "v2",
+          sourceObservationIds: ["mixed", "trimmed", "edited"].includes(kind) ? ["held", "other"] : ["held"] };
+        const lost = { ...prior, id: "v2", isLatest: true, supersededBy: undefined,
+          createdAt: "2026-01-03T00:00:00Z", sourceObservationIds: ["gone"] };
+        let first = true;
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+          if (!new URL(url).searchParams.has("cursor")) return Response.json({ graphEdges: [prior], nextCursor: "1" });
+          if (first) {
+            first = false;
+            if (kind === "forgotten") await state.set(KV.forgottenObservations, "held", { sessionId: "busy" });
+            else if (kind === "trimmed" || kind === "edited") {
+              await detachForgottenSources(state as never, new Set(["held"]), "busy");
+              if (kind === "edited") {
+                const row = await state.get<GraphEdge>(KV.graphEdges, prior.id);
+                await state.set(KV.graphEdges, prior.id, { ...row, weight: 2 });
+              }
+            } else {
+              await state.set(KV.observations("busy"), "held", { id: "held", sessionId: "busy" });
+              await state.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["held"] });
+              pendingGraphCleanup.add("busy");
+            }
+          }
+          return Response.json({ graphEdges: [lost] });
+        }));
+        const pull = () => client.trigger("mem::mesh-sync", { peerId: peer.id, direction: "pull" });
+        try {
+          expect((await pull()).results[0].errors).toEqual([]);
+          if (kind === "trimmed" || kind === "edited") {
+            const row = await state.get<GraphEdge>(KV.graphEdges, prior.id);
+            expect(row?.sourceObservationIds).toEqual(["other"]);
+            expect(row?.weight).toBe(kind === "edited" ? 2 : 1);
+            expect(row?.isLatest).toBe(kind === "trimmed");
+            expect(row?.supersededBy).toBe(kind === "trimmed" ? undefined : "v2");
+            expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBe(kind === "trimmed" ? prior.id : null);
+            expect((await state.get<MeshPeer>(KV.mesh, peer.id))!.syncCheckpoints!.pull).not.toBe(checkpoint);
+            return;
+          }
+          expect(await state.get(KV.graphEdges, prior.id)).toEqual(prior);
+          expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBeNull();
+          if (kind !== "forgotten") {
+            expect(peer.lastSyncAt).toBe(checkpoint);
+            await state.delete(KV.pendingForget, "busy");
+            pendingGraphCleanup.delete("busy");
+            expect((await pull()).results[0].errors).toEqual([]);
+            expect(await state.get(KV.graphEdgeKey, "a|b|related_to")).toBe(prior.id);
+          }
+          expect((await state.get<MeshPeer>(KV.mesh, peer.id))!.syncCheckpoints!.pull).not.toBe(checkpoint);
+        } finally {
+          vi.unstubAllGlobals();
+          pendingGraphCleanup.delete("busy");
+        }
+      },
+    );
+
     it("requires a configured shared secret", async () => {
       const regResult = (await sdk.trigger("mem::mesh-register", {
         url: "https://peer1.example.com",
@@ -246,6 +331,7 @@ describe("Mesh Functions", () => {
         expect.objectContaining({
           headers: expect.objectContaining({
             Authorization: "Bearer mesh-secret",
+            "x-agentmemory-mesh-retry": "1",
           }),
         }),
       );
@@ -360,6 +446,51 @@ describe("Mesh Functions", () => {
       vi.unstubAllGlobals();
     });
 
+    it.each(["push", "pull"])("does not resurrect a forgotten memory after a narrow %s or skip an omitted scope", async direction => {
+      const client = mockSdk(), state = mockKV();
+      registerMeshFunction(client as never, state as never, "mesh-secret");
+      const checkpoint = "2026-01-01T00:00:00.000Z";
+      const peer = { id: "narrow", name: "narrow", url: "https://peer.example.com", status: "connected",
+        sharedScopes: ["memories", "actions"], lastSyncAt: checkpoint };
+      await state.set(KV.mesh, peer.id, peer);
+      const memory = { id: "m", updatedAt: "2026-01-02T00:00:00.000Z" };
+      const action = { ...memory, id: "a" };
+      if (direction === "push") {
+        await state.set(KV.memories, memory.id, memory);
+        await state.set(KV.actions, action.id, action);
+      }
+      let remote: typeof memory | undefined;
+      let gotAction = false;
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+        if (direction === "pull") return Response.json(new URL(url).searchParams.get("since")! < memory.updatedAt
+          ? { memories: [memory], actions: [action] } : {});
+        const payload = JSON.parse(String(init.body));
+        if (payload.memories?.length) remote = payload.memories[0];
+        if (payload.actions?.length) gotAction = true;
+        return Response.json({ accepted: 1 });
+      }));
+      const sync = async (scopes?: string[]) => {
+        const result = await client.trigger("mem::mesh-sync", { peerId: peer.id, direction, scopes });
+        expect(result.results[0].errors).toEqual([]);
+      };
+      const read = () => direction === "pull" ? state.get(KV.memories, memory.id) : remote ?? null;
+      try {
+        await sync(["memories"]);
+        expect(await read()).toMatchObject(memory);
+        remote = undefined;
+        if (direction === "pull") await state.delete(KV.memories, memory.id);
+        await sync(["memories"]);
+        expect.soft(await read()).toBeNull();
+        await sync();
+        expect.soft(await read()).toBeNull();
+        expect(direction === "pull" ? !!await state.get(KV.actions, action.id) : gotAction).toBe(true);
+        // Older workers use lastSyncAt for the opposite direction too.
+        expect((await state.get<MeshPeer>(KV.mesh, peer.id))?.lastSyncAt).toBe(checkpoint);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("stamps push-only success with the sync start time", async () => {
       const authedSdk = mockSdk();
       const authedKv = mockKV();
@@ -387,13 +518,26 @@ describe("Mesh Functions", () => {
 
       expect(result.results[0].errors).toEqual([]);
       const peer = await authedKv.get<MeshPeer>(KV.mesh, regResult.peer.id);
-      expect(peer!.lastSyncAt).toBe("2026-03-02T12:00:00.000Z");
+      expect(peer!.lastSyncAt).toBeUndefined();
+      expect(peer!.syncCheckpoints).toEqual({ push: "2026-03-02T12:00:00.000Z" });
+
+      const since: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+        since.push(new URL(url).searchParams.get("since")!);
+        return Response.json({});
+      }));
+      const pull = { peerId: regResult.peer.id, direction: "pull" };
+      await authedSdk.trigger("mem::mesh-sync", { ...pull, scopes: ["memories"] });
+      await authedSdk.trigger("mem::mesh-sync", pull);
+      await authedSdk.trigger("mem::mesh-sync", pull);
+      expect(since).toEqual(["", "", "2026-03-02T12:04:00.000Z"]);
+      expect((await authedKv.get<MeshPeer>(KV.mesh, peer!.id))!.lastSyncAt).toBe(start.toISOString());
 
       vi.unstubAllGlobals();
       vi.useRealTimers();
     });
 
-    it("stamps lastSyncAt with the sync start time after a successful pull", async () => {
+    it("stamps the pull checkpoint with the sync start time after a successful pull", async () => {
       const authedSdk = mockSdk();
       const authedKv = mockKV();
       registerMeshFunction(authedSdk as never, authedKv as never, "mesh-secret");
@@ -420,7 +564,8 @@ describe("Mesh Functions", () => {
 
       expect(result.results[0].errors).toEqual([]);
       const peer = await authedKv.get<MeshPeer>(KV.mesh, regResult.peer.id);
-      expect(peer!.lastSyncAt).toBe("2026-03-01T12:00:00.000Z");
+      expect(peer!.lastSyncAt).toBeUndefined();
+      expect(peer!.syncCheckpoints?.pull).toBe("2026-03-01T12:00:00.000Z");
 
       vi.unstubAllGlobals();
       vi.useRealTimers();
@@ -428,6 +573,83 @@ describe("Mesh Functions", () => {
   });
 
   describe("mesh-receive", () => {
+    it.each(["older", "equal", "wrong successor time", "wrong native version", "wrong endpoint"])(
+      "does not reopen a temporal edge from rejected or mismatched peer history (%s)", async scenario => {
+        const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+          version: 1, createdAt: "2026-10-12T12:00:00.000Z", isLatest: false, supersededBy: "v2",
+          supersessionClosed: true, tvalidEnd: "2026-10-13T12:00:00.000Z", sourceObservationIds: ["live"] };
+        const mismatch = scenario.startsWith("wrong");
+        const lost = { ...prior, id: "v2", version: 2, isLatest: true, supersededBy: undefined,
+          createdAt: mismatch ? "2026-10-12T13:00:00.000Z" : prior.tvalidEnd, sourceObservationIds: ["gone"] };
+        if (scenario === "wrong native version") Object.assign(lost, { tcommit: lost.createdAt, version: 5 });
+        if (scenario === "wrong endpoint") Object.assign(lost, { tcommit: lost.createdAt, targetNodeId: "c" });
+        await kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+        if (!mismatch) await kv.set(KV.graphEdges, prior.id, prior);
+        const peer = mismatch ? prior : { ...prior, weight: 2,
+          createdAt: scenario === "older" ? "2026-10-11T12:00:00.000Z" : prior.createdAt };
+        expect(await sdk.trigger("mem::mesh-receive", { graphEdges: [peer, lost] }))
+          .toMatchObject({ accepted: mismatch ? 1 : 0 });
+        expect(await kv.get(KV.graphEdges, prior.id)).toEqual(prior);
+        expect(await kv.get(KV.graphEdgeKey, "a|b|related_to")).toBeNull();
+      },
+    );
+
+    it.each(["exact", "enriched", "edited", "proven"])(
+      "replays a predecessor after cleanup trimmed an interrupted transfer (%s)", async kind => {
+        const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+          createdAt: "2026-10-12T12:00:00.000Z", isLatest: false, supersededBy: "v2",
+          sourceObservationIds: ["held", "live"] };
+        const lost = { ...prior, id: "v2", isLatest: true, supersededBy: undefined,
+          createdAt: "2026-10-13T12:00:00.000Z", sourceObservationIds: ["gone"] };
+        const receive = (graphEdges: (typeof prior | typeof lost)[]) =>
+          sdk.trigger("mem::mesh-receive", { graphEdges });
+        expect(await receive([prior])).toMatchObject({ accepted: 1 });
+        await detachForgottenSources(kv as never, new Set(["held", "gone"]), "s");
+        const trimmed = await kv.get<GraphEdge>(KV.graphEdges, prior.id);
+        expect(trimmed).toMatchObject({ sourceIdsComplete: false, sourceObservationIds: ["live"] });
+        if (kind === "proven") {
+          await kv.set(KV.graphEdges, prior.id, { ...trimmed, sourceIdsComplete: true, sourceIdsWitness: '["live"]' });
+        }
+        const enriched = kind === "enriched" || kind === "proven";
+        await receive([{ ...prior, weight: kind === "edited" ? 2 : 1,
+          sourceObservationIds: enriched ? ["held", "live", "added"] : prior.sourceObservationIds }, lost]);
+        expect(await kv.get(KV.graphEdges, prior.id)).toMatchObject({
+          weight: 1, isLatest: kind === "exact" || kind === "enriched",
+          sourceObservationIds: kind === "enriched" ? ["live", "added"] : ["live"],
+          ...(kind === "proven" ? { sourceIdsComplete: true, sourceIdsWitness: '["live"]' } : {}),
+        });
+      },
+    );
+
+    it("accepts only source additions when replaying a repaired temporal predecessor", async () => {
+      const next = "2026-10-13T12:00:00.000Z";
+      const prior = { id: "v1", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+        version: 1, createdAt: "2026-10-12T12:00:00.000Z", isLatest: false, supersededBy: "v2",
+        supersessionClosed: true, tvalidEnd: next, sourceObservationIds: ["live", "pending"] };
+      const lost = { id: "v2", type: "related_to", sourceNodeId: "a", targetNodeId: "b", weight: 1,
+        version: 2, createdAt: next, isLatest: true, sourceObservationIds: ["gone"] };
+      await kv.set(KV.forgottenObservations, "gone", { sessionId: "s" });
+      await kv.set(KV.pendingForget, "busy", { sessionId: "busy", ids: ["pending"] });
+      await kv.set(KV.observations("busy"), "pending", { id: "pending", sessionId: "busy" });
+      pendingGraphCleanup.add("busy");
+      const receive = (edge = prior) => sdk.trigger("mem::mesh-receive", { graphEdges: [edge, lost] });
+      try {
+        expect(await receive()).toMatchObject({ accepted: 1, retry: true });
+        expect(await kv.get(KV.graphEdges, "v1")).toMatchObject({ isLatest: true, sourceObservationIds: ["live"] });
+      } finally {
+        await kv.delete(KV.pendingForget, "busy");
+        pendingGraphCleanup.delete("busy");
+      }
+      expect(await receive({ ...prior, weight: 2 })).toMatchObject({ accepted: 0 });
+      expect(await receive()).toMatchObject({ accepted: 1 });
+      const stored = await kv.get<GraphEdge>(KV.graphEdges, "v1");
+      expect(stored).toMatchObject({ weight: 1, isLatest: true, sourceObservationIds: ["live", "pending"] });
+      expect(stored?.supersededBy).toBeUndefined();
+      expect(stored?.tvalidEnd).toBeUndefined();
+      expect(await kv.get(KV.graphEdgeKey, "a|b|related_to")).toBe("v1");
+      expect(await receive()).toMatchObject({ accepted: 0 });
+    });
+
     it("accepts new memories", async () => {
       const mem: Memory = {
         id: "mem_1",

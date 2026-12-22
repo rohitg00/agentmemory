@@ -1,3 +1,4 @@
+import { stableStringify } from "../capture/event-id.js";
 import type { GraphEdge, GraphNode, GraphSnapshot, GraphMutationWrite, GraphIndexMembership } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
@@ -5,9 +6,48 @@ import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
+type TemporalBounds = Pick<GraphEdge, "createdAt" | "tcommit" | "tvalid" | "tvalidEnd">;
+
+// Match the two independent lower bounds used by temporal-query asOf.
+export function temporalStart(edge: TemporalBounds): string {
+  const commit = edge.tcommit || edge.createdAt;
+  return edge.tvalid && Date.parse(edge.tvalid) > Date.parse(commit) ? edge.tvalid : commit;
+}
+
+// Competing chains can start together or become valid in reverse order.
+// A generated interval can collapse to its start but must never invert.
+export function supersessionEnd(previous: TemporalBounds, successor: TemporalBounds): string {
+  const start = temporalStart(previous);
+  const next = temporalStart(successor);
+  // A legacy invalid clock cannot supply a new cutoff. A bounded competitor
+  // may shorten history only if it covers the entire displaced interval.
+  const old = previous.tvalidEnd;
+  if (!Number.isFinite(Date.parse(next))) return old || start;
+  const cutoff = Date.parse(next) < Date.parse(start) ? start : next;
+  if (old && successor.tvalidEnd && Date.parse(cutoff) < Date.parse(old)
+    && Date.parse(successor.tvalidEnd) < Date.parse(old)) return old;
+  return cutoff;
+}
+
+// Prefer the newest version independently of page or storage iteration order.
+export function newestFirst(a: GraphEdge, b: GraphEdge): number {
+  return Date.parse(b.tcommit || b.createdAt) - Date.parse(a.tcommit || a.createdAt)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
+  /** Exercise the fresh-generation journal against isolated state before deleting anything. */
+  preflightReplacement?: boolean;
+  /** Only for local extraction, never an archive or peer record. */
+  localExtraction?: boolean;
+  /** Existing rows trimmed under graph:persist, including legacy lists longer than 32 IDs. */
+  localCleanup?: boolean;
+  /** A Mesh replay must not reopen history over a different current relationship. */
+  meshRepair?: boolean;
+  /** Mesh may reconcile accepted rows and exact replays of interrupted pulls. */
+  acceptedEdges?: Map<string, GraphEdge>;
 }
 
 const TOP_N = 500;
@@ -23,24 +63,60 @@ function emptySnapshot(): GraphSnapshot {
     dirty: false, updatedAt: new Date().toISOString() };
 }
 
-function valid(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
+function validClock(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+// Older stores and their Git snapshots can predate clock validation.
+// Use the normal creation-time fallback on copies only, never on peer input.
+export function recoverStoredClock(edge: GraphEdge): GraphEdge {
+  return edge?.tcommit !== undefined && !validClock(edge.tcommit) && validClock(edge.createdAt)
+    ? { ...edge, tcommit: edge.createdAt } : edge;
+}
+
+export function isValidGraphRecord(row: unknown, edge: boolean, localCleanup = false): row is GraphNode | GraphEdge {
   if (!row || typeof row !== "object") return false;
   const value = row as Record<string, unknown>;
+  if (edge && !localCleanup && value.tcommit !== undefined && !validClock(value.tcommit)) return false;
+  if (value.sourceObservationIds !== undefined && (!Array.isArray(value.sourceObservationIds)
+    || value.sourceObservationIds.some(id => typeof id !== "string" || !id.trim()))) return false;
   return typeof value.id === "string" && value.id.length > 0 && typeof value.type === "string" && value.type.length > 0 &&
     (edge ? typeof value.sourceNodeId === "string" && value.sourceNodeId.length > 0 && typeof value.targetNodeId === "string" && value.targetNodeId.length > 0
       : typeof value.name === "string" && typeof value.properties === "object" && value.properties !== null && !Array.isArray(value.properties));
 }
 
-export function validateGraphRecords(nodes: unknown, edges: unknown): void {
+export function validateGraphRecords(nodes: unknown, edges: unknown, localCleanup = false): void {
   if (!Array.isArray(nodes) || !Array.isArray(edges)) throw new Error("Graph nodes and edges must be arrays");
-  if (nodes.some((n) => !valid(n, false)) || edges.some((e) => !valid(e, true))) {
+  if (nodes.some((n) => !isValidGraphRecord(n, false)) || edges.some((e) => !isValidGraphRecord(e, true, localCleanup))) {
     throw new Error("Invalid graph node or edge");
   }
 }
 
-function bounded<T extends GraphNode | GraphEdge>(record: T): T {
+function bounded<T extends GraphNode | GraphEdge>(record: T, localExtraction: boolean): T {
   const ids = Array.isArray(record.sourceObservationIds) ? record.sourceObservationIds : [];
-  return { ...record, sourceObservationIds: [...new Set(ids)].slice(-32) };
+  const row = { ...record, sourceObservationIds: [...new Set(ids)].slice(-32) };
+  if (!localExtraction || ids.length > 32) {
+    delete row.sourceIdsComplete;
+    delete row.sourceIdsWitness;
+  }
+  return row;
+}
+
+// Cleanup marks an imported row explicitly incomplete. Peer ingestion omits
+// that flag. Only these two representations of missing proof are equivalent.
+function matchesReplay(old: GraphNode | GraphEdge, peer: GraphNode | GraphEdge) {
+  const comparable = old.sourceIdsComplete === false ? { ...old, sourceIdsComplete: undefined } : old;
+  return stableStringify(comparable) === stableStringify(peer);
+}
+
+// A retry can deliver the same row with previously quarantined sources.
+// Keep equal-timestamp LWW ties closed to payload edits and local proof loss.
+function addsSources(old: GraphNode | GraphEdge, incoming: GraphNode | GraphEdge) {
+  const row = bounded(incoming, false);
+  const ids = old.sourceObservationIds ?? [];
+  return row.sourceObservationIds.length > ids.length
+    && ids.every(id => row.sourceObservationIds.includes(id))
+    && matchesReplay(old, { ...row, sourceObservationIds: ids });
 }
 
 function changeCount(counts: Record<string, number>, type: string, amount: number): void {
@@ -57,11 +133,11 @@ export async function persistGraphRecords(
 ): Promise<{ nodesWritten: number; edgesWritten: number; nodesSkipped: number; edgesSkipped: number }> {
   const mode = options.mode ?? "merge";
   if (!Array.isArray(nodes) || !Array.isArray(edges)) throw new Error("Graph nodes and edges must be arrays");
-  if (mode !== "lww") validateGraphRecords(nodes, edges);
+  if (mode !== "lww") validateGraphRecords(nodes, edges, options.localCleanup);
   const result = { nodesWritten: 0, edgesWritten: 0, nodesSkipped: 0, edgesSkipped: 0 };
   if (!options.replace && nodes.length === 0 && edges.length === 0) return result;
   const kv = await pinGraphState(state);
-  const run = async (target: StateKV, fresh = false) => {
+  const run = async (target: Pick<StateKV, "get" | "set" | "delete">, fresh = false) => {
     // Reading through StateKV first recovers an interrupted prior batch.
     const initial = await target.get<GraphSnapshot>(KV.graphSnapshot, "current");
     if (initial && initial.version !== 1) throw new Error("Unsupported graph snapshot version");
@@ -81,6 +157,22 @@ export async function persistGraphRecords(
         };
         const set = (scope: string, key: string, value: unknown) => {
           writes.set(JSON.stringify([scope, key]), { scope, key, value });
+        };
+        // Read through staged writes so two repairs in one batch cannot both
+        // become current. Older indexes may only have the canonical pointer.
+        const otherCurrentEdge = async (edge: GraphEdge) => {
+          const key = edgeKey(edge);
+          const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(KV.graphEdgeKey, key));
+          const canonical = await get<string>(KV.graphEdgeKey, key);
+          const ids = new Set(canonical ? [canonical] : []);
+          for (const id of members?.ids ?? []) ids.add(id);
+          for (const id of ids) {
+            if (id === edge.id) continue;
+            const other = await get<GraphEdge>(KV.graphEdges, id);
+            if (other && !other.stale && other.isLatest !== false && other.sourceNodeId === edge.sourceNodeId &&
+                other.targetNodeId === edge.targetNodeId && other.type === edge.type) return other;
+          }
+          return null;
         };
         const candidates = new Map(next.topNodes.filter((n) => !n.stale).map((n) => [n.id, n]));
         const topEdges = new Map(next.topEdges.filter((e) => !e.stale).map((e) => [e.id, e]));
@@ -119,9 +211,9 @@ export async function persistGraphRecords(
         };
         for (const item of records.slice(offset, offset + BATCH_SIZE)) {
           const count = item.edge ? "edges" : "nodes";
-          const incoming = item.row;
+          let incoming = item.row;
           const timestamp = item.edge ? incoming?.createdAt : (incoming as GraphNode)?.updatedAt || incoming?.createdAt;
-          if (!valid(incoming, item.edge) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
+          if (!isValidGraphRecord(incoming, item.edge, options.localCleanup) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
             result[`${count}Skipped`] += 1;
             continue;
           }
@@ -129,12 +221,37 @@ export async function persistGraphRecords(
           const indexScope = item.edge ? KV.graphEdgeKey : KV.graphNameIndex;
           const keyFor = item.edge ? (r: GraphNode | GraphEdge) => edgeKey(r as GraphEdge) : (r: GraphNode | GraphEdge) => nodeKey(r as GraphNode);
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
+          if (options.meshRepair && item.edge && (incoming as GraphEdge).isLatest === true &&
+              (old as GraphEdge | null)?.isLatest === false) {
+            const prior = old as GraphEdge;
+            const current = await otherCurrentEdge(prior);
+            if (current) {
+              // Equal commits can belong to competing chains in the same batch.
+              if (!(Date.parse(current.tcommit || current.createdAt) >= Date.parse(prior.tcommit || prior.createdAt))) {
+                result.edgesSkipped++;
+                continue;
+              }
+              incoming = { ...prior, supersededBy: current.id,
+                ...(prior.supersessionClosed ? { tvalidEnd: supersessionEnd(prior, current) } : {}) };
+            }
+          }
           const oldTs = item.edge ? old?.createdAt : (old as GraphNode)?.updatedAt || old?.createdAt;
-          if ((mode === "skip" && old) || (mode === "lww" && old && Date.parse(oldTs ?? "") >= Date.parse(timestamp))) {
+          const priorTime = mode === "lww" && old ? Date.parse(oldTs ?? "") : NaN;
+          if ((mode === "skip" && old) || (mode === "lww" && old &&
+              (priorTime > Date.parse(timestamp) || (priorTime === Date.parse(timestamp) && !addsSources(old, incoming))))) {
+            // The previous pull may have stored this predecessor before a
+            // later page failed. Replay can finish repair without a new write.
+            if (options.acceptedEdges && item.edge && mode === "lww" && old &&
+                (old as GraphEdge).supersededBy && old.createdAt === incoming.createdAt &&
+                matchesReplay(old, bounded(incoming, false))) {
+              options.acceptedEdges.set(old.id, old as GraphEdge);
+            }
             result[`${count}Skipped`] += 1;
             continue;
           }
-          const row = bounded(incoming);
+          // Preserve proof only from an identical row already held locally.
+          const row = old && mode === "merge" && stableStringify(old) === stableStringify(incoming)
+            ? old : options.localCleanup && old ? incoming : bounded(incoming, options.localExtraction === true);
           if (old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
@@ -153,6 +270,7 @@ export async function persistGraphRecords(
           if (newLive) await updateIndex(indexScope, keyFor(row), row.id, true);
           set(scope, row.id, row);
           if (item.edge) {
+            options.acceptedEdges?.set(row.id, row as GraphEdge);
             topEdges.delete(row.id);
             if (old) await updateAdjacency(old as GraphEdge, false);
             if (newLive) await updateAdjacency(row as GraphEdge, true);
@@ -218,6 +336,17 @@ export async function persistGraphRecords(
     }
     return result;
   };
+  if (options.preflightReplacement) {
+    // Reuse actual batching, adjacency, membership and sampled snapshots.
+    // A raw archive byte count cannot bound the serialized mutation journal.
+    const rows = new Map<string, unknown>();
+    const key = (scope: string, id: string) => JSON.stringify([scope, id]);
+    return run({
+      async get<T>(scope: string, id: string) { return (rows.get(key(scope, id)) as T | undefined) ?? null; },
+      async set<T>(scope: string, id: string, value: T) { rows.set(key(scope, id), value); return value; },
+      async delete(scope, id) { rows.delete(key(scope, id)); },
+    }, true);
+  }
   const persist = () => options.replace
     ? replaceGraphGeneration(kv, (fresh) => run(fresh, true))
     : run(kv);

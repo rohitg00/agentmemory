@@ -1,3 +1,4 @@
+import { stableStringify } from "../capture/event-id.js";
 import { homedir } from "node:os";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import { resolve, join } from "node:path";
@@ -16,8 +17,9 @@ import type { StateKV } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { assertObservationIdsAvailable, indexObservationSession, withObservationIds } from "../state/obs-index.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
-import { checkPayloadFrameSize } from "../state/frame-guard.js";
+import { checkPayloadFrameSize, payloadByteLength } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
@@ -25,7 +27,7 @@ import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
-import { rawFromObservationSource } from "./observation-source.js";
+import { normalizeObservationSource, rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -446,7 +448,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
-        const parsed = parseJsonlText(text, fingerprintId("sess", file));
+        const legacyIds = new Map<string, string[]>();
+        const parsed = parseJsonlText(text, fingerprintId("sess", file), legacyIds);
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
@@ -455,8 +458,43 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
           return synthetic;
         });
-        const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+        const ids = [...incoming.map(obs => obs.id), ...Array.from(legacyIds.values()).flat()];
+        const commit = async () => {
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
+          const knownIds = new Map(existingRows.map(row => [row.id, row]));
+          // Positional IDs are ambiguous across fragments. Only migrate an
+          // existing row with the same stored content, once per import.
+          if (legacyIds.size) {
+            const pending = await kv.get<{ ids: string[] }>(KV.pendingForget, parsed.sessionId);
+            const reserved = new Set(pending?.ids);
+            const claimed = new Set(incoming.map(obs => obs.id));
+            for (const [i, obs] of incoming.entries()) {
+              const candidates = legacyIds.get(obs.id);
+              if (!candidates || knownIds.has(obs.id)) continue;
+              if (candidates.some(id => reserved.has(id))) throw Error("Observation deletion still pending. Retry after cleanup.");
+              for (const legacy of candidates) {
+                const row = knownIds.get(legacy);
+                if (!row || claimed.has(legacy)) continue;
+                if (row.narrative !== obs.narrative || row.title !== obs.title) continue;
+                if (row.source) {
+                  // A session budget can trim a source below the per-row cap.
+                  // Reproduce that representation, including originalBytes, without
+                  // depending on how much space the session has left today.
+                  const comparable = row.source.truncated
+                    ? normalizeObservationSource(obs.source, payloadByteLength(row.source))
+                    : obs.source;
+                  if (stableStringify(row.source) !== stableStringify(comparable)) continue;
+                }
+                const raw = parsed.observations[i].raw as { timestamp?: string; entry?: { timestamp?: string } };
+                if ((raw.timestamp || raw.entry?.timestamp) && row.timestamp !== obs.timestamp) continue;
+                claimed.add(legacy);
+                obs.id = legacy;
+                parsed.observations[i].id = legacy;
+                break;
+              }
+            }
+          }
+          await assertObservationIdsAvailable(kv, parsed.sessionId, incoming.map(obs => obs.id));
           const planned = budgetImportedObservationSources(incoming, existingRows);
           if (!planned.success) return planned;
           const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
@@ -471,7 +509,6 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             tags: ["jsonl-import"],
           };
           sessionRow.id ||= parsed.sessionId;
-          const knownIds = new Set(existingRows.map((row) => row.id));
           const added = planned.observations.filter((obs) => !knownIds.has(obs.id)).length;
           sessionRow.observationCount = (sessionRow.observationCount || 0) + added;
           if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
@@ -481,12 +518,18 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);
-            const results = await Promise.allSettled(batch.map((obs) => kv.set(KV.observations(parsed.sessionId), obs.id, obs)));
+            const results = await Promise.allSettled(batch.map(async obs => {
+              // Publish ownership first. A failed row write leaves a stale
+              // pointer (ignored by the guard), never an unowned live row.
+              await indexObservationSession(kv, obs.id, parsed.sessionId);
+              await kv.set(KV.observations(parsed.sessionId), obs.id, obs);
+            }));
             const failure = results.find((result) => result.status === "rejected");
             if (failure) throw failure.reason;
           }
           return { ...planned, sessionRow, added };
-        });
+        };
+        const committed = await withKeyedLock(`obs:${parsed.sessionId}`, () => withObservationIds(ids, commit));
         if (!committed.success) return { ...committed, imported: sessionIds.length, sessionIds, observations: observationCount };
         const { sessionRow, observations: compressed } = committed;
         // Prompts that say too little leave a session without a title. It is then named after the files it edited.

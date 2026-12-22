@@ -22,12 +22,33 @@ export function afterKeyedLock(key: string, fn: () => Promise<void>, taskKey?: s
 }
 
 const locks = new Map<string, Promise<void>>();
+const readers = new Map<string, { count: number }>();
+
+// Long-running scans may overlap each other without holding up writers.
+// Discard their snapshot if any owner was active before publication.
+export function watchKeyedLock(key: string): () => boolean {
+  if (locks.has(key)) return () => false;
+  const group = readers.get(key) ?? { count: 0 };
+  group.count++;
+  readers.set(key, group);
+  return () => {
+    if (readers.get(key) !== group) return false;
+    if (--group.count === 0) readers.delete(key);
+    return true;
+  };
+}
+
+/** Reserve an idle key synchronously, without queueing behind an existing owner. */
+export function tryWithKeyedLock<T>(key: string, fn: () => Promise<T>): Promise<T> | undefined {
+  return locks.has(key) ? undefined : withKeyedLock(key, fn);
+}
 
 export function withKeyedLock<T>(
   key: string,
   fn: () => Promise<T>,
 ): Promise<T> {
   const prev = locks.get(key) ?? Promise.resolve();
+  readers.delete(key);
   const context: LockContext = { active: true, after: new Map() };
   const run = () => held.run({ key, context, parent: held.getStore() }, fn);
   const next = prev.then(run, run);

@@ -14,7 +14,7 @@ const SUPPORTED = new Set(["openrouter", "voyage", "cohere", "gemini"]);
 const MAX_ENTRIES = 256;
 const MAX_DIMENSIONS = 4096;
 const MAX_AGE_MS = 60 * 60_000;
-const FILE = /^([0-9a-f]{64})\.([0-9a-f]{24})\.vec$/;
+const FILE = /^([0-9a-f]{64})\.([0-9a-f]{24})(?:\.([0-9a-f]{32}))?\.vec$/;
 
 // A cache can be reopened or disabled while a failed unlink is still pending.
 // Keep cleanup separate from the receipts that may be restored.
@@ -65,10 +65,11 @@ function digest(id: string): string {
 // The iii file store can acknowledge a pending-log write before its next disk flush.
 // A receipt can supply the embedding only after the authoritative capture reappears.
 export class CaptureVectors {
-  private readonly files = new Map<string, { path: string; nonce: Buffer; timer: NodeJS.Timeout }>();
+  private readonly files = new Map<string, { path: string; nonce: Buffer; timer: NodeJS.Timeout; owner?: string }>();
   private writesDisabled = false;
   private closed = false;
   readonly #key: Buffer;
+  readonly #ownerKey: Buffer;
   readonly #provider: EmbeddingProvider;
 
   private constructor(
@@ -78,6 +79,9 @@ export class CaptureVectors {
     private readonly ttl: number,
   ) {
     this.#provider = provider;
+    // Deletion ownership survives model and version changes. Decryption
+    // still requires the same embedding configuration as the writer.
+    this.#ownerKey = createHmac("sha256", secret).update(JSON.stringify(["capture-vector-owner-v1", dir])).digest();
     this.#key = createHmac("sha256", secret).update(JSON.stringify([
       "capture-vector-v1", dir, VERSION, provider.name, provider.dimensions,
       provider.name === "openai" ? [
@@ -99,7 +103,7 @@ export class CaptureVectors {
       for (const name of readdirSync(dir)) {
         const match = FILE.exec(name);
         if (!match) continue;
-        const [, id, nonce] = match;
+        const [, id, nonce, owner] = match;
         const path = join(dir, name);
         const stat = lstatSync(path);
         const remaining = stat.mtimeMs + MAX_AGE_MS - Date.now();
@@ -108,7 +112,7 @@ export class CaptureVectors {
           if (!discard(path) && cache) cache.writesDisabled = true;
           continue;
         }
-        cache.track(id, path, Buffer.from(nonce, "hex"), Math.min(remaining, Math.max(cache.ttl, 60_000)));
+        cache.track(id, path, Buffer.from(nonce, "hex"), Math.min(remaining, Math.max(cache.ttl, 60_000)), owner);
       }
       return cache;
     } catch {
@@ -116,10 +120,10 @@ export class CaptureVectors {
     }
   }
 
-  private track(id: string, path: string, nonce: Buffer, ttl: number): void {
+  private track(id: string, path: string, nonce: Buffer, ttl: number, owner?: string): void {
     this.drop(id);
     const timer = setTimeout(() => this.drop(id, true), ttl).unref();
-    this.files.set(id, { path, nonce, timer });
+    this.files.set(id, { path, nonce, timer, owner });
   }
 
   private drop(id: string, expired = false): void {
@@ -137,8 +141,20 @@ export class CaptureVectors {
     } else if (!discard(file.path)) this.writesDisabled = true;
   }
 
-  remove(id: string): void {
-    if (this.files.size) this.drop(digest(id));
+  // A restart can leave only the receipt and a forget intent. Keep the owner
+  // check independent of the missing observation without exposing its session.
+  private ownerTag(sessionId: string, nonce: Buffer, key = this.#ownerKey): string {
+    return createHmac("sha256", key).update("receipt-owner").update(nonce).update(sessionId).digest("hex").slice(0, 32);
+  }
+
+  remove(id: string, sessionId?: string): void {
+    if (!this.files.size) return;
+    const key = digest(id);
+    const file = this.files.get(key);
+    // Pre-upgrade tags are verifiable only under their original model.
+    if (sessionId !== undefined && file?.owner && file.owner !== this.ownerTag(sessionId, file.nonce)
+        && file.owner !== this.ownerTag(sessionId, file.nonce, this.#key)) return;
+    this.drop(key);
   }
 
   clear(): void {
@@ -162,11 +178,12 @@ export class CaptureVectors {
     let path: string | undefined;
     try {
       const nonce = randomBytes(12);
-      path = join(this.dir, id + "." + nonce.toString("hex") + ".vec");
+      const owner = this.ownerTag(obs.sessionId, nonce);
+      path = join(this.dir, id + "." + nonce.toString("hex") + "." + owner + ".vec");
       const cipher = createCipheriv("aes-256-gcm", this.#key, nonce);
       cipher.setAAD(this.binding(obs));
       const bytes = Buffer.concat([cipher.update(vector), cipher.final(), cipher.getAuthTag()]);
-      this.track(id, path, nonce, this.ttl);
+      this.track(id, path, nonce, this.ttl, owner);
       await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
       if (!this.closed && this.files.get(id)?.path === path) return;
     } catch {
