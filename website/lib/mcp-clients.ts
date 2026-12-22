@@ -137,7 +137,7 @@ const clients: Omit<Agent, "support" | "connect">[] = [
   },
   {
     name: "Raycast", aliases: ["Raycast AI"], logo: icon("raycast"), href: "https://manual.raycast.com/ai/model-context-protocol",
-    detail: "Run Install MCP Server in Raycast and choose Standard Input/Output. Enter npx as the command, then -y @agentmemory/mcp as the arguments. To import instead, save this JSON to a file and run Import MCP Servers.",
+    detail: "Run Install MCP Server in Raycast and choose Standard Input/Output. Enter npx as the command, then -y @agentmemory/mcp as the arguments. To import instead, save this JSON to a file and run Import MCP Servers. Then start agentmemory from Manage MCP Servers, because Raycast does not start an imported server.",
     config: json(),
   },
   {

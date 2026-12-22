@@ -217,10 +217,17 @@ describe("connect: Muse Code", () => {
     expect(readFileSync(file(), "utf-8")).toBe(before);
   });
 
-  it("leaves the file unchanged when the settings are not an object", async () => {
-    write(file(), "[]");
+  it.each(["[]", "null", '"text"'])("leaves a settings file that holds %s unchanged", async (text) => {
+    write(file(), text);
     await expect((await load()).install(RUN)).rejects.toThrow(/not an object/);
-    expect(readFileSync(file(), "utf-8")).toBe("[]");
+    expect(readFileSync(file(), "utf-8")).toBe(text);
+    expect(backups("muse-code")).toHaveLength(0);
+  });
+
+  it("writes fresh settings into a blank file, which holds nothing to keep", async () => {
+    write(file(), "  \n");
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    expect(read(file())).toEqual({ schema_version: 1, mcp_servers: { agentmemory: ENTRY } });
   });
 
   // The entry is written for schema version 1. Muse Code refuses a file whose version it does not know.

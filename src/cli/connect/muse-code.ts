@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import * as p from "@clack/prompts";
@@ -46,6 +46,11 @@ function settingsPath(): string {
   return join(configDir(), "settings.json");
 }
 
+// A blank file holds nothing to keep. `null` is a value, like any other that is not an object.
+function isBlank(path: string): boolean {
+  return !existsSync(path) || !readFileSync(path, "utf-8").trim();
+}
+
 // The local bridge, also as an older agentmemory or a copied config wrote it: the bare `npx`
 // that Windows cannot start.
 function isBridge(entry: unknown): entry is Settings {
@@ -74,8 +79,9 @@ export const adapter: ConnectAdapter = {
 
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
-    const existing = readJsonForUpdate<unknown>(path);
-    if (existing !== null && !isRecord(existing)) {
+    const parsed = readJsonForUpdate<unknown>(path);
+    const existing = isRecord(parsed) ? parsed : null;
+    if (existing === null && !isBlank(path)) {
       throw new Error(`The settings in ${path} are not an object, so the file was left unchanged. Fix the file, then run the command again.`);
     }
     // A missing file is fine for Muse Code. A file without the version is one it already rejects,
