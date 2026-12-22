@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import * as p from "@clack/prompts";
@@ -50,9 +50,8 @@ function settingsPath(): string {
   return join(configDir(), "settings.json");
 }
 
-// A blank file holds nothing to keep. `null` is a value, like any other that is not an object.
-function isBlank(path: string): boolean {
-  return !existsSync(path) || !readFileSync(path, "utf-8").trim();
+function readText(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, "utf-8") : null;
 }
 
 // The local bridge, also as an older agentmemory or a copied config wrote it: the bare `npx`
@@ -108,9 +107,11 @@ export const adapter: ConnectAdapter = {
 
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
+    const snapshot = readText(path);
     const parsed = readJsonForUpdate<unknown>(path);
     const existing = isRecord(parsed) ? parsed : null;
-    if (existing === null && !isBlank(path)) {
+    // A blank file holds nothing to keep. `null` is a value, like any other that is not an object.
+    if (existing === null && snapshot?.trim()) {
       throw new Error(`The settings in ${path} are not an object, so the file was left unchanged. Fix the file, then run the command again.`);
     }
     // A missing file is fine for Muse Code. A file without the version is one it already rejects,
@@ -184,6 +185,14 @@ export const adapter: ConnectAdapter = {
       ? { ...entry, ...relaunched(entry), transport: "stdio", mode: "optional" }
       : { ...ENTRY };
     next["mcp_servers"] = servers;
+    // Muse Code saves this file too, and so does a second connect run. What they saved since
+    // the read above would be lost under the rename, so the file is written only when it still
+    // is what was read.
+    if (readText(path) !== snapshot) {
+      // The backup holds settings that are no longer the latest, so it does not stay behind.
+      if (backupPath !== undefined) rmSync(backupPath, { force: true });
+      throw new Error(`${path} changed while this command ran, so it was left unchanged. Run the command again.`);
+    }
     writeJsonAtomic(path, next);
 
     const written = valueAt(readJsonSafe(path), ["mcp_servers", "agentmemory"]);

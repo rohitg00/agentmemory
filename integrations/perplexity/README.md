@@ -1,6 +1,6 @@
 # AgentMemory for Perplexity
 
-Use your AgentMemory server from Perplexity Computer and the Perplexity CLI. A decision you saved in a coding agent can be recalled in a Perplexity task, and the other way round.
+Use your AgentMemory server from Perplexity Computer and the Perplexity CLI. A decision can be recalled in a Perplexity task and in your coding agents, when both use the same store, team and project. See [Share decisions with your coding agents](#share-decisions-with-your-coding-agents).
 
 This folder is a Perplexity plugin. It holds one skill, `project-memory`. The memory tools come from a connector that you add yourself, because its address is your own server.
 
@@ -57,8 +57,19 @@ The plugin lists no connector on purpose. Perplexity skips a server address that
 Ask for something the memory holds, and name the connector:
 
 ```text
-Using agentmemory, what did we decide about the billing retry limit in the payments project?
+Using agentmemory, what did team atlas decide about the billing retry limit in the payments project?
 ```
+
+## Share decisions with your coding agents
+
+Workspace memory and personal memory are separate stores. A coding agent on the usual personal connection does not see what Perplexity saves through the workspace connection, and Perplexity does not see that agent's personal memories. Both sides can connect and save without an error and still never see each other's records.
+
+For shared recall, both sides must use the same store, the same team and the same project:
+
+- With the workspace connection, give the coding agent a workspace token of its own with a grant on the same team, and have it save a team copy of each decision to share. See [Connect an MCP client](../../docs/workspaces.md#connect-an-mcp-client).
+- With the personal connection, both sides already use the personal store. Use the same project name on both.
+
+Agree on the team and project names before the first save. A save without a team goes to records that are private to that connection, which no other agent can read.
 
 ## Check your server first
 

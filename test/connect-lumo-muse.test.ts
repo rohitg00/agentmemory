@@ -119,6 +119,7 @@ describe("connect: Muse Code", () => {
   });
   afterEach(() => {
     vi.doUnmock(INSTALL);
+    vi.doUnmock("../src/cli/connect/util.js");
   });
 
   it("does not detect when Muse Code has no config directory and no program on PATH", async () => {
@@ -285,6 +286,28 @@ describe("connect: Muse Code", () => {
     const result = await (await load()).install(RUN);
     expect(result).toMatchObject({ kind: "installed", mutatedPath: file() });
     expect(existsSync(join(process.cwd(), "relative-config"))).toBe(false);
+  });
+
+  // Muse Code saves its settings too, and a second connect run can finish in between.
+  it("leaves settings that changed while the command ran, and keeps no backup of the older ones", async () => {
+    write(file(), { schema_version: 1, mcp_servers: {} });
+    const saved = `${JSON.stringify({ schema_version: 1, telemetry: { enabled: false } })}\n`;
+    // The backup is the last step before the write, so a save here lands between the read and the write.
+    vi.doMock("../src/cli/connect/util.js", async (original) => {
+      const util = await original<typeof import("../src/cli/connect/util.js")>();
+      return {
+        ...util,
+        backupFile: (source: string, agent: string) => {
+          const backup = util.backupFile(source, agent);
+          writeFileSync(source, saved);
+          return backup;
+        },
+      };
+    });
+
+    await expect((await load()).install(RUN)).rejects.toThrow(/changed while this command ran/);
+    expect(readFileSync(file(), "utf-8")).toBe(saved);
+    expect(backups("muse-code")).toHaveLength(0);
   });
 
   it("dry-run writes nothing", async () => {
