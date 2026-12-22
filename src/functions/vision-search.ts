@@ -2,6 +2,7 @@ import type { IIIClient } from "iii-sdk";
 import type { EmbeddingProvider } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
 import { imageRefKey } from "./image-refs.js";
@@ -45,19 +46,27 @@ export function registerVisionSearchFunctions(
       }
       try {
         const vec = await imageProvider.embedImage(imageRef);
-        // A re-embed that names no capture, such as another spelling of the path, keeps the stored one.
         const linked = data.sessionId !== undefined || data.observationId !== undefined;
-        const previous = linked ? null : await kv.get<StoredEmbedding>(KV.imageEmbeddings, imageRef);
-        const stored: StoredEmbedding = {
-          imageRef,
-          vector: Array.from(vec),
-          modelName: imageProvider.name,
-          dimensions: imageProvider.dimensions,
-          updatedAt: new Date().toISOString(),
-          sessionId: data.sessionId ?? previous?.sessionId,
-          observationId: data.observationId ?? previous?.observationId,
-        };
-        await kv.set(KV.imageEmbeddings, imageRef, stored);
+        const stored = await withKeyedLock(`imgRef:${imageRef}`, async () => {
+          const currentRef = await kv.get<number>(KV.imageRefs, imageRef);
+          if (!currentRef || Number(currentRef) < 1) return null;
+          // A re-embed that names no capture, such as another spelling of the path, keeps the stored one.
+          const previous = linked ? null : await kv.get<StoredEmbedding>(KV.imageEmbeddings, imageRef);
+          const next: StoredEmbedding = {
+            imageRef,
+            vector: Array.from(vec),
+            modelName: imageProvider.name,
+            dimensions: imageProvider.dimensions,
+            updatedAt: new Date().toISOString(),
+            sessionId: data.sessionId ?? previous?.sessionId,
+            observationId: data.observationId ?? previous?.observationId,
+          };
+          await kv.set(KV.imageEmbeddings, imageRef, next);
+          return next;
+        });
+        if (!stored) {
+          return { success: false, error: "imageRef not registered in mem:image-refs" };
+        }
         await recordAudit(kv, "vision_embed", "mem::vision-embed", [imageRef], {
           modelName: imageProvider.name,
           dimensions: stored.dimensions,

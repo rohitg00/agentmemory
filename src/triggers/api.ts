@@ -85,6 +85,7 @@ import {
   llmOptInHint,
   embeddingOptInHint,
   getAgentId,
+  getEnvVar,
   isAgentScopeIsolated,
   loadConfig,
 } from "../config.js";
@@ -94,6 +95,13 @@ type Response = {
   headers?: Record<string, string>;
   body: unknown;
 };
+
+function contextAgentFilter(agentId: string | undefined, scope: unknown): string | undefined {
+  // Clients can tag writes without narrowing shared recall. An explicit identity
+  // still scopes isolated reads even on a daemon without its own AGENT_ID.
+  if (scope === "default" && getEnvVar("AGENTMEMORY_AGENT_SCOPE") !== "isolated") return undefined;
+  return agentId;
+}
 
 function parseOptionalInt(raw: unknown): number | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
@@ -934,6 +942,7 @@ export function registerApiTriggers(
         project: string;
         budget?: number;
         agentId?: string;
+        contextScope?: "default";
       }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -975,7 +984,7 @@ export function registerApiTriggers(
         project,
       };
       if (budget !== undefined) payload.budget = budget;
-      const agentId = bodyAgentId ?? queryAgentId;
+      const agentId = contextAgentFilter(bodyAgentId, body.contextScope) ?? queryAgentId;
       if (agentId !== undefined) payload.agentId = agentId;
       const result = await sdk.trigger({ function_id: "mem::context", payload });
       return { status_code: 200, body: result };
@@ -1212,7 +1221,7 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::session::start",
     async (
-      req: HttpRequest<{ sessionId: string; project: string; cwd: string }>,
+      req: HttpRequest<{ sessionId: string; project: string; cwd: string; agentId?: string; contextScope?: "default" }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const sessionId = asNonEmptyString(body.sessionId);
@@ -1273,12 +1282,13 @@ export function registerApiTriggers(
           error: err instanceof Error ? err.message : String(err),
         });
       });
+      const contextAgentId = contextAgentFilter(agentId, body.contextScope);
       const contextResult = await sdk.trigger<
         { sessionId: string; project: string; agentId?: string },
         { context: string }
       >({
         function_id: "mem::context",
-        payload: { sessionId, project, ...(agentId ? { agentId } : {}) },
+        payload: { sessionId, project, ...(contextAgentId ? { agentId: contextAgentId } : {}) },
       });
       return {
         status_code: 200,

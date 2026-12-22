@@ -192,6 +192,51 @@ describe("HTTP spool migration", () => {
     expect(spoolSummary(other, { dir: home }).records).toBe(1);
   });
 
+  it("migrates a full queue on the same host and port without growing it or replaying the new boot's copies", async () => {
+    const base = LAN.replace("http:", "https:");
+    vi.stubEnv("AGENTMEMORY_URL", base);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    const ids = ["evt-first", "evt-second", "evt-third", "evt-fourth"];
+    for (const eventId of ids) {
+      const body = { pad: "" };
+      const line = { v: 1, eventId, spooledAt: new Date().toISOString(), reason: "unreachable", attempts: 0, body };
+      body.pad = "x".repeat(16384 - Buffer.byteLength(JSON.stringify(line)) - 1);
+      expect(appendSpool(LAN, eventId, body, line.reason, { dir: home }).spooled).toBe(true);
+    }
+    expect(spoolSummary(LAN, { dir: home }).bytes).toBe(65536);
+    const mark = { bootId: "currentBoot", durableAfterMs: 60000 };
+    const sent: string[] = [];
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", async (target: string, init: RequestInit) => {
+      requests.push(target);
+      if (!init.body) return Response.json({ capture: { durability: mark } });
+      sent.push(JSON.parse(String(init.body)).eventId);
+      return Response.json(mark, { status: 202 });
+    });
+    const options = { base, dirs: [home], args, log: vi.fn() };
+    await runCaptureCommand(options);
+    await runCaptureCommand(options);
+    expect(sent).toEqual(ids);
+    expect(requests.every(target => new URL(target).origin === base)).toBe(true);
+    const summary = spoolSummary(base, { dir: home });
+    expect(summary).toMatchObject({ records: 0, retained: 4 });
+    expect(summary.retainedBytes).toBeLessThanOrEqual(65536);
+  });
+
+  it("keeps the record limit on same-file migrations when the new server lacks boot status", async () => {
+    const base = LAN.replace("http:", "https:");
+    vi.stubEnv("AGENTMEMORY_URL", base);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    const mark = { bootId: "oldServer", durableAfterMs: 60000 };
+    retainSent(LAN, "evt-large", { data: "x".repeat(20000) }, mark, { dir: home });
+    retainSent(LAN, "evt-small", {}, mark, { dir: home });
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    const calls = recordFetch();
+    await runCaptureCommand({ base, dirs: [home], args, log: vi.fn() });
+    expect(calls.filter(c => c.url.endsWith("/observe")).map(c => c.url)).toEqual([base + "/agentmemory/observe"]);
+    expect(spoolSummary(LAN, { dir: home }).records).toBe(1);
+  });
+
   it("moves retained copies from both spool folders using their original IDs only on explicit drain", async () => {
     vi.stubEnv("AGENTMEMORY_URL", HTTPS);
     const dirs = [home, join(home, "legacy")];

@@ -193,6 +193,14 @@ async function clearEmbeddingOwnerLink(kv: StateKV, filePath: string, releasedOw
   await kv.set(KV.imageEmbeddings, filePath, rest);
 }
 
+export async function reconcileDeferredEmbeddingLink(kv: StateKV, ownerId: string, filePath: string): Promise<void> {
+  const path = imageRefKey(filePath);
+  await withKeyedLock(`imgRef:${path}`, async () => {
+    if (await ownerRowReferences(kv, ownerId, path)) return;
+    await clearEmbeddingOwnerLink(kv, path, ownerId);
+  });
+}
+
 export async function acquireImageRef(
   kv: StateKV,
   ownerId: string,
@@ -211,6 +219,7 @@ export async function acquireImageRef(
       return "existing";
     }
     let adopted = false;
+    let ownerWriteAttempted = false;
     let ownerWritten = false;
     let countIncremented = false;
     const owner: ImageRefOwner = {
@@ -225,6 +234,7 @@ export async function acquireImageRef(
         const recordedOwners = await countImageRefOwners(kv, path);
         adopted = current - recordedOwners > 0;
       }
+      ownerWriteAttempted = true;
       await kv.set(KV.imageRefOwners(path), ownerKey, owner);
       ownerWritten = true;
       if (!adopted) {
@@ -232,21 +242,45 @@ export async function acquireImageRef(
         countIncremented = true;
       }
     } catch (error) {
-      if (ownerWritten && !countIncremented) {
-        try {
-          await kv.delete(KV.imageRefOwners(path), ownerKey);
-        } catch (deleteError) {
-          logger.warn("Could not roll back failed image owner acquisition", {
-            imageRef: path,
-            ownerId,
-            error: deleteError instanceof Error ? deleteError.message : String(deleteError),
-          });
+      if ((ownerWritten || ownerWriteAttempted) && !countIncremented) {
+        let shouldRollbackOwner = ownerWritten;
+        let uncertainOwner = false;
+        if (!ownerWritten) {
+          try {
+            const persisted = await kv.get<ImageRefOwner>(KV.imageRefOwners(path), ownerKey);
+            shouldRollbackOwner = persisted?.token === owner.token;
+          } catch {
+            uncertainOwner = true;
+          }
+        }
+        if (shouldRollbackOwner) {
+          try {
+            await kv.delete(KV.imageRefOwners(path), ownerKey);
+          } catch (deleteError) {
+            logger.warn("Could not roll back failed image owner acquisition", {
+              imageRef: path,
+              ownerId,
+              error: deleteError instanceof Error ? deleteError.message : String(deleteError),
+            });
+            await recordPendingReleaseLocked(kv, ownerId, path, {
+              removeOwnerOnly: true,
+              ownerToken: owner.token,
+              unlinkUnused: false,
+            }).catch((recordError) => {
+              logger.warn("Could not record failed image owner rollback for retry", {
+                imageRef: path,
+                ownerId,
+                error: recordError instanceof Error ? recordError.message : String(recordError),
+              });
+            });
+          }
+        } else if (uncertainOwner) {
           await recordPendingReleaseLocked(kv, ownerId, path, {
             removeOwnerOnly: true,
             ownerToken: owner.token,
             unlinkUnused: false,
           }).catch((recordError) => {
-            logger.warn("Could not record failed image owner rollback for retry", {
+            logger.warn("Could not record uncertain image owner rollback for retry", {
               imageRef: path,
               ownerId,
               error: recordError instanceof Error ? recordError.message : String(recordError),
@@ -323,7 +357,9 @@ async function decrementImageRefLocked(
   // reconcile against stored rows so an inflated count does not strand a file.
   if (current > 1 && (!options.reconcileWhenUnowned || ownerCount > 0)) {
     await kv.set(KV.imageRefs, filePath, Math.max(ownerCount || 1, current - 1));
-    await clearEmbeddingOwnerLink(kv, filePath, options.releasedOwnerId);
+    if (!options.preserveEmbeddings) {
+      await clearEmbeddingOwnerLink(kv, filePath, options.releasedOwnerId);
+    }
     return;
   }
   let hasNonPinReference: boolean;
@@ -344,7 +380,9 @@ async function decrementImageRefLocked(
     } else if (current > 0) {
       await kv.delete(KV.imageRefs, filePath);
     }
-    await clearEmbeddingOwnerLink(kv, filePath, options.releasedOwnerId);
+    if (!options.preserveEmbeddings) {
+      await clearEmbeddingOwnerLink(kv, filePath, options.releasedOwnerId);
+    }
     return;
   }
   if (options.unlinkUnused ?? true) {
@@ -480,6 +518,8 @@ export async function releaseOwnedImageRef(
         reconcileWhenUnowned: true,
         releasedOwnerId: ownerId,
       });
+    } else if (!options?.preserveEmbeddings && !options?.ownedOnly) {
+      await clearEmbeddingOwnerLink(kv, path, ownerId);
     }
     if (options?.pendingAttemptId !== undefined) {
       await clearPendingReleaseLocked(kv, ownerId, path, options.pendingAttemptId);
@@ -507,7 +547,14 @@ async function recordPendingReleaseLocked(
   kv: StateKV,
   ownerId: string,
   path: string,
-  options: { pin?: boolean; adopted?: boolean; removeOwnerOnly?: boolean; ownerToken?: string; unlinkUnused?: boolean } = {},
+  options: {
+    pin?: boolean;
+    adopted?: boolean;
+    removeOwnerOnly?: boolean;
+    ownerToken?: string;
+    unlinkUnused?: boolean;
+    preserveEmbeddings?: boolean;
+  } = {},
 ): Promise<string> {
   const attemptId = randomUUID();
   const ownerToken = options.ownerToken ?? (options.adopted
@@ -524,18 +571,17 @@ async function recordPendingReleaseLocked(
     ...(options.removeOwnerOnly ? { removeOwnerOnly: true } : {}),
     ...(ownerToken ? { ownerToken } : {}),
     ...(options.unlinkUnused === false ? { unlinkUnused: false } : {}),
+    ...(options.preserveEmbeddings ? { preserveEmbeddings: true } : {}),
   };
+  await kv.set(KV.imageRefReleases, releaseKey, release);
   if (options.pin) {
-    await kv.set(KV.imageRefPins(path), releaseKey, release);
     try {
-      await kv.set(KV.imageRefReleases, releaseKey, release);
+      await kv.set(KV.imageRefPins(path), releaseKey, release);
     } catch (err) {
-      await kv.delete(KV.imageRefPins(path), releaseKey).catch(() => {});
+      await kv.delete(KV.imageRefReleases, releaseKey).catch(() => {});
       throw err;
     }
-    return attemptId;
   }
-  await kv.set(KV.imageRefReleases, releaseKey, release);
   return attemptId;
 }
 
@@ -543,7 +589,14 @@ export async function recordPendingRelease(
   kv: StateKV,
   ownerId: string,
   filePath: string,
-  options: { pin?: boolean; adopted?: boolean; removeOwnerOnly?: boolean; ownerToken?: string; unlinkUnused?: boolean } = {},
+  options: {
+    pin?: boolean;
+    adopted?: boolean;
+    removeOwnerOnly?: boolean;
+    ownerToken?: string;
+    unlinkUnused?: boolean;
+    preserveEmbeddings?: boolean;
+  } = {},
 ): Promise<string> {
   const path = imageRefKey(filePath);
   return withKeyedLock(`imgRef:${path}`, () => recordPendingReleaseLocked(kv, ownerId, path, options));
@@ -605,7 +658,10 @@ export async function releaseImageRef(
       imageRef: filePath,
       error: err instanceof Error ? err.message : String(err),
     });
-    await recordPendingRelease(kv, ownerId, filePath).catch((recordError) => {
+    await recordPendingRelease(kv, ownerId, filePath, {
+      ...(options?.unlinkUnused === false ? { unlinkUnused: false } : {}),
+      ...(options?.preserveEmbeddings ? { preserveEmbeddings: true } : {}),
+    }).catch((recordError) => {
       logger.warn("Could not record image reference release for retry", {
         ownerId,
         imageRef: filePath,
@@ -779,12 +835,14 @@ export async function retryImageRefReleases(
                   createdAt: currentRelease.createdAt,
                   ...(currentRelease.attemptId ? { attemptId: currentRelease.attemptId } : {}),
                   ...(currentRelease.unlinkUnused === false ? { unlinkUnused: false } : {}),
+                  ...(currentRelease.preserveEmbeddings ? { preserveEmbeddings: true } : {}),
                 });
                 scan.drop(release.ownerId, path);
                 noteReleased(ownerPathKey(release.ownerId, path));
                 await kv.delete(KV.imageRefOwners(path), ownerKey);
                 await decrementImageRefLocked(kv, sdk, path, scan, {
                   unlinkUnused: currentRelease.unlinkUnused,
+                  preserveEmbeddings: currentRelease.preserveEmbeddings,
                   reconcileWhenUnowned: true,
                 });
               }
@@ -797,6 +855,7 @@ export async function retryImageRefReleases(
           scan,
           rowRemoved: true,
           unlinkUnused: release.unlinkUnused,
+          preserveEmbeddings: release.preserveEmbeddings,
           pendingAttemptId: attemptId,
         });
       }

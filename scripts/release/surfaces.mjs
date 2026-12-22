@@ -2,6 +2,7 @@
 export const OWN_VERSION = new Set([
   "integrations/hermes/plugin.yaml", // The Hermes catalog reviews each provider version.
   "integrations/orca/orca-plugin.json", // Orca never replaces a version it has listed.
+  "integrations/convex/package.json", // A client library: it changes with the workspace API, not with each server release.
 ]);
 
 const MANIFEST = /^(?:(?:plugin|packages|integrations|\.[\w-]+-plugin)\/(?:[^/]+\/)*)?(?:package|plugin|[\w-]+[.-]plugin|[\w-]+-extension)\.(?:json|ya?ml)$/;

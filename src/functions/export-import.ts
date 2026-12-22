@@ -61,6 +61,7 @@ import {
   memoryImageOwner,
   observationImageOwner,
   pinImageRef,
+  reconcileDeferredEmbeddingLink,
   releaseImageRef,
   retryImageRefReleases,
   unlinkUnusedImage,
@@ -368,7 +369,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const importData = data.exportData;
       const imagePinOwnerId = generateId("import_pin");
 
-      const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34", "0.9.35", "0.9.36", "0.9.37", "0.9.38"]);
+      const supportedVersions = new Set(["0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.6.1", "0.7.0", "0.7.2", "0.7.3", "0.7.4", "0.7.5", "0.7.6", "0.7.7", "0.7.9", "0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9", "0.8.10", "0.8.11", "0.8.12", "0.8.13", "0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.9.8", "0.9.9", "0.9.10", "0.9.11", "0.9.12", "0.9.13", "0.9.14", "0.9.15", "0.9.16", "0.9.17", "0.9.18", "0.9.19", "0.9.20", "0.9.21", "0.9.22", "0.9.23", "0.9.24", "0.9.25", "0.9.26", "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32", "0.9.33", "0.9.34", "0.9.35", "0.9.36", "0.9.37", "0.9.38", "0.9.39"]);
       if (!supportedVersions.has(importData.version)) {
         return {
           success: false,
@@ -584,6 +585,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const vectorJobs: VectorBackfillJob[] = [];
       const imagePins: string[] = [];
       const deferredUnlinks = new Set<string>();
+      const deferredEmbeddingLinks: Array<{ ownerId: string; path: string }> = [];
+      let replaceCommitted = false;
       const memoryLockKeys = importData.memories.map((memory) => `mem:memory:${memory.id}`);
       const writeSessions = () => withKeyedLocks(["mem:remember", ...memoryLockKeys], async () => {
         const replaceSessions = strategy === "replace" ? await kv.list<Session>(KV.sessions) : [];
@@ -671,8 +674,10 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
             for (const path of d.images) {
+              const ownerId = observationImageOwner(d.sessionId, d.obsId);
               deferredUnlinks.add(path);
-              await releaseImageRef(kv, sdk, observationImageOwner(d.sessionId, d.obsId), path, imageScan, {
+              deferredEmbeddingLinks.push({ ownerId, path });
+              await releaseImageRef(kv, sdk, ownerId, path, imageScan, {
                 unlinkUnused: false,
                 preserveEmbeddings: true,
               });
@@ -826,8 +831,22 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
             stats.summaries++;
           });
 
+          replaceCommitted = true;
           return null;
         } finally {
+          if (replaceCommitted && deferredEmbeddingLinks.length > 0) {
+            await runChunked(deferredEmbeddingLinks, async ({ ownerId, path }) => {
+              try {
+                await reconcileDeferredEmbeddingLink(kv, ownerId, path);
+              } catch (err) {
+                logger.warn("Could not reconcile replaced image embedding link", {
+                  ownerId,
+                  imageRef: path,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            });
+          }
           // Publish committed keywords and capture vector revisions while still
           // holding the memory and observation locks so concurrent mutations
           // cannot interleave before revision tracking begins.

@@ -614,7 +614,7 @@ describe("acceptance durability across a restart", () => {
     }
   });
 
-  it("keeps a delivered record pending if a smaller budget blocks its backup, then settles the duplicate", async () => {
+  it("replaces a batch admitted under a larger budget without increasing its size", async () => {
     const root = mkdtempSync(join(tmpdir(), "am-budget-"));
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
@@ -629,15 +629,20 @@ describe("acceptance durability across a restart", () => {
         const body = { ...payload("kept" + i), pad: "x".repeat(14000) };
         expect(appendSpool(url, "evc_budget00000" + i, body, "unreachable", { dir }).spooled).toBe(true);
       }
+      const admitted = spoolSummary(url, { dir }).bytes;
+      expect(admitted).toBeGreaterThan(65536);
       vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
       const { controller } = await boot(kv, { restPort: 4818, durableAfterMs: 60000 });
       await controller.drainLocalSpool();
-      expect(observations(kv)).toHaveLength(5);
-      expect(spoolSummary(url, { dir })).toMatchObject({ records: 2, retained: 4 });
-      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
-      await controller.drainLocalSpool();
-      expect(spoolSummary(url, { dir })).toMatchObject({ records: 0, retained: 6, stats: { duplicates: 1 } });
       expect(observations(kv)).toHaveLength(6);
+      const after = spoolSummary(url, { dir });
+      expect(after).toMatchObject({ records: 0, retained: 6 });
+      expect(after.retainedBytes).toBeLessThanOrEqual(admitted);
+      const empty = mockKV();
+      const restarted = await boot(empty, { restPort: 4818, durableAfterMs: 60000 });
+      await restarted.controller.drainLocalSpool();
+      expect(observations(empty)).toHaveLength(6);
+      expect(spoolSummary(url, { dir }).retainedBytes).toBeLessThanOrEqual(after.retainedBytes);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

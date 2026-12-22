@@ -1679,17 +1679,14 @@ it("serializes snapshot restore memory writes with forget on mem:remember", asyn
     const restoring = f.sdk.trigger("mem::snapshot-restore", { commitHash: snap.snapshot!.commitHash });
     await new Promise((r) => setTimeout(r, 15));
     resumeForget();
-    await Promise.all([forgetting, restoring]);
+    const [, restoreResult] = await Promise.all([forgetting, restoring]) as [unknown, { success: boolean }];
     f.kv.get = baseGet;
 
+    expect(restoreResult.success).toBe(true);
     const current = await f.kv.get<Memory>(KV.memories, memA.id);
-    if (current) {
-      expect(await f.kv.list(KV.imageRefOwners(imgB))).toHaveLength(1);
-      expect(await f.count(imgB)).toBe(1);
-    } else {
-      expect(await f.kv.list(KV.imageRefOwners(imgB))).toEqual([]);
-      expect(await f.count(imgB)).toBe(0);
-    }
+    expect(current?.imageRef).toBe(imgB);
+    expect(await f.kv.list(KV.imageRefOwners(imgB))).toHaveLength(1);
+    expect(await f.count(imgB)).toBe(1);
   } finally {
     rmSync(snapshotDir, { recursive: true, force: true });
   }
@@ -1766,4 +1763,214 @@ it("continues keyword indexing later records when an earlier record fails embedd
     setEmbeddingProvider(null);
     setVectorIndex(null);
   }
+});
+
+it("writes the global recovery record before the pin index entry and rolls back on pin failure", async () => {
+  const f = await fixture();
+  const { pinImageRef } = await import("../src/functions/image-refs.js");
+  const writes: string[] = [];
+  const baseSet = f.kv.set;
+  f.kv.set = async (scope, key, value) => {
+    if (scope === KV.imageRefReleases || scope === KV.imageRefPins(f.path)) writes.push(scope);
+    if (scope === KV.imageRefPins(f.path)) throw new Error("pin write failed");
+    return baseSet(scope, key, value);
+  };
+  await expect(pinImageRef(f.kv, "pin-owner", f.path)).rejects.toThrow("pin write failed");
+  f.kv.set = baseSet;
+
+  expect(writes).toEqual([KV.imageRefReleases, KV.imageRefPins(f.path)]);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+  expect(await f.kv.list(KV.imageRefPins(f.path))).toEqual([]);
+});
+
+it("preserves embedding links when replace restores the same observation and clears them when dropped", async () => {
+  const f = await fixture();
+  const obs1 = f.data.observations[SESSION][0];
+  const obs2 = { ...obs1, id: "obs_2" };
+  f.data.observations[SESSION] = [obs1, obs2];
+  await f.import();
+  const now = new Date().toISOString();
+  await f.kv.set(KV.imageEmbeddings, f.path, {
+    imageRef: f.path,
+    vector: [1, 0],
+    modelName: "m",
+    dimensions: 2,
+    updatedAt: now,
+    sessionId: SESSION,
+    observationId: obs1.id,
+  });
+
+  const keepRes = await f.import(f.data, "replace");
+  expect(keepRes.success).toBe(true);
+  const keptEmb = await f.kv.get<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings, f.path);
+  expect(keptEmb?.sessionId).toBe(SESSION);
+  expect(keptEmb?.observationId).toBe(obs1.id);
+
+  const dropData = structuredClone(f.data);
+  dropData.observations[SESSION] = [obs2];
+  const dropRes = await f.import(dropData, "replace");
+  expect(dropRes.success).toBe(true);
+  const droppedEmb = await f.kv.get<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings, f.path);
+  expect(droppedEmb).not.toBeNull();
+  expect(droppedEmb?.sessionId).toBeUndefined();
+  expect(droppedEmb?.observationId).toBeUndefined();
+  expect(existsSync(f.path)).toBe(true);
+});
+
+it("persists deferred release policy when releaseImageRef fails during replace", async () => {
+  const f = await fixture();
+  const { observationImageOwner, releaseImageRef, retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  await f.import();
+  await f.kv.set(KV.imageEmbeddings, f.path, {
+    imageRef: f.path,
+    vector: [1, 0],
+    modelName: "m",
+    dimensions: 2,
+    updatedAt: new Date().toISOString(),
+    sessionId: SESSION,
+    observationId: f.data.observations[SESSION][0].id,
+  });
+  const obs = f.data.observations[SESSION][0];
+  await f.kv.delete(KV.observations(SESSION), obs.id);
+
+  const baseGet = f.kv.get;
+  let failOnce = true;
+  f.kv.get = async (scope, key) => {
+    if (failOnce && scope === KV.imageRefs && key === f.path) {
+      failOnce = false;
+      throw new Error("transient read failure");
+    }
+    return baseGet(scope, key);
+  };
+  await releaseImageRef(f.kv, f.sdk, observationImageOwner(SESSION, obs.id), f.path, undefined, {
+    unlinkUnused: false,
+    preserveEmbeddings: true,
+  });
+  f.kv.get = baseGet;
+
+  const pending = await f.kv.list<{ unlinkUnused?: boolean; preserveEmbeddings?: boolean }>(KV.imageRefReleases);
+  expect(pending).toHaveLength(1);
+  expect(pending[0].unlinkUnused).toBe(false);
+  expect(pending[0].preserveEmbeddings).toBe(true);
+
+  await retryImageRefReleases(f.kv, f.sdk);
+  expect(existsSync(f.path)).toBe(true);
+  expect(await f.kv.get(KV.imageEmbeddings, f.path)).not.toBeNull();
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("rolls back an owner write that commits and then rejects", async () => {
+  const f = await fixture();
+  const { acquireImageRef, observationImageOwner } = await import("../src/functions/image-refs.js");
+  const baseSet = f.kv.set;
+  f.kv.set = async (scope, key, value) => {
+    await baseSet(scope, key, value);
+    if (scope === KV.imageRefOwners(f.path)) throw new Error("lost write response");
+  };
+  await expect(acquireImageRef(f.kv, observationImageOwner(SESSION, "obs_lost"), f.path)).rejects.toThrow("lost write response");
+  f.kv.set = baseSet;
+
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+  expect(await f.count()).toBe(0);
+});
+
+it("clears a retired owner embedding link on retry when another owner keeps the count alive", async () => {
+  const f = await fixture();
+  const { observationImageOwner, releaseImageRef, retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  const obs1 = f.data.observations[SESSION][0];
+  const obs2 = { ...obs1, id: "obs_2" };
+  f.data.observations[SESSION] = [obs1, obs2];
+  await f.import();
+  await f.kv.set(KV.imageEmbeddings, f.path, {
+    imageRef: f.path,
+    vector: [1, 0],
+    modelName: "m",
+    dimensions: 2,
+    updatedAt: new Date().toISOString(),
+    sessionId: SESSION,
+    observationId: obs1.id,
+  });
+  await f.kv.delete(KV.observations(SESSION), obs1.id);
+
+  const baseGet = f.kv.get;
+  let failOnce = true;
+  f.kv.get = async (scope, key) => {
+    if (failOnce && scope === KV.imageEmbeddings && key === f.path) {
+      failOnce = false;
+      throw new Error("embedding read failure");
+    }
+    return baseGet(scope, key);
+  };
+  await releaseImageRef(f.kv, f.sdk, observationImageOwner(SESSION, obs1.id), f.path);
+  f.kv.get = baseGet;
+
+  expect(await f.count()).toBe(1);
+  expect(await f.kv.list(KV.imageRefReleases)).toHaveLength(1);
+
+  await retryImageRefReleases(f.kv, f.sdk);
+  const emb = await f.kv.get<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings, f.path);
+  expect(emb).not.toBeNull();
+  expect(emb?.sessionId).toBeUndefined();
+  expect(emb?.observationId).toBeUndefined();
+  expect(await f.count()).toBe(1);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
+
+it("serializes embedding publication with owner link cleanup", async () => {
+  const f = await fixture();
+  const { registerVisionSearchFunctions } = await import("../src/functions/vision-search.js");
+  const { observationImageOwner, releaseImageRef } = await import("../src/functions/image-refs.js");
+  const obs1 = f.data.observations[SESSION][0];
+  const obs2 = { ...obs1, id: "obs_2" };
+  f.data.observations[SESSION] = [obs1, obs2];
+  await f.import();
+  await f.kv.set(KV.imageEmbeddings, f.path, {
+    imageRef: f.path,
+    vector: [1, 0],
+    modelName: "m",
+    dimensions: 2,
+    updatedAt: new Date().toISOString(),
+    sessionId: SESSION,
+    observationId: obs1.id,
+  });
+
+  registerVisionSearchFunctions(f.sdk, f.kv, {
+    name: "mock-image",
+    dimensions: 2,
+    embed: async () => new Float32Array([0, 1]),
+    embedImage: async () => new Float32Array([0, 1]),
+  });
+  await f.kv.delete(KV.observations(SESSION), obs1.id);
+
+  let enteredClear!: () => void;
+  let resumeClear!: () => void;
+  const clearPaused = new Promise<void>((r) => { enteredClear = r; });
+  const allowClear = new Promise<void>((r) => { resumeClear = r; });
+  const baseGet = f.kv.get;
+  let paused = false;
+  f.kv.get = async (scope, key) => {
+    const val = await baseGet(scope, key);
+    if (!paused && scope === KV.imageEmbeddings && key === f.path) {
+      paused = true;
+      enteredClear();
+      await allowClear;
+    }
+    return val;
+  };
+
+  const releasing = releaseImageRef(f.kv, f.sdk, observationImageOwner(SESSION, obs1.id), f.path);
+  await clearPaused;
+  const embedding = f.sdk.trigger("mem::vision-embed", {
+    imageRef: f.path,
+    sessionId: SESSION,
+    observationId: obs2.id,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  resumeClear();
+  await Promise.all([releasing, embedding]);
+  f.kv.get = baseGet;
+
+  const emb = await f.kv.get<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings, f.path);
+  expect(emb?.sessionId).toBe(SESSION);
+  expect(emb?.observationId).toBe(obs2.id);
 });

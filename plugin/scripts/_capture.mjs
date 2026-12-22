@@ -312,82 +312,6 @@ function hookAuthHeaders(endpoint) {
 	return h;
 }
 //#endregion
-//#region src/capture/event-id.ts
-const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
-const HOST_ID_FIELDS = [
-	"event_id",
-	"eventId",
-	"tool_use_id",
-	"toolUseId",
-	"tool_call_id",
-	"toolCallId",
-	"call_id",
-	"callId",
-	...PROMPT_ID_FIELDS,
-	"message_id",
-	"messageId"
-];
-const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
-const HOST_TIME_FIELDS = [
-	"timestamp",
-	"ts",
-	"created_at",
-	"createdAt",
-	"event_time"
-];
-function stableStringify(value) {
-	if (value === void 0) return "null";
-	if (value === null || typeof value !== "object") {
-		const encoded = JSON.stringify(value);
-		return encoded === void 0 ? "null" : encoded;
-	}
-	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-	const obj = value;
-	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
-}
-function hostScalar(host, fields) {
-	for (const field of fields) {
-		const v = host[field];
-		if (typeof v === "string" && v.trim()) return v.trim();
-		if (typeof v === "number" && Number.isFinite(v)) return String(v);
-	}
-}
-function digest(parts) {
-	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
-}
-function promptText(host) {
-	const prompt = host["prompt"] ?? host["userPrompt"];
-	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
-}
-function hasHostIdentity(host) {
-	const source = host && typeof host === "object" ? host : {};
-	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
-}
-function deriveEventId(hookType, sessionId, host, content) {
-	const source = host && typeof host === "object" ? host : {};
-	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
-	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
-	if (hostId) return `evh_${digest([
-		"host",
-		sessionId,
-		hookType,
-		hostId
-	])}`;
-	if (promptId) return `evm_${digest([
-		"prompt",
-		sessionId,
-		promptId,
-		promptText(source)
-	])}`;
-	return `evc_${digest([
-		"content",
-		sessionId,
-		hookType,
-		hostScalar(source, HOST_TIME_FIELDS) ?? "",
-		stableStringify(content)
-	])}`;
-}
-//#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
 function redactPrivateBlocks(input) {
@@ -492,14 +416,16 @@ function sendOutcome(status, body) {
 }
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MIN_MAX_BYTES = 64 * 1024;
+const MAX_RECORD_BYTES = 256 * 1024;
 const DEFAULT_MAX_AGE_HOURS = 168;
 const LOCK_STALE_MS = 1e4;
 const DRAIN_LOCK_STALE_MS = 12e4;
+const DRAIN_SEND_WINDOW_MS = DRAIN_LOCK_STALE_MS - 2e4;
 const ORPHAN_CLAIM_MS = 12e4;
 const LOCK_WAIT_MS = 500;
 const IMAGE_PLACEHOLDER = "[image dropped from capture spool]";
 const BOOT_ID_RE = /^[A-Za-z0-9]{8,64}$/;
-const SENT_FILE_RE = /^([A-Za-z0-9]{8,64})-(\d+)\.jsonl$/;
+const SENT_FILE_RE = /^([A-Za-z0-9]{8,64})-(\d+)(?:\.held)?\.jsonl$/;
 const SENT_BUCKET_MS = 1e3;
 const MAX_DURABLE_AFTER_MS = 61 * 6e4;
 function emptyStats() {
@@ -525,7 +451,7 @@ function spoolPolicy(env = process.env) {
 		enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
 		maxBytes,
 		maxAgeMs: maxAgeHours * 36e5,
-		maxRecordBytes: Math.min(256 * 1024, Math.floor(maxBytes / 4))
+		maxRecordBytes: Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
 	};
 }
 function spoolDir(env = process.env) {
@@ -660,15 +586,18 @@ function withoutImage(body) {
 		}
 	};
 }
-function parseLines(text) {
+function parseLines(text, onRecord) {
 	const records = [];
 	let corrupt = 0;
-	for (const line of text.split("\n")) {
+	const lines = text.split("\n");
+	for (const [i, line] of lines.entries()) {
 		if (!line.trim()) continue;
 		try {
 			const rec = JSON.parse(line);
-			if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") records.push(rec);
-			else corrupt++;
+			if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") {
+				records.push(rec);
+				onRecord?.(rec, Buffer.byteLength(line) + (i < lines.length - 1 ? 1 : 0));
+			} else corrupt++;
 		} catch {
 			corrupt++;
 		}
@@ -749,8 +678,9 @@ function appendSpool(url, eventId, body, reason, options = {}) {
 		return withLock(paths.lock, (locked) => {
 			let expired = 0;
 			if (locked && fileSize(paths.file) + claimBytes(paths) + bytes > policy.maxBytes) expired = pruneExpiredLocked(paths, policy);
-			const over = heldBytes(paths) + bytes - policy.maxBytes;
-			if (locked && over > 0 && over <= sentBytes(paths)) evictSent(paths, over);
+			const held = heldBytes(paths);
+			const over = held + bytes - policy.maxBytes;
+			if (locked && held <= policy.maxBytes && over > 0 && !drainInProgress(url, paths.dir)) evictSent(paths, over, policy.maxRecordBytes);
 			if (heldBytes(paths) + bytes > policy.maxBytes) {
 				if (expired) writeStats(paths, (s) => void (s.expired += expired));
 				return note("full", bytes);
@@ -829,30 +759,26 @@ function listClaims(paths) {
 function claimBytes(paths) {
 	return listClaims(paths).reduce((n, c) => n + c.bytes, 0);
 }
-const drainingClaims = /* @__PURE__ */ new Map();
-function retentionBudget(paths, maxBytes) {
-	const draining = drainingClaims.get(paths.file);
-	let available = maxBytes - fileSize(paths.file) - sentBytes(paths);
-	let claimed = 0;
-	for (const claim of listClaims(paths)) if (draining?.has(claim.file)) claimed += claim.bytes;
-	else available -= claim.bytes;
-	return {
-		available,
-		claimed
-	};
-}
 function heldBytes(paths) {
 	return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
 }
-function evictSent(paths, need) {
-	let freed = 0;
+function evictSent(paths, need, maxRecordBytes) {
+	const files = [];
 	for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
-		if (freed >= need) return;
+		if (seg.file.endsWith(".held.jsonl")) continue;
 		try {
-			unlinkSync(seg.file);
-			freed += seg.bytes;
-		} catch {}
+			if (readFileSync(seg.file, "utf-8").split("\n").some((line) => line && (Buffer.byteLength(line) + 1 > maxRecordBytes || JSON.parse(line).reason === "held"))) continue;
+		} catch {
+			continue;
+		}
+		files.push(seg.file);
+		need -= seg.bytes;
+		if (need <= 0) break;
 	}
+	if (need > 0) return;
+	for (const file of files) try {
+		unlinkSync(file);
+	} catch {}
 }
 function parseSentMark(body) {
 	if (!body || typeof body !== "object" || Array.isArray(body)) return null;
@@ -865,18 +791,18 @@ function parseSentMark(body) {
 		durableAfterMs: Math.min(Math.ceil(after), MAX_DURABLE_AFTER_MS)
 	};
 }
-function recoveryCopy(eventId, body, now, maxRecordBytes, imageFallback) {
+function recoveryCopy(eventId, body, now, maxRecordBytes, mode) {
 	const record = {
 		v: 1,
 		eventId,
 		spooledAt: new Date(now).toISOString(),
-		reason: "sent",
+		reason: mode === "held" ? "held" : "sent",
 		attempts: 0,
 		body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true })
 	};
 	let compact = JSON.stringify(record) + "\n";
-	if (imageFallback && Buffer.byteLength(compact) > maxRecordBytes) {
-		record.body = imageFallback(record.body);
+	if (mode === "live" && Buffer.byteLength(compact) > maxRecordBytes) {
+		record.body = withoutImage(record.body);
 		compact = JSON.stringify(record) + "\n";
 	}
 	return Buffer.byteLength(compact) <= maxRecordBytes ? {
@@ -884,28 +810,27 @@ function recoveryCopy(eventId, body, now, maxRecordBytes, imageFallback) {
 		compact
 	} : null;
 }
-function retainSentOutcome(url, eventId, body, mark, options = {}) {
-	const policy = options.policy ?? spoolPolicy();
+function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 	if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
-	const paths = spoolPaths(url, options.dir);
-	const now = options.now ?? Date.now();
 	try {
 		ensureDir(paths.dir);
-		const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, withoutImage);
-		if (!copy) return "skipped";
 		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
-		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}.jsonl`);
+		const suffix = copy.record.reason === "held" ? ".held.jsonl" : ".jsonl";
+		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
 		const full = JSON.stringify({
 			...copy.record,
 			bootId: mark.bootId
 		}) + "\n";
-		return withLock(paths.lock, () => {
-			const { available, claimed } = retentionBudget(paths, policy.maxBytes);
-			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, available - claimed) ? full : copy.compact;
-			if (Buffer.byteLength(line) > available) return "failed";
+		return withLock(paths.lock, (locked) => {
+			if (!locked || replacement && !replacement.valid()) return "failed";
+			const available = Math.min(policy.maxRecordBytes, policy.maxBytes - heldBytes(paths));
+			const limit = Math.max(available, replacement?.bytes ?? 0);
+			const line = Buffer.byteLength(full) <= available ? full : copy.compact;
+			if (Buffer.byteLength(line) > limit) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
-				writeSync(fd, line);
+				writeFileSync(fd, line);
+				if (replacement?.bytes) fsyncSync(fd);
 			} finally {
 				closeSync(fd);
 			}
@@ -915,8 +840,16 @@ function retainSentOutcome(url, eventId, body, mark, options = {}) {
 		return "failed";
 	}
 }
-function retainSent(url, eventId, body, mark, options = {}) {
-	return retainSentOutcome(url, eventId, body, mark, options) === "retained";
+function retainSentOutcome(url, eventId, body, mark, options = {}) {
+	const policy = options.policy ?? spoolPolicy();
+	if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
+	const now = options.now ?? Date.now();
+	try {
+		const copy = recoveryCopy(eventId, body, now, policy.maxRecordBytes, "live");
+		return copy ? saveRecoveryCopy(spoolPaths(url, options.dir), copy, mark, policy, now) : "skipped";
+	} catch {
+		return "failed";
+	}
 }
 function reconcileSent(url, bootId, options = {}) {
 	const result = {
@@ -935,6 +868,7 @@ function reconcileSent(url, bootId, options = {}) {
 			} catch {}
 			continue;
 		}
+		if (options.releaseOnly) continue;
 		const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
 		try {
 			renameSync(seg.file, target);
@@ -948,7 +882,7 @@ function reconcileSent(url, bootId, options = {}) {
 	}
 	return result;
 }
-function claimFiles(paths) {
+function claimFiles(paths, pendingFirst = false) {
 	const claimed = eligibleClaims(paths).map((claim) => claim.file);
 	if (fileSize(paths.file) > 0) {
 		const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}.jsonl`);
@@ -956,7 +890,8 @@ function claimFiles(paths) {
 			if (!locked) return;
 			try {
 				renameSync(paths.file, target);
-				claimed.push(target);
+				if (pendingFirst) claimed.unshift(target);
+				else claimed.push(target);
 			} catch {}
 		});
 	}
@@ -996,6 +931,18 @@ function drainInProgress(url, dir) {
 		return false;
 	}
 }
+function ownsFile(file, ttl) {
+	const before = statSync(file, { throwIfNoEntry: false });
+	return () => {
+		if (!before || ttl && Date.now() - before.mtimeMs >= ttl) return false;
+		try {
+			const after = statSync(file);
+			return before.dev === after.dev && before.ino === after.ino && before.size === after.size && before.ctimeMs === after.ctimeMs && before.mtimeMs === after.mtimeMs;
+		} catch {
+			return false;
+		}
+	};
+}
 async function drainSpool(url, send, options = {}) {
 	const policy = options.policy ?? spoolPolicy();
 	const result = {
@@ -1009,6 +956,9 @@ async function drainSpool(url, send, options = {}) {
 		remaining: 0
 	};
 	const paths = spoolPaths(url, options.dir);
+	const target = options.recovery ? spoolPaths(options.recovery.url, options.recovery.dir) : paths;
+	const sameFile = paths.file === target.file;
+	const migrating = options.replayRetained || options.recovery && url !== options.recovery.url;
 	if (!existsSync(paths.dir)) return {
 		...result,
 		skipped: "empty"
@@ -1016,47 +966,63 @@ async function drainSpool(url, send, options = {}) {
 	try {
 		ensureDir(paths.dir);
 	} catch {}
+	const deadline = Date.now() + Math.min(options.deadlineMs || DRAIN_SEND_WINDOW_MS, DRAIN_SEND_WINDOW_MS);
 	if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return {
 		...result,
 		skipped: "locked"
 	};
+	const ownsDrain = ownsFile(paths.drainLock, DRAIN_LOCK_STALE_MS);
 	try {
-		if (options.replayRetained) reconcileSent(url, null, {
+		if (options.replayRetained && !sameFile) reconcileSent(url, null, {
 			dir: paths.dir,
 			policy
 		});
-		else if (options.readCaptureStatus && policy.enabled && listSent(paths).length) {
-			const mark = parseSentMark((await options.readCaptureStatus())?.capture?.durability);
-			if (mark) reconcileSent(url, mark.bootId, {
+		else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && listSent(paths).length) {
+			const status = await options.readCaptureStatus?.();
+			if (!ownsDrain()) return {
+				...result,
+				skipped: "locked"
+			};
+			const mark = parseSentMark(status?.capture?.durability);
+			if (mark || options.replayRetained) reconcileSent(url, mark?.bootId ?? null, {
 				dir: paths.dir,
-				policy
+				policy,
+				now: options.releaseOnlyThrough,
+				releaseOnly: options.releaseOnlyThrough !== void 0
 			});
 		}
-		const files = claimFiles(paths);
+		const files = claimFiles(paths, sameFile && options.replayRetained);
 		if (files.length === 0) return {
 			...result,
 			skipped: "empty"
 		};
 		const records = [];
-		const read = [];
+		const read = /* @__PURE__ */ new Map();
 		for (const file of files) try {
-			const parsed = parseLines(readFileSync(file, "utf-8"));
-			records.push(...parsed.records);
+			const valid = ownsFile(file);
+			const parsed = parseLines(readFileSync(file, "utf-8"), (rec, bytes) => records.push({
+				rec,
+				bytes,
+				valid
+			}));
 			result.corrupt += parsed.corrupt;
-			read.push(file);
+			read.set(file, valid);
 		} catch {
 			result.unreadable++;
 		}
 		result.claimed = records.length;
-		drainingClaims.set(paths.file, new Set(read));
+		const changedClaim = () => ({
+			...result,
+			remaining: records.length,
+			error: "Capture spool claim changed during drain."
+		});
 		const seen = /* @__PURE__ */ new Set();
 		const now = Date.now();
-		const deadline = options.deadlineMs ? now + options.deadlineMs : Number.POSITIVE_INFINITY;
 		const maxRecords = options.maxRecords ?? Number.POSITIVE_INFINITY;
 		const leftover = [];
 		let stopped = false;
 		let processed = 0;
-		for (const rec of records) {
+		for (const { rec, bytes, valid } of records) {
 			if (seen.has(rec.eventId)) {
 				result.duplicates++;
 				continue;
@@ -1066,16 +1032,35 @@ async function drainSpool(url, send, options = {}) {
 				result.expired++;
 				continue;
 			}
-			if (stopped || processed >= maxRecords || Date.now() > deadline) {
+			if (stopped || processed >= maxRecords || Date.now() >= deadline) {
 				leftover.push(rec);
 				continue;
 			}
+			if (!ownsDrain() || !valid()) return changedClaim();
 			let outcome;
 			try {
-				if (policy.enabled && !recoveryCopy(rec.eventId, rec.body, now, policy.maxRecordBytes)) outcome = "deferred";
+				const replacement = {
+					bytes: sameFile ? Math.min(bytes, MAX_RECORD_BYTES) : 0,
+					valid: () => ownsDrain() && valid()
+				};
+				let limit = policy.maxRecordBytes;
+				if (!sameFile) limit = Math.min(limit, policy.maxBytes - heldBytes(target));
+				else if (migrating) limit = Math.min(limit, replacement.bytes);
+				else limit = Math.max(limit, replacement.bytes);
+				const hold = rec.reason === "held" || sameFile && bytes > policy.maxRecordBytes;
+				const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay");
+				if (policy.enabled && !copy) outcome = "deferred";
 				else {
 					processed++;
-					outcome = await send(rec);
+					const sent = await send(rec);
+					outcome = typeof sent === "string" ? sent : sent.outcome;
+					if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
+						const writePolicy = sameFile && migrating ? {
+							...policy,
+							maxRecordBytes: limit
+						} : policy;
+						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, Date.now(), replacement) !== "retained") outcome = "deferred";
+					}
 				}
 			} catch (err) {
 				outcome = "retry";
@@ -1096,10 +1081,15 @@ async function drainSpool(url, send, options = {}) {
 			}
 		}
 		result.remaining = leftover.length;
-		withLock(paths.lock, (locked) => locked ? requeueLocked(paths, leftover) : requeueUnlocked(paths, leftover), 2e3);
-		for (const file of read) try {
-			unlinkSync(file);
-		} catch {}
+		if (!withLock(paths.lock, (locked) => {
+			if (!ownsDrain() || [...read.values()].some((valid) => !valid())) return false;
+			if (locked) requeueLocked(paths, leftover);
+			else requeueUnlocked(paths, leftover);
+			for (const file of read.keys()) try {
+				unlinkSync(file);
+			} catch {}
+			return true;
+		}, 2e3)) return changedClaim();
 		writeStats(paths, (s) => {
 			s.delivered += result.delivered;
 			s.duplicates += result.duplicates;
@@ -1116,9 +1106,87 @@ async function drainSpool(url, send, options = {}) {
 		});
 		return result;
 	} finally {
-		drainingClaims.delete(paths.file);
-		releaseLock(paths.drainLock);
+		if (ownsDrain()) releaseLock(paths.drainLock);
 	}
+}
+//#endregion
+//#region src/capture/client.ts
+const RECOVERY_WARNING = "AgentMemory acknowledged the capture but could not save its recovery copy. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.";
+//#endregion
+//#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+const HOST_ID_FIELDS = [
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+];
+const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
+const HOST_TIME_FIELDS = [
+	"timestamp",
+	"ts",
+	"created_at",
+	"createdAt",
+	"event_time"
+];
+function stableStringify(value) {
+	if (value === void 0) return "null";
+	if (value === null || typeof value !== "object") {
+		const encoded = JSON.stringify(value);
+		return encoded === void 0 ? "null" : encoded;
+	}
+	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+	const obj = value;
+	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+function hostScalar(host, fields) {
+	for (const field of fields) {
+		const v = host[field];
+		if (typeof v === "string" && v.trim()) return v.trim();
+		if (typeof v === "number" && Number.isFinite(v)) return String(v);
+	}
+}
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+function promptText(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
+function hasHostIdentity(host) {
+	const source = host && typeof host === "object" ? host : {};
+	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
+}
+function deriveEventId(hookType, sessionId, host, content) {
+	const source = host && typeof host === "object" ? host : {};
+	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
+	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
+	if (hostId) return `evh_${digest([
+		"host",
+		sessionId,
+		hookType,
+		hostId
+	])}`;
+	if (promptId) return `evm_${digest([
+		"prompt",
+		sessionId,
+		promptId,
+		promptText(source)
+	])}`;
+	return `evc_${digest([
+		"content",
+		sessionId,
+		hookType,
+		hostScalar(source, HOST_TIME_FIELDS) ?? "",
+		stableStringify(content)
+	])}`;
 }
 //#endregion
 //#region src/hooks/_capture.ts
@@ -1165,9 +1233,18 @@ async function post(body, timeoutMs) {
 		status: res.status
 	};
 }
-function keepUntilDurable(eventId, body, mark) {
-	const { requeued } = reconcileSent(REST_URL, mark.bootId);
-	retainSent(REST_URL, eventId, body, mark);
+let warnedRecovery = false;
+function keepUntilDurable(eventId, body, mark, deadline) {
+	const policy = spoolPolicy();
+	if (!policy.enabled) return 0;
+	const { requeued } = reconcileSent(REST_URL, mark.bootId, { policy });
+	const save = () => retainSentOutcome(REST_URL, eventId, body, mark, { policy });
+	let saved = save();
+	if (saved === "failed" && Date.now() < deadline) saved = save();
+	if (saved !== "retained" && !warnedRecovery) {
+		warnedRecovery = true;
+		process.stderr.write(`[agentmemory] ${RECOVERY_WARNING}\n`);
+	}
 	return requeued;
 }
 function startDrainChild() {
@@ -1194,33 +1271,30 @@ async function captureObservation(body, timeoutMs) {
 		...body,
 		eventId
 	};
-	let reason;
+	const queue = (reason) => appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+	const deadline = Date.now() + timeoutMs;
+	let result;
 	try {
-		const { outcome, mark, status } = await post(payload, timeoutMs);
-		if (outcome !== "retry") {
-			if ((mark ? keepUntilDurable(eventId, payload, mark) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
-			return outcome;
-		}
-		reason = status >= 500 ? "server-error" : `http-${status}`;
+		result = await post(payload, timeoutMs);
 	} catch (err) {
 		const name = err instanceof Error ? err.name : "";
-		reason = name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable";
+		return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");
 	}
-	return appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+	const { outcome, mark, status } = result;
+	if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
+	if ((mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
+	return outcome;
 }
 function isDrainChild() {
 	return process.env[DRAIN_CHILD_ENV] === "1";
 }
 async function runDrainChild() {
-	for (const dir of spoolReadDirs()) await drainSpool(REST_URL, async (record) => {
-		const { outcome, mark } = await post({
-			...record.body,
-			eventId: record.eventId
-		}, DRAIN_REQUEST_TIMEOUT_MS);
-		if (mark && retainSentOutcome(REST_URL, record.eventId, record.body, mark) === "failed") return "retry";
-		return outcome;
-	}, {
+	for (const dir of spoolReadDirs()) await drainSpool(REST_URL, (record) => post({
+		...record.body,
+		eventId: record.eventId
+	}, DRAIN_REQUEST_TIMEOUT_MS), {
 		dir,
+		recovery: { url: REST_URL },
 		maxRecords: DRAIN_MAX_RECORDS,
 		deadlineMs: DRAIN_DEADLINE_MS
 	}).catch(() => void 0);

@@ -176,6 +176,7 @@ export const AGENTS: Agent[] = [
   { name: "Claude Desktop", logo: "https://github.com/anthropics.png", href: "https://claude.ai/download", support: "mcp", detail: "Merge this MCP entry into claude_desktop_config.json, then fully quit and reopen Claude Desktop." },
   { name: "Warp", logo: "https://svgl.app/library/warp.svg", href: "https://www.warp.dev", support: "mcp", detail: "Register the MCP server in ~/.warp/.mcp.json. Open a new Warp agent session to use the tools.", connect: "warp" },
   { name: "Zed", logo: "https://svgl.app/library/zed-logo.svg", href: "https://zed.dev", support: "mcp", detail: "Add AgentMemory under context_servers in Zed settings.json. The connector preserves other context servers.", connect: "zed" },
+  { name: "T3 Code", logo: "https://github.com/pingdotgg.png", href: "https://t3.codes/docs/tools", support: "mcp", detail: "Add AgentMemory to the MCP servers T3 Code gives the agents it runs, then start a new thread. Connect each agent as well for automatic capture.", connect: "t3code" },
   { name: "Cline", logo: "https://github.com/cline.png", href: "https://github.com/cline/cline", support: "mcp", detail: "Configure Cline CLI through cline_mcp_settings.json. For the editor extension, use Cline’s MCP Servers settings instead.", connect: "cline" },
   { name: "Continue", logo: "https://github.com/continuedev.png", href: "https://continue.dev", support: "mcp", detail: "Connect Continue via ~/.continue/config.yaml. If the file already exists, merge the block printed by the connector.", connect: "continue" },
   { name: "Droid", logo: "https://github.com/Factory-AI.png", href: "https://docs.factory.ai/cli", support: "plugin", detail: "Configure MCP in ~/.factory/mcp.json. Add --with-hooks for capture and check /mcp inside Droid.", connect: "droid" },
@@ -354,7 +355,7 @@ export const FAQ = [
   },
   {
     q: "Can I import history from another agent?",
-    a: "Yes. Connecting an agent leaves its past chats in place. With a source build, preview a local file using agentmemory import json memories.json --dry-run. You can also bring in notes, your messages from supported conversations or Entire checkpoints. Review the filtered text before saving. For Claude Code session playback, use Import past transcripts in Replay.",
+    a: "Yes. Connecting an agent leaves its past chats in place. From AgentMemory 0.9.39, you can import notes, memory exports, your messages from supported conversations or Entire checkpoints. Preview a local file with agentmemory import json memories.json --dry-run. Review the filtered text before saving. For Claude Code session playback, use Import past transcripts in Replay.",
     guides: [
       { label: "File import guide", href: src.importGuide },
       { label: "Entire checkpoints", href: src.entire },
