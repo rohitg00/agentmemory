@@ -22,11 +22,10 @@ import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
-import { imageRefsOf, incrementImageRef } from "./image-refs.js";
+import { imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
@@ -102,13 +101,10 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows): Promise<void> 
 // could delete them, and their saved vectors make them searchable. Counting comes
 // before the record is written, so an interrupted merge can only count too much.
 async function claimImages(kv: StateKV, scope: string, record: Memory | CompressedObservation, vectors: Record<string, unknown>): Promise<void> {
-  const images = [...imageRefsOf(record)].filter((ref) => isManagedImagePath(ref) && existsSync(ref));
-  if (images.length === 0) return;
+  const images = imageRefsOf(record);
+  if (images.size === 0) return;
   const counted = imageRefsOf(await kv.get<Memory | CompressedObservation>(scope, record.id));
-  for (const ref of images) {
-    if (!counted.has(ref)) await incrementImageRef(kv, ref);
-    if (vectors[ref] && !await kv.get(KV.imageEmbeddings, ref)) await kv.set(KV.imageEmbeddings, ref, vectors[ref]);
-  }
+  for (const ref of images) await restoreImageRef(kv, ref, { count: !counted.has(ref), vector: vectors[ref] });
 }
 
 function archiveCounts(archive: SnapshotArchive): Record<string, number> {

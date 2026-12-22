@@ -1,7 +1,8 @@
+import { existsSync } from "node:fs";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
-import { deleteImage, touchImage } from "../utils/image-store.js";
+import { deleteImage, isManagedImagePath, touchImage } from "../utils/image-store.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
 
@@ -15,11 +16,31 @@ export async function getImageRefCount(kv: StateKV, filePath: string): Promise<n
   return count ? Number(count) : 0;
 }
 
+async function addImageRef(kv: StateKV, filePath: string): Promise<void> {
+  const current = await getImageRefCount(kv, filePath);
+  await kv.set(KV.imageRefs, filePath, current + 1);
+  await touchImage(filePath);
+}
+
 export async function incrementImageRef(kv: StateKV, filePath: string): Promise<void> {
+  return withKeyedLock(`imgRef:${filePath}`, () => addImageRef(kv, filePath));
+}
+
+/**
+ * Makes the image of a restored record usable again: counts the record if `count`
+ * is set, and puts a saved vector back unless the image has one. The quota cleanup
+ * deletes files under the same lock, so a file seen here stays.
+ */
+export async function restoreImageRef(
+  kv: StateKV,
+  filePath: string,
+  { count, vector }: { count: boolean; vector?: unknown },
+): Promise<void> {
+  if (!isManagedImagePath(filePath)) return;
   return withKeyedLock(`imgRef:${filePath}`, async () => {
-    const current = await getImageRefCount(kv, filePath);
-    await kv.set(KV.imageRefs, filePath, current + 1);
-    await touchImage(filePath);
+    if (!existsSync(filePath)) return;
+    if (count) await addImageRef(kv, filePath);
+    if (vector && !await kv.get(KV.imageEmbeddings, filePath)) await kv.set(KV.imageEmbeddings, filePath, vector);
   });
 }
 

@@ -1,6 +1,6 @@
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
@@ -442,6 +442,27 @@ describe("Git snapshot ingestion", () => {
         expect(await r.call("mem::vision-search", { queryImageRef: lost })).toMatchObject({ success: true });
         expect(await Promise.all([lost, shared, gone].map((ref) => r.kv.get(KV.imageRefs, ref)))).toEqual([1, 2, null]);
       }
+    });
+
+    it("leaves out an image that the quota cleanup deletes during the merge", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      registerVisionSearchFunctions(r.sdk as never, r.kv, clip as never);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const { filePath } = await saveImageToDisk(Buffer.from("evicted").toString("base64"));
+      await r.kv.set(KV.observations("session"), "obs-image", { ...observation("obs-image", "image"), imageRef: filePath });
+      await incrementImageRef(r.kv, filePath);
+      await r.call("mem::vision-embed", { imageRef: filePath, sessionId: "session", observationId: "obs-image" });
+      const { previousCommit } = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+
+      r.intercept(async (id, payload) => {
+        if (id === "state::get" && payload.key === "obs-image") rmSync(filePath, { force: true });
+      });
+      expect(await r.call("mem::snapshot-restore", { commitHash: previousCommit })).toMatchObject({ success: true });
+      r.intercept();
+      expect(existsSync(filePath)).toBe(false);
+      expect(await r.kv.get(KV.imageRefs, filePath)).toBeNull();
+      expect((await r.call("mem::vision-search", { queryText: "x" })).results).toEqual([]);
     });
 
     it("refuses a snapshot that lost some of its keyed records", async () => {
