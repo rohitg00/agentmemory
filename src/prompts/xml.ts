@@ -65,11 +65,13 @@ function tagsIn(text: string): Tag[] {
 // the answer:" or a heading "Final answer", starts the answer over.
 const NUMBERED = /^[-*#\s]*(?!(?:draft|attempt|version|revision|take|try|option)\b)(?:[a-z]+ )?[[(#]?\d/i;
 const HEADING = /^(?:`{3}[\w-]*|<[^>]*>|-{3,}|(?:#{1,6}\s|\*\*).*)$/;
-const ANNOUNCEMENT = /^(?!`{3})\W*(?:(?:the|my|here|is|final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt|xml|json|format|block|below|only|\d+)\b\W*)+$/i;
+const ANNOUNCEMENT_SIGNAL = /\b(?:final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt)\b/i;
+const ANNOUNCEMENT = /^(?!`{3}|<)\W*(?:(?:the|my|here|is|final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt|xml|json|format|block|below|only|\d+)\b\W*)+$/i;
+const XML_TAG_START = /<(?:[a-zA-Z_][a-zA-Z0-9_-]*(?:[\s/>]|$)|\/|!|$)/;
 
 function startsOver(between: string): boolean {
   return between.split("\n").map((line) => line.trim())
-    .some((line) => line !== "" && !NUMBERED.test(line) && (!HEADING.test(line) || ANNOUNCEMENT.test(line)));
+    .some((line) => line !== "" && !NUMBERED.test(line) && (!HEADING.test(line) || (ANNOUNCEMENT.test(line) && ANNOUNCEMENT_SIGNAL.test(line))));
 }
 
 export interface AnswerBlock {
@@ -96,13 +98,23 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
   // Tags before this one belong to a child element or to the reasoning.
   let skipTo = 0;
   const tags = tagsIn(response);
-  const first = tags.find(({ name }) => wrappers.includes(name));
-  const startsWithAnswer = first !== undefined && !response.slice(0, first.from).trim();
+  let prefixEnd = 0;
+  for (const tag of tags) {
+    if (tag.from < prefixEnd) continue;
+    if (response.slice(prefixEnd, tag.from).trim()) break;
+    if (!tag.closing && REASONING_TAG.test(tag.name) && tag.closer) {
+      prefixEnd = tag.closer.to;
+      continue;
+    }
+    break;
+  }
+  const first = tags.find(({ name, from }) => from >= prefixEnd && wrappers.includes(name));
+  const startsWithAnswer = first !== undefined && !response.slice(prefixEnd, first.from).trim();
   const close = (to: number, complete: boolean) => {
     if (!open) return;
     const content = open.kept + response.slice(open.start, to);
     // One that was cut off is empty or holds at least the start of a tag.
-    if (complete || !content.trim() || content.includes("<")) blocks.push({ name: open.name, content, complete });
+    if (complete || !content.trim() || XML_TAG_START.test(content)) blocks.push({ name: open.name, content, complete });
     else if (blocks.length === 0) blocks = replaced;
     replaced = [];
     open = undefined;
@@ -130,7 +142,7 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
       skipTo = closer.to;
       if (open) open = { name: open.name, kept: open.kept + response.slice(open.start, from), start: closer.to };
       else if (!response.slice(end, from).trim()) end = closer.to;
-    } else if (!startsWithAnswer || response.slice(to).trim()) {
+    } else if (!startsWithAnswer || open || blocks.length === 0 || response.slice(to).trim()) {
       // Only the end of the reasoning arrived, so what came before was part of it. The
       // block goes on if no other one opens. A stray tag after a bare answer is ignored.
       blocks = [];

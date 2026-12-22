@@ -67,15 +67,17 @@ describe("an answer whose text names its own format", () => {
     ["labels", "Observation 1:\n<facts>a</facts>\nObservation 2: edits\n<facts>b</facts>"],
     ["fences", "```xml\n<facts>a</facts>\n```\n\n```xml\n<facts>b</facts>\n```"],
     ["outer tags", "<graph>\n<facts>a</facts>\n</graph>\n<graph>\n<facts>b</facts>\n</graph>"],
+    ["outer result tags", "<result>\n<facts>a</facts>\n</result>\n<result>\n<facts>b</facts>\n</result>"],
     ["reasoning", "<facts>a</facts>\n<think>next</think>\n<facts>b</facts>"],
     ["the prompt's own labels", "[1] Type: file_edit\n<facts>a</facts>\n[2] Type: file_edit\n<facts>b</facts>"],
     ["labels with a note", "Observation 1 (final)\n<facts>a</facts>\n- Observation 2 - the answer page\n<facts>b</facts>"],
     ["topic headings", "## Example tests\n<facts>a</facts>\n## Draft mode\n<facts>b</facts>"],
+    ["format topic headings", "## XML\n<facts>a</facts>\n## JSON\n<facts>b</facts>"],
   ])("joins blocks that %s separate", (_name, response) => {
     expect(answerText(response, "facts").split("\n")).toEqual(["a", "b"]);
   });
 
-  it.each(["**Final answer**", "### Final answer (XML)", "## Output", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:"])("starts over after %j", (line) => {
+  it.each(["**Final answer**", "### Final answer (XML)", "## Final XML", "## Output", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:"])("starts over after %j", (line) => {
     expect(answerText(`<facts>a</facts>\n${line}\n<facts>b</facts>`, "facts")).toBe("b");
   });
 
@@ -93,6 +95,16 @@ describe("an answer whose text names its own format", () => {
 
   it("takes nothing from reasoning that no answer follows", () => {
     expect(answerBlocks("Maybe this: <facts><fact>draft</fact></facts></think>\n", "facts")).toEqual([]);
+    expect(answerBlocks("<think>plan</think> Maybe: <facts><fact>draft</fact></facts></think>\n", "facts")).toEqual([]);
+  });
+
+  it("keeps a complete answer after matched reasoning when a duplicate closing reasoning tag trails", () => {
+    expect(
+      answerText('<think>Planning</think><entities><entity type="library" name="JSON5"/></entities></think>', "entities"),
+    ).toBe('<entity type="library" name="JSON5"/>');
+    expect(
+      answerText('<think><entities><entity name="draft"/></entities></think>\n<entities><entity name="real"/></entities>\n</think>', "entities"),
+    ).toBe('<entity name="real"/>');
   });
 
   it("reads an answer that the token limit cut off", () => {
@@ -100,7 +112,11 @@ describe("an answer whose text names its own format", () => {
   });
 
   it.each([
-    "The <facts> block above is complete.", "Both <facts> and <entities> are done.", "</think>",
+    "The <facts> block above is complete.",
+    "Both <facts> and <entities> are done.",
+    "The <facts> block only includes files < 1 KB.",
+    "The <facts> block has count <10.",
+    "</think>",
   ])("keeps the answer when %j follows it", (after) => {
     expect(answerText(`<facts><fact>real</fact></facts>\n${after}`, "facts", "entities")).toBe("<fact>real</fact>");
   });
