@@ -394,10 +394,11 @@ describe("durable capture", () => {
     const { capture, controller } = await boot(kv, { restPort: 4811 });
     await capture(payload("arrived"), "evc_000000000017");
     appendSpool("http://127.0.0.1:4811", "evc_000000000017", payload("arrived"), "timeout", { dir });
-    appendSpool("http://127.0.0.1:4811", "evc_000000000018", payload("offline"), "unreachable", { dir });
+    appendSpool("http://127.0.0.1:4811", "evc_000000000018", { ...payload("offline"), agentId: "alice" }, "unreachable", { dir });
     const results = await controller.drainLocalSpool();
     expect(results[0]).toMatchObject({ claimed: 2, delivered: 1, duplicates: 1, remaining: 0 });
     expect(observations(kv)).toHaveLength(2);
+    expect(observations(kv)[1]).toMatchObject({ agentId: "alice" });
     const status = await controller.status();
     expect(status.spool[0]).toMatchObject({ records: 0 });
     expect(status.lastBootDrain).toMatchObject({ delivered: 1, duplicates: 1 });

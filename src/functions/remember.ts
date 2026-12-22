@@ -281,7 +281,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       };
 
       const cleanupFailures: Array<{ id: string; error: string }> = [];
-      const cleanup = async (id: string, steps: () => Promise<void>) => {
+      const cleanup = async (id: string, steps: () => Promise<void>, error = "cleanup_failed") => {
         try {
           await steps();
         } catch (err) {
@@ -289,7 +289,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             id,
             error: err instanceof Error ? err.message : String(err),
           });
-          cleanupFailures.push({ id, error: "cleanup_failed" });
+          cleanupFailures.push({ id, error });
         }
       };
 
@@ -391,8 +391,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await attempt(sessionId, async () => {
             const session = await kv.get<Session>(KV.sessions, sessionId);
             if (!session) return false;
-            await kv.delete(KV.sessions, sessionId);
+            // The session goes last, because a retry finds the rest through it.
             await kv.delete(KV.summaryRepairs, sessionId);
+            await kv.delete(KV.graphCoverage, sessionId);
+            await kv.delete(KV.sessions, sessionId);
             await removeSessionFromProjectIndex(
               kv,
               session.project,
@@ -414,35 +416,41 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         });
       }
 
+      // The records are gone by now, so a failure here must not hide what was deleted.
+      const target = data.sessionId ?? data.memoryId ?? "";
       if (deletedObservationIds.length > 0) {
-        await deleteFacetsForTargets(kv, deletedObservationIds, {
-          targetTypes: ["memory", "observation"],
+        await cleanup(target, async () => {
+          await deleteFacetsForTargets(kv, deletedObservationIds, {
+            targetTypes: ["memory", "observation"],
+          });
         });
       }
 
-      if (deleted > 0 || indexCleaned) await flushIndexSave();
+      if (deleted > 0 || indexCleaned) await cleanup(target, flushIndexSave);
 
       if (deleted > 0 || failures.length > 0) {
-        await recordAudit(
-          kv,
-          "forget",
-          "mem::forget",
-          [...deletedMemoryIds, ...deletedObservationIds],
-          {
-            sessionId: data.sessionId,
-            deleted,
-            memoriesDeleted: deletedMemoryIds.length,
-            observationsDeleted: deletedObservationIds.length,
-            sessionDeleted: deletedSession,
-            summaryDeleted: deletedSummary,
-            notFound: notFound.length,
-            failed: failures.length,
-            failures: failures.length > 0 ? failures : undefined,
-            cleanupFailed: cleanupFailures.length,
-            cleanupFailures: cleanupFailures.length > 0 ? cleanupFailures : undefined,
-            reason: "user-initiated forget",
-          },
-        );
+        await cleanup(target, async () => {
+          await recordAudit(
+            kv,
+            "forget",
+            "mem::forget",
+            [...deletedMemoryIds, ...deletedObservationIds],
+            {
+              sessionId: data.sessionId,
+              deleted,
+              memoriesDeleted: deletedMemoryIds.length,
+              observationsDeleted: deletedObservationIds.length,
+              sessionDeleted: deletedSession,
+              summaryDeleted: deletedSummary,
+              notFound: notFound.length,
+              failed: failures.length,
+              failures: failures.length > 0 ? failures : undefined,
+              cleanupFailed: cleanupFailures.length,
+              cleanupFailures: cleanupFailures.length > 0 ? cleanupFailures : undefined,
+              reason: "user-initiated forget",
+            },
+          );
+        }, "audit_failed");
       }
 
       logger.info("Memory forgotten", {

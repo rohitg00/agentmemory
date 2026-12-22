@@ -629,7 +629,11 @@ function spoolPayload(body: Record<string, unknown>): HookPayload | null {
   const cwd = str(body["cwd"]);
   const timestamp = str(body["timestamp"]);
   if (!hookType || !sessionId || !project || !cwd || !timestamp) return null;
-  return { hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"] };
+  const agentId = str(body["agentId"])?.trim().slice(0, 128);
+  return {
+    hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"],
+    ...(agentId ? { agentId } : {}),
+  };
 }
 
 function previewPayload(payload: HookPayload | undefined): string {

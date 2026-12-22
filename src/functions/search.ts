@@ -88,6 +88,17 @@ let vectorBackfillReason: string | null = null
 export function getVectorBackfillReason(): string | null {
   return vectorBackfillReason
 }
+let vectorsOffReason: string | null = null
+export function getVectorsOffReason(): string | null {
+  return vectorsOffReason
+}
+// Runs like a server without an embedding provider: search uses keywords and the
+// saved vectors stay untouched. Deletions are journaled for when they return.
+export function turnVectorsOff(reason: string): void {
+  vectorsOffReason = reason
+  setVectorIndex(null)
+  setEmbeddingProvider(null)
+}
 export function setVectorBackfillState(state: VectorBackfillState, reason?: string): void {
   vectorBackfillState = state
   vectorBackfillReason = state === "paused" ? reason ?? null : null

@@ -313,6 +313,24 @@ describe("evaluateStatus", () => {
     expect(building.status).toBe("error");
   });
 
+  it("warns about any scope that nears the size the state worker can save", () => {
+    const { problems } = evaluateStatus(inputs({ largeScopes: [
+      { scope: "mem:graph:edges", bytes: 1_070_000_000 },
+      { scope: "mem:insights", bytes: 600 * 1024 * 1024 },
+    ] }));
+    expect(problems.filter(({ code }) => code === "state-scope-limit")).toMatchObject([
+      { level: "error", message: expect.stringContaining("mem:graph:edges") },
+      { level: "warn", message: expect.stringContaining("600 MiB"), fix: expect.stringContaining("trims oversized insight records") },
+    ]);
+  });
+
+  it("says that vector search is off when the saved vectors do not fit the model", () => {
+    const { problems } = evaluateStatus(inputs({ vectorsOffReason: "19 of 19 saved vectors do not fit." }));
+    expect(problems.find(({ code }) => code === "vector-width-mismatch")).toMatchObject({
+      level: "warn", message: expect.stringContaining("19 of 19"), fix: expect.stringContaining("AGENTMEMORY_DROP_STALE_INDEX=true"),
+    });
+  });
+
   it("does not recommend legacy snapshot scans for an index-backed graph", () => {
     const report = evaluateStatus(inputs({ graph: { fromIndex: true, totalNodes: 12, totalEdges: 2, updatedAt: "2020-01-01T00:00:00Z" }, graphIndex: { state: "ready", ready: true, coverage: "complete" } }));
     expect(report.problems).toEqual([]);
@@ -610,7 +628,7 @@ describe("status wiring", () => {
 
   it("time-boxes every status probe so a slow store cannot hang the page", () => {
     const reporter = api.slice(api.indexOf("export function createStatusReporter"), api.indexOf("export function createConsolidationStatusReader"));
-    expect(reporter.match(/valueWithin\(/g)?.length).toBe(7);
+    expect(reporter.match(/valueWithin\(/g)?.length).toBe(8);
     expect(reporter).toContain("valueWithin(getGraphIndexMigrationStatus(kv), STATUS_CHECK_TIMEOUT_MS)");
     expect(reporter).toMatch(/valueWithin\(scan\.run\(\), STATUS_CHECK_TIMEOUT_MS\)/);
     expect(api).toMatch(/run: singleFlight\(async \(\) => \{\s*const value = await findUnindexedObservations\(kv\);/);

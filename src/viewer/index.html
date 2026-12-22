@@ -2832,12 +2832,12 @@
       }
     }
     async function apiGet(path) { return api(path); }
-    async function apiPost(path, body) {
-      return api(path, {
+    async function apiPost(path, body, opts) {
+      return api(path, Object.assign({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body || {})
-      });
+      }, opts || {}));
     }
     async function apiDelete(path, body) {
       return api(path, {
@@ -4987,7 +4987,7 @@
           what: 'A map of the files, functions, concepts, errors and decisions agents worked with, and how they relate. Each node links back to the observations and sessions it came from.',
           why: (store.counts && store.counts.sessions ? 'Nodes are added when a session ends: its observations are scanned for files and concepts. None of the ' + fmtNum(store.counts.sessions) + ' sessions has produced any yet. ' : 'No session has ended yet, and nothing was imported. ') + esc(graphLlmNote()),
           steps: [
-            { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on):', cmd: curlPost('graph/build', {}) },
+            { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on). While the answer has truncated: true, send the command again with its cursor:', cmd: curlPost('graph/build', {}) },
             { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo' }) },
             { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
@@ -5538,20 +5538,41 @@
     async function rebuildGraph() {
       if (graphRebuilding) return;
       var ok = window.confirm(
-        'Rebuild the knowledge graph from every stored observation?\n\n' +
-        'This replays the whole corpus and can take several minutes on a large store. ' +
+        'Build the knowledge graph from every observation that is not in it yet?\n\n' +
+        'This can take several minutes on a large store. ' +
         'With LLM extraction on it also spends provider tokens.'
       );
       if (!ok) return;
       graphRebuilding = true;
       var g = state.graph;
-      g.rebuildResult = 'Rebuilding from stored observations…';
+      g.rebuildResult = 'Building from stored observations…';
       renderGraphOverview();
+      var nodes = 0, edges = 0, busy = 0, llmFailed = false, cursor, result;
       try {
-        var result = await apiPost('graph/build', {});
-        g.rebuildResult = result && result.success
-          ? 'Rebuilt from ' + (result.sessions || 0) + ' sessions: ' + (result.nodes || 0) + ' nodes and ' + (result.edges || 0) + ' relations extracted. New ones arrive on the SSE feed.'
-          : 'The rebuild failed. Check the server log.';
+        // The server works for a limited time per call and continues where it stopped.
+        // Short calls keep the number of sessions left up to date.
+        do {
+          result = await apiPost('graph/build', Object.assign({ timeBudgetMs: 15000 }, cursor ? { cursor: cursor } : {}), { readErrorBody: true });
+          if (!result || !result.success) break;
+          nodes += result.nodes || 0;
+          edges += result.edges || 0;
+          busy += result.busySessions || 0;
+          llmFailed = llmFailed || !!result.llmFailed;
+          cursor = result.cursor;
+          if (result.truncated) {
+            g.rebuildResult = 'Building: ' + result.remainingSessions + ' of ' + result.sessions + ' sessions left…';
+            renderGraphOverview();
+          }
+        } while (result.truncated);
+        if (result && result.busy) {
+          g.rebuildResult = 'Another build is running on the server. Start this one again when it has finished.';
+        } else if (!result || !result.success) {
+          g.rebuildResult = 'The build stopped early. Check the server log, then start it again to continue.';
+        } else {
+          g.rebuildResult = 'Built from ' + (result.sessions || 0) + ' sessions: ' + nodes + ' nodes and ' + edges + ' relations extracted.' +
+            (busy ? ' ' + busy + ' sessions were already being extracted. Build again later to check them.' : '') +
+            (llmFailed ? ' Some LLM calls failed, so those observations have file and concept links only. Check the server log.' : '');
+        }
       } finally {
         graphRebuilding = false;
         renderGraphView();

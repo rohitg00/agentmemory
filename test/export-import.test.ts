@@ -524,6 +524,7 @@ describe("Export/Import Functions", () => {
 
   it("import with replace strategy clears existing data first", async () => {
     await kv.set(KV.summaryRepairs, testSession.id, { sessionId: testSession.id, token: "old-repair", dueAt: 0, attempts: 0 });
+    await kv.set(KV.graphCoverage, testSession.id, { sessionId: testSession.id, observations: {}, updatedAt: "" });
     const newSession: Session = {
       id: "ses_new",
       project: "new-project",
@@ -552,6 +553,7 @@ describe("Export/Import Functions", () => {
     const oldSession = await kv.get("mem:sessions", "ses_1");
     expect(oldSession).toBeNull();
     expect(await kv.get(KV.summaryRepairs, testSession.id)).toBeNull();
+    expect(await kv.get(KV.graphCoverage, testSession.id)).toBeNull();
   });
 
   it.each([
