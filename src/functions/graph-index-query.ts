@@ -175,11 +175,13 @@ async function readRanking(reader: GraphIndexReader): Promise<GraphSnapshot | nu
         !Number.isSafeInteger(snap.topDegrees[n.id]) || snap.topDegrees[n.id]! < 0) return null;
     seen.add(n.id);
   }
-  if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false || e.sourceNodeId === e.targetNodeId)) return null;
+  if (snap.topEdges.some(e => !e || !e.id || e.stale || e.isLatest === false)) return null;
   const topEdges = snap.topEdges.filter(e => seen.has(e.sourceNodeId) && seen.has(e.targetNodeId));
   if (topEdges.length > totalEdges || (seen.size === totalNodes && topEdges.length !== totalEdges)) return null;
   const topNodes = [...snap.topNodes].sort((a, b) => snap.topDegrees[b.id]! - snap.topDegrees[a.id]!);
-  return { ...snap, topNodes, topEdges };
+  // Older extractions stored links from a node to itself. They count toward the
+  // totals checked above but are never shown.
+  return { ...snap, topNodes, topEdges: topEdges.filter(e => e.sourceNodeId !== e.targetNodeId) };
 }
 
 function rankedPage(snap: GraphSnapshot, offset: number, limit: number): GraphQueryResult {

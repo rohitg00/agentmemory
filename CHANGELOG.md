@@ -11,8 +11,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `@agentmemory/convex` is a Convex component that gives a Convex app long-term memory on your own agentmemory server. `add` runs in a mutation and is delivered in the background, a reactive query shows whether each memory is saved, and search runs from an action. It signs in with a workspace token, so the app never holds the server secret. See the [Convex guide](integrations/convex/).
 - `agentmemory connect t3code` adds agentmemory to the MCP servers that T3 Code gives the agents it runs: Claude, Codex, Grok Build, OpenCode and ACP agents. It follows `T3CODE_HOME`, keeps every other setting, and recognizes its entry after T3 Code saves it in its own format. A server you switched off or set up yourself stays unchanged unless you pass `--force`. Each agent keeps its own connection for automatic capture.
 
+- `POST /agentmemory/snapshot/restore` accepts `"mode": "replace"`, which returns the whole store to a snapshot and first commits the state it replaces. Snapshots now hold every durable store. `merge` stays the default and says what it leaves in place. See [Git snapshots](docs/reliability/state-storage.md#git-snapshots) (#1190 reported by @Tomauskasz).
+- `AGENTMEMORY_COMPRESS_CONCURRENCY` limits how many observations live capture compresses at once. The default is 4 (#1603 reported by @herjarsa).
+- `agentmemory status` warns when a store file passes half of the 1 GiB that the state worker can save (#1548 reported by @7889545).
+
+### Changed
+
+- `POST /agentmemory/graph/build` works for up to 90 seconds per call, reports `truncated` and `remainingSessions`, and continues where it stopped on the next call. It skips observations that are already in the graph and answers 409 while another build runs. The viewer repeats the call until the build is done (#1339 reported by @sageri, #1127 reported by @deemaxx).
+- A provider call that gets a 429 is retried once, and only when the requested wait is five seconds or less. 408, 500, 502 and 504 are now retried once; 503 and 529 up to twice. Anthropic calls stop after 170 seconds, or after `AGENTMEMORY_LLM_TIMEOUT_MS` when it is set (#2035 reported by @7889545).
+- `POST /agentmemory/forget` rejects an empty or malformed `observationIds` list. An empty list used to delete the whole session.
+
 ### Fixed
 
+- A long session no longer goes to the graph model as one oversized prompt. Extraction sends batches of up to 25 observations and 24 KiB, sends each observation once, and reports `llm`, `llmFailed` and `failedBatches` when the model failed and only file and concept links were stored (#2037 reported by @7889545).
+- Rebuilding the graph snapshot has 60 seconds to read the graph instead of 6, and a link from a node to itself no longer turns off the ranked overview (#2036 reported by @VisionCrizzal).
+- Facts, procedures, insights, graph entities, skills and summaries are read from the model's answer only. A draft, an example or reasoning before the answer is no longer stored (#1271 reported by @Giperzvuk).
+- Observations keep the `agentId` sent with them, and capture hooks send the `AGENT_ID` of their own machine, so agents that share a remote server are told apart (#1159 reported by @benjaml4).
+- `memory_governance_delete` also deletes captured observations by their `obs_` IDs (#833 reported by @moo0oong).
+- After a change of embedding model, agentmemory starts with keyword and graph search and keeps the saved vectors, instead of refusing to start (#455 reported by @nickdesi).
+- Insight records written before their source lists were capped shrink automatically, and listing, searching and sweeping insights no longer load the whole collection at once (#1548 reported by @7889545).
+- Listing every session reads the summaries in one call (#1326 reported by @jensenxu3).
+- An API key with a pasted dash or quote is reported by header name and position instead of as a "ByteString" error (#637 reported by @zalkrifa).
+- Semantic consolidation writes its facts together instead of one after another (#655 reported by @ftr5672227).
 - A session started from T3 Code is named after the request you typed. The instructions T3 Code puts in front of a prompt no longer become the session's name or first prompt.
 
 ## [0.9.39] — 2026-12-20

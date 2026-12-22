@@ -35,26 +35,6 @@ describe("api::graph-build endpoint", () => {
       /api_path:\s*"\/agentmemory\/graph\/build",\s*http_method:\s*"POST"/,
     );
   });
-
-  it("iterates sessions and calls mem::graph-extract", () => {
-    expect(api).toMatch(/kv\.list<Session>\(KV\.sessions\)/);
-    expect(api).toMatch(/kv\.list<CompressedObservation>\(KV\.observations\(sid\)\)/);
-    expect(api).toMatch(
-      /sdk\.trigger\(\{\s*function_id:\s*"mem::graph-extract"/,
-    );
-  });
-
-  it("filters observations that have a title (compressed only)", () => {
-    expect(api).toMatch(/typeof o\.title === "string" && o\.title\.length > 0/);
-  });
-
-  it("respects batchSize override with a 100-item upper bound", () => {
-    expect(api).toMatch(/Math\.min\(100,\s*Number\(.*batchSize/);
-  });
-
-  it("response shape matches what the viewer expects (success + nodes)", () => {
-    expect(api).toMatch(/success:\s*true,\s*sessions:[\s\S]*?nodes:\s*totalNodes/);
-  });
 });
 
 describe("agentmemory status no longer depends on /export", () => {

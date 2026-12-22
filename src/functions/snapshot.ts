@@ -12,6 +12,9 @@ import type {
   GraphEdge,
   CompressedObservation,
   AccessLogExport,
+  ExportData,
+  ProjectProfile,
+  SessionSummary,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
@@ -20,11 +23,22 @@ import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
+import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
+
+// Version 1 archives, which have no schemaVersion, hold sessions, observations,
+// memories, access logs and the graph. Version 2 holds every durable store.
+const SNAPSHOT_SCHEMA_VERSION = 2;
+// Stores that exports do not carry, kept by key. The graph coverage record saves a
+// restored store from sending every observation to the model again.
+const KEYED_SCOPES = [KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.graphCoverage] as const;
+const ACTIVE_SESSION_MS = 10 * 60 * 1000;
+const SNAPSHOT_BUSY = "Snapshot already in progress";
+
 const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
 const execFileAsync = promisify(execFile);
@@ -45,6 +59,54 @@ async function ensureGitRepo(dir: string): Promise<void> {
   }
 }
 
+type KeyedRows = Record<string, Record<string, unknown>>;
+
+type SnapshotArchive = Partial<ExportData> & {
+  schemaVersion?: number;
+  counts?: Record<string, number>;
+  keyed?: KeyedRows;
+};
+
+async function readKeyedScopes(kv: StateKV): Promise<KeyedRows> {
+  const keyed: KeyedRows = {};
+  if (typeof kv.listKeys !== "function") return keyed;
+  for (const scope of KEYED_SCOPES) {
+    const keys = await kv.listKeys(scope);
+    const values = await kv.getMany(scope, keys);
+    keyed[scope] = Object.fromEntries(
+      keys.map((key, index) => [key, values[index]]).filter(([, value]) => value !== null),
+    );
+  }
+  return keyed;
+}
+
+async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows): Promise<void> {
+  for (const scope of KEYED_SCOPES) {
+    const rows = keyed[scope];
+    if (!rows) continue;
+    for (const key of await kv.listKeys(scope)) {
+      if (!Object.hasOwn(rows, key)) await kv.delete(scope, key);
+    }
+    for (const [key, value] of Object.entries(rows)) await kv.set(scope, key, value);
+  }
+}
+
+function archiveCounts(archive: SnapshotArchive): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const [name, value] of Object.entries(archive)) {
+    if (Array.isArray(value)) counts[name] = value.length;
+  }
+  counts.observations = Object.values(archive.observations ?? {}).reduce((sum, rows) => sum + rows.length, 0);
+  return counts;
+}
+
+const COUNTED_SCOPES: ReadonlyArray<readonly [string, string]> = [
+  ["sessions", KV.sessions],
+  ["memories", KV.memories],
+  ["summaries", KV.summaries],
+  ...EXPORT_COLLECTIONS,
+];
+
 export function registerSnapshotFunction(
   sdk: IIIClient,
   state: StateKV,
@@ -56,11 +118,11 @@ export function registerSnapshotFunction(
   // overlapping call is a no-op success; the winner captures current state.
   let snapshotInFlight = false;
 
-  sdk.registerFunction("mem::snapshot-create",
+  const createSnapshot =
     async (data?: { message?: string }) => {
       const kv = await pinGraphState(state);
       if (snapshotInFlight) {
-        return { success: true, message: "Snapshot already in progress" };
+        return { success: true, message: SNAPSHOT_BUSY };
       }
       snapshotInFlight = true;
 
@@ -82,20 +144,31 @@ export function registerSnapshotFunction(
           }
         }
 
-        const state = {
+        const archive = {
+          schemaVersion: SNAPSHOT_SCHEMA_VERSION,
           version: VERSION,
+          exportedAt: ts,
           timestamp: ts,
           sessions,
           memories,
+          summaries: await kv.list<SessionSummary>(KV.summaries),
+          profiles: await kv.list<ProjectProfile>(KV.profiles),
+          ...Object.fromEntries(await Promise.all(
+            EXPORT_COLLECTIONS
+              .filter(([name]) => name !== "graphNodes" && name !== "graphEdges")
+              .map(async ([name, scope]) => [name, await collectAll(kv, scope)] as const),
+          )),
           graphNodes,
           graphEdges,
           observations,
           accessLogs,
-        };
+          keyed: await readKeyedScopes(kv),
+        } as SnapshotArchive;
+        archive.counts = archiveCounts(archive);
 
         writeFileSync(
           join(snapshotDir, "state.json"),
-          JSON.stringify(state, null, 2),
+          JSON.stringify(archive, null, 2),
           "utf-8",
         );
 
@@ -146,8 +219,8 @@ export function registerSnapshotFunction(
       } finally {
         snapshotInFlight = false;
       }
-    },
-  );
+    };
+  sdk.registerFunction("mem::snapshot-create", createSnapshot);
 
   sdk.registerFunction("mem::snapshot-list",  async () => {
     try {
@@ -174,8 +247,61 @@ export function registerSnapshotFunction(
     }
   });
 
+  // Makes the store equal to the snapshot. The state it replaces is committed
+  // first, so a restore can itself be undone.
+  async function replaceWithSnapshot(kv: StateKV, commitHash: string, archive: SnapshotArchive, force: boolean) {
+    if (archive.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
+      return {
+        success: false,
+        error: "This snapshot does not hold every store, so replacing with it would delete data it never saved. Restore it with mode \"merge\".",
+      };
+    }
+    const counts = archiveCounts(archive);
+    const damaged = Object.keys(archive.counts ?? {}).filter((name) => counts[name] !== archive.counts![name]);
+    if (!archive.counts || damaged.length > 0) {
+      return { success: false, error: `The snapshot does not match its own record counts (${damaged.join(", ") || "none recorded"}). Nothing was changed.` };
+    }
+    if (!force) {
+      const cutoff = Date.now() - ACTIVE_SESSION_MS;
+      const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
+        session?.status === "active" && Date.parse(session.updatedAt ?? session.startedAt) >= cutoff);
+      if (active.length > 0) {
+        return {
+          success: false,
+          activeSessions: active.length,
+          error: `${active.length} session(s) captured something in the last 10 minutes. End them first, or pass "force": true to replace the store anyway.`,
+        };
+      }
+    }
+    const saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
+    if (!saved.success || saved.message === SNAPSHOT_BUSY) {
+      return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
+    }
+    const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
+
+    const { schemaVersion: _schema, counts: _counts, keyed, ...exportData } = archive;
+    const imported = await createImporter(state)({ exportData: exportData as ExportData, strategy: "replace" });
+    if (!imported.success) {
+      return { success: false, previousCommit, error: `The restore stopped: ${"error" in imported ? imported.error : "unknown error"}` };
+    }
+    // The import published a new graph generation.
+    const live = await pinGraphState(state);
+    await replaceKeyedScopes(live, keyed ?? {});
+
+    const missing: string[] = [];
+    for (const [name, scope] of COUNTED_SCOPES) {
+      if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
+    }
+    if (missing.length > 0) {
+      return { success: false, previousCommit, error: `The restored store has fewer records than the snapshot: ${missing.join(", ")}` };
+    }
+    await recordAudit(kv, "import", "mem::snapshot-restore", [], { commitHash, mode: "replace", previousCommit, counts });
+    logger.info("Snapshot restored", { commitHash, mode: "replace", previousCommit });
+    return { success: true, commitHash, mode: "replace" as const, previousCommit, counts };
+  }
+
   sdk.registerFunction("mem::snapshot-restore", 
-    async (data: { commitHash: string } | undefined) => {
+    async (data: { commitHash: string; mode?: string; force?: boolean } | undefined) => {
       const kv = await pinGraphState(state);
       if (!data || typeof data.commitHash !== "string" || !data.commitHash.trim()) {
         return { success: false, error: "commitHash is required" };
@@ -183,17 +309,15 @@ export function registerSnapshotFunction(
       if (!COMMIT_HASH_RE.test(data.commitHash)) {
         return { success: false, error: "Invalid commitHash format" };
       }
+      const mode = data.mode ?? "merge";
+      if (mode !== "merge" && mode !== "replace") {
+        return { success: false, error: "mode must be merge or replace" };
+      }
 
       try {
         const content = await gitExec(snapshotDir, ["show", `${data.commitHash}:state.json`], Infinity);
-        const archive = JSON.parse(content) as {
-          sessions?: Array<{ id: string } & Record<string, unknown>>;
-          memories?: Memory[];
-          graphNodes?: GraphNode[];
-          graphEdges?: GraphEdge[];
-          observations?: Record<string, CompressedObservation[]>;
-          accessLogs?: AccessLogExport[];
-        };
+        const archive = JSON.parse(content) as SnapshotArchive;
+        if (mode === "replace") return await replaceWithSnapshot(kv, data.commitHash, archive, data.force === true);
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
@@ -286,7 +410,12 @@ export function registerSnapshotFunction(
         logger.info("Snapshot restored", {
           commitHash: data.commitHash,
         });
-        return { success: true, commitHash: data.commitHash };
+        return {
+          success: true,
+          commitHash: data.commitHash,
+          mode: "merge" as const,
+          note: "Records made after the snapshot were kept, and only sessions, observations, memories, access logs and the graph were restored. Use mode \"replace\" to return the whole store to the snapshot.",
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Snapshot restore failed", { error: msg });

@@ -221,6 +221,8 @@ export interface HookPayload {
   cwd: string;
   timestamp: string;
   data: unknown;
+  // Who made this observation. Without it, the session's agent is used.
+  agentId?: string;
   eventId?: string;
   observationId?: string;
   captureKey?: string;
@@ -613,6 +615,14 @@ export interface GraphMutationWrite {
 export interface GraphMutationJournal {
   writes: GraphMutationWrite[];
   snapshot: GraphSnapshot;
+}
+
+export interface GraphCoverage {
+  sessionId: string;
+  // Keyed by observation id. `text` identifies the text that was extracted, so an
+  // observation compressed later goes through extraction again.
+  observations: Record<string, { text: string; llm: boolean; failures?: number }>;
+  updatedAt: string;
 }
 
 export interface GraphSnapshot {

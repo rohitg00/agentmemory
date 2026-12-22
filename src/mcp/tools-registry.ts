@@ -496,13 +496,13 @@ export const V040_TOOLS: McpToolDef[] = [
   },
   {
     name: "memory_governance_delete",
-    description: "Delete specific memories with audit trail.",
+    description: "Delete specific memories or captured observations with audit trail.",
     inputSchema: {
       type: "object",
       properties: {
         memoryIds: {
           type: "string",
-          description: "Comma-separated memory IDs to delete",
+          description: "Comma-separated memory IDs (mem_...) or observation IDs (obs_...) to delete",
         },
         reason: { type: "string", description: "Reason for deletion" },
       },

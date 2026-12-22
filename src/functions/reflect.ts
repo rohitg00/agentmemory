@@ -20,8 +20,9 @@ import type {
 import { auditQueryDetails, recordAudit } from "./audit.js";
 import { REFLECT_SYSTEM, buildReflectPrompt } from "../prompts/reflect.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { withLlmDeadline } from "../providers/_fetch.js";
+import { OutOfTime, withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import { checkPayloadFrameSize, payloadByteLength } from "../state/frame-guard.js";
+import { answerText } from "../prompts/xml.js";
 
 export const INSIGHT_MAX_RESULTS = 500;
 export const INSIGHT_MAX_SOURCES = 20;
@@ -52,6 +53,33 @@ function positiveLimit(value: unknown, fallback: number, maximum: number): numbe
 
 function validConfidence(value: unknown): boolean {
   return value === undefined || (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1);
+}
+
+// Insights written before the caps above can hold thousands of names and IDs.
+function boundedInsight(insight: Insight): Insight | null {
+  const names = insight.sourceConceptCluster ?? [];
+  const tags = insight.tags ?? [];
+  const sources = ["sourceMemoryIds", "sourceLessonIds", "sourceCrystalIds"] as const;
+  if (names.length <= REFLECT_MAX_CONCEPTS && tags.length <= REFLECT_MAX_CONCEPTS &&
+      sources.every((field) => (insight[field] ?? []).length <= INSIGHT_MAX_SOURCES)) return null;
+  const bounded = {
+    ...insight,
+    sourceConceptCluster: names.slice(0, REFLECT_MAX_CONCEPTS),
+    tags: tags.slice(0, REFLECT_MAX_CONCEPTS),
+  };
+  for (const field of sources) bounded[field] = (insight[field] ?? []).slice(-INSIGHT_MAX_SOURCES);
+  return bounded;
+}
+
+async function visitInsights(kv: StateKV, visit: (insight: Insight) => void | Promise<void>): Promise<void> {
+  if (typeof kv.iterate !== "function") {
+    for (const insight of await collectAll<Insight>(kv, KV.insights)) await visit(insight);
+    return;
+  }
+  // One page at a time: a large store would not fit in memory at once.
+  for await (const page of kv.iterate<Insight>(KV.insights)) {
+    for (const insight of page) await visit(insight);
+  }
 }
 
 function invalidOption(error: string): { success: false; invalid: true; error: string } {
@@ -139,20 +167,6 @@ function clusterEvidence(cluster: ConceptCluster): string {
     cluster.lessonIds, cluster.lessons.map((l) => [l.content, level(l.confidence)]),
     cluster.crystalIds, cluster.crystalNarratives,
   ]));
-}
-
-class OutOfTime extends Error {}
-
-// Gives up waiting at the hard deadline, so reflect returns before its caller
-// does. The provider call cannot be cancelled and may still complete.
-async function withinDeadline<T>(work: Promise<T>, deadline: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  work.catch(() => {});
-  try {
-    return await Promise.race([work, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new OutOfTime()), Math.max(0, deadline - Date.now()));
-    })]);
-  } finally { clearTimeout(timer); }
 }
 
 function decodeXmlText(text: string): string {
@@ -704,8 +718,9 @@ export function registerReflectFunctions(
             continue;
           }
 
-          const matches = [...response.matchAll(/<insight\b([^<>]*)>([\s\S]*?)<\/insight>/g)];
-          const incomplete = (response.match(/<insight\b/g) ?? []).length - matches.length;
+          const answer = answerText(response, "insights");
+          const matches = [...answer.matchAll(/<insight\b([^<>]*)>([\s\S]*?)<\/insight>/g)];
+          const incomplete = (answer.match(/<insight\b/g) ?? []).length - matches.length;
           if (incomplete > 0) {
             rejectedInsights += incomplete;
             failedClusters++;
@@ -849,8 +864,7 @@ export function registerReflectFunctions(
       if (limit === null) return invalidOption("limit must be a positive safe integer");
       if (!validConfidence(data?.minConfidence)) return invalidOption("minConfidence must be a finite number between 0 and 1");
       const minConfidence = data?.minConfidence ?? 0;
-      const paged = typeof kv.iterate === "function";
-      const redisOrder = paged && kv.backend === "redis";
+      const redisOrder = typeof kv.iterate === "function" && kv.backend === "redis";
       type Entry = { insight: Insight; order: ReturnType<typeof insertionOrderKey> };
       const items: Entry[] = [];
       const compare = (a: Entry, b: Entry) =>
@@ -874,13 +888,7 @@ export function registerReflectFunctions(
         items.splice(low, 0, entry);
         if (items.length > limit) items.pop();
       };
-      if (paged) {
-        for await (const page of kv.iterate<Insight>(KV.insights)) {
-          for (const insight of page) consider(insight);
-        }
-      } else {
-        for (const insight of await collectAll<Insight>(kv, KV.insights)) consider(insight);
-      }
+      await visitInsights(kv, consider);
 
       const result = { success: true, insights: items.map((entry) => entry.insight) };
       return checkPayloadFrameSize(result, "reduce limit or filter by project") ?? result;
@@ -903,35 +911,19 @@ export function registerReflectFunctions(
       const query = data.query.toLowerCase();
       const minConfidence = data.minConfidence ?? 0.1;
 
-      let items = await collectAll<Insight>(kv, KV.insights);
-      items = items.filter(
-        (i) => !i.deleted && i.confidence >= minConfidence,
-      );
-
-      if (data.project) {
-        items = items.filter((i) => i.project === data.project);
-      }
-
       const terms = query.split(/\s+/).filter((t) => t.length > 1);
-      const scored = items
-        .map((i) => {
-          const text =
-            `${i.title} ${i.content} ${i.tags.join(" ")}`.toLowerCase();
-          const matchCount = terms.filter((t) => text.includes(t)).length;
-          if (matchCount === 0) return null;
-
-          const relevance = matchCount / terms.length;
-          const daysSince = i.lastReinforcedAt
-            ? (Date.now() - new Date(i.lastReinforcedAt).getTime()) /
-              (1000 * 60 * 60 * 24)
-            : (Date.now() - new Date(i.createdAt).getTime()) /
-              (1000 * 60 * 60 * 24);
-          const recencyBoost = 1 / (1 + daysSince * 0.01);
-          const score = i.confidence * relevance * recencyBoost;
-
-          return { insight: i, score };
-        })
-        .filter(Boolean) as Array<{ insight: Insight; score: number }>;
+      const scored: Array<{ insight: Insight; score: number }> = [];
+      await visitInsights(kv, (insight) => {
+        if (insight.deleted || !(insight.confidence >= minConfidence)) return;
+        if (data.project && insight.project !== data.project) return;
+        const text = `${insight.title} ${insight.content} ${(insight.tags ?? []).join(" ")}`.toLowerCase();
+        const matchCount = terms.filter((t) => text.includes(t)).length;
+        if (matchCount === 0) return;
+        const since = new Date(insight.lastReinforcedAt || insight.createdAt).getTime();
+        const daysSince = (Date.now() - since) / (1000 * 60 * 60 * 24);
+        const recencyBoost = 1 / (1 + daysSince * 0.01);
+        scored.push({ insight, score: insight.confidence * (matchCount / terms.length) * recencyBoost });
+      });
 
       scored.sort((a, b) => b.score - a.score);
 
@@ -955,46 +947,59 @@ export function registerReflectFunctions(
 
   sdk.registerFunction("mem::insight-decay-sweep", 
     async () => {
-      const items = await collectAll<Insight>(kv, KV.insights);
+      let total = 0;
+      let trimmed = 0;
       let decayed = 0;
       let softDeleted = 0;
       const now = Date.now();
       const timestamp = new Date().toISOString();
-      const dirty: Insight[] = [];
+      const dirty: string[] = [];
 
-      for (const item of items) {
+      const weeksDue = (insight: Insight) => {
+        if (insight.deleted) return 0;
+        const baseline = Math.max(...[
+          insight.createdAt, insight.lastDecayedAt, insight.lastReinforcedAt,
+        ].filter((date): date is string => !!date).map((date) => new Date(date).getTime()));
+        const weeks = (now - baseline) / (1000 * 60 * 60 * 24 * 7);
+        return Number.isFinite(weeks) && weeks >= 1 ? weeks : 0;
+      };
+
+      await visitInsights(kv, async (item) => {
+        total++;
+        if (!weeksDue(item) && !boundedInsight(item)) return;
         await withKeyedLock(`insight:${item.id}`, async () => {
           const current = await kv.get<Insight>(KV.insights, item.id);
-          if (!current || current.deleted) return;
-          const insight = { ...current };
-          const baseline = Math.max(...[
-            insight.createdAt, insight.lastDecayedAt, insight.lastReinforcedAt,
-          ].filter((date): date is string => !!date).map((date) => new Date(date).getTime()));
-          const weeksSince = (now - baseline) / (1000 * 60 * 60 * 24 * 7);
-          if (!Number.isFinite(weeksSince) || weeksSince < 1) return;
-
-          const newConfidence = Math.max(0.05, insight.confidence - insight.decayRate * weeksSince);
-          if (newConfidence === insight.confidence) return;
-          insight.confidence = Math.round(newConfidence * 1000) / 1000;
-          insight.lastDecayedAt = timestamp;
-          insight.updatedAt = timestamp;
-          if (insight.confidence <= 0.1 && insight.reinforcements === 0) insight.deleted = true;
+          if (!current) return;
+          const bounded = boundedInsight(current);
+          const insight = bounded ?? { ...current };
+          const newConfidence = Math.max(0.05, insight.confidence - insight.decayRate * weeksDue(current));
+          const decays = !current.deleted && newConfidence !== insight.confidence;
+          if (!bounded && !decays) return;
+          if (decays) {
+            insight.confidence = Math.round(newConfidence * 1000) / 1000;
+            insight.lastDecayedAt = timestamp;
+            insight.updatedAt = timestamp;
+            if (insight.confidence <= 0.1 && insight.reinforcements === 0) insight.deleted = true;
+          }
           await kv.set(KV.insights, insight.id, insight);
+          if (bounded) trimmed++;
+          if (!decays) return;
           if (insight.deleted) softDeleted++;
           else decayed++;
-          dirty.push(insight);
+          dirty.push(insight.id);
         });
-      }
+      });
 
-      await recordAudit(kv, "reflect", "mem::insight-decay-sweep", dirty.map((i) => i.id), {
+      await recordAudit(kv, "reflect", "mem::insight-decay-sweep", dirty, {
         event: "insight.decay",
         decayed,
         softDeleted,
-        total: items.length,
+        trimmed,
+        total,
         timestamp,
       });
 
-      return { success: true, decayed, softDeleted, total: items.length };
+      return { success: true, decayed, softDeleted, trimmed, total };
     },
   );
 }

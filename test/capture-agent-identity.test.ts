@@ -1,0 +1,100 @@
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+
+import { registerObserveFunction } from "../src/functions/observe.js";
+import { registerApiTriggers } from "../src/triggers/api.js";
+import { KV } from "../src/state/schema.js";
+import type { CompressedObservation, Session } from "../src/types.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
+
+const body = (over: Record<string, unknown> = {}) => ({
+  hookType: "post_tool_use", sessionId: "s1", project: "p", cwd: "/p", timestamp: "2026-12-22T10:00:00.000Z",
+  data: { tool_name: "Bash", tool_input: { command: "ls" }, tool_output: "ok" }, ...over,
+});
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe("agent identity sent with an observation", () => {
+  it("passes through the REST endpoint, trimmed and bounded", async () => {
+    const sdk = mockSdk({ looseTrigger: true });
+    const captured = vi.fn(async (_input: unknown) => ({ status: "accepted" }));
+    registerApiTriggers(sdk as never, mockKV() as never);
+    sdk.fns.set("mem::capture", captured);
+    const observe = sdk.fns.get("api::observe")!;
+    await observe({ body: body({ agentId: ` ${"a".repeat(200)} ` }), headers: {}, query_params: {} });
+    expect(captured.mock.calls[0]![0]).toMatchObject({ payload: { agentId: "a".repeat(128) } });
+    await observe({ body: body({ agentId: 7 }), headers: {}, query_params: {} });
+    expect((captured.mock.calls[1]![0] as { payload: object }).payload).not.toHaveProperty("agentId");
+  });
+
+  it("tags the observation without changing an existing session's agent", async () => {
+    vi.stubEnv("AGENT_ID", "server");
+    const kv = mockKV();
+    const sdk = mockSdk({ looseTrigger: true });
+    registerObserveFunction(sdk as never, kv as never);
+    await sdk.trigger("mem::observe", body({ agentId: "laptop" }));
+    expect((await kv.list<CompressedObservation>(KV.observations("s1")))[0]!.agentId).toBe("laptop");
+    expect((await kv.get<Session>(KV.sessions, "s1"))!.agentId).toBe("laptop");
+
+    await sdk.trigger("mem::observe", body({ agentId: "reviewer", timestamp: "2026-12-22T10:01:00.000Z" }));
+    await sdk.trigger("mem::observe", body({ timestamp: "2026-12-22T10:02:00.000Z" }));
+    const agents = (await kv.list<CompressedObservation>(KV.observations("s1"))).map((row) => row.agentId);
+    expect(agents).toEqual(["laptop", "reviewer", "laptop"]);
+    expect((await kv.get<Session>(KV.sessions, "s1"))!.agentId).toBe("laptop");
+  });
+});
+
+describe("hooks on a machine with its own AGENT_ID", () => {
+  async function sent(script: string, input: object, env: Record<string, string>) {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const server = createServer((req, res) => {
+      let raw = "";
+      req.on("data", (chunk) => { raw += chunk; });
+      req.on("end", () => {
+        requests.push({ url: req.url!, body: JSON.parse(raw) });
+        res.writeHead(201, { "Content-Type": "application/json" }).end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const home = mkdtempSync(join(tmpdir(), "am-agent-id-"));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn(process.execPath, [join(import.meta.dirname, "..", "plugin", "scripts", script)], {
+          env: {
+            PATH: process.env["PATH"] ?? "", HOME: home, USERPROFILE: home,
+            AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, ...env,
+          },
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        child.on("error", reject);
+        child.on("close", () => resolve());
+        child.stdin.end(JSON.stringify(input));
+      });
+      return requests;
+    } finally {
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+  const tool = { session_id: "s1", cwd: "/p", hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {}, tool_response: {} };
+
+  it("send it with the session and with each observation", async () => {
+    const [start] = await sent("session-start.mjs", { session_id: "s1", cwd: "/p" }, { AGENT_ID: "laptop" });
+    expect(start).toMatchObject({ url: "/agentmemory/session/start", body: { agentId: "laptop", contextScope: "default" } });
+    const [observe] = await sent("post-tool-use.mjs", tool, { AGENT_ID: "laptop" });
+    expect(observe).toMatchObject({ url: "/agentmemory/observe", body: { agentId: "laptop" } });
+  });
+
+  it("leave the identity to the server when none is set", async () => {
+    const [start] = await sent("session-start.mjs", { session_id: "s1", cwd: "/p" }, {});
+    expect(start!.body).not.toHaveProperty("agentId");
+    expect(start!.body).not.toHaveProperty("contextScope");
+  });
+});

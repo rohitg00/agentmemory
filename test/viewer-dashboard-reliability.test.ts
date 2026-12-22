@@ -436,9 +436,9 @@ describe("viewer navigation and shared components", () => {
     const rebuild = extractFunction("rebuildGraph");
     expect(rebuild).toMatch(/if \(graphRebuilding\) return;/);
     expect(rebuild).toMatch(/window\.confirm\(/);
-    expect(rebuild).toMatch(/result && result\.success/);
+    expect(rebuild).toMatch(/!result \|\| !result\.success/);
+    expect(rebuild).toMatch(/while \(result\.truncated && result\.batches > 0\)/);
     expect(rebuild).toMatch(/finally \{\s*graphRebuilding = false;/);
-    expect(rebuild).toMatch(/New ones arrive on the SSE feed\./);
     expect(rebuild).not.toMatch(/loadGraph\(/);
   });
 

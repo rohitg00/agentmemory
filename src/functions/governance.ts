@@ -8,6 +8,7 @@ import { recordAudit, safeAudit, queryAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
+import { lookupObservationSession } from "../state/obs-index.js";
 import { logger } from "../logger.js";
 const BULK_FILTER_KEYS = ["type", "dateFrom", "dateTo", "project", "qualityBelow"];
 const BULK_CONTROL_KEYS = ["dryRun", "reason"];
@@ -29,6 +30,49 @@ async function deleteMemoryRecord(
   return "deleted";
 }
 
+type ForgetResult = {
+  notFound?: string[];
+  failures?: DeleteFailure[];
+};
+
+// Search returns observations beside memories, so an ID given for deletion can
+// belong to either. Observations go through mem::forget, which also clears what
+// was derived from them.
+async function forgetObservations(
+  sdk: IIIClient,
+  kv: StateKV,
+  ids: string[],
+): Promise<{ deleted: string[]; notFound: string[]; failures: DeleteFailure[] }> {
+  const bySession = new Map<string, string[]>();
+  const notFound: string[] = [];
+  for (const id of ids) {
+    const sessionId = await lookupObservationSession(kv, id);
+    if (sessionId) bySession.set(sessionId, [...(bySession.get(sessionId) ?? []), id]);
+    else notFound.push(id);
+  }
+  const deleted: string[] = [];
+  const failures: DeleteFailure[] = [];
+  for (const [sessionId, observationIds] of bySession) {
+    try {
+      const result = await sdk.trigger<unknown, ForgetResult>({
+        function_id: "mem::forget",
+        payload: { sessionId, observationIds },
+      });
+      const missing = new Set(result?.notFound ?? []);
+      const failed = new Set((result?.failures ?? []).map((failure) => failure.id));
+      for (const id of observationIds) {
+        if (failed.has(id)) failures.push({ id, error: "delete_failed" });
+        else if (missing.has(id)) notFound.push(id);
+        else deleted.push(id);
+      }
+    } catch (err) {
+      logger.warn("Observation delete failed", { sessionId, error: errorMessage(err) });
+      for (const id of observationIds) failures.push({ id, error: "delete_failed" });
+    }
+  }
+  return { deleted, notFound, failures };
+}
+
 export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::governance-delete",
     async (data: { memoryIds: string[]; reason?: string }) => {
@@ -41,14 +85,14 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const deletedIds: string[] = [];
-      const notFound: string[] = [];
+      const unresolved: string[] = [];
       const failures: DeleteFailure[] = [];
-      for (const id of data.memoryIds) {
+      for (const id of [...new Set(data.memoryIds)]) {
         try {
           if ((await deleteMemoryRecord(kv, id)) === "deleted") {
             deletedIds.push(id);
           } else {
-            notFound.push(id);
+            unresolved.push(id);
           }
         } catch (err) {
           logger.warn("Governance delete failed", {
@@ -59,23 +103,28 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
         }
       }
 
+      const observations = await forgetObservations(sdk, kv, unresolved);
+      const { notFound } = observations;
+      failures.push(...observations.failures);
+
       // Sweeping notFound ids too lets a retried delete clean up after a
       // partial failure or an older version; the helper itself skips ids that
       // still resolve in either memory scope.
       await deleteFacetsForTargets(kv, [...deletedIds, ...notFound]);
 
-      const deleted = deletedIds.length;
-      if (deleted > 0) await flushIndexSave();
+      const deleted = deletedIds.length + observations.deleted.length;
+      if (deletedIds.length > 0) await flushIndexSave();
 
       if (deleted > 0 || failures.length > 0) {
         await recordAudit(
           kv,
           "delete",
           "mem::governance-delete",
-          deletedIds,
+          [...deletedIds, ...observations.deleted],
           {
             reason: data.reason || "manual deletion",
             deleted,
+            observationsDeleted: observations.deleted.length,
             requested: data.memoryIds.length,
             notFound: notFound.length,
             failed: failures.length,
@@ -94,6 +143,7 @@ export function registerGovernanceFunction(sdk: IIIClient, kv: StateKV): void {
         success: failures.length === 0,
         deleted,
         total: data.memoryIds.length,
+        observationsDeleted: observations.deleted.length,
         notFound,
         failed: failures.length,
         failures: failures.length > 0 ? failures : undefined,

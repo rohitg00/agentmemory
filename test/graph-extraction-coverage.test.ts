@@ -1,0 +1,259 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/logger.js", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+import {
+  batchForGraphPrompt,
+  GRAPH_BATCH_MAX_BYTES,
+  GRAPH_BATCH_MAX_OBSERVATIONS,
+  GRAPH_MAX_LLM_FAILURES,
+} from "../src/functions/graph-extraction.js";
+import { GRAPH_BUILD_BUDGET_MS, registerGraphFunction, type GraphBuildResult, type GraphExtractResult } from "../src/functions/graph.js";
+import { registerEventTriggers } from "../src/triggers/events.js";
+import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { KV } from "../src/state/schema.js";
+import type { CompressedObservation, GraphCoverage, GraphNode, GraphQueryResult } from "../src/types.js";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+
+const observation = (id: string, over: Partial<CompressedObservation> = {}): CompressedObservation => ({
+  id, sessionId: "s1", timestamp: "2026-12-22T10:00:00.000Z", type: "file_edit",
+  title: `Edit ${id}`, narrative: `Changed ${id}`, facts: [], concepts: [], files: [`src/${id}.ts`], importance: 5,
+  ...over,
+});
+const answer = (name: string) => `<entities><entity type="concept" name="${name}"/></entities><relationships></relationships>`;
+const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+
+async function setup() {
+  const { kv, calls } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  const handlers = new Map<string, (data?: unknown) => Promise<unknown>>();
+  const triggered: Array<{ id: string; payload: unknown }> = [];
+  const sdk = {
+    registerFunction: (id: string, fn: (data?: unknown) => Promise<unknown>) => { handlers.set(id, fn); },
+    registerTrigger: () => {},
+    trigger: async ({ function_id: id, payload }: { function_id: string; payload: unknown }) => {
+      triggered.push({ id, payload });
+      return handlers.get(id)?.(payload);
+    },
+  };
+  const compress = vi.fn<(system: string, prompt: string) => Promise<string>>(async () => answer("shared"));
+  registerGraphFunction(sdk as never, kv, { name: "test", compress, summarize: vi.fn() } as never);
+  const call = <T>(id: string, payload?: unknown) => handlers.get(id)!(payload) as Promise<T>;
+  const add = async (sessionId: string, rows: CompressedObservation[]) => {
+    await kv.set(KV.sessions, sessionId, { id: sessionId, project: "p", cwd: "/p", startedAt: "2026-12-22T10:00:00.000Z", status: "active", observationCount: rows.length });
+    for (const row of rows) await kv.set(KV.observations(sessionId), row.id, { ...row, sessionId });
+  };
+  const prompts = () => compress.mock.calls.map(([, prompt]) => prompt);
+  return { kv, calls, sdk, handlers, triggered, compress, call, add, prompts };
+}
+
+beforeEach(() => vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true"));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+});
+
+describe("graph prompt batches", () => {
+  it("bounds every prompt by count and bytes and keeps each observation once", () => {
+    const rows = Array.from({ length: 150 }, (_, i) => observation(`o${i}`, { narrative: "x".repeat(i % 3 ? 1200 : 40) }));
+    const batches = batchForGraphPrompt(rows);
+    expect(batches.flatMap((batch) => batch.observations.map((row) => row.id))).toEqual(rows.map((row) => row.id));
+    for (const batch of batches) {
+      expect(batch.observations.length).toBeLessThanOrEqual(GRAPH_BATCH_MAX_OBSERVATIONS);
+      expect(bytes(batch.prompt)).toBeLessThanOrEqual(GRAPH_BATCH_MAX_BYTES);
+    }
+  });
+
+  it("shortens one oversized multibyte observation instead of dropping it or splitting a character", () => {
+    const [batch, ...rest] = batchForGraphPrompt([observation("big", {
+      narrative: "日本語🎉".repeat(20_000),
+      concepts: ["kept", "c".repeat(9_000)],
+      files: Array.from({ length: 4_000 }, (_, i) => `src/file-${i}.ts`),
+    })]);
+    expect(rest).toEqual([]);
+    expect(bytes(batch!.prompt)).toBeLessThanOrEqual(GRAPH_BATCH_MAX_BYTES);
+    expect(batch!.prompt).toContain("Title: Edit big");
+    expect(batch!.prompt).toContain("Concepts: kept");
+    expect(batch!.prompt).toContain("日本語🎉");
+    expect(batch!.prompt).not.toContain("\uFFFD");
+  });
+});
+
+describe("mem::graph-extract", () => {
+  it("says when the LLM failed and only heuristic links were stored", async () => {
+    const { call, compress } = await setup();
+    compress.mockRejectedValue(new Error("context length exceeded"));
+    const result = await call<GraphExtractResult>("mem::graph-extract", { observations: [observation("a", { concepts: ["one"] })] });
+    expect(result).toMatchObject({ success: true, llm: false, llmFailed: "context length exceeded", failedBatches: 1 });
+    expect(result.nodesAdded).toBeGreaterThan(0);
+  });
+
+  it("treats a response without entities as a failure, not as an empty graph", async () => {
+    const { call, compress } = await setup();
+    compress.mockResolvedValue("I could not do that.");
+    const result = await call<GraphExtractResult>("mem::graph-extract", { observations: [observation("a", { files: [] })] });
+    expect(result).toMatchObject({ success: false, llm: false });
+    expect(result.error).toContain("<entities>");
+  });
+
+  it("keeps the batches that worked when another one fails, and cites only their own observations", async () => {
+    const { kv, call, compress } = await setup();
+    const rows = Array.from({ length: 60 }, (_, i) => observation(`o${i}`, { files: [] }));
+    compress.mockResolvedValueOnce(answer("first")).mockRejectedValueOnce(new Error("busy")).mockResolvedValueOnce(answer("third"));
+    const result = await call<GraphExtractResult>("mem::graph-extract", { observations: rows });
+    expect(result).toMatchObject({ success: true, batches: 3, failedBatches: 1, llmFailed: "busy" });
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    expect(nodes.map((node) => node.name).sort()).toEqual(["first", "third"]);
+    expect(nodes.find((node) => node.name === "third")!.sourceObservationIds).toEqual(rows.slice(50).map((row) => row.id));
+  });
+
+  it("ignores entities drafted before the answer", async () => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValue(`<think>${answer("drafted")}</think>\nExample: ${answer("example")}\nHere is the result:\n${answer("real")}`);
+    await call("mem::graph-extract", { observations: [observation("a", { files: [] })] });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).map((node) => node.name)).toEqual(["real"]);
+  });
+});
+
+describe("a session that stops after every turn", () => {
+  it("sends only the session id, and each observation reaches the model once", async () => {
+    const { kv, sdk, call, add, prompts, triggered, handlers } = await setup();
+    registerEventTriggers(sdk as never, kv);
+    handlers.set("mem::summarize", async () => ({ success: true }));
+    await add("s1", [observation("a"), observation("b")]);
+    await call("event::session::stopped", { sessionId: "s1", skipConsolidation: true });
+    await vi.waitFor(() => expect(prompts()).toHaveLength(1));
+    expect(triggered.find(({ id }) => id === "mem::graph-extract")!.payload).toEqual({ sessionId: "s1" });
+
+    await call("mem::graph-extract", { sessionId: "s1" });
+    expect(prompts()).toHaveLength(1);
+
+    await add("s1", [observation("c")]);
+    await call("mem::graph-extract", { sessionId: "s1" });
+    expect(prompts()).toHaveLength(2);
+    expect(prompts()[1]).toContain("Edit c");
+    expect(prompts()[1]).not.toContain("Edit a");
+  });
+
+  it("extracts an observation again after its text changed", async () => {
+    const { call, add, prompts } = await setup();
+    await add("s1", [observation("a")]);
+    await call("mem::graph-extract", { sessionId: "s1" });
+    await add("s1", [observation("a", { narrative: "A better summary" })]);
+    await call("mem::graph-extract", { sessionId: "s1" });
+    expect(prompts()).toHaveLength(2);
+  });
+
+  it("retries a failed batch a few times and then leaves its heuristic links alone", async () => {
+    const { call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    compress.mockRejectedValue(new Error("rejected"));
+    for (let i = 0; i < GRAPH_MAX_LLM_FAILURES + 3; i++) await call("mem::graph-extract", { sessionId: "s1" });
+    expect(compress).toHaveBeenCalledTimes(GRAPH_MAX_LLM_FAILURES);
+  });
+
+  it("does not count calls that an open circuit breaker refused", async () => {
+    const { kv, call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    compress.mockRejectedValue(new Error("circuit_breaker_open"));
+    for (let i = 0; i < GRAPH_MAX_LLM_FAILURES + 2; i++) await call("mem::graph-extract", { sessionId: "s1" });
+    compress.mockResolvedValue(answer("recovered"));
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ success: true, llm: true });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).map((node) => node.name)).toContain("recovered");
+  });
+
+  it("sends heuristic-only observations to the model once extraction is turned on", async () => {
+    const { call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "false");
+    await call("mem::graph-extract", { sessionId: "s1" });
+    expect(compress).not.toHaveBeenCalled();
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "true");
+    await call("mem::graph-extract", { sessionId: "s1" });
+    expect(compress).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops evicted observations from its record", async () => {
+    const { kv, call, add } = await setup();
+    await add("s1", [observation("a")]);
+    await call("mem::graph-extract", { sessionId: "s1" });
+    await kv.delete(KV.observations("s1"), "a");
+    await add("s1", [observation("b")]);
+    await call("mem::graph-extract", { sessionId: "s1" });
+    expect(Object.keys((await kv.get<GraphCoverage>(KV.graphCoverage, "s1"))!.observations)).toEqual(["b"]);
+  });
+
+  it("starts over after the graph is reset", async () => {
+    const { call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    await call("mem::graph-extract", { sessionId: "s1" });
+    await call("mem::graph-reset");
+    await call("mem::graph-extract", { sessionId: "s1" });
+    expect(compress).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("mem::graph-build", () => {
+  it("stops at its budget, reports what is left and continues on the next call", async () => {
+    const { call, add, compress, prompts } = await setup();
+    for (const id of ["s1", "s2", "s3"]) await add(id, [observation(`${id}-a`)]);
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    compress.mockImplementation(async () => {
+      clock += GRAPH_BUILD_BUDGET_MS / 2 + 1;
+      return answer("x");
+    });
+    expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({
+      success: true, sessions: 3, batches: 2, remainingSessions: 1, truncated: true, llm: true,
+    });
+    expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({ batches: 1, remainingSessions: 0, truncated: false });
+    expect(prompts()).toHaveLength(3);
+    expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({ batches: 0, truncated: false });
+    vi.restoreAllMocks();
+  });
+
+  it("refuses a second build while one is running", async () => {
+    const { call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    let release!: (value: string) => void;
+    compress.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    const first = call<GraphBuildResult>("mem::graph-build");
+    await vi.waitFor(() => expect(compress).toHaveBeenCalled());
+    expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({ success: false, busy: true });
+    release(answer("x"));
+    expect(await first).toMatchObject({ success: true });
+    expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({ success: true });
+  });
+
+  it("abandons a model call that never answers, so the build cannot outlive its request", async () => {
+    const { call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    compress.mockImplementation(() => new Promise(() => {}));
+    vi.useFakeTimers();
+    const build = call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await build).toMatchObject({ success: true, failedBatches: 1, llmFailed: "The LLM call ran past its deadline" });
+  });
+});
+
+describe("a stored link from a node to itself", () => {
+  it("no longer keeps a rebuilt ranking from being used, and is not shown", async () => {
+    const { kv, call } = await setup();
+    const at = "2026-12-22T10:00:00.000Z";
+    for (const id of ["a", "b"]) {
+      await kv.set(KV.graphNodes, id, { id, type: "concept", name: id, properties: {}, sourceObservationIds: [], createdAt: at });
+    }
+    const edge = (id: string, sourceNodeId: string, targetNodeId: string) => ({
+      id, type: "related_to", sourceNodeId, targetNodeId, weight: 0.5, sourceObservationIds: [], createdAt: at,
+    });
+    await kv.set(KV.graphEdges, "ab", edge("ab", "a", "b"));
+    await kv.set(KV.graphEdges, "aa", edge("aa", "a", "a"));
+    expect(await call("mem::graph-snapshot-rebuild", { force: true })).toMatchObject({ success: true, totalEdges: 2 });
+    const page = await call<GraphQueryResult>("mem::graph-query", {});
+    expect(page.fromSnapshot).toBe(true);
+    expect(page.edges.map(({ id }) => id)).toEqual(["ab"]);
+    expect(page.degrees).toEqual({ a: 1, b: 1 });
+  });
+});

@@ -206,6 +206,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
                 if (JSON.stringify(currentObservations) !== observationsRevision) return false;
                 await kv.delete(KV.sessions, session.id);
                 await kv.delete(KV.summaryRepairs, session.id);
+                await kv.delete(KV.graphCoverage, session.id);
                 return true;
               });
               if (!removed) continue;

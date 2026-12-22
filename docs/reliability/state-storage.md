@@ -8,6 +8,17 @@ The default store holds records in memory and periodically writes them to `state
 
 An accepted write is not necessarily on disk yet. Capture clients retain acknowledged events for the configured save interval plus a safety margin and replay them after a restart when needed. This does not establish power-loss durability for every API write. Stop AgentMemory cleanly before taking a filesystem backup, and preserve the entire data directory.
 
+The state worker saves each scope as one value and cannot save a scope past 1 GiB. `agentmemory status` and the Health page report `state-scope-limit` when a scope that holds every record of one kind passes half of that. Insight records written before their source lists were capped shrink in the insight sweep, which runs ten minutes after a start and then once a day.
+
+### Git snapshots
+
+With `SNAPSHOT_ENABLED=true`, `POST /agentmemory/snapshot/create` commits the store to `state.json` in the snapshot directory. A snapshot holds sessions, observations, memories, summaries, profiles, access logs, the graph, lessons, insights, crystals, facts, procedures, actions, signals, checkpoints, slots, commit links and relations. It does not hold leases, audit entries, workspaces, team records or search indexes. Search indexes are rebuilt from the restored records.
+
+`POST /agentmemory/snapshot/restore` takes a `commitHash` and a `mode`:
+
+- `merge` is the default. It writes the snapshot's sessions, observations, memories, access logs and graph over the current store and keeps everything made since.
+- `replace` returns the store to the snapshot and deletes records made since. It first commits the current state and returns that commit as `previousCommit`, so you can go back. It refuses a snapshot from a version that did not save every store, a snapshot whose record counts do not match, and a store with a session that captured something in the last ten minutes. Pass `"force": true` to replace the store while a session is active.
+
 ### Workspace recovery
 
 File-backed [workspaces](../workspaces.md) also keep one private recovery file per written record or job in `state_store.db/.workspace-recovery/`. New records, instruction changes, replacement checkpoints and final states use an atomic file replacement. An initial claim, renewal or first checkpoint can append a checksummed copy to an existing file. In both cases the file sync finishes before the state worker receives the update. A short final write leaves the last complete copy available. A complete copy that fails validation produces HTTP 503. An authorized read or claim repairs the state worker if its last snapshot is missing a write. A forget replaces the recovery content with a tombstone. Completion and cancellation remove the instruction and checkpoint from the recovery file. Include the hidden directory in backups and restore it together with its matching store.

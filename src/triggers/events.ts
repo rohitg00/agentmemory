@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { CompressedObservation, Memory, Session } from "../types.js";
+import type { Memory, Session } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
@@ -67,17 +67,11 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       fireVoid("mem::slot-reflect", { sessionId: data.sessionId });
     }
     // Unconditional: mem::graph-extract gates its LLM pass internally.
+    fireVoid("mem::graph-extract", { sessionId: data.sessionId });
     try {
-      const observations = await kv.list<CompressedObservation>(
-        KV.observations(data.sessionId),
-      );
-      const compressed = observations.filter((o) => o.title);
-      if (compressed.length > 0) {
-        fireVoid("mem::graph-extract", { observations: compressed });
-      }
       await nameSession(kv, data.sessionId);
     } catch (err) {
-      logger.warn("graph-extract trigger failed", {
+      logger.warn("Session naming failed", {
         sessionId: data.sessionId,
         error: err instanceof Error ? err.message : String(err),
       });

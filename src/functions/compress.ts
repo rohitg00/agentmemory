@@ -34,7 +34,18 @@ export function getCompressionTimeoutMs(): number {
   return n >= 1000 && n <= MAX_COMPRESSION_TIMEOUT_MS ? n : COMPRESSION_TIMEOUT_MS;
 }
 
-type CompressRequest = { observationId: string; sessionId: string; raw?: RawObservation; expectedRevision?: string; scope?: { project?: string; agentId?: string } };
+// Live capture asks for one LLM call per observation. Without a limit, a slow or
+// self-hosted model gets every pending call at once.
+const DEFAULT_COMPRESS_CONCURRENCY = 4;
+const MAX_WAITING_COMPRESSIONS = 1000;
+
+export function getCompressConcurrency(): number {
+  const raw = process.env.AGENTMEMORY_COMPRESS_CONCURRENCY?.trim() ?? "";
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
+  return n >= 1 && n <= 64 ? n : DEFAULT_COMPRESS_CONCURRENCY;
+}
+
+type CompressRequest = { queued?: boolean; observationId: string; sessionId: string; raw?: RawObservation; expectedRevision?: string; scope?: { project?: string; agentId?: string } };
 export type CompressResult = {
   success: boolean;
   error?: string;
@@ -269,6 +280,29 @@ export function registerCompressFunction(
     return task.promise;
   }
 
+  let running = 0;
+  const waiting: Array<() => void> = [];
+
+  // The timeout starts with the slot, so waiting does not use it up.
+  async function dispatchQueued(data: CompressRequest): Promise<CompressResult> {
+    if (running >= getCompressConcurrency()) {
+      if (waiting.length >= MAX_WAITING_COMPRESSIONS) {
+        logger.warn("Compression backlog is full; the observation keeps its keyword summary", {
+          observationId: data.observationId, sessionId: data.sessionId, waiting: waiting.length,
+        });
+        return { success: false, error: "compression_backlog", retryable: true };
+      }
+      await new Promise<void>((resolve) => waiting.push(resolve));
+    } else running++;
+    try {
+      return await dispatch(data, Date.now() + getCompressionTimeoutMs());
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else running--;
+    }
+  }
+
   sdk.registerFunction("mem::compress", (data: CompressRequest): Promise<CompressResult> => {
     if (!data || typeof data.sessionId !== "string" || !data.sessionId.trim() ||
         typeof data.observationId !== "string" || !data.observationId.trim()) {
@@ -277,7 +311,7 @@ export function registerCompressFunction(
     if (data.raw !== undefined && (!data.raw || typeof data.raw.hookType !== "string" || !data.raw.hookType)) {
       return Promise.resolve({ success: false, error: "invalid_raw_observation" });
     }
-    return dispatch(data, Date.now() + getCompressionTimeoutMs());
+    return data.queued ? dispatchQueued(data) : dispatch(data, Date.now() + getCompressionTimeoutMs());
   });
   registerCompressionRecovery(sdk, kv);
 }

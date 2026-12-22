@@ -294,4 +294,83 @@ describe("Git snapshot ingestion", () => {
     expect(embedBatch).toHaveBeenCalledWith(["restoredvector restoredvector"]);
     expect(Array.from(vectors.get("mem_vector")!.embedding)).toEqual([0, 1]);
   });
+
+  describe("replace mode", () => {
+    const at = new Date(Date.now() - 3_600_000).toISOString();
+    const seed = async (kv: StateKV) => {
+      await kv.set(KV.sessions, "session", { id: "session", project: "p", cwd: "/p", startedAt: at, status: "completed", observationCount: 1 });
+      await kv.set(KV.observations("session"), "obs-old", observation("obs-old", "kept"));
+      await kv.set(KV.memories, "mem-old", memory("mem-old", "kept memory"));
+      await kv.set(KV.summaries, "session", { sessionId: "session", project: "p", title: "Kept", narrative: "", keyDecisions: [], filesModified: [], concepts: [], createdAt: at, observationCount: 1 });
+      await kv.set(KV.lessons, "les-old", { id: "les-old", content: "Kept lesson", context: "", confidence: 0.5, reinforcements: 0, source: "manual", sourceIds: [], tags: [], createdAt: at, updatedAt: at, decayRate: 0.05 });
+      await kv.set(KV.slots, "persona", { label: "persona", content: "before" });
+      await kv.set(KV.graphCoverage, "session", { sessionId: "session", observations: { "obs-old": { text: "t", llm: true } }, updatedAt: at });
+      await persistGraphDelta(kv, [node("a"), node("b")], [edge("ab", "a", "b")]);
+    };
+
+    it("returns every store to the snapshot and keeps the replaced state as a commit", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.memories, "mem-new", memory("mem-new", "made later"));
+      await r.kv.set(KV.lessons, "les-old", { ...(await r.kv.get<object>(KV.lessons, "les-old")), content: "Changed later" });
+      await r.kv.delete(KV.summaries, "session");
+      await r.kv.set(KV.slots, "persona", { label: "persona", content: "after" });
+      await r.kv.set(KV.slots, "extra", { label: "extra", content: "made later" });
+      await persistGraphDelta(r.kv, [node("c")], []);
+
+      const result = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(result).toMatchObject({ success: true, mode: "replace", counts: { memories: 1, lessons: 1, summaries: 1, graphNodes: 2 } });
+      expect((await r.kv.list<Memory>(KV.memories)).map(({ id }) => id)).toEqual(["mem-old"]);
+      expect(await r.kv.list(KV.lessons)).toMatchObject([{ content: "Kept lesson" }]);
+      expect(await r.kv.get(KV.summaries, "session")).toMatchObject({ title: "Kept" });
+      expect(await r.kv.list(KV.slots)).toEqual([{ label: "persona", content: "before" }]);
+      expect((await r.kv.list<GraphNode>(KV.graphNodes)).map(({ name }) => name).sort()).toEqual(["a", "b"]);
+      expect(getSearchIndex().search("later", 5)).toEqual([]);
+      expect(await r.kv.get(KV.graphCoverage, "session")).toMatchObject({ observations: { "obs-old": { llm: true } } });
+
+      const undone = JSON.parse(r.git("show", `${result.previousCommit}:state.json`));
+      expect(undone.memories.map(({ id }: Memory) => id).sort()).toEqual(["mem-new", "mem-old"]);
+    });
+
+    it("refuses a snapshot from an older version, which would delete stores it never held", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const commitHash = r.archive({ version: "0.9.39", sessions: [], memories: [], observations: {} });
+      expect(await r.call("mem::snapshot-restore", { commitHash, mode: "replace" })).toMatchObject({ success: false, error: expect.stringContaining("merge") });
+      expect(await r.kv.list(KV.memories)).toHaveLength(1);
+    });
+
+    it("refuses a snapshot whose records do not match its counts", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      await r.call("mem::snapshot-create");
+      const damaged = JSON.parse(readFileSync(join(r.dir, "state.json"), "utf8"));
+      damaged.memories = [];
+      const commitHash = r.archive(damaged);
+      expect(await r.call("mem::snapshot-restore", { commitHash, mode: "replace" })).toMatchObject({ success: false, error: expect.stringContaining("memories") });
+      expect(await r.kv.list(KV.memories)).toHaveLength(1);
+    });
+
+    it("waits for sessions in use unless forced", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.sessions, "live", { id: "live", project: "p", cwd: "/p", startedAt: new Date().toISOString(), status: "active", observationCount: 0 });
+      const restore = (force?: boolean) => r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace", force });
+      expect(await restore()).toMatchObject({ success: false, activeSessions: 1 });
+      expect(await r.kv.get(KV.sessions, "live")).not.toBeNull();
+      expect(await restore(true)).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.sessions, "live")).toBeNull();
+    });
+
+    it("stays a merge by default and says what that leaves in place", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.memories, "mem-new", memory("mem-new", "made later"));
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).toMatchObject({ success: true, mode: "merge", note: expect.stringContaining("replace") });
+      expect(await r.kv.list(KV.memories)).toHaveLength(2);
+    });
+  });
 });

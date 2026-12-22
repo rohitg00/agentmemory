@@ -393,6 +393,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             if (!session) return false;
             await kv.delete(KV.sessions, sessionId);
             await kv.delete(KV.summaryRepairs, sessionId);
+            await kv.delete(KV.graphCoverage, sessionId);
             await removeSessionFromProjectIndex(
               kv,
               session.project,

@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+
+import { answerText } from "../src/prompts/xml.js";
+import { readSummaryFields } from "../src/prompts/summary.js";
+import { registerConsolidationPipelineFunction } from "../src/functions/consolidation-pipeline.js";
+import { KV } from "../src/state/schema.js";
+import type { SemanticMemory } from "../src/types.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
+
+describe("answerText", () => {
+  it.each([
+    ["plain answer", "<facts>real</facts>"],
+    ["reasoning", "<think><facts>draft</facts></think><facts>real</facts>"],
+    ["reasoning whose opening tag the template swallowed", "maybe <facts>draft</facts></think>\n<facts>real</facts>"],
+    ["an example in prose", "I will answer as <facts>draft</facts>. Now the answer: <facts>real</facts>"],
+    ["the tag named in prose", "The <facts> block follows. <facts>real</facts>"],
+    ["an answer cut off by the token limit", "<facts>draft</facts> Final: <facts>real"],
+    ["no wrapper", "<thought>draft</thought>real"],
+  ])("reads the answer from %s", (_name, response) => {
+    expect(answerText(response, "facts").trim()).toBe("real");
+  });
+
+  it("joins neighbouring blocks, such as one pair per observation", () => {
+    const response = "<entities>a</entities>\n<relationships>b</relationships>\n<entities>c</entities>";
+    expect(answerText(response, "entities", "relationships").split("\n")).toEqual(["a", "b", "c"]);
+  });
+
+  it("returns nothing for an empty or self-closing answer after a draft", () => {
+    expect(answerText("<facts>draft</facts> None apply: <facts></facts>", "facts")).toBe("");
+    expect(answerText("<facts>draft</facts> None apply: <facts/>", "facts")).toBe("");
+  });
+
+  it("does not take a longer tag name for the wrapper", () => {
+    expect(answerText("<skill-set>other</skill-set><skill>real</skill>", "skill")).toBe("real");
+  });
+});
+
+describe("parsers behind it", () => {
+  it("does not store a fact quoted before the answer", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk();
+    for (let i = 0; i < 5; i++) {
+      await kv.set(KV.summaries, `s${i}`, {
+        sessionId: `s${i}`, project: "p", createdAt: `2026-12-2${i}T00:00:00Z`, title: `Session ${i}`,
+        narrative: "n", keyDecisions: [], filesModified: [], concepts: ["build"], observationCount: 1,
+      });
+    }
+    const provider = {
+      name: "test", compress: vi.fn(),
+      summarize: vi.fn(async () =>
+        'Format: <facts><fact confidence="0.9">Example fact</fact></facts>\nAnswer:\n<facts><fact confidence="0.8">The build uses tsdown</fact></facts>'),
+    };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "semantic", force: true });
+    expect((await kv.list<SemanticMemory>(KV.semantic)).map((row) => row.fact)).toEqual(["The build uses tsdown"]);
+  });
+
+  it("reads a session summary from its last block", () => {
+    const block = (title: string) => `<summary><title>${title}</title><narrative>n</narrative></summary>`;
+    expect(readSummaryFields(`${block("Draft")} Better: ${block("Final")}`).title).toBe("Final");
+  });
+});

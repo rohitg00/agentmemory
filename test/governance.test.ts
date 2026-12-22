@@ -9,6 +9,7 @@ import {
   getSearchIndex,
   setIndexPersistence,
 } from "../src/functions/search.js";
+import { indexObservationSession } from "../src/state/obs-index.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
 import type { Memory, AuditEntry, Facet } from "../src/types.js";
 
@@ -462,5 +463,33 @@ describe("governance deletes count only what was really deleted", () => {
     const rows = await auditRows();
     expect(rows).toHaveLength(1);
     expect(rows[0].targetIds).toEqual(["mem_1"]);
+  });
+});
+
+describe("mem::governance-delete with observation ids", () => {
+  it("forgets the observations in their own sessions and reports each id truthfully", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerGovernanceFunction(sdk as never, kv as never);
+    const forget = vi.fn(async ({ observationIds }: { sessionId: string; observationIds: string[] }) => ({
+      success: true, notFound: observationIds.filter((id) => id === "obs_gone"), failures: observationIds.includes("obs_stuck") ? [{ id: "obs_stuck", error: "delete_failed" }] : undefined,
+    }));
+    sdk.registerFunction("mem::forget", forget);
+    await kv.set("mem:memories", "mem_1", makeMemory("mem_1"));
+    for (const [id, session] of [["obs_1", "s1"], ["obs_2", "s2"], ["obs_gone", "s1"], ["obs_stuck", "s2"]] as const) {
+      await indexObservationSession(kv as never, id, session);
+    }
+    const result = await sdk.trigger("mem::governance-delete", {
+      memoryIds: ["mem_1", "obs_1", "obs_2", "obs_gone", "obs_stuck", "obs_unknown", "obs_1"],
+    });
+    expect(forget.mock.calls.map(([call]) => call)).toEqual([
+      { sessionId: "s1", observationIds: ["obs_1", "obs_gone"] },
+      { sessionId: "s2", observationIds: ["obs_2", "obs_stuck"] },
+    ]);
+    expect(result).toMatchObject({
+      success: false, deleted: 3, observationsDeleted: 2,
+      failures: [{ id: "obs_stuck", error: "delete_failed" }],
+    });
+    expect((result as { notFound: string[] }).notFound.sort()).toEqual(["obs_gone", "obs_unknown"]);
   });
 });

@@ -315,9 +315,13 @@ export function registerObserveFunction(
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
         const existingSession = await kv.get<Partial<Session>>(KV.sessions, payload.sessionId);
-        const inheritedAgentId = existingSession
-          ? existingSession.agentId
-          : getAgentId();
+        // An identity sent with the observation itself says who acted, so it
+        // wins, without changing the session's own agent.
+        const requestAgentId = typeof payload.agentId === "string"
+          ? payload.agentId.trim().slice(0, 128)
+          : "";
+        const inheritedAgentId = requestAgentId ||
+          (existingSession ? existingSession.agentId : getAgentId());
         if (inheritedAgentId) {
           raw.agentId = inheritedAgentId;
         }
@@ -529,7 +533,7 @@ export function registerObserveFunction(
             try {
               await sdk.trigger({
                 function_id: "mem::compress",
-                payload: { observationId: obsId, sessionId: payload.sessionId },
+                payload: { observationId: obsId, sessionId: payload.sessionId, queued: true },
                 action: TriggerAction.Void(),
               });
             } catch {

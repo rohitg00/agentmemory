@@ -5538,20 +5538,35 @@
     async function rebuildGraph() {
       if (graphRebuilding) return;
       var ok = window.confirm(
-        'Rebuild the knowledge graph from every stored observation?\n\n' +
-        'This replays the whole corpus and can take several minutes on a large store. ' +
+        'Build the knowledge graph from every observation that is not in it yet?\n\n' +
+        'This can take several minutes on a large store. ' +
         'With LLM extraction on it also spends provider tokens.'
       );
       if (!ok) return;
       graphRebuilding = true;
       var g = state.graph;
-      g.rebuildResult = 'Rebuilding from stored observations…';
+      g.rebuildResult = 'Building from stored observations…';
       renderGraphOverview();
+      var nodes = 0, edges = 0, result;
       try {
-        var result = await apiPost('graph/build', {});
-        g.rebuildResult = result && result.success
-          ? 'Rebuilt from ' + (result.sessions || 0) + ' sessions: ' + (result.nodes || 0) + ' nodes and ' + (result.edges || 0) + ' relations extracted. New ones arrive on the SSE feed.'
-          : 'The rebuild failed. Check the server log.';
+        // The server works for a limited time per call and continues where it stopped.
+        do {
+          result = await apiPost('graph/build', {});
+          if (!result || !result.success) break;
+          nodes += result.nodes || 0;
+          edges += result.edges || 0;
+          if (result.truncated) {
+            g.rebuildResult = 'Building: ' + result.remainingSessions + ' of ' + result.sessions + ' sessions left…';
+            renderGraphOverview();
+          }
+        } while (result.truncated && result.batches > 0);
+        if (!result || !result.success) {
+          g.rebuildResult = 'The build stopped early. Check the server log, then start it again to continue.';
+        } else {
+          g.rebuildResult = 'Built from ' + (result.sessions || 0) + ' sessions: ' + nodes + ' nodes and ' + edges + ' relations extracted.' +
+            (result.truncated ? ' ' + result.remainingSessions + ' sessions are still being extracted.' : '') +
+            (result.llmFailed ? ' Some LLM calls failed, so those observations have file and concept links only. Check the server log.' : '');
+        }
       } finally {
         graphRebuilding = false;
         renderGraphView();

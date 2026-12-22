@@ -1,0 +1,148 @@
+import { createHash } from "node:crypto";
+import { buildGraphExtractionPrompt } from "../prompts/graph-extraction.js";
+import type { StateKV } from "../state/kv.js";
+import { KV } from "../state/schema.js";
+import type { CompressedObservation, GraphCoverage } from "../types.js";
+
+export const GRAPH_BATCH_MAX_OBSERVATIONS = 25;
+// About 6k tokens, so a batch and its answer also fit a small local model.
+export const GRAPH_BATCH_MAX_BYTES = 24 * 1024;
+const FIELD_MAX_BYTES = 4 * 1024;
+// An observation the provider keeps rejecting is left with its heuristic links.
+export const GRAPH_MAX_LLM_FAILURES = 3;
+
+type PromptObservation = Parameters<typeof buildGraphExtractionPrompt>[0][number];
+
+function promptBytes(observations: PromptObservation[]): number {
+  return Buffer.byteLength(buildGraphExtractionPrompt(observations), "utf8");
+}
+
+function clipUtf8(value: string, maxBytes: number): string {
+  const encoded = Buffer.from(value, "utf8");
+  if (encoded.length <= maxBytes) return value;
+  let end = Math.max(0, maxBytes);
+  while (end > 0 && (encoded[end]! & 0xc0) === 0x80) end--;
+  return encoded.toString("utf8", 0, end);
+}
+
+function clipList(values: string[], maxBytes: number): string[] {
+  let left = maxBytes;
+  return values.filter((value) => {
+    const size = Buffer.byteLength(value, "utf8") + 2;
+    if (size > left) return false;
+    left -= size;
+    return true;
+  });
+}
+
+function promptObservation(observation: CompressedObservation): PromptObservation {
+  const full: PromptObservation = {
+    type: observation.type ?? "",
+    title: observation.title ?? "",
+    narrative: observation.narrative ?? "",
+    concepts: observation.concepts ?? [],
+    files: observation.files ?? [],
+  };
+  if (promptBytes([full]) <= GRAPH_BATCH_MAX_BYTES) return full;
+  const bounded = {
+    type: clipUtf8(full.type, 64),
+    title: clipUtf8(full.title, FIELD_MAX_BYTES),
+    narrative: "",
+    concepts: clipList(full.concepts, FIELD_MAX_BYTES),
+    files: clipList(full.files, FIELD_MAX_BYTES),
+  };
+  return { ...bounded, narrative: clipUtf8(full.narrative, GRAPH_BATCH_MAX_BYTES - promptBytes([bounded])) };
+}
+
+export interface GraphBatch {
+  observations: CompressedObservation[];
+  prompt: string;
+}
+
+/** Splits observations so that no prompt exceeds the count or byte limit. */
+export function batchForGraphPrompt(
+  observations: CompressedObservation[],
+  maxObservations = GRAPH_BATCH_MAX_OBSERVATIONS,
+): GraphBatch[] {
+  const batches: GraphBatch[] = [];
+  let members: CompressedObservation[] = [];
+  let items: PromptObservation[] = [];
+  let bytes = 0;
+  const close = () => {
+    if (members.length) batches.push({ observations: members, prompt: buildGraphExtractionPrompt(items) });
+    members = [];
+    items = [];
+    bytes = 0;
+  };
+  for (const observation of observations) {
+    const item = promptObservation(observation);
+    // Counts the prompt's fixed text once per item, so the sum never falls short.
+    const size = promptBytes([item]);
+    if (members.length >= maxObservations || bytes + size > GRAPH_BATCH_MAX_BYTES) close();
+    members.push(observation);
+    items.push(item);
+    bytes += size;
+  }
+  close();
+  return batches;
+}
+
+function textFingerprint(observation: CompressedObservation): string {
+  return createHash("sha256")
+    .update(JSON.stringify([
+      observation.type, observation.title, observation.narrative,
+      observation.concepts ?? [], observation.files ?? [],
+    ]))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+export type GraphPassOutcome = "llm" | "heuristic" | "failed" | "unavailable";
+
+/** The session's titled observations, and those that still need graph extraction. */
+export async function graphWork(
+  kv: StateKV,
+  sessionId: string,
+  llmEnabled: boolean,
+): Promise<{ known: Set<string>; pending: CompressedObservation[] }> {
+  const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
+  const titled = rows.filter((row) => row && typeof row.title === "string" && row.title.length > 0);
+  const known = new Set(titled.map((row) => row.id));
+  if (titled.length === 0) return { known, pending: [] };
+  const covered = (await kv.get<GraphCoverage>(KV.graphCoverage, sessionId))?.observations ?? {};
+  const pending = titled.filter((row) => {
+    const entry = covered[row.id];
+    if (!entry || entry.text !== textFingerprint(row)) return true;
+    return llmEnabled && !entry.llm && (entry.failures ?? 0) < GRAPH_MAX_LLM_FAILURES;
+  });
+  return { known, pending };
+}
+
+/** Records a stored batch. The caller holds the session's extraction lock. */
+export async function markGraphCoverage(
+  kv: StateKV,
+  sessionId: string,
+  known: Set<string>,
+  batch: CompressedObservation[],
+  outcome: GraphPassOutcome,
+): Promise<void> {
+  const saved = await kv.get<GraphCoverage>(KV.graphCoverage, sessionId);
+  // Evicted and forgotten observations leave the record with the next write.
+  const observations = Object.fromEntries(
+    Object.entries(saved?.observations ?? {}).filter(([id]) => known.has(id)),
+  );
+  for (const row of batch) {
+    const text = textFingerprint(row);
+    const failures = observations[row.id]?.text === text ? observations[row.id]!.failures ?? 0 : 0;
+    observations[row.id] = {
+      text,
+      llm: outcome === "llm",
+      ...(outcome === "failed" ? { failures: failures + 1 } : failures && outcome !== "llm" ? { failures } : {}),
+    };
+  }
+  await kv.set<GraphCoverage>(KV.graphCoverage, sessionId, {
+    sessionId,
+    observations,
+    updatedAt: new Date().toISOString(),
+  });
+}

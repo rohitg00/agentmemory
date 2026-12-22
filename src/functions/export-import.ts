@@ -82,7 +82,7 @@ async function runChunked<T>(
 const EXPORT_OVERSIZE_HINT =
   "narrow the range with ?maxSessions / ?offset, page the rest with ?collectionLimit / ?collectionOffset, or ask for a subset with ?collections=";
 
-const EXPORT_COLLECTIONS: ReadonlyArray<readonly [keyof ExportData, string]> = [
+export const EXPORT_COLLECTIONS: ReadonlyArray<readonly [keyof ExportData, string]> = [
   ["graphNodes", KV.graphNodes],
   ["graphEdges", KV.graphEdges],
   ["semanticMemories", KV.semantic],
@@ -308,7 +308,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
     },
   );
 
-  sdk.registerFunction("mem::import", 
+  sdk.registerFunction("mem::import", createImporter(state));
+}
+
+// Snapshot restore calls this directly, because its archives can be larger than
+// one engine message.
+export function createImporter(state: StateKV) {
+  return (
     async (data: {
       exportData: ExportData;
       strategy?: "merge" | "replace" | "skip";
@@ -592,6 +598,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(existing, async (session) => {
             await kv.delete(KV.sessions, session.id);
             await kv.delete(KV.summaryRepairs, session.id);
+            await kv.delete(KV.graphCoverage, session.id);
             await removeSessionFromProjectIndex(kv, session.project, session.id).catch(() => {});
           });
           await runChunked(memories, async (m) => {
@@ -880,6 +887,6 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         stats,
       });
       return { success: true, strategy, ...stats };
-    },
+    }
   );
 }
