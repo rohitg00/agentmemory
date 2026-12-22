@@ -81,15 +81,13 @@ const AGENT_LOGOS: Record<string, string> = {
 
 // Drawn by hand, so only the ports and counts in it follow the source.
 function architecture(f: DiagramFacts, drawn: string): string {
-  const ports: Array<[string, number]> = [["Server", f.restPort], ["Web UI", f.viewerPort]];
-  for (const [label, port] of ports) {
-    const old = drawn.match(new RegExp(`>${label} (:\\d+)<`))?.[1];
-    if (old) drawn = drawn.replaceAll(`${old}<`, `:${port}<`);
-  }
+  const drawnPort = (label: string) => drawn.match(new RegExp(`>${label} :(\\d+)<`))?.[1];
+  const ports = new Map([[drawnPort("Server"), f.restPort], [drawnPort("Web UI"), f.viewerPort]]);
   return drawn
-    .replace(/\d+(?= registered MCP tools<)/g, String(f.mcpTools))
-    .replace(/\d+(?= REST endpoints<)/g, String(f.restEndpoints))
-    .replace(/(?<=\(k = )\d+(?=\)<)/g, String(f.rrfK));
+    .replace(/(?<=:)\d+(?=<)/g, (port) => String(ports.get(port) ?? port))
+    .replace(/\d+(?= registered MCP tools)/g, String(f.mcpTools))
+    .replace(/\d+(?= REST endpoints)/g, String(f.restEndpoints))
+    .replace(/(?<=\(k = )\d+(?=\))/g, String(f.rrfK));
 }
 
 function iso(f: DiagramFacts): string {
