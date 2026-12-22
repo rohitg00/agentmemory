@@ -60,18 +60,21 @@ function tagsIn(text: string): Tag[] {
   return tags;
 }
 
-// A line between two blocks lists them, as in one pair per observation, when it starts
-// with an item number or is a fence, an outer tag or a heading. Other text, such as "Now
-// the answer:" or a heading "Final answer", starts the answer over.
-const NUMBERED = /^[-*#\s]*(?!(?:draft|attempt|version|revision|take|try|option)\b)(?:[a-z]+ )?[[(#]?\d/i;
+// A line between two blocks lists them, as in one pair per observation, when it is an item
+// number with or without a title, a fence, an outer tag or a heading. Other text, such as
+// "Now the answer:" or a heading "Final answer", starts the answer over.
+const NUMBERED = /^[-*#\s]*(?!(?:draft|attempt|version|revision|take|try|option)\b)(?:[a-z]+ )?[[(#]?\d+(?:[\s*]*$|\s*\(|\s*[\]).:\u2013\u2014-](.*)$)/i;
 const HEADING = /^(?:`{3}[\w-]*|<[^>]*>|-{3,}|(?:#{1,6}\s|\*\*).*)$/;
-const ANNOUNCEMENT_SIGNAL = /\b(?:final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt)\b/i;
-const ANNOUNCEMENT = /^(?!`{3}|<)\W*(?:(?:the|my|here|is|final|correct|corrected|revised|actual|draft|example|answer|output|response|result|version|attempt|xml|json|format|block|below|only|\d+)\b\W*)+$/i;
-const XML_TAG_START = /<(?:[a-zA-Z_][a-zA-Z0-9_-]*(?:[\s/>]|$)|\/|!|$)/;
+const ANNOUNCING = "final|correct|corrected|revised|updated|improved|complete|actual|draft|example|answer|output|response|result|version|attempt";
+const FORMAT_WORDS = "the|my|here|is|and|xml|json|format|block|below|only|list|graph|facts?|entities|relationships|procedures?|insights?|\\d+";
+// Nothing but these words, and at least one that says more than the format.
+const ANNOUNCEMENT = new RegExp(`^(?!\`{3}|<)(?=.*\\b(?:${ANNOUNCING})\\b)\\W*(?:(?:${ANNOUNCING}|${FORMAT_WORDS})\\b\\W*)+$`, "i");
 
 function startsOver(between: string): boolean {
-  return between.split("\n").map((line) => line.trim())
-    .some((line) => line !== "" && !NUMBERED.test(line) && (!HEADING.test(line) || (ANNOUNCEMENT.test(line) && ANNOUNCEMENT_SIGNAL.test(line))));
+  return between.split("\n").map((line) => line.trim()).filter(Boolean).some((line) => {
+    const item = NUMBERED.exec(line);
+    return ANNOUNCEMENT.test(item ? item[1] ?? "" : line) || (!item && !HEADING.test(line));
+  });
 }
 
 export interface AnswerBlock {
@@ -86,35 +89,40 @@ export interface AnswerBlock {
  * format before it answers, so a block that comes again after other text starts the
  * answer over, and one that opens again before it was closed starts itself over. Text
  * between different blocks does not. Reasoning does not count, in a block or outside.
- * A tag inside a child element, such as a narrative that names the format, is only text,
- * and so is one that only prose follows, such as "the <facts> block is empty".
+ * A tag inside a child element, such as a narrative that names the format, is only text.
+ * A tag or an empty pair in the middle of a sentence, such as "the <facts> block is
+ * complete", does not take the place of an earlier block.
  */
 export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlock[] {
   let blocks: AnswerBlock[] = [];
   let replaced: AnswerBlock[] = [];
-  // `kept` is the content before the reasoning that a block contains.
-  let open: { name: string; kept: string; start: number } | undefined;
+  // `before` is the text before the tag on its line, and `kept` the content before the
+  // reasoning that the block contains.
+  let open: { name: string; before: string; kept: string; start: number } | undefined;
   let end = 0;
   // Tags before this one belong to a child element or to the reasoning.
   let skipTo = 0;
   const tags = tagsIn(response);
-  let prefixEnd = 0;
-  for (const tag of tags) {
-    if (tag.from < prefixEnd) continue;
-    if (response.slice(prefixEnd, tag.from).trim()) break;
-    if (!tag.closing && REASONING_TAG.test(tag.name) && tag.closer) {
-      prefixEnd = tag.closer.to;
-      continue;
-    }
-    break;
+  // The reasoning can come whole before the answer.
+  let start = 0;
+  for (const { name, closing, from, closer } of tags) {
+    if (from < start) continue;
+    if (closing || !closer || !REASONING_TAG.test(name) || response.slice(start, from).trim()) break;
+    start = closer.to;
   }
-  const first = tags.find(({ name, from }) => from >= prefixEnd && wrappers.includes(name));
-  const startsWithAnswer = first !== undefined && !response.slice(prefixEnd, first.from).trim();
-  const close = (to: number, complete: boolean) => {
+  const first = tags.find(({ name, from }) => from >= start && wrappers.includes(name));
+  const startsWithAnswer = first !== undefined && !response.slice(start, first.from).trim();
+  const textEnd = response.trimEnd().length;
+  // `next` is where the text after the closing tag starts. Without one, the block was cut off.
+  const close = (to: number, next?: number) => {
     if (!open) return;
     const content = open.kept + response.slice(open.start, to);
-    // One that was cut off is empty or holds at least the start of a tag.
-    if (complete || !content.trim() || XML_TAG_START.test(content)) blocks.push({ name: open.name, content, complete });
+    const complete = next !== undefined;
+    const goesOn = complete
+      ? open.before.trim() !== "" && /^[^<\n]*\w/.test(response.slice(next))
+      : /^[^\S\n]*[^\s<]/.test(content);
+    const named = !content.trimStart().startsWith("<") && (goesOn || /[\w,][\s`"'*(]*$/.test(open.before));
+    if (!named || (complete && blocks.length + replaced.length === 0)) blocks.push({ name: open.name, content, complete });
     else if (blocks.length === 0) blocks = replaced;
     replaced = [];
     open = undefined;
@@ -124,15 +132,16 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
     if (wrappers.includes(name)) {
       if (closing) {
         if (open?.name !== name) continue;
-        close(from, true);
+        close(from, to);
       } else {
-        if (open && open.name !== name) close(from, false);
-        if (!open && blocks.some((earlier) => earlier.name === name) && startsOver(response.slice(end, from))) {
+        if (open && open.name !== name) close(from);
+        const between = response.slice(end, from);
+        if (!open && blocks.some((earlier) => earlier.name === name) && startsOver(between)) {
           replaced = blocks;
           blocks = [];
         }
-        open = { name, kept: "", start: to };
-        if (empty) close(to, true);
+        open = { name, before: between.slice(between.lastIndexOf("\n") + 1), kept: "", start: to };
+        if (empty) close(to, to);
       }
       end = to;
     } else if (!REASONING_TAG.test(name)) {
@@ -140,29 +149,34 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
     } else if (!closing) {
       if (!closer) continue;
       skipTo = closer.to;
-      if (open) open = { name: open.name, kept: open.kept + response.slice(open.start, from), start: closer.to };
+      if (open) open = { ...open, kept: open.kept + response.slice(open.start, from), start: closer.to };
       else if (!response.slice(end, from).trim()) end = closer.to;
-    } else if (!startsWithAnswer || open || blocks.length === 0 || response.slice(to).trim()) {
+    } else if (!startsWithAnswer || open || blocks.length === 0 || to < textEnd) {
       // Only the end of the reasoning arrived, so what came before was part of it. The
       // block goes on if no other one opens. A stray tag after a bare answer is ignored.
       blocks = [];
       replaced = [];
-      if (open) open = { name: open.name, kept: "", start: to };
+      if (open) open = { ...open, kept: "", start: to };
       end = to;
     }
   }
-  close(response.length, false);
+  close(response.length);
   return blocks;
 }
 
 /**
- * The text inside a response's answer blocks. A block cut off by the token limit
- * counts up to where it stops. A response without any wrapper is returned whole,
- * minus its reasoning.
+ * The text inside a response's answer blocks, for a format that can repeat its wrapper. A
+ * block cut off by the token limit counts up to where it stops. A response without any
+ * wrapper is returned whole, minus its reasoning.
  */
 export function answerText(response: string, ...wrappers: string[]): string {
   const blocks = answerBlocks(response, ...wrappers);
   return blocks.length ? blocks.map(({ content }) => content).join("\n") : withoutReasoning(response);
+}
+
+/** Like `answerText`, for a format with one block: the last one counts, whatever comes before it. */
+export function lastAnswerText(response: string, wrapper: string): string {
+  return answerBlocks(response, wrapper).at(-1)?.content ?? withoutReasoning(response);
 }
 
 export function getXmlTag(xml: string, tag: string): string {

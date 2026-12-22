@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
-import { answerBlocks, answerText } from "../src/prompts/xml.js";
+import { answerBlocks, answerText, lastAnswerText } from "../src/prompts/xml.js";
 import { readSummaryFields } from "../src/prompts/summary.js";
 import { registerConsolidationPipelineFunction } from "../src/functions/consolidation-pipeline.js";
 import { KV } from "../src/state/schema.js";
@@ -71,13 +71,16 @@ describe("an answer whose text names its own format", () => {
     ["reasoning", "<facts>a</facts>\n<think>next</think>\n<facts>b</facts>"],
     ["the prompt's own labels", "[1] Type: file_edit\n<facts>a</facts>\n[2] Type: file_edit\n<facts>b</facts>"],
     ["labels with a note", "Observation 1 (final)\n<facts>a</facts>\n- Observation 2 - the answer page\n<facts>b</facts>"],
+    ["format headings", "## Facts\n<facts>a</facts>\n## Facts\n<facts>b</facts>"],
+    ["titles about an answer", "1. Final answer page\n<facts>a</facts>\n2. Corrected the draft parser\n<facts>b</facts>"],
     ["topic headings", "## Example tests\n<facts>a</facts>\n## Draft mode\n<facts>b</facts>"],
     ["format topic headings", "## XML\n<facts>a</facts>\n## JSON\n<facts>b</facts>"],
   ])("joins blocks that %s separate", (_name, response) => {
     expect(answerText(response, "facts").split("\n")).toEqual(["a", "b"]);
   });
 
-  it.each(["**Final answer**", "### Final answer (XML)", "## Final XML", "## Output", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:"])("starts over after %j", (line) => {
+  it.each(["**Final answer**", "### Final answer (XML)", "## Final XML", "## Output", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:",
+    "Step 2: final answer", "2. Final version", "## Final facts", "### Revised list", "Fact 1 is wrong, so here is the corrected version:"])("starts over after %j", (line) => {
     expect(answerText(`<facts>a</facts>\n${line}\n<facts>b</facts>`, "facts")).toBe("b");
   });
 
@@ -88,7 +91,7 @@ describe("an answer whose text names its own format", () => {
   });
 
   it("does not go back to a draft when the final block was cut off at its first tag", () => {
-    for (const cut of ["", "\n  ", "<", "<fa"]) {
+    for (const cut of ["", "\n  ", "<", "<fa", "\nNo durable facts.", "\nNone of the", "\n```xml\n<fact>"]) {
       expect(answerBlocks(`<facts><fact>draft</fact></facts>\nFinal answer:\n<facts>${cut}`, "facts")).toEqual([{ name: "facts", content: cut, complete: false }]);
     }
   });
@@ -112,11 +115,11 @@ describe("an answer whose text names its own format", () => {
   });
 
   it.each([
-    "The <facts> block above is complete.",
-    "Both <facts> and <entities> are done.",
-    "The <facts> block only includes files < 1 KB.",
-    "The <facts> block has count <10.",
-    "</think>",
+    "The <facts> block above is complete.", "Both <facts> and <entities> are done.", "</think>",
+    "The <facts> block only includes files < 1 KB.", "The <facts> block has count <10.",
+    "I wrapped the result in <facts></facts> tags as requested.", "Everything is in `<facts></facts>`.",
+    "Everything is inside <facts></facts> and <entities></entities>", "Note: <facts> holds one <fact> per item.",
+    "There was nothing for <entities/>, so it is empty.", "It is all wrapped in <facts>",
   ])("keeps the answer when %j follows it", (after) => {
     expect(answerText(`<facts><fact>real</fact></facts>\n${after}`, "facts", "entities")).toBe("<fact>real</fact>");
   });
@@ -142,6 +145,16 @@ describe("an answer whose text names its own format", () => {
     answerText(response, "facts");
     answerText(`<facts>${response}`, "facts");
     expect(performance.now() - started).toBeLessThan(2_000); // gstack-timing-ok: a quadratic parser takes far longer
+  });
+});
+
+describe("lastAnswerText", () => {
+  it.each(["## Summary", "**Corrected after checking the tests**", "[2]", "```", ""])("takes the last block when %j stands between two", (line) => {
+    expect(lastAnswerText(`<summary><title>Draft</title></summary>\n${line}\n<summary><title>Final</title></summary>`, "summary")).toBe("<title>Final</title>");
+  });
+
+  it("returns a response without the wrapper whole, minus its reasoning", () => {
+    expect(lastAnswerText("<think>plan</think><title>T</title>", "summary")).toBe("<title>T</title>");
   });
 });
 

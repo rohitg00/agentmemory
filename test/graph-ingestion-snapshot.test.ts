@@ -8,6 +8,7 @@ import { registerSnapshotFunction } from "../src/functions/snapshot.js";
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
 import { incrementImageRef } from "../src/functions/image-refs.js";
 import { readIndexedEntity } from "../src/functions/graph-index-temporal.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerRoutinesFunction } from "../src/functions/routines.js";
 import { registerVisionSearchFunctions } from "../src/functions/vision-search.js";
 import { IMAGES_DIR, saveImageToDisk } from "../src/utils/image-store.js";
@@ -552,6 +553,32 @@ describe("Git snapshot ingestion", () => {
       if (forgotten) expect(listed).toBeGreaterThanOrEqual(2);
       expect(await r.kv.get(KV.observations("late"), "obs-late")).not.toBeNull();
       expect(await r.kv.get(KV.imageRefs, shared)).toBe(2);
+    });
+
+    it("counts an image once for a memory that is forgotten during the replace", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      registerRememberFunction(r.sdk as never, r.kv);
+      const shared = join(IMAGES_DIR, "shared.png");
+      await r.kv.set(KV.memories, "mem-image", memory("mem-image", "image", { imageRef: shared }));
+      await r.kv.set(KV.imageRefs, shared, 1);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let forgotten: Promise<unknown> | undefined;
+      r.intercept(async (id, payload) => {
+        // The import has read the memories and still deletes the observations.
+        if (forgotten || id !== "state::delete" || payload.scope !== KV.observations("session")) return;
+        forgotten = r.call("mem::forget", { memoryId: "mem-image" });
+        await Promise.race([forgotten, new Promise((resolve) => setTimeout(resolve, 50))]);
+        await incrementImageRef(r.kv, shared);
+        await r.kv.set(KV.sessions, "late", { id: "late", project: "p", cwd: "/p", startedAt: at, status: "active", observationCount: 1 });
+        await r.kv.set(KV.observations("late"), "obs-late", { ...observation("obs-late", "late"), sessionId: "late", imageRef: shared });
+      });
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace", force: true })).toMatchObject({ success: true });
+      r.intercept();
+      expect(forgotten).toBeDefined();
+      await forgotten;
+      const kept = await r.kv.get(KV.memories, "mem-image") ? 1 : 0;
+      expect(await r.kv.get(KV.imageRefs, shared)).toBe(1 + kept);
     });
 
     it("refuses an undo archive whose observations are too large to be written back", async () => {

@@ -30,7 +30,7 @@ Output XML:
   <strength>1-10 how confident/important this memory is</strength>
 </memory>`;
 
-import { answerText, getXmlTag, getXmlChildren } from "../prompts/xml.js";
+import { lastAnswerText, getXmlTag, getXmlChildren } from "../prompts/xml.js";
 import { logger } from "../logger.js";
 import { withLlmDeadline } from "../providers/_fetch.js";
 
@@ -38,7 +38,7 @@ function parseMemoryXml(
   response: string,
   sessionIds: string[],
 ): Omit<Memory, "id" | "createdAt" | "updatedAt"> | null {
-  const xml = answerText(response, "memory");
+  const xml = lastAnswerText(response, "memory");
   const type = getXmlTag(xml, "type");
   const title = getXmlTag(xml, "title");
   const content = getXmlTag(xml, "content");

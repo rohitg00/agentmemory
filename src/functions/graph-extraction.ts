@@ -146,12 +146,10 @@ export async function graphWork(
     return llmEnabled && !entry.llm && ((entry.failures ?? 0) < GRAPH_MAX_LLM_FAILURES ||
       Date.now() - Date.parse(entry.failedAt ?? "") >= GRAPH_LLM_RETRY_MS);
   });
-  const tried = (row: CompressedObservation) => Number(covered[row.id]?.text === textFingerprint(row));
-  return {
-    known,
-    pending: pending.sort((a, b) => tried(a) - tried(b)),
-    fresh: pending.filter((row) => !tried(row)).length,
-  };
+  const fresh: CompressedObservation[] = [];
+  const tried: CompressedObservation[] = [];
+  for (const row of pending) (covered[row.id]?.text === textFingerprint(row) ? tried : fresh).push(row);
+  return { known, pending: [...fresh, ...tried], fresh: fresh.length };
 }
 
 /** Records a stored batch. The caller holds the session's extraction lock. */

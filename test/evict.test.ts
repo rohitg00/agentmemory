@@ -192,6 +192,24 @@ describe("mem::evict stale sessions", () => {
     );
   });
 
+  it("deletes the session row last, so an interrupted eviction can be repeated", async () => {
+    const sessionId = "ses_stale";
+    const kv = mockKV(storeForObservations(sessionId, []));
+    const { sdk } = mockSdk();
+    await kv.set(KV.graphCoverage, sessionId, { sessionId, observations: {}, updatedAt: "" });
+    registerEvictFunction(sdk as never, kv as never);
+    const remove = kv.delete;
+    kv.delete = async (scope, key) => {
+      if (scope === KV.graphCoverage) throw new Error("store unavailable");
+      return remove(scope, key);
+    };
+    const evict = () => sdk.trigger({ function_id: "mem::evict", payload: {} });
+    expect(await evict()).toMatchObject({ staleSessions: 0 });
+    kv.delete = remove;
+    expect(await evict()).toMatchObject({ staleSessions: 1 });
+    expect(await kv.get(KV.graphCoverage, sessionId)).toBeNull();
+  });
+
   it.each([
     ["a prompt", "title", { type: "conversation", title: "prompt_submit", narrative: "fix the login redirect", facts: [] }],
     ["an edit", "fallbackTitle", { type: "file_edit", title: "Edit", facts: [] }],

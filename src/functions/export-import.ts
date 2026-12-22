@@ -593,7 +593,9 @@ export function createImporter(
         .map((id) => `obs:${id}`);
       const indexObs: CompressedObservation[] = [];
       const indexMems = new Map<Memory, SearchIndexRevision>();
-      const writeSessions = () => withKeyedLocks(sessionKeys, async () => {
+      // A memory that is forgotten between the read and the delete would give up its image twice.
+      const storeKeys = strategy === "replace" ? ["mem:remember", ...sessionKeys] : sessionKeys;
+      const writeSessions = () => withKeyedLocks(storeKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
