@@ -73,6 +73,7 @@ describe("an answer whose text names its own format", () => {
     ["labels with a note", "Observation 1 (final)\n<facts>a</facts>\n- Observation 2 - the answer page\n<facts>b</facts>"],
     ["format headings", "## Facts\n<facts>a</facts>\n## Facts\n<facts>b</facts>"],
     ["titles about an answer", "1. Final answer page\n<facts>a</facts>\n2. Corrected the draft parser\n<facts>b</facts>"],
+    ["labels that present the block", "[1] Here are the facts:\n<facts>a</facts>\n[2] Here are the facts:\n<facts>b</facts>"],
     ["topic headings", "## Example tests\n<facts>a</facts>\n## Draft mode\n<facts>b</facts>"],
     ["format topic headings", "## XML\n<facts>a</facts>\n## JSON\n<facts>b</facts>"],
   ])("joins blocks that %s separate", (_name, response) => {
