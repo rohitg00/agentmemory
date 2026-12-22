@@ -9,13 +9,13 @@ import { getImageRefCount, imageOwners, imageRefsOf, withImageOwner, type ImageO
 import { logger } from "../logger.js";
 
 // A capture can be forgotten while the model runs, and must not come back into the search.
-// Without an observation ID, forgetting could not take the capture off the list.
-async function storedCapture(kv: StateKV, imageRef: string, { sessionId, observationId }: ImageOwner): Promise<ImageOwner> {
-  if (!sessionId) return { observationId };
+// A session alone stands for all its captures of the image, because forgetting goes by observation.
+async function storedCaptures(kv: StateKV, imageRef: string, { sessionId, observationId }: ImageOwner): Promise<ImageOwner[]> {
+  if (!sessionId) return [{ observationId }];
   const scope = KV.observations(sessionId);
-  if (observationId) return await kv.get(scope, observationId) ? { sessionId, observationId } : {};
-  const rows = await kv.list<CompressedObservation>(scope);
-  return { sessionId, observationId: rows.filter((row) => imageRefsOf(row).has(imageRef)).at(-1)?.id };
+  if (observationId) return await kv.get(scope, observationId) ? [{ sessionId, observationId }] : [];
+  const captures = (await kv.list<CompressedObservation>(scope)).filter((row) => imageRefsOf(row).has(imageRef));
+  return captures.length ? captures.map(({ id }) => ({ sessionId, observationId: id })) : [{ sessionId }];
 }
 
 export function registerVisionSearchFunctions(
@@ -49,14 +49,14 @@ export function registerVisionSearchFunctions(
           // The last capture can have been forgotten while the model ran.
           if (await getImageRefCount(kv, data.imageRef) < 1) return null;
           const previous = await kv.get<StoredEmbedding>(KV.imageEmbeddings, data.imageRef);
-          const capture = await storedCapture(kv, data.imageRef, data);
+          const captures = await storedCaptures(kv, data.imageRef, data);
           return kv.set<StoredEmbedding>(KV.imageEmbeddings, data.imageRef, {
             imageRef: data.imageRef,
             vector: Array.from(vec),
             modelName: imageProvider.name,
             dimensions: imageProvider.dimensions,
             updatedAt: new Date().toISOString(),
-            owners: withImageOwner(previous ? imageOwners(previous) : [], capture),
+            owners: captures.reduce(withImageOwner, previous ? imageOwners(previous) : []),
           });
         });
         if (!stored) return { success: false, error: "imageRef not registered in mem:image-refs" };

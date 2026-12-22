@@ -228,6 +228,17 @@ describe("vision-search", () => {
       expect([await found("sess_a"), await found("sess_b")]).toEqual([[], ["obs_b"]]);
     });
 
+    it("names every capture of a session that was embedded with its session only", async () => {
+      await kv.set(KV.imageRefs, LOGIN_REF, 4);
+      for (const id of ["obs_c1", "obs_c2"]) await kv.set(KV.observations("sess_c"), id, { id, sessionId: "sess_c", imageRef: LOGIN_REF });
+      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_c" });
+      expect(await found("sess_c")).toEqual(["obs_c2"]);
+      await forget("sess_c", "obs_c2");
+      expect(await found("sess_c")).toEqual(["obs_c1"]);
+      await forget("sess_c", "obs_c1");
+      expect(await found("sess_c")).toEqual([]);
+    });
+
     it("names the newest 500 captures at most", async () => {
       for (let i = 0; i < 502; i++) await capture(`s${i}`, `o${i}`);
       expect([await found("s1"), await found("s2"), await found("s501")]).toEqual([[], ["o2"], ["o501"]]);
