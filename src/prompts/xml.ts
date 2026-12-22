@@ -71,7 +71,7 @@ const FORMAT_WORDS = "here(?:['\u2019]s)?|the|my|is|are|and|xml|json|format|bloc
 const announcement = (signals: string) =>
   new RegExp(`^(?!\`{3}|<|.*\\?)(?=.*\\b(?:${signals})\\b)\\W*(?:(?:${ANNOUNCING}|${FORMAT_WORDS})\\b\\W*)+$`, "i");
 // "Here are the entities" announces an answer, but not as the title of an item number.
-const ANNOUNCEMENT = announcement(`here(?:['\u2019]s| is| are)|${ANNOUNCING}`);
+const ANNOUNCEMENT = announcement(`here(?:['\u2019]s|\\W+(?:is|are))|${ANNOUNCING}`);
 const ANNOUNCING_TITLE = announcement(ANNOUNCING);
 
 function startsOver(between: string): boolean {
