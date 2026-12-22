@@ -162,6 +162,8 @@ describe("skill-extract", () => {
     }
     mockProvider.summarize.mockResolvedValue(`<no-skill/>\n${draft}`);
     expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ success: true, extracted: true });
+    mockProvider.summarize.mockResolvedValue(`${draft}\n<no-skill/>\n${draft.replace("Draft", "Final")}`);
+    expect(await handlers["mem::skill-extract"]({ sessionId: "s1" })).toMatchObject({ extracted: true, skill: { name: "Final" } });
   });
 
   it("skill-list returns sorted by strength", async () => {

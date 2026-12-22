@@ -381,7 +381,13 @@ describe("Git snapshot ingestion", () => {
       await seed(r.kv);
       registerRoutinesFunction(r.sdk as never, r.kv);
       registerVisionSearchFunctions(r.sdk as never, r.kv, clip as never);
-      const image = (id: string) => ({ imageRef: `${id}.png`, vector: [1, 0], modelName: "clip", dimensions: 2, updatedAt: at, sessionId: "session", observationId: id });
+      const path = (id: string) => join(IMAGES_DIR, `${id}.png`);
+      const addImage = async (id: string) => {
+        await r.kv.set(KV.observations("session"), id, { ...observation(id, id), imageRef: path(id) });
+        await r.kv.set(KV.imageRefs, path(id), 1);
+        await r.kv.set(KV.imageEmbeddings, path(id), image(id));
+      };
+      const image = (id: string) => ({ imageRef: path(id), vector: [1, 0], modelName: "clip", dimensions: 2, updatedAt: at, sessionId: "session", observationId: id });
       const images = async () => (await r.call("mem::vision-search", { queryText: "x" })).results.map((row: { observationId: string }) => row.observationId);
       const history = async () => {
         const found = await readIndexedEntity(r.kv, "a");
@@ -391,14 +397,12 @@ describe("Git snapshot ingestion", () => {
       const before = await r.call("mem::routine-run", { routineId: routine.id });
       await r.kv.set(KV.graphEdgeHistory, "old", { ...edge("old", "a", "b"), isLatest: false });
       await r.kv.set(KV.reflectClusters, "c", { id: "c", evidence: "before" });
-      await r.kv.set(KV.imageRefs, "obs-old.png", 1);
-      await r.kv.set(KV.imageEmbeddings, "obs-old.png", image("obs-old"));
+      await addImage("obs-old");
       const { snapshot } = await r.call("mem::snapshot-create");
 
       const after = await r.call("mem::routine-run", { routineId: routine.id });
       await r.kv.set(KV.reflectClusters, "c", { id: "c", evidence: "after" });
-      await r.kv.set(KV.imageRefs, "obs-new.png", 1);
-      await r.kv.set(KV.imageEmbeddings, "obs-new.png", image("obs-new"));
+      await addImage("obs-new");
 
       const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
       expect(restored).toMatchObject({ success: true });
@@ -407,7 +411,7 @@ describe("Git snapshot ingestion", () => {
       expect(await history()).toEqual(["old"]);
       expect(await r.kv.get(KV.reflectClusters, "c")).toMatchObject({ evidence: "before" });
       expect(await images()).toEqual(["obs-old"]);
-      expect(await r.kv.listKeys(KV.imageRefs)).toEqual(["obs-old.png"]);
+      expect(await r.kv.listKeys(KV.imageRefs)).toEqual([path("obs-old")]);
 
       expect(await r.call("mem::snapshot-restore", { commitHash: restored.previousCommit, mode: "replace" })).toMatchObject({ success: true });
       expect(await r.call("mem::routine-status", { runId: after.run.id })).toMatchObject({ success: true });
@@ -528,6 +532,39 @@ describe("Git snapshot ingestion", () => {
       r.intercept();
       expect(written).toBe(true);
       expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
+    });
+
+    it("counts the images of the records it saved, not of the store a moment later", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const shared = join(IMAGES_DIR, "shared.png");
+      for (const id of ["obs-a", "obs-b"]) await r.kv.set(KV.observations("session"), id, { ...observation(id, id), imageData: shared, imageRef: shared });
+      await r.kv.set(KV.imageRefs, shared, 2);
+      let forgotten = false;
+      r.intercept(async (id, payload) => {
+        // Observations are read by now.
+        if (forgotten || id !== "state::list" || payload.scope !== KV.summaries) return;
+        forgotten = true;
+        await r.kv.delete(KV.observations("session"), "obs-a");
+        await r.kv.set(KV.imageRefs, shared, 1);
+      });
+      const { snapshot } = await r.call("mem::snapshot-create");
+      r.intercept();
+      expect(forgotten).toBe(true);
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      expect(await r.kv.list(KV.observations("session"))).toHaveLength(3);
+      expect(await r.kv.get(KV.imageRefs, shared)).toBe(2);
+    });
+
+    it.each(["lessons", "profiles", KV.commits])("refuses a snapshot that has no %s and no count for them", async (name) => {
+      const r = await setup();
+      await seed(r.kv);
+      await r.call("mem::snapshot-create");
+      const partial = JSON.parse(readFileSync(join(r.dir, "state.json"), "utf8"));
+      for (const part of [partial, partial.keyed, partial.counts]) delete part[name];
+      const commitHash = r.archive(partial);
+      expect(await r.call("mem::snapshot-restore", { commitHash, mode: "replace" })).toMatchObject({ success: false, error: expect.stringContaining(name) });
+      expect(await r.kv.list(KV.lessons)).toHaveLength(1);
     });
 
     it("returns the undo commit when a write fails halfway", async () => {

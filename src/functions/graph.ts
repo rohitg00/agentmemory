@@ -130,12 +130,13 @@ function buildSnapshotFromArrays(
 ): GraphSnapshot {
   const liveNodes = nodes.filter((n) => !n.stale);
   const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
-  // Build the global degree map once so we can both rank by it AND
-  // snapshot the per-top-node values into topDegrees for synchronous
-  // re-sort after incremental edge writes.
+  // topDegrees keeps the per-top-node values for a synchronous re-sort after
+  // incremental edge writes. Links from a node to itself are never shown, so they
+  // do not help a node into the top list.
   const degree = degreesOf(liveEdges);
+  const rank = degreesOf(liveEdges.filter((e) => e.sourceNodeId !== e.targetNodeId));
   const ranked = [...liveNodes]
-    .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0))
+    .sort((a, b) => (rank.get(b.id) ?? 0) - (rank.get(a.id) ?? 0))
     .slice(0, SNAPSHOT_TOP_NODES);
   const rankedIds = new Set(ranked.map((n) => n.id));
   const topEdges = liveEdges.filter(
@@ -750,7 +751,8 @@ export async function compactGraphProvenance(
 
 interface GraphExtractOptions {
   batchSize?: number;
-  budgetMs?: number;
+  // No batch starts after this time.
+  deadline?: number;
 }
 
 interface GraphBatchResult {
@@ -878,8 +880,10 @@ export function registerGraphFunction(
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
       : [{ observations, prompt: undefined }];
-    const deadline = options.budgetMs === undefined ? undefined : Date.now() + options.budgetMs;
-    const hardDeadline = deadline === undefined ? undefined : deadline + GRAPH_BATCH_GRACE_MS;
+    const { deadline } = options;
+    // The first batch always runs, so it gets the full grace even when reading the
+    // session used up the budget.
+    const hardDeadline = deadline === undefined ? undefined : Math.max(deadline, Date.now()) + GRAPH_BATCH_GRACE_MS;
     const total = { nodes: 0, edges: 0, newNodes: 0, newEdges: 0 };
     let done = 0;
     let handled = 0;
@@ -972,14 +976,13 @@ export function registerGraphFunction(
         let llmFailed: string | undefined;
         let error: string | undefined;
         for (; next < sessions.length; next++) {
-          const left = deadline - Date.now();
-          if (left <= 0 && next > first) break;
+          if (Date.now() >= deadline && next > first) break;
           const sessionId = sessions[next]!;
           if (extracting.has(sessionId)) {
             total.busySessions++;
             continue;
           }
-          const result = await extractSession(sessionId, { batchSize: data?.batchSize, budgetMs: Math.max(left, 1) });
+          const result = await extractSession(sessionId, { batchSize: data?.batchSize, deadline });
           total.batches += result.batches;
           total.nodes += result.nodesAdded;
           total.edges += result.edgesAdded;

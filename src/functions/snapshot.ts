@@ -22,6 +22,7 @@ import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
@@ -43,9 +44,9 @@ const SNAPSHOT_SCHEMA_VERSION = 2;
 const PROGRESS_SCOPES = [KV.graphCoverage, KV.reflectClusters] as const;
 const RECORD_SCOPES = [
   KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.routineRuns,
-  KV.imageRefs, KV.imageEmbeddings, KV.graphEdgeHistory,
+  KV.imageEmbeddings, KV.graphEdgeHistory,
 ] as const;
-const KEYED_SCOPES = [...PROGRESS_SCOPES, ...RECORD_SCOPES] as const;
+const KEYED_SCOPES = [...PROGRESS_SCOPES, ...RECORD_SCOPES, KV.imageRefs] as const;
 const ACTIVE_SESSION_MS = 10 * 60 * 1000;
 const SNAPSHOT_BUSY = "Snapshot already in progress";
 
@@ -112,6 +113,18 @@ async function claimImages(kv: StateKV, scope: string, record: Memory | Compress
   for (const ref of images) await restoreImageRef(kv, ref, { count: !counted.has(ref), vector: vectors[ref] });
 }
 
+// Counts the images of the saved records themselves. The stored counts can already
+// miss a record that was deleted while the snapshot was being read.
+function countImages(records: Iterable<Memory | CompressedObservation>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const record of records) {
+    for (const ref of imageRefsOf(record)) {
+      if (isManagedImagePath(ref)) counts[ref] = (counts[ref] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
 function archiveCounts(archive: SnapshotArchive): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const [name, value] of Object.entries(archive)) {
@@ -127,9 +140,10 @@ function replaceRefusal(archive: SnapshotArchive): string | null {
     return "This snapshot does not hold every store, so replacing with it would delete data it never saved. Restore it with mode \"merge\".";
   }
   const counts = archiveCounts(archive);
-  const damaged = Object.keys(archive.counts ?? {}).filter((name) => counts[name] !== archive.counts![name]);
-  if (archive.counts && damaged.length === 0) return null;
-  return `The snapshot does not match its own record counts (${damaged.join(", ") || "none recorded"}).`;
+  // A collection without a count was never saved, and replacing would empty it.
+  const damaged = COUNTED_SCOPES.map(([name]) => name).concat("observations")
+    .filter((name) => archive.counts?.[name] === undefined || counts[name] !== archive.counts[name]);
+  return damaged.length > 0 ? `The snapshot does not match its own record counts (${damaged.join(", ")}).` : null;
 }
 
 function exportPart(archive: SnapshotArchive): ExportData {
@@ -141,6 +155,8 @@ const COUNTED_SCOPES: ReadonlyArray<readonly [string, string]> = [
   ["sessions", KV.sessions],
   ["memories", KV.memories],
   ["summaries", KV.summaries],
+  ["profiles", KV.profiles],
+  ["accessLogs", KV.accessLog],
   ...EXPORT_COLLECTIONS,
   ...KEYED_SCOPES.map((scope) => [scope, scope] as const),
 ];
@@ -175,13 +191,19 @@ export function registerSnapshotFunction(
         const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
         const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
-        const observations: Record<string, unknown[]> = {};
+        const observations: Record<string, CompressedObservation[]> = {};
         for (const session of sessions) {
-          const obs = await kv.list(KV.observations(session.id));
+          const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
           if (obs.length > 0) {
             observations[session.id] = obs;
           }
         }
+
+        const imageRefs = countImages([...memories, ...Object.values(observations).flat()]);
+        const records = await readKeyedScopes(kv, RECORD_SCOPES);
+        records[KV.imageEmbeddings] = Object.fromEntries(
+          Object.entries(records[KV.imageEmbeddings] ?? {}).filter(([ref]) => Object.hasOwn(imageRefs, ref)),
+        );
 
         const archive = {
           schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -201,7 +223,7 @@ export function registerSnapshotFunction(
           graphEdges,
           observations,
           accessLogs,
-          keyed: { ...progress, ...await readKeyedScopes(kv, RECORD_SCOPES) },
+          keyed: { ...progress, ...records, [KV.imageRefs]: imageRefs },
         } as SnapshotArchive;
         archive.counts = archiveCounts(archive);
 

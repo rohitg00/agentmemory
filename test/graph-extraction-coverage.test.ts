@@ -317,6 +317,21 @@ describe("mem::graph-build", () => {
     vi.restoreAllMocks();
   });
 
+  it("counts the time spent reading a session toward the budget", async () => {
+    const { kv, call, add, compress } = await setup();
+    await add("s1", Array.from({ length: 2 * GRAPH_BATCH_MAX_OBSERVATIONS }, (_, i) => observation(`o${i}`)));
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const list = kv.list.bind(kv);
+    vi.spyOn(kv, "list").mockImplementation(async (scope: string) => {
+      if (scope.startsWith("mem:obs:")) clock += 700;
+      return list(scope) as never;
+    });
+    compress.mockImplementation(async () => { clock += 400; return answer("x"); });
+    expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 })).toMatchObject({ batches: 1, truncated: true });
+    vi.restoreAllMocks();
+  });
+
   it("refuses a second build while one is running", async () => {
     const { call, add, compress } = await setup();
     await add("s1", [observation("a")]);
@@ -358,6 +373,22 @@ describe("a stored link from a node to itself", () => {
     expect(page.fromSnapshot).toBe(true);
     expect(page.edges.map(({ id }) => id)).toEqual(["ab"]);
     expect(page.degrees).toEqual({ a: 1, b: 1 });
+  });
+
+  it("does not take a place in the overview from a connected node", { timeout: 30_000 }, async () => {
+    const { kv, call } = await setup();
+    const at = "2026-12-22T10:00:00.000Z";
+    const ids = ["loop", ...Array.from({ length: 500 }, (_, i) => `n${i}`)];
+    for (const id of ids) await kv.set(KV.graphNodes, id, { id, type: "concept", name: id, properties: {}, sourceObservationIds: [], createdAt: at });
+    const link = (id: string, sourceNodeId: string, targetNodeId: string) =>
+      kv.set(KV.graphEdges, id, { id, type: "uses", sourceNodeId, targetNodeId, weight: 0.5, sourceObservationIds: [], createdAt: at });
+    await link("self", "loop", "loop");
+    for (let i = 0; i < 500; i += 2) await link(`e${i}`, `n${i}`, `n${i + 1}`);
+    await call("mem::graph-snapshot-rebuild", { force: true });
+    const page = await call<GraphQueryResult>("mem::graph-query", { limit: 500 });
+    expect(page.fromSnapshot).toBe(true);
+    expect(page.nodes.map(({ id }) => id)).not.toContain("loop");
+    expect(page.edges).toHaveLength(250);
   });
 
   it("does not count toward the degree in a snapshot from an earlier version", async () => {

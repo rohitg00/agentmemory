@@ -514,10 +514,24 @@ describe("mem::governance-delete with observation ids", () => {
     const sdk = mockSdk();
     const { kv } = createGraphIndexState();
     registerGovernanceFunction(sdk as never, kv);
+    const forget = vi.fn(async () => ({ success: true, notFound: [] }));
+    sdk.registerFunction("mem::forget", forget);
     await kv.set(KV.sessions, "s1", { id: "s1" });
+    await indexObservationSession(kv, "obs_known", "s1");
     vi.spyOn(kv, "listKeys").mockRejectedValue(new Error("state unavailable"));
-    expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["obs_1"] })).toMatchObject({
-      success: false, deleted: 0, notFound: [], failures: [{ id: "obs_1", error: "lookup_failed" }],
+    expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["obs_known", "obs_1"] })).toMatchObject({
+      success: false, deleted: 1, notFound: [], failures: [{ id: "obs_1", error: "lookup_failed" }],
+    });
+    expect(forget).toHaveBeenCalledWith({ sessionId: "s1", observationIds: ["obs_known"] });
+
+    vi.restoreAllMocks();
+    const get = kv.get.bind(kv);
+    vi.spyOn(kv, "get").mockImplementation(async (scope: string, key: string) => {
+      if (scope.startsWith("mem:idx:obs:")) throw new Error("index unavailable");
+      return get(scope, key) as never;
+    });
+    expect(await sdk.trigger("mem::governance-delete", { memoryIds: ["obs_none", "imported-1"] })).toMatchObject({
+      notFound: ["obs_none"], failures: [{ id: "imported-1", error: "lookup_failed" }],
     });
   });
 });

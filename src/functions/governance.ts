@@ -49,16 +49,12 @@ async function forgetObservations(
   const notFound: string[] = [];
   const failures: DeleteFailure[] = [];
   const cleanupFailures: DeleteFailure[] = [];
-  let located: Map<string, string>;
-  try {
-    located = await locateObservations(kv, ids);
-  } catch (err) {
-    logger.warn("Observation lookup failed", { error: errorMessage(err) });
-    return { deleted, notFound, failures: ids.map((id) => ({ id, error: "lookup_failed" })), cleanupFailures };
-  }
+  const { found, unread } = await locateObservations(kv, ids);
+  if (unread.size > 0) logger.warn("Observation lookup failed", { observations: unread.size });
   for (const id of ids) {
-    const sessionId = located.get(id);
+    const sessionId = found.get(id);
     if (sessionId) bySession.set(sessionId, [...(bySession.get(sessionId) ?? []), id]);
+    else if (unread.has(id)) failures.push({ id, error: "lookup_failed" });
     else notFound.push(id);
   }
   for (const [sessionId, observationIds] of bySession) {
