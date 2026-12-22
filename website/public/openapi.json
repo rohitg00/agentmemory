@@ -12794,6 +12794,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "limit": {},
                   "queryImageBase64": {
                     "type": "string"
                   },
