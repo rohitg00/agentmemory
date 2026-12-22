@@ -76,6 +76,16 @@ export function reportBlockedTransport(endpoint: HookEndpoint): boolean {
   return true;
 }
 
+let rejectedLoginNoticeShown = false;
+
+export function reportRejectedLogin(status: number): void {
+  if (rejectedLoginNoticeShown || (status !== 401 && status !== 403)) return;
+  rejectedLoginNoticeShown = true;
+  process.stderr.write(
+    `[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`,
+  );
+}
+
 export function hookAuthHeaders(endpoint: HookEndpoint): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json" };
   if (endpoint.secret) h["Authorization"] = `Bearer ${endpoint.secret}`;

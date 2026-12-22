@@ -310,6 +310,12 @@ function reportBlockedTransport(endpoint) {
 	}
 	return true;
 }
+let rejectedLoginNoticeShown = false;
+function reportRejectedLogin(status) {
+	if (rejectedLoginNoticeShown || status !== 401 && status !== 403) return;
+	rejectedLoginNoticeShown = true;
+	process.stderr.write(`[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`);
+}
 function hookAuthHeaders(endpoint) {
 	const h = { "Content-Type": "application/json" };
 	if (endpoint.secret) h["Authorization"] = `Bearer ${endpoint.secret}`;
@@ -463,6 +469,7 @@ async function main() {
 			}),
 			signal: AbortSignal.timeout(enrichTimeoutMs())
 		});
+		reportRejectedLogin(res.status);
 		if (res.ok) {
 			const result = await res.json();
 			if (result.context) process.stdout.write(contextPayload(data, result.context));
