@@ -143,6 +143,29 @@ describe("Crystallize Functions", () => {
       expect(result.crystal.lessons).toEqual([]);
     });
 
+    it("keeps only the strings from the lists in the model's JSON", async () => {
+      (provider.summarize as ReturnType<typeof vi.fn>).mockResolvedValue(
+        JSON.stringify({
+          narrative: "test",
+          keyOutcomes: ["shipped", 42],
+          filesAffected: [null, "a.ts"],
+          lessons: [{ pattern: "Back up first", note: "Take a backup." }, "learned"],
+        }),
+      );
+
+      const action = makeAction({ id: "act_mixed", status: "done" });
+      await kv.set("mem:actions", action.id, action);
+
+      const result = (await sdk.trigger("mem::crystallize", {
+        actionIds: ["act_mixed"],
+      })) as { success: boolean; crystal: Crystal };
+
+      expect(result.success).toBe(true);
+      expect(result.crystal.keyOutcomes).toEqual(["shipped"]);
+      expect(result.crystal.filesAffected).toEqual(["a.ts"]);
+      expect(result.crystal.lessons).toEqual(["learned"]);
+    });
+
     it("returns error for non-existent action", async () => {
       const result = (await sdk.trigger("mem::crystallize", {
         actionIds: ["act_ghost"],

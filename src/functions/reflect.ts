@@ -623,8 +623,10 @@ export function registerReflectFunctions(
           ),
         ), (l) => ({ source: `L${INSIGHT_MAX_SOURCES}`, content: l.content, confidence: l.confidence }));
 
+        // Imported or older crystals can hold lessons that are not strings.
         const clusterCrystals = selectEvidence(scopedCrystals.filter((c) =>
-          (c.lessons || []).some((l) =>
+          Array.isArray(c.lessons) && c.lessons.some((l) =>
+            typeof l === "string" &&
             conceptNames.some((cn) =>
               l.toLowerCase().includes(cn.toLowerCase()),
             ),
