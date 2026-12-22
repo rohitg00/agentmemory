@@ -35,7 +35,59 @@ const HARD_BUDGET_CAP_MS = 170000;
 // A retry only makes sense if there's room for at least a token attempt after
 // the sleep; without this floor we'd sleep, fire, and get instantly cut off.
 const MIN_ATTEMPT_FLOOR_MS = 100;
-const RETRY_STATUS = new Set([429, 503]);
+const RETRY_STATUS = new Set([408, 429, 500, 502, 503, 504, 529]);
+// When a fallback provider is waiting behind this one, retries must not spend
+// the caller's whole remaining deadline or the fallback never gets to run.
+// Reserve half of what is left when the first retryable response arrives
+// (at least this floor, matching the OpenRouter incomplete-retry reserve)
+// for the next provider, and cut the retry request itself off there.
+const FALLBACK_RESERVE_MIN_MS = 2000;
+
+// Hand a retryable error response back without letting a stalled body eat
+// the fallback reserve: the initial fetch signal runs to the full budget,
+// so wrap the body in a stream that is cancelled at the retry cutoff.
+// Status/headers are preserved and whatever body arrived before the cutoff
+// is still readable; after it, the caller's read resolves with that prefix
+// and the chain can advance to the fallback.
+function boundErrorBody(response: Response, cutoff: number): Response {
+  if (!response.body) return response;
+  const reader = response.body.getReader();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelAtCutoff = () => {
+    void reader.cancel().catch(() => {});
+  };
+  const remainingMs = cutoff - Date.now();
+  if (remainingMs <= 0) {
+    cancelAtCutoff();
+  } else {
+    timer = setTimeout(cancelAtCutoff, remainingMs);
+  }
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (timer !== undefined) clearTimeout(timer);
+          controller.close();
+          return;
+        }
+        if (value) controller.enqueue(value);
+      } catch {
+        if (timer !== undefined) clearTimeout(timer);
+        controller.close();
+      }
+    },
+    cancel() {
+      if (timer !== undefined) clearTimeout(timer);
+      return reader.cancel().catch(() => {});
+    },
+  });
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
@@ -102,8 +154,23 @@ export async function fetchWithTimeout(
   signal.throwIfAborted();
 
   let response = await fetch(url, { ...init, signal });
+  // Earlier cutoff for retries when a fallback is pending, fixed at the
+  // first retryable response so later attempts cannot erode the reserve.
+  let retryCutoff: number | undefined;
   for (let attempt = 1; attempt < MAX_ATTEMPTS; attempt++) {
     if (!RETRY_STATUS.has(response.status)) return response;
+
+    if (retryCutoff === undefined && llmFallbackPending()) {
+      const caller = llmCallerDeadline();
+      const now = Date.now();
+      if (caller !== undefined && caller > now) {
+        const reserve = Math.max(
+          FALLBACK_RESERVE_MIN_MS,
+          (caller - now) / 2,
+        );
+        retryCutoff = caller - reserve;
+      }
+    }
 
     const retryAfter = parseRetryAfter(response.headers.get("Retry-After"));
     // Exponential backoff fallback when no Retry-After: 500ms, 1000ms, ...
@@ -115,7 +182,23 @@ export async function fetchWithTimeout(
     // returns the last response instead of stalling the caller.
     const elapsed = Date.now() - start;
     const remaining = budgetMs - elapsed;
-    if (delay + MIN_ATTEMPT_FLOOR_MS > remaining) return response;
+    if (delay + MIN_ATTEMPT_FLOOR_MS > remaining) {
+      // Skipping the retry: if a fallback is waiting, bound the error-body
+      // read at the cutoff too — callers await response.text() before
+      // throwing, and a stalled body would otherwise spend the reserve.
+      return retryCutoff !== undefined
+        ? boundErrorBody(response, retryCutoff)
+        : response;
+    }
+    // Same check against the fallback reserve: if the sleep plus a minimal
+    // attempt would eat into the next provider's time, hand the retryable
+    // response back now so the chain can advance while it still can.
+    if (
+      retryCutoff !== undefined &&
+      delay + MIN_ATTEMPT_FLOOR_MS > retryCutoff - Date.now()
+    ) {
+      return boundErrorBody(response, retryCutoff);
+    }
 
     // This response is being discarded for a retry; release its body so the
     // underlying connection is returned to the pool instead of leaking.
@@ -126,7 +209,23 @@ export async function fetchWithTimeout(
     if (Date.now() - start >= budgetMs) {
       throw new DOMException("Provider request timed out", "TimeoutError");
     }
-    response = await fetch(url, { ...init, signal });
+    // Bound the retry request itself, not just the sleep before it: a
+    // stalled retry aborts at the fallback cutoff (surfacing as a timeout
+    // the chain advances on) instead of holding the chain until the caller
+    // deadline. The cutoff signal also bounds the caller's body read of a
+    // retry that only just made it, for the same reason.
+    let retrySignal = signal;
+    if (retryCutoff !== undefined) {
+      const windowMs = retryCutoff - Date.now();
+      if (windowMs <= 0) {
+        throw new DOMException("Provider request timed out", "TimeoutError");
+      }
+      retrySignal = AbortSignal.any([
+        signal,
+        AbortSignal.timeout(Math.max(1, Math.floor(windowMs))),
+      ]);
+    }
+    response = await fetch(url, { ...init, signal: retrySignal });
   }
   return response;
 }
