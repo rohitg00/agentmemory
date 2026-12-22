@@ -1,6 +1,6 @@
 # AgentMemory for Perplexity
 
-Use your AgentMemory server from Perplexity Computer and the Perplexity CLI. A decision can be recalled in a Perplexity task and in your coding agents, when both use the same store, team and project. See [Share decisions with your coding agents](#share-decisions-with-your-coding-agents).
+Use your AgentMemory server from Perplexity Computer and the Perplexity CLI. A decision can be recalled in a Perplexity task and in your coding agents when both sides use the same store and the same project. A workspace connection also needs the same team. See [Share decisions with your coding agents](#share-decisions-with-your-coding-agents).
 
 This folder is a Perplexity plugin. It holds one skill, `project-memory`. The memory tools come from a connector that you add yourself, because its address is your own server.
 
@@ -13,12 +13,14 @@ Perplexity connects only to MCP servers at an `https://` address. It does not st
 
    | Connection | MCP server URL | Token | Tools |
    | --- | --- | --- | --- |
-   | Team scope (recommended) | `https://<your-host>/agentmemory/workspace/mcp` | A [workspace token](../../docs/workspaces.md#provision-a-client) made for Perplexity | `workspace_*` tools, limited to the teams and permissions you grant |
+   | Team scope (recommended) | `https://<your-host>/agentmemory/workspace/mcp` | A [workspace token](../../docs/workspaces.md#provision-a-client) made for Perplexity | `workspace_*` tools: team records within your grants, and the token's own private records |
    | Your whole personal memory | `https://<your-host>/agentmemory/mcp` | The server secret (`AGENTMEMORY_SECRET`) | All personal `memory_*` tools, including delete and export |
 
    Use the workspace token. Perplexity runs in the cloud and reads web pages in the same task, and a page can try to steer the agent. With the server secret, that reaches delete and export of everything the server holds.
 
    A grant covers every project in its team, because the caller names the project on each call. Give Perplexity a team of its own, or a team that holds only what it may read, and grant `read` alone unless it must save.
+
+   A grant limits team records only. Each workspace token also has private records of its own, which belong to the token's principal and need no grant. With `read` alone on a team, Perplexity can still save, export and forget records in that private scope. The scope holds only what this principal saved, so no team's records and no other token's records are in reach. Do not count on a read-only grant to stop every write.
 3. A Perplexity plan with custom connectors. In an organization, an administrator must turn on **Allow members to add custom connectors**.
 
 What a tool returns leaves your server and goes to Perplexity. Keep the memory viewer private, and never put the token in a prompt.
@@ -64,12 +66,10 @@ Using agentmemory, what did team atlas decide about the billing retry limit in t
 
 Workspace memory and personal memory are separate stores. A coding agent on the usual personal connection does not see what Perplexity saves through the workspace connection, and Perplexity does not see that agent's personal memories. Both sides can connect and save without an error and still never see each other's records.
 
-For shared recall, both sides must use the same store, the same team and the same project:
+For shared recall, both sides must use the same store and the same project. On the workspace connection they also need the same team:
 
-- With the workspace connection, give the coding agent a workspace token of its own with a grant on the same team, and have it save a team copy of each decision to share. See [Connect an MCP client](../../docs/workspaces.md#connect-an-mcp-client).
-- With the personal connection, both sides already use the personal store. Use the same project name on both.
-
-Agree on the team and project names before the first save. A save without a team goes to records that are private to that connection, which no other agent can read.
+- With the workspace connection, give the coding agent a workspace token of its own with a grant on the same team, and have it save a team copy of each decision to share. Agree on the team and project names before the first save. A save without a team goes to records that are private to that workspace token's principal. Any client that uses the same token can read them, so give each agent its own token. See [Connect an MCP client](../../docs/workspaces.md#connect-an-mcp-client).
+- With the personal connection, both sides already use the personal store, which has no teams. Agree on the project name, and use the same one on both.
 
 ## Check your server first
 

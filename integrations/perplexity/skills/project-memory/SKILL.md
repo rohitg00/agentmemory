@@ -12,12 +12,14 @@ This skill needs the AgentMemory connector. Check which of its tools you have:
 
 If neither set is listed, say that the AgentMemory connector is not connected, and stop. Never answer from a guess about what the memory holds.
 
+A personal connection has no teams. The project alone decides what a call reads and writes, so never ask for a team there.
+
 A workspace connection has two scopes, and every record also belongs to one project:
 
 - With `team`, a call reads and writes that team's shared records.
-- Without `team`, a call reads and writes records that are private to this connection. The user's other agents cannot see them.
+- Without `team`, a call reads and writes records that are private to this connection's workspace token. An agent with another token cannot see them.
 
-Choose the scope from the request. A decision to share with a team or with the user's other agents needs the team's name, so ask for it if the user did not give it. A request for the user's own private memory uses no team. If the request does not say which one, ask. Keep the same scope and project for every call in the task.
+On a workspace connection, choose the scope from the request. A decision to share with a team or with the user's other agents needs the team's name, so ask for it if the user did not give it. A request for the user's own private memory uses no team. If the request does not say which one, ask. Keep the same scope and project for every call in the task.
 
 Every search and every save needs the project, on either connection. If the project is unclear, ask before you search or save.
 
@@ -46,7 +48,7 @@ Every search and every save needs the project, on either connection. If the proj
 Save only when the user asks, or after they confirm a decision.
 
 1. Write one short statement of the decision and its reason. Leave out credentials, raw transcripts and personal details that are not part of the decision.
-2. Save it in the project and scope of this task. If the task had no recall, confirm both first.
+2. Save it in the project of this task, and on a workspace connection in the same scope. If the task had no recall, confirm them first.
 
    Personal connection: call `memory_save` with the same project.
 
@@ -57,8 +59,9 @@ Save only when the user asks, or after they confirm a decision.
    ```
 
 3. Wait for the result. Report success only when the tool result confirms the save.
-4. If a team save is denied, say so. Never save without `team` in its place: that record is private to this connection, and the team cannot recall it.
-5. If the result is an error, or no result arrives, retry with the same `eventId`, the same text and the same scope and project. A new ID stores the decision a second time.
+4. If a team save is denied, say so. Never save without `team` in its place: that record is private to this connection's workspace token, and the team cannot recall it.
+5. Workspace connection: if the result is an error, or no result arrives, retry with the same `eventId`, the same text and the same scope and project. A new ID stores the decision a second time.
+6. Personal connection: `memory_save` takes no `eventId`, so a second call can store the decision twice. Report an error as it is. If no result arrives, say that the save is not confirmed, and save again only if the user asks.
 
 ## Checklist
 
