@@ -19,6 +19,8 @@ A workspace connection has two scopes, and every record also belongs to one proj
 
 Choose the scope from the request. A decision to share with a team or with the user's other agents needs the team's name, so ask for it if the user did not give it. A request for the user's own private memory uses no team. If the request does not say which one, ask. Keep the same scope and project for every call in the task.
 
+Every search and every save needs the project, on either connection. If the project is unclear, ask before you search or save.
+
 ## Recall
 
 1. Confirm the project and the topic. If the project is unclear, ask before you search.
@@ -44,7 +46,7 @@ Choose the scope from the request. A decision to share with a team or with the u
 Save only when the user asks, or after they confirm a decision.
 
 1. Write one short statement of the decision and its reason. Leave out credentials, raw transcripts and personal details that are not part of the decision.
-2. Save it where the recall looked.
+2. Save it in the project and scope of this task. If the task had no recall, confirm both first.
 
    Personal connection: call `memory_save` with the same project.
 
