@@ -437,9 +437,26 @@ describe("viewer navigation and shared components", () => {
     expect(rebuild).toMatch(/if \(graphRebuilding\) return;/);
     expect(rebuild).toMatch(/window\.confirm\(/);
     expect(rebuild).toMatch(/!result \|\| !result\.success/);
-    expect(rebuild).toMatch(/while \(result\.truncated && result\.batches > 0\)/);
     expect(rebuild).toMatch(/finally \{\s*graphRebuilding = false;/);
     expect(rebuild).not.toMatch(/loadGraph\(/);
+  });
+
+  it("Rebuild Graph follows the cursor to the end, also through calls that only read finished sessions", async () => {
+    const answers = [
+      { success: true, sessions: 3, batches: 1, nodes: 2, edges: 1, remainingSessions: 2, truncated: true, cursor: "s1", llmFailed: "busy" },
+      { success: true, sessions: 3, batches: 0, nodes: 0, edges: 0, remainingSessions: 1, busySessions: 1, truncated: true, cursor: "s2" },
+      { success: true, sessions: 3, batches: 1, nodes: 3, edges: 2, remainingSessions: 0, truncated: false },
+    ];
+    const sent: unknown[] = [];
+    const state = { graph: { rebuildResult: "" } };
+    const rebuild = new Function("state", "window", "apiPost", "renderGraphOverview", "renderGraphView",
+      `var graphRebuilding = false; async ${extractFunction("rebuildGraph")}; return rebuildGraph;`,
+    )(state, { confirm: () => true }, async (_path: string, body: unknown) => { sent.push(body); return answers.shift(); }, () => {}, () => {});
+    await rebuild();
+    expect(sent).toEqual([{}, { cursor: "s1" }, { cursor: "s2" }]);
+    expect(state.graph.rebuildResult).toContain("5 nodes and 3 relations");
+    expect(state.graph.rebuildResult).toContain("1 sessions are still being extracted");
+    expect(state.graph.rebuildResult).toContain("Some LLM calls failed");
   });
 
   it("the graph never builds itself: loading only reads, a rebuild is always a user click", () => {

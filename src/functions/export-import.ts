@@ -312,8 +312,11 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 }
 
 // Snapshot restore calls this directly, because its archives can be larger than
-// one engine message.
-export function createImporter(state: StateKV) {
+// one engine message. The record ceilings guard against outside payloads, so they
+// do not apply to a snapshot: a store that could be saved must be restorable.
+// `checkOnly` stops after the validation, before anything is written.
+export function createImporter(state: StateKV, snapshot?: { checkOnly?: boolean }) {
+  const ceiling = (max: number) => (snapshot ? Infinity : max);
   return (
     async (data: {
       exportData: ExportData;
@@ -354,11 +357,11 @@ export function createImporter(state: StateKV) {
         };
       }
 
-      const MAX_SESSIONS = 10_000;
-      const MAX_MEMORIES = 50_000;
-      const MAX_SUMMARIES = 10_000;
-      const MAX_TOTAL_OBSERVATIONS = 500_000;
-      const MAX_ACCESS_LOGS = 50_000;
+      const MAX_SESSIONS = ceiling(10_000);
+      const MAX_MEMORIES = ceiling(50_000);
+      const MAX_SUMMARIES = ceiling(10_000);
+      const MAX_TOTAL_OBSERVATIONS = ceiling(500_000);
+      const MAX_ACCESS_LOGS = ceiling(50_000);
 
       if (!Array.isArray(importData.sessions)) {
         return { success: false, error: "sessions must be an array" };
@@ -406,7 +409,7 @@ export function createImporter(state: StateKV) {
           error: `Too many summaries (max ${MAX_SUMMARIES})`,
         };
       }
-      const MAX_OBS_BUCKETS = 10_000;
+      const MAX_OBS_BUCKETS = ceiling(10_000);
       const obsBuckets = Object.keys(importData.observations);
       if (obsBuckets.length > MAX_OBS_BUCKETS) {
         return {
@@ -420,7 +423,7 @@ export function createImporter(state: StateKV) {
         if (!Array.isArray(obs)) {
           return { success: false, error: "observation values must be arrays" };
         }
-        if (obs.length > MAX_IMPORT_OBS_PER_SESSION) {
+        if (obs.length > ceiling(MAX_IMPORT_OBS_PER_SESSION)) {
           return {
             success: false,
             error:
@@ -472,6 +475,7 @@ export function createImporter(state: StateKV) {
           error: `Too many access logs (max ${MAX_ACCESS_LOGS})`,
         };
       }
+      if (snapshot?.checkOnly) return { success: true };
 
       const writtenSessions: string[] = [];
       const stats = {

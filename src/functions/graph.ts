@@ -16,7 +16,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
-import { answerText } from "../prompts/xml.js";
+import { answerText, withoutReasoning } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import {
   batchForGraphPrompt,
@@ -551,7 +551,12 @@ export async function persistGraphDelta(
         targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
       };
       const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
-      const existingId = await kv.get<string>(KV.graphEdgeKey, eKey);
+      // "related_to" has no direction: a batch that names the pair in the other
+      // order means the same link.
+      const existingId = await kv.get<string>(KV.graphEdgeKey, eKey) ??
+        (edge.type === "related_to"
+          ? await kv.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type))
+          : null);
 
       let existing: GraphEdge | null = null;
       if (existingId) {
@@ -781,8 +786,14 @@ export interface GraphBuildResult {
   nodes?: number;
   edges?: number;
   failedBatches?: number;
+  // Sessions that this build did not finish, including the busy ones.
   remainingSessions?: number;
+  // Sessions skipped because their own extraction was already running.
+  busySessions?: number;
+  // True when the budget ended first. Pass `cursor`, when there is one, to go on
+  // from there instead of reading the finished sessions again.
   truncated?: boolean;
+  cursor?: string;
   llm?: boolean;
   llmFailed?: string;
 }
@@ -801,7 +812,9 @@ export function registerGraphFunction(
     const response = hardDeadline === undefined
       ? await call()
       : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline);
-    if (!/<(?:entities|entity)[\s/>]/.test(response)) {
+    // An empty block is an answer. A draft, a refusal, or a block cut off before
+    // its first entity is not, and must not mark the batch as done.
+    if (!/<entity[\s/>]|<entities\s*\/>|<\/entities\s*>/.test(withoutReasoning(response))) {
       throw new Error("The response has no <entities> block");
     }
     return parseGraphXml(response, obsIds);
@@ -933,10 +946,11 @@ export function registerGraphFunction(
   );
 
   let building = false;
-  // Runs until its budget ends and then reports what is left. Finished
-  // observations are recorded, so the next call continues from there.
+  // Runs until its budget ends and then reports what is left. Sessions are
+  // visited in ID order and every call finishes a session or a batch, so a caller
+  // that passes the cursor back always reaches the end.
   sdk.registerFunction("mem::graph-build",
-    async (data?: { batchSize?: number; budgetMs?: number }): Promise<GraphBuildResult> => {
+    async (data?: { batchSize?: number; budgetMs?: number; cursor?: string }): Promise<GraphBuildResult> => {
       if (building) {
         return { success: false, busy: true, error: "A graph build is already running. Retry when it has finished." };
       }
@@ -945,31 +959,40 @@ export function registerGraphFunction(
         const budgetMs = Math.min(GRAPH_BUILD_BUDGET_MS, data?.budgetMs ?? GRAPH_BUILD_BUDGET_MS);
         const deadline = Date.now() + budgetMs;
         const sessions = (await state.list<Session>(KV.sessions))
-          .filter((session) => typeof session?.id === "string" && session.id.length > 0);
-        const total = { batches: 0, nodes: 0, edges: 0, failedBatches: 0, remainingSessions: 0 };
+          .map((session) => session?.id)
+          .filter((id) => typeof id === "string" && id.length > 0)
+          .sort();
+        const after = data?.cursor;
+        const first = after === undefined ? 0 : sessions.filter((id) => id <= after).length;
+        let next = first;
+        const total = { batches: 0, nodes: 0, edges: 0, failedBatches: 0, busySessions: 0 };
         let llmFailed: string | undefined;
         let error: string | undefined;
-        for (const session of sessions) {
+        for (; next < sessions.length; next++) {
           const left = deadline - Date.now();
-          // The session's own extraction is still running and covers it.
-          if (left <= 0 || error !== undefined || extracting.has(session.id)) {
-            total.remainingSessions++;
+          if (left <= 0 && next > first) break;
+          const sessionId = sessions[next]!;
+          if (extracting.has(sessionId)) {
+            total.busySessions++;
             continue;
           }
-          const result = await extractSession(session.id, { batchSize: data?.batchSize, budgetMs: left });
+          const result = await extractSession(sessionId, { batchSize: data?.batchSize, budgetMs: Math.max(left, 1) });
           total.batches += result.batches;
           total.nodes += result.nodesAdded;
           total.edges += result.edgesAdded;
           total.failedBatches += result.failedBatches;
           llmFailed ??= result.llmFailed;
-          if (result.remaining > 0) total.remainingSessions++;
           // Anything but a provider failure means that the store is in trouble.
           if (!result.success && result.error !== result.llmFailed) error = result.error;
+          if (error !== undefined || result.remaining > 0) break;
         }
+        const truncated = next < sessions.length;
         const summary = {
           sessions: sessions.length,
           ...total,
-          truncated: total.remainingSessions > 0,
+          remainingSessions: sessions.length - next + total.busySessions,
+          truncated,
+          ...(truncated && next > 0 ? { cursor: sessions[next - 1] } : {}),
           llm: llmPassEnabled() && !llmFailed,
           ...(llmFailed ? { llmFailed } : {}),
         };

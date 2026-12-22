@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
 import { getCompressConcurrency, registerCompressFunction, type CompressResult } from "../src/functions/compress.js";
+import { HARD_BUDGET_CAP_MS } from "../src/providers/_fetch.js";
 import { KV } from "../src/state/schema.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -73,6 +74,38 @@ describe("live compression", () => {
     await vi.advanceTimersByTimeAsync(900);
     finish[1]!();
     expect((await Promise.all([first, second])).map((result) => result.success)).toEqual([true, true]);
+  });
+
+  it("keeps the slot of a timed-out call until its request ends", async () => {
+    vi.stubEnv("AGENTMEMORY_COMPRESS_CONCURRENCY", "1");
+    vi.stubEnv("AGENTMEMORY_COMPRESS_TIMEOUT_MS", "1000");
+    vi.useFakeTimers();
+    const { run, compress, finish, peak } = await setup();
+    const slow = run("slow");
+    const next = run("next");
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(await slow).toMatchObject({ success: false, error: "compression_timeout" });
+    expect(compress).toHaveBeenCalledTimes(1);
+    finish[0]!();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(compress).toHaveBeenCalledTimes(2);
+    finish[1]!();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await next).toMatchObject({ success: true });
+    expect(peak()).toBe(1);
+  });
+
+  it("gives up the slot of a call that never ends", async () => {
+    vi.stubEnv("AGENTMEMORY_COMPRESS_CONCURRENCY", "1");
+    vi.stubEnv("AGENTMEMORY_COMPRESS_TIMEOUT_MS", "1000");
+    vi.useFakeTimers();
+    const { run, compress } = await setup();
+    void run("stuck");
+    void run("next");
+    await vi.advanceTimersByTimeAsync(HARD_BUDGET_CAP_MS);
+    expect(compress).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(compress).toHaveBeenCalledTimes(2);
   });
 
   it.each([["", 4], ["0", 4], ["abc", 4], ["65", 4], ["1", 1], ["64", 64]])("reads the limit %j as %i", (value, expected) => {

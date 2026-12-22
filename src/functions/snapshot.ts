@@ -31,11 +31,16 @@ import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
 
 // Version 1 archives, which have no schemaVersion, hold sessions, observations,
-// memories, access logs and the graph. Version 2 holds every durable store.
+// memories, access logs and the graph. Version 2 adds the other exported
+// collections and KEYED_SCOPES.
 const SNAPSHOT_SCHEMA_VERSION = 2;
-// Stores that exports do not carry, kept by key. The graph coverage record saves a
-// restored store from sending every observation to the model again.
-const KEYED_SCOPES = [KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.graphCoverage] as const;
+// Stores that exports do not carry, kept by key. The coverage and cluster records
+// say what the model has already read, so they must match the restored graph and
+// insights. Image vectors cannot be rebuilt from text, unlike the search indexes.
+const KEYED_SCOPES = [
+  KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.routineRuns, KV.reflectClusters,
+  KV.imageRefs, KV.imageEmbeddings, KV.graphEdgeHistory, KV.graphCoverage,
+] as const;
 const ACTIVE_SESSION_MS = 10 * 60 * 1000;
 const SNAPSHOT_BUSY = "Snapshot already in progress";
 
@@ -97,7 +102,23 @@ function archiveCounts(archive: SnapshotArchive): Record<string, number> {
     if (Array.isArray(value)) counts[name] = value.length;
   }
   counts.observations = Object.values(archive.observations ?? {}).reduce((sum, rows) => sum + rows.length, 0);
+  for (const [scope, rows] of Object.entries(archive.keyed ?? {})) counts[scope] = Object.keys(rows).length;
   return counts;
+}
+
+function replaceRefusal(archive: SnapshotArchive): string | null {
+  if (archive.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
+    return "This snapshot does not hold every store, so replacing with it would delete data it never saved. Restore it with mode \"merge\".";
+  }
+  const counts = archiveCounts(archive);
+  const damaged = Object.keys(archive.counts ?? {}).filter((name) => counts[name] !== archive.counts![name]);
+  if (archive.counts && damaged.length === 0) return null;
+  return `The snapshot does not match its own record counts (${damaged.join(", ") || "none recorded"}).`;
+}
+
+function exportPart(archive: SnapshotArchive): ExportData {
+  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, ...exportData } = archive;
+  return exportData as ExportData;
 }
 
 const COUNTED_SCOPES: ReadonlyArray<readonly [string, string]> = [
@@ -105,6 +126,7 @@ const COUNTED_SCOPES: ReadonlyArray<readonly [string, string]> = [
   ["memories", KV.memories],
   ["summaries", KV.summaries],
   ...EXPORT_COLLECTIONS,
+  ...KEYED_SCOPES.map((scope) => [scope, scope] as const),
 ];
 
 export function registerSnapshotFunction(
@@ -247,20 +269,16 @@ export function registerSnapshotFunction(
     }
   });
 
-  // Makes the store equal to the snapshot. The state it replaces is committed
-  // first, so a restore can itself be undone.
+  async function readArchive(commitHash: string): Promise<SnapshotArchive> {
+    return JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+  }
+
+  // Makes the store equal to the snapshot. The state it replaces is committed and
+  // read back first, so nothing is deleted unless the restore can itself be undone.
   async function replaceWithSnapshot(kv: StateKV, commitHash: string, archive: SnapshotArchive, force: boolean) {
-    if (archive.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
-      return {
-        success: false,
-        error: "This snapshot does not hold every store, so replacing with it would delete data it never saved. Restore it with mode \"merge\".",
-      };
-    }
+    const refusal = replaceRefusal(archive);
+    if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
     const counts = archiveCounts(archive);
-    const damaged = Object.keys(archive.counts ?? {}).filter((name) => counts[name] !== archive.counts![name]);
-    if (!archive.counts || damaged.length > 0) {
-      return { success: false, error: `The snapshot does not match its own record counts (${damaged.join(", ") || "none recorded"}). Nothing was changed.` };
-    }
     if (!force) {
       const cutoff = Date.now() - ACTIVE_SESSION_MS;
       const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
@@ -278,15 +296,20 @@ export function registerSnapshotFunction(
       return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
     }
     const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
+    const undo = await readArchive(previousCommit);
+    const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
+    const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
+    if (undoRefusal) {
+      return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
+    }
 
-    const { schemaVersion: _schema, counts: _counts, keyed, ...exportData } = archive;
-    const imported = await createImporter(state)({ exportData: exportData as ExportData, strategy: "replace" });
+    const imported = await createImporter(state, { checkOnly: false })({ exportData: exportPart(archive), strategy: "replace" });
     if (!imported.success) {
       return { success: false, previousCommit, error: `The restore stopped: ${"error" in imported ? imported.error : "unknown error"}` };
     }
     // The import published a new graph generation.
     const live = await pinGraphState(state);
-    await replaceKeyedScopes(live, keyed ?? {});
+    await replaceKeyedScopes(live, archive.keyed ?? {});
 
     const missing: string[] = [];
     for (const [name, scope] of COUNTED_SCOPES) {
@@ -315,8 +338,7 @@ export function registerSnapshotFunction(
       }
 
       try {
-        const content = await gitExec(snapshotDir, ["show", `${data.commitHash}:state.json`], Infinity);
-        const archive = JSON.parse(content) as SnapshotArchive;
+        const archive = await readArchive(data.commitHash);
         if (mode === "replace") return await replaceWithSnapshot(kv, data.commitHash, archive, data.force === true);
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();

@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
+import { readIndexedEntity } from "../src/functions/graph-index-temporal.js";
+import { registerRoutinesFunction } from "../src/functions/routines.js";
+import { registerVisionSearchFunctions } from "../src/functions/vision-search.js";
 import { getSearchIndex, indexRecords, setEmbeddingProvider, setIndexPersistence, setVectorIndex } from "../src/functions/search.js";
 import { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
@@ -59,7 +62,7 @@ async function setup() {
     git("add", "state.json"); git("commit", "-m", "Synthetic snapshot fixture");
     return git("rev-parse", "HEAD");
   };
-  return { kv, call, dir, git, archive, intercept: (fn?: typeof intercept) => { intercept = fn; } };
+  return { kv, sdk, call, dir, git, archive, intercept: (fn?: typeof intercept) => { intercept = fn; } };
 }
 
 beforeEach(() => {
@@ -331,6 +334,83 @@ describe("Git snapshot ingestion", () => {
 
       const undone = JSON.parse(r.git("show", `${result.previousCommit}:state.json`));
       expect(undone.memories.map(({ id }: Memory) => id).sort()).toEqual(["mem-new", "mem-old"]);
+    });
+
+    it("can undo a restore that replaced more records than an import accepts", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const summary = await r.kv.get<object>(KV.summaries, "session");
+      for (let i = 0; i < 10_000; i++) await r.kv.set(KV.summaries, `later-${i}`, { ...summary, sessionId: `later-${i}` });
+
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(restored).toMatchObject({ success: true, counts: { summaries: 1 } });
+      expect(await r.call("mem::snapshot-restore", { commitHash: restored.previousCommit, mode: "replace" }))
+        .toMatchObject({ success: true, counts: { summaries: 10_001 } });
+      expect(await r.kv.count(KV.summaries)).toBe(10_001);
+    });
+
+    it("deletes nothing when the current state could not be restored from its own commit", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.lessons, "broken", { content: "A row without an id" });
+      const result = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(result).toMatchObject({ success: false, previousCommit: expect.any(String), error: expect.stringContaining("lessons[1]") });
+      expect(await r.kv.list(KV.lessons)).toHaveLength(2);
+      expect(await r.kv.list(KV.memories)).toHaveLength(1);
+    });
+
+    it("returns routine runs, superseded links, reflection records and image vectors with the rest", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      registerRoutinesFunction(r.sdk as never, r.kv);
+      registerVisionSearchFunctions(r.sdk as never, r.kv, {
+        name: "clip", dimensions: 2, embed: async () => new Float32Array([1, 0]), embedImage: async () => new Float32Array([1, 0]),
+      } as never);
+      const image = (id: string) => ({ imageRef: `${id}.png`, vector: [1, 0], modelName: "clip", dimensions: 2, updatedAt: at, sessionId: "session", observationId: id });
+      const images = async () => (await r.call("mem::vision-search", { queryText: "x" })).results.map((row: { observationId: string }) => row.observationId);
+      const history = async () => {
+        const found = await readIndexedEntity(r.kv, "a");
+        return "error" in found ? found.error : found.entityHistory.map(({ id }) => id);
+      };
+      const { routine } = await r.call("mem::routine-create", { name: "Release", steps: [{ title: "Tag" }] });
+      const before = await r.call("mem::routine-run", { routineId: routine.id });
+      await r.kv.set(KV.graphEdgeHistory, "old", { ...edge("old", "a", "b"), isLatest: false });
+      await r.kv.set(KV.reflectClusters, "c", { id: "c", evidence: "before" });
+      await r.kv.set(KV.imageRefs, "obs-old.png", 1);
+      await r.kv.set(KV.imageEmbeddings, "obs-old.png", image("obs-old"));
+      const { snapshot } = await r.call("mem::snapshot-create");
+
+      const after = await r.call("mem::routine-run", { routineId: routine.id });
+      await r.kv.set(KV.reflectClusters, "c", { id: "c", evidence: "after" });
+      await r.kv.set(KV.imageRefs, "obs-new.png", 1);
+      await r.kv.set(KV.imageEmbeddings, "obs-new.png", image("obs-new"));
+
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(restored).toMatchObject({ success: true });
+      expect(await r.call("mem::routine-status", { runId: before.run.id })).toMatchObject({ success: true });
+      expect(await r.call("mem::routine-status", { runId: after.run.id })).toMatchObject({ success: false });
+      expect(await history()).toEqual(["old"]);
+      expect(await r.kv.get(KV.reflectClusters, "c")).toMatchObject({ evidence: "before" });
+      expect(await images()).toEqual(["obs-old"]);
+      expect(await r.kv.listKeys(KV.imageRefs)).toEqual(["obs-old.png"]);
+
+      expect(await r.call("mem::snapshot-restore", { commitHash: restored.previousCommit, mode: "replace" })).toMatchObject({ success: true });
+      expect(await r.call("mem::routine-status", { runId: after.run.id })).toMatchObject({ success: true });
+      expect(await history()).toEqual(["old"]);
+      expect((await images()).sort()).toEqual(["obs-new", "obs-old"]);
+    });
+
+    it("refuses a snapshot that lost some of its keyed records", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      await r.call("mem::snapshot-create");
+      const damaged = JSON.parse(readFileSync(join(r.dir, "state.json"), "utf8"));
+      delete damaged.keyed[KV.slots];
+      const commitHash = r.archive(damaged);
+      expect(await r.call("mem::snapshot-restore", { commitHash, mode: "replace" })).toMatchObject({ success: false, error: expect.stringContaining(KV.slots) });
+      expect(await r.kv.get(KV.slots, "persona")).toMatchObject({ content: "before" });
     });
 
     it("refuses a snapshot from an older version, which would delete stores it never held", async () => {

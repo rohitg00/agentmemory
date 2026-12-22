@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
+import { registerApiTriggers } from "../src/triggers/api.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 describe("api::session::end → event::session::stopped", () => {
   const api = readFileSync("src/triggers/api.ts", "utf-8");
@@ -34,6 +36,21 @@ describe("api::graph-build endpoint", () => {
     expect(api).toMatch(
       /api_path:\s*"\/agentmemory\/graph\/build",\s*http_method:\s*"POST"/,
     );
+  });
+});
+
+describe("graph build cursor over REST", () => {
+  it("passes a cursor on and refuses one that is not a string", async () => {
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const payloads: unknown[] = [];
+    sdk.fns.set("mem::graph-build", async (payload: unknown) => { payloads.push(payload); return { success: true }; });
+    const post = async (body: object) => (await sdk.fns.get("api::graph-build")!({ body, headers: {}, query_params: {} }) as { status_code: number }).status_code;
+    expect(await post({ cursor: "s2" })).toBe(200);
+    expect(await post({})).toBe(200);
+    expect(payloads).toEqual([expect.objectContaining({ cursor: "s2" }), expect.not.objectContaining({ cursor: expect.anything() })]);
+    for (const cursor of [2, "", null]) expect(await post({ cursor })).toBe(400);
+    expect(payloads).toHaveLength(2);
   });
 });
 

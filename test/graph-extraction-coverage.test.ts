@@ -14,7 +14,7 @@ import { GRAPH_BUILD_BUDGET_MS, registerGraphFunction, type GraphBuildResult, ty
 import { registerEventTriggers } from "../src/triggers/events.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { KV } from "../src/state/schema.js";
-import type { CompressedObservation, GraphCoverage, GraphNode, GraphQueryResult } from "../src/types.js";
+import type { CompressedObservation, GraphCoverage, GraphEdge, GraphNode, GraphQueryResult } from "../src/types.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 
 const observation = (id: string, over: Partial<CompressedObservation> = {}): CompressedObservation => ({
@@ -96,6 +96,46 @@ describe("mem::graph-extract", () => {
     const result = await call<GraphExtractResult>("mem::graph-extract", { observations: [observation("a", { files: [] })] });
     expect(result).toMatchObject({ success: false, llm: false });
     expect(result.error).toContain("<entities>");
+  });
+
+  it.each([
+    ["only its reasoning holds a graph", `<think>${answer("draft")}</think>I could not extract the graph.`],
+    ["it was cut off before the first entity", "<entities>\n  "],
+  ])("asks again when %s", async (_, response) => {
+    const { call, add, compress, kv } = await setup();
+    await add("s1", [observation("a")]);
+    compress.mockResolvedValueOnce(response);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ success: true, llm: false, failedBatches: 1 });
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ success: true, llm: true, batches: 1 });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).map((node) => node.name)).toContain("shared");
+  });
+
+  it.each(["<entities></entities><relationships></relationships>", "<think>none</think><entities/>"])("accepts the empty answer %s", async (response) => {
+    const { call, add, compress } = await setup();
+    await add("s1", [observation("a")]);
+    compress.mockResolvedValue(response);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ success: true, llm: true });
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ batches: 0 });
+  });
+
+  it("stores one link for a pair that two batches name in opposite order", async () => {
+    const { kv, call } = await setup();
+    const rows = Array.from({ length: GRAPH_BATCH_MAX_OBSERVATIONS + 1 }, (_, i) => observation(`o${i}`, { files: [], concepts: [] }));
+    rows[0]!.concepts = ["React", "TypeScript"];
+    rows.at(-1)!.concepts = ["TypeScript", "React"];
+    expect(await call("mem::graph-extract", { observations: rows })).toMatchObject({ batches: 2 });
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    expect(edges).toHaveLength(1);
+    expect(edges[0]!.sourceObservationIds).toEqual(["o0", rows.at(-1)!.id]);
+  });
+
+  it("keeps the direction of links that have one", async () => {
+    const { kv, call, compress } = await setup();
+    const link = (source: string, target: string) => '<entities><entity type="library" name="a"/><entity type="library" name="b"/></entities>' +
+      `<relationships><relationship type="uses" source="${source}" target="${target}" weight="0.5"/></relationships>`;
+    compress.mockResolvedValueOnce(link("a", "b")).mockResolvedValueOnce(link("b", "a"));
+    for (const id of ["x", "y"]) await call("mem::graph-extract", { observations: [observation(id, { files: [] })] });
+    expect(await kv.list(KV.graphEdges)).toHaveLength(2);
   });
 
   it("keeps the batches that worked when another one fails, and cites only their own observations", async () => {
@@ -211,6 +251,46 @@ describe("mem::graph-build", () => {
     expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({ batches: 1, remainingSessions: 0, truncated: false });
     expect(prompts()).toHaveLength(3);
     expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({ batches: 0, truncated: false });
+    vi.restoreAllMocks();
+  });
+
+  it("reaches the last session when reading the finished ones takes longer than a call may", async () => {
+    const { kv, call, add, prompts } = await setup();
+    for (const id of ["s1", "s2", "s3"]) await add(id, [observation(`${id}-a`)]);
+    await call("mem::graph-build");
+    await add("s4", [observation("s4-a")]);
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const list = kv.list.bind(kv);
+    vi.spyOn(kv, "list").mockImplementation(async (scope: string) => {
+      if (scope.startsWith("mem:obs:")) clock += 700;
+      return list(scope) as never;
+    });
+    const cursors: Array<string | undefined> = [];
+    let result: GraphBuildResult;
+    do {
+      result = await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000, cursor: cursors.at(-1) });
+      cursors.push(result.cursor);
+    } while (result.truncated && cursors.length < 10);
+    expect(cursors).toEqual(["s2", undefined]);
+    expect(result).toMatchObject({ batches: 1, remainingSessions: 0 });
+    expect(prompts().at(-1)).toContain("Edit s4-a");
+    vi.restoreAllMocks();
+  });
+
+  it("moves on to new observations when the first batch of a session keeps failing", async () => {
+    const { call, add, compress, prompts } = await setup();
+    await add("s1", Array.from({ length: GRAPH_BATCH_MAX_OBSERVATIONS + 1 }, (_, i) => observation(`o${i}`)));
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    compress.mockImplementation(async () => {
+      clock += 2000;
+      throw new Error("rejected");
+    });
+    for (let i = 0; i < 2; i++) {
+      expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 })).toMatchObject({ batches: 1, truncated: true });
+    }
+    expect(prompts()[1]).toContain(`Title: Edit o${GRAPH_BATCH_MAX_OBSERVATIONS}\n`);
     vi.restoreAllMocks();
   });
 

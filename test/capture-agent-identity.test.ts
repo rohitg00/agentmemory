@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
+import { registerCaptureFunctions } from "../src/functions/capture.js";
+import { DedupMap } from "../src/functions/dedup.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { KV } from "../src/state/schema.js";
@@ -48,6 +50,30 @@ describe("agent identity sent with an observation", () => {
     const agents = (await kv.list<CompressedObservation>(KV.observations("s1"))).map((row) => row.agentId);
     expect(agents).toEqual(["laptop", "reviewer", "laptop"]);
     expect((await kv.get<Session>(KV.sessions, "s1"))!.agentId).toBe("laptop");
+  });
+});
+
+describe("two agents that send the same tool event without an event ID", () => {
+  it("each keep their observation, and a repeat from one agent is still dropped", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk({ looseTrigger: true });
+    const dedup = new DedupMap();
+    const capture = registerCaptureFunctions(sdk as never, kv as never, {});
+    registerObserveFunction(sdk as never, kv as never, dedup);
+    registerApiTriggers(sdk as never, kv as never);
+    const send = async (agentId?: string) =>
+      (await sdk.fns.get("api::observe")!({ body: body({ agentId }), headers: {}, query_params: {} }) as { body: { status: string } }).body.status;
+    try {
+      expect(await send("alice")).toBe("accepted");
+      expect(await send("bob")).toBe("accepted");
+      expect(await send()).toBe("accepted");
+      expect(await send(" bob ")).toBe("duplicate");
+      const rows = await kv.list<CompressedObservation>(KV.observations("s1"));
+      expect(rows.map((row) => row.agentId)).toEqual(["alice", "bob", "alice"]);
+    } finally {
+      dedup.stop();
+      capture.stop();
+    }
   });
 });
 

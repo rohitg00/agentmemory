@@ -2589,15 +2589,19 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::graph-build",
-    async (req: HttpRequest<{ batchSize?: number; timeBudgetMs?: number }>): Promise<Response> => {
+    async (req: HttpRequest<{ batchSize?: number; timeBudgetMs?: number; cursor?: string }>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
+      const cursor = req.body?.cursor;
+      if (cursor !== undefined && !asNonEmptyString(cursor)) {
+        return { status_code: 400, body: { error: "cursor must be the string that the previous call returned" } };
+      }
       const batchSize = Math.max(1, Math.min(100, Math.floor(Number(req.body?.batchSize)) || 25));
       const budgetMs = Math.max(1000, Math.floor(Number(req.body?.timeBudgetMs)) || GRAPH_BUILD_BUDGET_MS);
       try {
         const result = await sdk.trigger<unknown, GraphBuildResult>({
           function_id: "mem::graph-build",
-          payload: { batchSize, budgetMs },
+          payload: { batchSize, budgetMs, ...(cursor !== undefined ? { cursor } : {}) },
         });
         return { status_code: result?.busy ? 409 : result?.success === false ? 500 : 200, body: result };
       } catch {

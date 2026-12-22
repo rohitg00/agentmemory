@@ -42,11 +42,10 @@ an explicit yes before calling delete. Identify what the ID refers to first.
 4. For a captured observation, verify the exact session and observation IDs
    from `GET /agentmemory/observations?sessionId=<id>` within the requested
    agent scope. With approval for these observations, pass their full `obs_`
-   IDs to `memory_governance_delete` in `memoryIds`. It removes each one from
-   its own session, with the text derived from it. Without that tool, send
-   `sessionId` and a **nonempty** `observationIds` array to
-   `POST /agentmemory/forget`. Stop if the array is missing: a bare session
-   ID deletes the entire session.
+   IDs to `memory_governance_delete` in `memoryIds`. It also removes the text
+   derived from them. Without that tool, send `sessionId` and a **nonempty**
+   `observationIds` array to `POST /agentmemory/forget`. Stop if the array is
+   missing: a bare session ID deletes the entire session.
 5. For a workspace batch, confirm the project, team and `sourceId`. Use
    `workspace_forget` with `id` set to that batch ID in the original scope.
    A passage ID cannot select one message for deletion. Confirm the entire

@@ -15,6 +15,10 @@ const REASONING = /<(think|thinking|thought|thoughts)>[\s\S]*?<\/\1\s*>/gi;
 // Some model templates open the reasoning block themselves, so only its end arrives.
 const REASONING_TAIL = /^[\s\S]*<\/(?:think|thinking|thought|thoughts)\s*>/i;
 
+export function withoutReasoning(response: string): string {
+  return response.replace(REASONING, "").replace(REASONING_TAIL, "");
+}
+
 /**
  * The part of a model response that holds its answer. A model can draft or quote
  * the format before it answers, so only the last run of wrapper blocks counts; a
@@ -22,7 +26,7 @@ const REASONING_TAIL = /^[\s\S]*<\/(?:think|thinking|thought|thoughts)\s*>/i;
  * without any wrapper is returned whole, minus its reasoning.
  */
 export function answerText(response: string, ...wrappers: string[]): string {
-  const text = response.replace(REASONING, "").replace(REASONING_TAIL, "");
+  const text = withoutReasoning(response);
   const names = wrappers.filter((name) => VALID_TAG.test(name)).join("|");
   const opening = `<(?:${names})(?=[\\s/>])[^>]*>`;
   const block = new RegExp(

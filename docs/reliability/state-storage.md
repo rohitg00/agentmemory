@@ -12,12 +12,12 @@ The state worker saves each scope as one value and cannot save a scope past 1 Gi
 
 ### Git snapshots
 
-With `SNAPSHOT_ENABLED=true`, `POST /agentmemory/snapshot/create` commits the store to `state.json` in the snapshot directory. A snapshot holds sessions, observations, memories, summaries, profiles, access logs, the graph, lessons, insights, crystals, facts, procedures, actions, signals, checkpoints, slots, commit links and relations. It does not hold leases, audit entries, workspaces, team records or search indexes. Search indexes are rebuilt from the restored records.
+With `SNAPSHOT_ENABLED=true`, `POST /agentmemory/snapshot/create` commits the store to `state.json` in the snapshot directory. A snapshot holds sessions, observations, memories, summaries, profiles, access logs, the graph, lessons, insights, crystals, facts, procedures, actions, routines and their runs, signals, checkpoints, slots, commit links, relations, superseded graph links, image references and image vectors. It does not hold leases, audit entries, mesh peers, workspaces, team records, search indexes or the image files themselves. Search indexes are rebuilt from the restored records.
 
 `POST /agentmemory/snapshot/restore` takes a `commitHash` and a `mode`:
 
 - `merge` is the default. It writes the snapshot's sessions, observations, memories, access logs and graph over the current store and keeps everything made since.
-- `replace` returns the store to the snapshot and deletes records made since. It first commits the current state and returns that commit as `previousCommit`, so you can go back. It refuses a snapshot from a version that did not save every store, a snapshot whose record counts do not match, and a store with a session that captured something in the last ten minutes. Pass `"force": true` to replace the store while a session is active.
+- `replace` returns the store to the snapshot and deletes records made since. It first commits the current state, checks that this commit can be restored, and returns it as `previousCommit`, so you can go back. Images captured since stay on disk for that until the image store needs the space. It refuses a snapshot from a version that did not save every store, a snapshot whose record counts do not match, and a store with a session that captured something in the last ten minutes. Pass `"force": true` to replace the store while a session is active.
 
 ### Workspace recovery
 

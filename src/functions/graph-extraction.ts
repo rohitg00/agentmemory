@@ -99,7 +99,10 @@ function textFingerprint(observation: CompressedObservation): string {
 
 export type GraphPassOutcome = "llm" | "heuristic" | "failed" | "unavailable";
 
-/** The session's titled observations, and those that still need graph extraction. */
+/**
+ * The session's titled observations, and those that still need graph extraction.
+ * Retries come last, so a batch that keeps failing cannot hold back new ones.
+ */
 export async function graphWork(
   kv: StateKV,
   sessionId: string,
@@ -115,7 +118,8 @@ export async function graphWork(
     if (!entry || entry.text !== textFingerprint(row)) return true;
     return llmEnabled && !entry.llm && (entry.failures ?? 0) < GRAPH_MAX_LLM_FAILURES;
   });
-  return { known, pending };
+  const tried = (row: CompressedObservation) => Number(Object.hasOwn(covered, row.id));
+  return { known, pending: pending.sort((a, b) => tried(a) - tried(b)) };
 }
 
 /** Records a stored batch. The caller holds the session's extraction lock. */

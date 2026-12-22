@@ -5547,25 +5547,28 @@
       var g = state.graph;
       g.rebuildResult = 'Building from stored observations…';
       renderGraphOverview();
-      var nodes = 0, edges = 0, result;
+      var nodes = 0, edges = 0, busy = 0, llmFailed = false, cursor, result;
       try {
         // The server works for a limited time per call and continues where it stopped.
         do {
-          result = await apiPost('graph/build', {});
+          result = await apiPost('graph/build', cursor ? { cursor: cursor } : {});
           if (!result || !result.success) break;
           nodes += result.nodes || 0;
           edges += result.edges || 0;
+          busy += result.busySessions || 0;
+          llmFailed = llmFailed || !!result.llmFailed;
+          cursor = result.cursor;
           if (result.truncated) {
             g.rebuildResult = 'Building: ' + result.remainingSessions + ' of ' + result.sessions + ' sessions left…';
             renderGraphOverview();
           }
-        } while (result.truncated && result.batches > 0);
+        } while (result.truncated);
         if (!result || !result.success) {
           g.rebuildResult = 'The build stopped early. Check the server log, then start it again to continue.';
         } else {
           g.rebuildResult = 'Built from ' + (result.sessions || 0) + ' sessions: ' + nodes + ' nodes and ' + edges + ' relations extracted.' +
-            (result.truncated ? ' ' + result.remainingSessions + ' sessions are still being extracted.' : '') +
-            (result.llmFailed ? ' Some LLM calls failed, so those observations have file and concept links only. Check the server log.' : '');
+            (busy ? ' ' + busy + ' sessions are still being extracted.' : '') +
+            (llmFailed ? ' Some LLM calls failed, so those observations have file and concept links only. Check the server log.' : '');
         }
       } finally {
         graphRebuilding = false;

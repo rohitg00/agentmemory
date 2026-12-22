@@ -14,7 +14,7 @@ import { scoreCompression } from "../eval/quality.js";
 import { compressWithRetry } from "../eval/self-correct.js";
 import type { MetricsStore } from "../eval/metrics-store.js";
 import { logger } from "../logger.js";
-import { withLlmDeadline } from "../providers/_fetch.js";
+import { HARD_BUDGET_CAP_MS, withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
 import { withoutObservationSource } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
@@ -84,15 +84,18 @@ export function registerCompressFunction(
       (!data.scope.agentId || (row.agentId ?? session.agentId) === data.scope.agentId));
   }
 
-  async function compress(data: CompressRequest, attempt: CompressionAttempt, deadline: number): Promise<CompressResult> {
+  // Every model call is added to `calls`, because one that misses the deadline keeps running.
+  async function compress(data: CompressRequest, attempt: CompressionAttempt, deadline: number, calls: Promise<unknown>[]): Promise<CompressResult> {
     const { sessionId, observationId } = data;
     const startMs = Date.now();
     async function bounded<T>(work: () => Promise<T>): Promise<T> {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error("compression_timeout");
       let timer: ReturnType<typeof setTimeout> | undefined;
+      const call = withLlmDeadline(deadline, work);
+      calls.push(call);
       try {
-        return await Promise.race([withLlmDeadline(deadline, work), new Promise<never>((_, reject) => {
+        return await Promise.race([call, new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error("compression_timeout")), remaining);
         })]);
       } finally { clearTimeout(timer); }
@@ -244,7 +247,7 @@ export function registerCompressFunction(
     }
   }
 
-  async function dispatch(data: CompressRequest, deadline: number): Promise<CompressResult> {
+  async function dispatch(data: CompressRequest, deadline: number, calls: Promise<unknown>[] = []): Promise<CompressResult> {
     const key = JSON.stringify([data.sessionId, data.observationId]);
     const existing = active.get(key);
     if (existing) {
@@ -269,11 +272,11 @@ export function registerCompressFunction(
         if (revision === existing.attempt.resultRevision && existing.attempt.revisions.has(requestedRevision)) return result;
         return revision === requestedRevision && (needsCompression(current) || data.raw) ? null : changed;
       });
-      return shared ?? dispatch({ ...data, expectedRevision: requestedRevision }, deadline);
+      return shared ?? dispatch({ ...data, expectedRevision: requestedRevision }, deadline, calls);
     }
     if (Date.now() >= deadline) return { success: false, error: "compression_timeout", retryable: true };
     const attempt: CompressionAttempt = { revisions: new Set() };
-    const task: ActiveCompression = { attempt, promise: compress(data, attempt, deadline).finally(() => {
+    const task: ActiveCompression = { attempt, promise: compress(data, attempt, deadline, calls).finally(() => {
       if (active.get(key) === task) active.delete(key);
     }) };
     active.set(key, task);
@@ -283,7 +286,15 @@ export function registerCompressFunction(
   let running = 0;
   const waiting: Array<() => void> = [];
 
-  // The timeout starts with the slot, so waiting does not use it up.
+  function releaseSlot(): void {
+    const next = waiting.shift();
+    if (next) next();
+    else running--;
+  }
+
+  // The timeout starts with the slot, so waiting does not use it up. The slot is
+  // held until the model calls end, not just until this caller stops waiting. A
+  // call that never ends gives it up once every HTTP provider would have stopped.
   async function dispatchQueued(data: CompressRequest): Promise<CompressResult> {
     if (running >= getCompressConcurrency()) {
       if (waiting.length >= MAX_WAITING_COMPRESSIONS) {
@@ -294,12 +305,18 @@ export function registerCompressFunction(
       }
       await new Promise<void>((resolve) => waiting.push(resolve));
     } else running++;
+    const deadline = Date.now() + getCompressionTimeoutMs();
+    const calls: Promise<unknown>[] = [];
     try {
-      return await dispatch(data, Date.now() + getCompressionTimeoutMs());
+      return await dispatch(data, deadline, calls);
     } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else running--;
+      void withinDeadline(Promise.allSettled(calls), deadline + HARD_BUDGET_CAP_MS)
+        .catch(() => {
+          logger.warn("A compression call is still running long after its timeout", {
+            observationId: data.observationId, sessionId: data.sessionId,
+          });
+        })
+        .finally(releaseSlot);
     }
   }
 
