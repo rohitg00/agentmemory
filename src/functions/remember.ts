@@ -391,9 +391,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await attempt(sessionId, async () => {
             const session = await kv.get<Session>(KV.sessions, sessionId);
             if (!session) return false;
-            await kv.delete(KV.sessions, sessionId);
+            // The session goes last, because a retry finds the rest through it.
             await kv.delete(KV.summaryRepairs, sessionId);
             await kv.delete(KV.graphCoverage, sessionId);
+            await kv.delete(KV.sessions, sessionId);
             await removeSessionFromProjectIndex(
               kv,
               session.project,

@@ -117,12 +117,24 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
   }
 }
 
+// Counts the images of the archived records before those are written, so a replace that
+// is interrupted leaves counts that are too high, not images that look unused.
+async function claimImageCounts(kv: StateKV, counts: Record<string, unknown>, sign: 1 | -1): Promise<void> {
+  for (const [ref, count] of Object.entries(counts)) {
+    await withKeyedLock(`imgRef:${ref}`, async () => {
+      const next = await getImageRefCount(kv, ref) + sign * Number(count);
+      if (next > 0) await kv.set(KV.imageRefs, ref, next);
+      else await kv.delete(KV.imageRefs, ref);
+    });
+  }
+}
+
 // A session that starts during the replace stays, and so do its images. What a live
-// count holds beyond the `removed` records belongs to such a session.
+// count holds beyond the claimed and the `removed` records belongs to such a session.
 async function replaceImageCounts(kv: StateKV, counts: Record<string, unknown>, removed: Record<string, unknown>): Promise<void> {
   for (const ref of new Set([...Object.keys(counts), ...await kv.listKeys(KV.imageRefs)])) {
     await withKeyedLock(`imgRef:${ref}`, async () => {
-      const added = Math.max(0, await getImageRefCount(kv, ref) - Number(removed[ref] ?? 0));
+      const added = Math.max(0, await getImageRefCount(kv, ref) - Number(removed[ref] ?? 0) - Number(counts[ref] ?? 0));
       const count = Number(counts[ref] ?? 0) + added;
       if (count > 0) await kv.set(KV.imageRefs, ref, count);
       else await kv.delete(KV.imageRefs, ref);
@@ -205,13 +217,13 @@ export function registerSnapshotFunction(
 
   const createSnapshot =
     async (data?: { message?: string }) => {
-      const kv = await pinGraphState(state);
       if (snapshotInFlight) {
         return { success: true, message: SNAPSHOT_BUSY };
       }
       snapshotInFlight = true;
 
       try {
+        const kv = await pinGraphState(state);
         await ensureGitRepo(snapshotDir);
         const ts = new Date().toISOString();
 
@@ -347,8 +359,14 @@ export function registerSnapshotFunction(
   // Returns what went wrong, or null.
   async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive): Promise<string | null> {
     const removed: Array<Memory | CompressedObservation> = [];
+    const images = archive.keyed?.[KV.imageRefs] ?? {};
+    await claimImageCounts(state, images, 1);
     const imported = await createImporter(state, { undo: exportPart(undo), removed })({ exportData: exportPart(archive), strategy: "replace" });
-    if (!imported.success) return ("error" in imported && imported.error) || "unknown error";
+    if (!imported.success) {
+      // Refused before anything was changed.
+      await claimImageCounts(state, images, -1);
+      return ("error" in imported && imported.error) || "unknown error";
+    }
     // The import published a new graph generation.
     const live = await pinGraphState(state);
     await replaceKeyedScopes(live, archive.keyed ?? {}, { ...undo.keyed, [KV.imageRefs]: countImages(removed) });

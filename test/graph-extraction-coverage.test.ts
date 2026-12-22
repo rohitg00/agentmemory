@@ -399,6 +399,26 @@ describe("mem::graph-build", () => {
     vi.restoreAllMocks();
   });
 
+  it("counts changed observations as new work while the breaker refuses calls", async () => {
+    const { kv, call, add, compress } = await setup();
+    const rows = (narrative: string) => Array.from({ length: GRAPH_BATCH_MAX_OBSERVATIONS + 1 }, (_, i) => observation(`o${i}`, { narrative, files: [`src/${narrative}-${i}.ts`] }));
+    await add("s1", rows("before"));
+    await call("mem::graph-build");
+    await add("s1", rows("after"));
+    compress.mockRejectedValue(new Error("circuit_breaker_open"));
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const set = kv.set.bind(kv);
+    vi.spyOn(kv, "set").mockImplementation(async (scope: string, key: string, value: unknown) => {
+      if (scope === KV.graphCoverage) clock += 2000;
+      return set(scope, key, value) as never;
+    });
+    expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 })).toMatchObject({ remainingSessions: 1, truncated: true });
+    expect(await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000 })).toMatchObject({ remainingSessions: 0, truncated: false });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).map(({ name }) => name)).toContain(`src/after-${GRAPH_BATCH_MAX_OBSERVATIONS}.ts`);
+    vi.restoreAllMocks();
+  });
+
   it("can stop inside a long session when the model is not asked", async () => {
     vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "false");
     const { kv, call, add } = await setup();

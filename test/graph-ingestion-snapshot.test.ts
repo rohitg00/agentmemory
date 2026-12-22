@@ -538,7 +538,7 @@ describe("Git snapshot ingestion", () => {
         // The snapshot lists the sessions first, then the import does.
         if (forgotten && id === "state::list" && payload.scope === KV.sessions && ++listed === 2) {
           await r.kv.delete(KV.observations("session"), "obs-image");
-          await r.kv.delete(KV.imageRefs, shared);
+          await r.kv.set(KV.imageRefs, shared, (await r.kv.get<number>(KV.imageRefs, shared))! - 1);
         }
         if (captured || id !== "state::delete" || payload.scope !== KV.memories) return;
         captured = true;
@@ -688,6 +688,47 @@ describe("Git snapshot ingestion", () => {
       const commitHash = r.archive(partial);
       expect(await r.call("mem::snapshot-restore", { commitHash, mode: "replace" })).toMatchObject({ success: false, error: expect.stringContaining(name) });
       expect(await r.kv.list(KV.lessons)).toHaveLength(1);
+    });
+
+    it("restores every store when the import cannot write its audit entry", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.slots, "persona", { label: "persona", content: "after" });
+      r.intercept(async (id, payload) => {
+        if (id === "state::set" && payload.value?.functionId === "mem::import") throw new Error("audit unavailable");
+      });
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      r.intercept();
+      expect(await r.kv.get(KV.slots, "persona")).toMatchObject({ content: "before" });
+    });
+
+    it("never leaves a restored image without a count, not even when it is interrupted or refused", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const path = join(IMAGES_DIR, "kept.png");
+      await r.kv.set(KV.observations("session"), "obs-image", { ...observation("obs-image", "image"), imageRef: path });
+      await r.kv.set(KV.imageRefs, path, 1);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.delete(KV.observations("session"), "obs-image");
+      await r.kv.delete(KV.imageRefs, path);
+      const restore = () => r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace", force: true });
+
+      let listed = 0;
+      r.intercept(async (id, payload) => {
+        // The snapshot lists the sessions first, then the import does.
+        if (id === "state::list" && payload.scope === KV.sessions && ++listed === 2) await r.kv.set(KV.memories, "late", memory("late", "late"));
+      });
+      expect(await restore()).toMatchObject({ success: false, error: expect.stringContaining("Nothing was changed") });
+      expect(await r.kv.get(KV.imageRefs, path)).toBeNull();
+
+      r.intercept(async (id, payload) => {
+        if (id === "state::set" && payload.scope === KV.summaries) throw new Error("store unavailable");
+      });
+      expect(await restore()).toMatchObject({ success: false, previousCommit: expect.any(String) });
+      expect(await r.kv.get(KV.observations("session"), "obs-image")).not.toBeNull();
+      expect(await r.kv.get<number>(KV.imageRefs, path)).toBeGreaterThanOrEqual(1);
+      r.intercept();
     });
 
     it("returns the undo commit when only the audit entry cannot be written", async () => {

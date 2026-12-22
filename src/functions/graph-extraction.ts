@@ -146,7 +146,7 @@ export async function graphWork(
     return llmEnabled && !entry.llm && ((entry.failures ?? 0) < GRAPH_MAX_LLM_FAILURES ||
       Date.now() - Date.parse(entry.failedAt ?? "") >= GRAPH_LLM_RETRY_MS);
   });
-  const tried = (row: CompressedObservation) => Number(Object.hasOwn(covered, row.id));
+  const tried = (row: CompressedObservation) => Number(covered[row.id]?.text === textFingerprint(row));
   return {
     known,
     pending: pending.sort((a, b) => tried(a) - tried(b)),

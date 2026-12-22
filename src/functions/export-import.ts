@@ -40,7 +40,7 @@ import {
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, safeAudit } from "./audit.js";
 import {
   describeEmbeddingProvider,
   indexRecords,
@@ -662,9 +662,9 @@ export function createImporter(
           });
           // Keep the session inventory intact until a retry no longer needs it to find observations.
           await runChunked(existing, async (session) => {
-            await kv.delete(KV.sessions, session.id);
             await kv.delete(KV.summaryRepairs, session.id);
             await kv.delete(KV.graphCoverage, session.id);
+            await kv.delete(KV.sessions, session.id);
             await removeSessionFromProjectIndex(kv, session.project, session.id).catch(() => {});
           });
           await runChunked(memories, async (m) => {
@@ -948,10 +948,8 @@ export function createImporter(
       }
 
       logger.info("Import complete", { strategy, ...stats });
-      await recordAudit(kv, "import", "mem::import", [], {
-        strategy,
-        stats,
-      });
+      // A restore still has stores to write, so a failed audit entry must not end it here.
+      await (snapshot ? safeAudit : recordAudit)(kv, "import", "mem::import", [], { strategy, stats });
       return { success: true, strategy, ...stats };
     }
   );
