@@ -10,7 +10,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
-  readJsonForUpdate,
+  parseJsonForUpdate,
   readJsonSafe,
   readText,
   resolveT3Home,
@@ -134,7 +134,7 @@ export const adapter: ConnectAdapter = {
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
     const snapshot = readText(path);
-    const next = readObject(readJsonForUpdate<unknown>(path), !snapshot?.trim(), "The settings", path);
+    const next = readObject(parseJsonForUpdate<unknown>(path, snapshot), !snapshot?.trim(), "The settings", path);
     const servers = readObject(next["mcpServers"], !("mcpServers" in next), "mcpServers", path);
     const entry = servers["agentmemory"];
     const ours = isWired(entry) || isOutdated(entry);

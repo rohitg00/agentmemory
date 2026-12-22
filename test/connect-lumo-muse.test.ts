@@ -36,6 +36,28 @@ const saveDuringRun = (text: string) =>
       },
     };
   });
+// An in-place save: the file is empty right after the command's first read, and holds the same
+// text again before the command compares it.
+const emptyForAMoment = () =>
+  vi.doMock(UTIL, async (original) => {
+    const util = await original<typeof import("../src/cli/connect/util.js")>();
+    let text: string | null = null;
+    return {
+      ...util,
+      readText: (path: string) => {
+        const read = util.readText(path);
+        if (text === null && read !== null) {
+          text = read;
+          writeFileSync(path, "");
+        }
+        return read;
+      },
+      backupFile: (source: string, agent: string) => {
+        if (text !== null) writeFileSync(source, text);
+        return util.backupFile(source, agent);
+      },
+    };
+  });
 const backups = (agent: string) => {
   const dir = join(home, ".agentmemory", "backups");
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith(`${agent}-`)) : [];
@@ -113,6 +135,16 @@ describe("connect: Lumo Code", () => {
     await expect((await load()).install(RUN)).rejects.toThrow(/changed while this command ran/);
     expect(readFileSync(file(), "utf-8")).toBe(saved);
     expect(backups("lumo")).toHaveLength(0);
+  });
+
+  // The update comes from the text that the last check compares. A second read could land in
+  // the moment the file is empty, and the other servers would be gone after the write.
+  it("keeps the other servers when the file was empty for a moment while the command ran", async () => {
+    write(file(), { mcpServers: { github: OTHER } });
+    emptyForAMoment();
+
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    expect(read(file())).toEqual({ mcpServers: { github: OTHER, agentmemory: LUMO_ENTRY } });
   });
 
   it("replaces a value under the name that starts no server", async () => {
@@ -335,6 +367,15 @@ describe("connect: Muse Code", () => {
     await expect((await load()).install(RUN)).rejects.toThrow(/changed while this command ran/);
     expect(readFileSync(file(), "utf-8")).toBe(saved);
     expect(backups("muse-code")).toHaveLength(0);
+  });
+
+  it("does not stop on a file that was empty for a moment while the command ran", async () => {
+    const settings = { schema_version: 1, telemetry: { enabled: false } };
+    write(file(), settings);
+    emptyForAMoment();
+
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    expect(read(file())).toEqual({ ...settings, mcp_servers: { agentmemory: ENTRY } });
   });
 
   it("dry-run writes nothing", async () => {

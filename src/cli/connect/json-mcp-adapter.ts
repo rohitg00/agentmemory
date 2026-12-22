@@ -12,7 +12,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
-  readJsonForUpdate,
+  parseJsonForUpdate,
   readJsonSafe,
   readText,
   writeJsonAtomic,
@@ -81,8 +81,8 @@ export function createJsonMcpAdapter(
     },
 
     async install(opts: ConnectOptions): Promise<ConnectResult> {
-      const snapshot = config.keepOwnServer ? readText(config.configPath) : undefined;
-      const existing = readJsonForUpdate<McpConfig>(config.configPath);
+      const snapshot = readText(config.configPath);
+      const existing = parseJsonForUpdate<McpConfig>(config.configPath, snapshot);
       const next: McpConfig = existing ? { ...existing } : {};
       const servers: Record<string, McpEntry> = {
         ...((next[wrapperKey] as Record<string, McpEntry>) ?? {}),

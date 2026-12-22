@@ -14,7 +14,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
-  readJsonForUpdate,
+  parseJsonForUpdate,
   readJsonSafe,
   readText,
   valueAt,
@@ -109,7 +109,7 @@ export const adapter: ConnectAdapter = {
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
     const snapshot = readText(path);
-    const parsed = readJsonForUpdate<unknown>(path);
+    const parsed = parseJsonForUpdate<unknown>(path, snapshot);
     const existing = isRecord(parsed) ? parsed : null;
     // A blank file holds nothing to keep. `null` is a value, like any other that is not an object.
     if (existing === null && snapshot?.trim()) {

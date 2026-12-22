@@ -224,10 +224,11 @@ export function readJsonSafe<T = unknown>(path: string): T | null {
   }
 }
 
-export function readJsonForUpdate<T = unknown>(path: string): T | null {
-  if (!existsSync(path)) return null;
-  const text = readFileSync(path, "utf-8");
-  if (!text.trim()) return null;
+// A connector that compares the file again before it writes gives the text of its first read
+// here, so that the update is built from the text the comparison checks. A second read can
+// land in the middle of the host's own save and see an empty file.
+export function parseJsonForUpdate<T = unknown>(path: string, text: string | null): T | null {
+  if (!text?.trim()) return null;
   try {
     return parseJsonLenient<T>(text);
   } catch {
@@ -235,6 +236,10 @@ export function readJsonForUpdate<T = unknown>(path: string): T | null {
       `${path} is not valid JSON, so it was left unchanged. Fix the file, then run the command again.`,
     );
   }
+}
+
+export function readJsonForUpdate<T = unknown>(path: string): T | null {
+  return parseJsonForUpdate<T>(path, readText(path));
 }
 
 export function tryReadJsonForUpdate<T = unknown>(
