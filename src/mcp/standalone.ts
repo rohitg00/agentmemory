@@ -384,10 +384,18 @@ function isUnchangedExpiredMemory(value: unknown, memory: Memory, now: number): 
     && Date.parse(current.forgetAfter) <= now;
 }
 
-async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Promise<Memory[]> {
+function deferredPruningNotice(expiryDeferred: boolean) {
+  if (!expiryDeferred) return {};
+  return {
+    pruningDeferred: true,
+    warning: "Expired memories were filtered from this response, but deletion and audit logging remain deferred until the fallback store lock is available.",
+  };
+}
+
+async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Promise<{ memories: Memory[]; expiryDeferred: boolean }> {
   const memories = await kvInstance.list<Memory>("mem:memories");
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
-  if (expired.length === 0) return memories;
+  if (expired.length === 0) return { memories, expiryDeferred: false };
   const auditEntries = new Map<string, AuditEntry>(expired.map((memory) => [
     memory.id,
     prepareAuditEntry("delete", "mem::auto-forget", [memory.id], {
@@ -446,11 +454,13 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
     }
   }
   const expiredIds = new Set(expired.map((memory) => memory.id));
-  return memories.flatMap((memory) => {
+  const filtered = memories.flatMap((memory) => {
     if (!expiredIds.has(memory.id)) return [memory];
     const current = renewed.get(memory.id);
     return current ? [current] : [];
   });
+  const expiryDeferred = !transaction.committed && expired.some((memory) => !renewed.has(memory.id));
+  return { memories: filtered, expiryDeferred };
 }
 
 async function handleLocal(
@@ -493,7 +503,11 @@ async function handleLocal(
       }
       const query = (v.query || "").toLowerCase();
       const limit = Math.min(v.limit ?? DEFAULT_LIMIT, MAX_RECALL_LIMIT);
-      const all = v.targetLayer === "observation" ? [] : await liveLocalMemories(kvInstance);
+      const live = v.targetLayer === "observation"
+        ? { memories: [] as Memory[], expiryDeferred: false }
+        : await liveLocalMemories(kvInstance);
+      const all = live.memories;
+      const pruningNotice = deferredPruningNotice(live.expiryDeferred);
       const sessions = v.project || v.cwd ? await kvInstance.list<Session>("mem:sessions") : [];
       const sessionsById = new Map(sessions.map((session) => [session.id, session]));
       const scoped = all.filter((memory) => {
@@ -511,7 +525,7 @@ async function handleLocal(
           const observation = memoryToObservation(byId.get(id)!);
           return { obsId: id, sessionId: observation.sessionId, observation, layer: "memory" };
         });
-        return textResponse({ mode: "expanded", results, truncated: eligible.length > 20 }, true);
+        return textResponse({ mode: "expanded", results, truncated: eligible.length > 20, ...pruningNotice }, true);
       }
       const results = scoped.filter((memory) => {
         const text = [memory.title, memory.content, ...(memory.files ?? []), ...(memory.concepts ?? []), ...(memory.sessionIds ?? []), memory.id]
@@ -523,12 +537,14 @@ async function handleLocal(
           const observation = memoryToObservation(memory);
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
-        if (v.format === "evidence") return textResponse(await buildEvidenceResponse(matches, v.query!, v.tokenBudget, false, undefined, v.limit));
-        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit), true);
+        if (v.format === "evidence") {
+          return textResponse({ ...(await buildEvidenceResponse(matches, v.query!, v.tokenBudget, false, undefined, v.limit)), ...pruningNotice });
+        }
+        return textResponse({ ...buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit), ...pruningNotice }, true);
       }
       return textResponse({ mode: "compact", results: results.map((memory) => ({
         ...memory, type: "decision", memoryType: memory.type, obsId: memory.id, sessionId: memory.sessionIds?.[0] ?? "memory", layer: "memory",
-      })) }, true);
+      })), ...pruningNotice }, true);
     }
 
     case "memory_sessions": {
@@ -569,9 +585,9 @@ async function handleLocal(
     }
 
     case "memory_export": {
-      const memories = await liveLocalMemories(kvInstance);
+      const { memories, expiryDeferred } = await liveLocalMemories(kvInstance);
       const sessions = await kvInstance.list("mem:sessions");
-      return textResponse({ version: VERSION, memories, sessions }, true);
+      return textResponse({ version: VERSION, memories, sessions, ...deferredPruningNotice(expiryDeferred) }, true);
     }
 
     case "memory_audit": {

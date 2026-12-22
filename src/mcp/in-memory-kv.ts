@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync, openSync, closeSync, statSync, fstatSync } from "node:fs";
+import { existsSync, readFileSync, readSync, writeFileSync, mkdirSync, renameSync, rmSync, openSync, closeSync, statSync, fstatSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 
@@ -402,6 +402,33 @@ export class InMemoryKV {
     this.deferredMutations.set(id, mutation);
   }
 
+  private busyLockError(lockPath: string): Error {
+    try {
+      const stat = statSync(lockPath);
+      if (stat.isDirectory()) {
+        return new Error(`Fallback store lock path ${lockPath} is a directory. Do not delete store data; configure a separate STANDALONE_PERSIST_PATH.`);
+      }
+      if (stat.isFile()) {
+        const fd = openSync(lockPath, "r");
+        let content: string;
+        try {
+          const buf = Buffer.alloc(64);
+          const n = readSync(fd, buf, 0, buf.length, 0);
+          content = buf.toString("utf-8", 0, n).trim();
+        } finally {
+          closeSync(fd);
+        }
+        if (content.startsWith("{")) {
+          return new Error(`Fallback store lock path ${lockPath} looks like a JSON store, not a lock file. Do not delete it; configure a separate STANDALONE_PERSIST_PATH.`);
+        }
+        if (content.length === 0 || /^\d+$/.test(content)) {
+          return new Error(`Fallback store is busy. Retry the save. If the lock is orphaned, stop all affected MCP hosts before removing only ${lockPath}`);
+        }
+      }
+    } catch {}
+    return new Error(`Fallback store is busy (lock path ${lockPath} is occupied). Stop all affected MCP hosts and confirm ${lockPath} is not another store before removing it.`);
+  }
+
   private acquireLock(lockPath: string): number {
     this.ensureLockParent(lockPath);
     let lockFd: number | undefined;
@@ -415,7 +442,7 @@ export class InMemoryKV {
       }
     }
     if (lockFd === undefined) {
-      throw new Error(`Fallback store is busy. Retry the save. If the lock is orphaned, stop all affected MCP hosts before removing only ${lockPath}`);
+      throw this.busyLockError(lockPath);
     }
     try {
       writeFileSync(lockFd, `${process.pid}\n`, "utf-8");
@@ -440,7 +467,7 @@ export class InMemoryKV {
       }
     }
     if (lockFd === undefined) {
-      throw new Error(`Fallback store is busy. Retry the save. If the lock is orphaned, stop all affected MCP hosts before removing only ${lockPath}`);
+      throw this.busyLockError(lockPath);
     }
     try {
       writeFileSync(lockFd, `${process.pid}\n`, "utf-8");

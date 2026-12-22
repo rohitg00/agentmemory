@@ -408,6 +408,8 @@ describe("MCP local fallback concurrency", () => {
     const kv = new InMemoryKV(storePath);
     const recalled = JSON.parse((await handleToolCall("memory_recall", { query: "needle" }, kv)).content[0].text);
     expect(JSON.stringify(recalled)).not.toContain("locked expired needle");
+    expect(recalled.pruningDeferred).toBe(true);
+    expect(recalled.warning).toContain("deferred");
     rmSync(`${storePath}.lock`, { force: true });
 
     const saved = JSON.parse((await handleToolCall("memory_save", { content: "after lock" }, kv)).content[0].text);
@@ -466,6 +468,24 @@ describe("MCP local fallback concurrency", () => {
         return audit.functionId === "mem::auto-forget" && Array.isArray(audit.targetIds) && audit.targetIds.includes(memory.id);
       });
     expect(auditEntries).toHaveLength(0);
+  });
+
+  it("warns against deleting a JSON store occupying the derived lock path", async () => {
+    const dir = tempDir();
+    const storePath = join(dir, "standalone.json");
+    writeFileSync(`${storePath}.lock`, JSON.stringify({ "mem:memories": {} }), "utf-8");
+    const kv = new InMemoryKV(storePath);
+    await kv.set("mem:memories", "m1", { id: "m1" });
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    let output = "";
+    try {
+      expect(kv.persist()).toBe(false);
+      output = stderr.mock.calls.map((c) => String(c[0])).join("");
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(output).toContain("Do not delete it");
+    expect(output).toContain("STANDALONE_PERSIST_PATH");
   });
 
   it("recovers expiry cleanup when the audit month index is malformed", async () => {

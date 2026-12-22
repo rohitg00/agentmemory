@@ -6,9 +6,9 @@ Start the server once with `npx -y @agentmemory/agentmemory@latest` on a machine
 
 Review the source and permissions first. The commands below track the repository's main branch. For a reviewed checkout, use the local path in each section instead. Use a clean checkout without credentials, dependencies or local data because clients can copy the entire directory.
 
-To bring over existing decisions, use the [file importer](../import.md) from a source build. For example, `agentmemory import markdown MEMORY.md --project shop --dry-run` previews a notes file offline. Review the filtered text before saving.
+Use the [file importer](../import.md) to bring over existing decisions. For example, `npx -y @agentmemory/agentmemory@latest import markdown MEMORY.md --project shop --dry-run` previews a notes file offline. Review the filtered text before saving.
 
-If you already use Entire, the [checkpoint importer](../../integrations/entire/) can bring past decisions into project memory. With the source build, run `agentmemory import entire --dry-run` in the repository to preview them without starting a server.
+To preview [Entire checkpoints](../../integrations/entire/), run `npx -y @agentmemory/agentmemory@latest import entire --dry-run` in the repository with Git and the Entire CLI on your `PATH`. The preview works with AgentMemory stopped. Entire may fetch from its remote.
 
 ## Grok Build TUI
 

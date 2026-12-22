@@ -1,0 +1,38 @@
+name: Convex component
+
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - ".github/workflows/convex-component.yml"
+      - "integrations/convex/**"
+  pull_request:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/convex
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: npm install --legacy-peer-deps --no-audit --no-fund
+      # The example app imports the built package, so build before typechecking.
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm test

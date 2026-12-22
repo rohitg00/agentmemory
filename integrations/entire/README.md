@@ -2,7 +2,7 @@
 
 Save the reasoning behind a change as a project memory. Each imported checkpoint becomes one `fact` in the project's **Memories** tab.
 
-You need Git and the Entire CLI on your `PATH`. To try the importer before its npm release, run `npm install --legacy-peer-deps && npm run build` in this AgentMemory checkout. Use `node /path/to/agentmemory/dist/cli.mjs` in place of `agentmemory` in the examples below.
+You need Git and the Entire CLI on your `PATH`. Entire imports are available from AgentMemory 0.9.39. Install or update the CLI with `npm install -g @agentmemory/agentmemory@latest`.
 
 ## Preview and import
 
@@ -50,7 +50,7 @@ If a request times out, some records may already be saved. Check the project in 
 
 ## Run through Entire
 
-A global npm install of a build containing this integration puts `entire-agentmemory` on your `PATH`. Entire CLI v0.14.1 can run the same importer with the same options.
+A global npm install puts `entire-agentmemory` on your `PATH`. Entire CLI v0.14.1 can run the same importer with the same options.
 
 ```bash
 entire agentmemory --dry-run
