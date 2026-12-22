@@ -581,6 +581,21 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.list(KV.lessons)).toHaveLength(1);
     });
 
+    it("returns the undo commit when only the audit entry cannot be written", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let refused = 0;
+      r.intercept(async (id, payload) => {
+        if (id !== "state::set" || payload.value?.functionId !== "mem::snapshot-restore") return;
+        refused++;
+        throw new Error("audit unavailable");
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(refused).toBeGreaterThan(0);
+      expect(restored).toMatchObject({ success: true, previousCommit: expect.any(String) });
+    });
+
     it("returns the undo commit when a write fails halfway", async () => {
       const r = await setup();
       await seed(r.kv);

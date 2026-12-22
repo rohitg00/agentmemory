@@ -23,7 +23,7 @@ import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
-import { recordAudit } from "./audit.js";
+import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { imageRefsOf, restoreImageRef } from "./image-refs.js";
@@ -363,7 +363,8 @@ export function registerSnapshotFunction(
       logger.error("Snapshot restore failed", { error: failure, previousCommit });
       return { success: false, previousCommit, error: `The restore stopped: ${failure}` };
     }
-    await recordAudit(kv, "import", "mem::snapshot-restore", [], { commitHash, mode: "replace", previousCommit, counts });
+    // The store is already replaced, so a failed audit write must not hide the undo commit.
+    await safeAudit(kv, "import", "mem::snapshot-restore", [], { commitHash, mode: "replace", previousCommit, counts });
     logger.info("Snapshot restored", { commitHash, mode: "replace", previousCommit });
     return { success: true, commitHash, mode: "replace" as const, previousCommit, counts };
   }
