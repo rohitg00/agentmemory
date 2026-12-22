@@ -222,7 +222,17 @@ function passages(results: SearchResult[], query: string) {
 
 type Passage = ReturnType<typeof passages>[number];
 
-function render(selected: Passage[], graphSkipped: boolean, requestedLimit?: number) {
+type EvidenceNotice = {
+  full: Record<string, unknown>;
+  compact?: Record<string, unknown>;
+};
+
+function render(
+  selected: Passage[],
+  graphSkipped: boolean,
+  requestedLimit?: number,
+  extra?: Record<string, unknown>,
+) {
   const evidence: Citation[] = [];
   let previous: Passage | undefined;
   for (const span of selected) {
@@ -236,7 +246,12 @@ function render(selected: Passage[], graphSkipped: boolean, requestedLimit?: num
     }
     previous = span;
   }
-  return { evidence, ...(graphSkipped && { graph_skipped: true }), ...recallLimitMetadata(requestedLimit) };
+  return {
+    evidence,
+    ...(graphSkipped && { graph_skipped: true }),
+    ...recallLimitMetadata(requestedLimit),
+    ...extra,
+  };
 }
 
 export async function buildEvidenceResponse(
@@ -246,6 +261,7 @@ export async function buildEvidenceResponse(
   graphSkipped = false,
   counter?: Counter,
   requestedLimit?: number,
+  notice?: EvidenceNotice,
 ) {
   if (invalidEvidenceBudget(budget)) throw new Error(EVIDENCE_BUDGET_ERROR);
   const count = counter ?? await getCounter();
@@ -256,18 +272,34 @@ export async function buildEvidenceResponse(
     return tokens;
   };
   let selected: Passage[] = [];
-  let wire = render(selected, graphSkipped, requestedLimit);
+  let activeLimit = requestedLimit;
+  let activeExtra = notice?.full;
+  let wire = render(selected, graphSkipped, activeLimit, activeExtra);
   if (cost(wire) > budget) {
-    // Both flags take 56 bytes. Preserve the graph warning at the 48-byte minimum.
-    if (graphSkipped && wire.applied_limit !== undefined) {
-      const warning = render([], true);
-      if (cost(warning) <= budget) return warning;
+    if (notice) {
+      const candidates: Array<{ limit: number | undefined; extra: Record<string, unknown> }> = [];
+      if (requestedLimit !== undefined) candidates.push({ limit: undefined, extra: notice.full });
+      if (notice.compact) {
+        candidates.push({ limit: requestedLimit, extra: notice.compact });
+        if (requestedLimit !== undefined) candidates.push({ limit: undefined, extra: notice.compact });
+      }
+      const fitting = candidates.find((candidate) => cost(render([], graphSkipped, candidate.limit, candidate.extra)) <= budget);
+      if (!fitting) throw new Error("token_budget is too small for evidence");
+      activeLimit = fitting.limit;
+      activeExtra = fitting.extra;
+      wire = render(selected, graphSkipped, activeLimit, activeExtra);
+    } else {
+      // Both flags take 56 bytes. Preserve the graph warning at the 48-byte minimum.
+      if (graphSkipped && wire.applied_limit !== undefined) {
+        const warning = render([], true);
+        if (cost(warning) <= budget) return warning;
+      }
+      throw new Error("token_budget is too small for evidence");
     }
-    throw new Error("token_budget is too small for evidence");
   }
   for (const span of passages(results, query).slice(0, 24)) {
     const next = [...selected, span].sort((a, b) => a.row.rank - b.row.rank || a.start - b.start);
-    const packet = render(next, graphSkipped, requestedLimit);
+    const packet = render(next, graphSkipped, activeLimit, activeExtra);
     const tokens = cost(packet);
     if (tokens > budget) continue;
     wire = packet;

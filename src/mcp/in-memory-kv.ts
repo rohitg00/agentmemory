@@ -250,6 +250,7 @@ export class InMemoryKV {
   private pending: Pending = new Map();
   private deferredMutations = new Map<string, DeferredMutation>();
   private memoryTransactionTail: Promise<void> = Promise.resolve();
+  private activeMemoryTxWrites: Map<string, Set<string>> | null = null;
   private lastRefreshError: string | null = null;
 
   constructor(private persistPath?: string) {
@@ -312,10 +313,21 @@ export class InMemoryKV {
     return (this.store.get(scope)?.get(key) as T) ?? null;
   }
 
+  private noteMemoryWrite(scope: string, key: string): void {
+    if (!this.activeMemoryTxWrites) return;
+    let keys = this.activeMemoryTxWrites.get(scope);
+    if (!keys) {
+      keys = new Set();
+      this.activeMemoryTxWrites.set(scope, keys);
+    }
+    keys.add(key);
+  }
+
   async set<T = unknown>(scope: string, key: string, data: T): Promise<T> {
     if (!this.persistPath) {
       if (!this.store.has(scope)) this.store.set(scope, new Map());
       this.store.get(scope)!.set(key, data);
+      this.noteMemoryWrite(scope, key);
       return data;
     }
     this.record(scope, key, { kind: "set", value: data });
@@ -324,7 +336,9 @@ export class InMemoryKV {
 
   async delete(scope: string, key: string): Promise<boolean> {
     if (!this.persistPath) {
-      return this.store.get(scope)?.delete(key) ?? false;
+      const deleted = this.store.get(scope)?.delete(key) ?? false;
+      if (deleted) this.noteMemoryWrite(scope, key);
+      return deleted;
     }
     this.refresh();
     const change = this.pending.get(scope)?.get(key);
@@ -560,12 +574,25 @@ export class InMemoryKV {
           },
           list: (scope) => tx.list(scope),
         };
+        const concurrentWrites = new Map<string, Set<string>>();
+        this.activeMemoryTxWrites = concurrentWrites;
         try {
           const result = await fn(trackedTx);
+          for (const [scope, scopeChanges] of changes) {
+            const modified = concurrentWrites.get(scope);
+            if (!modified) continue;
+            for (const key of scopeChanges.keys()) {
+              if (modified.has(key)) return { committed: false };
+            }
+          }
           applyPendingChanges(this.store, changes);
           return { committed: true, result };
         } catch {
           return { committed: false };
+        } finally {
+          if (this.activeMemoryTxWrites === concurrentWrites) {
+            this.activeMemoryTxWrites = null;
+          }
         }
       });
       this.memoryTransactionTail = run.then(

@@ -137,6 +137,88 @@ describe("MCP local fallback concurrency", () => {
     expect(await kv.get("scope", "ordinary")).toEqual({ value: "ordinary" });
   });
 
+  it("aborts memory-only transactions when a concurrent direct write changes a staged set key", async () => {
+    const kv = new InMemoryKV();
+    await kv.set("scope", "k", { value: "initial" });
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const transaction = kv.transact(async (tx) => {
+      await tx.set("scope", "k", { value: "transaction" });
+      await tx.set("scope", "sibling", { value: "should-rollback" });
+      markEntered();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return true;
+    });
+
+    await entered;
+    await kv.set("scope", "k", { value: "direct" });
+    expect((await transaction).committed).toBe(false);
+    expect(await kv.get("scope", "k")).toEqual({ value: "direct" });
+    expect(await kv.get("scope", "sibling")).toBeNull();
+  });
+
+  it("aborts memory-only transactions when a concurrent direct write changes a staged delete key", async () => {
+    const kv = new InMemoryKV();
+    await kv.set("scope", "k", { value: "initial" });
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    const transaction = kv.transact(async (tx) => {
+      await tx.delete("scope", "k");
+      await tx.set("scope", "sibling", { value: "should-rollback" });
+      markEntered();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return true;
+    });
+
+    await entered;
+    await kv.set("scope", "k", { value: "direct" });
+    expect((await transaction).committed).toBe(false);
+    expect(await kv.get("scope", "k")).toEqual({ value: "direct" });
+    expect(await kv.get("scope", "sibling")).toBeNull();
+  });
+
+  it("aborts memory-only transactions on concurrent direct delete or ABA rewrite of a staged key", async () => {
+    const kvDelete = new InMemoryKV();
+    await kvDelete.set("scope", "k", { value: "initial" });
+    let enteredDelete!: () => void;
+    const deleteReady = new Promise<void>((resolve) => {
+      enteredDelete = resolve;
+    });
+    const deleteTx = kvDelete.transact(async (tx) => {
+      await tx.set("scope", "k", { value: "transaction" });
+      enteredDelete();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return true;
+    });
+    await deleteReady;
+    expect(await kvDelete.delete("scope", "k")).toBe(true);
+    expect((await deleteTx).committed).toBe(false);
+    expect(await kvDelete.get("scope", "k")).toBeNull();
+
+    const kvAba = new InMemoryKV();
+    const initial = { value: "initial" };
+    await kvAba.set("scope", "k", initial);
+    let enteredAba!: () => void;
+    const abaReady = new Promise<void>((resolve) => {
+      enteredAba = resolve;
+    });
+    const abaTx = kvAba.transact(async (tx) => {
+      await tx.set("scope", "k", { value: "transaction" });
+      enteredAba();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return true;
+    });
+    await abaReady;
+    await kvAba.set("scope", "k", { value: "intermediate" });
+    await kvAba.set("scope", "k", initial);
+    expect((await abaTx).committed).toBe(false);
+    expect(await kvAba.get("scope", "k")).toBe(initial);
+  });
+
   it("preserves deferred work registered during successful transactions", async () => {
     const dir = tempDir();
     const storePath = join(dir, "standalone.json");
@@ -410,10 +492,27 @@ describe("MCP local fallback concurrency", () => {
     expect(JSON.stringify(recalled)).not.toContain("locked expired needle");
     expect(recalled.pruningDeferred).toBe(true);
     expect(recalled.warning).toContain("deferred");
+
+    const tightText = (await handleToolCall("memory_recall", { query: "needle", format: "evidence", token_budget: 48 }, kv)).content[0].text;
+    expect(Buffer.byteLength(tightText)).toBeLessThanOrEqual(48);
+    expect(JSON.parse(tightText)).toEqual({ evidence: [], pruningDeferred: true });
+
+    const tightCappedText = (await handleToolCall("memory_recall", { query: "needle", format: "evidence", token_budget: 48, limit: 500 }, kv)).content[0].text;
+    expect(Buffer.byteLength(tightCappedText)).toBeLessThanOrEqual(48);
+    expect(JSON.parse(tightCappedText)).toEqual({ evidence: [], pruningDeferred: true });
+
+    const roomyText = (await handleToolCall("memory_recall", { query: "needle", format: "evidence", token_budget: 200 }, kv)).content[0].text;
+    expect(Buffer.byteLength(roomyText)).toBeLessThanOrEqual(200);
+    const roomy = JSON.parse(roomyText);
+    expect(roomy.pruningDeferred).toBe(true);
+    expect(roomy.warning).toContain("deferred");
+
     rmSync(`${storePath}.lock`, { force: true });
 
     const saved = JSON.parse((await handleToolCall("memory_save", { content: "after lock" }, kv)).content[0].text);
     expect(saved.storage).toBe("local");
+    const cleanText = (await handleToolCall("memory_recall", { query: "needle", format: "evidence", token_budget: 48 }, kv)).content[0].text;
+    expect(JSON.parse(cleanText)).toEqual({ evidence: [] });
     const persisted = readStore(storePath);
     expect(persisted["mem:memories"]?.[memory.id]).toBeUndefined();
     const auditEntries = Object.entries(persisted)

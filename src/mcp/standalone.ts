@@ -392,6 +392,14 @@ function deferredPruningNotice(expiryDeferred: boolean) {
   };
 }
 
+function evidencePruningNotice(expiryDeferred: boolean) {
+  if (!expiryDeferred) return undefined;
+  return {
+    full: deferredPruningNotice(true),
+    compact: { pruningDeferred: true },
+  };
+}
+
 async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Promise<{ memories: Memory[]; expiryDeferred: boolean }> {
   const memories = await kvInstance.list<Memory>("mem:memories");
   const expired = memories.filter((memory) => memory.forgetAfter && Date.parse(memory.forgetAfter) <= now);
@@ -538,7 +546,17 @@ async function handleLocal(
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
         if (v.format === "evidence") {
-          return textResponse({ ...(await buildEvidenceResponse(matches, v.query!, v.tokenBudget, false, undefined, v.limit)), ...pruningNotice });
+          return textResponse(
+            await buildEvidenceResponse(
+              matches,
+              v.query!,
+              v.tokenBudget,
+              false,
+              undefined,
+              v.limit,
+              evidencePruningNotice(live.expiryDeferred),
+            ),
+          );
         }
         return textResponse({ ...buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit), ...pruningNotice }, true);
       }
