@@ -87,9 +87,9 @@ function architecture(f: DiagramFacts, drawn: string): string {
     if (old) drawn = drawn.replaceAll(`${old}<`, `:${port}<`);
   }
   return drawn
-    .replace(/\d+(?= registered MCP tools<)/g, String(f.mcpTools))
-    .replace(/\d+(?= REST endpoints<)/g, String(f.restEndpoints))
-    .replace(/(?<=\(k = )\d+(?=\)<)/g, String(f.rrfK));
+    .replace(/\d+(?= registered MCP tools)/g, String(f.mcpTools))
+    .replace(/\d+(?= REST endpoints)/g, String(f.restEndpoints))
+    .replace(/(?<=\(k = )\d+(?=\))/g, String(f.rrfK));
 }
 
 function iso(f: DiagramFacts): string {
