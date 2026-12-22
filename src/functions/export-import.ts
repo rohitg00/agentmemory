@@ -55,6 +55,7 @@ import { nameSession } from "./session-title.js";
 import { logger } from "../logger.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import {
+  clearDeferredReleasePolicy,
   createImageReferenceScan,
   endImagePins,
   imageReferencePaths,
@@ -585,6 +586,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const vectorJobs: VectorBackfillJob[] = [];
       const imagePins: string[] = [];
       const deferredUnlinks = new Set<string>();
+      const deferredReleases: Array<{ ownerId: string; path: string; attemptId: string }> = [];
       const deferredEmbeddingLinks: Array<{ ownerId: string; path: string }> = [];
       let replaceCommitted = false;
       const memoryLockKeys = importData.memories.map((memory) => `mem:memory:${memory.id}`);
@@ -677,10 +679,13 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
               const ownerId = observationImageOwner(d.sessionId, d.obsId);
               deferredUnlinks.add(path);
               deferredEmbeddingLinks.push({ ownerId, path });
-              await releaseImageRef(kv, sdk, ownerId, path, imageScan, {
+              const pendingAttemptId = await releaseImageRef(kv, sdk, ownerId, path, imageScan, {
                 unlinkUnused: false,
                 preserveEmbeddings: true,
               });
+              if (pendingAttemptId) {
+                deferredReleases.push({ ownerId, path, attemptId: pendingAttemptId });
+              }
             }
             await unindexObservationSession(kv, d.obsId).catch(() => {});
             getSearchIndex().remove(d.obsId);
@@ -700,11 +705,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
           await runChunked(memories, async (m) => {
             await kv.delete(KV.memories, m.id);
             for (const path of imageReferencePaths(m)) {
+              const ownerId = memoryImageOwner(m.id);
               deferredUnlinks.add(path);
-              await releaseImageRef(kv, sdk, memoryImageOwner(m.id), path, imageScan, {
+              const pendingAttemptId = await releaseImageRef(kv, sdk, ownerId, path, imageScan, {
                 unlinkUnused: false,
                 preserveEmbeddings: true,
               });
+              if (pendingAttemptId) {
+                deferredReleases.push({ ownerId, path, attemptId: pendingAttemptId });
+              }
             }
             getSearchIndex().remove(m.id);
             vectorIndexRemove(m.id);
@@ -840,6 +849,19 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
                 await reconcileDeferredEmbeddingLink(kv, ownerId, path);
               } catch (err) {
                 logger.warn("Could not reconcile replaced image embedding link", {
+                  ownerId,
+                  imageRef: path,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            });
+          }
+          if (replaceCommitted && deferredReleases.length > 0) {
+            await runChunked(deferredReleases, async ({ ownerId, path, attemptId }) => {
+              try {
+                await clearDeferredReleasePolicy(kv, ownerId, path, attemptId);
+              } catch (err) {
+                logger.warn("Could not clear deferred image release policy", {
                   ownerId,
                   imageRef: path,
                   error: err instanceof Error ? err.message : String(err),

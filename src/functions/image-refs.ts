@@ -616,6 +616,23 @@ async function clearPendingReleaseLocked(
   await kv.delete(KV.imageRefReleases, key);
 }
 
+export async function clearDeferredReleasePolicy(
+  kv: StateKV,
+  ownerId: string,
+  filePath: string,
+  expectedAttemptId: string,
+): Promise<void> {
+  const path = imageRefKey(filePath);
+  await withKeyedLock(`imgRef:${path}`, async () => {
+    const key = imageRefReleaseKey(ownerId, path);
+    const current = await kv.get<ImageRefRelease>(KV.imageRefReleases, key);
+    if (!current || (current.attemptId ?? null) !== expectedAttemptId) return;
+    if (current.unlinkUnused !== false && !current.preserveEmbeddings) return;
+    const { unlinkUnused: _unlinkUnused, preserveEmbeddings: _preserveEmbeddings, ...rest } = current;
+    await kv.set(KV.imageRefReleases, key, rest);
+  });
+}
+
 /** Releases every path and records each failed release for `retryImageRefReleases` before rethrowing. */
 export async function releaseOwnedImageRefs(kv: StateKV, sdk: IIIClient, ownerId: string, filePaths: string[], scan?: ImageReferenceScan): Promise<void> {
   const errors: unknown[] = [];
@@ -644,7 +661,7 @@ export async function releaseImageRef(
   filePath: string,
   scan?: ImageReferenceScan,
   options?: { unlinkUnused?: boolean; preserveEmbeddings?: boolean },
-): Promise<void> {
+): Promise<string | undefined> {
   try {
     await releaseOwnedImageRef(kv, sdk, ownerId, filePath, {
       scan,
@@ -652,13 +669,14 @@ export async function releaseImageRef(
       unlinkUnused: options?.unlinkUnused,
       preserveEmbeddings: options?.preserveEmbeddings,
     });
+    return undefined;
   } catch (err) {
     logger.warn("Image reference release failed after delete", {
       ownerId,
       imageRef: filePath,
       error: err instanceof Error ? err.message : String(err),
     });
-    await recordPendingRelease(kv, ownerId, filePath, {
+    return recordPendingRelease(kv, ownerId, filePath, {
       ...(options?.unlinkUnused === false ? { unlinkUnused: false } : {}),
       ...(options?.preserveEmbeddings ? { preserveEmbeddings: true } : {}),
     }).catch((recordError) => {
@@ -667,6 +685,7 @@ export async function releaseImageRef(
         imageRef: filePath,
         error: recordError instanceof Error ? recordError.message : String(recordError),
       });
+      return undefined;
     });
   }
 }

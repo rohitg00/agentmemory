@@ -1974,3 +1974,72 @@ it("serializes embedding publication with owner link cleanup", async () => {
   expect(emb?.sessionId).toBe(SESSION);
   expect(emb?.observationId).toBe(obs2.id);
 });
+
+it("clears deferred policy after replace so retry removes retired images and embeddings while keeping restored ones", async () => {
+  const f = await fixture();
+  const { retryImageRefReleases } = await import("../src/functions/image-refs.js");
+  const keptPath = await f.replacement();
+  age(keptPath);
+  const initial = structuredClone(f.data);
+  const retiredObs = initial.observations[SESSION][0];
+  const keptObs = { ...retiredObs, id: "obs_kept", imageData: keptPath };
+  initial.observations[SESSION] = [retiredObs, keptObs];
+  await f.import(initial, "merge");
+
+  const now = new Date().toISOString();
+  await f.kv.set(KV.imageEmbeddings, f.path, {
+    imageRef: f.path,
+    vector: [1, 0],
+    modelName: "m",
+    dimensions: 2,
+    updatedAt: now,
+    sessionId: SESSION,
+    observationId: retiredObs.id,
+  });
+  await f.kv.set(KV.imageEmbeddings, keptPath, {
+    imageRef: keptPath,
+    vector: [0, 1],
+    modelName: "m",
+    dimensions: 2,
+    updatedAt: now,
+    sessionId: SESSION,
+    observationId: keptObs.id,
+  });
+
+  const nextData = structuredClone(f.data);
+  nextData.observations[SESSION] = [{ ...keptObs, id: "obs_kept_restored" }];
+
+  const baseGet = f.kv.get;
+  const failedPaths = new Set<string>();
+  f.kv.get = async (scope, key) => {
+    if (scope === KV.imageRefs && (key === f.path || key === keptPath) && !failedPaths.has(key)) {
+      failedPaths.add(key);
+      throw new Error("transient release read failure");
+    }
+    return baseGet(scope, key);
+  };
+  const res = await f.import(nextData, "replace");
+  f.kv.get = baseGet;
+
+  expect(res.success).toBe(true);
+  expect(failedPaths).toEqual(new Set([f.path, keptPath]));
+  const pending = await f.kv.list<{ imageRef: string; unlinkUnused?: boolean; preserveEmbeddings?: boolean }>(KV.imageRefReleases);
+  expect(pending).toHaveLength(2);
+  for (const entry of pending) {
+    expect(entry.unlinkUnused).toBeUndefined();
+    expect(entry.preserveEmbeddings).toBeUndefined();
+  }
+
+  await retryImageRefReleases(f.kv, f.sdk);
+  expect(existsSync(f.path)).toBe(false);
+  expect(await f.kv.get(KV.imageEmbeddings, f.path)).toBeNull();
+  expect(await f.count(f.path)).toBe(0);
+  expect(await f.kv.list(KV.imageRefOwners(f.path))).toEqual([]);
+
+  expect(existsSync(keptPath)).toBe(true);
+  const keptEmb = await f.kv.get<{ sessionId?: string; observationId?: string }>(KV.imageEmbeddings, keptPath);
+  expect(keptEmb).not.toBeNull();
+  expect(keptEmb?.observationId).toBeUndefined();
+  expect(await f.count(keptPath)).toBe(1);
+  expect(await f.kv.list(KV.imageRefReleases)).toEqual([]);
+});
