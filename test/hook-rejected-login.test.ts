@@ -13,6 +13,7 @@ const cases: Array<[string, Record<string, string>]> = [
   ["pre-tool-use", { AGENTMEMORY_INJECT_CONTEXT: "true" }],
   ["pre-compact", { AGENTMEMORY_INJECT_CONTEXT: "true" }],
   ["pre-compact", { CLAUDE_MEMORY_BRIDGE: "true" }],
+  ["pre-compact", { CLAUDE_MEMORY_BRIDGE: "true", AGENTMEMORY_INJECT_CONTEXT: "true" }],
   ["post-tool-use", {}],
 ];
 
@@ -85,9 +86,10 @@ describe("hooks report a rejected login (#1331)", () => {
 
   it.each(cases)("%s %o stays quiet when the server accepts the request", async (hook, extra) => {
     status = 201;
-    const { code, stderr } = await runHook(hook, extra);
+    const { code, stdout, stderr } = await runHook(hook, extra);
     expect(requests).toBeGreaterThan(0);
     expect(code).toBe(0);
+    expect(stdout).toBe("");
     expect(stderr).toBe("");
   });
 });
