@@ -367,22 +367,10 @@ To bring in past work, [choose an import path for your history](#import-history)
 
 <h2 id="architecture">Architecture</h2>
 
-One local server sits between your agents and your memory. Each lane runs locally by default. The dashed line marks the optional providers.
-
-The [iii engine](https://github.com/iii-hq/iii) is written in Rust and routes calls between workers by namespace and function name. AgentMemory ships its memory functions in a TypeScript worker that runs on Node.js. A worker in another language can register its own functions and call `mem::remember` or `mem::smart-search` through its own iii SDK. [See the handoff across three languages](examples/workers/).
+One local server sits between your agents and your memory.
 
 <p align="center">
   <img src="assets/diagrams/architecture.svg" alt="agentmemory architecture: coding agents reach one local server through hooks, MCP and REST. Capture, recall and store each run locally by default, and each optional provider is turned on by its own environment variable." width="100%" />
-</p>
-
-Capture hooks write supported events. Agents can recall a passage within a [token budget](docs/recall.md#budgeted-recall) and request the source when they need more context.
-
-<p align="center">
-  <img src="assets/diagrams/pipeline.svg" alt="Memory pipeline: PostToolUse captures, filters, stores, compresses and indexes each tool call. Stop and SessionEnd write summaries. SessionStart builds a profile, runs hybrid search within a token budget and can inject context." width="100%" />
-</p>
-
-<p align="center">
-  <img src="assets/diagrams/stack.svg" alt="agentmemory as layers: your agents, hooks, MCP and REST, the agentmemory server, four memory tiers, three recall streams, and the file state store on your machine." width="80%" />
 </p>
 
 ---
