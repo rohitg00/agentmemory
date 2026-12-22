@@ -446,6 +446,49 @@ describe("Graph Functions", () => {
       expect(page.edges.find(e => e.id === "e_201")?.weight).toBe(2);
     });
 
+    it.each(["timeout", "read failure"])("stops snapshot reads after %s and allows retry", async (failure) => {
+      await seed(101, 202);
+      await sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
+      const previous = await kv.get("mem:graph:snapshot", "current");
+      expect(previous).not.toBeNull();
+
+      vi.useFakeTimers();
+      let reads = 0, finished = 0;
+      state.intercept(async (id, { scope, key }) => {
+        if (id !== "state::get" || (scope !== "mem:graph:nodes" && scope !== "mem:graph:edges")) return;
+        reads++;
+        const fail = failure === "read failure" && scope === "mem:graph:nodes" && key === "n_0";
+        await new Promise(resolve => setTimeout(resolve, fail ? 1 : 6100));
+        finished++;
+        if (fail) throw new Error("node read failed");
+      });
+      try {
+        const rebuild = sdk.trigger("mem::graph-snapshot-rebuild");
+        const elapsed = failure === "timeout" ? 6000 : 1;
+        await vi.advanceTimersByTimeAsync(elapsed);
+        expect(await rebuild).toMatchObject({
+          success: false,
+          error: failure === "timeout"
+            ? "graph-snapshot-rebuild enumeration: exceeded 6000ms budget"
+            : "node read failed",
+        });
+        expect(reads).toBe(100);
+        // Let both outstanding batches settle after the lock has been released.
+        await vi.advanceTimersByTimeAsync(6100 - elapsed);
+        expect(finished).toBe(100);
+        expect(reads).toBe(100);
+        expect(await kv.get("mem:graph:snapshot", "current")).toEqual(previous);
+      } finally {
+        state.intercept();
+        vi.useRealTimers();
+      }
+      expect(await sdk.trigger("mem::graph-snapshot-rebuild")).toMatchObject({
+        success: true,
+        totalNodes: 101,
+        totalEdges: 202,
+      });
+    });
+
     it("snapshot-rebuild persists top-degree subgraph + aggregate stats", async () => {
       await seed(50, 100);
       const result = (await sdk.trigger("mem::graph-snapshot-rebuild", { force: true })) as {
