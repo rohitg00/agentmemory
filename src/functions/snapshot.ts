@@ -149,7 +149,8 @@ async function claimImages(kv: StateKV, scope: string, record: Memory | Compress
   const images = imageRefsOf(record);
   if (images.size === 0) return;
   const counted = imageRefsOf(await kv.get<Memory | CompressedObservation>(scope, record.id));
-  for (const ref of images) await restoreImageRef(kv, ref, { count: !counted.has(ref), vector: vectors[ref] });
+  const owner = "sessionId" in record ? { sessionId: record.sessionId, observationId: record.id } : {};
+  for (const ref of images) await restoreImageRef(kv, ref, { count: !counted.has(ref), vector: vectors[ref], owner });
 }
 
 // Counts the images of the saved records themselves. The stored counts can already

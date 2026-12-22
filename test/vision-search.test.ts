@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { registerVisionSearchFunctions } from "../src/functions/vision-search.js";
 import type { EmbeddingProvider } from "../src/types.js";
 import { KV } from "../src/state/schema.js";
+import { decrementImageRef } from "../src/functions/image-refs.js";
 
 const IMAGES_DIR = join(homedir(), ".agentmemory", "images");
 const LOGIN_REF = join(IMAGES_DIR, "login.png");
@@ -170,6 +171,55 @@ describe("vision-search", () => {
     };
     expect(res.results.every((r) => r.sessionId === "sess_a")).toBe(true);
     expect(res.results.length).toBe(1);
+  });
+
+  describe("a screenshot that two sessions captured", () => {
+    const found = async (sessionId?: string) =>
+      ((await visionSearch({ queryText: "login", sessionId })) as { results: Array<{ sessionId?: string; observationId?: string }> })
+        .results.map((row) => row.observationId);
+    const forget = (id: string) => decrementImageRef(kv as never, { trigger: vi.fn() } as never, LOGIN_REF, id);
+
+    beforeEach(async () => {
+      await kv.set(KV.imageRefs, LOGIN_REF, 2);
+      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_a", observationId: "obs_a" });
+      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_b", observationId: "obs_b" });
+    });
+
+    it("is found in both", async () => {
+      expect([await found("sess_a"), await found("sess_b"), await found("sess_c"), await found()]).toEqual([["obs_a"], ["obs_b"], [], ["obs_b"]]);
+    });
+
+    it.each([["sess_a", "obs_a", "sess_b", "obs_b"], ["sess_b", "obs_b", "sess_a", "obs_a"]])("is no longer found in %s after it is forgotten there", async (session, id, other, left) => {
+      await forget(id);
+      expect([await found(session), await found(other), await found()]).toEqual([[], [left], [left]]);
+      await forget(left);
+      expect(await found()).toEqual([]);
+    });
+
+    it("keeps the capture that an older version stored when another one is added", async () => {
+      await kv.set(KV.imageEmbeddings, LOGIN_REF, { imageRef: LOGIN_REF, vector: [1, 0, 0], modelName: "fake-clip", dimensions: 3, updatedAt: "", sessionId: "old", observationId: "obs_old" });
+      expect(await found("old")).toEqual(["obs_old"]);
+      await visionEmbed({ imageRef: LOGIN_REF, sessionId: "sess_b", observationId: "obs_b" });
+      expect([await found("old"), await found("sess_b")]).toEqual([["obs_old"], ["obs_b"]]);
+      await forget("obs_old");
+      expect([await found("old"), await found()]).toEqual([[], ["obs_b"]]);
+    });
+
+    it("names the newest 500 captures at most", async () => {
+      for (let i = 0; i < 502; i++) await visionEmbed({ imageRef: LOGIN_REF, sessionId: `s${i}`, observationId: `o${i}` });
+      expect([await found("s1"), await found("s2"), await found("s501")]).toEqual([[], ["o2"], ["o501"]]);
+    });
+  });
+
+  it("stores nothing for an image that was forgotten while the model ran", async () => {
+    await seedRef(LOGIN_REF);
+    const embedImage = vi.spyOn(fakeProvider, "embedImage").mockImplementationOnce(async () => {
+      await kv.delete(KV.imageRefs, LOGIN_REF);
+      return unit([1, 0, 0]);
+    });
+    expect(await visionEmbed({ imageRef: LOGIN_REF })).toMatchObject({ success: false, error: expect.stringContaining("not registered") });
+    expect(await kv.list(KV.imageEmbeddings)).toEqual([]);
+    embedImage.mockRestore();
   });
 
   it("clamps NaN/fractional topK to a valid integer", async () => {

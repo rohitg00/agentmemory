@@ -458,6 +458,30 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.get(KV.imageRefs, gone)).toBe(2);
     });
 
+    it("finds a restored capture again when another session still uses its image", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      registerRememberFunction(r.sdk as never, r.kv);
+      registerVisionSearchFunctions(r.sdk as never, r.kv, clip as never);
+      const { filePath } = await saveImageToDisk(Buffer.from("two sessions").toString("base64"));
+      const capture = async (sessionId: string, id: string) => {
+        await r.kv.set(KV.sessions, sessionId, { id: sessionId, project: "p", cwd: "/p", startedAt: at, status: "completed", observationCount: 1 });
+        await r.kv.set(KV.observations(sessionId), id, { ...observation(id, id), sessionId, imageRef: filePath });
+        await incrementImageRef(r.kv, filePath);
+        await r.call("mem::vision-embed", { imageRef: filePath, sessionId, observationId: id });
+      };
+      const found = async (sessionId: string) => (await r.call("mem::vision-search", { queryText: "x", sessionId })).results.map((row: { observationId: string }) => row.observationId);
+      await capture("first", "obs-first");
+      await capture("second", "obs-second");
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.call("mem::forget", { sessionId: "first" });
+      expect([await found("first"), await found("second")]).toEqual([[], ["obs-second"]]);
+
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).toMatchObject({ success: true });
+      expect([await found("first"), await found("second")]).toEqual([["obs-first"], ["obs-second"]]);
+      expect(await r.kv.get(KV.imageRefs, filePath)).toBe(2);
+    });
+
     it("leaves out an image that the quota cleanup deletes during the merge", async () => {
       const r = await setup();
       await seed(r.kv);

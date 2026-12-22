@@ -329,9 +329,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         indexCleaned = true;
         await unindexObservationSession(kv, obsId).catch(() => {});
         await cleanup(obsId, async () => {
-          if (obs.imageData) await decrementImageRef(kv, sdk, obs.imageData);
+          if (obs.imageData) await decrementImageRef(kv, sdk, obs.imageData, obsId);
           if (obs.imageRef && obs.imageRef !== obs.imageData) {
-            await decrementImageRef(kv, sdk, obs.imageRef);
+            await decrementImageRef(kv, sdk, obs.imageRef, obsId);
           }
         });
         return true;
@@ -356,7 +356,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await cleanup(memoryId, async () => {
             await deleteAccessLog(kv, memoryId);
             await deleteFacetsForTargets(kv, [memoryId]);
-            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef);
+            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef, memoryId);
           });
           return true;
         });
