@@ -7,14 +7,14 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const scriptsDir = join(__dirname, "..", "plugin", "scripts");
-const cases: Array<[string, Record<string, string>]> = [
-  ["session-start", {}],
-  ["session-start", { AGENTMEMORY_INJECT_CONTEXT: "true" }],
-  ["pre-tool-use", { AGENTMEMORY_INJECT_CONTEXT: "true" }],
-  ["pre-compact", { AGENTMEMORY_INJECT_CONTEXT: "true" }],
-  ["pre-compact", { CLAUDE_MEMORY_BRIDGE: "true" }],
-  ["pre-compact", { CLAUDE_MEMORY_BRIDGE: "true", AGENTMEMORY_INJECT_CONTEXT: "true" }],
-  ["post-tool-use", {}],
+const cases: Array<[string, Record<string, string>, number]> = [
+  ["session-start", {}, 1],
+  ["session-start", { AGENTMEMORY_INJECT_CONTEXT: "true" }, 1],
+  ["pre-tool-use", { AGENTMEMORY_INJECT_CONTEXT: "true" }, 1],
+  ["pre-compact", { AGENTMEMORY_INJECT_CONTEXT: "true" }, 1],
+  ["pre-compact", { CLAUDE_MEMORY_BRIDGE: "true" }, 1],
+  ["pre-compact", { CLAUDE_MEMORY_BRIDGE: "true", AGENTMEMORY_INJECT_CONTEXT: "true" }, 2],
+  ["post-tool-use", {}, 1],
 ];
 
 let server: Server;
@@ -75,19 +75,19 @@ function runHook(hook: string, extra: Record<string, string>): Promise<{ code: n
 }
 
 describe("hooks report a rejected login (#1331)", () => {
-  it.each(cases)("%s %o names the secret once and still exits 0", async (hook, extra) => {
+  it.each(cases)("%s %o names the secret once and still exits 0", async (hook, extra, expected) => {
     status = 401;
     const { code, stdout, stderr } = await runHook(hook, extra);
-    expect(requests).toBeGreaterThan(0);
+    expect(requests).toBe(expected);
     expect(code).toBe(0);
     expect(stdout).toBe("");
     expect(stderr.match(/HTTP 401.*AGENTMEMORY_SECRET/g)).toHaveLength(1);
   });
 
-  it.each(cases)("%s %o stays quiet when the server accepts the request", async (hook, extra) => {
+  it.each(cases)("%s %o stays quiet when the server accepts the request", async (hook, extra, expected) => {
     status = 201;
     const { code, stdout, stderr } = await runHook(hook, extra);
-    expect(requests).toBeGreaterThan(0);
+    expect(requests).toBe(expected);
     expect(code).toBe(0);
     expect(stdout).toBe("");
     expect(stderr).toBe("");
