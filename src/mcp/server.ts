@@ -117,6 +117,7 @@ export function registerMcpEndpoints(
         arguments: Record<string, unknown>;
         agentId?: string;
         agentScope?: string;
+        appFileHistory?: boolean;
       }>,
     ): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
@@ -278,20 +279,25 @@ export function registerMcpEndpoints(
             const result = await sdk.trigger({
               function_id: "mem::file-context",
               payload,
-            });
-            return {
-              status_code: 200,
-              body: {
-                content: [
-                  {
-                    type: "text",
-                    text:
-                      (result as { context: string }).context ||
-                      "No history found.",
-                  },
-                ],
-              },
-            };
+            }) as { context: string; files?: unknown };
+            const content = [{ type: "text", text: result.context || "No history found." }];
+            const plain = { status_code: 200, body: { content } };
+            if (req.body.appFileHistory !== true || !Array.isArray(result.files)) return plain;
+
+            const files = [];
+            for (const entry of result.files) {
+              if (typeof entry?.file !== "string" || !Array.isArray(entry.observations)) return plain;
+              const observations = [];
+              for (const obs of entry.observations) {
+                if (typeof obs?.type !== "string" || typeof obs.title !== "string" || typeof obs.narrative !== "string") {
+                  return plain;
+                }
+                observations.push({ type: obs.type, title: obs.title, narrative: obs.narrative });
+              }
+              files.push({ file: entry.file, observations });
+            }
+            const response = { status_code: 200, body: { content, structuredContent: { files } } };
+            return payloadByteLength(response) <= SAFE_PAYLOAD_BYTES ? response : plain;
           }
 
           case "memory_patterns": {

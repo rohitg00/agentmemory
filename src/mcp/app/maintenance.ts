@@ -93,17 +93,18 @@ function verify(data: Fields) {
     const title = display(row.title, row.project, row.id, row.observationId);
     if (!title) return;
     const score = group === "Memory" ? row.strength : row.confidence;
-    const rated = typeof score === "number" && score >= 0 && score <= 1;
-    const scoreLabel = group === "Memory" ? "Strength" : "Confidence";
+    const max = group === "Memory" ? 10 : 1;
+    const rated = typeof score === "number" && score >= 0 && score <= max;
     const label = [
       group, display(row.type, row.status), count(row.version) && `v${row.version}`,
-      row.isLatest === false && "Earlier version", rated && `${scoreLabel} ${Math.round(score * 100)}%`,
+      row.isLatest === false && "Earlier version",
+      rated && (group === "Memory" ? `Strength ${score}/10` : `Confidence ${Math.round(score * 100)}%`),
     ].filter(Boolean).join(" · ");
     const refs = [display(row.id, row.observationId), display(row.sessionProject), display(row.sessionId)];
     entries.push(entry(title, label, {
       group, time: time(row.timestamp ?? row.createdAt ?? row.startedAt),
       body: refs.filter(v => v && v !== title).join(" · "),
-      meter: rated ? { value: score, max: 1 } : undefined,
+      meter: rated ? { value: score, max } : undefined,
     }));
   }
   add(fields(data.memory), "Memory");

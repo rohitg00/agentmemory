@@ -24,7 +24,7 @@ function catalog(workspace: boolean) {
   let names = catalogs.get(workspace);
   if (!names) {
     names = new Map(getAllTools(workspace ? "workspace" : undefined).map(({ name }) =>
-      [name, explorer.has(name) ? memoryApp.uri : appUri(name, workspace)]));
+      [name, appUri(name, workspace)]));
     catalogs.set(workspace, names);
   }
   return names;
@@ -34,11 +34,11 @@ let html: string | undefined;
 export function readMemoryApp(requested: unknown, workspace: boolean) {
   if (typeof requested !== "string" || !requested.startsWith("ui://")) return;
   // Some hosts send no toolInfo. Bind the renderer to a registry name, never a client path.
-  const route = [...catalog(workspace)].find(([, url]) => url === requested);
-  if (!route) return;
+  const shared = !workspace && requested === uri;
+  const name = shared ? "" : [...catalog(workspace)].find(([, url]) => url === requested)?.[0];
+  if (name === undefined) return;
   html ??= readFileSync(asset, "utf8");
-  const [name] = route;
-  const text = requested === uri ? html : html.replace('data-tool=""', `data-tool="${name}"`);
+  const text = shared || explorer.has(name) ? html : html.replace('data-tool=""', `data-tool="${name}"`);
   return { contents: [{ uri: requested, mimeType, _meta: memoryApp._meta, text }] };
 }
 
@@ -60,8 +60,9 @@ const view = {
 
 export function withMemoryApp(tool: unknown, supportsView: boolean, workspace = false): unknown {
   if (!record(tool) || typeof tool.name !== "string") return tool;
-  const resourceUri = catalog(workspace).get(tool.name);
-  if (!resourceUri) return tool;
+  const url = catalog(workspace).get(tool.name);
+  if (!url) return tool;
+  const resourceUri = explorer.has(tool.name) ? uri : url;
   const meta = record(tool._meta) ? tool._meta : {};
   const ui = record(meta.ui) ? meta.ui : {};
   const schema = tool.inputSchema;

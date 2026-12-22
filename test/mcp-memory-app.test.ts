@@ -5,7 +5,7 @@ import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps";
 import { getToolUiResourceUri } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { expandedEntry, expansion, filterEntries, pageFor, unpack } from "../src/mcp/app/results.js";
 import { presenters, present } from "../src/mcp/app/present.js";
-import { readMemoryApp, withMemoryApp } from "../src/mcp/memory-app.js";
+import { appTemplate, readMemoryApp, withMemoryApp } from "../src/mcp/memory-app.js";
 import { getAllTools } from "../src/mcp/tools-registry.js";
 
 const uri = "ui://agentmemory/memory-explorer.html";
@@ -67,6 +67,11 @@ describe("memory explorer over stdio", () => {
       expect(url).toBeDefined();
       const html = readMemoryApp(url, workspace)?.contents[0].text;
       expect(html?.includes(`data-tool="${url === uri ? "" : tool.name}"`), tool.name).toBe(true);
+      const expanded = appTemplate(workspace).uriTemplate.replace("{tool}", tool.name);
+      const alias = readMemoryApp(expanded, workspace)?.contents[0];
+      expect(alias?.uri).toBe(expanded);
+      expect(alias?.text).toBe(html);
+      expect(readMemoryApp(expanded, !workspace)).toBeUndefined();
       expect(readMemoryApp(url, !workspace)).toBeUndefined();
       expect(tool).not.toHaveProperty("_meta");
       expect(listed.annotations).toEqual(tool.annotations);

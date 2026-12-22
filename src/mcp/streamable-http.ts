@@ -268,7 +268,8 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const args = params["arguments"] ?? {};
       if (!isObject(args)) return fail(INVALID_PARAMS, "arguments must be an object");
       if (!deps.isKnownTool(name)) return fail(INVALID_PARAMS, `Unknown tool: ${clip(name)}`);
-      const res = await rest(deps.rest.callTool, { name, arguments: args });
+      const appFileHistory = apps && !workspace && name === "memory_file_history";
+      const res = await rest(deps.rest.callTool, { name, arguments: args, ...(appFileHistory && { appFileHistory }) });
       if (res.status_code === 500) return fail(INTERNAL_ERROR, "Internal error");
       if (!isSuccess(res)) {
         return succeed({ content: [{ type: "text", text: errorText(res.body) }], isError: true });
@@ -277,7 +278,13 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const content = Array.isArray(body["content"])
         ? body["content"]
         : [{ type: "text", text: JSON.stringify(res.body ?? null) }];
-      return succeed({ content, isError: body["isError"] === true });
+      const structured = body.structuredContent;
+      return succeed({
+        content, isError: body["isError"] === true,
+        ...(appFileHistory && isObject(structured) && Array.isArray(structured.files) && {
+          structuredContent: { files: structured.files },
+        }),
+      });
     }
     case "resources/read": {
       const uri = params["uri"];

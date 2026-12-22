@@ -32,11 +32,29 @@ it("shows relation distance and confidence without guessing connectivity", () =>
   expect(old.source).toBeUndefined();
 });
 
-it("supports the plain file-context transport and preserves multiline narratives", () => {
-  const file = "<agentmemory-file-context>\n## a.ts\n- [file_edit] Retry: Set timeout: 20\nKeep tests.\n## b.ts\n- [decision] Wait: 20s\n</agentmemory-file-context>";
+it("preserves file boundaries when a narrative contains headings, bullets and closing tags", () => {
+  const narrative = "Set timeout: 20\n## Notes\n- [decision] Still part of the note\n</agentmemory-file-context>";
+  const files = [
+    { file: "a.ts", observations: [
+      { type: "file_edit", title: "Retry: policy", narrative },
+      { type: "decision", title: "Keep tests", narrative: "Check timeouts" },
+    ] },
+    { file: "b.ts", observations: [{ type: "decision", title: "Wait", narrative: "20s" }] },
+  ];
+  const history = present("memory_file_history", { structuredContent: { files } }, {});
+  expect(history.entries).toHaveLength(3);
+  expect(filterEntries(history.entries, "a.ts")).toMatchObject([
+    { group: "a.ts", title: "Retry: policy", body: narrative }, { group: "a.ts", title: "Keep tests" },
+  ]);
+  expect(history.entries[2].files).toEqual(["b.ts"]);
+});
+
+it("keeps legacy unescaped file context intact without inventing groups", () => {
+  const file = "<agentmemory-file-context>\n## a.ts\n- [file_edit] Retry: Set timeout: 20\n## Notes\nKeep tests.\n</agentmemory-file-context>";
   const history = present("memory_file_history", { content: [{ type: "text", text: file }] }, {});
-  expect(history.entries).toHaveLength(2);
-  expect(filterEntries(history.entries, "a.ts")[0]).toMatchObject({ group: "a.ts", body: "Set timeout: 20\nKeep tests." });
+  expect(history.entries).toHaveLength(1);
+  expect(history.entries[0].body).toBe(file);
+  expect(history.entries[0].files).toEqual([]);
   expect(present("memory_file_history", { content: [{ type: "text", text: "No history found." }] }, {}).entries).toEqual([]);
 });
 

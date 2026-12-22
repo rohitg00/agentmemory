@@ -18,4 +18,4 @@ These captures use the packaged agentmemory interface with sample data in a loca
 
 ## Release copy
 
-Explore agentmemory results without leaving your conversation. Compare decisions side by side, follow a dependency through the knowledge graph or see which action is blocking a release. In supported hosts, select source IDs to use on your next turn. Text-only clients keep the original results.
+Explore agentmemory results without leaving your conversation. Compare decisions side by side, follow a dependency through the knowledge graph or see which action is blocking a release. In supported hosts, select source IDs from personal results to use on your next turn. Workspace results do not offer source selection. Text-only clients keep the original results.

@@ -6621,6 +6621,9 @@
                     "type": "string"
                   },
                   "agentScope": {},
+                  "appFileHistory": {
+                    "type": "boolean"
+                  },
                   "arguments": {},
                   "name": {
                     "type": "string"

@@ -3,6 +3,7 @@ import { VERSION } from "../../version.js";
 import { expandedEntry, expansion, filterEntries, unpack, type Entry, type Page, type View } from "./results.js";
 import { categories, element, meter, metrics, neighborhood } from "./panels.js";
 import { present } from "./present.js";
+import { createSelection } from "./selection.js";
 
 const tool = document.body.dataset.tool || "memory_recall";
 const workspace = tool.startsWith("workspace_");
@@ -72,20 +73,18 @@ function describeMatches(matches: Entry[], page: Page) {
 
 let input: Record<string, unknown> | undefined;
 let currentPage: Page | undefined;
-let contextQueue = Promise.resolve();
-let hasContext = false;
-
-// A new tool input can arrive before the host acknowledges the previous selection.
-function shareSources(entries: Set<Entry>) {
-  const sources = Array.from(entries, item => item.source);
-  const write = contextQueue.then(async () => {
-    if (!sources.length && !hasContext) return;
-    await app.updateModelContext(sources.length ? { structuredContent: { agentmemorySources: sources } } : {});
-    hasContext = sources.length > 0;
-  });
-  contextQueue = write.catch(() => {});
-  return write;
-}
+const warning = element("p", "shared");
+warning.setAttribute("role", "alert");
+const selection = createSelection(app, retry => {
+  if (!retry) return warning.remove();
+  const button = element("button", "", "Retry clearing");
+  button.onclick = () => {
+    button.disabled = true;
+    void retry();
+  };
+  warning.replaceChildren("Could not clear the previous selection. Those source IDs may still be shared on your next turn. ", button);
+  message.before(warning);
+});
 
 function show(page: Page) {
   currentPage = page;
@@ -130,13 +129,13 @@ function show(page: Page) {
     button.dataset.index = String(entries.indexOf(entry));
     button.title = "Share only the source ID with the agent on your next turn";
     button.onclick = async () => {
-      if (saving) return;
+      if (saving || page !== currentPage) return;
       saving = true;
       updatePins();
       const next = new Set(selected);
       if (!next.delete(entry)) next.add(entry);
       try {
-        await shareSources(next);
+        await selection.share(next, () => page === currentPage);
         if (page !== currentPage) return;
         selected = next;
         message.textContent = next.size ? `${next.size} source ${next.size === 1 ? "ID" : "IDs"} selected for your next turn.` : "";
@@ -321,10 +320,8 @@ function show(page: Page) {
 }
 
 function reset(title: string) {
-  if (currentPage) {
-    currentPage = undefined;
-    void shareSources(new Set()).catch(() => { message.textContent = "Could not clear the previous source selection."; });
-  }
+  currentPage = undefined;
+  if (!workspace) void selection.reset();
   get("heading").textContent = title;
   document.body.classList.remove("compact");
   get("controls").hidden = get("more").hidden = search.hidden = get("find").hidden = true;

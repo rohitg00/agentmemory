@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { expect, it, vi } from "vitest";
 import { registerMcpEndpoints } from "../src/mcp/server.js";
 
@@ -33,6 +36,13 @@ it("serves Apps over authenticated HTTP only for requests that negotiate them", 
   expect(listing.tools.find((t: { name: string }) => t.name === "memory_diagnose")._meta.ui.resourceUri).toBe(uri);
   const resource = (await request("resources/read", uri)).body.result.contents[0];
   expect(resource.text.includes('data-tool="memory_diagnose"')).toBe(true);
+  const [template] = (await request("resources/templates/list")).body.result.resourceTemplates.filter(
+    (item: { uriTemplate: string }) => item.uriTemplate.startsWith("ui://"),
+  );
+  const alias = template.uriTemplate.replace("{tool}", "memory_recall");
+  const explorer = (await request("resources/read", alias)).body.result.contents[0];
+  expect(explorer.uri).toBe(alias);
+  expect(explorer.text.includes('data-tool=""')).toBe(true);
   const plain = (await request("tools/list", undefined, false)).body.result.tools;
   expect(JSON.stringify(plain)).not.toContain("ui://");
   for (const bad of ["ui://agentmemory/../memory_diagnose.html", "ui://agentmemory-workspace/workspace_get.html"]) {
@@ -40,3 +50,61 @@ it("serves Apps over authenticated HTTP only for requests that negotiate them", 
   }
   expect(trigger).not.toHaveBeenCalled();
 });
+
+it("passes only display fields from the daemon to opted-in HTTP and stdio clients", async () => {
+  const version = "2026-07-28";
+  const name = "memory_file_history";
+  const args = { files: "retry.ts" };
+  const obs = { title: "Retry", type: "file_edit", narrative: "One\n## Decision\nTwo" };
+  const context = `## retry.ts\n- [file_edit] Retry: ${obs.narrative}`;
+  const trigger = vi.fn().mockResolvedValue({
+    context, files: [{ file: "retry.ts", observations: [{ ...obs, sessionId: "opaque", obsId: "hidden", importance: 8 }] }],
+  });
+  const handlers = new Map<string, Function>();
+  registerMcpEndpoints({
+    registerFunction: (id: string, fn: Function) => handlers.set(id, fn),
+    registerTrigger: vi.fn(), trigger,
+  } as never, {} as never);
+  const calls = [true, false].map((enabled, id) => ({
+    id, jsonrpc: "2.0", method: "tools/call", params: {
+      name, arguments: args, _meta: {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientCapabilities": enabled
+          ? { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } } : {},
+      },
+    },
+  }));
+  const check = (results: Record<string, unknown>[]) => {
+    for (const result of results) expect(result.content).toEqual([{ type: "text", text: context }]);
+    expect(results[0].structuredContent).toEqual({ files: [{ file: "retry.ts", observations: [obs] }] });
+    expect(results[1]).not.toHaveProperty("structuredContent");
+  };
+  const headers = { "content-type": "application/json", "mcp-protocol-version": version, "mcp-method": "tools/call", "mcp-name": name };
+  const http = await Promise.all(calls.map(body => handlers.get("mcp::http")!({ method: "POST", headers, body })));
+  check(http.map(response => response.body.result));
+
+  const daemon = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const result = await handlers.get("mcp::tools::call")!({ headers: req.headers, body: JSON.parse(raw) });
+    res.writeHead(result.status_code, { "content-type": "application/json" }).end(JSON.stringify(result.body));
+  });
+  daemon.listen(0, "127.0.0.1");
+  await once(daemon, "listening");
+  try {
+    const { port } = daemon.address() as { port: number };
+    const output = await new Promise<string>((resolve, reject) => {
+      const child = execFile(process.execPath, ["dist/standalone.mjs"], {
+        timeout: 15_000, env: {
+          HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, SystemRoot: process.env.SystemRoot,
+          AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_FORCE_PROXY: "1",
+        },
+      }, (error, stdout) => error ? reject(error) : resolve(stdout));
+      child.stdin!.end(calls.map(call => JSON.stringify(call)).join("\n") + "\n");
+    });
+    check(output.trim().split("\n").map(line => JSON.parse(line).result));
+    expect(trigger).toHaveBeenCalledTimes(4);
+  } finally {
+    daemon.close();
+  }
+}, 20_000);

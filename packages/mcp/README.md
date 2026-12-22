@@ -40,8 +40,8 @@ Both commands do the same thing.
 
 ## Explore results in the conversation
 
-In T3 Code, use `agentmemory connect t3code` and start a new thread with
-a provider that renders [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/).
+For T3 Code, run `npx -y @agentmemory/agentmemory@latest connect t3code`,
+then start a new thread with a provider that renders [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/).
 The available views follow the tools enabled on your connection.
 
 | Try asking | In the result |
@@ -60,7 +60,7 @@ The available views follow the tools enabled on your connection.
   smart search without changing retrieval.
 - **Read full text** expands a compact result through `memory_smart_search`
   when the host can call tools and the search scope can be preserved.
-- **Use next turn** sends selected source IDs to a host that supports structured
+- **Use next turn** sends selected personal source IDs to a host that supports structured
   model context. It does not send the note bodies, start a turn or write a memory.
 
 Operations that change state show their reported outcome. A receipt never

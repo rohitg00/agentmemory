@@ -59,11 +59,18 @@ describe("maintenance reports", () => {
 
   it("shows the verified record with its citations or session, using only valid dates and scores", () => {
     const page = maintenance.memory_verify({
-      success: true, type: "memory", memory: { id: "m", title: "Decision", createdAt: second, strength: 0, content: hidden },
+      success: true, type: "memory", memory: { id: "m", title: "Decision", createdAt: second, strength: 7, content: hidden },
       citationCount: 1, citations: [{ observationId: "o", title: "Evidence", timestamp: first, confidence: 0.75 }],
     }, {});
     expect(page.initial).toBe("timeline");
-    expect(page.entries.map(item => item.meter)).toEqual([{ value: 0, max: 1 }, { value: 0.75, max: 1 }]);
+    expect(page.entries.map(item => item.meter)).toEqual([{ value: 7, max: 10 }, { value: 0.75, max: 1 }]);
+    expect(page.entries[0].label).toContain("Strength 7/10");
+    expect(page.entries[1].label).toContain("Confidence 75%");
+    for (const strength of [0, 1, 10]) {
+      const [item] = maintenance.memory_verify({ memory: { id: "m", strength } }, {}).entries;
+      expect(item.meter).toEqual({ value: strength, max: 10 });
+      expect(item.label).toContain(`Strength ${strength}/10`);
+    }
     expect(metrics(page)).toEqual({ Citations: 1 });
     checkPrivacy(page);
     const observation = maintenance.memory_verify({

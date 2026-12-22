@@ -33,26 +33,18 @@ function lookup(data: Fields) {
 }
 
 function fileHistory(data: Fields) {
-  // This tool returns the original line-oriented context, not the internal FileHistory objects.
-  const context = text(data.plainText);
-  const entries: Entry[] = [];
-  let file = "";
-  for (const line of context.split(/\r?\n/)) {
-    if (line.startsWith("## ")) {
-      file = line.slice(3);
-      continue;
-    }
-    if (!file || line === "</agentmemory-file-context>") continue;
-    const match = /^- \[([^\]]+)\] (.*)$/.exec(line);
-    if (match) {
-      const [title, ...detail] = match[2].split(": ");
-      entries.push(entry(title || file, match[1].replaceAll("_", " "), {
-        group: file, files: [file], body: detail.join(": "),
-      }));
-    } else if (entries.length) {
-      entries[entries.length - 1].body += `\n${line}`;
-    }
+  // Older daemons embed unescaped narratives in the same Markdown as file boundaries.
+  const plain = text(data.plainText);
+  if (plain && plain !== "No history found.") {
+    return page("File history", [entry("Original file history", "Text", { body: plain })], { noun: "report" });
   }
+  const entries = rows(data.files).flatMap(row => {
+    const file = text(row.file);
+    if (!file) return [];
+    return rows(row.observations).map(obs => entry(text(obs.title, file), text(obs.type, "Observation").replaceAll("_", " "), {
+      group: file, files: [file], body: text(obs.narrative),
+    }));
+  });
   return page("File history", entries, { noun: "observation", notice: entries.length ? "" : "No history returned." });
 }
 
