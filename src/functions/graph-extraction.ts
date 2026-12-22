@@ -119,18 +119,19 @@ function textFingerprint(observation: CompressedObservation): string {
 export type GraphPassOutcome = "llm" | "heuristic" | "failed" | "unavailable";
 
 /**
- * The session's titled observations, and those that still need graph extraction.
- * Retries come last, so a batch that keeps failing cannot hold back new ones.
+ * The session's titled observations, and those that still need graph extraction. The
+ * first `fresh` of them were never tried. Retries come last, so a batch that keeps
+ * failing cannot hold back new ones.
  */
 export async function graphWork(
   kv: StateKV,
   sessionId: string,
   llmEnabled: boolean,
-): Promise<{ known: Set<string>; pending: CompressedObservation[] }> {
+): Promise<{ known: Set<string>; pending: CompressedObservation[]; fresh: number }> {
   const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
   const titled = rows.filter((row) => row && typeof row.title === "string" && row.title.length > 0);
   const known = new Set(titled.map((row) => row.id));
-  if (titled.length === 0) return { known, pending: [] };
+  if (titled.length === 0) return { known, pending: [], fresh: 0 };
   const covered = (await kv.get<GraphCoverage>(KV.graphCoverage, sessionId))?.observations ?? {};
   const pending = titled.filter((row) => {
     const entry = covered[row.id];
@@ -139,7 +140,11 @@ export async function graphWork(
       Date.now() - Date.parse(entry.failedAt ?? "") >= GRAPH_LLM_RETRY_MS);
   });
   const tried = (row: CompressedObservation) => Number(Object.hasOwn(covered, row.id));
-  return { known, pending: pending.sort((a, b) => tried(a) - tried(b)) };
+  return {
+    known,
+    pending: pending.sort((a, b) => tried(a) - tried(b)),
+    fresh: pending.filter((row) => !tried(row)).length,
+  };
 }
 
 /** Records a stored batch. The caller holds the session's extraction lock. */

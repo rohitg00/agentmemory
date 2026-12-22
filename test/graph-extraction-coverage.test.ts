@@ -373,6 +373,29 @@ describe("mem::graph-build", () => {
     vi.restoreAllMocks();
   });
 
+  it("moves past a session while the circuit breaker refuses its batches", async () => {
+    const { kv, call, add, compress } = await setup();
+    await add("s1", Array.from({ length: 4 * GRAPH_BATCH_MAX_OBSERVATIONS }, (_, i) => observation(`o${i}`)));
+    await add("s2", [observation("later")]);
+    compress.mockRejectedValue(new Error("circuit_breaker_open"));
+    let clock = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const set = kv.set.bind(kv);
+    vi.spyOn(kv, "set").mockImplementation(async (scope: string, key: string, value: unknown) => {
+      if (scope === KV.graphCoverage) clock += 600;
+      return set(scope, key, value) as never;
+    });
+    let calls = 0;
+    let result: GraphBuildResult = { success: true };
+    do {
+      result = await call<GraphBuildResult>("mem::graph-build", { budgetMs: 1000, cursor: result.cursor });
+    } while (result.truncated && ++calls < 10);
+    expect(calls).toBeLessThan(4);
+    expect(result).toMatchObject({ success: true, truncated: false, llmFailed: "circuit_breaker_open" });
+    expect((await kv.get<GraphCoverage>(KV.graphCoverage, "s2"))!.observations).toHaveProperty("later");
+    vi.restoreAllMocks();
+  });
+
   it("can stop inside a long session when the model is not asked", async () => {
     vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "false");
     const { kv, call, add } = await setup();

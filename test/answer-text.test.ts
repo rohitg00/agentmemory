@@ -50,9 +50,31 @@ describe("an answer whose text names its own format", () => {
     "Handles a stray </summary> tag",
     "Cut the text before </think>",
     "Replaced <summary/> with <title>",
+    "Named </think> or <summary> in the docs",
+    "Turned <think> into </think>",
   ])("keeps a session summary that says %j", (narrative) => {
     const response = `Here it is:\n<summary><title>T</title><narrative>${narrative}</narrative><files><file>a.ts</file></files></summary>`;
     expect(readSummaryFields(response)).toMatchObject({ title: "T", narrative, filesModified: ["a.ts"] });
+  });
+
+  it("keeps a reasoning tag that is quoted across two fields", () => {
+    const response = "<think>plan</think><summary><title>Strip <think> blocks</title><narrative>All before </think> goes</narrative></summary>";
+    expect(readSummaryFields(response)).toMatchObject({ title: "Strip <think> blocks", narrative: "All before </think> goes" });
+  });
+
+  it.each([
+    ["headings", "**Observation 1**\n<facts>a</facts>\n**Observation 2**\n<facts>b</facts>"],
+    ["numbers", "[1]\n<facts>a</facts>\n[2]\n<facts>b</facts>"],
+    ["labels", "Observation 1:\n<facts>a</facts>\nObservation 2: edits\n<facts>b</facts>"],
+    ["fences", "```xml\n<facts>a</facts>\n```\n\n```xml\n<facts>b</facts>\n```"],
+    ["outer tags", "<graph>\n<facts>a</facts>\n</graph>\n<graph>\n<facts>b</facts>\n</graph>"],
+    ["reasoning", "<facts>a</facts>\n<think>next</think>\n<facts>b</facts>"],
+  ])("joins blocks that %s separate", (_name, response) => {
+    expect(answerText(response, "facts").split("\n")).toEqual(["a", "b"]);
+  });
+
+  it("starts over at a heading that announces the answer", () => {
+    expect(answerText("<facts>a</facts>\n**Final answer**\n<facts>b</facts>", "facts")).toBe("b");
   });
 
   it("does not take a tag in a comment or a CDATA section for the wrapper", () => {

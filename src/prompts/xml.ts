@@ -14,31 +14,51 @@ export function escapeXml(s: string): string {
 const REASONING = /<(think|thinking|thought|thoughts)>[\s\S]*?<\/\1\s*>/gi;
 // Some model templates open the reasoning block themselves, so only its end arrives.
 const REASONING_TAIL = /^[\s\S]*<\/(?:think|thinking|thought|thoughts)\s*>/i;
+const REASONING_TAG = /^(?:think|thinking|thought|thoughts)$/i;
 
-const TAG = /<(\/?)([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s/>])[^>]*>/g;
-
-/** The tags in `text`, without those that a comment or a CDATA section only quotes. */
-function tagsIn(text: string) {
-  const markup = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, (quoted) => " ".repeat(quoted.length));
-  return [...markup.matchAll(TAG)].map((match) => ({
-    name: match[2]!, closing: match[1] === "/", empty: match[0].endsWith("/>"),
-    from: match.index, to: match.index + match[0].length, closedAt: 0,
-  }));
+export function withoutReasoning(response: string): string {
+  return response.replace(REASONING, "").replace(REASONING_TAIL, "");
 }
 
-/**
- * The response without its reasoning. A lone closing tag stays, with the text before
- * it, when it stands inside a block of one of the `wrappers`: the answer quotes it.
- */
-export function withoutReasoning(response: string, ...wrappers: string[]): string {
-  const text = response.replace(REASONING, "");
-  const end = REASONING_TAIL.exec(text)?.[0].length ?? 0;
-  if (end === 0) return text;
-  const tags = tagsIn(text).filter(({ name }) => wrappers.includes(name));
-  const last = tags.filter(({ from }) => from < end).at(-1);
-  const next = tags.find(({ from }) => from >= end);
-  const quoted = last && next && !last.closing && next.closing && last.name === next.name;
-  return quoted ? text : text.slice(end);
+interface Tag {
+  name: string;
+  closing: boolean;
+  empty: boolean;
+  from: number;
+  to: number;
+  // The tag that closes the element which this one opens.
+  closer?: Tag;
+  // For a reasoning tag, the next wrapper tag.
+  nextWrapper?: Tag;
+}
+
+/** The tags in `text`, without those that a comment or a CDATA section only quotes. */
+function tagsIn(text: string, wrappers: string[]): Tag[] {
+  const markup = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, (quoted) => " ".repeat(quoted.length));
+  const tags = [...markup.matchAll(/<(\/?)([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s/>])[^>]*>/g)].map((match): Tag => ({
+    name: match[2]!, closing: match[1] === "/", empty: match[0].endsWith("/>"),
+    from: match.index, to: match.index + match[0].length,
+  }));
+  const following = new Map<string, Tag>();
+  let nextWrapper: Tag | undefined;
+  for (const tag of [...tags].reverse()) {
+    const next = following.get(tag.name);
+    if (!tag.closing && !tag.empty && next?.closing) tag.closer = next;
+    following.set(tag.name, tag);
+    if (REASONING_TAG.test(tag.name)) tag.nextWrapper = nextWrapper;
+    if (wrappers.includes(tag.name)) nextWrapper = tag;
+  }
+  return tags;
+}
+
+// A fence, an outer tag, a number or a heading between two blocks lists them, as in one
+// pair per observation. Other text, such as "Now the answer:", starts the answer over.
+const LISTING = /^(?:`{3}[\w-]*|<[^>]*>|-{3,}|(?:#{1,6}\s|\*\*).*|(?:[A-Za-z]+ )?\[?\d+\]?(?:[.:)].*)?)$/;
+const REPLACEMENT = /\b(?:final|answer|draft|example|correct|corrected|revised|actual)\b/i;
+
+function startsOver(between: string): boolean {
+  return between.split("\n").map((line) => line.trim())
+    .some((line) => line !== "" && (!LISTING.test(line) || REPLACEMENT.test(line)));
 }
 
 export interface AnswerBlock {
@@ -50,48 +70,50 @@ export interface AnswerBlock {
 
 /**
  * The wrapper blocks that make up a model's answer. A model can draft or quote the
- * format before it answers, so a block that comes again after other text starts
- * the answer over, and one that opens again before it was closed starts itself over.
- * Text between different blocks, such as a heading, does not. A tag inside a child
- * element, such as a narrative that names the format, is only text.
+ * format before it answers, so a block that comes again after other text starts the
+ * answer over, and one that opens again before it was closed starts itself over. Text
+ * between different blocks does not. Blocks in the reasoning do not count. A tag inside
+ * a child element, such as a narrative that names the format, is only text.
  */
 export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlock[] {
-  const text = withoutReasoning(response, ...wrappers);
-  const tags = tagsIn(text);
-  const following = new Map<string, (typeof tags)[number]>();
-  for (const tag of [...tags].reverse()) {
-    const next = following.get(tag.name);
-    if (!tag.closing && !tag.empty && next?.closing) tag.closedAt = next.from;
-    following.set(tag.name, tag);
-  }
-
   let blocks: AnswerBlock[] = [];
   let open: { name: string; start: number } | undefined;
   let end = 0;
-  let childEnd = 0;
+  // Tags before this one belong to a child element or to the reasoning.
+  let skipTo = 0;
   const close = (to: number, complete: boolean) => {
-    if (open) blocks.push({ name: open.name, content: text.slice(open.start, to), complete });
+    if (open) blocks.push({ name: open.name, content: response.slice(open.start, to), complete });
     open = undefined;
   };
-  for (const { name, closing, empty, from, to, closedAt } of tags) {
-    if (open && from < childEnd) continue;
-    if (!wrappers.includes(name)) {
-      if (open) childEnd = closedAt;
-      continue;
+  for (const { name, closing, empty, from, to, closer, nextWrapper } of tagsIn(response, wrappers)) {
+    if (from < skipTo) continue;
+    if (wrappers.includes(name)) {
+      if (closing) {
+        if (open?.name !== name) continue;
+        close(from, true);
+      } else {
+        if (open && open.name !== name) close(from, false);
+        if (!open && blocks.some((earlier) => earlier.name === name) && startsOver(response.slice(end, from))) blocks = [];
+        open = { name, start: to };
+        if (empty) close(to, true);
+      }
+      end = to;
+    } else if (open && !closing) {
+      skipTo = closer?.from ?? 0;
+    } else if (REASONING_TAG.test(name)) {
+      if (!closing) {
+        if (!closer) continue;
+        skipTo = closer.to;
+        if (!response.slice(end, from).trim()) end = closer.to;
+      } else if (!open || !nextWrapper?.closing || nextWrapper.name !== open.name) {
+        // Only the end of the reasoning arrived, so what came before was part of it.
+        open = undefined;
+        blocks = [];
+        end = to;
+      }
     }
-    if (closing) {
-      if (open?.name !== name) continue;
-      close(from, true);
-    } else {
-      if (open && open.name !== name) close(from, false);
-      if (!open && text.slice(end, from).trim() && blocks.some((earlier) => earlier.name === name)) blocks = [];
-      open = { name, start: to };
-      childEnd = 0;
-      if (empty) close(to, true);
-    }
-    end = to;
   }
-  close(text.length, false);
+  close(response.length, false);
   return blocks;
 }
 
@@ -102,7 +124,7 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
  */
 export function answerText(response: string, ...wrappers: string[]): string {
   const blocks = answerBlocks(response, ...wrappers);
-  return blocks.length ? blocks.map(({ content }) => content).join("\n") : withoutReasoning(response, ...wrappers);
+  return blocks.length ? blocks.map(({ content }) => content).join("\n") : withoutReasoning(response);
 }
 
 export function getXmlTag(xml: string, tag: string): string {

@@ -759,6 +759,8 @@ interface GraphExtractOptions {
   // caller has made progress elsewhere (`mayStopFirst`).
   deadline?: number;
   mayStopFirst?: boolean;
+  // How many of the observations, from the first, were never tried. All when absent.
+  fresh?: number;
 }
 
 interface GraphBatchResult {
@@ -897,6 +899,7 @@ export function registerGraphFunction(
     let failedBatches = 0;
     let llmFailed: string | undefined;
     let error: string | undefined;
+    let refused = false;
     for (const batch of batches) {
       if ((done > 0 || mayStopFirst) && deadline !== undefined && Date.now() >= deadline) break;
       try {
@@ -906,6 +909,7 @@ export function registerGraphFunction(
           failedBatches++;
           llmFailed ??= result.llmError;
         }
+        refused ||= result.outcome === "unavailable";
         await onStored?.(batch.observations, result.outcome);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
@@ -923,7 +927,9 @@ export function registerGraphFunction(
       ...(llmFailed ? { llmFailed } : {}),
       batches: done,
       failedBatches,
-      remaining: observations.length - handled,
+      // While the breaker refuses calls, asking again for tried observations would only
+      // hold up the sessions that follow.
+      remaining: Math.max(0, (refused ? options.fresh ?? observations.length : observations.length) - handled),
     };
     logger.info("Graph extraction complete", { ...summary, newNodes: total.newNodes, newEdges: total.newEdges });
     return error === undefined ? { success: true, ...summary } : { success: false, error, ...summary };
@@ -936,11 +942,11 @@ export function registerGraphFunction(
       extracting.add(sessionId);
       try {
         const kv = await pinGraphState(state);
-        const { known, pending } = await graphWork(kv, sessionId, llmPassEnabled());
+        const { known, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
         if (pending.length === 0) {
           return { success: true, nodesAdded: 0, edgesAdded: 0, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
         }
-        return await extractAll(kv, pending, options, (batch, outcome) =>
+        return await extractAll(kv, pending, { ...options, fresh }, (batch, outcome) =>
           markGraphCoverage(kv, sessionId, known, batch, outcome),
         );
       } finally {
@@ -952,7 +958,7 @@ export function registerGraphFunction(
   sdk.registerFunction("mem::graph-extract",
     async (data: { observations?: CompressedObservation[]; sessionId?: string }) => {
       if (Array.isArray(data?.observations) && data.observations.length > 0) {
-        return extractAll(await pinGraphState(state), data.observations, {});
+        return extractAll(await pinGraphState(state), data.observations, { deadline: Date.now() + GRAPH_BUILD_BUDGET_MS });
       }
       if (typeof data?.sessionId === "string" && data.sessionId) return extractSession(data.sessionId, {});
       return { success: false, error: "No observations provided" };

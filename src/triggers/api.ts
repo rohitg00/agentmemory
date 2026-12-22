@@ -2585,8 +2585,9 @@ export function registerApiTriggers(
           payload: { observations: req.body.observations },
         });
         return { status_code: 200, body: result };
-      } catch {
-        return graphDisabledResponse();
+      } catch (err) {
+        if (isNotRegistered(err)) return graphDisabledResponse();
+        return { status_code: 500, body: { success: false, error: `The extraction gave no result: ${errorText(err)}` } };
       }
     },
   );
