@@ -176,6 +176,31 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     });
   });
 
+  // The hint to switch an entry on comes only with an entry that can start and is optional.
+  it.each([
+    ["moves behind cmd", ["-y", "@agentmemory/mcp"], "installed"],
+    ["leaves unchanged", ["-y", "--cache=C:\\Research&Development\\npm-cache", "@agentmemory/mcp"], "stub"],
+  ])("%s a switched-off bare npx entry in Muse Code with the arguments %j", async (_verb, args, kind) => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const legacy = { transport: "stdio", command: "npx", args, enabled: false };
+    const text = JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: legacy } });
+    writeFileSync(path, text);
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+
+    const result = await adapter.install({ dryRun: false, force: false });
+    expect(result.kind).toBe(kind);
+    if (kind === "stub") {
+      expect(result).not.toHaveProperty("next");
+      expect(readFileSync(path, "utf-8")).toBe(text);
+    } else {
+      expect(result).toMatchObject({ next: expect.stringContaining('"enabled": true') });
+      expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+        ...legacy, ...WINDOWS_MCP, mode: "optional",
+      });
+    }
+  });
+
   it("claude-code writes a cmd-wrapped MCP server and quoted absolute hook commands", async () => {
     mkdirSync(join(home, ".claude"), { recursive: true });
     const root = spacedPluginRoot(home);

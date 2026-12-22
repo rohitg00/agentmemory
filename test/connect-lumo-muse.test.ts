@@ -274,6 +274,16 @@ describe("connect: Muse Code", () => {
     expect(readFileSync(file(), "utf-8")).toBe(before);
   });
 
+  it("makes a switched-off bridge optional before it says how to switch it on", async () => {
+    write(file(), { schema_version: 1, mcp_servers: { agentmemory: { ...ENTRY, mode: "required", enabled: false } } });
+    const adapter = await load();
+    const switchOn = { next: expect.stringContaining('"enabled": true') };
+
+    expect(await adapter.install(RUN)).toMatchObject({ kind: "installed", ...switchOn });
+    expect(read(file()).mcp_servers.agentmemory).toEqual({ ...ENTRY, enabled: false });
+    expect(await adapter.install(RUN)).toMatchObject({ kind: "already-wired", ...switchOn });
+  });
+
   it("replaces a value under the name that starts no server", async () => {
     write(file(), { schema_version: 1, mcp_servers: { agentmemory: null } });
     expect((await (await load()).install(RUN)).kind).toBe("installed");

@@ -27,6 +27,10 @@ const DOCS = "https://dev.meta.ai/docs/muse-code/extending";
 const SCHEMA_VERSION = 1;
 const NEW_SESSION = "Start a new Muse Code session, then run /mcp to see agentmemory and its tools.";
 
+function switchOn(path: string): string {
+  return `Set "enabled": true for agentmemory under mcp_servers in ${path}, then start a new Muse Code session.`;
+}
+
 // A server is `required` unless it says otherwise, and a required server that fails to start
 // aborts the whole run. Memory must never stop a run, so it is `optional`.
 // There is no `env` block: the docs describe ${VAR} without a fallback form, and the bridge
@@ -132,19 +136,16 @@ export const adapter: ConnectAdapter = {
     const servers: Settings = { ...block };
     const entry = servers["agentmemory"];
     const bridge = isBridge(entry);
+    // A bridge the user switched off stays off, and the user is told how to switch it on. It
+    // is made optional first like any other bridge: switched on while still `required`, it
+    // could abort the next run. With --force the standard entry replaces it, which is on.
+    const off = !opts.force && bridge && entry["enabled"] === false;
 
     if (!opts.force) {
-      if (bridge && entry["enabled"] === false) {
-        p.log.warn(`agentmemory is switched off in ${this.displayName}. It was left off.`);
-        return {
-          kind: "already-wired",
-          mutatedPath: path,
-          next: `Set "enabled": true for agentmemory under mcp_servers in ${path}, then start a new Muse Code session.`,
-        };
-      }
       if (bridge && isCurrent(entry)) {
-        logAlreadyWired(this.displayName, path);
-        return { kind: "already-wired", mutatedPath: path, next: NEW_SESSION };
+        if (off) p.log.warn(`agentmemory is switched off in ${this.displayName}. It was left off.`);
+        else logAlreadyWired(this.displayName, path);
+        return { kind: "already-wired", mutatedPath: path, next: off ? switchOn(path) : NEW_SESSION };
       }
       if (bridge && isLegacy(entry) && !survivesCmd(entry)) {
         p.log.warn(
@@ -187,7 +188,8 @@ export const adapter: ConnectAdapter = {
     next["mcp_servers"] = servers;
     // Muse Code saves this file too, and so does a second connect run. What they saved since
     // the read above would be lost under the rename, so the file is written only when it still
-    // is what was read.
+    // is what was read. A save that lands between this check and the rename is still lost:
+    // closing that gap takes a lock that Muse Code also holds, and its docs describe none.
     if (readText(path) !== snapshot) {
       // The backup holds settings that are no longer the latest, so it does not stay behind.
       if (backupPath !== undefined) rmSync(backupPath, { force: true });
@@ -201,12 +203,13 @@ export const adapter: ConnectAdapter = {
       return { kind: "skipped", reason: "verification-failed" };
     }
 
-    logInstalled(this.displayName, path);
+    if (off) p.log.warn(`agentmemory is switched off in ${this.displayName}. It was left off, and its entry in ${path} is now optional.`);
+    else logInstalled(this.displayName, path);
     return {
       kind: "installed",
       mutatedPath: path,
       ...(backupPath !== undefined && { backupPath }),
-      next: NEW_SESSION,
+      next: off ? switchOn(path) : NEW_SESSION,
     };
   },
 };
