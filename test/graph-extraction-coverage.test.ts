@@ -232,8 +232,11 @@ describe("a session that stops after every turn", () => {
   it("goes on past an imported observation with fields of the wrong type", async () => {
     const { kv, call, add, prompts } = await setup();
     await add("s1", [observation("odd", { concepts: "one" as never, files: [7, "src/odd.ts"] as never, narrative: { text: "x" } as never })]);
-    await add("s2", [observation("good")]);
+    await add("s2", [observation("good"), observation("also-odd", { concepts: "one" as never })]);
     expect(await call("mem::graph-build")).toMatchObject({ success: true, batches: 2, remainingSessions: 0 });
+    // Its neighbours keep their file links, and nothing is sent again.
+    expect((await kv.list<GraphNode>(KV.graphNodes)).map(({ name }) => name)).toEqual(expect.arrayContaining(["src/good.ts", "src/odd.ts"]));
+    expect(await call("mem::graph-build")).toMatchObject({ batches: 0 });
     expect(prompts()[0]).toContain("Edit odd");
     expect((await kv.get<GraphCoverage>(KV.graphCoverage, "s2"))!.observations).toHaveProperty("good");
   });

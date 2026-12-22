@@ -37,17 +37,22 @@ function clipList(values: string[], maxBytes: number): string[] {
   });
 }
 
-// An import checks only the ID of an observation, so its other fields can be anything.
-function promptObservation(observation: CompressedObservation): PromptObservation {
+/** An import checks only the ID of an observation, so its other fields can be anything. */
+export function withCleanFields(observation: CompressedObservation): CompressedObservation {
   const text = (value: unknown) => (typeof value === "string" ? value : "");
   const list = (value: unknown) => (Array.isArray(value) ? value.filter((item) => typeof item === "string") : []);
-  const full: PromptObservation = {
-    type: text(observation.type),
+  return {
+    ...observation,
+    type: text(observation.type) as CompressedObservation["type"],
     title: text(observation.title),
     narrative: text(observation.narrative),
     concepts: list(observation.concepts),
     files: list(observation.files),
   };
+}
+
+function promptObservation({ type, title, narrative, concepts, files }: CompressedObservation): PromptObservation {
+  const full: PromptObservation = { type, title, narrative, concepts, files };
   if (promptBytes([full]) <= GRAPH_BATCH_MAX_BYTES) return full;
   const bounded = {
     type: clipUtf8(full.type, 64),
@@ -129,7 +134,9 @@ export async function graphWork(
   llmEnabled: boolean,
 ): Promise<{ known: Set<string>; pending: CompressedObservation[]; fresh: number }> {
   const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
-  const titled = rows.filter((row) => row && typeof row.title === "string" && row.title.length > 0);
+  const titled = rows
+    .filter((row) => row && typeof row.title === "string" && row.title.length > 0)
+    .map(withCleanFields);
   const known = new Set(titled.map((row) => row.id));
   if (titled.length === 0) return { known, pending: [], fresh: 0 };
   const covered = (await kv.get<GraphCoverage>(KV.graphCoverage, sessionId))?.observations ?? {};

@@ -23,6 +23,7 @@ import {
   batchWithoutPrompt,
   graphWork,
   markGraphCoverage,
+  withCleanFields,
   type GraphPassOutcome,
 } from "./graph-extraction.js";
 import { isGraphExtractionEnabled } from "../config.js";
@@ -956,7 +957,7 @@ export function registerGraphFunction(
   sdk.registerFunction("mem::graph-extract",
     async (data: { observations?: CompressedObservation[]; sessionId?: string }) => {
       if (Array.isArray(data?.observations) && data.observations.length > 0) {
-        return extractAll(await pinGraphState(state), data.observations, {});
+        return extractAll(await pinGraphState(state), data.observations.map(withCleanFields), {});
       }
       if (typeof data?.sessionId === "string" && data.sessionId) return extractSession(data.sessionId, {});
       return { success: false, error: "No observations provided" };

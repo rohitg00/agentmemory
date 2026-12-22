@@ -42,25 +42,20 @@ interface Tag {
   to: number;
   // The tag that closes the element which this one opens.
   closer?: Tag;
-  // For a reasoning tag, the next wrapper tag.
-  nextWrapper?: Tag;
 }
 
 /** The tags in `text`, without those that a comment or a CDATA section only quotes. */
-function tagsIn(text: string, wrappers: string[]): Tag[] {
+function tagsIn(text: string): Tag[] {
   const markup = blankOut(blankComments(text), /<!\[CDATA\[[\s\S]*?\]\]>/g, "]]>");
   const tags = [...markup.slice(0, markup.lastIndexOf(">") + 1).matchAll(/<(\/?)([a-zA-Z_][a-zA-Z0-9_-]*)(?=[\s/>])[^>]*>/g)].map((match): Tag => ({
     name: match[2]!, closing: match[1] === "/", empty: match[0].endsWith("/>"),
     from: match.index, to: match.index + match[0].length,
   }));
   const following = new Map<string, Tag>();
-  let nextWrapper: Tag | undefined;
   for (const tag of [...tags].reverse()) {
     const next = following.get(tag.name);
     if (!tag.closing && !tag.empty && next?.closing) tag.closer = next;
     following.set(tag.name, tag);
-    if (REASONING_TAG.test(tag.name)) tag.nextWrapper = nextWrapper;
-    if (wrappers.includes(tag.name)) nextWrapper = tag;
   }
   return tags;
 }
@@ -88,26 +83,27 @@ export interface AnswerBlock {
  * The wrapper blocks that make up a model's answer. A model can draft or quote the
  * format before it answers, so a block that comes again after other text starts the
  * answer over, and one that opens again before it was closed starts itself over. Text
- * between different blocks does not. Blocks in the reasoning do not count. A tag inside
- * a child element, such as a narrative that names the format, is only text, and so is
- * one that only prose follows, such as "the <facts> block is empty".
+ * between different blocks does not. Reasoning does not count, in a block or outside.
+ * A tag inside a child element, such as a narrative that names the format, is only text,
+ * and so is one that only prose follows, such as "the <facts> block is empty".
  */
 export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlock[] {
   let blocks: AnswerBlock[] = [];
   let replaced: AnswerBlock[] = [];
-  let open: { name: string; start: number } | undefined;
+  // `kept` is the content before the reasoning that a block contains.
+  let open: { name: string; kept: string; start: number } | undefined;
   let end = 0;
   // Tags before this one belong to a child element or to the reasoning.
   let skipTo = 0;
   const close = (to: number, complete: boolean) => {
     if (!open) return;
-    const content = response.slice(open.start, to);
+    const content = open.kept + response.slice(open.start, to);
     if (complete || !content.trim() || /<[a-z]/i.test(content)) blocks.push({ name: open.name, content, complete });
     else if (blocks.length === 0) blocks = replaced;
     replaced = [];
     open = undefined;
   };
-  for (const { name, closing, empty, from, to, closer, nextWrapper } of tagsIn(response, wrappers)) {
+  for (const { name, closing, empty, from, to, closer } of tagsIn(response)) {
     if (from < skipTo) continue;
     if (wrappers.includes(name)) {
       if (closing) {
@@ -119,23 +115,24 @@ export function answerBlocks(response: string, ...wrappers: string[]): AnswerBlo
           replaced = blocks;
           blocks = [];
         }
-        open = { name, start: to };
+        open = { name, kept: "", start: to };
         if (empty) close(to, true);
       }
       end = to;
-    } else if (open && !closing) {
-      skipTo = closer?.from ?? 0;
-    } else if (REASONING_TAG.test(name)) {
-      if (!closing) {
-        if (!closer) continue;
-        skipTo = closer.to;
-        if (!response.slice(end, from).trim()) end = closer.to;
-      } else if ((!open || !nextWrapper?.closing || nextWrapper.name !== open.name) && response.slice(to).trim()) {
-        // Only the end of the reasoning arrived, so what came before was part of it.
-        open = undefined;
-        blocks = [];
-        end = to;
-      }
+    } else if (!REASONING_TAG.test(name)) {
+      if (open && !closing) skipTo = closer?.from ?? 0;
+    } else if (!closing) {
+      if (!closer) continue;
+      skipTo = closer.to;
+      if (open) open = { name: open.name, kept: open.kept + response.slice(open.start, from), start: closer.to };
+      else if (!response.slice(end, from).trim()) end = closer.to;
+    } else if (response.slice(to).trim()) {
+      // Only the end of the reasoning arrived, so what came before was part of it. The
+      // block goes on if no other one opens.
+      blocks = [];
+      replaced = [];
+      if (open) open = { name: open.name, kept: "", start: to };
+      end = to;
     }
   }
   close(response.length, false);

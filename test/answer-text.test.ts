@@ -79,6 +79,12 @@ describe("an answer whose text names its own format", () => {
     expect(answerText(`<facts>a</facts>\n${line}\n<facts>b</facts>`, "facts")).toBe("b");
   });
 
+  it("leaves out reasoning that stands inside the block", () => {
+    expect(answerText("<facts><think><fact>draft</fact></think><fact>real</fact></facts>", "facts")).toBe("<fact>real</fact>");
+    expect(answerText("<facts><fact>a</fact><think><fact>draft</fact></think><fact>b</fact></facts>", "facts")).toBe("<fact>a</fact><fact>b</fact>");
+    expect(answerText("<facts><fact>draft</fact></think><fact>real</fact></facts>", "facts")).toBe("<fact>real</fact>");
+  });
+
   it("reads an answer that the token limit cut off", () => {
     expect(answerText("<facts><fact>draft</fact></facts> Final: <facts><fact>real", "facts")).toBe("<fact>real");
   });

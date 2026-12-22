@@ -12,7 +12,8 @@ import {
 async function fetchWithRetryLimit(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   const response = await fetch(input, init)
   const retried = Number(new Headers(init?.headers).get('X-Stainless-Retry-Count') ?? 0)
-  const wait = parseRetryAfter(response.headers.get('retry-after')) ?? 0
+  // The SDK prefers the header in milliseconds.
+  const wait = Number.parseFloat(response.headers.get('retry-after-ms') ?? '') || (parseRetryAfter(response.headers.get('retry-after')) ?? 0)
   if (response.ok || (retried < (RETRIES_BY_STATUS[response.status] ?? 1) && wait <= MAX_RETRY_DELAY_MS)) return response
   const headers = new Headers(response.headers)
   headers.set('x-should-retry', 'false')

@@ -340,6 +340,13 @@ describe("header text that HTTP cannot send", () => {
     }
   });
 
+  it.each([[{ "retry-after-ms": "1", "Retry-After": "60" }, 3], [{ "retry-after-ms": "60000", "Retry-After": "1" }, 1]])("goes by the wait that the SDK uses: %j", async (headers, attempts) => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 503, headers }));
+    await expect(new AnthropicProvider("key", "m", 100).compress("s", "p")).rejects.toMatchObject({ status: 503 });
+    expect(fetch).toHaveBeenCalledTimes(attempts);
+    fetch.mockRestore();
+  });
+
   it("ends an Anthropic call on time while it waits for a retry", async () => {
     vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "300");
     const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 429, headers: { "Retry-After": "5" } }));
