@@ -93,6 +93,15 @@ export function resolveT3Home(home: string = homedir()): string {
   return resolveHomeOverride(process.env["T3CODE_HOME"]?.trim(), join(home, ".t3"), home);
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+// The value under a chain of keys, or undefined as soon as one step is not an object.
+export function valueAt(root: unknown, keys: readonly string[]): unknown {
+  return keys.reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), root);
+}
+
 export function backupsDir(): string {
   return join(homedir(), ".agentmemory", "backups");
 }

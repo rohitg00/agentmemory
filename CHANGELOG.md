@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `@agentmemory/convex` is a Convex component that gives a Convex app long-term memory on your own agentmemory server. `add` runs in a mutation and is delivered in the background, a reactive query shows whether each memory is saved, and search runs from an action. It signs in with a workspace token, so the app never holds the server secret. See the [Convex guide](integrations/convex/).
 - `agentmemory connect t3code` adds agentmemory to the MCP servers that T3 Code gives the agents it runs: Claude, Codex, Grok Build, OpenCode and ACP agents. It follows `T3CODE_HOME`, keeps every other setting, and recognizes its entry after T3 Code saves it in its own format. A server you switched off or set up yourself stays unchanged unless you pass `--force`. Each agent keeps its own connection for automatic capture.
 
+- `agentmemory connect muse-code` adds agentmemory to Muse Code's `mcp_servers` as an optional server, so a stopped AgentMemory never aborts a run. It follows `XDG_CONFIG_HOME` and creates the settings file with the `schema_version` Muse Code requires.
+- `agentmemory connect lumo` adds agentmemory to Lumo Code's MCP servers in `~/.lumo/mcp.json`.
+- A Perplexity plugin in `integrations/perplexity` with a `project-memory` skill, and a guide for adding a hosted AgentMemory server to Perplexity Computer and the Perplexity CLI as a remote connector.
+- A setup guide for Raycast AI and Raycast Agents in `docs/plugins/raycast.md`.
+
 ### Fixed
 
 - A session started from T3 Code is named after the request you typed. The instructions T3 Code puts in front of a prompt no longer become the session's name or first prompt.

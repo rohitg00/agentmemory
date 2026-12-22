@@ -142,6 +142,16 @@ const clients: Omit<Agent, "support" | "connect">[] = [
     config: json("mcpServers", { transport: "stdio" }), skill: "rovodev",
   },
   {
+    name: "Raycast", aliases: ["Raycast AI"], logo: icon("raycast"), href: "https://manual.raycast.com/ai/model-context-protocol",
+    detail: "Run Install MCP Server in Raycast and choose Standard Input/Output. Enter npx as the command, then -y @agentmemory/mcp as the arguments. To import instead, save this JSON to a file and run Import MCP Servers.",
+    config: json(),
+  },
+  {
+    name: "Raycast Agents", logo: icon("raycast"), href: "https://manual.raycast.com/agents/connectors",
+    detail: "In Settings, open MCP Connectors and choose Add Custom Connector. Paste this JSON into the form, or enter npx as the command and -y @agentmemory/mcp as the arguments.",
+    config: json(),
+  },
+  {
     name: "Tabnine CLI", logo: "https://github.com/codota.png", href: "https://docs.tabnine.com/main/getting-started/tabnine-agent/mcp-intro-and-setup/mcp-server-config",
     detail: "Merge this entry into ~/.tabnine/agent/settings.json.",
     config: json(), skill: "tabnine-cli",
