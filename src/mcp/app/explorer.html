@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Memory explorer</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: var(--color-text-primary, light-dark(#202625, #e7eceb));
+      --muted: var(--color-text-secondary, light-dark(#52615f, #acb9b8));
+      --line: var(--color-border-tertiary, light-dark(#dae1df, #38413f));
+      --paper: var(--color-background-primary, light-dark(#fff, #191e20));
+      --soft: var(--color-background-secondary, light-dark(#f3f6f5, #242b2d));
+      --accent: light-dark(#076959, #74d6be);
+      font: 14px/1.5 var(--font-sans, system-ui, sans-serif);
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }
+    * { box-sizing: border-box; min-width: 0 }
+    body, h2, p { margin: 0 }
+    [hidden] { display: none !important }
+    main { background: var(--paper); padding: clamp(12px, 3vw, 22px) }
+    header, nav, .bar, .actions, .meta { display: flex; align-items: center; gap: 8px }
+    header, .meta, #notice, #message, #count, .source, .shared { font-size: 12px; color: var(--muted) }
+    header strong { color: var(--ink); font-weight: 600; white-space: nowrap }
+    svg { flex: none }
+    header > svg, .anchor, #message { color: var(--accent) }
+    #scope { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+    #expand { margin-left: auto; display: grid; place-items: center; flex: none }
+    h2 { font-size: 19px; line-height: 1.35; letter-spacing: -.025em; font-weight: 600; margin: 9px 0 3px }
+    #notice:not(:empty), #message:not(:empty) { margin-top: 8px }
+    .bar { justify-content: space-between; flex-wrap: wrap; margin-top: 14px }
+    nav { background: var(--soft); border-radius: 9px; padding: 3px; gap: 2px }
+    button, input, select {
+      color: inherit; font: inherit; font-size: 13px; background: none; border: 1px solid transparent;
+      min-height: 32px; border-radius: 6px; padding: 4px 10px;
+    }
+    button, select, summary { cursor: pointer }
+    button { color: var(--muted); font-weight: 500 }
+    button:disabled { opacity: .6; cursor: default }
+    button[aria-pressed="true"] { color: var(--ink); background: var(--paper); box-shadow: 0 1px 3px #0002 }
+    button:not(:disabled):hover, summary:hover .title { color: var(--accent) }
+    button:focus-visible, select:focus-visible, summary:focus-visible, input:focus-visible {
+      outline: 2px solid var(--accent); outline-offset: 2px;
+    }
+    input, select, .actions button, #more { border-color: var(--line); background-color: var(--paper) }
+    input { flex: 1 1 145px; max-width: 240px; min-height: 36px }
+    input::placeholder { color: var(--muted) }
+    #results:not(:empty) { margin-top: 14px }
+    details { border-top: 1px solid var(--line); padding: 12px 0 }
+    summary { list-style: none; position: relative; padding-right: 23px }
+    summary::-webkit-details-marker { display: none }
+    summary::after {
+      content: ""; position: absolute; right: 6px; top: 8px; width: 6px; height: 6px;
+      border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+    }
+    details[open] summary::after { transform: rotate(225deg) }
+    .meta { flex-wrap: wrap; gap: 4px 10px; font-variant-numeric: tabular-nums; margin-bottom: 3px }
+    .kind::first-letter { text-transform: uppercase }
+    .title { font-weight: 600; line-height: 1.45; white-space: pre-wrap }
+    details:not([open]) .title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+    .body { white-space: pre-wrap; margin-top: 7px; line-height: 1.6 }
+    .files, .source { font: 12px/1.6 var(--font-mono, ui-monospace, monospace); margin-top: 8px; white-space: pre-line }
+    .files { color: var(--accent) }
+    .actions { flex-wrap: wrap; margin-top: 12px }
+    .actions:empty { display: none }
+    .actions button { color: var(--accent) }
+    #more { width: 100%; margin-top: 6px }
+    .timeline details { position: relative; margin-left: 5px; padding: 5px 0 17px 19px; border: 0 }
+    .timeline details:not(:last-child)::before {
+      content: ""; position: absolute; left: 0; top: 14px; bottom: -14px; border-left: 1px solid var(--line);
+    }
+    .timeline summary::before {
+      content: ""; position: absolute; left: -23px; top: 5px; width: 7px; height: 7px;
+      border-radius: 50%; border: 1px solid var(--muted); background: var(--paper);
+    }
+    .timeline details[open] summary::before, .timeline .pivot summary::before {
+      background: var(--accent); border-color: var(--accent);
+    }
+    .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+    article { padding: 12px; border-radius: 10px; border: 1px solid var(--line) }
+    select { display: block; width: 100%; margin-bottom: 13px; background-color: var(--soft); text-overflow: ellipsis }
+    .shared { grid-column: 1/-1 }
+    @media (max-width: 500px) {
+      .compare { grid-template-columns: 1fr }
+      input { max-width: none }
+      nav { width: 100% }
+      nav button { flex: 1; padding-inline: 3px }
+    }
+    @media (pointer: coarse) { button, input, select { min-height: 42px } }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+      <path d="m10 2 8 4-8 4-8-4zM2 10l8 4 8-4M2 14l8 4 8-4"/>
+    </svg>
+    <strong>Agent Memory</strong>
+    <span id="scope"></span>
+    <button id="expand" hidden aria-label="Expand to fullscreen">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <path d="M2 6V2h4m4 0h4v4m0 4v4h-4m-4 0H2v-4"/>
+      </svg>
+    </button>
+  </header>
+  <h2 id="heading">Looking up memories…</h2>
+  <p id="count" role="status"></p>
+  <div id="controls" class="bar" hidden>
+    <nav aria-label="Result view">
+      <button id="list">List</button>
+      <button id="timeline">Timeline</button>
+      <button id="compare">Compare</button>
+    </nav>
+    <input type="search" id="filter" placeholder="Filter these results" aria-label="Filter these results" maxlength="256">
+  </div>
+  <p id="notice"></p>
+  <p id="message" role="status"></p>
+  <section id="results" aria-label="Memory results"></section>
+  <button id="more" hidden>Show more</button>
+</main>
+<!-- app -->
+</body>
+</html>

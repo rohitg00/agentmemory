@@ -38,6 +38,28 @@ npx -y @agentmemory/agentmemory@latest mcp
 
 Both commands do the same thing.
 
+## Explore results in the conversation
+
+In a client that renders [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/),
+try asking “Compare the pagination options we discussed” or “What changed
+in the last few sessions?” The personal stdio server attaches a memory
+explorer to `memory_recall`, `memory_smart_search`, `memory_sessions` and,
+when the daemon offers it, `memory_timeline`. In T3 Code, use
+`agentmemory connect t3code` and start a new thread with an Apps-capable provider.
+
+- Switch between the original order, a timeline and a two-source comparison.
+  Filtering works on the returned page. Clients advertising the UI extension
+  can also pass `view: "list"`, `"timeline"` or `"compare"` on recall and
+  smart search without changing retrieval.
+- **Read full source** requests a compact result through `memory_smart_search`
+  when the host can call tools and the search scope can be preserved.
+- **Use next turn** sends selected source IDs to a host that supports structured
+  model context. It does not send the note bodies, start a turn or write a memory.
+
+The app has no external network dependencies. Text-only clients keep the
+same results. Workspace connections and direct HTTP connections do not
+serve the explorer.
+
 ## Skills over MCP
 
 Clients supporting the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)
