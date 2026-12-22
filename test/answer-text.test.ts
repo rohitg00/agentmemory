@@ -79,7 +79,7 @@ describe("an answer whose text names its own format", () => {
     expect(answerText(response, "facts").split("\n")).toEqual(["a", "b"]);
   });
 
-  it.each(["**Final answer**", "### Final answer (XML)", "## Final XML", "## Output", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:",
+  it.each(["**Final answer**", "### Final answer (XML)", "### Here is the XML", "**Here are the facts:**", "## Final XML", "## Output", "### Answer:", "Attempt 2:", "Draft 2", "Now the answer:",
     "Step 2: final answer", "2. Final version", "## Final facts", "### Revised list", "Fact 1 is wrong, so here is the corrected version:"])("starts over after %j", (line) => {
     expect(answerText(`<facts>a</facts>\n${line}\n<facts>b</facts>`, "facts")).toBe("b");
   });
