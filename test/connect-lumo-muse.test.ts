@@ -21,6 +21,21 @@ const write = (path: string, value: unknown) => {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`);
 };
+const UTIL = "../src/cli/connect/util.js";
+// Saves `text` over a config file right after its backup. The backup is the last step before
+// the write, so this is a save that lands between the read and the write.
+const saveDuringRun = (text: string) =>
+  vi.doMock(UTIL, async (original) => {
+    const util = await original<typeof import("../src/cli/connect/util.js")>();
+    return {
+      ...util,
+      backupFile: (source: string, agent: string) => {
+        const backup = util.backupFile(source, agent);
+        writeFileSync(source, text);
+        return backup;
+      },
+    };
+  });
 const backups = (agent: string) => {
   const dir = join(home, ".agentmemory", "backups");
   return existsSync(dir) ? readdirSync(dir).filter((name) => name.startsWith(`${agent}-`)) : [];
@@ -43,6 +58,7 @@ afterEach(() => {
   restore("HOME", ORIG.HOME);
   restore("USERPROFILE", ORIG.USERPROFILE);
   restore("XDG_CONFIG_HOME", ORIG.XDG);
+  vi.doUnmock(UTIL);
   rmSync(home, { recursive: true, force: true });
 });
 
@@ -86,6 +102,19 @@ describe("connect: Lumo Code", () => {
     expect(backups("lumo")).toHaveLength(1);
   });
 
+  // Lumo Code saves this file too. A remote server that it adds while connect runs is the
+  // user's own, the same as one that was there at the start.
+  it("keeps a remote agentmemory server that was added while the command ran", async () => {
+    write(file(), { mcpServers: { github: OTHER } });
+    const remote = { url: "https://memory.example.com/agentmemory/mcp" };
+    const saved = `${JSON.stringify({ mcpServers: { github: OTHER, agentmemory: remote } })}\n`;
+    saveDuringRun(saved);
+
+    await expect((await load()).install(RUN)).rejects.toThrow(/changed while this command ran/);
+    expect(readFileSync(file(), "utf-8")).toBe(saved);
+    expect(backups("lumo")).toHaveLength(0);
+  });
+
   it("replaces a value under the name that starts no server", async () => {
     write(file(), { mcpServers: { agentmemory: {} } });
     expect((await (await load()).install(RUN)).kind).toBe("installed");
@@ -119,7 +148,6 @@ describe("connect: Muse Code", () => {
   });
   afterEach(() => {
     vi.doUnmock(INSTALL);
-    vi.doUnmock("../src/cli/connect/util.js");
   });
 
   it("does not detect when Muse Code has no config directory and no program on PATH", async () => {
@@ -302,18 +330,7 @@ describe("connect: Muse Code", () => {
   it("leaves settings that changed while the command ran, and keeps no backup of the older ones", async () => {
     write(file(), { schema_version: 1, mcp_servers: {} });
     const saved = `${JSON.stringify({ schema_version: 1, telemetry: { enabled: false } })}\n`;
-    // The backup is the last step before the write, so a save here lands between the read and the write.
-    vi.doMock("../src/cli/connect/util.js", async (original) => {
-      const util = await original<typeof import("../src/cli/connect/util.js")>();
-      return {
-        ...util,
-        backupFile: (source: string, agent: string) => {
-          const backup = util.backupFile(source, agent);
-          writeFileSync(source, saved);
-          return backup;
-        },
-      };
-    });
+    saveDuringRun(saved);
 
     await expect((await load()).install(RUN)).rejects.toThrow(/changed while this command ran/);
     expect(readFileSync(file(), "utf-8")).toBe(saved);

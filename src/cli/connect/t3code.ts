@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import type { ConnectAdapter, ConnectOptions, ConnectResult } from "./types.js";
@@ -12,6 +12,7 @@ import {
   logInstalled,
   readJsonForUpdate,
   readJsonSafe,
+  readText,
   resolveT3Home,
   writeJsonAtomic,
 } from "./util.js";
@@ -115,10 +116,6 @@ function readObject(value: unknown, missing: boolean, what: string, path: string
   if (missing) return {};
   if (isRecord(value)) return { ...value };
   throw new Error(`${what} in ${path} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
-}
-
-function readText(path: string): string | null {
-  return existsSync(path) ? readFileSync(path, "utf-8") : null;
 }
 
 export const adapter: ConnectAdapter = {

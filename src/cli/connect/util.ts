@@ -209,6 +209,12 @@ export function parseJsonLenient<T = unknown>(text: string): T {
   }
 }
 
+// The text of a file, or null when it is not there. A connector reads it twice to see whether
+// the host saved the file while the command ran.
+export function readText(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, "utf-8") : null;
+}
+
 export function readJsonSafe<T = unknown>(path: string): T | null {
   if (!existsSync(path)) return null;
   try {

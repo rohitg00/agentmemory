@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import * as p from "@clack/prompts";
@@ -16,6 +16,7 @@ import {
   logInstalled,
   readJsonForUpdate,
   readJsonSafe,
+  readText,
   valueAt,
   writeJsonAtomic,
 } from "./util.js";
@@ -52,10 +53,6 @@ function configDir(): string {
 
 function settingsPath(): string {
   return join(configDir(), "settings.json");
-}
-
-function readText(path: string): string | null {
-  return existsSync(path) ? readFileSync(path, "utf-8") : null;
 }
 
 // The local bridge, also as an older agentmemory or a copied config wrote it: the bare `npx`

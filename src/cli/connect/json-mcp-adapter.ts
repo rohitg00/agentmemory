@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import * as p from "@clack/prompts";
 import type { AutoCapture, ConnectAdapter, ConnectOptions, ConnectResult, HookState } from "./types.js";
@@ -14,6 +14,7 @@ import {
   logInstalled,
   readJsonForUpdate,
   readJsonSafe,
+  readText,
   writeJsonAtomic,
 } from "./util.js";
 
@@ -37,6 +38,8 @@ export type JsonMcpAdapterConfig = {
   extraEntryFields?: Record<string, unknown>;
   // Keeps a server named agentmemory that is not the local bridge, such as a remote one the
   // user added, unless --force is passed. Without this option such an entry is replaced.
+  // The promise also covers a server that appears while the command runs, so with this option
+  // the file is written only when it still is what the command read.
   keepOwnServer?: boolean;
   // Leaves the `env` block out of the entry, for a host that is not known to accept the empty
   // fallback in ${NAME:-}. The bridge finds the local server and its secret without the block.
@@ -78,6 +81,7 @@ export function createJsonMcpAdapter(
     },
 
     async install(opts: ConnectOptions): Promise<ConnectResult> {
+      const snapshot = config.keepOwnServer ? readText(config.configPath) : undefined;
       const existing = readJsonForUpdate<McpConfig>(config.configPath);
       const next: McpConfig = existing ? { ...existing } : {};
       const servers: Record<string, McpEntry> = {
@@ -127,6 +131,14 @@ export function createJsonMcpAdapter(
         ...(config.extraEntryFields ?? {}),
       } as McpEntry;
       next[wrapperKey] = servers;
+      // The host saves this file too. A server the user added since the read above would be
+      // lost under the rename, and that is the entry this connector promises to keep. A save
+      // between this check and the rename is still lost: no lock is shared with the host.
+      if (config.keepOwnServer && readText(config.configPath) !== snapshot) {
+        // The backup holds a file that is no longer the latest, so it does not stay behind.
+        if (backupPath !== undefined) rmSync(backupPath, { force: true });
+        throw new Error(`${config.configPath} changed while this command ran, so it was left unchanged. Run the command again.`);
+      }
       writeJsonAtomic(config.configPath, next);
 
       const verify = readJsonSafe<McpConfig>(config.configPath);
