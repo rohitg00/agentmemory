@@ -60,6 +60,7 @@ describe("Worker Compose project", () => {
 
   it("drops env file proxy lines that the shell overrides in either case", () => {
     const envFile = join(root, ".env");
+    mkdirSync(root, { recursive: true });
     writeFileSync(envFile, "https_proxy=http://stale:8080\nno_proxy=stale.example\nHTTP_PROXY=http://file:8080\nOPENAI_MODEL=m\n");
     writeWorkerCompose(options({
       envFile,
