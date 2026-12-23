@@ -26,7 +26,7 @@ export function summaryObservations(observations: CompressedObservation[]): Comp
 
 export function summaryFingerprint(session: Session, observations: CompressedObservation[]): string {
   return createHash("sha256").update(JSON.stringify([
-    session.id, session.project, session.cwd, session.agentId, session.startedAt,
+    session.id, session.project, session.cwd, session.agentId, session.firstStartedAt ?? session.startedAt,
     observations.map((row) => [row.id, row.type, row.title, row.narrative, row.facts, row.files, row.concepts]),
   ])).digest("hex");
 }
