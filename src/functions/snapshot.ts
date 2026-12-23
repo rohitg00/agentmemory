@@ -445,12 +445,15 @@ export function registerSnapshotFunction(
     for (const scope of [KV.slots, KV.globalSlots]) {
       slots.set(scope, { changed: new Set(), expected: new Set(), phase: "prepare" });
     }
-    const stopObserving = observeSlotChanges(state, (scope, label, change) => {
+    const stopObserving = observeSlotChanges(state, ({ scope, label, value }) => {
       const tracked = slots.get(scope)!;
-      // Preserve changes made while preparing the restore, even if the undo snapshot includes them.
-      if (tracked.phase === "prepare") tracked.changed.add(label);
-      if (change === "delete") tracked.expected.delete(label);
-      else if (tracked.phase !== "verify") tracked.expected.add(label);
+      // Undo may include the edit even if storage replies during replacement.
+      const preparing = tracked.phase === "prepare";
+      return () => {
+        if (preparing) tracked.changed.add(label);
+        if (value === null) tracked.expected.delete(label);
+        else if (tracked.phase !== "verify") tracked.expected.add(label);
+      };
     });
     try {
       if (!force) {
