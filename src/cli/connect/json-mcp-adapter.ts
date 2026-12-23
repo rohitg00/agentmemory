@@ -8,6 +8,7 @@ import {
   backupFile,
   isAgentmemoryMcpEntry,
   isLegacyMcpCommand,
+  isRecord,
   isServerEntry,
   logAlreadyWired,
   logBackup,
@@ -15,6 +16,7 @@ import {
   parseJsonForUpdate,
   readJsonSafe,
   readText,
+  valueAt,
   writeJsonAtomic,
 } from "./util.js";
 
@@ -46,9 +48,6 @@ export type JsonMcpAdapterConfig = {
   omitEnv?: boolean;
   installHooks?: (opts: ConnectOptions) => ConnectResult;
 };
-
-type McpEntry = typeof AGENTMEMORY_MCP_BLOCK;
-type McpConfig = Record<string, unknown>;
 
 const entryMatches = isAgentmemoryMcpEntry;
 
@@ -82,19 +81,21 @@ export function createJsonMcpAdapter(
 
     async install(opts: ConnectOptions): Promise<ConnectResult> {
       const snapshot = readText(config.configPath);
-      const existing = parseJsonForUpdate<McpConfig>(config.configPath, snapshot);
-      const next: McpConfig = existing ? { ...existing } : {};
-      const servers: Record<string, McpEntry> = {
-        ...((next[wrapperKey] as Record<string, McpEntry>) ?? {}),
-      };
+      const next = snapshot?.trim() ? parseJsonForUpdate(config.configPath, snapshot) : {};
+      if (!isRecord(next)) {
+        throw new Error(`The config in ${config.configPath} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
+      }
+      const { [wrapperKey]: servers = {} } = next;
+      if (!isRecord(servers)) {
+        throw new Error(`${wrapperKey} in ${config.configPath} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
+      }
 
-      const alreadyHas = entryMatches(servers["agentmemory"]);
-      if (alreadyHas && !opts.force) {
+      const current = servers["agentmemory"];
+      if (entryMatches(current) && !opts.force) {
         logAlreadyWired(config.displayName, config.configPath);
         const hooks = runHooks(opts, "");
         return { kind: "already-wired", mutatedPath: config.configPath, ...(hooks && { hooks }) };
       }
-      const current: unknown = servers["agentmemory"];
       // The bare `npx` an older agentmemory wrote on Windows is the bridge too, and is replaced.
       const ownServer = isServerEntry(current) && !isLegacyMcpCommand(current["command"], current["args"]);
       if (config.keepOwnServer && ownServer && !opts.force) {
@@ -129,7 +130,7 @@ export function createJsonMcpAdapter(
         ...launch,
         ...(!config.omitEnv && { env }),
         ...(config.extraEntryFields ?? {}),
-      } as McpEntry;
+      };
       next[wrapperKey] = servers;
       // The host saves this file too. A server the user added since the read above would be
       // lost under the rename, and that is the entry this connector promises to keep. A save
@@ -141,11 +142,8 @@ export function createJsonMcpAdapter(
       }
       writeJsonAtomic(config.configPath, next);
 
-      const verify = readJsonSafe<McpConfig>(config.configPath);
-      const verifyServers = verify?.[wrapperKey] as
-        | Record<string, McpEntry>
-        | undefined;
-      if (!entryMatches(verifyServers?.["agentmemory"])) {
+      const written = valueAt(readJsonSafe(config.configPath), [wrapperKey, "agentmemory"]);
+      if (!entryMatches(written)) {
         p.log.error(
           `Verification failed: ${config.configPath} did not contain ${wrapperKey}.agentmemory after write.`,
         );
