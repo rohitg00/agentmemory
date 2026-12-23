@@ -250,6 +250,29 @@ describe("OpenClaw recall limits and errors", () => {
     expect(previous).toBe(narrative);
   });
 
+  it("keeps lower-ranked evidence when a larger budget can fit extra metadata", async () => {
+    const makeHit = (agent: string, n: number) => ({
+      ...hit(agent, "obs_mwwzzzzz_123456789ab" + n),
+      sessionId: "openclaw-" + String(n).repeat(64),
+    });
+    const texts = ["Deploy through the proxy.", "Release needs approval."];
+    for (const token_budget of [90, 100, 60, 120, 160, 200]) {
+      const { result } = await invoke({ token_budget }, [
+        (agent: string) => ({ results: texts.map((_, i) => makeHit(agent, i)) }),
+        (agent: string) => ({ results: texts.map((text, i) => {
+          const { obsId, sessionId } = makeHit(agent, i);
+          const item = expanded(agent, text, obsId);
+          return { ...item, sessionId, observation: { ...item.observation, sessionId } };
+        }) }),
+      ]);
+      expect(Buffer.byteLength(result.prependContext)).toBeLessThanOrEqual(token_budget * 4);
+      const rows = result.prependContext.split("\n").slice(1).map((line: string) => JSON.parse(line));
+      expect(rows.map((row: { narrative: string }) => row.narrative), String(token_budget)).toEqual(texts);
+      expect(rows.map((row: { obsId: string }) => row.obsId)).toEqual(texts.map((_, i) => makeHit("", i).obsId));
+      if (token_budget === 200) expect(rows[1].sessionId).toBe(makeHit("", 1).sessionId);
+    }
+  });
+
   it("a zero budget disables recall and a zero confidence includes low scoring matches", async () => {
     const disabled = await invoke({ token_budget: 0 }, []);
     expect(disabled.requests).toHaveLength(0);

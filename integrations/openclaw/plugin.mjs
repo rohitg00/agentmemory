@@ -124,35 +124,48 @@ function encodeRecord(record) {
     (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-function fitRecord(record, bytes) {
-  const { obsId, sessionId, title, narrative } = record;
-  const field = narrative ? "narrative" : "title";
-  const value = narrative || title;
-  if (value.length <= bytes) {
-    for (const candidate of [record, { obsId, sessionId, [field]: value }]) {
-      const line = encodeRecord(candidate);
-      if (Buffer.byteLength(line) <= bytes) return line;
+function packRecords(records, budget) {
+  const lines = [];
+  let remaining = budget * 4 - Buffer.byteLength(MEMORY_RULE);
+
+  // Spend the budget in rank order before letting metadata displace any evidence.
+  for (const { obsId, title, narrative } of records) {
+    const field = narrative ? "narrative" : "title";
+    const value = narrative || title;
+    const line = value.length < remaining && encodeRecord({ obsId, [field]: value });
+    if (line && Buffer.byteLength(line) + 1 <= remaining) {
+      lines.push(line);
+      remaining -= Buffer.byteLength(line) + 1;
+      continue;
     }
+
+    // Trim only the final field, keeping its source ID and JSON framing intact.
+    remaining -= Buffer.byteLength(encodeRecord({ obsId, [field]: "" })) + 1;
+    let text = "";
+    for (const char of value) {
+      remaining -= Buffer.byteLength(encodeRecord(char)) - 2;
+      if (remaining < 0) break;
+      text += char;
+    }
+    if (text) lines.push(encodeRecord({ obsId, [field]: text }));
+    break;
   }
 
-  // Keep the source ID intact and trim only the text, before encoding the final JSON.
-  let remaining = bytes - Buffer.byteLength(encodeRecord({ obsId, [field]: "" }));
-  let text = "";
-  for (const char of value) {
-    remaining -= Buffer.byteLength(encodeRecord(char)) - 2;
-    if (remaining < 0) break;
-    text += char;
+  for (let i = 0; i < lines.length && remaining > 0; i++) {
+    const full = encodeRecord(records[i]);
+    const extra = Buffer.byteLength(full) - Buffer.byteLength(lines[i]);
+    if (extra > remaining) break;
+    lines[i] = full;
+    remaining -= extra;
   }
-  if (text) return encodeRecord({ obsId, [field]: text });
+  if (lines.length) return { prependContext: [MEMORY_RULE, ...lines].join("\n") };
 }
 
 function recallContext(hits, results, scope, budget) {
   if (!Array.isArray(results)) return;
-  let context = MEMORY_RULE;
-  let remaining = budget * 4 - Buffer.byteLength(context);
+  const records = [];
   const seen = new Set();
   for (const { obsId, sessionId, layer } of hits) {
-    if (remaining <= 1) break;
     if (seen.has(obsId)) continue;
     seen.add(obsId);
     const row = results.find((item) => item?.obsId === obsId && item.sessionId === sessionId && item.layer === layer);
@@ -164,14 +177,9 @@ function recallContext(hits, results, scope, budget) {
     const title = obs.title.trim();
     const narrative = obs.narrative.trim();
     if (!title && !narrative) continue;
-    const line = fitRecord({
-      obsId, sessionId, project: scope.project, agentId: scope.agentId, layer, type: obs.type, title, narrative,
-    }, remaining - 1);
-    if (!line) continue;
-    context += "\n" + line;
-    remaining -= Buffer.byteLength(line) + 1;
+    records.push({ obsId, sessionId, project: scope.project, agentId: scope.agentId, layer, type: obs.type, title, narrative });
   }
-  if (context !== MEMORY_RULE) return { prependContext: context };
+  return packRecords(records, budget);
 }
 
 function setting(value) {
