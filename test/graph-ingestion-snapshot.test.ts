@@ -631,6 +631,33 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
     });
 
+    it("removes a pre-restore slot whose creation reply arrives during replacement", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let committed!: () => void;
+      let release!: () => void;
+      const visible = new Promise<void>(resolve => { committed = resolve; });
+      const reply = new Promise<void>(resolve => { release = resolve; });
+      const set = r.kv.set.bind(r.kv);
+      vi.spyOn(r.kv, "set").mockImplementationOnce(async (scope, key, value) => {
+        const result = await set(scope, key, value);
+        committed();
+        await reply;
+        return result;
+      });
+      const creation = r.call("mem::slot-create", { label: "extra", content: "before restore" });
+      await visible;
+      r.intercept(async (id, payload) => {
+        if (id === "state::set" && payload.scope === KV.slots && payload.key === "persona") release();
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(await creation).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.slots, "extra")).toBeNull();
+      expect(restored).toMatchObject({ success: true });
+    });
+
     it("keeps slot deletes during undo capture while restoring slots already absent at the start", async () => {
       const r = await setup();
       registerSlotsFunctions(r.sdk as never, r.kv);

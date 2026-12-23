@@ -137,7 +137,10 @@ async function replaceKeyedScopes(
           }
         }
         if (archived) await kv.set(scope, key, rows[key]);
-        else if (Object.hasOwn(before, key)) await kv.delete(scope, key);
+        else if (Object.hasOwn(before, key)) {
+          await kv.delete(scope, key);
+          tracked?.expected.delete(key);
+        }
       });
     }
   }
