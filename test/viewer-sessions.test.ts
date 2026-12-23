@@ -6,7 +6,8 @@ const viewer = readFileSync("src/viewer/index.html", "utf-8");
 function source(name: string): string {
   const start = viewer.indexOf(`function ${name}(`);
   if (start < 0) throw new Error(`function ${name} not found in the viewer`);
-  return viewer.slice(start, viewer.indexOf("\n    }\n", start) + 6);
+  const from = viewer.endsWith("async ", start) ? start - "async ".length : start;
+  return viewer.slice(from, viewer.indexOf("\n    }\n", start) + 6);
 }
 
 function load<T extends Record<string, unknown>>(names: string[], globals: Record<string, unknown> = {}): T {
@@ -106,5 +107,56 @@ describe("the graph in the viewer", () => {
     expect(visible()).toBe(2);
     state.graph.showUnlinked = true;
     expect(visible()).toBe(3);
+  });
+});
+
+describe("ending a session from the viewer", () => {
+  function setup(response: Row | null = { success: true, ended: true }) {
+    const session = {
+      tagged: { id: "tagged", status: "active", project: "shop", agentId: "dsh" },
+      untagged: { id: "untagged", status: "active", project: "shop" },
+    };
+    const sessions = { selectedId: "tagged", notice: null as Row | null };
+    const curl: unknown[] = [];
+    const post: unknown[] = [];
+    const { openEndSessionModal, endSession } = load<Record<string, (id: string) => unknown>>(
+      ["endSessionBody", "openEndSessionModal", "endSession"], {
+        store: { entities: { session }, provider: "noop" }, state: { sessions },
+        openModal: () => {}, closeModal: () => {}, renderSessionHead: () => {},
+        esc: String, shortId: String, sessionDisplayName: () => "",
+        curlPost: (_path: string, body: unknown) => { curl.push(body); return ""; },
+        apiPost: (_path: string, body: unknown) => { post.push(body); return response; },
+      });
+    return { session, sessions, curl, post, openEndSessionModal, endSession };
+  }
+
+  it("names the selected session's owner in the request and the terminal command", async () => {
+    const { sessions, curl, post, openEndSessionModal, endSession } = setup();
+    for (const id of ["tagged", "untagged"]) {
+      sessions.selectedId = id;
+      openEndSessionModal(id);
+      await endSession(id);
+      expect(sessions.notice).toMatchObject({ id, html: expect.stringContaining("Session ended") });
+    }
+    const owners = [{ sessionId: "tagged", project: "shop", agentId: "dsh" }, { sessionId: "untagged", project: "shop" }];
+    expect(curl).toEqual(owners);
+    expect(post).toEqual(owners);
+  });
+
+  it.each(["agentId", "project", "status", "selectedId"] as const)("does not end the session if %s changes before confirmation", async (field) => {
+    const { session, sessions, post, openEndSessionModal, endSession } = setup();
+    openEndSessionModal("tagged");
+    if (field === "selectedId") sessions.selectedId = "untagged";
+    else session.tagged[field] = field === "status" ? "completed" : "other";
+    await endSession("tagged");
+    expect(post).toEqual([]);
+  });
+
+  it.each([null, { success: true, ended: false, reason: "not_found" }])("reports failure when the server does not end the session (%j)", async (response) => {
+    const { sessions, post, openEndSessionModal, endSession } = setup(response);
+    openEndSessionModal("tagged");
+    await endSession("tagged");
+    expect(post).toHaveLength(1);
+    expect(sessions.notice).toMatchObject({ id: "tagged", err: true });
   });
 });

@@ -10167,8 +10167,14 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
                   "final": {
                     "type": "boolean"
+                  },
+                  "project": {
+                    "type": "string"
                   },
                   "sessionId": {
                     "type": "string"
@@ -10215,6 +10221,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -10311,6 +10327,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -11782,6 +11808,7 @@
                   "callerAgentId": {
                     "type": "string"
                   },
+                  "contextScope": {},
                   "expandIds": {
                     "type": "array",
                     "items": {}

@@ -250,6 +250,8 @@ describe("OpenClaw session finalization", () => {
       expect(paths).not.toContain("session/end");
       release(); await Promise.all([capturing, ending]);
       expect(paths).toEqual(["session/start", "observe", "session/end"]);
+      const { sessionId, project, agentId } = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ sessionId, project, agentId, final: true });
       await capture(event, { sessionId: "s", workspaceDir: "/project" });
       expect(paths.filter((path) => path === "session/start")).toHaveLength(2);
     } finally { release(); fetchMock.mockRestore(); }
@@ -569,5 +571,38 @@ describe("OpenClaw profile and credential isolation", () => {
       release(); await Promise.all(tasks);
       expect(observed).toEqual(started);
     } finally { release(); fetchMock.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
+  it("ends a confirmed session after its cached start is evicted, but never an unconfirmed one", async () => {
+    const { default: plugin } = await import("../integrations/openclaw/plugin.mjs");
+    const api = makeApi();
+    vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "eviction-test");
+    const starts: Record<string, unknown>[] = [];
+    const ends: Record<string, unknown>[] = [];
+    let refuse = false;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("session/end")) ends.push(body);
+      if (String(url).endsWith("session/start")) {
+        starts.push(body);
+        if (refuse) return Response.json({ success: true });
+      }
+      return successfulResponse(url, init);
+    });
+    try {
+      plugin.register(api);
+      const hook = (name: string) => api.on.mock.calls.find(([event]) => event === name)?.[1];
+      const context = (id: string) => ({ sessionId: id, workspaceDir: "/workspace", agentId: "main" });
+      const capture = (id: string) => hook("agent_end")({ success: true, messages: [
+        { role: "user", content: "request" }, { role: "assistant", content: "answer" },
+      ] }, context(id));
+      for (let i = 0; i < 257; i++) await capture(`session-${i}`);
+      refuse = true;
+      await capture("refused");
+      await hook("session_end")({}, context("session-0"));
+      await hook("session_end")({}, context("refused"));
+      const { sessionId, project, agentId } = starts[0];
+      expect(ends).toEqual([{ sessionId, project, agentId, final: true }]);
+    } finally { fetchMock.mockRestore(); vi.unstubAllEnvs(); }
   });
 });

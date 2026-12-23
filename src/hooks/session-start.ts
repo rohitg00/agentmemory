@@ -77,42 +77,42 @@ async function main() {
   const cwd = hookCwd(data) || process.cwd();
   const project = resolveProject(cwd);
   const agentId = hookAgentId();
+  const scope = {
+    sessionId,
+    project,
+    // Tags the session without narrowing the recall that agents share.
+    ...(agentId ? { agentId, contextScope: "default" } : {}),
+  };
 
   const url = `${REST_URL}/agentmemory/session/start`;
+  const inject = contextInjectionEnabled();
   const init: RequestInit = {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({
-      sessionId,
-      project,
-      cwd,
-      // Tags the session without narrowing the recall that agents share.
-      ...(agentId ? { agentId, contextScope: "default" } : {}),
-    }),
+    redirect: "error",
+    signal: AbortSignal.timeout(inject ? INJECT_TIMEOUT_MS : REGISTER_TIMEOUT_MS),
+    body: JSON.stringify({ ...scope, cwd }),
   };
 
-  if (!contextInjectionEnabled()) {
+  if (!inject) {
     // Pure telemetry path: caller never reads the response, so don't
     // block on it. AbortSignal.timeout caps the wait the event loop
     // gives the pending socket before exit.
-    fetch(url, {
-      redirect: "error",
-      ...init,
-      signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-    }).then((res) => reportRejectedLogin(res.status)).catch(() => {});
+    fetch(url, init).then((res) => reportRejectedLogin(res.status)).catch(() => {});
     return;
   }
 
   try {
-    const res = await fetch(url, {
-      redirect: "error",
-      ...init,
-      signal: AbortSignal.timeout(INJECT_TIMEOUT_MS),
-    });
+    let res = await fetch(url, init);
+    if (res.status === 409) {
+      // An imported session can have a different project name. Read context without claiming its ID.
+      await res.body?.cancel();
+      res = await fetch(`${REST_URL}/agentmemory/context`, { ...init, body: JSON.stringify(scope) });
+    }
     reportRejectedLogin(res.status);
     if (res.ok) {
       const result = (await res.json()) as { context?: string };
-      if (result.context) {
+      if (typeof result.context === "string" && result.context) {
         process.stdout.write(contextPayload(data, result.context));
       }
     }
