@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- After compaction or resume, changing folders within the same project and agent no longer sends the entire session back to the model. If the history is unchanged, summarization makes no model call (#2055 reported by x777).
 - Project and global slots you delete during a `replace` restore stay deleted, even if the undo snapshot is still being saved. Slots deleted before the restore began can still be recovered.
 - `agentmemory connect lumo` and other connectors that share its JSON installer leave the file untouched if the root or server map is an array, `null` or another non-object value, even with `--force`.
 - Image search finds a shared screenshot in each session that captured it, tracking up to 500 captures per image. Forgetting one capture keeps the others searchable, even when the image is still being embedded (#2054).

@@ -1275,11 +1275,12 @@ export function registerApiTriggers(
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         if (sessionOwnerConflict(existing, project, agentId)) return null;
-        const resumed = existing?.id === sessionId && existing.project === project &&
-          existing.cwd === cwd && existing.agentId === agentId;
+        const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
+        const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
+          ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
