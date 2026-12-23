@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerObserveFunction } from "../src/functions/observe.js";
+import { DedupMap } from "../src/functions/dedup.js";
 import { applyUpdateOps, StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import type { CompressedObservation, HookPayload } from "../src/types.js";
@@ -39,7 +40,7 @@ function payload(overrides: Partial<HookPayload> = {}): HookPayload {
   };
 }
 
-function fixture(options: { rejectPointRead?: boolean } = {}) {
+function fixture(options: { rejectPointRead?: boolean; dedup?: DedupMap } = {}) {
   const data = new Map<string, Map<string, unknown>>([
     [SCOPE, new Map([[ID, row()], ["obs_unrelated1", { ...row("obs_unrelated1"), narrative: "x".repeat(32768) }]])],
     [KV.sessions, new Map([[SESSION, { id: SESSION, project: "fixture", status: "active", observationCount: 2 }]])],
@@ -78,7 +79,7 @@ function fixture(options: { rejectPointRead?: boolean } = {}) {
     },
   };
   const kv = new StateKV(sdk as never);
-  registerObserveFunction(sdk as never, kv);
+  registerObserveFunction(sdk as never, kv, options.dedup);
   const observe = (body = payload()) => handlers.get("mem::observe")!(body) as Promise<Record<string, unknown>>;
   const observationLists = () => calls.filter((call) => call.payload.scope === SCOPE && call.function_id === "state::list");
   return { data, observe, observationLists };
@@ -121,5 +122,20 @@ describe("durable observation lookup", () => {
     expect(await f.observe()).toMatchObject({ observationId: ID });
     expect(f.data.get(SCOPE)!.get(ID)).toMatchObject({ id: ID, sessionId: SESSION });
     expect(f.observationLists()).toHaveLength(1);
+  });
+
+
+  it("repairs a stored observation before honoring its dedup hash", async () => {
+    const dedup = new DedupMap();
+    try {
+      const f = fixture({ dedup });
+      f.data.get(SCOPE)!.delete(ID);
+      expect(await f.observe()).toMatchObject({ observationId: ID });
+      indexed.delete(ID);
+      expect(await f.observe()).toEqual({ observationId: ID, deduplicated: true, existing: true });
+      expect(indexed.get(ID)).toMatchObject({ id: ID, sessionId: SESSION });
+    } finally {
+      dedup.stop();
+    }
   });
 });
