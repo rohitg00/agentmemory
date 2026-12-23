@@ -684,6 +684,80 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.get(KV.slots, "persona")).toEqual(earlyDelete ? null : { label: "persona", content: "before" });
     });
 
+    it("waits for a committed slot delete whose reply is still in flight", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let written = false;
+      let deletion: Promise<unknown> | undefined;
+      r.intercept(async (id, payload) => {
+        if (payload.scope !== KV.slots) return;
+        if (id === "state::set" && payload.key === "persona") written = true;
+        if (!written || id !== "state::list_keys") return;
+        r.intercept();
+        const remove = r.kv.delete.bind(r.kv);
+        let committed!: () => void;
+        const visible = new Promise<void>((resolve) => { committed = resolve; });
+        vi.spyOn(r.kv, "delete").mockImplementationOnce(async (scope, key) => {
+          await remove(scope, key);
+          committed();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        });
+        deletion = r.call("mem::slot-delete", { label: "persona" });
+        await visible;
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(await deletion).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.slots, "persona")).toBeNull();
+      expect(restored).toMatchObject({ success: true });
+    });
+
+    it("detects a lost restore write after a temporary slot with the same label was deleted", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      await r.kv.set(KV.slots, "archived", { label: "archived", content: "restore me" });
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.delete(KV.slots, "archived");
+      let written = false;
+      r.intercept(async (id, payload) => {
+        if (payload.scope !== KV.slots) return;
+        if (id === "state::set" && payload.key === "persona") {
+          expect(await r.call("mem::slot-create", { label: "archived", content: "temporary" })).toMatchObject({ success: true });
+          expect(await r.call("mem::slot-delete", { label: "archived" })).toMatchObject({ success: true });
+        }
+        if (id === "state::set" && payload.value.content === "restore me") written = true;
+        if (written && id === "state::list_keys") await r.kv.delete(KV.slots, "archived");
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(written).toBe(true);
+      expect(restored).toMatchObject({ success: false, previousCommit: expect.any(String), error: expect.stringContaining(KV.slots) });
+    });
+
+    it.each([false, true])("checks individual slots if the final listing fails (lost write: %s)", async (lost) => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let written = false;
+      let checked = false;
+      r.intercept(async (id, payload) => {
+        if (payload.scope !== KV.slots) return;
+        if (id === "state::set" && payload.key === "persona") written = true;
+        if (written && id === "state::list_keys") {
+          if (lost) {
+            await r.kv.delete(KV.slots, "persona");
+            await r.kv.set(KV.slots, "unrelated", { label: "unrelated" });
+          }
+          throw new Error("listing unavailable");
+        }
+        if (written && id === "state::get" && payload.key === "persona") checked = true;
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(restored).toMatchObject(lost ? { success: false, error: expect.stringContaining(KV.slots) } : { success: true });
+      expect(checked).toBe(true);
+    });
+
     it("detects a missing slot even when another slot was deleted and a new one was added", async () => {
       const r = await setup();
       await seed(r.kv);
