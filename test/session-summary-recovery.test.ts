@@ -6,6 +6,7 @@ import { registerSummarizeFunction } from "../src/functions/summarize.js";
 import { registerSessionFinalizeFunction } from "../src/functions/session-finalize.js";
 import { registerSessionSweepFunction } from "../src/functions/session-sweep.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
 import { getSearchIndex, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
@@ -66,6 +67,7 @@ function rig(model = provider(), kv = store()) {
   registerSummarizeFunction(sdk as never, kv as never, model);
   registerSessionFinalizeFunction(sdk as never, kv as never);
   registerRememberFunction(sdk as never, kv as never);
+  registerReplayFunctions(sdk as never, kv as never);
   registerSessionSweepFunction(sdk as never, kv as never);
   registerApiTriggers(sdk as never, kv as never);
   registerEventTriggers(sdk as never, kv as never);
@@ -120,7 +122,20 @@ describe("session summary recovery", () => {
 
       vi.setSystemTime(Date.now() + 60_000);
       const active = (await r.start({ agentId, cwd })).body.session;
-      expect(active).toMatchObject({ cwd, startedAt: new Date().toISOString() });
+      const sha = "abc123def";
+      await r.call("api::session::commit", { body: { sessionId, sha } });
+      const publicSessions = {
+        start: active,
+        list: (await r.sessions()).body.sessions[0],
+        replay: (await r.call("api::replay::sessions", { headers: {} })).body.sessions[0],
+        replayList: (await r.call("mem::replay::sessions", {})).sessions[0],
+        replayLoad: (await r.call("api::replay::load", { headers: {}, query_params: { sessionId } })).body.session,
+        byCommit: (await r.call("api::session::by-commit", { headers: {}, query_params: { sha } })).body.sessions[0],
+      };
+      for (const [source, row] of Object.entries(publicSessions)) {
+        expect(row, source).toMatchObject({ id: sessionId, cwd, startedAt: new Date().toISOString() });
+        expect.soft(row, source).not.toHaveProperty("firstCwd");
+      }
       expect(await summarize()).toMatchObject({ success: true, unchanged: true });
       expect(model).not.toHaveBeenCalled();
 
