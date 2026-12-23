@@ -400,10 +400,10 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ### What's new in 0.9.40
 
-- **[Explore memories in chat](packages/mcp/README.md#explore-results-in-the-conversation).** In clients that support MCP Apps, compare two sources side by side, browse a session timeline or inspect a workspace job.
+- **[Explore memories in chat](https://github.com/rohitg00/agentmemory/blob/main/packages/mcp/README.md#explore-results-in-the-conversation).** In clients that support MCP Apps, compare two sources side by side, browse a session timeline or inspect a workspace job.
 - **[Connect more agents](#other-agents).** Run `agentmemory connect` with `t3code`, `muse-code` or `lumo`. The Lumo installer leaves malformed server maps untouched, even with `--force`.
 - **Incremental summaries.** Resume a session or compact its context without sending the whole history back to the model. If earlier observations are unchanged, only new ones need summarizing.
-- **[Restore Git snapshots](docs/reliability/state-storage.md#git-snapshots).** The new `replace` mode saves an undo snapshot first. Project and global slots you delete during the restore stay deleted.
+- **[Restore Git snapshots](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#git-snapshots).** The new `replace` mode preserves slot deletions throughout the restore, including while it saves the undo snapshot.
 - **[Build large knowledge graphs](#knowledge-graph).** The viewer continues the build in batches and skips observations already in the graph. API clients can resume with the returned `cursor`.
 - **Search shared screenshots.** Find the same screenshot across sessions. Forgetting one capture leaves the others searchable.
 
