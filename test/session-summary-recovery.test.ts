@@ -80,11 +80,11 @@ function rig(model = provider(), kv = store()) {
     ]);
   });
   const call = (id: string, input: any) => handlers.get(id)!(input);
-  const start = (agentId?: string) => call("api::session::start", { headers: {}, body: {
-    sessionId: "summary-session", project: "summary-project", cwd: "/fixture", agentId,
+  const start = (options: { agentId?: string; project?: string; cwd?: string } = {}) => call("api::session::start", { headers: {}, body: {
+    sessionId: "summary-session", project: "summary-project", cwd: "/fixture", ...options,
   } });
-  const observe = (eventId: string, text: string, sessionId = "summary-session") => call("api::observe", { headers: {}, body: {
-    sessionId, eventId, project: "summary-project", cwd: "/fixture", hookType: "post_tool_use",
+  const observe = (eventId: string, text: string, sessionId = "summary-session", cwd = "/fixture") => call("api::observe", { headers: {}, body: {
+    sessionId, eventId, project: "summary-project", cwd, hookType: "post_tool_use",
     timestamp: new Date().toISOString(), data: { tool_name: "Read", tool_output: text },
   } });
   const sessions = () => call("api::sessions", { headers: {}, query_params: { agentId: "*" } });
@@ -103,35 +103,45 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe("session summary recovery", () => {
-  it("reuses covered observations across repeated starts while keeping the session recent", async () => {
+  it.each([
+    { cwd: "/fixture", agentId: undefined },
+    { cwd: "/fixture/src", agentId: "agent-a" },
+  ])("reuses covered observations across repeated starts in $cwd while keeping the session recent", async ({ cwd, agentId }) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const r = rig();
     const sessionId = "summary-session";
     const summarize = () => r.call("mem::summarize", { sessionId });
     const model = vi.mocked(r.model.summarize);
     try {
-      const original = (await r.start()).body.session.startedAt;
+      const original = (await r.start({ agentId })).body.session.startedAt;
       await r.observe("resume-event-0001", "Original investigation");
       expect(await summarize()).toMatchObject({ success: true });
       model.mockClear();
 
       vi.setSystemTime(Date.now() + 60_000);
-      await r.start();
+      const active = (await r.start({ agentId, cwd })).body.session;
+      expect(active).toMatchObject({ cwd, startedAt: new Date().toISOString() });
       expect(await summarize()).toMatchObject({ success: true, unchanged: true });
       expect(model).not.toHaveBeenCalled();
 
       await r.call("test::close-session", { sessionId });
       vi.setSystemTime(Date.now() + 86_400_000);
-      const resumed = (await r.start()).body.session;
+      const resumed = (await r.start({ agentId, cwd })).body.session;
       expect(resumed).toMatchObject({
-        status: "active", startedAt: new Date().toISOString(), firstStartedAt: original, observationCount: 1,
+        status: "active", cwd, startedAt: new Date().toISOString(), firstStartedAt: original, observationCount: 1,
       });
       expect(resumed.endedAt).toBeUndefined();
-      await r.observe("resume-event-0002", "Verified conclusion");
+      await r.observe("resume-event-0002", "Verified conclusion", sessionId, cwd);
       expect(await summarize()).toMatchObject({ success: true, incremental: true, summary: { observationCount: 2 } });
       expect(model).toHaveBeenCalledTimes(2);
       expect(model.mock.calls[0][1]).toContain("Verified conclusion");
       expect(model.mock.calls[0][1]).not.toContain("Original investigation");
+
+      vi.setSystemTime(Date.now() + 60_000);
+      const returned = (await r.start({ agentId })).body.session;
+      expect(returned).toMatchObject({ cwd: "/fixture", startedAt: new Date().toISOString() });
+      expect(await summarize()).toMatchObject({ success: true, unchanged: true });
+      expect(model).toHaveBeenCalledTimes(2);
 
       const [first] = await r.kv.list(KV.observations(sessionId));
       await r.kv.set(KV.observations(sessionId), first.id, { ...first, narrative: "Corrected investigation" });
@@ -140,18 +150,21 @@ describe("session summary recovery", () => {
     } finally { r.close(); }
   });
 
-  it("drops previous coverage when a session ID switches agents and back", async () => {
+  it.each([
+    { agentId: "agent-b" },
+    { agentId: "agent-a", project: "other-project" },
+  ])("drops previous coverage when a session ID switches to %o and back", async (other) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const r = rig();
     const summarize = () => r.call("mem::summarize", { sessionId: "summary-session" });
     try {
-      await r.start("agent-a");
+      await r.start({ agentId: "agent-a" });
       await r.observe("agent-event-0001", "Original investigation");
       expect(await summarize()).toMatchObject({ success: true });
       vi.setSystemTime(Date.now() + 60_000);
-      await r.start("agent-b");
+      await r.start(other);
       vi.setSystemTime(Date.now() + 60_000);
-      await r.start("agent-a");
+      await r.start({ agentId: "agent-a" });
       expect(await summarize()).toMatchObject({ success: true, incremental: false });
     } finally { r.close(); }
   });
