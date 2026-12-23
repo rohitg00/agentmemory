@@ -1,4 +1,4 @@
-import { ATTACHMENT, WRAPPER, withoutEditorNotes } from "../capture/editor-notes.js";
+import { ATTACHMENT, NOTE_START, WRAPPER, withoutEditorNotes } from "../capture/editor-notes.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { logger } from "../logger.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -216,7 +216,7 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const sent = withoutHost(prompt);
   // A long note that an editor puts in front must not push the paste out of what is kept.
-  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || excerpt(sent);
+  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || excerpt(sent.replace(NOTE_START, "$1"));
   const isTyped = Boolean(promptPreview(prompt));
   const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
@@ -297,12 +297,13 @@ function agentTitle(observation: StoredObservation): string | undefined {
 // Every text that a session can have taken from an observation. Older versions kept the first prompt with its tags.
 function wordsOf(observation: StoredObservation): (string | undefined)[] {
   const prompt = storedPrompt(observation);
-  return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? "")];
+  const withoutMarks = prompt?.replace(ATTACHMENT, " ").replace(WRAPPER, " ");
+  return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? ""), excerpt(withoutMarks ?? "")];
 }
 
-// How a prompt starts, with its tags, without what tools put in front of the notes of an editor and without any of them.
+// How a prompt starts, with its tags and without them.
 function startsOf(prompt: string): string[] {
-  return [excerpt(prompt), excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
+  return [excerpt(prompt), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
 }
 
 // Whether a first prompt is the prompt of an observation, also when the two were not kept in the same way: 0.9.30 could leave a
