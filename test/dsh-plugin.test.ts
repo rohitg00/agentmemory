@@ -305,6 +305,7 @@ describe("bundled DSH plugin", () => {
     h.listeners.get("session/disposed")!(h.session);
     await h.stop();
     expect(requests.map(r => r.path)).toEqual(["/session/start", "/observe", "/observe", "/observe", "/session/end"]);
+    for (const { body } of requests) expect(body).toMatchObject({ sessionId: h.session.id, agentId: "dsh", project: "dsh-test" });
     expect(observations()).toMatchObject([
       { hookType: "prompt_submit", project: "dsh-test", cwd: home, sessionId: h.session.id, data: { prompt: "remember this" } },
       { hookType: "post_tool_use", data: { tool_name: "read", tool_input: '{"path":"a.ts"}', tool_output: "contents" } },
@@ -313,6 +314,49 @@ describe("bundled DSH plugin", () => {
     expect(observations()[0].eventId).not.toBe(observations()[1].eventId);
     h.emit("user/message", 5, { content: "late event" });
     expect(requests).toHaveLength(5);
+  });
+
+  it("discards pending and later writes for a conflicting ID while a new session captures normally", async () => {
+    const h = harness();
+    const other = { ...h.session, id: "new-session" };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    reply = async (path, body) => {
+      if (path === "/session/start" && body.sessionId === h.session.id) {
+        await pending;
+        return Response.json({}, { status: 409 });
+      }
+      return Response.json({ context: "scoped context" });
+    };
+    h.emit("user/message", 1, { content: "queued before conflict" });
+    const step = h.step();
+    h.emit("user/message", 1, { content: "valid prompt" }, other);
+    try {
+      await vi.waitFor(() => expect(observations()).toHaveLength(1));
+    } finally { release(); }
+    expect((await step).messages[1].content[0].text).toContain("scoped context");
+    h.emit("user/message", 2, { content: "after conflict" });
+    h.listeners.get("session/disposed")!(h.session);
+    await h.stop();
+    const paths = (id: string) => requests.filter(r => r.body.sessionId === id).map(r => r.path);
+    expect(paths(h.session.id)).toEqual(["/session/start", "/context"]);
+    expect(paths(other.id)).toEqual(["/session/start", "/observe", "/session/end"]);
+    expect(nativeSpool(url)).toMatchObject({ records: 0, retained: 0 });
+  });
+
+  it("skips shutdown writes and defers offline replay for a conflicting session", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      reply = async path => Response.json({}, { status: path === "/session/start" ? 409 : 200 });
+      const h = harness();
+      h.emit("user/message", 1, { content: "pending" });
+      await h.step();
+      appendSpool(url, "earlier", { sessionId: h.session.id }, "offline", { dir: endpointSpoolDir(url) });
+      await vi.advanceTimersByTimeAsync(10_000);
+      await h.stop();
+      expect(requests.map(r => r.path)).toEqual(["/session/start", "/context"]);
+      expect(nativeSpool(url)).toMatchObject({ records: 1, retained: 0 });
+    } finally { vi.useRealTimers(); }
   });
 
   it("handles interleaved sessions and matches out-of-order tool results by call ID", async () => {
@@ -649,6 +693,7 @@ describe("bundled DSH plugin", () => {
     await h.stop();
     const original = observations();
     expect(nativeSpool(url).records).toBe(2);
+    expect(original[0]).toMatchObject({ agentId: "dsh", project: "dsh-test" });
     expect(readFileSync(nativeSpool(url).path, "utf8")).not.toContain("hidden");
     reply = async () => Response.json({}, { status: 201 });
     const recovered = harness();

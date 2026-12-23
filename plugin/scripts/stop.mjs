@@ -46,6 +46,24 @@ function hookCwd(data) {
 	return sessionStartDir();
 }
 //#endregion
+//#region src/hooks/_endpoint.ts
+const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+function filled(value) {
+	const trimmed = value?.trim();
+	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
+	return value;
+}
+function hookSetting(name, env = process.env) {
+	const optionKey = `${OPTION_PREFIX}${name}`;
+	const option = filled(env[optionKey])?.trim();
+	if (option) return option;
+	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
+	return filled(env[name]);
+}
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
+//#endregion
 //#region src/hooks/stop.ts
 function isSdkChildContext(payload) {
 	if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -81,15 +99,16 @@ async function main() {
 	if (!data || typeof data !== "object") return;
 	if (isSdkChildContext(data)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
+	const cwd = hookCwd(data) || process.cwd();
+	const project = resolveProject(cwd);
 	const reply = data.last_assistant_message;
 	if (typeof reply === "string" && reply.trim()) {
 		const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-		const cwd = hookCwd(data) || process.cwd();
 		const bounded = boundReply(reply);
 		await captureObservation(withEventId({
 			hookType: "stop",
 			sessionId,
-			project: resolveProject(cwd),
+			project,
 			cwd,
 			timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 			data: {
@@ -107,6 +126,8 @@ async function main() {
 		headers: authHeaders(),
 		body: JSON.stringify({
 			sessionId,
+			project,
+			agentId: hookAgentId(),
 			final: false
 		}),
 		signal: AbortSignal.timeout(5e3)

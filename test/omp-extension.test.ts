@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import agentmemoryExtension from "../integrations/omp/index.ts";
-import { spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, spoolSummary } from "../src/capture/spool.js";
 import { resolveSecret } from "../integrations/omp/security.ts";
 
 // The host dispatches heterogeneous event/tool signatures; this test double
@@ -28,6 +28,12 @@ function extension() {
   return { handlers, tools, ctx };
 }
 
+function sessionRequests() {
+  return vi.mocked(fetch).mock.calls
+    .filter(([url]) => /\/(observe|session\/(start|end))$/.test(String(url)))
+    .map(([url, options]) => ({ path: String(url).split("/agentmemory/")[1], body: JSON.parse(options!.body as string) }));
+}
+
 describe("omp extension", () => {
   let fixtureHome: string;
   beforeEach(() => {
@@ -38,6 +44,7 @@ describe("omp extension", () => {
     vi.stubEnv("AGENTMEMORY_URL", "http://127.0.0.1:43392");
     vi.stubEnv("AGENTMEMORY_SECRET", "");
     vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "");
+    vi.stubEnv("AGENT_ID", "");
     vi.stubEnv("AGENTMEMORY_CREDENTIAL_MODE", "");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "healthy", results: [] }))));
   });
@@ -87,6 +94,42 @@ describe("omp extension", () => {
     handlers.get("tool_result")!(result);
     const posts = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("observe")).map(([,options]) => JSON.parse(options!.body as string));
     expect(posts.map(post => post.sessionId)).toEqual(["first", "second"]);
+    for (const { body } of sessionRequests()) expect(body).not.toHaveProperty("agentId");
+  });
+
+  it("keeps a rejected session out of live capture, offline replay and finalization across a switch", async () => {
+    vi.stubEnv("AGENT_ID", " agent-a ");
+    const url = process.env.AGENTMEMORY_URL!;
+    appendSpool(url, "blocked", { sessionId: "first", project: "project-alpha", agentId: "agent-a" }, "offline");
+    const other = { sessionId: "other", project: "other-project", agentId: "other-agent" };
+    appendSpool(url, "allowed", other, "offline");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (String(url).endsWith("session/start") && JSON.parse(options!.body as string).sessionId === "first") {
+        await pending;
+        return Response.json({}, { status: 409 });
+      }
+      return Response.json({ status: "healthy" });
+    });
+    const { handlers, ctx } = extension();
+    const start = handlers.get("session_start")!({}, ctx);
+    handlers.get("auto_retry_start")!({});
+    release();
+    await start;
+    await handlers.get("before_agent_start")!({ prompt: "blocked prompt", systemPrompt: [] }, ctx);
+    ctx.sessionManager.getSessionId = () => "second";
+    ctx.cwd = "/workspace/project-beta";
+    await handlers.get("session_switch")!({ reason: "new" }, ctx);
+    handlers.get("auto_retry_end")!({});
+    await handlers.get("session_shutdown")!({});
+    const requests = sessionRequests();
+    expect(requests.filter(r => r.body.sessionId === "first").map(r => r.path)).toEqual(["session/start"]);
+    expect(requests.find(r => r.body.sessionId === "other")?.body).toMatchObject(other);
+    expect(spoolSummary(url).records).toBe(1);
+    const second = requests.filter(r => r.body.sessionId === "second");
+    expect(second.map(r => r.path)).toEqual(["session/start", "observe", "session/end"]);
+    for (const { body } of second) expect(body).toMatchObject({ project: "project-beta", agentId: "agent-a" });
   });
 
   it("awaits finalization before shutdown returns without starting long consolidation jobs", async () => {
@@ -266,6 +309,7 @@ describe("omp extension", () => {
     expect(Date.now() - started).toBeLessThan(1900);
   });
   it("captures prompts, failed tools and final replies while the daemon is offline", async () => {
+    vi.stubEnv("AGENT_ID", "offline-agent");
     vi.mocked(fetch).mockRejectedValue(new Error("offline"));
     const { handlers, ctx } = extension();
     await handlers.get("session_start")!({}, ctx);
@@ -274,6 +318,7 @@ describe("omp extension", () => {
     handlers.get("agent_end")!({ messages: [{ role: "assistant", content: "offline reply" }] });
     await handlers.get("session_shutdown")!({});
     expect(spoolSummary(process.env.AGENTMEMORY_URL!).records).toBe(3);
+    for (const { body } of sessionRequests()) expect(body).toMatchObject({ project: "project-alpha", agentId: "offline-agent" });
   });
 
   it("filters memory tools and configured exclusions without changing model-visible results", async () => {

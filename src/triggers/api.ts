@@ -71,6 +71,7 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
 import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
@@ -1273,10 +1274,7 @@ export function registerApiTriggers(
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
-        // Observations and summaries are keyed by session ID alone.
-        const projectChanged = existing?.project && existing.project !== project;
-        const agentChanged = existing?.agentId && existing.agentId !== agentId;
-        if ((projectChanged || agentChanged) && getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") return null;
+        if (sessionOwnerConflict(existing, project, agentId)) return null;
         const resumed = existing?.id === sessionId && existing.project === project &&
           existing.cwd === cwd && existing.agentId === agentId;
         const merged: Session = {
@@ -1297,7 +1295,7 @@ export function registerApiTriggers(
         return merged;
       });
       if (!session) {
-        return { status_code: 409, body: { error: "Session ID belongs to another project or agent. Use a new session ID." } };
+        return { status_code: 409, body: { error: SESSION_OWNER_ERROR } };
       }
       await addSessionToProjectIndex(kv, project, {
         id: sessionId,
@@ -1334,7 +1332,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::session::end",
-    async (req: HttpRequest<{ sessionId: string; final?: boolean }>): Promise<Response> => {
+    async (req: HttpRequest<{ sessionId: string; project?: string; agentId?: string; final?: boolean }>): Promise<Response> => {
       const body = req.body as Record<string, unknown> | undefined;
       const sessionId = asNonEmptyString(body?.sessionId);
       if (!sessionId) {
@@ -1343,11 +1341,14 @@ export function registerApiTriggers(
           body: { error: "sessionId is required and must be a non-empty string" },
         };
       }
-      if (body?.final === false && getFinalizeIdleMs() > 0) {
-        const deferResult = await withKeyedLock(`obs:${sessionId}`, async () => {
-          const session = await kv.get<Session>(KV.sessions, sessionId);
-          if (!session || session.id !== sessionId) return "not_found" as const;
-          if (session.status === "completed") return "already_completed" as const;
+      const project = asNonEmptyString(body?.project) ?? undefined;
+      const agentId = asNonEmptyString(body?.agentId) ?? undefined;
+      const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
+        const session = await kv.get<Session>(KV.sessions, sessionId);
+        if (!session || session.id !== sessionId) return "not_found" as const;
+        if (sessionOwnerConflict(session, project, agentId)) return "conflict" as const;
+        if (session.status === "completed") return "already_completed" as const;
+        if (body?.final === false && getFinalizeIdleMs() > 0) {
           const updates: Array<{ type: "set" | "remove"; path: string; value?: unknown }> = [
             { type: "set", path: "updatedAt", value: new Date().toISOString() },
           ];
@@ -1357,13 +1358,18 @@ export function registerApiTriggers(
           }
           await kv.update(KV.sessions, sessionId, updates);
           return "deferred" as const;
-        });
-        if (deferResult !== "deferred") {
-          return {
-            status_code: 200,
-            body: { success: true, ended: false, reason: deferResult },
-          };
         }
+        await requestSummaryRefresh(kv, sessionId);
+        await kv.update(KV.sessions, sessionId, [
+          { type: "set", path: "endedAt", value: new Date().toISOString() },
+          { type: "set", path: "status", value: "completed" },
+        ]);
+        return "ended" as const;
+      });
+      if (endResult === "conflict") {
+        return { status_code: 409, body: { error: SESSION_OWNER_ERROR } };
+      }
+      if (endResult === "deferred") {
         const finalizeAt = await scheduleSessionFinalize(kv, sessionId);
         return {
           status_code: 200,
@@ -1375,18 +1381,6 @@ export function registerApiTriggers(
           },
         };
       }
-      const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
-        const session = await kv.get<Session>(KV.sessions, sessionId);
-        if (!session || session.id !== sessionId) return "not_found" as const;
-        if (session.status === "completed") return "already_completed" as const;
-
-        await requestSummaryRefresh(kv, sessionId);
-        await kv.update(KV.sessions, sessionId, [
-          { type: "set", path: "endedAt", value: new Date().toISOString() },
-          { type: "set", path: "status", value: "completed" },
-        ]);
-        return "ended" as const;
-      });
       if (endResult !== "ended") {
         return {
           status_code: 200,

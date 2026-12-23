@@ -421,7 +421,7 @@ const plugin = {
       if (!identity) return task;
       const aliases = [ctx?.sessionId, ctx?.sessionKey, event?.sessionId, event?.sessionKey]
         .filter((value) => typeof value === "string" && value.trim()).map((value) => value.trim());
-      sessionAliases.set(identity.sessionId, { aliases, nativeAgent: nativeAgent(event, ctx) });
+      sessionAliases.set(identity.sessionId, { aliases, nativeAgent: nativeAgent(event, ctx), identity });
       if (sessionAliases.size > 1024) {
         const idle = [...sessionAliases.keys()].find((id) => id !== identity.sessionId && !captures.has(id));
         if (idle) sessionAliases.delete(idle);
@@ -442,9 +442,12 @@ const plugin = {
       const matching = [...sessionAliases].filter(([, value]) =>
         (!agent || value.nativeAgent === agent) && candidates.some((id) => value.aliases.includes(id)));
       if (matching.length !== 1) return;
-      const sessionId = matching[0][0];
+      const [sessionId, { identity }] = matching[0];
       await Promise.allSettled([...(captures.get(sessionId) || [])]);
-      const result = await client.postJson("/agentmemory/session/end", { sessionId, final: true });
+      if (!startedSessions.has(JSON.stringify(identity))) return;
+      const result = await client.postJson("/agentmemory/session/end", {
+        sessionId, project: identity.project, agentId: identity.agentId, final: true,
+      });
       if (result) {
         sessionAliases.delete(sessionId);
         for (const key of startedSessions.keys()) {

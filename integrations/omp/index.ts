@@ -163,18 +163,30 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   let lastHealthOk = false;
   let cachedContext: string | undefined;
 
+  const agentId = process.env["AGENT_ID"]?.trim().slice(0, 128) || undefined;
+  const opening = new Map<string, Promise<void>>();
+  const conflicts = new Set<string>();
   const fileStash = new Set<string>();
-  const capture = createCapture(getBaseUrl(), body => requestAgentMemory("observe", { body, timeoutMs: 500 }));
+  const capture = createCapture(getBaseUrl(), body => requestAgentMemory("observe", { body, timeoutMs: 500 }), async body => {
+    if (typeof body.sessionId !== "string") return true;
+    const ready = opening.get(body.sessionId);
+    if (ready) await ready;
+    return !conflicts.has(body.sessionId);
+  });
   let turnId = generateId("turn");
   const seenEvents = new Set<string>();
 
   function observe(hookType: string, data: Record<string, unknown>, host: Record<string, unknown> = { eventId: generateId("event") }) {
+    if (conflicts.has(sessionId)) return;
     const eventId = deriveEventId(hookType, sessionId, host, data);
     if (seenEvents.has(eventId)) return;
     if (seenEvents.size >= 1000) seenEvents.delete(seenEvents.values().next().value!);
     seenEvents.add(eventId);
-    capture.enqueue({ eventId, hookType, sessionId, project: currentProject, cwd: currentCwd,
-      timestamp: new Date().toISOString(), data: cleanCapture(data) });
+    const body = { eventId, hookType, sessionId, project: currentProject, agentId, cwd: currentCwd,
+      timestamp: new Date().toISOString(), data: cleanCapture(data) };
+    const ready = opening.get(sessionId);
+    if (ready) void ready.then(() => { if (!conflicts.has(body.sessionId)) capture.enqueue(body); });
+    else capture.enqueue(body);
   }
 
   async function getHealth() {
@@ -185,6 +197,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     const health = await getHealth();
     lastHealthOk = !!health && ["ok", "healthy", "degraded"].includes(health.status || health.health?.status || "");
     ctx.ui.setStatus("agentmemory", lastHealthOk ? "🧠 agentmemory" : "🧠 agentmemory off");
+    return lastHealthOk;
   }
 
   const FILE_TOOL_NAMES = new Set(["read", "write", "edit", "glob", "grep"]);
@@ -316,15 +329,21 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     lastPrompt = "";
     cachedContext = undefined;
     seenEvents.clear();
-    capture.start();
     fileStash.clear();
-    await refreshStatus(ctx);
-    if (lastHealthOk) {
-      await callAgentMemory("session/start", {
-        body: { sessionId, project: currentProject, cwd: currentCwd },
-        timeoutMs: 2000,
-      });
-    }
+    const body = { sessionId, project: currentProject, cwd: currentCwd, agentId, contextScope: "default" };
+    const existing = opening.get(sessionId);
+    if (existing) return existing;
+    const ready = refreshStatus(ctx).then(async healthy => {
+      if (!healthy || conflicts.has(body.sessionId)) return;
+      const result = await requestAgentMemory("session/start", { body, timeoutMs: 2000 });
+      if (result.status === 409) {
+        conflicts.add(body.sessionId);
+        ctx.ui.notify("AgentMemory paused capture because this session ID is already in use. Start a new session to resume capture.", "warning");
+      }
+    }).finally(() => opening.delete(body.sessionId));
+    opening.set(sessionId, ready);
+    capture.start();
+    await ready;
   }
   pi.on("session_start", startSession);
   pi.on("session_switch", async (event, ctx) => {
@@ -459,20 +478,20 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
 
   // The host allows two seconds for shutdown; summary refresh runs on the server.
   async function endSession() {
-    const endingSession = sessionId;
+    const body = { sessionId, project: currentProject, agentId };
+    const ready = opening.get(sessionId);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        capture.flush(),
+        ready ? ready.then(() => capture.flush()) : capture.flush(),
         new Promise<void>((resolve) => { timer = setTimeout(resolve, 700); }),
       ]);
     } finally {
       clearTimeout(timer);
     }
-    await callAgentMemory("session/end", {
-      body: { sessionId: endingSession },
-      timeoutMs: 1000,
-    });
+    if (opening.has(body.sessionId) || conflicts.has(body.sessionId)) return;
+    const result = await requestAgentMemory("session/end", { body, timeoutMs: 1000 });
+    if (result.status === 409) conflicts.add(body.sessionId);
   }
   pi.on("session_shutdown", async () => { await endSession(); capture.stop(); });
 

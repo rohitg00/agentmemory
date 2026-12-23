@@ -87,9 +87,10 @@ describe("session context scope", () => {
     { daemon: "", project, agentId: "operator" },
     { daemon: "operator", project, agentId: undefined },
     { daemon: "", project, agentId: undefined },
-  ])("rejects conflicting isolated starts for $project/$agentId with daemon '$daemon'", async (input) => {
+  ])("rejects conflicting isolated starts and ends for $project/$agentId with daemon '$daemon'", async (input) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(timestamp));
+    vi.stubEnv("AGENTMEMORY_FINALIZE_IDLE_MS", "60000");
     vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
     vi.stubEnv("AGENT_ID", input.daemon);
     const { kv, sdk, call } = await fixture();
@@ -103,9 +104,31 @@ describe("session context scope", () => {
       vi.setSystemTime(Date.parse(timestamp) + offset);
       expect(await sdk.trigger("api::session::start", { body })).toMatchObject({ status_code: 409 });
     }
-    expect(trigger).toHaveBeenCalledTimes(2);
+    for (const final of [false, true]) {
+      expect(await sdk.trigger("api::session::end", { body: { ...body, final } })).toMatchObject({ status_code: 409 });
+    }
+    expect(trigger).toHaveBeenCalledTimes(4);
     expect(kv.store).toEqual(before);
     expect(await call("api::context", { ...current, agentId: "dsh" })).toEqual(["history-dsh"]);
+  });
+
+  it.each([
+    { mode: "isolated", daemon: "operator", fields: { project, agentId: "dsh" } },
+    { mode: "isolated", daemon: "dsh", fields: {} },
+    { mode: "shared", daemon: "", fields: { project: "beta", agentId: "operator" } },
+  ])("allows deferred and final ends in $mode mode with daemon '$daemon' and $fields", async ({ mode, daemon, fields }) => {
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", mode);
+    vi.stubEnv("AGENT_ID", daemon);
+    vi.stubEnv("AGENTMEMORY_FINALIZE_IDLE_MS", "60000");
+    const { sdk, kv } = await fixture();
+    const stopped = vi.fn();
+    sdk.registerFunction("event::session::stopped", stopped);
+    const end = (final: boolean) => sdk.trigger("api::session::end", { body: { sessionId: "dsh", ...fields, final } });
+    expect(await end(false)).toMatchObject({ status_code: 200, body: { reason: "deferred" } });
+    expect(stopped).not.toHaveBeenCalled();
+    expect(await end(true)).toMatchObject({ status_code: 200, body: { ended: true } });
+    expect(await kv.get(KV.sessions, "dsh")).toMatchObject({ status: "completed", project, agentId: "dsh" });
+    expect(stopped).toHaveBeenCalledTimes(1);
   });
 
   it("accepts a late agent tag and a directory move within the same isolated project", async () => {

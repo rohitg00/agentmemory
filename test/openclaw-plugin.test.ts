@@ -250,6 +250,8 @@ describe("OpenClaw session finalization", () => {
       expect(paths).not.toContain("session/end");
       release(); await Promise.all([capturing, ending]);
       expect(paths).toEqual(["session/start", "observe", "session/end"]);
+      const { sessionId, project, agentId } = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+      expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ sessionId, project, agentId, final: true });
       await capture(event, { sessionId: "s", workspaceDir: "/project" });
       expect(paths.filter((path) => path === "session/start")).toHaveLength(2);
     } finally { release(); fetchMock.mockRestore(); }
