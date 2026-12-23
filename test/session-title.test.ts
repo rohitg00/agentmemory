@@ -50,6 +50,10 @@ describe("a title from a prompt", () => {
       expect(nextFirstPrompt({}, `${note}\nfix the login redirect`, "2026-12-19T10:00:00.000Z")?.firstPrompt, note).toBe("fix the login redirect");
       expect(promptPreview(note), note).toBe("");
     }
+    for (const prompt of [`[Image #1] ${browser}\n${file}\nfix the login redirect`, `<user_query>\n${browser}\nfix the login redirect\n</user_query>`]) {
+      expect(title(prompt), prompt).toBe("fix the login redirect");
+      expect(nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z")?.firstPrompt, prompt).toBe("fix the login redirect");
+    }
     expect(title(browser.slice(0, 60))).toBeUndefined();
     const mention = "why is browser_instruction part of my prompt?";
     expect(title(mention)).toBe(mention);
@@ -61,10 +65,17 @@ describe("a title from a prompt", () => {
       const question = `What does <${tag}> do in Claude Code?`;
       const note = `<${tag}>A note of the editor.</${tag}>`;
       const log = `<pasted_content id="a1">\nline 1: <${tag}>\n</pasted_content id="a1">`;
-      for (const [prompt, own] of [[question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"]]) {
+      const opening = `<${tag}> shows up in my requests, why?`;
+      for (const [prompt, own] of [
+        [question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"],
+        [opening, opening], [`${note}\n${opening}`, opening], [`${log}\n${opening}`, opening],
+      ]) {
         expect(title(prompt), prompt).toBe(own);
-        expect(nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z")?.firstPrompt, prompt).toBe(own);
         expect(promptPreview(prompt), prompt).toBe(own);
+        const kept = nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z");
+        expect(kept?.firstPrompt, prompt).toBe(own);
+        // A later prompt does not take its place.
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), prompt).toBeNull();
       }
     }
   });
@@ -688,9 +699,11 @@ describe("a session after one of its observations is forgotten", () => {
 
   it("shows nothing of a first prompt that was kept with other tags than its observation", async () => {
     const note = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
-    const kv = await store({ s1: [prompt(`[Image #1] ${note}\ncall Ada on 555-0100`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${note} call Ada on 555-0100` });
-    await forget(kv, at(0));
-    expect(JSON.stringify(await read(kv))).not.toContain("Ada");
+    for (const text of ["call Ada on 555-0100", '<pasted_content id="a1">call Ada on 555-0100</pasted_content id="a1">']) {
+      const kv = await store({ s1: [prompt(`[Image #1] ${note}\n${text}`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${note} ${text}` });
+      await forget(kv, at(0));
+      expect(JSON.stringify(await read(kv)), text).not.toContain("Ada");
+    }
   });
 
   it("loses a title that an earlier version made from the forgotten first prompt in another way", async () => {

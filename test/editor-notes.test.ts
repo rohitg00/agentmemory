@@ -41,6 +41,9 @@ describe("a prompt behind a long note of an editor", () => {
   it("stays as it is without a note in front or without words behind it", () => {
     const note = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
     for (const prompt of [request, `What does ${note} mean?`, note, note.slice(0, 40), ""]) expect(ownWordsFirst(prompt), prompt).toBe(prompt);
+    expect(ownWordsFirst(`[Image #1] ${note}\n${request}`)).toBe(`[Image #1] ${request}\n${note}`);
+    const opening = "<ide_selection> shows up in my requests, why?";
+    expect(ownWordsFirst(`${note}\n${opening}`)).toBe(`${opening}\n${note}`);
     expect(ownWordsFirst(`${note}\n<ide_selection>x</ide_selection>\n${request}`)).toBe(`${request}\n${note}\n<ide_selection>x</ide_selection>`);
   });
 });

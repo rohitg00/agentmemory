@@ -1,4 +1,4 @@
-import { withoutEditorNotes } from "../capture/editor-notes.js";
+import { ATTACHMENT, WRAPPER, withoutEditorNotes } from "../capture/editor-notes.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { logger } from "../logger.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -26,9 +26,6 @@ const HOST_REQUEST = /^([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$/;
 const HOST_NOTE_START = "<runtime_info>In case you're asked: you are running in T3 Code";
 const HOST_NOTE_END = "</runtime_info>";
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
-// "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
-const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
-const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 const CODE_BLOCK = /```[\s\S]*?(?:```|$)/g;
 const LINE_MARK = /^[\s#>*-]+/;
 const LINK = /\bhttps?:\/\/[^\s<>"'`]+/g;
