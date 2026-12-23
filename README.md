@@ -633,7 +633,7 @@ claude plugin list
 
 Check that `agentmemory@agentmemory` is enabled, then start a new Claude Code session or run `/reload-plugins`. The plugin registers 12 hooks, 18 skills and a bundled stdio MCP bridge that lists the running daemon's enabled tools. See the [plugin guide](plugin/README.md) for updates and data handling.
 
-For a local server, leave both plugin settings empty. The hooks and bridge check `AGENTMEMORY_URL` in the host environment, then a loopback URL in `~/.agentmemory/.env`, then `http://localhost:3111`. For a remote server, run `/plugin configure agentmemory@agentmemory` in Claude Code and enter its HTTPS URL and secret.
+For the default local server, leave both plugin settings empty and set `AGENTMEMORY_URL=http://localhost:3111` in the environment that starts Claude Code, or remove any remote URL from `~/.agentmemory/.env`. If only that file supplies a remote HTTPS URL, the MCP bridge rejects it but hooks can send events there without credentials. For remote access, run `/plugin configure agentmemory@agentmemory` and enter the HTTPS URL and secret.
 
 #### Claude Code without the plugin install (MCP-standalone path)
 

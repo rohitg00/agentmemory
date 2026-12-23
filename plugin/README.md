@@ -26,7 +26,9 @@ claude plugin list
 
 Check that `agentmemory@agentmemory` is enabled. Start a new Claude Code session or run `/reload-plugins` in an existing session.
 
-The server URL and secret are optional for a local server. With the URL empty, the plugin checks `AGENTMEMORY_URL` in the host environment, then a loopback URL in `~/.agentmemory/.env`, then `http://localhost:3111`. For a remote server, run `/plugin configure agentmemory@agentmemory` in Claude Code and enter its HTTPS URL and secret. Claude Code keeps the secret in your system keychain or, if unavailable, in `~/.claude/.credentials.json`, a file readable only by your user. The plugin refuses remote HTTP connections.
+For the default local server, leave both plugin settings empty. Set `AGENTMEMORY_URL=http://localhost:3111` in the environment that starts Claude Code, or remove any remote URL from `~/.agentmemory/.env`. If only that file supplies a remote HTTPS URL, the MCP bridge rejects it but hooks can send events there without credentials.
+
+For a remote server, run `/plugin configure agentmemory@agentmemory` in Claude Code and enter its HTTPS URL and secret. Claude Code keeps the secret in your system keychain or, if unavailable, in `~/.claude/.credentials.json`, a file readable only by your user. The plugin refuses remote HTTP connections.
 
 ## Update
 
