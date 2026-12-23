@@ -108,6 +108,12 @@ const COMPOSE_RESERVED_ENV = new Set([
   "III_WORKER_NAME",
 ]);
 
+// The worker cannot tell env file values from shell values, so a file line in
+// the other case must not reach it.
+function shellOverridesProxy(key: string, shell: NodeJS.ProcessEnv = {}): boolean {
+  return /^(https?|no)_proxy$/i.test(key) && (shell[key.toLowerCase()] ?? shell[key.toUpperCase()]) !== undefined;
+}
+
 function stateSaveInterval(value: string | undefined): number {
   if (value === undefined || value.trim() === "") return getStateSaveIntervalMs();
   if (!/^\d+$/.test(value.trim())) throw new Error("AGENTMEMORY_STATE_SAVE_INTERVAL_MS must be an integer between 100 and 3600000.");
@@ -483,7 +489,7 @@ export function writeWorkerCompose(options: ComposeProjectOptions): { file: stri
     const filteredPath = join(paths.directory, ".agentmemory-filtered.env");
     const entries = readFileSync(options.envFile, "utf8").split(/\r?\n/).filter((line) => {
       const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/);
-      return !match || !COMPOSE_RESERVED_ENV.has(match[1]!);
+      return !match || (!COMPOSE_RESERVED_ENV.has(match[1]!) && !shellOverridesProxy(match[1]!, options.workerEnvironmentOverrides));
     }).map(stripEnvInlineComment);
     writeFileSync(filteredPath, `${entries.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
     chmodSync(filteredPath, 0o600);

@@ -9,7 +9,7 @@ vi.mock("../src/config.js", () => ({
   isEnvFileValue: (key: string) => fileKeys.has(key),
 }));
 
-import { applyOutboundProxy } from "../src/outbound-proxy.js";
+import { applyOutboundProxy, fetchBypassingAppliedProxy } from "../src/outbound-proxy.js";
 
 const ENGINE = "ws://iii-engine:49134";
 const nativeSetter = (http as unknown as { setGlobalProxyFromEnv?: unknown }).setGlobalProxyFromEnv;
@@ -61,10 +61,17 @@ describe("applyOutboundProxy", () => {
     expect(warnings[0]).not.toContain("secret");
   });
 
+  it("warns on a Node too old to know NODE_USE_ENV_PROXY", () => {
+    env["HTTPS_PROXY"] = "http://proxy:8080";
+    env["NODE_USE_ENV_PROXY"] = "1";
+    applyOutboundProxy(ENGINE, { setProxy: null, nodeReadsProxyFlag: false, warn });
+    expect(warnings).toHaveLength(1);
+  });
+
   it("stays quiet on an older Node that already applies the proxy", () => {
     env["HTTPS_PROXY"] = "http://proxy:8080";
     env["NODE_USE_ENV_PROXY"] = "1";
-    applyOutboundProxy(ENGINE, { setProxy: null, warn });
+    applyOutboundProxy(ENGINE, { setProxy: null, nodeReadsProxyFlag: true, warn });
     expect(warnings).toEqual([]);
   });
 
@@ -102,9 +109,10 @@ describe("applyOutboundProxy", () => {
     env["HTTP_PROXY"] = "http://proxy:8080";
     env["OPENAI_BASE_URL"] = "http://127.0.0.2:11434/v1";
     env["ANTHROPIC_BASE_URL"] = "https://api.anthropic.com";
+    env["MINIMAX_BASE_URL"] = "http://0.0.0.0:8000";
     const setProxy = vi.fn();
     applyOutboundProxy("not a url", { setProxy, warn });
-    expect(setProxy.mock.calls[0][0].NO_PROXY).toBe("localhost,127.0.0.1,::1,[::1],127.0.0.2");
+    expect(setProxy.mock.calls[0][0].NO_PROXY).toBe("localhost,127.0.0.1,::1,[::1],127.0.0.2,0.0.0.0");
   });
 
   it("warns when only the NODE_USE_ENV_PROXY flag reached Node at startup", () => {
@@ -149,6 +157,60 @@ describe("applyOutboundProxy", () => {
       restore?.();
       proxy.close();
       local.close();
+    });
+
+    it("keeps mesh-style requests off the proxy it turned on", async () => {
+      restore = applyOutboundProxy(ENGINE, { warn });
+      await expect(fetchBypassingAppliedProxy("http://peer.invalid:8123/", {})).rejects.toThrow();
+      await expect(fetchBypassingAppliedProxy("https://peer.invalid/", {})).rejects.toThrow();
+      expect(tunnels).toEqual([]);
+    });
+
+    it("sends method, headers and body on the direct path and reads the reply", async () => {
+      restore = applyOutboundProxy(ENGINE, { warn });
+      local.removeAllListeners("request");
+      local.on("request", (req, res) => {
+        let body = "";
+        req.on("data", (chunk) => (body += chunk));
+        req.on("end", () => {
+          res.writeHead(201, { "content-type": "application/json" });
+          res.end(JSON.stringify({ method: req.method, auth: req.headers.authorization, body }));
+        });
+      });
+      const response = await fetchBypassingAppliedProxy(`http://127.0.0.1:${(local.address() as AddressInfo).port}/`, {
+        method: "POST",
+        headers: { Authorization: "Bearer t" },
+        body: "héllo",
+      });
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual({ method: "POST", auth: "Bearer t", body: "héllo" });
+    });
+
+    it.each([204, 205, 304, 600, 999])("settles on a peer that answers %i", async (status) => {
+      restore = applyOutboundProxy(ENGINE, { warn });
+      local.removeAllListeners("request");
+      local.on("request", (_req, res) => {
+        res.writeHead(status);
+        res.end();
+      });
+      const url = `http://127.0.0.1:${(local.address() as AddressInfo).port}/`;
+      const outcome = await fetchBypassingAppliedProxy(url, {}).then((response) => response.status, () => "rejected");
+      expect(outcome).toBe(status === 204 || status === 205 ? status : "rejected");
+    });
+
+    it("refuses redirects and honors the abort signal on the direct path", async () => {
+      restore = applyOutboundProxy(ENGINE, { warn });
+      const url = `http://127.0.0.1:${(local.address() as AddressInfo).port}/`;
+      local.removeAllListeners("request");
+      local.on("request", (_req, res) => {
+        res.writeHead(302, { location: "http://elsewhere.invalid/" });
+        res.end();
+      });
+      await expect(fetchBypassingAppliedProxy(url, { redirect: "error" })).rejects.toThrow("redirect");
+      local.removeAllListeners("request");
+      local.on("request", () => {});
+      await expect(fetchBypassingAppliedProxy(url, { signal: AbortSignal.timeout(100) })).rejects.toThrow();
+      local.closeAllConnections();
     });
 
     it("sends external requests to the proxy and local ones direct", async () => {

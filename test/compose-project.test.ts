@@ -58,6 +58,19 @@ describe("Worker Compose project", () => {
     expect(parse(text).containers.agentmemory.environment).toMatchObject(proxy);
   });
 
+  it("drops env file proxy lines that the shell overrides in either case", () => {
+    const envFile = join(root, ".env");
+    writeFileSync(envFile, "https_proxy=http://stale:8080\nno_proxy=stale.example\nHTTP_PROXY=http://file:8080\nOPENAI_MODEL=m\n");
+    writeWorkerCompose(options({
+      envFile,
+      workerEnvironmentOverrides: { HTTPS_PROXY: "http://shell:8080", NO_PROXY: "shell.example" },
+    }));
+    const filtered = readFileSync(join(root, "data", "compose", ".agentmemory-filtered.env"), "utf8");
+    expect(filtered).not.toContain("stale");
+    expect(filtered).toContain("HTTP_PROXY=http://file:8080");
+    expect(filtered).toContain("OPENAI_MODEL=m");
+  });
+
   it("adds VIEWER_ALLOWED_ORIGINS to the HTTP worker CORS allowlist", () => {
     const text = renderWorkerCompose(options({
       workerEnvironment: { VIEWER_ALLOWED_ORIGINS: "http://localhost:4173, https://App.example/,http://localhost:3511" },

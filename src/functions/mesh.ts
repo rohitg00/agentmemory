@@ -17,6 +17,7 @@ import type {
   GraphNode,
   GraphEdge,
 } from "../types.js";
+import { fetchBypassingAppliedProxy } from "../outbound-proxy.js";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
@@ -245,7 +246,7 @@ export function registerMeshFunction(
           if (direction === "push" || direction === "both") {
             const pushData = await collectSyncData(kv, scopes, peer.lastSyncAt, peer.syncFilter);
             try {
-              const response = await fetch(`${peer.url}/agentmemory/mesh/receive`, {
+              const response = await fetchBypassingAppliedProxy(`${peer.url}/agentmemory/mesh/receive`, {
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",
@@ -273,7 +274,7 @@ export function registerMeshFunction(
               let failed = false;
               let pages = 0;
               for (;;) {
-                const response = await fetch(
+                const response = await fetchBypassingAppliedProxy(
                   `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}&limit=${MESH_PULL_PAGE_LIMIT}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
                   {
                     headers: {
