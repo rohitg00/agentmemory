@@ -92,6 +92,22 @@ describe("omp extension", () => {
     for (const body of recalls) expect(body).toMatchObject({ agentId: "developer", contextScope: "default" });
   });
 
+  it("never sends a wildcard AGENT_ID as its identity", async () => {
+    vi.stubEnv("AGENT_ID", " * ");
+    const { handlers, tools, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    await tools.get("memory_save").execute("save", { content: "Use pnpm" });
+    await tools.get("memory_search").execute("search", { query: "package manager" });
+    await handlers.get("before_agent_start")!({ prompt: "package manager", systemPrompt: [] }, ctx);
+    await handlers.get("session_before_compact")!({});
+    await handlers.get("session_shutdown")!({});
+    const sent = vi.mocked(fetch).mock.calls.filter(([, options]) => options?.body)
+      .map(([url, options]) => [String(url).split("/agentmemory/")[1], JSON.parse(options!.body as string).agentId]);
+    expect(new Set(sent.map(([path]) => path))).toEqual(
+      new Set(["session/start", "remember", "smart-search", "observe", "context", "session/end"]));
+    expect(sent.filter(([, agentId]) => agentId !== undefined)).toEqual([]);
+  });
+
   it("leaves complete tool output available to the model", async () => {
     const { handlers } = extension();
     const messages = [{ role: "toolResult", content: [{ type: "text", text: "x".repeat(12000) + "important final lines" }] }];

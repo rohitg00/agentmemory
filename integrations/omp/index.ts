@@ -163,7 +163,9 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   let lastHealthOk = false;
   let cachedContext: string | undefined;
 
-  const agentId = process.env["AGENT_ID"]?.trim().slice(0, 128) || undefined;
+  const configuredAgent = process.env["AGENT_ID"]?.trim().slice(0, 128);
+  // The server reads "*" as every agent, so it cannot be this agent's identity.
+  const agentId = configuredAgent && configuredAgent !== "*" ? configuredAgent : undefined;
   const opening = new Map<string, Promise<void>>();
   const conflicts = new Set<string>();
   const fileStash = new Set<string>();
