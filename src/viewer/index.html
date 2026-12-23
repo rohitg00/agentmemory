@@ -6679,6 +6679,7 @@
     }
 
     function closeModal() {
+      state.sessions.pendingEnd = null;
       var overlay = document.getElementById('modal-overlay');
       var wasOpen = overlay.classList.contains('open');
       overlay.classList.remove('open');
@@ -7871,18 +7872,21 @@
     }
 
     function endSessionBody(id) {
-      var s = store.entities.session[id] || {};
+      var s = store.entities.session[id];
+      if (!s || s.status !== 'active' || state.sessions.selectedId !== id) return null;
       return { sessionId: id, project: s.project || undefined, agentId: s.agentId || undefined };
     }
 
     function openEndSessionModal(id) {
+      var body = endSessionBody(id);
+      if (!body) return;
+      state.sessions.pendingEnd = body;
       var s = store.entities.session[id];
-      if (!s) return;
       var llm = store.provider !== 'noop';
       openModal('<h3>End this session?</h3>' +
         '<p>Marks <b>' + esc(sessionDisplayName(s)) + '</b> (<code>' + esc(shortId(id, 22)) + '</code>) as completed and records the end time now. It does not stop the agent: if it keeps working, its observations are still recorded under this session id.</p>' +
         '<p>Ending runs the same wrap-up as the agent&rsquo;s own stop hook: ' + (llm ? 'an LLM summary of the session, knowledge-graph extraction and, when consolidation is on, crystals and lessons.' : 'with no LLM provider configured, the summary and graph extraction are skipped, so ending only changes the status.') + '</p>' +
-        '<p style="font-size:11px;">Same call from a terminal: <code>' + esc(curlPost('session/end', endSessionBody(id)).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>' +
+        '<p style="font-size:11px;overflow-wrap:anywhere;">Same call from a terminal: <code>' + esc(curlPost('session/end', body).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>' +
         '<div class="modal-actions"><button class="btn" data-action="close-modal">Cancel</button><button class="btn btn-danger" data-action="ses-confirm-end" data-session-id="' + esc(id) + '">End session</button></div>');
     }
 
@@ -7903,11 +7907,14 @@
     }
 
     async function endSession(id) {
+      var body = state.sessions.pendingEnd;
       closeModal();
-      var res = await apiPost('session/end', endSessionBody(id));
-      state.sessions.notice = res && res.success !== false
+      var current = endSessionBody(id);
+      var matches = body && current && body.sessionId === id && body.project === current.project && body.agentId === current.agentId;
+      var res = matches ? await apiPost('session/end', body) : null;
+      state.sessions.notice = res && res.ended === true
         ? { id: id, html: 'Session ended. The wrap-up (summary, graph, consolidation) runs in the background and its results appear here live.' }
-        : { id: id, err: true, html: 'Ending the session failed. Check that agentmemory is running and try again.' };
+        : { id: id, err: true, html: 'Could not end the session. Refresh and check its status, project and agent before trying again.' };
       renderSessionHead();
     }
 
