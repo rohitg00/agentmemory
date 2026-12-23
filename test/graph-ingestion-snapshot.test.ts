@@ -17,6 +17,7 @@ import { getSearchIndex, indexRecords, setEmbeddingProvider, setIndexPersistence
 import { SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import { StateKV } from "../src/state/kv.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
+import { watchSemanticStore } from "../src/state/semantic-progress.js";
 import { KV } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { VectorIndex } from "../src/state/vector-index.js";
@@ -501,6 +502,53 @@ describe("Git snapshot ingestion", () => {
       r.intercept();
       expect(existsSync(filePath)).toBe(false);
       expect((await r.call("mem::vision-search", { queryText: "x" })).results).toEqual([]);
+    });
+
+    it("returns the semantic read progress with the facts it stands for", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const saved = { marks: { session: "summary_before" }, retryTurn: false };
+      await r.kv.set(KV.semanticProgress, "state", saved);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await r.kv.set(KV.semanticProgress, "state", { marks: { session: "summary_after" }, retryTurn: false });
+
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.semanticProgress, "state")).toEqual(saved);
+    });
+
+    it("discards a consolidation run that overlaps the keyed records being restored", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      await r.kv.set(KV.semanticProgress, "state", { marks: {}, retryTurn: false });
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let unchanged: (() => boolean) | undefined;
+      let resets = 0;
+      r.intercept(async (id, payload) => {
+        if (payload?.scope !== KV.semanticProgress) return;
+        if (id === "state::delete" || id === "state::set") resets++;
+        if (resets === 2 && !unchanged) unchanged = watchSemanticStore();
+      });
+
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      expect(unchanged).toBeDefined();
+      expect(unchanged!()).toBe(false);
+    });
+
+    it("still replaces from a snapshot taken before read progress was saved", async () => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const file = join(r.dir, "state.json");
+      const archive = JSON.parse(r.git("show", `${snapshot.commitHash}:state.json`));
+      delete archive.keyed[KV.semanticProgress];
+      delete archive.counts[KV.semanticProgress];
+      writeFileSync(file, JSON.stringify(archive));
+      r.git("commit", "-am", "older snapshot");
+      const older = r.git("rev-parse", "HEAD").trim();
+      await r.kv.set(KV.semanticProgress, "state", { marks: {}, retryTurn: false });
+
+      expect(await r.call("mem::snapshot-restore", { commitHash: older, mode: "replace" })).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.semanticProgress, "state")).toEqual({ marks: {}, retryTurn: false });
     });
 
     it("does not claim graph work that finished while the snapshot was being read", async () => {

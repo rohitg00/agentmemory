@@ -1093,6 +1093,12 @@ export interface Insight {
   deleted?: boolean;
 }
 
+// Which summaries semantic consolidation has read: a digest, or a retry mark, per session.
+export interface SemanticProgress {
+  marks: Record<string, string>;
+  retryTurn: boolean;
+}
+
 export interface ReflectedCluster {
   id: string;
   project: string | null;

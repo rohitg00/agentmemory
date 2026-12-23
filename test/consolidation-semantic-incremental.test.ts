@@ -171,7 +171,7 @@ describe("semantic consolidation reads each summary once", () => {
     expect(prompt(2)).toContain("Session 0 summary");
     expect(prompt(2)).not.toContain("Session 100 summary");
     await run(sdk);
-    expect(prompt(3)).toContain("Session 100 summary");
+    expect(prompt(3)).toContain("Session 119 summary");
   });
 
   it("reports whether the batch was applied and how many summaries remain", async () => {
@@ -202,12 +202,12 @@ describe("semantic consolidation reads each summary once", () => {
     }) as Promise<any>;
   const restored = () => [1, 2, 3, 4, 5, 6].map(makeSummary);
 
-  const holdRun = async () => {
-    let answer!: (reply: string) => void;
-    summarize.mockImplementationOnce(() => new Promise<string>((resolve) => { answer = resolve; }));
+  const holdRun = async (reply: string) => {
+    let release!: (value: string) => void;
+    summarize.mockImplementationOnce(() => new Promise<string>((resolve) => { release = resolve; }));
     const done = run(sdk);
     await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
-    return { done, answer: () => answer("<facts></facts>") };
+    return { done, answer: () => release(reply) };
   };
 
   const onWrite = (scope: string, key: string, effect: () => void) => {
@@ -228,16 +228,14 @@ describe("semantic consolidation reads each summary once", () => {
     expect(prompt(1)).toContain("Session 1 summary");
   });
 
-  it("does not let a run in flight during a replace import mark summaries read", async () => {
+  it("finishes a replace without waiting for a run in flight, and discards that run", async () => {
     registerExportImportFunction(sdk as never, kv as never);
     await addSummaries(1, 6);
-    const inFlight = await holdRun();
-    let summariesRestored = false;
-    onWrite("mem:summaries", "ses_6", () => { summariesRestored = true; });
-    const restore = replaceWith(restored());
-    await vi.waitFor(() => expect(summariesRestored).toBe(true));
+    const inFlight = await holdRun('<facts><fact confidence="0.9">Derived from the replaced store</fact></facts>');
+    expect(await replaceWith(restored())).toMatchObject({ success: true });
     inFlight.answer();
-    await Promise.all([inFlight.done, restore]);
+    expect((await inFlight.done).results.semantic).toMatchObject({ applied: false, reason: "store replaced during the run" });
+    expect(await kv.list("mem:semantic")).toEqual([]);
     await run(sdk);
     expect(summarize).toHaveBeenCalledTimes(2);
   });
@@ -245,44 +243,72 @@ describe("semantic consolidation reads each summary once", () => {
   it("forgets what was read when a replace import fails partway", async () => {
     registerExportImportFunction(sdk as never, kv as never);
     await addSummaries(1, 6);
-    const inFlight = await holdRun();
-    let failed = false;
-    onWrite("mem:semantic", "sem_1", () => {
-      failed = true;
-      throw new Error("disk full");
-    });
-    const restore = replaceWith(restored(), [makeSemanticMemory()]);
-    const rejected = expect(restore).rejects.toThrow("disk full");
-    await vi.waitFor(() => expect(failed).toBe(true));
-    inFlight.answer();
-    await inFlight.done;
-    await rejected;
     await run(sdk);
-    expect(summarize).toHaveBeenCalledTimes(2);
-  });
-
-  const failFinalReset = () => {
-    const remove = kv.delete;
-    let resets = 0;
-    kv.delete = async (scope, key) => {
-      if (scope === "mem:config" && ++resets === 2) throw new Error("reset failed");
-      return remove(scope, key);
-    };
-  };
-
-  it("reports a replace import whose final reset fails", async () => {
-    registerExportImportFunction(sdk as never, kv as never);
-    failFinalReset();
-    await expect(replaceWith(restored())).rejects.toThrow("reset failed");
-  });
-
-  it("keeps the import error when the final reset also fails", async () => {
-    registerExportImportFunction(sdk as never, kv as never);
-    failFinalReset();
     onWrite("mem:semantic", "sem_1", () => {
       throw new Error("disk full");
     });
     await expect(replaceWith(restored(), [makeSemanticMemory()])).rejects.toThrow("disk full");
+    await run(sdk);
+    expect(summarize).toHaveBeenCalledTimes(2);
+  });
+
+  it("changes nothing when the read progress cannot be reset", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    await addSummaries(1, 6);
+    await kv.set("mem:semantic", "sem_1", makeSemanticMemory());
+    onWrite("mem:semantic-progress", "state", () => {
+      throw new Error("reset failed");
+    });
+    await expect(replaceWith([])).rejects.toThrow("reset failed");
+    expect(await kv.list("mem:semantic")).toHaveLength(1);
+    expect(await kv.list("mem:summaries")).toHaveLength(6);
+  });
+
+  it("does not let new sessions starve the retries", async () => {
+    await addSummaries(1, 6);
+    await run(sdk);
+    await addSummaries(100, 102);
+    summarize.mockRejectedValueOnce(new Error("provider down"));
+    await run(sdk);
+    await addSummary(makeSummary(0));
+    await run(sdk);
+    await addSummary(makeSummary(-1));
+    await run(sdk);
+    expect(prompt(2)).toContain("Session 0 summary");
+    expect(prompt(3)).toContain("Session 100 summary");
+    expect(prompt(3)).not.toContain("Session -1 summary");
+  });
+
+  it("narrows a failing retry batch until the other summaries get through", async () => {
+    await addSummaries(1, 6);
+    await run(sdk);
+    await addSummaries(100, 119);
+    summarize.mockImplementation(async (_system: string, text: string) =>
+      text.includes("Session 110 summary") ? "cut off" : "<facts></facts>");
+    let last: any;
+    for (let i = 0; i < 40; i++) last = await run(sdk);
+    const remaining = await run(sdk);
+    expect(remaining.results.semantic).toMatchObject({ applied: false, remaining: 1 });
+    expect(last.results.semantic.remaining).toBe(1);
+  });
+
+  it("does not reinforce a known fact from an incomplete reply", async () => {
+    await kv.set("mem:semantic", "sem_1", makeSemanticMemory());
+    await addSummaries(1, 6);
+    summarize.mockResolvedValueOnce('<facts><fact confidence="0.9">TypeScript is the primary language</fact>');
+    await run(sdk);
+    expect(await kv.get("mem:semantic", "sem_1")).toMatchObject({ accessCount: 1 });
+  });
+
+  it("counts a fact once when the batch that produced it is retried", async () => {
+    await addSummaries(1, 6);
+    const fact = '<fact confidence="0.9">Deploys run from the release branch</fact>';
+    summarize.mockResolvedValueOnce(`<facts>${fact}`).mockResolvedValueOnce(`<facts>${fact}</facts>`);
+    await run(sdk);
+    await run(sdk);
+    const facts = await kv.list<SemanticMemory>("mem:semantic");
+    expect(facts).toHaveLength(1);
+    expect(facts[0].accessCount).toBe(1);
   });
 
   it("handles session ids that match object property names", async () => {
@@ -294,6 +320,97 @@ describe("semantic consolidation reads each summary once", () => {
     await run(sdk);
     expect(prompt(1)).toContain("Summary of __proto__");
     expect((await run(sdk)).results.semantic).toMatchObject({ skipped: true });
+  });
+
+  it("reads every restored summary after a replace import, not only the newest 20", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    await addSummaries(1, 6);
+    await run(sdk);
+    await replaceWith(Array.from({ length: 30 }, (_, i) => makeSummary(i + 1)));
+    for (let i = 0; i < 3; i++) await run(sdk);
+    const sent = prompt(1) + prompt(2);
+    for (let i = 1; i <= 30; i++) expect(sent).toContain(`Session ${i} summary`);
+  });
+
+  it("keeps a failed first batch pending when newer summaries arrive", async () => {
+    await addSummaries(100, 105);
+    summarize.mockRejectedValueOnce(new Error("provider down"));
+    await run(sdk);
+    await addSummaries(1, 25);
+    for (let i = 0; i < 5; i++) await run(sdk);
+    const sent = summarize.mock.calls.slice(1).map((call) => call[1] as string).join("");
+    for (let i = 100; i <= 105; i++) expect(sent).toContain(`Session ${i} summary`);
+  });
+
+  it("narrows a first batch that keeps failing", async () => {
+    await addSummaries(1, 12);
+    summarize.mockImplementation(async (_system: string, text: string) =>
+      text.includes("Session 5 summary") ? "cut off" : "<facts></facts>");
+    for (let i = 0; i < 20; i++) await run(sdk);
+    expect((await run(sdk)).results.semantic).toMatchObject({ remaining: 1 });
+  });
+
+  it("accepts a reply of facts without the wrapper", async () => {
+    await addSummaries(1, 6);
+    summarize.mockResolvedValueOnce('<fact confidence="0.9">Deploys run on Fridays</fact>');
+    expect((await run(sdk)).results.semantic).toMatchObject({ applied: true, remaining: 0 });
+  });
+
+  it("sends a batch once when two runs overlap", async () => {
+    await addSummaries(1, 6);
+    await Promise.all([run(sdk), run(sdk)]);
+    expect(summarize).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a run that started during a replace and finished after it", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    await addSummaries(1, 6);
+    let during!: Promise<any>;
+    let release!: (value: string) => void;
+    summarize.mockImplementationOnce(() => new Promise<string>((resolve) => { release = resolve; }));
+    onWrite("mem:summaries", "ses_6", () => { during ??= run(sdk); });
+    await replaceWith(restored());
+    await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
+    release("<facts></facts>");
+    expect((await during).results.semantic).toMatchObject({ reason: "store replaced during the run" });
+  });
+
+  it("lets a run finish writing before a replace resets the store", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    await addSummaries(1, 6);
+    summarize.mockResolvedValueOnce('<facts><fact confidence="0.9">Written before the replace</fact></facts>');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let writing = false;
+    const set = kv.set;
+    kv.set = async (scope, key, data) => {
+      if (scope === "mem:semantic") {
+        writing = true;
+        await held;
+      }
+      return set(scope, key, data);
+    };
+    const inFlight = run(sdk);
+    await vi.waitFor(() => expect(writing).toBe(true));
+    let replaced = false;
+    const restore = replaceWith(restored()).then(() => { replaced = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(replaced).toBe(false);
+    release();
+    await Promise.all([inFlight, restore]);
+    expect(await kv.list("mem:semantic")).toEqual([]);
+    expect(await kv.get("mem:semantic-progress", "state")).toEqual({ marks: {}, retryTurn: false });
+  });
+
+  it("finishes the pipeline when the failed batch cannot be saved", async () => {
+    await addSummaries(1, 6);
+    summarize.mockRejectedValueOnce(new Error("provider down"));
+    const set = kv.set;
+    kv.set = async (scope, key, data) => {
+      if (scope === "mem:semantic-progress") throw new Error("read only");
+      return set(scope, key, data);
+    };
+    expect((await run(sdk)).results.semantic).toMatchObject({ error: "provider down" });
   });
 
   it("does not backfill older history on the first run", async () => {
