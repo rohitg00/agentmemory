@@ -9443,8 +9443,15 @@
                   "callerAgentId": {
                     "type": "string"
                   },
+                  "createdBefore": {
+                    "type": "string"
+                  },
                   "cwd": {
                     "type": "string"
+                  },
+                  "excludeObservationIds": {
+                    "type": "array",
+                    "items": {}
                   },
                   "format": {
                     "type": "string"
