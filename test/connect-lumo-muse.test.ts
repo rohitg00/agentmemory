@@ -92,6 +92,32 @@ describe("connect: Lumo Code", () => {
     expect((await load()).detect()).toBe(false);
   });
 
+  it.each(["[{\"command\":\"preserve-me\"}]", "null", '"text"', "false", "0"])(
+    "rejects %s as the config or server map without changing the file",
+    async (value) => {
+      const adapter = await load();
+      for (const text of [value, `{"mcpServers":${value},"safeFlag":true}`]) {
+        write(file(), text);
+        for (const opts of [RUN, { ...RUN, force: true }, { ...RUN, dryRun: true }]) {
+          await expect(adapter.install(opts)).rejects.toThrow(/not an object/);
+          expect(readFileSync(file(), "utf-8")).toBe(text);
+          expect(backups("lumo")).toHaveLength(0);
+        }
+      }
+    },
+  );
+
+  it("adds the server map to blank files and settings without one", async () => {
+    const adapter = await load();
+    write(file(), "  \n");
+    expect((await adapter.install(RUN)).kind).toBe("installed");
+    expect(read(file())).toEqual({ mcpServers: { agentmemory: LUMO_ENTRY } });
+
+    write(file(), { safeFlag: true });
+    expect((await adapter.install(RUN)).kind).toBe("installed");
+    expect(read(file())).toEqual({ safeFlag: true, mcpServers: { agentmemory: LUMO_ENTRY } });
+  });
+
   it("writes the entry, keeps other servers and reports a second run as already wired", async () => {
     write(file(), { mcpServers: { github: OTHER } });
     const adapter = await load();
