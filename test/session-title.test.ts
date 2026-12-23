@@ -56,6 +56,19 @@ describe("a title from a prompt", () => {
     expect(promptPreview(mention)).toBe(mention);
   });
 
+  it("keeps the words of a prompt that is about the tags of an editor", () => {
+    for (const tag of ["browser_instruction", "ide_selection"]) {
+      const question = `What does <${tag}> do in Claude Code?`;
+      const note = `<${tag}>A note of the editor.</${tag}>`;
+      const log = `<pasted_content id="a1">\nline 1: <${tag}>\n</pasted_content id="a1">`;
+      for (const [prompt, own] of [[question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"]]) {
+        expect(title(prompt), prompt).toBe(own);
+        expect(nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z")?.firstPrompt, prompt).toBe(own);
+        expect(promptPreview(prompt), prompt).toBe(own);
+      }
+    }
+  });
+
   it("keeps a paste behind a long note of an editor as the first prompt", () => {
     const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
     for (const tag of ["browser_instruction", "ide_selection"]) {
