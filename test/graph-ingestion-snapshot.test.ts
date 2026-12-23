@@ -534,6 +534,19 @@ describe("Git snapshot ingestion", () => {
       expect(unchanged!()).toBe(false);
     });
 
+    it.each([
+      ["has read progress", { marks: {}, retryTurn: false }],
+      ["has none", null],
+    ])("returns to no read progress from a snapshot taken before any run, when the store %s", async (_label, current) => {
+      const r = await setup();
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      if (current) await r.kv.set(KV.semanticProgress, "state", current);
+
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" })).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.semanticProgress, "state")).toBeNull();
+    });
+
     it("still replaces from a snapshot taken before read progress was saved", async () => {
       const r = await setup();
       await seed(r.kv);

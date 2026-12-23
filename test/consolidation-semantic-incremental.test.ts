@@ -413,6 +413,19 @@ describe("semantic consolidation reads each summary once", () => {
     expect((await run(sdk)).results.semantic).toMatchObject({ error: "provider down" });
   });
 
+  it("marks a fact as updated when a retry only raises its confidence", async () => {
+    await addSummaries(1, 6);
+    const fact = (confidence: number) => `<fact confidence="${confidence}">Deploys run from the release branch</fact>`;
+    summarize.mockResolvedValueOnce(`<facts>${fact(0.5)}`).mockResolvedValueOnce(`<facts>${fact(0.9)}</facts>`);
+    await run(sdk);
+    const [before] = await kv.list<SemanticMemory>("mem:semantic");
+    await kv.set("mem:semantic", before.id, { ...before, updatedAt: "2020-01-01T00:00:00.000Z" });
+    await run(sdk);
+    const [after] = await kv.list<SemanticMemory>("mem:semantic");
+    expect(after).toMatchObject({ confidence: 0.9, accessCount: 1 });
+    expect(after.updatedAt > "2020-01-01T00:00:00.000Z").toBe(true);
+  });
+
   it("does not backfill older history on the first run", async () => {
     await addSummaries(1, 30);
     await run(sdk);

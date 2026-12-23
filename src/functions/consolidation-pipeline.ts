@@ -600,8 +600,9 @@ export function registerConsolidationPipelineFunction(
                   if (!counted) {
                     existing.accessCount++;
                     existing.lastAccessedAt = now;
-                    existing.updatedAt = now;
                   }
+                  // Mesh sync sends only rows with a newer timestamp.
+                  if (!counted || confidence > existing.confidence) existing.updatedAt = now;
                   existing.confidence = Math.max(existing.confidence, confidence);
                   touched.set(existing.id, existing);
                 } else {

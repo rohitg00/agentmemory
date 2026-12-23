@@ -145,7 +145,8 @@ async function replaceKeyedScopes(
           }
         }
         if (archived) await kv.set(scope, key, rows[key]);
-        else if (Object.hasOwn(before, key)) {
+        // An archive without read progress holds none, whatever the import just reset.
+        else if (scope === KV.semanticProgress || Object.hasOwn(before, key)) {
           await kv.delete(scope, key);
           tracked?.expected.delete(key);
         }
