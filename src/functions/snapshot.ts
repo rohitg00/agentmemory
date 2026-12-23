@@ -21,7 +21,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
@@ -93,6 +93,10 @@ async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<
   return keyed;
 }
 
+function isSlotScope(scope: string): boolean {
+  return scope === KV.slots || scope === KV.globalSlots;
+}
+
 // Preserve records created, edited or deleted since the undo commit. Progress is
 // always set back so it cannot claim work that the restored store does not hold.
 async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows, expectedKeys: Map<string, Set<string>>) {
@@ -106,10 +110,13 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
     const before = undo[scope] ?? {};
     const isRecord = (RECORD_SCOPES as readonly string[]).includes(scope);
     const archivedKeys = Object.keys(rows);
-    if (scope === KV.slots || scope === KV.globalSlots) expectedKeys.set(scope, new Set(archivedKeys));
+    const expectedSlots = isSlotScope(scope) ? new Set<string>() : undefined;
+    if (expectedSlots) expectedKeys.set(scope, expectedSlots);
     for (const key of new Set([...await kv.listKeys(scope), ...archivedKeys])) {
       // Slots are edited under this lock. For the other scopes it changes nothing.
       await withKeyedLock(`slot:${key}`, async () => {
+        const archived = Object.hasOwn(rows, key);
+        if (archived) expectedSlots?.add(key);
         if (isRecord) {
           const live = await kv.get(scope, key);
           if (live !== null && stableStringify(live) !== stableStringify(before[key])) return;
@@ -121,11 +128,30 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
             return;
           }
         }
-        if (Object.hasOwn(rows, key)) await kv.set(scope, key, rows[key]);
+        if (archived) await kv.set(scope, key, rows[key]);
         else if (Object.hasOwn(before, key)) await kv.delete(scope, key);
       });
     }
   }
+}
+
+async function hasExpectedKeys(kv: StateKV, scope: string, expected: Set<string>): Promise<boolean> {
+  if (!expected.size) return true;
+  try {
+    for (const key of await kv.listKeys(scope)) expected.delete(key);
+  } catch {
+    const keys = [...expected];
+    const values = await kv.getMany(scope, keys);
+    for (const [index, value] of values.entries()) {
+      if (value !== null) expected.delete(keys[index]);
+    }
+  }
+  if (!isSlotScope(scope)) return expected.size === 0;
+  // A delete can be visible in the store before its reply reaches the slot listener.
+  for (const label of expected) {
+    if (await withReentrantKeyedLock(`slot:${label}`, async () => expected.has(label))) return false;
+  }
+  return true;
 }
 
 // Counts the images of the archived records before those are written, so a replace that
@@ -393,8 +419,7 @@ export function registerSnapshotFunction(
       for (const [name, scope] of COUNTED_SCOPES) {
         const expected = expectedKeys.get(scope);
         if (expected) {
-          for (const key of await live.listKeys(scope)) expected.delete(key);
-          if (expected.size) missing.push(name);
+          if (!await hasExpectedKeys(live, scope, expected)) missing.push(name);
         } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
       }
       return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
