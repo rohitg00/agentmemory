@@ -76,6 +76,45 @@ describe("applyOutboundProxy", () => {
     expect(warnings).toHaveLength(1);
   });
 
+  it("keeps a lone NO_PROXY wildcard as the whole value", () => {
+    env["HTTPS_PROXY"] = "http://proxy:8080";
+    env["NO_PROXY"] = "*";
+    const setProxy = vi.fn();
+    applyOutboundProxy(ENGINE, { setProxy, warn });
+    expect(setProxy).toHaveBeenCalledWith({ HTTPS_PROXY: "http://proxy:8080", NO_PROXY: "*" });
+  });
+
+  it("prefers a launch variable over an env file variable in the other case", () => {
+    env["HTTPS_PROXY"] = "http://launch:8080";
+    env["https_proxy"] = "http://stale:8080";
+    env["NO_PROXY"] = "launch.example";
+    env["no_proxy"] = "stale.example";
+    fileKeys.add("https_proxy").add("no_proxy");
+    const setProxy = vi.fn();
+    applyOutboundProxy("not a url", { setProxy, warn });
+    expect(setProxy).toHaveBeenCalledWith({
+      HTTPS_PROXY: "http://launch:8080",
+      NO_PROXY: "launch.example,localhost,127.0.0.1,::1,[::1]",
+    });
+  });
+
+  it("keeps a provider on another loopback address direct", () => {
+    env["HTTP_PROXY"] = "http://proxy:8080";
+    env["OPENAI_BASE_URL"] = "http://127.0.0.2:11434/v1";
+    env["ANTHROPIC_BASE_URL"] = "https://api.anthropic.com";
+    const setProxy = vi.fn();
+    applyOutboundProxy("not a url", { setProxy, warn });
+    expect(setProxy.mock.calls[0][0].NO_PROXY).toBe("localhost,127.0.0.1,::1,[::1],127.0.0.2");
+  });
+
+  it("warns when only the NODE_USE_ENV_PROXY flag reached Node at startup", () => {
+    env["NODE_USE_ENV_PROXY"] = "1";
+    env["HTTPS_PROXY"] = "http://proxy:8080";
+    fileKeys.add("HTTPS_PROXY");
+    applyOutboundProxy(ENGINE, { setProxy: null, warn });
+    expect(warnings).toHaveLength(1);
+  });
+
   it("warns about an unusable proxy URL without printing it", () => {
     env["HTTPS_PROXY"] = "http://user:secret@";
     const setProxy = () => {

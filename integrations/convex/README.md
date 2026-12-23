@@ -81,11 +81,19 @@ credential for the admin API or the viewer.
 
 ## Installation
 
+The component ships separately from the agentmemory server. To install from
+[source](https://github.com/rohitg00/agentmemory/tree/main/integrations/convex#development),
+run `npm install --legacy-peer-deps` and `npm pack` in `integrations/convex`.
+Then run `npm install <path-to-tarball>` in your app with the path to the
+generated `.tgz` file.
+
+Once the component is published on npm, you can install it by name in your app.
+
 ```sh
 npm install @agentmemory/convex
 ```
 
-Install the component and pass it the server URL and the token. Both live in
+Pass the component the server URL and the token. Both live in
 the component's own environment variables, so they never appear in function
 arguments or in scheduled job records.
 

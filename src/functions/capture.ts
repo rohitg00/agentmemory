@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
-import type { CompressedObservation, HookPayload } from "../types.js";
+import type { CompressedObservation, HookPayload, Session } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -18,6 +18,7 @@ import {
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex } from "./search.js";
 import { restoreIndexEntries } from "./observe.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
@@ -66,7 +67,7 @@ export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
   | { status: "accepted"; state: "retrying"; eventId: string; observationId: string; attempts: number; nextAttemptAt: string; error: string }
   | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true }
-  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string };
+  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" };
 
 export interface CapturePolicy {
   maxAttempts: number;
@@ -235,6 +236,16 @@ export function registerCaptureFunctions(
     return inboxSize;
   }
 
+  async function removeInbox(key: string): Promise<void> {
+    await kv.delete(KV.captureInbox, key);
+    if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+  }
+
+  function rejectConflict(eventId: string): CaptureResult {
+    counters.rejected++;
+    return { status: "rejected", eventId, code: "session_conflict", error: SESSION_OWNER_ERROR, retryable: false };
+  }
+
   async function complete(rec: InboxRecord, observationId: string): Promise<void> {
     const done: CompletedEvent = {
       key: rec.key,
@@ -247,8 +258,7 @@ export function registerCaptureFunctions(
       attempts: rec.attempts,
     };
     if (rec.eventSource === "client") await kv.set(eventScope(rec.key), rec.key, done);
-    await kv.delete(KV.captureInbox, rec.key);
-    if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+    await removeInbox(rec.key);
     counters.completed++;
   }
 
@@ -261,7 +271,7 @@ export function registerCaptureFunctions(
     }
   }
 
-  async function legacyPromptCapture(payload: HookPayload, key: string): Promise<string | null> {
+  async function legacyPromptCapture(payload: HookPayload, key: string) {
     if (payload.hookType !== "prompt_submit" || !isBackfillPrompt(payload.data)) return null;
     const { prompt, prompt_id: promptId, prompt_truncated: truncated } = payload.data as Record<string, unknown>;
     if (typeof prompt !== "string" || typeof promptId !== "string" || !promptId.trim()) return null;
@@ -278,13 +288,12 @@ export function registerCaptureFunctions(
       observationId = stored!.id;
     }
     const ref = observationIdFor(key, payload.timestamp, 0);
-    await withKeyedLock(`obs:${payload.sessionId}`, () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref));
-    return observationId;
+    return { observationId, claim: () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref) };
   }
 
-  async function attempt(rec: InboxRecord): Promise<CaptureResult> {
+  async function attempt(rec: InboxRecord, fresh = false): Promise<CaptureResult> {
     rec.attempts++;
-    type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string };
+    type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string; code?: string };
     let result = null as ObserveResult | null;
     let failure: string | null = null;
     try {
@@ -298,6 +307,12 @@ export function registerCaptureFunctions(
       })) as ObserveResult | null;
     } catch (err) {
       failure = errorText(err);
+    }
+    // A refused new event must leave its ID available to the owner. Retain older retries as dead letters.
+    if (fresh && result?.code === "session_conflict") {
+      await removeInbox(rec.key);
+      counters.accepted--;
+      return rejectConflict(rec.eventId);
     }
     const now = new Date();
     if (!failure && result && typeof result.observationId === "string") {
@@ -333,20 +348,26 @@ export function registerCaptureFunctions(
     const clientEventId = isValidEventId(input.eventId) ? input.eventId : undefined;
     const eventId = clientEventId ?? generateId("evs");
     const key = captureKey(payload.project, payload.sessionId, eventId);
+    function duplicate(state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>): Promise<CaptureResult> {
+      return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") {
+          const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
+          if (sessionOwnerConflict(owner, payload.project ?? "", payload.agentId)) return rejectConflict(eventId);
+        }
+        await restore?.();
+        counters.duplicates++;
+        return { status: "duplicate", state, eventId, observationId, deduplicated: true };
+      });
+    }
     return withKeyedLock(`capture:${key}`, async () => {
       let storedObservationId: string | undefined;
       if (clientEventId) {
         const done = await kv.get<CompletedEvent>(eventScope(key), key);
-        if (done?.state === "deleted") {
-          counters.duplicates++;
-          return { status: "duplicate", state: "completed", eventId, observationId: done.observationId, deduplicated: true };
-        }
+        if (done?.state === "deleted") return duplicate("completed", done.observationId);
         if (done) {
           const stored = await storedObservation(done);
           if (stored !== null) {
-            if (stored) await restoreIndexEntries(stored).catch(() => {});
-            counters.duplicates++;
-            return { status: "duplicate", state: "completed", eventId, observationId: done.observationId, deduplicated: true };
+            return duplicate("completed", done.observationId, stored ? () => restoreIndexEntries(stored).catch(() => {}) : undefined);
           }
           storedObservationId = done.observationId;
           logger.warn("capture event was marked stored but its observation is missing, storing it again", {
@@ -356,16 +377,10 @@ export function registerCaptureFunctions(
         }
       }
       const queued = await kv.get<InboxRecord>(KV.captureInbox, key);
-      if (queued) {
-        counters.duplicates++;
-        return { status: "duplicate", state: queued.status, eventId, observationId: queued.observationId, deduplicated: true };
-      }
+      if (queued) return duplicate(queued.status, queued.observationId);
       if (clientEventId && !storedObservationId) {
-        const legacyObservationId = await legacyPromptCapture(payload, key);
-        if (legacyObservationId) {
-          counters.duplicates++;
-          return { status: "duplicate", state: "completed", eventId, observationId: legacyObservationId, deduplicated: true };
-        }
+        const legacy = await legacyPromptCapture(payload, key);
+        if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
       }
       if ((await currentInboxSize()) >= policy.inboxMax) {
         counters.rejected++;
@@ -390,7 +405,7 @@ export function registerCaptureFunctions(
       await kv.set(KV.captureInbox, key, rec);
       if (inboxSize !== null) inboxSize++;
       counters.accepted++;
-      return attempt(rec);
+      return attempt(rec, true);
     });
   }
 
@@ -401,8 +416,7 @@ export function registerCaptureFunctions(
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
       if (rec.eventSource === "client" && (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted") {
-        await kv.delete(KV.captureInbox, key);
-        if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+        await removeInbox(key);
         counters.duplicates++;
         return "gone";
       }

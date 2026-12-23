@@ -417,15 +417,26 @@ class ProviderContract(unittest.TestCase):
     def test_native_session_start_shape_is_tracked_and_closed(self):
         provider = self.provider()
         scoped_id = provider._scoped_session_id()
-        self.assertEqual(provider._sessions, {scoped_id: 'old-session'})
+        started = self.calls[-1][2]
+        self.assertEqual(list(provider._sessions), [scoped_id])
         provider.on_session_end([])
-        self.assertEqual(self.calls[-1][1:], ('session/end', {'sessionId': scoped_id}, {'secret': ''}))
+        self.assertEqual(self.calls[-1][1:], ('session/end', {k: started[k] for k in ('sessionId', 'project', 'agentId')}, {'secret': ''}))
         self.assertIn(scoped_id, provider._ended)
         for malformed in [{'success': True}, {'session': None}, {'session': {'id': 'foreign'}}]:
             self.module._api = lambda *a, **k: malformed
             another = self.module.AgentMemoryProvider()
             another.initialize('unconfirmed', cwd=str(self.home))
             self.assertEqual(another._sessions, {})
+
+    def test_end_preserves_each_turn_authors_registered_scope(self):
+        provider = self.provider()
+        provider.sync_turn('one', 'answer', turn_author={'id': 'alice'})
+        provider.sync_turn('two', 'answer', turn_author={'id': 'bob'})
+        provider.on_session_end([])
+        starts = {b['sessionId']: (b['agentId'], b['project']) for _, path, b, _ in self.calls if path == 'session/start'}
+        ends = {b['sessionId']: (b['agentId'], b['project']) for _, path, b, _ in self.calls if path == 'session/end'}
+        self.assertEqual(len(starts), 3)
+        self.assertEqual(starts, ends)
 
     def test_failed_end_remains_retryable_and_same_session_rewind_does_not_restart(self):
         provider = self.provider()

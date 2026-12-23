@@ -5,6 +5,23 @@ type ProxyEnv = Record<string, string>;
 type SetProxy = (env: ProxyEnv) => () => void;
 
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1", "[::1]"];
+const BASE_URL_SETTINGS = ["OPENAI_BASE_URL", "OPENAI_EMBEDDING_BASE_URL", "ANTHROPIC_BASE_URL", "MINIMAX_BASE_URL"];
+
+// A value Node started with wins over one from the env file, whatever its case.
+function proxySetting(name: string): { value: string; fromFile: boolean } | undefined {
+  const keys = [name.toLowerCase(), name].filter((key) => getEnvVar(key));
+  const key = keys.find((candidate) => !isEnvFileValue(candidate)) ?? keys[0];
+  return key ? { value: getEnvVar(key)!, fromFile: isEnvFileValue(key) } : undefined;
+}
+
+// fetch matches NO_PROXY by host name, with no address ranges.
+function hostsToKeepDirect(engineUrl: string): string[] {
+  const hostname = (url: string | undefined) => (url && URL.canParse(url) ? new URL(url).hostname : "");
+  const loopbackProviders = BASE_URL_SETTINGS
+    .map((key) => hostname(getEnvVar(key)))
+    .filter((host) => /^127(\.\d+){3}$/.test(host));
+  return [...LOOPBACK_HOSTS, hostname(engineUrl), ...loopbackProviders];
+}
 
 // Node ignores proxy variables unless NODE_USE_ENV_PROXY is set before it
 // starts, which a value in ~/.agentmemory/.env cannot do.
@@ -16,28 +33,29 @@ export function applyOutboundProxy(
   }: { setProxy?: SetProxy | null; warn?: (message: string) => void } = {},
 ): (() => void) | undefined {
   const proxyEnv: ProxyEnv = {};
+  let fromFile = false;
   for (const name of ["HTTPS_PROXY", "HTTP_PROXY"]) {
-    const value = getEnvVar(name.toLowerCase()) || getEnvVar(name);
-    if (value) proxyEnv[name] = value;
+    const setting = proxySetting(name);
+    if (!setting) continue;
+    proxyEnv[name] = setting.value;
+    fromFile ||= setting.fromFile;
   }
   if (Object.keys(proxyEnv).length === 0) return undefined;
 
   if (!setProxy) {
-    if (getEnvVar("NODE_USE_ENV_PROXY") !== "1" || isEnvFileValue("NODE_USE_ENV_PROXY")) {
+    if (fromFile || getEnvVar("NODE_USE_ENV_PROXY") !== "1" || isEnvFileValue("NODE_USE_ENV_PROXY")) {
       warn(
         "A proxy is set, but this Node version cannot apply it at startup, so requests bypass it. " +
-          "Export NODE_USE_ENV_PROXY=1 before starting (Node 22.21 or later), or use Node 24.14 or later.",
+          "Export the proxy variables and NODE_USE_ENV_PROXY=1 before starting (Node 22.21 or later), or use Node 24.14 or later, or 25.4 or later.",
       );
     }
     return undefined;
   }
 
-  const configuredNoProxy = getEnvVar("no_proxy") || getEnvVar("NO_PROXY");
-  const noProxy = [configuredNoProxy, ...LOOPBACK_HOSTS];
-  if (URL.canParse(engineUrl)) noProxy.push(new URL(engineUrl).hostname);
-  proxyEnv["NO_PROXY"] = configuredNoProxy?.trim() === "*"
+  const noProxy = proxySetting("NO_PROXY")?.value;
+  proxyEnv["NO_PROXY"] = noProxy?.trim() === "*"
     ? "*"
-    : [...new Set(noProxy.filter(Boolean))].join(",");
+    : [...new Set([noProxy, ...hostsToKeepDirect(engineUrl)].filter(Boolean))].join(",");
 
   try {
     return setProxy(proxyEnv);

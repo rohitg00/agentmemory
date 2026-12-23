@@ -398,16 +398,16 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.39
+### What's new in 0.9.40
 
-- **[Skills over MCP](#skills-over-mcp).** Compatible clients can discover all 18 bundled skills over personal stdio or Streamable HTTP without a separate skills install.
-- **[Import project history](#import-history).** Preview notes, memory exports, chat messages and Entire checkpoints with `--dry-run` before saving them.
-- **[Search session replay](#session-replay).** Find a session by prompt, project, agent or ID. The viewer also adds activity charts and tabs for inspecting sessions and memories.
-- **Capture recovery.** Lowering the queue limit no longer blocks replay of previously accepted captures. Hooks keep unconfirmed backups separate from new events.
-- **Embedding setup.** AgentMemory detects unknown vector dimensions for OpenAI-compatible and OpenRouter models. Keyword search stays available if detection fails.
-- **Fewer model calls.** [Procedural consolidation](#consolidation) reuses the last successful extraction when its inputs and saved workflows match. Rerunning it on the same evidence no longer inflates skill scores.
+- **[Explore memories in chat](https://github.com/rohitg00/agentmemory/blob/main/packages/mcp/README.md#explore-results-in-the-conversation).** In clients that support MCP Apps, compare two sources side by side, browse a session timeline or inspect a workspace job.
+- **[Connect more agents](#other-agents).** Run `agentmemory connect` with `t3code`, `muse-code` or `lumo`. The Lumo installer leaves malformed server maps untouched, even with `--force`.
+- **Incremental summaries.** Resume a session or compact its context without sending the whole history back to the model. If earlier observations are unchanged, only new ones need summarizing.
+- **[Restore Git snapshots](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#git-snapshots).** The new `replace` mode preserves slot deletions throughout the restore, including while it saves the undo snapshot.
+- **[Build large knowledge graphs](#knowledge-graph).** The viewer continues the build in batches and skips observations already in the graph. API clients can resume with the returned `cursor`.
+- **Search shared screenshots.** Find the same screenshot across sessions. Forgetting one capture leaves the others searchable.
 
-[Upgrade notes and changes](CHANGELOG.md#0939--2026-12-20).
+[Upgrade notes and changes](CHANGELOG.md#0940--2026-12-23).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
@@ -1339,7 +1339,7 @@ agentmemory sends session content to an LLM only after you select a provider wit
 | **Local (Ollama / LM Studio / vLLM / llama.cpp)** | `AGENTMEMORY_LLM_PROVIDER=openai` + `OPENAI_API_KEY=local` + `OPENAI_BASE_URL=http://localhost:11434/v1` (Ollama) or `http://localhost:1234/v1` (LM Studio) + `OPENAI_MODEL=<your model>` | Anything OpenAI-API-compatible. Zero cost, runs on your hardware. See [Local models](#local-models-ollama--lm-studio--vllm) below. |
 | Claude subscription fallback | `AGENTMEMORY_ALLOW_AGENT_SDK=true` | Opt-in only. Spawns `@anthropic-ai/claude-agent-sdk` sessions; it used to cause unbounded Stop-hook recursion, so it is no longer the default. If an LLM provider key is also present and `AGENTMEMORY_LLM_PROVIDER` is unset, agentmemory does not pick either one and runs zero-LLM until you add `AGENTMEMORY_LLM_PROVIDER=<provider>` or `AGENTMEMORY_LLM_PROVIDER=agent-sdk`. A key claimed by `EMBEDDING_PROVIDER` does not count. |
 
-Behind a corporate proxy, set `HTTPS_PROXY` (and `HTTP_PROXY` for plain HTTP endpoints) in your environment or in `~/.agentmemory/.env`. The agentmemory server then sends its outbound requests through the proxy. Loopback addresses and the engine host stay direct; add other internal hosts to `NO_PROXY`. This needs Node 24.14 or later, or 25.4 or later on the 25 line. On Node 22.21 or later, export `NODE_USE_ENV_PROXY=1` as well before you start agentmemory.
+Behind a corporate proxy, set `HTTPS_PROXY` (and `HTTP_PROXY` for plain HTTP endpoints) in your environment or in `~/.agentmemory/.env`. The agentmemory server then sends its outbound requests through the proxy. `localhost`, `127.0.0.1`, `::1`, the engine host and provider base URLs on other `127.x` addresses stay direct; add other hosts to `NO_PROXY`. Mesh peers go through the proxy too, which resolves their names itself, so list peers that must stay direct. This needs Node 24.14 or later, or 25.4 or later on the 25 line. On Node 22.21 or later, export `HTTPS_PROXY`, `NODE_USE_ENV_PROXY=1` and `NO_PROXY=localhost,127.0.0.1` before you start agentmemory.
 
 OpenRouter reasoning models can spend the whole `MAX_TOKENS` budget thinking and return a blank or cut-off answer. When that happens on OpenRouter, agentmemory retries once with `max(4096, 2 × MAX_TOKENS)` tokens, capped at 16384. The retry has to finish inside the same `AGENTMEMORY_LLM_TIMEOUT_MS` budget and at least 2 s before the caller's own timeout (compression, summary, reflection or consolidation), and is skipped when less than 1 s of that is left. A blank answer is not retried when another provider from `FALLBACK_PROVIDERS` comes next; that provider gets the time instead. The retry answer is used when it finished normally, or was cut off but is at least as long as the first one. Otherwise (blank, shorter and cut off, stopped for another reason such as a content filter, failed or out of time) the first partial answer is used, as before. The retry is billed like any other completion. Set `OPENROUTER_RETRY_INCOMPLETE=false` to turn it off, and `OPENROUTER_REASONING_EFFORT=low` (or `none`, `minimal`, `medium`, `high`, `xhigh`, `max`) to send OpenRouter's `reasoning.effort` so less of the budget goes to reasoning. Gemini does not get either.
 

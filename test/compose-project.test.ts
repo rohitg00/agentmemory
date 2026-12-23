@@ -48,6 +48,16 @@ describe("Worker Compose project", () => {
     },
   );
 
+  it("passes proxy settings from the shell to the agentmemory worker", () => {
+    const proxy = {
+      HTTPS_PROXY: "http://proxy:8080", HTTP_PROXY: "http://proxy:8080", NO_PROXY: "localhost,127.0.0.1",
+      https_proxy: "http://lower:8080", http_proxy: "http://lower:8080", no_proxy: ".corp.example",
+      NODE_USE_ENV_PROXY: "1",
+    };
+    const text = renderWorkerCompose(options({ workerEnvironment: proxy }));
+    expect(parse(text).containers.agentmemory.environment).toMatchObject(proxy);
+  });
+
   it("adds VIEWER_ALLOWED_ORIGINS to the HTTP worker CORS allowlist", () => {
     const text = renderWorkerCompose(options({
       workerEnvironment: { VIEWER_ALLOWED_ORIGINS: "http://localhost:4173, https://App.example/,http://localhost:3511" },

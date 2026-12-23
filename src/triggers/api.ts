@@ -5,6 +5,7 @@ import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
 import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
+import { publicSession } from "../types.js";
 import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { KV } from "../state/schema.js";
@@ -71,6 +72,7 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
 import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
@@ -1181,7 +1183,7 @@ export function registerApiTriggers(
       sessions.sort((a, b) =>
         (b.startedAt || "").localeCompare(a.startedAt || ""),
       );
-      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...session, title: sessionTitle(session) })) } };
+      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...publicSession(session), title: sessionTitle(session) })) } };
     },
   );
   sdk.registerTrigger({
@@ -1273,8 +1275,13 @@ export function registerApiTriggers(
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
+        if (sessionOwnerConflict(existing, project, agentId)) return null;
+        const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
+        const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
+          ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
+          ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
@@ -1289,6 +1296,9 @@ export function registerApiTriggers(
         await kv.set(KV.sessions, sessionId, merged);
         return merged;
       });
+      if (!session) {
+        return { status_code: 409, body: { error: SESSION_OWNER_ERROR } };
+      }
       await addSessionToProjectIndex(kv, project, {
         id: sessionId,
         startedAt: session.startedAt,
@@ -1309,7 +1319,7 @@ export function registerApiTriggers(
       });
       return {
         status_code: 200,
-        body: { session, context: contextResult.context },
+        body: { session: publicSession(session), context: contextResult.context },
       };
     },
   );
@@ -1324,7 +1334,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::session::end",
-    async (req: HttpRequest<{ sessionId: string; final?: boolean }>): Promise<Response> => {
+    async (req: HttpRequest<{ sessionId: string; project?: string; agentId?: string; final?: boolean }>): Promise<Response> => {
       const body = req.body as Record<string, unknown> | undefined;
       const sessionId = asNonEmptyString(body?.sessionId);
       if (!sessionId) {
@@ -1333,11 +1343,14 @@ export function registerApiTriggers(
           body: { error: "sessionId is required and must be a non-empty string" },
         };
       }
-      if (body?.final === false && getFinalizeIdleMs() > 0) {
-        const deferResult = await withKeyedLock(`obs:${sessionId}`, async () => {
-          const session = await kv.get<Session>(KV.sessions, sessionId);
-          if (!session || session.id !== sessionId) return "not_found" as const;
-          if (session.status === "completed") return "already_completed" as const;
+      const project = asNonEmptyString(body?.project) ?? undefined;
+      const agentId = asNonEmptyString(body?.agentId) ?? undefined;
+      const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
+        const session = await kv.get<Session>(KV.sessions, sessionId);
+        if (!session || session.id !== sessionId) return "not_found" as const;
+        if (sessionOwnerConflict(session, project, agentId)) return "conflict" as const;
+        if (session.status === "completed") return "already_completed" as const;
+        if (body?.final === false && getFinalizeIdleMs() > 0) {
           const updates: Array<{ type: "set" | "remove"; path: string; value?: unknown }> = [
             { type: "set", path: "updatedAt", value: new Date().toISOString() },
           ];
@@ -1347,13 +1360,18 @@ export function registerApiTriggers(
           }
           await kv.update(KV.sessions, sessionId, updates);
           return "deferred" as const;
-        });
-        if (deferResult !== "deferred") {
-          return {
-            status_code: 200,
-            body: { success: true, ended: false, reason: deferResult },
-          };
         }
+        await requestSummaryRefresh(kv, sessionId);
+        await kv.update(KV.sessions, sessionId, [
+          { type: "set", path: "endedAt", value: new Date().toISOString() },
+          { type: "set", path: "status", value: "completed" },
+        ]);
+        return "ended" as const;
+      });
+      if (endResult === "conflict") {
+        return { status_code: 409, body: { error: SESSION_OWNER_ERROR } };
+      }
+      if (endResult === "deferred") {
         const finalizeAt = await scheduleSessionFinalize(kv, sessionId);
         return {
           status_code: 200,
@@ -1365,18 +1383,6 @@ export function registerApiTriggers(
           },
         };
       }
-      const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
-        const session = await kv.get<Session>(KV.sessions, sessionId);
-        if (!session || session.id !== sessionId) return "not_found" as const;
-        if (session.status === "completed") return "already_completed" as const;
-
-        await requestSummaryRefresh(kv, sessionId);
-        await kv.update(KV.sessions, sessionId, [
-          { type: "set", path: "endedAt", value: new Date().toISOString() },
-          { type: "set", path: "status", value: "completed" },
-        ]);
-        return "ended" as const;
-      });
       if (endResult !== "ended") {
         return {
           status_code: 200,
@@ -1522,7 +1528,7 @@ export function registerApiTriggers(
       const fetched = await Promise.all(
         (link.sessionIds ?? []).map((sid) => kv.get<Session>(KV.sessions, sid)),
       );
-      const sessions = fetched.filter((s): s is Session => s !== null);
+      const sessions = fetched.filter((s): s is Session => s !== null).map(publicSession);
       return { status_code: 200, body: { commit: link, sessions } };
     },
   );
@@ -1653,7 +1659,7 @@ export function registerApiTriggers(
       const rows = filtered.map((s, i) => {
         const summary = summaries[i];
         return {
-          ...s,
+          ...publicSession(s),
           // The viewer and the Rex palette name a session after its summary, so that title follows the same rules as the row's.
           ...(summary ? { summary: { ...summary, title: summaryTitle(s, summary) ?? "" } } : {}),
           title: sessionTitle(s, summary),
@@ -2051,6 +2057,7 @@ export function registerApiTriggers(
         targetLayer?: SearchLayer;
         agentId?: string;
         callerAgentId?: string;
+        contextScope?: "default";
         sessionId?: string;
         source?: string;
       }>,
@@ -2104,7 +2111,7 @@ export function registerApiTriggers(
         project: req.body?.project,
         includeLessons: req.body?.includeLessons,
         targetLayer: req.body?.targetLayer ?? "all",
-        agentId: req.body?.agentId,
+        agentId: contextAgentFilter(body.agentId, body.contextScope),
         callerAgentId: req.body?.callerAgentId,
         sessionId: req.body?.sessionId,
         source: req.body?.source ?? sourceFromHeader,
