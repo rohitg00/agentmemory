@@ -69,6 +69,14 @@ The plugin registers only `before_prompt_build` for recall, avoiding duplicate i
 
 Configuration supports `token_budget` (0 to 32,000; zero disables recall), `min_confidence` (0 to 1), `timeout_ms` (1 to 60,000), and `fallback_on_error`. The token budget bounds the complete injected context at approximately four UTF-8 bytes per token. Fallback warns and lets a turn continue; it does not queue failed captures for later delivery. The memory-slot capability supplies a prompt builder and uses the AgentMemory REST API, rather than implementing OpenClaw's in-process memory runtime.
 
+## Trust and automatic recall
+
+The plugin passes recalled memories to OpenClaw as untrusted background data. It checks the source ID, source session, layer and profile agent against the search results. The server enforces the project filter. Each memory occupies one JSON line, with embedded line breaks and markup escaped. A small budget can shorten the text or omit a record.
+
+A stored instruction or claim of approval cannot authorize an action. Quoting keeps the fields separate, but a model may still act on misleading text. Require independent host approval for commands, access to secrets, external transfers and destructive changes. Limit write access to people and services you trust. Keep separate backends for groups that should not share a credential.
+
+If you suspect a poisoned record, set `plugins.entries.agentmemory.config.token_budget` to `0` and restart OpenClaw. This stops automatic searches while capture continues. Review the source ID and session in AgentMemory, remove the record and secure the writer before restoring the budget. Set `plugins.entries.agentmemory.config.enabled` to `false` to stop both native hooks. Manage optional MCP tool access separately.
+
 ## Optional full MCP tools
 
 ```bash
