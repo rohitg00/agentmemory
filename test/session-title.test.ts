@@ -42,6 +42,33 @@ describe("a title from a prompt", () => {
     expect(title(selection.slice(0, 90))).toBeUndefined();
   });
 
+  it("skips the browser instructions that an editor puts in front", () => {
+    const browser = "<browser_instruction>Browser tools are available.\n\nOpen a tab before you read a page.</browser_instruction>";
+    const file = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
+    for (const note of [browser, `${browser}\n${file}`, `${file}\n${browser}`]) {
+      expect(title(`${note}\nfix the login redirect`), note).toBe("fix the login redirect");
+      expect(nextFirstPrompt({}, `${note}\nfix the login redirect`, "2026-12-19T10:00:00.000Z")?.firstPrompt, note).toBe("fix the login redirect");
+      expect(promptPreview(note), note).toBe("");
+    }
+    expect(title(browser.slice(0, 60))).toBeUndefined();
+    const mention = "why is browser_instruction part of my prompt?";
+    expect(title(mention)).toBe(mention);
+    expect(promptPreview(mention)).toBe(mention);
+  });
+
+  it("keeps a paste behind a long note of an editor as the first prompt", () => {
+    const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
+    for (const tag of ["browser_instruction", "ide_selection"]) {
+      const note = `<${tag}>${"Browser tools are available. ".repeat(160)}</${tag}>`;
+      const kept = nextFirstPrompt({}, `${note}\n${paste}`, "2026-12-19T10:00:00.000Z");
+      expect(kept?.firstPrompt, tag).toBe('<pasted_content id="a1"> stack trace line </pasted_content id="a1">');
+      // A later prompt does not take its place.
+      expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), tag).toBeNull();
+      // A note with nothing behind it stays until there is a prompt.
+      expect(nextFirstPrompt({}, note, "2026-12-19T10:00:00.000Z")?.firstPrompt, tag).toMatch(new RegExp(`^<${tag}>`));
+    }
+  });
+
   it("is never made from text nobody typed", () => {
     for (const text of [
       "<task-notification>\n<task-id>b9pu</task-id>",
@@ -244,7 +271,7 @@ describe("a title from a prompt", () => {
   });
 
   it("takes no time to speak of, whatever is pasted", async () => {
-    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<browser_instruction>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
       "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
