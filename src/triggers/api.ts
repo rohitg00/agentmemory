@@ -5,6 +5,7 @@ import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
 import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
+import { publicSession } from "../types.js";
 import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { KV } from "../state/schema.js";
@@ -1182,7 +1183,7 @@ export function registerApiTriggers(
       sessions.sort((a, b) =>
         (b.startedAt || "").localeCompare(a.startedAt || ""),
       );
-      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...session, title: sessionTitle(session) })) } };
+      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...publicSession(session), title: sessionTitle(session) })) } };
     },
   );
   sdk.registerTrigger({
@@ -1318,7 +1319,7 @@ export function registerApiTriggers(
       });
       return {
         status_code: 200,
-        body: { session, context: contextResult.context },
+        body: { session: publicSession(session), context: contextResult.context },
       };
     },
   );
@@ -1527,7 +1528,7 @@ export function registerApiTriggers(
       const fetched = await Promise.all(
         (link.sessionIds ?? []).map((sid) => kv.get<Session>(KV.sessions, sid)),
       );
-      const sessions = fetched.filter((s): s is Session => s !== null);
+      const sessions = fetched.filter((s): s is Session => s !== null).map(publicSession);
       return { status_code: 200, body: { commit: link, sessions } };
     },
   );
@@ -1658,7 +1659,7 @@ export function registerApiTriggers(
       const rows = filtered.map((s, i) => {
         const summary = summaries[i];
         return {
-          ...s,
+          ...publicSession(s),
           // The viewer and the Rex palette name a session after its summary, so that title follows the same rules as the row's.
           ...(summary ? { summary: { ...summary, title: summaryTitle(s, summary) ?? "" } } : {}),
           title: sessionTitle(s, summary),
