@@ -3,6 +3,8 @@ export interface Session {
   project: string;
   cwd: string;
   startedAt: string;
+  // Resumes refresh startedAt for retrieval. Summary coverage follows the original start.
+  firstStartedAt?: string;
   updatedAt?: string;
   endedAt?: string;
   status: "active" | "completed" | "abandoned";
