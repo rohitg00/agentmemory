@@ -111,7 +111,7 @@ const COMPOSE_RESERVED_ENV = new Set([
 // The worker cannot tell env file values from shell values, so a file line in
 // the other case must not reach it.
 function shellOverridesProxy(key: string, shell: NodeJS.ProcessEnv = {}): boolean {
-  return /^(https?|no)_proxy$/i.test(key) && (shell[key.toLowerCase()] ?? shell[key.toUpperCase()]) !== undefined;
+  return /^(https?|no)_proxy$/i.test(key) && Boolean(shell[key.toLowerCase()] || shell[key.toUpperCase()]);
 }
 
 function stateSaveInterval(value: string | undefined): number {

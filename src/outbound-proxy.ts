@@ -1,5 +1,4 @@
 import http from "node:http";
-import https from "node:https";
 import { getEnvVar, isEnvFileValue } from "./config.js";
 
 type ProxyEnv = Record<string, string>;
@@ -8,7 +7,8 @@ type SetProxy = (env: ProxyEnv) => () => void;
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1", "[::1]"];
 const BASE_URL_SETTINGS = ["OPENAI_BASE_URL", "OPENAI_EMBEDDING_BASE_URL", "ANTHROPIC_BASE_URL", "MINIMAX_BASE_URL"];
 
-let appliedHere = false;
+// Set only while a proxy that this process turned on is active.
+let appliedNoProxy: string[] | undefined;
 
 // A value Node started with wins over one from the env file, whatever its case.
 function proxySetting(name: string): { value: string; fromFile: boolean } | undefined {
@@ -62,11 +62,12 @@ export function applyOutboundProxy(
     : [...new Set([noProxy, ...hostsToKeepDirect(engineUrl)].filter(Boolean))].join(",");
 
   try {
-    const startedWithProxy = getEnvVar("NODE_USE_ENV_PROXY") === "1" && !isEnvFileValue("NODE_USE_ENV_PROXY");
+    const startedWithProxy =
+      !fromFile && getEnvVar("NODE_USE_ENV_PROXY") === "1" && !isEnvFileValue("NODE_USE_ENV_PROXY");
     const restore = setProxy(proxyEnv);
-    appliedHere = !startedWithProxy;
+    appliedNoProxy = startedWithProxy ? undefined : proxyEnv["NO_PROXY"]!.toLowerCase().split(/[,\s]+/);
     return () => {
-      appliedHere = false;
+      appliedNoProxy = undefined;
       restore();
     };
   } catch {
@@ -75,43 +76,13 @@ export function applyOutboundProxy(
   }
 }
 
-// Mesh sync checks that a peer resolves to a public address. A proxy resolves the
-// name again on its side, so peers keep the direct route they had before.
-export async function fetchBypassingAppliedProxy(url: string, init: RequestInit): Promise<Response> {
-  if (!appliedHere) return fetch(url, init);
-  const transport = url.startsWith("https:") ? https : http;
-  const agent = new transport.Agent({ proxyEnv: null } as unknown as http.AgentOptions);
-  return new Promise<Response>((resolve, reject) => {
-    const request = transport.request(
-      url,
-      {
-        agent,
-        method: init.method ?? "GET",
-        headers: init.headers as Record<string, string> | undefined,
-        signal: init.signal ?? undefined,
-      },
-      (response) => {
-        const status = response.statusCode ?? 0;
-        if (status >= 300 && status < 400) {
-          response.resume();
-          reject(new TypeError("unexpected redirect"));
-          return;
-        }
-        const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => chunks.push(chunk));
-        response.on("error", reject);
-        response.on("end", () => {
-          // A throw inside this listener would end the process.
-          try {
-            const body = status === 204 || status === 205 ? null : Buffer.concat(chunks);
-            resolve(new Response(body, { status }));
-          } catch (error) {
-            reject(error);
-          }
-        });
-      },
-    );
-    request.on("error", reject);
-    request.end(init.body as string | undefined);
-  }).finally(() => agent.destroy());
+// Stricter than Node's matching, so a host reported as direct is never proxied.
+export function routesThroughAppliedProxy(url: string): boolean {
+  if (!appliedNoProxy) return false;
+  const host = new URL(url).hostname;
+  return !appliedNoProxy.some((entry) => {
+    if (entry === "*" || entry === host) return true;
+    const suffix = entry.replace(/^\*/, "");
+    return suffix.startsWith(".") && host.endsWith(suffix);
+  });
 }

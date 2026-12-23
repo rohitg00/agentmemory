@@ -9,7 +9,7 @@ vi.mock("../src/config.js", () => ({
   isEnvFileValue: (key: string) => fileKeys.has(key),
 }));
 
-import { applyOutboundProxy, fetchBypassingAppliedProxy } from "../src/outbound-proxy.js";
+import { applyOutboundProxy, routesThroughAppliedProxy } from "../src/outbound-proxy.js";
 
 const ENGINE = "ws://iii-engine:49134";
 const nativeSetter = (http as unknown as { setGlobalProxyFromEnv?: unknown }).setGlobalProxyFromEnv;
@@ -159,58 +159,37 @@ describe("applyOutboundProxy", () => {
       local.close();
     });
 
-    it("keeps mesh-style requests off the proxy it turned on", async () => {
+    it("reports a host as proxied until NO_PROXY lists it, matching what fetch does", async () => {
+      env["NO_PROXY"] = "exact.invalid,.dot.invalid,*.star.invalid";
       restore = applyOutboundProxy(ENGINE, { warn });
-      await expect(fetchBypassingAppliedProxy("http://peer.invalid:8123/", {})).rejects.toThrow();
-      await expect(fetchBypassingAppliedProxy("https://peer.invalid/", {})).rejects.toThrow();
+      const direct = ["exact.invalid", "a.dot.invalid", "a.star.invalid", "127.0.0.1", "[::1]", "iii-engine"];
+      for (const host of direct) expect(routesThroughAppliedProxy(`https://${host}:8123/`)).toBe(false);
+      for (const host of ["peer.invalid", "notexact.invalid"]) {
+        expect(routesThroughAppliedProxy(`HTTPS://${host}/`)).toBe(true);
+      }
+      for (const host of ["exact.invalid", "a.dot.invalid", "a.star.invalid"]) {
+        await expect(fetch(`https://${host}/`)).rejects.toThrow();
+      }
       expect(tunnels).toEqual([]);
     });
 
-    it("sends method, headers and body on the direct path and reads the reply", async () => {
+    it("reports nothing as proxied when NO_PROXY is a wildcard", () => {
+      env["NO_PROXY"] = "*";
       restore = applyOutboundProxy(ENGINE, { warn });
-      local.removeAllListeners("request");
-      local.on("request", (req, res) => {
-        let body = "";
-        req.on("data", (chunk) => (body += chunk));
-        req.on("end", () => {
-          res.writeHead(201, { "content-type": "application/json" });
-          res.end(JSON.stringify({ method: req.method, auth: req.headers.authorization, body }));
-        });
-      });
-      const response = await fetchBypassingAppliedProxy(`http://127.0.0.1:${(local.address() as AddressInfo).port}/`, {
-        method: "POST",
-        headers: { Authorization: "Bearer t" },
-        body: "héllo",
-      });
-      expect(response.status).toBe(201);
-      expect(await response.json()).toEqual({ method: "POST", auth: "Bearer t", body: "héllo" });
+      expect(routesThroughAppliedProxy("https://peer.invalid/")).toBe(false);
     });
 
-    it.each([204, 205, 304, 600, 999])("settles on a peer that answers %i", async (status) => {
-      restore = applyOutboundProxy(ENGINE, { warn });
-      local.removeAllListeners("request");
-      local.on("request", (_req, res) => {
-        res.writeHead(status);
-        res.end();
-      });
-      const url = `http://127.0.0.1:${(local.address() as AddressInfo).port}/`;
-      const outcome = await fetchBypassingAppliedProxy(url, {}).then((response) => response.status, () => "rejected");
-      expect(outcome).toBe(status === 204 || status === 205 ? status : "rejected");
+    it("leaves a proxy that Node started with in charge", () => {
+      env["NODE_USE_ENV_PROXY"] = "1";
+      restore = applyOutboundProxy(ENGINE, { setProxy: () => () => {}, warn });
+      expect(routesThroughAppliedProxy("https://peer.invalid/")).toBe(false);
     });
 
-    it("refuses redirects and honors the abort signal on the direct path", async () => {
-      restore = applyOutboundProxy(ENGINE, { warn });
-      const url = `http://127.0.0.1:${(local.address() as AddressInfo).port}/`;
-      local.removeAllListeners("request");
-      local.on("request", (_req, res) => {
-        res.writeHead(302, { location: "http://elsewhere.invalid/" });
-        res.end();
-      });
-      await expect(fetchBypassingAppliedProxy(url, { redirect: "error" })).rejects.toThrow("redirect");
-      local.removeAllListeners("request");
-      local.on("request", () => {});
-      await expect(fetchBypassingAppliedProxy(url, { signal: AbortSignal.timeout(100) })).rejects.toThrow();
-      local.closeAllConnections();
+    it("owns the route when only the flag, not the proxy, was set at launch", () => {
+      env["NODE_USE_ENV_PROXY"] = "1";
+      fileKeys.add("HTTPS_PROXY").add("HTTP_PROXY");
+      restore = applyOutboundProxy(ENGINE, { setProxy: () => () => {}, warn });
+      expect(routesThroughAppliedProxy("https://peer.invalid/")).toBe(true);
     });
 
     it("sends external requests to the proxy and local ones direct", async () => {

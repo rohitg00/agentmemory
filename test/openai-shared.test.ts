@@ -7,6 +7,7 @@ import {
   normalizeBaseUrl,
 } from "../src/providers/_openai-shared.js";
 import { OpenAIEmbeddingProvider } from "../src/providers/embedding/openai.js";
+import { fetchWithTimeout } from "../src/providers/_fetch.js";
 
 describe("_openai-shared — detectAzure", () => {
   it("detects standard Azure resource hostname", () => {
@@ -316,5 +317,20 @@ describe("_openai-shared — Azure AI Services and Cognitive Services hosts", ()
     expect(buildChatUrl(base, detectAzure(base), "2024-08-01-preview")).toBe(
       "https://r.services.ai.azure.com/openai/v1/chat/completions",
     );
+  });
+});
+
+describe("fetchWithTimeout with an Azure api-key", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("refuses redirects, which would carry the key to another origin", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}"));
+    vi.stubGlobal("fetch", fetchMock);
+    await fetchWithTimeout("https://r.services.ai.azure.com/x", { headers: buildAuthHeaders("k", true) });
+    await fetchWithTimeout("https://api.openai.com/x", { headers: buildAuthHeaders("k", false) });
+    expect(fetchMock.mock.calls.map((call) => (call as unknown as [string, RequestInit])[1].redirect)).toEqual([
+      "error",
+      undefined,
+    ]);
   });
 });

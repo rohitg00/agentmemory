@@ -72,6 +72,14 @@ describe("Worker Compose project", () => {
     expect(filtered).toContain("OPENAI_MODEL=m");
   });
 
+  it("keeps an env file proxy line when the shell value is empty", () => {
+    mkdirSync(root, { recursive: true });
+    const envFile = join(root, ".env");
+    writeFileSync(envFile, "no_proxy=file.example\n");
+    writeWorkerCompose(options({ envFile, workerEnvironmentOverrides: { NO_PROXY: "" } }));
+    expect(readFileSync(join(root, "data", "compose", ".agentmemory-filtered.env"), "utf8")).toContain("file.example");
+  });
+
   it("adds VIEWER_ALLOWED_ORIGINS to the HTTP worker CORS allowlist", () => {
     const text = renderWorkerCompose(options({
       workerEnvironment: { VIEWER_ALLOWED_ORIGINS: "http://localhost:4173, https://App.example/,http://localhost:3511" },
