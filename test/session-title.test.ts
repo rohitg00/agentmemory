@@ -66,10 +66,9 @@ describe("a title from a prompt", () => {
       const note = `<${tag}>A note of the editor.</${tag}>`;
       const log = `<pasted_content id="a1">\nline 1: <${tag}>\n</pasted_content id="a1">`;
       const opening = `<${tag}> shows up in my requests, why?`;
-      const pair = `<${tag}> opens and </${tag}> closes a note, why?`;
       for (const [prompt, own] of [
         [question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"],
-        [opening, opening], [`${note}\n${opening}`, opening], [`${log}\n${opening}`, opening], [pair, pair], [`${note}\n${pair}`, pair],
+        [opening, opening], [`${note}\n${opening}`, opening], [`${log}\n${opening}`, opening],
       ]) {
         expect(title(prompt), prompt).toBe(own);
         expect(promptPreview(prompt), prompt).toBe(own);
@@ -91,6 +90,10 @@ describe("a title from a prompt", () => {
       expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), tag).toBeNull();
       // A note with nothing behind it stays until there is a prompt.
       expect(nextFirstPrompt({}, note, "2026-12-19T10:00:00.000Z")?.firstPrompt, tag).toMatch(new RegExp(`^<${tag}>`));
+      for (const lines of [1, 30]) {
+        const kept = nextFirstPrompt({}, `<${tag}>\n${"A note on its own line.\n".repeat(lines)}</${tag}>`, "2026-12-19T10:00:00.000Z");
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
+      }
       // Also when what is kept of it ends right behind the tag of a second one.
       const first = "<ide_opened_file></ide_opened_file> ";
       const filled = first.replace("><", `>${"x".repeat(200 - first.length - `<${tag}>`.length)}<`);
@@ -718,6 +721,10 @@ describe("a session after one of its observations is forgotten", () => {
       const kv = await store({ s1: [prompt(`[Image #1] ${long}\n${text}`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${long} ${text}`.slice(0, 200) });
       await forget(kv, at(0));
       expect(JSON.stringify(await read(kv)), tag).not.toContain("Ada");
+      // The same note in front does not make another prompt the first one.
+      const other = await store({ s1: [prompt(`[Image #1] ${long}\nadd a cart page`, at(2))] }, { firstPrompt: `${long} ${text}`.slice(0, 200) });
+      await forget(other, at(2));
+      expect((await read(other))?.firstPrompt, tag).toContain("call Ada");
     }
   });
 

@@ -13,10 +13,11 @@ const MIN_WORDS = 3;
 const MAX_READ = 2000;
 
 // The VS Code extension of Claude Code puts the open file, the selected text and its browser instructions in front of a prompt.
-// Only there do they count, so a prompt that is about these tags keeps its words. The text of a note starts right behind its tag,
-// so a tag with a space behind it is the person's own. A note can be cut off before it closes. An open tag is then only a note's
-// when a word, a heading or nothing follows it.
-const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>(?:(?! )[\s\S]*?<\/\1>|(?=[#\w]|$)[\s\S]*$))+/;
+// Only there do they count, so a prompt that is about these tags keeps its words. A note can be cut off before it closes. Its text
+// starts right behind the tag, so an open tag with a space or a sign behind it is the person's own.
+const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>(?:[\s\S]*?<\/\1>|(?=[#\w]|$)[\s\S]*$))+/;
+// An excerpt has a space for a line break. Behind the tag of a note that is cut off it would look like the person's own words.
+const NOTE_START = /(<(?:ide_[a-z_]+|browser_instruction)>)\s+/g;
 // T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
 // Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
 // its words.
@@ -230,7 +231,7 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const sent = withoutHost(prompt);
   // A long note that an editor puts in front must not push the paste out of what is kept.
-  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || excerpt(sent);
+  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || excerpt(sent.replace(NOTE_START, "$1"));
   const isTyped = Boolean(promptPreview(prompt));
   const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
@@ -311,12 +312,13 @@ function agentTitle(observation: StoredObservation): string | undefined {
 // Every text that a session can have taken from an observation. Older versions kept the first prompt with its tags.
 function wordsOf(observation: StoredObservation): (string | undefined)[] {
   const prompt = storedPrompt(observation);
-  return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? "")];
+  const withoutMarks = prompt?.replace(ATTACHMENT, " ").replace(WRAPPER, " ");
+  return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? ""), excerpt(withoutMarks ?? "")];
 }
 
-// How a prompt starts, with its tags, without what tools put in front of the notes of an editor and without any of them.
+// How a prompt starts, with its tags and without them.
 function startsOf(prompt: string): string[] {
-  return [excerpt(prompt), excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
+  return [excerpt(prompt), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
 }
 
 // Whether a first prompt is the prompt of an observation, also when the two were not kept in the same way: 0.9.30 could leave a
