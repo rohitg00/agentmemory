@@ -177,7 +177,14 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   const opening = new Map<string, Promise<void>>();
   const conflicts = new Set<string>();
   const fileStash = new Set<string>();
-  const capture = createCapture(getBaseUrl(), body => requestAgentMemory("observe", { body, timeoutMs: 500 }), async body => {
+  const capture = createCapture(getBaseUrl(), async body => {
+    const response = await requestAgentMemory("observe", { body, timeoutMs: 500 });
+    // Replay the same event ID if we lost the durability receipt after acceptance.
+    if (response.status >= 200 && response.status < 300 && response.error) {
+      return { status: 0, body: null };
+    }
+    return response;
+  }, async body => {
     if (typeof body.sessionId !== "string") return true;
     const ready = opening.get(body.sessionId);
     if (ready) await ready;
@@ -247,6 +254,24 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   });
 
   const { z } = pi.zod;
+  const observation = z.object({
+    title: z.string().optional(),
+    narrative: z.string().optional(),
+    type: z.string().optional(),
+  });
+  const searchResponse = z.object({
+    results: z.array(observation.extend({
+      observation: observation.optional(),
+      score: z.number().optional(),
+      combinedScore: z.number().optional(),
+    })).optional(),
+    lessons: z.array(z.object({ content: z.string(), confidence: z.number().optional() })).optional(),
+  });
+  function isSearchResponse(value: unknown): value is SearchResponse {
+    const parsed = searchResponse.safeParse(value);
+    // Keep extra metadata such as observation IDs in the tool details.
+    return parsed.success && (parsed.data.results !== undefined || parsed.data.lessons !== undefined);
+  }
 
   const healthParams = z.object({});
   pi.registerTool({
@@ -286,12 +311,12 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     parameters: searchParams,
     loadMode: "essential",
     async execute(_toolCallId, params: { query: string; limit?: number }): Promise<AgentToolResult> {
-      const result = await callAgentMemory<SearchResponse>("smart-search", {
+      const response = await requestAgentMemory("smart-search", {
         body: { query: params.query, limit: params.limit ?? 5, project: currentProject, agentId, contextScope: "default" },
-        timeoutMs: 3000,
+        timeoutMs: SEARCH_TIMEOUT_MS,
       });
-      const result = response.body as SearchResponse | null;
-      if (response.error || !result || !Array.isArray(result.results ?? result.lessons)) {
+      const result = response.body;
+      if (response.error || !isSearchResponse(result)) {
         const error = response.error ?? "invalid";
         const reasons = {
           timeout: `The request did not finish within ${SEARCH_TIMEOUT_MS / 1000} seconds.`,
@@ -391,11 +416,10 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
         body: { query: lastPrompt, limit: 5, project: currentProject, agentId, contextScope: "default" },
         timeoutMs: 3000,
       });
-      const results = result?.results || [];
-      if (results.length || result?.lessons?.length) {
+      if (isSearchResponse(result) && (result.results?.length || result.lessons?.length)) {
         recallBlock = [
           "Relevant long-term memory from agentmemory:",
-          formatSearchResults(limitSearchResults(result!)),
+          formatSearchResults(limitSearchResults(result)),
         ].join("\n");
       }
     }

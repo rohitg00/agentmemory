@@ -322,7 +322,7 @@ describe("omp extension", () => {
     if (error === "http") expect(result.content[0].text).toContain(`HTTP ${status}`);
   });
 
-  it.each([200, 413])("does not retry an HTTP %i capture when its body aborts", async status => {
+  it.each([200, 202, 413])("keeps a recoverable copy only for aborted successful captures (HTTP %i)", async status => {
     const { handlers, ctx } = extension();
     await handlers.get("session_start")!({}, ctx);
     const response = Response.json({}, { status });
@@ -331,16 +331,35 @@ describe("omp extension", () => {
       String(url).endsWith("observe") ? response : Response.json({ status: "healthy", results: [] }));
     await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: [] }, ctx);
     await handlers.get("session_shutdown")!({});
-    expect(read).toHaveBeenCalledOnce();
-    expect(spoolSummary(process.env.AGENTMEMORY_URL!).records).toBe(0);
+    expect(read).toHaveBeenCalled();
+    const events = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("observe"))
+      .map(([, options]) => JSON.parse(options!.body as string).eventId);
+    expect(spoolSummary(process.env.AGENTMEMORY_URL!).records).toBe(status === 413 ? 0 : 1);
+    if (status === 413) expect(events).toHaveLength(1);
+    else {
+      expect(events.length).toBeGreaterThan(1);
+      expect(new Set(events).size).toBe(1);
+    }
   });
 
-  it.each(["not json", "{}"])("reports invalid search data: %s", async body => {
+  it.each([
+    "not json", "{}", '{"results":[null]}', '{"results":[],"lessons":{}}',
+    '{"lessons":[null]}', '{"lessons":[{"content":3}]}', '{"results":[{"observation":{"title":42}}]}',
+    '{"results":[{"type":{}}]}', '{"results":[{"narrative":false}]}',
+  ])("reports invalid search data: %s", async body => {
     vi.mocked(fetch).mockResolvedValue(new Response(body, { status: 200 }));
     const { tools } = extension();
     const result = await tools.get("memory_search").execute("search", { query: "hello" });
     expect(result.details).toMatchObject({ ok: false, error: "invalid" });
     expect(result.content[0].text).toContain("invalid response");
+  });
+
+  it("skips malformed automatic recall without interrupting the prompt", async () => {
+    vi.mocked(fetch).mockImplementation(async url => Response.json(String(url).endsWith("smart-search")
+      ? { results: [null] } : { status: "healthy" }));
+    const { handlers, ctx } = extension();
+    const prompt = await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: [] }, ctx);
+    expect(prompt.message).toBeUndefined();
   });
 
   it("does not store embedded image data in tool captures", async () => {
