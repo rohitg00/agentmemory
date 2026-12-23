@@ -32,9 +32,12 @@ export function applyOutboundProxy(
     return undefined;
   }
 
-  const noProxy = [getEnvVar("no_proxy") || getEnvVar("NO_PROXY"), ...LOOPBACK_HOSTS];
+  const configuredNoProxy = getEnvVar("no_proxy") || getEnvVar("NO_PROXY");
+  const noProxy = [configuredNoProxy, ...LOOPBACK_HOSTS];
   if (URL.canParse(engineUrl)) noProxy.push(new URL(engineUrl).hostname);
-  proxyEnv["NO_PROXY"] = [...new Set(noProxy.filter(Boolean))].join(",");
+  proxyEnv["NO_PROXY"] = configuredNoProxy?.trim() === "*"
+    ? "*"
+    : [...new Set(noProxy.filter(Boolean))].join(",");
 
   try {
     return setProxy(proxyEnv);
