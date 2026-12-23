@@ -398,16 +398,16 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.39
+### What's new in 0.9.40
 
-- **[Skills over MCP](#skills-over-mcp).** Compatible clients can discover all 18 bundled skills over personal stdio or Streamable HTTP without a separate skills install.
-- **[Import project history](#import-history).** Preview notes, memory exports, chat messages and Entire checkpoints with `--dry-run` before saving them.
-- **[Search session replay](#session-replay).** Find a session by prompt, project, agent or ID. The viewer also adds activity charts and tabs for inspecting sessions and memories.
-- **Capture recovery.** Lowering the queue limit no longer blocks replay of previously accepted captures. Hooks keep unconfirmed backups separate from new events.
-- **Embedding setup.** AgentMemory detects unknown vector dimensions for OpenAI-compatible and OpenRouter models. Keyword search stays available if detection fails.
-- **Fewer model calls.** [Procedural consolidation](#consolidation) reuses the last successful extraction when its inputs and saved workflows match. Rerunning it on the same evidence no longer inflates skill scores.
+- **[Explore memories in chat](https://github.com/rohitg00/agentmemory/blob/main/packages/mcp/README.md#explore-results-in-the-conversation).** In clients that support MCP Apps, compare two sources side by side, browse a session timeline or inspect a workspace job.
+- **[Connect more agents](#other-agents).** Run `agentmemory connect` with `t3code`, `muse-code` or `lumo`. The Lumo installer leaves malformed server maps untouched, even with `--force`.
+- **Incremental summaries.** Resume a session or compact its context without sending the whole history back to the model. If earlier observations are unchanged, only new ones need summarizing.
+- **[Restore Git snapshots](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#git-snapshots).** The new `replace` mode preserves slot deletions throughout the restore, including while it saves the undo snapshot.
+- **[Build large knowledge graphs](#knowledge-graph).** The viewer continues the build in batches and skips observations already in the graph. API clients can resume with the returned `cursor`.
+- **Search shared screenshots.** Find the same screenshot across sessions. Forgetting one capture leaves the others searchable.
 
-[Upgrade notes and changes](CHANGELOG.md#0939--2026-12-20).
+[Upgrade notes and changes](CHANGELOG.md#0940--2026-12-23).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 

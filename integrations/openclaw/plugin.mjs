@@ -400,6 +400,8 @@ const plugin = {
         if (started) api.logger.warn?.("agentmemory: capture skipped because session startup did not confirm the requested session");
         return;
       }
+      const alias = sessionAliases.get(identity.sessionId);
+      if (alias) alias.confirmed = identity;
       const eventId = "openclaw-" + createHash("sha256").update(JSON.stringify([
         identity, ctx?.runId || event.runId || null, event.messages.length, userText, assistantText,
       ])).digest("hex");
@@ -421,7 +423,8 @@ const plugin = {
       if (!identity) return task;
       const aliases = [ctx?.sessionId, ctx?.sessionKey, event?.sessionId, event?.sessionKey]
         .filter((value) => typeof value === "string" && value.trim()).map((value) => value.trim());
-      sessionAliases.set(identity.sessionId, { aliases, nativeAgent: nativeAgent(event, ctx) });
+      sessionAliases.set(identity.sessionId, { aliases, nativeAgent: nativeAgent(event, ctx),
+        confirmed: sessionAliases.get(identity.sessionId)?.confirmed });
       if (sessionAliases.size > 1024) {
         const idle = [...sessionAliases.keys()].find((id) => id !== identity.sessionId && !captures.has(id));
         if (idle) sessionAliases.delete(idle);
@@ -444,7 +447,11 @@ const plugin = {
       if (matching.length !== 1) return;
       const sessionId = matching[0][0];
       await Promise.allSettled([...(captures.get(sessionId) || [])]);
-      const result = await client.postJson("/agentmemory/session/end", { sessionId, final: true });
+      const confirmed = sessionAliases.get(sessionId)?.confirmed;
+      if (!confirmed) return;
+      const result = await client.postJson("/agentmemory/session/end", {
+        sessionId, project: confirmed.project, agentId: confirmed.agentId, final: true,
+      });
       if (result) {
         sessionAliases.delete(sessionId);
         for (const key of startedSessions.keys()) {

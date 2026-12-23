@@ -413,38 +413,43 @@ async function main() {
 	const cwd = hookCwd(data) || process.cwd();
 	const project = resolveProject(cwd);
 	const agentId = hookAgentId();
+	const scope = {
+		sessionId,
+		project,
+		...agentId ? {
+			agentId,
+			contextScope: "default"
+		} : {}
+	};
 	const url = `${REST_URL}/agentmemory/session/start`;
+	const inject = contextInjectionEnabled();
 	const init = {
 		method: "POST",
 		headers: authHeaders(),
+		redirect: "error",
+		signal: AbortSignal.timeout(inject ? INJECT_TIMEOUT_MS : REGISTER_TIMEOUT_MS),
 		body: JSON.stringify({
-			sessionId,
-			project,
-			cwd,
-			...agentId ? {
-				agentId,
-				contextScope: "default"
-			} : {}
+			...scope,
+			cwd
 		})
 	};
-	if (!contextInjectionEnabled()) {
-		fetch(url, {
-			redirect: "error",
-			...init,
-			signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS)
-		}).then((res) => reportRejectedLogin(res.status)).catch(() => {});
+	if (!inject) {
+		fetch(url, init).then((res) => reportRejectedLogin(res.status)).catch(() => {});
 		return;
 	}
 	try {
-		const res = await fetch(url, {
-			redirect: "error",
-			...init,
-			signal: AbortSignal.timeout(INJECT_TIMEOUT_MS)
-		});
+		let res = await fetch(url, init);
+		if (res.status === 409) {
+			await res.body?.cancel();
+			res = await fetch(`${REST_URL}/agentmemory/context`, {
+				...init,
+				body: JSON.stringify(scope)
+			});
+		}
 		reportRejectedLogin(res.status);
 		if (res.ok) {
 			const result = await res.json();
-			if (result.context) process.stdout.write(contextPayload(data, result.context));
+			if (typeof result.context === "string" && result.context) process.stdout.write(contextPayload(data, result.context));
 		}
 	} catch {}
 }
