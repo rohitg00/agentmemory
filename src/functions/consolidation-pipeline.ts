@@ -135,6 +135,57 @@ async function decayAndWriteChanged<
   return { scanned: items.length, written: dirty.length };
 }
 
+const SEMANTIC_BATCH = 20;
+const SEMANTIC_SOURCES = "consolidation:semanticSources";
+
+type SemanticSources = Record<string, string>;
+
+function summaryDigest(s: SessionSummary): string {
+  return fingerprintId("summary", stableStringify([s.title, s.narrative, s.concepts]));
+}
+
+async function unreadSummaries(kv: StateKV, summaries: SessionSummary[]) {
+  const stored = await kv.get<SemanticSources>(KV.config, SEMANTIC_SOURCES);
+  const newestFirst = [...summaries].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  const unread = stored
+    ? newestFirst.filter((s) => stored[s.sessionId] !== summaryDigest(s)).reverse()
+    : newestFirst;
+  const batch = unread.slice(0, SEMANTIC_BATCH);
+  const markRead = async () => {
+    const read = new Set((stored ? batch : summaries).map((s) => s.sessionId));
+    const next: SemanticSources = {};
+    for (const s of summaries) {
+      const digest = read.has(s.sessionId) ? summaryDigest(s) : stored?.[s.sessionId];
+      if (digest) next[s.sessionId] = digest;
+    }
+    await kv.set(KV.config, SEMANTIC_SOURCES, next);
+  };
+  return { batch, markRead };
+}
+
+function relevantFacts(facts: SemanticMemory[], summaries: SessionSummary[]): SemanticMemory[] {
+  const context = new Set(
+    factWords(summaries.map((s) => `${s.title} ${s.narrative} ${s.concepts.join(" ")}`).join(" ")),
+  );
+  return facts
+    .filter((s) => s && typeof s.id === "string" && typeof s.fact === "string")
+    .map((s) => {
+      const words = factWords(s.fact).filter((w) => w.length > 3);
+      const shared = words.filter((w) => context.has(w)).length;
+      return { s, relevance: words.length ? shared / words.length : 0 };
+    })
+    .sort(
+      (a, b) =>
+        b.relevance - a.relevance ||
+        (b.s.strength ?? 0) - (a.s.strength ?? 0) ||
+        (b.s.updatedAt ?? "").localeCompare(a.s.updatedAt ?? ""),
+    )
+    .slice(0, KNOWN_FACTS_IN_PROMPT)
+    .map(({ s }) => s);
+}
+
 const RECENT_SOURCE_LIMIT = 64;
 const SHARED_SOURCE_LIMIT = 8192;
 const PROCEDURAL_SOURCES = "consolidation:proceduralSources";
@@ -433,19 +484,10 @@ export function registerConsolidationPipelineFunction(
         const summaries = await kv.list<SessionSummary>(KV.summaries);
         const existingSemantic = await collectAll<SemanticMemory>(kv, KV.semantic);
 
-        if (summaries.length >= 5) {
-          const recentSummaries = summaries
-            .sort(
-              (a, b) =>
-                new Date(b.createdAt).getTime() -
-                new Date(a.createdAt).getTime(),
-            )
-            .slice(0, 20);
+        const { batch: recentSummaries, markRead } = await unreadSummaries(kv, summaries);
 
-          const known = existingSemantic
-            .filter((s) => s && typeof s.id === "string" && typeof s.fact === "string")
-            .sort((a, b) => (b.strength ?? 0) - (a.strength ?? 0) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
-            .slice(0, KNOWN_FACTS_IN_PROMPT)
+        if (summaries.length >= 5 && recentSummaries.length > 0) {
+          const known = relevantFacts(existingSemantic, recentSummaries)
             .map((s) => ({ id: s.id, fact: s.fact.slice(0, 300) }));
           const prompt = buildSemanticMergePrompt(
             recentSummaries.map((s) => ({
@@ -502,6 +544,10 @@ export function registerConsolidationPipelineFunction(
               }
             }
             await Promise.all([...touched.values()].map((row) => kv.set(KV.semantic, row.id, row)));
+            const blocks = answerBlocks(response, "facts");
+            if (blocks.length > 0 && blocks.every((block) => block.complete)) {
+              await markRead();
+            }
             results.semantic = { newFacts, totalSummaries: summaries.length };
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -511,7 +557,7 @@ export function registerConsolidationPipelineFunction(
         } else {
           results.semantic = {
             skipped: true,
-            reason: "fewer than 5 summaries",
+            reason: summaries.length < 5 ? "fewer than 5 summaries" : "no new or changed summaries",
           };
         }
       }
