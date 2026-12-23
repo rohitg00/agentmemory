@@ -29,6 +29,7 @@ import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingest
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
+import { observeSlotDeletes } from "./slots.js";
 import { stableStringify } from "../capture/event-id.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
@@ -94,8 +95,7 @@ async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<
 
 // Preserve records created, edited or deleted since the undo commit. Progress is
 // always set back so it cannot claim work that the restored store does not hold.
-async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows) {
-  const expectedAfterDeletes = new Map<string, Set<string>>();
+async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows, expectedKeys: Map<string, Set<string>>) {
   for (const scope of KEYED_SCOPES) {
     const rows = keyed[scope];
     if (!rows) continue;
@@ -106,7 +106,7 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
     const before = undo[scope] ?? {};
     const isRecord = (RECORD_SCOPES as readonly string[]).includes(scope);
     const archivedKeys = Object.keys(rows);
-    let expected: Set<string> | undefined;
+    if (scope === KV.slots || scope === KV.globalSlots) expectedKeys.set(scope, new Set(archivedKeys));
     for (const key of new Set([...await kv.listKeys(scope), ...archivedKeys])) {
       // Slots are edited under this lock. For the other scopes it changes nothing.
       await withKeyedLock(`slot:${key}`, async () => {
@@ -115,8 +115,9 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
           if (live !== null && stableStringify(live) !== stableStringify(before[key])) return;
           // Edge history starts empty in the graph generation just published by the import.
           if (live === null && scope !== KV.graphEdgeHistory && Object.hasOwn(before, key)) {
-            expected ??= new Set(archivedKeys);
+            const expected = expectedKeys.get(scope) ?? new Set(archivedKeys);
             expected.delete(key);
+            expectedKeys.set(scope, expected);
             return;
           }
         }
@@ -124,9 +125,7 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
         else if (Object.hasOwn(before, key)) await kv.delete(scope, key);
       });
     }
-    if (expected) expectedAfterDeletes.set(scope, expected);
   }
-  return expectedAfterDeletes;
 }
 
 // Counts the images of the archived records before those are written, so a replace that
@@ -382,19 +381,26 @@ export function registerSnapshotFunction(
     }
     // The import published a new graph generation.
     const live = await pinGraphState(state);
-    const expectedAfterDeletes = await replaceKeyedScopes(live, archive.keyed ?? {}, {
-      ...undo.keyed, [KV.imageRefs]: countImages(removed),
-    });
-    const counts = archiveCounts(archive);
-    const missing: string[] = [];
-    for (const [name, scope] of COUNTED_SCOPES) {
-      const expected = expectedAfterDeletes.get(scope);
-      if (expected) {
-        for (const key of await live.listKeys(scope)) expected.delete(key);
-        if (expected.size) missing.push(name);
-      } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
+    const expectedKeys = new Map<string, Set<string>>();
+    // A user can delete a slot after its lock is released but before verification.
+    const stopObserving = observeSlotDeletes(state, (scope, label) => expectedKeys.get(scope)?.delete(label));
+    try {
+      await replaceKeyedScopes(live, archive.keyed ?? {}, {
+        ...undo.keyed, [KV.imageRefs]: countImages(removed),
+      }, expectedKeys);
+      const counts = archiveCounts(archive);
+      const missing: string[] = [];
+      for (const [name, scope] of COUNTED_SCOPES) {
+        const expected = expectedKeys.get(scope);
+        if (expected) {
+          for (const key of await live.listKeys(scope)) expected.delete(key);
+          if (expected.size) missing.push(name);
+        } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
+      }
+      return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
+    } finally {
+      stopObserving();
     }
-    return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
   }
 
   // Makes the store equal to the snapshot. The state it replaces is committed and
