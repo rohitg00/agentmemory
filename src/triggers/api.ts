@@ -1273,6 +1273,10 @@ export function registerApiTriggers(
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
+        // Observations and summaries are keyed by session ID alone.
+        const projectChanged = existing?.project && existing.project !== project;
+        const agentChanged = existing?.agentId && existing.agentId !== agentId;
+        if ((projectChanged || agentChanged) && getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") return null;
         const resumed = existing?.id === sessionId && existing.project === project &&
           existing.cwd === cwd && existing.agentId === agentId;
         const merged: Session = {
@@ -1292,6 +1296,9 @@ export function registerApiTriggers(
         await kv.set(KV.sessions, sessionId, merged);
         return merged;
       });
+      if (!session) {
+        return { status_code: 409, body: { error: "Session ID belongs to another project or agent. Use a new session ID." } };
+      }
       await addSessionToProjectIndex(kv, project, {
         id: sessionId,
         startedAt: session.startedAt,

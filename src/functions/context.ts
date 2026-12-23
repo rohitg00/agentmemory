@@ -222,6 +222,8 @@ export function registerContextFunction(
       for (let i = 0; i < sessions.length; i++) {
         const summary = summariesPerSession[i];
         if (summary) {
+          if (summary.sessionId !== undefined && summary.sessionId !== sessions[i].id) continue;
+          if (summary.project !== undefined && summary.project !== sessions[i].project) continue;
           const content = `## ${escapeXmlText(summary.title)}\n${escapeXmlText(summary.narrative)}\nDecisions: ${summary.keyDecisions.map(escapeXmlText).join("; ")}\nFiles: ${summary.filesModified.map(escapeXmlText).join(", ")}`;
           blocks.push({
             type: "summary",
