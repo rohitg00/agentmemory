@@ -28,6 +28,12 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3);
 }
 
+function summaryRecency(session: Session, summary: SessionSummary): number {
+  const createdAt = new Date(summary.createdAt).getTime();
+  if (!session.firstStartedAt) return createdAt;
+  const resumedAt = Date.parse(session.startedAt);
+  return resumedAt > createdAt || !Number.isFinite(createdAt) ? resumedAt : createdAt;
+}
 
 export function registerContextFunction(
   sdk: IIIClient,
@@ -221,7 +227,7 @@ export function registerContextFunction(
             type: "summary",
             content,
             tokens: estimateTokens(content),
-            recency: new Date(summary.createdAt).getTime(),
+            recency: summaryRecency(sessions[i], summary),
           });
         } else {
           sessionsNeedingObs.push(i);

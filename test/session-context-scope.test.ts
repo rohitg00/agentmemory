@@ -81,4 +81,30 @@ describe("session context scope", () => {
     const { call } = await fixture();
     expect(await call("api::context", { ...current, ...dsh }, { agentId: "codex" })).toEqual(["history-codex"]);
   });
+
+  it("ranks a reused summary by the later of its creation and resume when only one fits", async () => {
+    const { kv, call } = await fixture();
+    const agentId = "dsh";
+    const cwd = "/alpha";
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString();
+    const summary = (id: string, createdAt: string) => kv.set(KV.summaries, id, {
+      title: `history-${id}`, narrative: "saved decision", keyDecisions: [], filesModified: [], createdAt,
+    });
+    const oneSummary = () => call("api::context", { ...current, agentId, budget: 45 });
+    const original = day(-2);
+    await kv.set(KV.sessions, "dsh", { id: "dsh", project, cwd, agentId, startedAt: original });
+    await summary("dsh", original);
+    await kv.set(KV.sessions, "imported", { id: "imported", project, cwd, agentId, startedAt: day(3) });
+    await summary("imported", day(-1));
+    expect(await oneSummary()).toEqual(["history-imported"]);
+
+    await call("api::session::start", { sessionId: "dsh", project, cwd, agentId });
+    expect(await oneSummary()).toEqual(["history-dsh"]);
+    expect(await kv.get(KV.summaries, "dsh")).toMatchObject({ createdAt: original });
+
+    await summary("imported", day(1));
+    expect(await oneSummary()).toEqual(["history-imported"]);
+    await summary("dsh", day(2));
+    expect(await oneSummary()).toEqual(["history-dsh"]);
+  });
 });
