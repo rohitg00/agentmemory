@@ -1,5 +1,5 @@
 {
-  "version": "0.9.39",
+  "version": "0.9.40",
   "mcpTools": 54,
   "defaultTools": 48,
   "workspaceTools": 14,
@@ -8,13 +8,13 @@
   "hooks": 12,
   "restEndpoints": 149,
   "testCases": "7500+",
-  "published": "0.9.38",
-  "stars": 31031,
-  "forks": 2779,
-  "contributors": 94,
-  "releases": 60,
-  "npmWeekly": 40813,
-  "npmMonthly": 102197,
-  "npmAllTime": 888216,
-  "generatedAt": "2026-12-20T22:28:40.803Z"
+  "published": "0.9.39",
+  "stars": 31060,
+  "forks": 2783,
+  "contributors": 98,
+  "releases": 61,
+  "npmWeekly": 43649,
+  "npmMonthly": 114709,
+  "npmAllTime": 916833,
+  "generatedAt": "2026-12-23T00:45:53.447Z"
 }

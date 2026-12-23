@@ -114,7 +114,7 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 - Test files go in `test/` with `.test.ts` extension
 - Follow existing patterns in `test/crystallize.test.ts` for function tests
 
-## Current Stats (v0.9.39)
+## Current Stats (v0.9.40)
 
 - The personal registry contains 54 MCP tools. The daemon advertises 48 tools by default. Set `AGENTMEMORY_SLOTS=true` to include slots. `AGENTMEMORY_TOOLS=core` selects 9 essentials.
 - The separate workspace connection has 14 workspace tools for private and team records and scheduled jobs. See [workspaces](docs/workspaces.md).
