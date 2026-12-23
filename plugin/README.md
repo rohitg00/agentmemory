@@ -6,15 +6,9 @@ agentmemory gives Claude persistent memory across sessions. Its hooks record wha
 
 ## Install
 
-```
-/plugin install agentmemory --marketplace rohitg00/agentmemory
-```
-
-## Requirements
-
 This plugin is a client for the agentmemory server, a separate program that you install and run yourself. The server provides the enabled MCP tools, the search index and the viewer. Without it the hooks have nowhere to send events and the tools return errors.
 
-Start the server in its own terminal with Node.js 20 or newer:
+Start the server in its own terminal with Node.js 20 or newer.
 
 ```bash
 npx -y @agentmemory/agentmemory@latest
@@ -22,11 +16,30 @@ npx -y @agentmemory/agentmemory@latest
 
 Keep it running while you use the plugin. Check it with `npx -y @agentmemory/agentmemory@latest status`. The server listens on `http://localhost:3111` and the viewer on `http://localhost:3113`.
 
-When you enable the plugin, Claude Code asks for two optional settings: the server URL and the server secret. Leave both empty for a local server. If the URL is empty, the plugin uses `AGENTMEMORY_URL` from your environment when it is set. Claude Code keeps the secret in your system keychain; on systems without a keychain it keeps it in `~/.claude/.credentials.json`, a file readable only by your user. The plugin sends events and the secret only to a loopback address or an `https://` URL; for a remote `http://` URL it sends nothing.
+In a second terminal, add the repository marketplace and install the plugin. It includes the hooks and MCP bridge, so skip `agentmemory connect claude-code` when using this plugin.
+
+```bash
+claude plugin marketplace add rohitg00/agentmemory
+claude plugin install agentmemory@agentmemory
+claude plugin list
+```
+
+Check that `agentmemory@agentmemory` is enabled. Start a new Claude Code session or run `/reload-plugins` in an existing session.
+
+The server URL and secret are optional for a local server. With the URL empty, the plugin checks `AGENTMEMORY_URL` in the host environment, then a loopback URL in `~/.agentmemory/.env`, then `http://localhost:3111`. For a remote server, run `/plugin configure agentmemory@agentmemory` in Claude Code and enter its HTTPS URL and secret. Claude Code keeps the secret in your system keychain or, if unavailable, in `~/.claude/.credentials.json`, a file readable only by your user. The plugin refuses remote HTTP connections.
+
+## Update
+
+Refresh the marketplace and the installed plugin, then restart Claude Code. Updating the server alone leaves the installed plugin unchanged.
+
+```bash
+claude plugin marketplace update agentmemory
+claude plugin update agentmemory@agentmemory
+```
 
 ## Choose a workflow
 
-- Use `/recall` to find a past decision, `/remember` to save one and `/handoff` to resume a session.
+- Use `/agentmemory:recall` to find a past decision, `/agentmemory:remember` to save one and `/agentmemory:handoff` to resume a session.
 - For a client without the plugin, run `npx skills add rohitg00/agentmemory` to select [skills](skills/). Connect the memory server separately. Avoid installing duplicate skills in hosts that already bundle them.
 - A team, remote agent or scheduled worker uses a [workspace connection](https://github.com/rohitg00/agentmemory/blob/main/docs/workspaces.md) with its own token. The [workspace skill](skills/agentmemory-workspaces/SKILL.md) covers scope, evidence, corrections and job leases. The personal connection does not advertise these tools.
 
