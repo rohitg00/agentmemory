@@ -300,9 +300,9 @@ function wordsOf(observation: StoredObservation): (string | undefined)[] {
   return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? "")];
 }
 
-// How a prompt starts, with its tags and without them.
+// How a prompt starts, with its tags, without what tools put in front of the notes of an editor and without any of them.
 function startsOf(prompt: string): string[] {
-  return [excerpt(prompt), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
+  return [excerpt(prompt), excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
 }
 
 // Whether a first prompt is the prompt of an observation, also when the two were not kept in the same way: 0.9.30 could leave a
