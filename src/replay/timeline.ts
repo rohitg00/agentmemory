@@ -22,6 +22,8 @@ export interface TimelineEvent {
   toolName?: string;
   toolInput?: unknown;
   toolOutput?: unknown;
+  executionAgentId?: string;
+  executionAgentType?: string;
 }
 
 export interface Timeline {
@@ -87,6 +89,9 @@ function truncate(text: string, max: number): string {
 function bodyFor(obs: RawObservation, kind: TimelineEventKind): string | undefined {
   if (kind === "prompt") return obs.userPrompt;
   if (kind === "response") return obs.assistantResponse;
+  if (kind === "hook" && obs.raw != null) {
+    return typeof obs.raw === "string" ? obs.raw : JSON.stringify(obs.raw);
+  }
   return undefined;
 }
 
@@ -146,6 +151,8 @@ export function projectTimeline(observations: RawObservation[]): Timeline {
       toolName: obs.toolName,
       toolInput: obs.toolInput,
       toolOutput: obs.toolOutput,
+      ...(obs.executionAgentId ? { executionAgentId: obs.executionAgentId } : {}),
+      ...(obs.executionAgentType ? { executionAgentType: obs.executionAgentType } : {}),
     };
     event.durationMs = estimateDurationMs(event);
     events.push(event);

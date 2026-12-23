@@ -1,0 +1,17 @@
+{
+  "name": "agentmemory",
+  "version": "0.9.39",
+  "description": "Save project decisions and recall them in another session through your local AgentMemory server.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/rohitg00/agentmemory",
+  "skills": "./plugin/skills/",
+  "mcpServers": {
+    "agentmemory": {
+      "command": "node",
+      "args": [
+        "scripts/plugin-bridge.mjs"
+      ],
+      "cwd": "./plugin"
+    }
+  }
+}

@@ -1,45 +1,43 @@
-import { ScrollProgress } from "@/components/ScrollProgress";
-import { Nav } from "@/components/Nav";
-import { Hero } from "@/components/Hero";
-import { Stats } from "@/components/Stats";
-import { Primitives } from "@/components/Primitives";
-import { Features } from "@/components/Features";
-import { CommandCenter } from "@/components/CommandCenter";
-import { LiveTerminal } from "@/components/LiveTerminal";
-import { Compare } from "@/components/Compare";
-import { Testimonials } from "@/components/Testimonials";
-import { Agents } from "@/components/Agents";
-import { Install } from "@/components/Install";
-import { Footer } from "@/components/Footer";
-import { getProjectMeta } from "@/lib/meta";
+import { Nav } from "@/components/site/Nav";
+import { NoScriptFilm } from "@/components/site/DemoFilm";
+import { Hero } from "@/components/site/Hero";
+import { AgentMarquee } from "@/components/site/AgentMarquee";
+import { Proof } from "@/components/site/Proof";
+import { Featured } from "@/components/site/InTheWild";
+import { MemoryWalkthrough } from "@/components/site/MemoryWalkthrough";
+import { Benchmarks } from "@/components/site/Benchmarks";
+import { LocalFirst } from "@/components/site/LocalFirst";
+import { Faq } from "@/components/site/Faq";
+import { Install } from "@/components/site/Install";
+import { Footer } from "@/components/site/Footer";
+import { publishedVersion } from "@/lib/meta";
+import { SITE_DESCRIPTION } from "@/lib/seo";
+import { homeJsonLd, jsonLdScript } from "@/lib/jsonld";
 
-export default function Page() {
-  const meta = getProjectMeta();
+export const revalidate = 3600;
+
+export default async function Page() {
+  const version = await publishedVersion();
   return (
     <>
-      <ScrollProgress />
       <Nav />
       <main id="top">
         <Hero />
-        <Stats
-          mcpTools={meta.mcpTools}
-          hooks={meta.hooks}
-          testsPassing={meta.testsPassing}
-        />
-        <Primitives />
-        <Features
-          hooks={meta.hooks}
-          mcpTools={meta.mcpTools}
-          restEndpoints={meta.restEndpoints}
-        />
-        <CommandCenter />
-        <LiveTerminal mcpTools={meta.mcpTools} hooks={meta.hooks} />
-        <Compare />
-        <Testimonials />
-        <Agents />
+        <NoScriptFilm />
+        <AgentMarquee />
+        <Proof />
+        <Featured />
+        <Benchmarks />
+        <MemoryWalkthrough />
+        <LocalFirst />
         <Install />
+        <Faq />
       </main>
       <Footer />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLdScript(homeJsonLd(version, SITE_DESCRIPTION)) }}
+      />
     </>
   );
 }

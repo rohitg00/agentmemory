@@ -1,9 +1,19 @@
-function float32ToBase64(arr: Float32Array): string {
-  return Buffer.from(arr.buffer).toString("base64");
+import type { CaptureVectors } from "../capture/vector-receipts.js";
+import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver } from "./search-layer.js";
+
+export function float32ToBase64(arr: Float32Array): string {
+  return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).toString(
+    "base64",
+  );
 }
 
-function base64ToFloat32(b64: string): Float32Array {
-  return new Float32Array(Buffer.from(b64, "base64").buffer);
+export function base64ToFloat32(b64: string): Float32Array {
+  const buf = Buffer.from(b64, "base64");
+  return new Float32Array(
+    buf.buffer,
+    buf.byteOffset,
+    buf.byteLength / Float32Array.BYTES_PER_ELEMENT,
+  );
 }
 
 function cosineSimilarity(a: Float32Array, b: Float32Array): number {
@@ -20,21 +30,82 @@ function cosineSimilarity(a: Float32Array, b: Float32Array): number {
   return denom === 0 ? 0 : dot / denom;
 }
 
+export type VectorEntry = { embedding: Float32Array; sessionId: string };
+
+export type VectorChangeListener = (obsId: string | null, entry: VectorEntry | null) => void;
+
 export class VectorIndex {
-  private vectors: Map<string, { embedding: Float32Array; sessionId: string }> =
-    new Map();
+  captureVectors?: CaptureVectors;
+  private vectors: Map<string, VectorEntry> = new Map();
+  private changes: Map<string, boolean> = new Map();
+  private listener: VectorChangeListener | null = null;
+
+  setChangeListener(listener: VectorChangeListener | null): void {
+    this.listener = listener;
+  }
 
   add(obsId: string, sessionId: string, embedding: Float32Array): void {
-    this.vectors.set(obsId, { embedding, sessionId });
+    if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
+    const entry = { embedding, sessionId };
+    this.vectors.set(obsId, entry);
+    this.changes.set(obsId, true);
+    this.listener?.(obsId, entry);
   }
 
   remove(obsId: string): void {
-    this.vectors.delete(obsId);
+    this.captureVectors?.remove(obsId);
+    if (this.vectors.delete(obsId)) {
+      this.changes.set(obsId, false);
+      this.listener?.(obsId, null);
+    }
+  }
+
+  has(obsId: string): boolean {
+    return this.vectors.has(obsId);
+  }
+
+  get(obsId: string): VectorEntry | undefined {
+    return this.vectors.get(obsId);
+  }
+
+  entries(): IterableIterator<[string, VectorEntry]> {
+    return this.vectors.entries();
+  }
+
+  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array): void {
+    this.vectors.set(obsId, { embedding, sessionId });
+  }
+
+  get pendingChanges(): number {
+    return this.changes.size;
+  }
+
+  takeChanges(): Map<string, boolean> {
+    const taken = this.changes;
+    this.changes = new Map();
+    return taken;
+  }
+
+  returnChanges(changes: Map<string, boolean>): void {
+    for (const [obsId, present] of changes) {
+      if (!this.changes.has(obsId)) this.changes.set(obsId, present);
+    }
+  }
+
+  markRemoved(obsId: string): void {
+    if (!this.vectors.has(obsId)) this.changes.set(obsId, false);
+  }
+
+  markAllChanged(): void {
+    for (const obsId of this.vectors.keys()) this.changes.set(obsId, true);
   }
 
   search(
     query: Float32Array,
     limit = 20,
+    targetLayer: SearchLayer = "all",
+    resolveLayer?: SearchLayerResolver,
+    accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const results: Array<{
       obsId: string;
@@ -44,6 +115,8 @@ export class VectorIndex {
     let minScore = -Infinity;
 
     for (const [obsId, entry] of this.vectors) {
+      if (accepts && !accepts(obsId)) continue;
+      if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, resolveLayer?.(obsId, entry.sessionId))) continue;
       const score = cosineSimilarity(query, entry.embedding);
       if (results.length < limit) {
         results.push({ obsId, sessionId: entry.sessionId, score });
@@ -90,7 +163,11 @@ export class VectorIndex {
   }
 
   clear(): void {
+    this.captureVectors?.clear();
+    const hadVectors = this.vectors.size > 0;
+    for (const obsId of this.vectors.keys()) this.changes.set(obsId, false);
     this.vectors.clear();
+    if (hadVectors) this.listener?.(null, null);
   }
 
   restoreFrom(other: VectorIndex): void {
@@ -105,6 +182,7 @@ export class VectorIndex {
         sessionId: entry.sessionId,
       });
     }
+    this.changes = new Map(other.changes);
   }
 
   serialize(): string {

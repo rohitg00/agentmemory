@@ -25,61 +25,59 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as p from "@clack/prompts";
-import { writePrefs } from "./preferences.js";
-import { resolveAdapter, runAdapter } from "./connect/index.js";
+import { appendFileSync, readFileSync } from "node:fs";
+import { __resetEnvFileCache, detectLlmProviderKind, envFilePath } from "../config.js";
+import { readPrefs, writePrefs } from "./preferences.js";
+import { ADAPTERS, resolveAdapter, runAdapter } from "./connect/index.js";
 import type { ConnectResult } from "./connect/types.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// Native plugin row — these agents ship an agentmemory plugin or
-// first-party integration. Glyphs match SkillKit's published set
-// where they overlap; the rest fall back to the generic `◇`.
-const NATIVE_AGENTS: { value: string; label: string; glyph: string }[] = [
-  { value: "claude-code", label: "Claude Code", glyph: "⟁" },
-  { value: "codex", label: "Codex", glyph: "◎" },
-  { value: "openhuman", label: "OpenHuman", glyph: "◇" },
-  { value: "openclaw", label: "OpenClaw", glyph: "◇" },
-  { value: "hermes", label: "Hermes", glyph: "◇" },
-  { value: "pi", label: "Pi", glyph: "◇" },
-  { value: "cursor", label: "Cursor", glyph: "◫" },
-  { value: "gemini-cli", label: "Gemini CLI", glyph: "✦" },
-];
-
-// MCP-only row — these agents use the MCP server we ship rather than
-// a native plugin.
-const MCP_AGENTS: { value: string; label: string; glyph: string }[] = [
-  { value: "opencode", label: "OpenCode", glyph: "⬡" },
-  { value: "cline", label: "Cline", glyph: "◇" },
-  { value: "goose", label: "Goose", glyph: "◇" },
-  { value: "kilo", label: "Kilo", glyph: "◇" },
-  { value: "aider", label: "Aider", glyph: "◇" },
-  { value: "claude-desktop", label: "Claude Desktop", glyph: "⟁" },
-  { value: "windsurf", label: "Windsurf", glyph: "◇" },
-  { value: "roo", label: "Roo", glyph: "◇" },
-];
+const AGENT_GLYPH: Record<string, string> = {
+  "claude-code": "⟁",
+  "copilot-cli": "◈",
+  codex: "◎",
+  cursor: "◫",
+  "gemini-cli": "✦",
+  opencode: "⬡",
+};
 
 const PROVIDERS: { value: string; label: string; envKey: string | null }[] = [
   { value: "anthropic", label: "Anthropic — claude", envKey: "ANTHROPIC_API_KEY" },
   { value: "openai", label: "OpenAI — gpt", envKey: "OPENAI_API_KEY" },
   { value: "gemini", label: "Google — gemini", envKey: "GEMINI_API_KEY" },
   { value: "openrouter", label: "OpenRouter — multi-model", envKey: "OPENROUTER_API_KEY" },
-  { value: "minimax", label: "MiniMax — minimax-m1", envKey: "MINIMAX_API_KEY" },
+  { value: "minimax", label: "MiniMax — MiniMax-M3", envKey: "MINIMAX_API_KEY" },
   { value: "skip", label: "Skip — BM25-only mode (no LLM key)", envKey: null },
 ];
 
-function buildAgentOptions(): { value: string; label: string; hint?: string }[] {
+const PROVIDER_COST_HINTS: Record<string, string> = {
+  anthropic: "rough cost: a fast Haiku-class model keeps compress/consolidate at fractions of a cent per session.",
+  openai: "rough cost: a mini-class model keeps compress/consolidate at fractions of a cent per session.",
+  gemini: "rough cost: a Flash-class model keeps compress/consolidate at fractions of a cent per session.",
+  openrouter: "rough cost: pick a small model; spend tracks your chosen model's per-token price.",
+  minimax: "rough cost: scales with the MiniMax model price per token.",
+};
+
+export function buildAgentOptions(): { value: string; label: string; hint?: string }[] {
+  const options = ADAPTERS.map((a) => ({
+    value: a.name,
+    label: `${AGENT_GLYPH[a.name] ?? "◇"} ${a.displayName}`,
+    hint: a.category === "native" ? "native plugin" : "MCP server",
+  }));
   return [
-    ...NATIVE_AGENTS.map((a) => ({
-      value: a.value,
-      label: `${a.glyph} ${a.label}`,
-      hint: "native plugin",
-    })),
-    ...MCP_AGENTS.map((a) => ({
-      value: a.value,
-      label: `${a.glyph} ${a.label}`,
-      hint: "MCP server",
-    })),
+    ...options.filter((o) => o.hint === "native plugin"),
+    ...options.filter((o) => o.hint === "MCP server"),
   ];
+}
+
+export function getInitialAgentValues(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  if (env["COPILOT_CLI"] === "1" || env["COPILOT_AGENT_SESSION_ID"]) {
+    return ["copilot-cli"];
+  }
+  return ["claude-code"];
 }
 
 // Mirror src/cli.ts findEnvExample so onboarding ships the same .env
@@ -100,9 +98,12 @@ function findEnvExample(): string | null {
 }
 
 async function seedEnvFile(provider: string | null): Promise<string | null> {
-  const target = join(homedir(), ".agentmemory", ".env");
-  const dir = dirname(target);
-  await mkdir(dir, { recursive: true });
+  const target = envFilePath();
+  try {
+    await mkdir(dirname(target), { recursive: true });
+  } catch {
+    return null;
+  }
 
   const template = findEnvExample();
   if (template && !existsSync(target)) {
@@ -137,7 +138,7 @@ export interface OnboardingResult {
   provider: string | null;
 }
 
-function shouldSkipInteractiveOnboarding(): boolean {
+export function shouldSkipInteractiveOnboarding(): boolean {
   const ci = process.env["CI"];
   return (
     process.stdin.isTTY !== true ||
@@ -177,7 +178,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
     message: "Which agents will use agentmemory? (space to toggle, enter to confirm)",
     options: buildAgentOptions(),
     required: false,
-    initialValues: ["claude-code"],
+    initialValues: getInitialAgentValues(),
   });
   if (p.isCancel(agentsPicked)) {
     p.cancel("Setup cancelled. Re-run any time with: agentmemory --reset");
@@ -190,7 +191,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
       [
         "━ how this works ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
         "All selected agents share the same memory at :3111.",
-        "A memory saved by Claude Code is visible to Codex + Cursor instantly.",
+        "A memory saved by Claude Code is visible to Copilot + Codex + Cursor instantly.",
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
       ].join("\n"),
     );
@@ -199,7 +200,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
   const providerPicked = await p.select<string>({
     message: "Which LLM provider should agentmemory use for compress/consolidate?",
     options: PROVIDERS.map(({ value, label }) => ({ value, label })),
-    initialValue: "anthropic",
+    initialValue: "skip",
   });
   if (p.isCancel(providerPicked)) {
     p.cancel("Setup cancelled. Re-run any time with: agentmemory --reset");
@@ -209,7 +210,17 @@ export async function runOnboarding(): Promise<OnboardingResult> {
   const provider = providerPicked === "skip" ? null : providerPicked;
   const agents = (agentsPicked as string[]) ?? [];
 
+  if (provider) {
+    const hint = PROVIDER_COST_HINTS[provider];
+    if (hint) {
+      p.log.info(hint);
+    }
+  }
+
   const envPath = await seedEnvFile(provider);
+  const providerWritten = setLlmProviderInEnv(envPath, provider);
+
+  await maybePromptContextInjection(envPath);
 
   writePrefs({
     lastAgent: agents[0] ?? null,
@@ -221,18 +232,30 @@ export async function runOnboarding(): Promise<OnboardingResult> {
 
   const prefsLocation = join(homedir(), ".agentmemory", "preferences.json");
   const lines = [`✓ Saved preferences to ${prefsLocation}`];
-  if (envPath) {
+  if (envPath && providerWritten) {
     lines.push(`✓ Wrote ${envPath} (edit to add your API key)`);
+  } else if (envPath) {
+    lines.push(`! Could not change ${envPath}`);
   } else {
-    lines.push(`! Could not write ~/.agentmemory/.env — run \`agentmemory init\` after this completes.`);
+    lines.push(`! Could not write ${envFilePath()} — run \`agentmemory init\` after this completes.`);
   }
   if (provider) {
     const envKey = PROVIDERS.find((x) => x.value === provider)?.envKey;
     if (envKey) {
-      lines.push(`  Uncomment ${envKey}= in that file to enable ${provider}.`);
+      lines.push(
+        providerWritten
+          ? `  Set AGENTMEMORY_LLM_PROVIDER=${provider}. Add ${envKey}= to that file to enable ${provider}.`
+          : `  Add AGENTMEMORY_LLM_PROVIDER=${provider} and ${envKey}= to that file to enable ${provider}.`,
+      );
     }
+  } else if (providerWritten) {
+    lines.push(
+      detectLlmProviderKind() === "llm"
+        ? "  No LLM provider chosen. AGENTMEMORY_ALLOW_AGENT_SDK=true is set, so the Claude Agent SDK writes summaries. Remove it to turn them off."
+        : "  No LLM provider chosen. LLM summaries and compression stay off.",
+    );
   } else {
-    lines.push("  No provider chosen — agentmemory will run in BM25-only mode.");
+    lines.push(`  ! Could not remove AGENTMEMORY_LLM_PROVIDER from ${envPath}. Delete that line to keep LLM features off.`);
   }
   p.note(lines.join("\n"), "ready");
 
@@ -241,6 +264,82 @@ export async function runOnboarding(): Promise<OnboardingResult> {
   }
 
   return { agents, provider };
+}
+
+export function setLlmProviderInEnv(envPath: string | null, provider: string | null): boolean {
+  // The worker starts in this process, so an older choice in its environment or in the cached file may not win.
+  delete process.env["AGENTMEMORY_LLM_PROVIDER"];
+  __resetEnvFileCache();
+  const written = writeLlmProvider(envPath, provider);
+  // The choice still counts for this run. An empty value stands for none, also when the old line is still in the file.
+  if (!written) process.env["AGENTMEMORY_LLM_PROVIDER"] = provider ?? "";
+  return written;
+}
+
+function writeLlmProvider(envPath: string | null, provider: string | null): boolean {
+  if (!envPath || !existsSync(envPath)) return provider === null;
+  try {
+    const current = readFileSync(envPath, "utf-8");
+    const kept = current
+      .split("\n")
+      .filter((entry) => !/^\s*(?:export\s+)?AGENTMEMORY_LLM_PROVIDER\s*=/.test(entry))
+      .join("\n");
+    const next = provider === null
+      ? kept
+      : `${kept}${kept.length > 0 && !kept.endsWith("\n") ? "\n" : ""}AGENTMEMORY_LLM_PROVIDER=${provider}\n`;
+    if (next !== current) writeFileSync(envPath, next, { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function enableInjectContextInEnv(envPath: string | null): boolean {
+  if (!envPath || !existsSync(envPath)) return false;
+  try {
+    const current = readFileSync(envPath, "utf-8");
+    if (/^\s*AGENTMEMORY_INJECT_CONTEXT\s*=\s*true\b/m.test(current)) {
+      return true;
+    }
+    const prefix = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+    appendFileSync(envPath, `${prefix}AGENTMEMORY_INJECT_CONTEXT=true\n`, { mode: 0o600 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function maybePromptContextInjection(envPath: string | null): Promise<void> {
+  if (readPrefs().injectContextChosen) return;
+
+  const enable = await p.confirm({
+    message: "Enable automatic context injection so the agent recalls past sessions without being asked? [y/N]",
+    initialValue: false,
+  });
+
+  if (p.isCancel(enable)) {
+    p.cancel("Setup cancelled. Re-run any time with: agentmemory --reset");
+    process.exit(0);
+  }
+
+  p.log.info(
+    "Cost note: injection spends session tokens proportional to tool-call frequency. Default is off.",
+  );
+
+  writePrefs({ injectContextChosen: true });
+
+  if (enable === true) {
+    const wrote = enableInjectContextInEnv(envPath);
+    if (wrote) {
+      p.log.success("Context injection enabled (AGENTMEMORY_INJECT_CONTEXT=true).");
+    } else {
+      p.log.warn(
+        `Could not update ${envFilePath()}. Set AGENTMEMORY_INJECT_CONTEXT=true there to enable it.`,
+      );
+    }
+  } else {
+    p.log.info("Context injection left off. Set AGENTMEMORY_INJECT_CONTEXT=true later to enable.");
+  }
 }
 
 async function wireSelectedAgents(agents: string[]): Promise<void> {
@@ -259,6 +358,7 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
   const wired: string[] = [];
   const manual: { name: string; docs?: string }[] = [];
   const failed: { name: string; reason: string }[] = [];
+  const next: string[] = [];
 
   for (const name of agents) {
     const adapter = resolveAdapter(name);
@@ -281,6 +381,7 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
       case "installed":
       case "already-wired":
         wired.push(name);
+        if (result.next) next.push(result.next);
         break;
       case "stub":
         manual.push({ name, docs: adapter.docs });
@@ -308,5 +409,6 @@ async function wireSelectedAgents(agents: string[]): Promise<void> {
   if (summary.length === 0) {
     summary.push("No agents were wired.");
   }
+  summary.push(...next);
   p.note(summary.join("\n"), "wire summary");
 }

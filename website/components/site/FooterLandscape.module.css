@@ -1,0 +1,30 @@
+.landscape {
+  --ridge: light-dark(#c2541d, #a64c21);
+  --forest: light-dark(#532d22, #381f15);
+  color: var(--accent);
+  width: 100%;
+  aspect-ratio: 1440 / 232;
+  margin-top: var(--s-4);
+  pointer-events: none;
+  user-select: none;
+}
+
+@media (max-width: 720px) {
+  .landscape { aspect-ratio: 1440 / 348; }
+  .wordmark {
+    transform-origin: 720px 135px;
+    transform: translateY(-98px) scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :global(.js) .blades {
+    transform-origin: 0 0;
+    animation: turn 4.2s cubic-bezier(.32, 0, .36, 1) paused forwards;
+  }
+  .landscape[data-visible="true"] .blades { animation-play-state: running; }
+}
+
+@keyframes turn {
+  to { transform: rotate(240deg); }
+}

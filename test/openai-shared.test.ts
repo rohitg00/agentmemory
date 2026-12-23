@@ -150,6 +150,49 @@ describe("_openai-shared — buildEmbeddingUrl", () => {
   });
 });
 
+describe("_openai-shared — non-OpenAI base URLs", () => {
+  it("does not double /v1 when base URL already ends with /v1 (DeepSeek shape)", () => {
+    expect(
+      buildChatUrl("https://api.deepseek.com/v1", false, "2024-08-01-preview"),
+    ).toBe("https://api.deepseek.com/v1/chat/completions");
+    expect(
+      buildEmbeddingUrl("https://api.deepseek.com/v1", false, "2024-08-01-preview"),
+    ).toBe("https://api.deepseek.com/v1/embeddings");
+  });
+
+  it("does not inject /v1 when provider uses non-OpenAI version segment (Zhipu /api/paas/v4)", () => {
+    expect(
+      buildChatUrl(
+        "https://open.bigmodel.cn/api/paas/v4",
+        false,
+        "2024-08-01-preview",
+      ),
+    ).toBe("https://open.bigmodel.cn/api/paas/v4/chat/completions");
+    expect(
+      buildEmbeddingUrl(
+        "https://open.bigmodel.cn/api/paas/v4",
+        false,
+        "2024-08-01-preview",
+      ),
+    ).toBe("https://open.bigmodel.cn/api/paas/v4/embeddings");
+  });
+
+  it("tolerates trailing slash on already-versioned base", () => {
+    expect(
+      buildChatUrl("https://api.deepseek.com/v1/", false, "2024-08-01-preview"),
+    ).toBe("https://api.deepseek.com/v1/chat/completions");
+  });
+
+  it("handles localhost OpenAI-compatible servers with explicit /v1", () => {
+    expect(
+      buildChatUrl("http://localhost:11434/v1", false, "2024-08-01-preview"),
+    ).toBe("http://localhost:11434/v1/chat/completions");
+    expect(
+      buildChatUrl("http://localhost:8000/v1", false, "2024-08-01-preview"),
+    ).toBe("http://localhost:8000/v1/chat/completions");
+  });
+});
+
 describe("_openai-shared — buildAuthHeaders", () => {
   it("emits Authorization: Bearer for standard OpenAI", () => {
     expect(buildAuthHeaders("sk-test", false)).toEqual({
@@ -185,13 +228,7 @@ describe("_openai-shared — normalizeBaseUrl", () => {
   });
 });
 
-// ─────────────────────────────────────────────────────────────
-// OpenAIEmbeddingProvider — Azure transport (#371)
-// Verifies the embedding path now uses the shared Azure helpers:
-// hits /embeddings (not /v1/embeddings), includes api-version, uses
-// api-key header instead of Authorization: Bearer.
-// ─────────────────────────────────────────────────────────────
-describe("OpenAIEmbeddingProvider — Azure auto-detection (#371)", () => {
+describe("OpenAIEmbeddingProvider — Azure auto-detection", () => {
   const ORIGINAL_BASE = process.env["OPENAI_BASE_URL"];
   const ORIGINAL_VERSION = process.env["OPENAI_API_VERSION"];
 
@@ -257,5 +294,27 @@ describe("OpenAIEmbeddingProvider — Azure auto-detection (#371)", () => {
     expect(capturedUrl).toBe("https://api.openai.com/v1/embeddings");
     expect(capturedHeaders.get("Authorization")).toBe("Bearer sk-test");
     expect(capturedHeaders.get("api-key")).toBeNull();
+  });
+});
+
+describe("_openai-shared — Azure AI Services and Cognitive Services hosts", () => {
+  const hosts = ["r.services.ai.azure.com", "r.cognitiveservices.azure.com"];
+
+  it.each(hosts)("treats Azure OpenAI paths on %s as Azure", (host) => {
+    for (const path of ["", "/", "/openai", "/openai/v1/", "/openai/deployments/d"]) {
+      expect(detectAzure(`https://${host}${path}`)).toBe(true);
+    }
+  });
+
+  it.each(hosts)("leaves other APIs on %s as OpenAI-compatible", (host) => {
+    expect(detectAzure(`https://${host}/models`)).toBe(false);
+    expect(detectAzure(`https://${host}/anthropic`)).toBe(false);
+  });
+
+  it("builds the v1 chat URL for a bare AI Services resource", () => {
+    const base = "https://r.services.ai.azure.com";
+    expect(buildChatUrl(base, detectAzure(base), "2024-08-01-preview")).toBe(
+      "https://r.services.ai.azure.com/openai/v1/chat/completions",
+    );
   });
 });

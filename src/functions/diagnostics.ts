@@ -1,8 +1,13 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { recordAudit } from "./audit.js";
+import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
+import { collectAll } from "../state/kv.js";
+import { lessonLockKey, resetLessonIndex } from "./lessons.js";
+import { isUsableLesson } from "../replay/lesson-extract.js";
 import type {
   Action,
   ActionEdge,
@@ -10,7 +15,6 @@ import type {
   Insight,
   Lease,
   Lesson,
-  Checkpoint,
   Crystal,
   ProceduralMemory,
   SemanticMemory,
@@ -38,12 +42,25 @@ const ALL_CATEGORIES = [
   "crystals",
   "insights",
   "mesh",
+  "facets",
 ];
+
+function pinnedLegacyLessonFragments(lessons: Lesson[]): Lesson[] {
+  return lessons.filter(
+    (l) =>
+      !l.deleted &&
+      (l.reinforcements || 0) > 0 &&
+      Array.isArray(l.tags) &&
+      l.tags.includes("auto-import") &&
+      typeof l.content === "string" &&
+      !isUsableLesson(l.content),
+  );
+}
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
-export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
+export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::diagnose", 
     async (data: { categories?: string[] }) => {
       const categories = data.categories && data.categories.length > 0
@@ -319,7 +336,7 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
       }
 
       if (categories.includes("memories")) {
-        const memories = await kv.list<Memory>(KV.memories);
+        const memories = await collectAll<Memory>(kv, KV.memories);
         const memoryIds = new Set(memories.map((m) => m.id));
         const supersededBy = new Map<string, string>();
         let memoryIssues = 0;
@@ -355,12 +372,44 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
           }
         }
 
+        // Project-coverage check: unscoped memories (no project field) will
+        // appear in every project's context and search results until the
+        // infer-memory-projects migration runs. Surface a count so operators
+        // know the backfill is still pending and can trigger it explicitly.
+        const latestMemories = memories.filter((m) => m.isLatest);
+        const unscopedCount = latestMemories.filter((m) => !m.project).length;
+        if (unscopedCount === 0) {
+          checks.push({
+            name: "memory-project-coverage",
+            category: "memories",
+            status: "pass",
+            message: `All ${latestMemories.length} latest memories have a project scope`,
+            fixable: false,
+          });
+        } else if (unscopedCount <= 10) {
+          checks.push({
+            name: "memory-project-coverage",
+            category: "memories",
+            status: "warn",
+            message: `${unscopedCount} of ${latestMemories.length} latest memories have no project scope — run POST /agentmemory/migrate {"step":"infer-memory-projects"} to backfill`,
+            fixable: true,
+          });
+        } else {
+          checks.push({
+            name: "memory-project-coverage",
+            category: "memories",
+            status: "fail",
+            message: `${unscopedCount} of ${latestMemories.length} latest memories have no project scope — run POST /agentmemory/migrate {"step":"infer-memory-projects"} to backfill`,
+            fixable: true,
+          });
+        }
+
         if (memoryIssues === 0) {
           checks.push({
             name: "memories-ok",
             category: "memories",
             status: "pass",
-            message: `All ${memories.length} memories are consistent`,
+            message: `All ${memories.length} memories are structurally consistent`,
             fixable: false,
           });
         }
@@ -393,6 +442,17 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
             });
             lessonIssues++;
           }
+        }
+        const pinnedFragments = pinnedLegacyLessonFragments(live);
+        if (pinnedFragments.length > 0) {
+          checks.push({
+            name: "lesson-legacy-fragments",
+            category: "lessons",
+            status: "warn",
+            message: `${pinnedFragments.length} auto-imported lessons are broken fragments from the old replay extractor and are pinned against decay. Run heal with categories ["lessons"] (dryRun first) to let decay retire them.`,
+            fixable: true,
+          });
+          lessonIssues++;
         }
         if (lessonIssues === 0) {
           checks.push({
@@ -435,7 +495,7 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
       }
 
       if (categories.includes("semantic")) {
-        const semantic = await kv.list<SemanticMemory>(KV.semantic);
+        const semantic = await collectAll<SemanticMemory>(kv, KV.semantic);
         let semanticIssues = 0;
         for (const s of semantic) {
           if (
@@ -465,7 +525,7 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
       }
 
       if (categories.includes("procedural")) {
-        const procedural = await kv.list<ProceduralMemory>(KV.procedural);
+        const procedural = await collectAll<ProceduralMemory>(kv, KV.procedural);
         let proceduralIssues = 0;
         for (const p of procedural) {
           if (!Array.isArray(p.steps) || p.steps.length === 0) {
@@ -517,7 +577,7 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
       }
 
       if (categories.includes("insights")) {
-        const insights = await kv.list<Insight>(KV.insights);
+        const insights = await collectAll<Insight>(kv, KV.insights);
         let insightIssues = 0;
         for (const i of insights) {
           if (
@@ -586,6 +646,27 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
             fixable: false,
           });
         }
+      }
+
+      if (categories.includes("facets")) {
+        const orphans = await findOrphanFacets(kv);
+        checks.push(
+          orphans.length > 0
+            ? {
+                name: "orphan-facets",
+                category: "facets",
+                status: "warn",
+                message: `${orphans.length} facets point at deleted targets`,
+                fixable: true,
+              }
+            : {
+                name: "facets-ok",
+                category: "facets",
+                status: "pass",
+                message: "Every facet points at a live target",
+                fixable: false,
+              },
+        );
       }
 
       const summary = {
@@ -977,7 +1058,7 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
       }
 
       if (categories.includes("memories")) {
-        const memories = await kv.list<Memory>(KV.memories);
+        const memories = await collectAll<Memory>(kv, KV.memories);
         const supersededBy = new Map<string, string>();
 
         for (const memory of memories) {
@@ -1005,6 +1086,8 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
                 fresh.isLatest = false;
                 fresh.updatedAt = new Date().toISOString();
                 await kv.set(KV.memories, fresh.id, fresh);
+                getSearchIndex().remove(fresh.id);
+                vectorIndexRemove(fresh.id);
                 await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
                   entityType: "memory",
                   reason: "superseded-memory-mark-non-latest",
@@ -1024,6 +1107,64 @@ export function registerDiagnosticsFunction(sdk: ISdk, kv: StateKV): void {
           }
         }
       }
+
+      if (data.categories?.includes("lessons")) {
+        const timestamp = new Date().toISOString();
+        for (const lesson of pinnedLegacyLessonFragments(await kv.list<Lesson>(KV.lessons))) {
+          const label = `auto-imported lesson ${lesson.id} "${lesson.content.slice(0, 60)}"`;
+          if (dryRun) {
+            details.push(`[dry-run] Would reset reinforcements on ${label} so decay can retire it`);
+            fixed++;
+            continue;
+          }
+          const fresh = await withKeyedLock(lessonLockKey(lesson.id), async () => {
+            const current = await kv.get<Lesson>(KV.lessons, lesson.id);
+            if (!current || pinnedLegacyLessonFragments([current]).length === 0) return null;
+            await kv.set(KV.lessons, current.id, { ...current, reinforcements: 0, updatedAt: timestamp });
+            return current;
+          });
+          if (!fresh) {
+            skipped++;
+            continue;
+          }
+          resetLessonIndex();
+          await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
+            entityType: "lesson",
+            reason: "legacy-lesson-fragment",
+            action: "reset-reinforcements",
+            before: { reinforcements: fresh.reinforcements },
+            after: { reinforcements: 0 },
+          });
+          details.push(`Reset reinforcements on ${label}`);
+          fixed++;
+        }
+      }
+
+      if (categories.includes("facets")) {
+        for (const facet of await findOrphanFacets(kv)) {
+          const label = `facet ${facet.dimension}:${facet.value} on deleted ${facet.targetType} ${facet.targetId}`;
+          if (dryRun) {
+            details.push(`[dry-run] Would remove ${label}`);
+            fixed++;
+            continue;
+          }
+          if (!(await isFacetStillOrphan(kv, facet))) {
+            skipped++;
+            continue;
+          }
+          await kv.delete(KV.facets, facet.id);
+          await recordAudit(kv, "heal", "mem::heal", [facet.id], {
+            entityType: "facet",
+            reason: "orphan-facet",
+            targetId: facet.targetId,
+            action: "delete",
+          });
+          details.push(`Removed ${label}`);
+          fixed++;
+        }
+      }
+
+      if (fixed > 0 && !dryRun) await flushIndexSave();
 
       return { success: true, fixed, skipped, details };
     },

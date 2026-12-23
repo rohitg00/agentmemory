@@ -1,33 +1,117 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 import { KV, generateId } from "../state/schema.js";
-import { StateKV } from "../state/kv.js";
+import { StateKV, collectAll } from "../state/kv.js";
+import { addSessionToProjectIndex } from "../state/session-index.js";
+import { indexObservationSession } from "../state/obs-index.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 import type {
+  Memory,
   Session,
   CompressedObservation,
   SessionSummary,
 } from "../types.js";
 import { logger } from "../logger.js";
+import { confinePath } from "./path-guard.js";
 
 const ALLOWED_DIRS = [resolve(homedir(), ".agentmemory")];
 
-function isAllowedPath(dbPath: string): boolean {
-  const resolved = resolve(dbPath);
-  return ALLOWED_DIRS.some((dir) => resolved.startsWith(dir + "/"));
+// Infer memory project from the majority project of its associated sessions.
+// Returns { updated, skipped } — safe to run repeatedly (idempotent).
+export async function inferMemoryProjects(
+  kv: StateKV,
+  dryRun = false,
+): Promise<{ updated: number; skipped: number; ambiguous: number }> {
+  const memories = await collectAll<Memory>(kv, KV.memories);
+  const sessionCache = new Map<string, Session | null>();
+
+  const loadSession = async (sid: string): Promise<Session | null> => {
+    if (sessionCache.has(sid)) return sessionCache.get(sid)!;
+    const s = await kv.get<Session>(KV.sessions, sid).catch(() => null);
+    sessionCache.set(sid, s);
+    return s;
+  };
+
+  let updated = 0;
+  let skipped = 0;
+  let ambiguous = 0;
+
+  for (const memory of memories) {
+    if (memory.project) {
+      skipped++;
+      continue;
+    }
+
+    const sessionIds = memory.sessionIds ?? [];
+    if (sessionIds.length === 0) {
+      ambiguous++;
+      continue;
+    }
+
+    const projects: string[] = [];
+    for (const sid of sessionIds) {
+      const session = await loadSession(sid);
+      if (session?.project) projects.push(session.project);
+    }
+
+    if (projects.length === 0) {
+      ambiguous++;
+      continue;
+    }
+
+    // Majority-vote: count frequency of each project value.
+    const freq = new Map<string, number>();
+    for (const p of projects) freq.set(p, (freq.get(p) ?? 0) + 1);
+    const sorted = [...freq.entries()].sort((a, b) => b[1] - a[1]);
+    const [topProject, topCount] = sorted[0];
+
+    // Require a strict majority (> 50%) to avoid misattributing a memory
+    // that was genuinely built from sessions across multiple projects.
+    if (topCount <= projects.length / 2 && sorted.length > 1) {
+      ambiguous++;
+      continue;
+    }
+
+    if (!dryRun) {
+      memory.project = topProject;
+      await kv.set(KV.memories, memory.id, memory);
+    }
+    updated++;
+  }
+
+  logger.info("inferMemoryProjects complete", { updated, skipped, ambiguous, dryRun });
+  return { updated, skipped, ambiguous };
 }
 
-export function registerMigrateFunction(sdk: ISdk, kv: StateKV): void {
-  sdk.registerFunction("mem::migrate", 
-    async (data: { dbPath: string }) => {
+export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
+  sdk.registerFunction("mem::migrate",
+    async (data: { dbPath?: string; step?: string; dryRun?: boolean }) => {
+      // In-place KV migration steps (no SQLite dependency).
+      if (data.step === "infer-memory-projects") {
+        const dryRun = data.dryRun ?? false;
+        logger.info("Migration step: infer-memory-projects", { dryRun });
+        const result = await inferMemoryProjects(kv, dryRun);
+        return { success: true, step: "infer-memory-projects", ...result };
+      }
+
+      if (!data.dbPath) {
+        return {
+          success: false,
+          error: "Either step or dbPath is required",
+        };
+      }
+
       logger.info("Migration started", { dbPath: data.dbPath });
 
-      if (!isAllowedPath(data.dbPath)) {
+      const confined = await confinePath(data.dbPath, ALLOWED_DIRS);
+      if (!confined.ok) {
         return {
           success: false,
           error: `Path not allowed. Must be under: ${ALLOWED_DIRS.join(", ")}`,
         };
       }
+      const dbPath = confined.path;
 
       let Database: any;
       try {
@@ -42,13 +126,13 @@ export function registerMigrateFunction(sdk: ISdk, kv: StateKV): void {
       }
 
       const fs = await import("node:fs");
-      if (!fs.existsSync(data.dbPath)) {
+      if (!fs.existsSync(dbPath)) {
         return { success: false, error: `Database not found: ${data.dbPath}` };
       }
 
       let db: any;
       try {
-        db = Database(data.dbPath, { readonly: true });
+        db = Database(dbPath, { readonly: true });
         let sessionCount = 0;
         let obsCount = 0;
         let summaryCount = 0;
@@ -67,7 +151,14 @@ export function registerMigrateFunction(sdk: ISdk, kv: StateKV): void {
             status: "completed",
             observationCount: 0,
           };
-          await kv.set(KV.sessions, session.id, session);
+          await withKeyedLock(`obs:${session.id}`, () =>
+            kv.set(KV.sessions, session.id, session),
+          );
+          await addSessionToProjectIndex(kv, session.project, {
+            id: session.id,
+            startedAt: session.startedAt,
+            ...(session.agentId ? { agentId: session.agentId } : {}),
+          }).catch(() => {});
           sessionCount++;
         }
 
@@ -104,6 +195,7 @@ export function registerMigrateFunction(sdk: ISdk, kv: StateKV): void {
             importance: row.importance || 5,
           };
           await kv.set(KV.observations(sessionId), obs.id, obs);
+          await indexObservationSession(kv, obs.id, sessionId);
           obsCount++;
         }
 

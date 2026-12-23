@@ -1,25 +1,69 @@
 ---
 name: recap
-description: Summarize the last N agent sessions for the current project, grouped by date. Use when the user asks "recap", "what have we been doing", "this week", "today", or wants a rollup of recent work.
+description: Summarize the last N agent sessions for the current project, grouped by date, with highlight observations per session. Use when the user asks "recap", "what have we been doing", "today", "this week", or wants a rollup of recent work.
 argument-hint: "[last N | today | this week]"
 user-invocable: true
 ---
 
 The user wants a recap. Time window args: $ARGUMENTS
 
-Parse `$ARGUMENTS` to determine the window:
-- `today` -> sessions started on the current local date
-- `this week` -> sessions started in the last 7 days
-- `last <n>` -> the most recent N sessions
-- bare numeric -> treat as `last <n>`
-- empty -> default to `last 10`
+## Quick start
 
-Call the `memory_sessions` MCP tool, then filter to the current project (match by `cwd` against the working directory). Apply the time window. Sort by `startedAt` descending.
+```text
+memory_sessions {"project":"app","limit":30}
+```
 
-Group the surviving sessions by their local calendar date (YYYY-MM-DD). For each date:
-- List each session: id (first 8 chars), title or first prompt, observation count, status
-- Indent two or three highlight observations per session (importance >= 7) drawn from `memory_recall` with a per-session query, limit 3
+For a session about refresh rotation, retrieve candidate highlights.
 
-End with a one-line total: "N sessions across M days, K observations."
+```text
+memory_recall {"query":"refresh rotation","project":"app","targetLayer":"observation","limit":3}
+```
 
-If MCP tools are unavailable, fall back to HTTP: `GET $AGENTMEMORY_URL/agentmemory/sessions` and `POST $AGENTMEMORY_URL/agentmemory/recall` with `Authorization: Bearer $AGENTMEMORY_SECRET` when set. Do not invent sessions; if the window is empty, say so.
+Keep the same `agentId` when requested. Verify each returned `sessionId`.
+
+## Why
+
+Only summarize sessions and observations the tools returned. An empty window is
+a real answer, not a prompt to invent activity.
+
+## Workflow
+
+1. Parse `$ARGUMENTS`: `today` = current local date; `this week` = last 7 days;
+   `last <n>` or bare numeric = most recent N; empty = `last 10`.
+2. Call `memory_sessions` with the exact recorded project identifier when known
+   and the requested `agentId`. Follow `nextCursor` with the same filters until
+   the requested window is covered or pages end. When the project identifier is
+   unknown, match normalized `cwd` by directory boundary across pages before
+   applying the time/count window. Sort by `startedAt` descending.
+3. Group survivors by local calendar date (YYYY-MM-DD).
+4. Per session, include its short ID, time, status and `observationCount`.
+   Name it by `title`, or by `summary.title` or a short, safe excerpt of
+   `firstPrompt` when the server sends no `title`. Report `summary.keyDecisions`
+   if available. A title or prompt alone does not prove completion.
+5. Use `memory_recall` under the original project and agent filters for
+   highlights. Only attribute a hit to its returned session. Skip unrelated
+   results and disclose gaps when the selected window is incomplete.
+6. Total the sessions, local dates and observation counts for the covered
+   window only. Keep counts separate from the number of highlights shown.
+
+## Anti-patterns
+
+WRONG: window is empty, so you summarize "a productive week of auth work" from
+memory of the conversation.
+
+RIGHT: "No sessions in the last 7 days for this project."
+
+## Checklist
+
+- Window parsed correctly from the argument.
+- Sessions filtered to the current project's cwd.
+- Highlights are supported by the session summary or a session-matched result.
+- Totals line reflects the actual counts shown.
+
+## See also
+
+- `handoff`, `session-history`, `recall`: same session data, different lens.
+
+## Troubleshooting
+
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if `memory_sessions` or `memory_recall` is not available.

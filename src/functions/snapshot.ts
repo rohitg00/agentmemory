@@ -1,27 +1,62 @@
-import type { ISdk } from "iii-sdk";
+import { pinGraphState } from "../state/graph-generation.js";
+import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
   Session,
   Memory,
   GraphNode,
+  GraphEdge,
+  CompressedObservation,
   AccessLogExport,
+  ExportData,
+  ProjectProfile,
+  SessionSummary,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import { recordAudit } from "./audit.js";
+import { collectAll } from "../state/kv.js";
+import type { SearchIndexRevision } from "../state/search-index.js";
+import { addSessionToProjectIndex } from "../state/session-index.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
+import { isManagedImagePath } from "../utils/image-store.js";
+import { recordAudit, safeAudit } from "./audit.js";
+import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
+import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
+import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
+import { nameSession } from "./session-title.js";
+import { stableStringify } from "../capture/event-id.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
+
+// Version 1 archives, which have no schemaVersion, hold sessions, observations,
+// memories, access logs and the graph. Version 2 adds the other exported
+// collections and KEYED_SCOPES.
+const SNAPSHOT_SCHEMA_VERSION = 2;
+// Stores that exports do not carry, kept by key. PROGRESS_SCOPES say what the model
+// has already read. A snapshot reads them before the graph and insights they stand
+// for: a record that is too old only repeats work, one that is too new would claim
+// work that the snapshot does not hold. Image vectors cannot be rebuilt from text,
+// unlike the search indexes.
+const PROGRESS_SCOPES = [KV.graphCoverage, KV.reflectClusters] as const;
+const RECORD_SCOPES = [
+  KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.routineRuns,
+  KV.imageEmbeddings, KV.graphEdgeHistory,
+] as const;
+const KEYED_SCOPES = [...PROGRESS_SCOPES, ...RECORD_SCOPES, KV.imageRefs] as const;
+const ACTIVE_SESSION_MS = 10 * 60 * 1000;
+const SNAPSHOT_BUSY = "Snapshot already in progress";
 
 const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
 const execFileAsync = promisify(execFile);
 
-async function gitExec(dir: string, args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync("git", args, { cwd: dir });
+async function gitExec(dir: string, args: string[], maxBuffer?: number): Promise<string> {
+  const { stdout } = await execFileAsync("git", args, { cwd: dir, maxBuffer });
   return stdout.trim();
 }
 
@@ -36,56 +71,218 @@ async function ensureGitRepo(dir: string): Promise<void> {
   }
 }
 
+type KeyedRows = Record<string, Record<string, unknown>>;
+
+type SnapshotArchive = Partial<ExportData> & {
+  schemaVersion?: number;
+  counts?: Record<string, number>;
+  keyed?: KeyedRows;
+};
+
+async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<KeyedRows> {
+  const keyed: KeyedRows = {};
+  if (typeof kv.listKeys !== "function") return keyed;
+  for (const scope of scopes) {
+    const keys = await kv.listKeys(scope);
+    const values = await kv.getMany(scope, keys);
+    keyed[scope] = Object.fromEntries(
+      keys.map((key, index) => [key, values[index]]).filter(([, value]) => value !== null),
+    );
+  }
+  return keyed;
+}
+
+// Replaces only what `undo` holds as it is now. The undo commit does not have a record
+// made or changed since then, so that one stays. Progress is always set back, because
+// it must not claim work that the restored store does not hold.
+async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows): Promise<void> {
+  for (const scope of KEYED_SCOPES) {
+    const rows = keyed[scope];
+    if (!rows) continue;
+    if (scope === KV.imageRefs) {
+      await replaceImageCounts(kv, rows, undo[scope] ?? {});
+      continue;
+    }
+    const before = undo[scope] ?? {};
+    const isRecord = (RECORD_SCOPES as readonly string[]).includes(scope);
+    for (const key of new Set([...await kv.listKeys(scope), ...Object.keys(rows)])) {
+      // Slots are edited under this lock. For the other scopes it changes nothing.
+      await withKeyedLock(`slot:${key}`, async () => {
+        const live = isRecord ? await kv.get(scope, key) : null;
+        if (live !== null && stableStringify(live) !== stableStringify(before[key])) return;
+        if (Object.hasOwn(rows, key)) await kv.set(scope, key, rows[key]);
+        else if (Object.hasOwn(before, key)) await kv.delete(scope, key);
+      });
+    }
+  }
+}
+
+// Counts the images of the archived records before those are written, so a replace that
+// is interrupted leaves counts that are too high, not images that look unused.
+async function claimImageCounts(kv: StateKV, counts: Record<string, unknown>, sign: 1 | -1): Promise<void> {
+  for (const [ref, count] of Object.entries(counts)) {
+    await withKeyedLock(`imgRef:${ref}`, async () => {
+      const next = await getImageRefCount(kv, ref) + sign * Number(count);
+      if (next > 0) await kv.set(KV.imageRefs, ref, next);
+      else await kv.delete(KV.imageRefs, ref);
+    });
+  }
+}
+
+// A session that starts during the replace stays, and so do its images. What a live
+// count holds beyond the claimed and the `removed` records belongs to such a session.
+async function replaceImageCounts(kv: StateKV, counts: Record<string, unknown>, removed: Record<string, unknown>): Promise<void> {
+  for (const ref of new Set([...Object.keys(counts), ...await kv.listKeys(KV.imageRefs)])) {
+    await withKeyedLock(`imgRef:${ref}`, async () => {
+      const added = Math.max(0, await getImageRefCount(kv, ref) - Number(removed[ref] ?? 0) - Number(counts[ref] ?? 0));
+      const count = Number(counts[ref] ?? 0) + added;
+      if (count > 0) await kv.set(KV.imageRefs, ref, count);
+      else await kv.delete(KV.imageRefs, ref);
+    });
+  }
+}
+
+// A record that a merge adds counts for its images again, or the image cleanup
+// could delete them, and their saved vectors make them searchable. Counting comes
+// before the record is written, so an interrupted merge can only count too much.
+async function claimImages(kv: StateKV, scope: string, record: Memory | CompressedObservation, vectors: Record<string, unknown>): Promise<void> {
+  const images = imageRefsOf(record);
+  if (images.size === 0) return;
+  const counted = imageRefsOf(await kv.get<Memory | CompressedObservation>(scope, record.id));
+  const owner = "sessionId" in record ? { sessionId: record.sessionId, observationId: record.id } : {};
+  for (const ref of images) await restoreImageRef(kv, ref, { count: !counted.has(ref), vector: vectors[ref], owner });
+}
+
+// Counts the images of the saved records themselves. The stored counts can already
+// miss a record that was deleted while the snapshot was being read.
+function countImages(records: Iterable<Memory | CompressedObservation>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const record of records) {
+    for (const ref of imageRefsOf(record)) {
+      if (isManagedImagePath(ref)) counts[ref] = (counts[ref] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
+function archiveCounts(archive: SnapshotArchive): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const [name, value] of Object.entries(archive)) {
+    if (Array.isArray(value)) counts[name] = value.length;
+  }
+  counts.observations = Object.values(archive.observations ?? {}).reduce((sum, rows) => sum + rows.length, 0);
+  for (const [scope, rows] of Object.entries(archive.keyed ?? {})) counts[scope] = Object.keys(rows).length;
+  return counts;
+}
+
+function replaceRefusal(archive: SnapshotArchive): string | null {
+  if (archive.schemaVersion !== SNAPSHOT_SCHEMA_VERSION) {
+    return "This snapshot does not hold every store, so replacing with it would delete data it never saved. Restore it with mode \"merge\".";
+  }
+  const counts = archiveCounts(archive);
+  // A collection without a count was never saved, and replacing would empty it.
+  const damaged = COUNTED_SCOPES.map(([name]) => name).concat("observations", "accessLogs")
+    .filter((name) => archive.counts?.[name] === undefined || counts[name] !== archive.counts[name]);
+  return damaged.length > 0 ? `The snapshot does not match its own record counts (${damaged.join(", ")}).` : null;
+}
+
+function exportPart(archive: SnapshotArchive): ExportData {
+  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, ...exportData } = archive;
+  return exportData as ExportData;
+}
+
+// Counted again after a replace. Access logs are not: one whose record was forgotten
+// has nothing to attach to, so the import leaves it out.
+const COUNTED_SCOPES: ReadonlyArray<readonly [string, string]> = [
+  ["sessions", KV.sessions],
+  ["memories", KV.memories],
+  ["summaries", KV.summaries],
+  ["profiles", KV.profiles],
+  ...EXPORT_COLLECTIONS,
+  ...KEYED_SCOPES.map((scope) => [scope, scope] as const),
+];
+
 export function registerSnapshotFunction(
-  sdk: ISdk,
-  kv: StateKV,
+  sdk: IIIClient,
+  state: StateKV,
   snapshotDir: string,
 ): void {
-  sdk.registerFunction("mem::snapshot-create", 
+  // Serialize snapshots: the periodic timer, REST (api::snapshot-create), and
+  // MCP can all trigger this concurrently. Two runs writing state.json and
+  // committing in the same git repo at once race on the index lock. An
+  // overlapping call is a no-op success; the winner captures current state.
+  let snapshotInFlight = false;
+  // A snapshot of a half-replaced store would look complete, and two restores would
+  // mix their records.
+  let restoring = false;
+
+  const createSnapshot =
     async (data?: { message?: string }) => {
+      if (snapshotInFlight) {
+        return { success: true, message: SNAPSHOT_BUSY };
+      }
+      snapshotInFlight = true;
 
       try {
+        const kv = await pinGraphState(state);
         await ensureGitRepo(snapshotDir);
         const ts = new Date().toISOString();
 
+        const progress = await readKeyedScopes(kv, PROGRESS_SCOPES);
         const sessions = await kv.list<Session>(KV.sessions);
-        const memories = await kv.list<Memory>(KV.memories);
-        const graphNodes = await kv.list<GraphNode>(KV.graphNodes);
-        const accessLogs = await kv
-          .list<AccessLogExport>(KV.accessLog)
-          .catch(() => [] as AccessLogExport[]);
+        const memories = await collectAll<Memory>(kv, KV.memories);
+        const graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
+        const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
+        const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
-        const observations: Record<string, unknown[]> = {};
+        const observations: Record<string, CompressedObservation[]> = {};
         for (const session of sessions) {
-          const obs = await kv
-            .list(KV.observations(session.id))
-            .catch(() => []);
+          const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
           if (obs.length > 0) {
             observations[session.id] = obs;
           }
         }
 
-        const state = {
+        const imageRefs = countImages([...memories, ...Object.values(observations).flat()]);
+        const records = await readKeyedScopes(kv, RECORD_SCOPES);
+        records[KV.imageEmbeddings] = Object.fromEntries(
+          Object.entries(records[KV.imageEmbeddings] ?? {}).filter(([ref]) => Object.hasOwn(imageRefs, ref)),
+        );
+
+        const archive = {
+          schemaVersion: SNAPSHOT_SCHEMA_VERSION,
           version: VERSION,
+          exportedAt: ts,
           timestamp: ts,
           sessions,
           memories,
+          summaries: await collectAll<SessionSummary>(kv, KV.summaries),
+          profiles: await kv.list<ProjectProfile>(KV.profiles),
+          ...Object.fromEntries(await Promise.all(
+            EXPORT_COLLECTIONS
+              .filter(([name]) => name !== "graphNodes" && name !== "graphEdges")
+              .map(async ([name, scope]) => [name, await collectAll(kv, scope)] as const),
+          )),
           graphNodes,
+          graphEdges,
           observations,
           accessLogs,
-        };
+          keyed: { ...progress, ...records, [KV.imageRefs]: imageRefs },
+        } as SnapshotArchive;
+        archive.counts = archiveCounts(archive);
 
         writeFileSync(
           join(snapshotDir, "state.json"),
-          JSON.stringify(state, null, 2),
+          JSON.stringify(archive, null, 2),
           "utf-8",
         );
 
-        await gitExec(snapshotDir, ["add", "."]);
+        // The snapshot repo can overlap the data directory and have unrelated staged files.
+        await gitExec(snapshotDir, ["add", "--", "state.json"]);
 
         const message = data?.message || `Snapshot ${ts}`;
         try {
-          await gitExec(snapshotDir, ["commit", "-m", message]);
+          await gitExec(snapshotDir, ["commit", "--only", "-m", message, "--", "state.json"]);
         } catch (commitErr) {
           const errMsg =
             commitErr instanceof Error ? commitErr.message : String(commitErr);
@@ -124,9 +321,12 @@ export function registerSnapshotFunction(
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Snapshot failed", { error: msg });
         return { success: false, error: msg };
+      } finally {
+        snapshotInFlight = false;
       }
-    },
-  );
+    };
+  sdk.registerFunction("mem::snapshot-create", async (data?: { message?: string }) =>
+    restoring ? { success: true, message: SNAPSHOT_BUSY } : createSnapshot({ message: data?.message }));
 
   sdk.registerFunction("mem::snapshot-list",  async () => {
     try {
@@ -153,79 +353,202 @@ export function registerSnapshotFunction(
     }
   });
 
+  async function readArchive(commitHash: string): Promise<SnapshotArchive> {
+    return JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+  }
+
+  // Returns what went wrong, or null.
+  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive): Promise<string | null> {
+    const removed: Array<Memory | CompressedObservation> = [];
+    const images = archive.keyed?.[KV.imageRefs] ?? {};
+    await claimImageCounts(state, images, 1);
+    const imported = await createImporter(state, { undo: exportPart(undo), removed })({ exportData: exportPart(archive), strategy: "replace" });
+    if (!imported.success) {
+      // Refused before anything was changed.
+      await claimImageCounts(state, images, -1);
+      return ("error" in imported && imported.error) || "unknown error";
+    }
+    // The import published a new graph generation.
+    const live = await pinGraphState(state);
+    await replaceKeyedScopes(live, archive.keyed ?? {}, { ...undo.keyed, [KV.imageRefs]: countImages(removed) });
+    const counts = archiveCounts(archive);
+    const missing: string[] = [];
+    for (const [name, scope] of COUNTED_SCOPES) {
+      if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
+    }
+    return missing.length > 0 ? `the store has fewer records than the snapshot: ${missing.join(", ")}` : null;
+  }
+
+  // Makes the store equal to the snapshot. The state it replaces is committed and
+  // read back first, so nothing is deleted unless the restore can itself be undone.
+  async function replaceWithSnapshot(kv: StateKV, commitHash: string, archive: SnapshotArchive, force: boolean) {
+    const refusal = replaceRefusal(archive);
+    if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
+    const counts = archiveCounts(archive);
+    if (!force) {
+      const cutoff = Date.now() - ACTIVE_SESSION_MS;
+      const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
+        session?.status === "active" && Date.parse(session.updatedAt ?? session.startedAt) >= cutoff);
+      if (active.length > 0) {
+        return {
+          success: false,
+          activeSessions: active.length,
+          error: `${active.length} session(s) captured something in the last 10 minutes. End them first, or pass "force": true to replace the store anyway.`,
+        };
+      }
+    }
+    const saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
+    if (!saved.success || saved.message === SNAPSHOT_BUSY) {
+      return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
+    }
+    const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
+    const undo = await readArchive(previousCommit);
+    const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
+    const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
+    if (undoRefusal) {
+      return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
+    }
+
+    // The image cleanup waits for this lock. Until the counts are back, it would take
+    // the images of restored records for unused ones.
+    const failure = await withKeyedLock("system:cleanupLock", () => applyArchive(archive, undo))
+      .catch((err) => err instanceof Error ? err.message : String(err));
+    if (failure) {
+      logger.error("Snapshot restore failed", { error: failure, previousCommit });
+      return { success: false, previousCommit, error: `The restore stopped: ${failure}` };
+    }
+    // The store is already replaced, so a failed audit write must not hide the undo commit.
+    await safeAudit(kv, "import", "mem::snapshot-restore", [], { commitHash, mode: "replace", previousCommit, counts });
+    logger.info("Snapshot restored", { commitHash, mode: "replace", previousCommit });
+    return { success: true, commitHash, mode: "replace" as const, previousCommit, counts };
+  }
+
   sdk.registerFunction("mem::snapshot-restore", 
-    async (data: { commitHash: string } | undefined) => {
+    async (data: { commitHash: string; mode?: string; force?: boolean } | undefined) => {
+      const kv = await pinGraphState(state);
       if (!data || typeof data.commitHash !== "string" || !data.commitHash.trim()) {
         return { success: false, error: "commitHash is required" };
       }
       if (!COMMIT_HASH_RE.test(data.commitHash)) {
         return { success: false, error: "Invalid commitHash format" };
       }
+      const mode = data.mode ?? "merge";
+      if (mode !== "merge" && mode !== "replace") {
+        return { success: false, error: "mode must be merge or replace" };
+      }
+      if (restoring) return { success: false, error: "Another restore is running. Nothing was changed." };
 
+      restoring = true;
       try {
-        await gitExec(snapshotDir, [
-          "checkout",
-          data.commitHash,
-          "--",
-          "state.json",
-        ]);
-        const content = readFileSync(join(snapshotDir, "state.json"), "utf-8");
-        const state = JSON.parse(content) as {
-          sessions?: Array<{ id: string } & Record<string, unknown>>;
-          memories?: Array<{ id: string } & Record<string, unknown>>;
-          graphNodes?: Array<{ id: string } & Record<string, unknown>>;
-          observations?: Record<
-            string,
-            Array<{ id: string } & Record<string, unknown>>
-          >;
-          accessLogs?: AccessLogExport[];
-        };
-
-        if (state.sessions) {
-          for (const session of state.sessions) {
-            await kv.set(KV.sessions, session.id, session);
-          }
-        }
-        if (state.memories) {
-          for (const memory of state.memories) {
-            await kv.set(KV.memories, memory.id, memory);
-          }
-        }
-        if (state.graphNodes) {
-          for (const node of state.graphNodes) {
-            await kv.set(KV.graphNodes, node.id, node);
-          }
-        }
-        if (state.observations) {
-          for (const [sessionId, obs] of Object.entries(state.observations)) {
-            for (const o of obs) {
-              await kv.set(KV.observations(sessionId), o.id, o);
+        const archive = await readArchive(data.commitHash);
+        if (mode === "replace") return await replaceWithSnapshot(kv, data.commitHash, archive, data.force === true);
+        validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        const memoryIds = new Set<string>();
+        const observationSessions = new Map<string, string>();
+        const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};
+        let restoreError: unknown;
+        try {
+          if (archive.sessions) {
+            for (const session of archive.sessions) {
+              await withKeyedLock(`obs:${session.id}`, () =>
+                kv.set(KV.sessions, session.id, session),
+              );
+              const project = session.project;
+              const startedAt = session.startedAt;
+              if (typeof project === "string" && typeof startedAt === "string") {
+                const agentId = session.agentId;
+                await addSessionToProjectIndex(kv, project, {
+                  id: session.id,
+                  startedAt,
+                  ...(typeof agentId === "string" ? { agentId } : {}),
+                }).catch(() => {});
+              }
             }
           }
-        }
-        if (state.accessLogs) {
-          for (const log of state.accessLogs) {
+          for (const memory of archive.memories ?? []) {
+            await claimImages(kv, KV.memories, memory, imageVectors);
+            await kv.set(KV.memories, memory.id, memory);
+            getSearchIndex().remove(memory.id);
+            vectorIndexRemove(memory.id);
+            memoryIds.add(memory.id);
+          }
+          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
+            await withKeyedLock(`obs:${sessionId}`, async () => {
+              for (const observation of observations) {
+                await claimImages(kv, KV.observations(sessionId), observation, imageVectors);
+                await kv.set(KV.observations(sessionId), observation.id, observation);
+                getSearchIndex().remove(observation.id);
+                vectorIndexRemove(observation.id);
+                observationSessions.set(observation.id, sessionId);
+              }
+            });
+          }
+          if (archive.graphNodes?.length || archive.graphEdges?.length) {
+            await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
+          }
+          for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);
           }
+          // Sessions from an older version have no title, and the naming at start runs only once per store.
+          for (const { id } of archive.sessions ?? []) await nameSession(kv, id);
+        } catch (err) {
+          restoreError = err;
         }
 
-        await gitExec(snapshotDir, ["checkout", "HEAD", "--", "state.json"]);
+        let indexError: unknown;
+        if (memoryIds.size || observationSessions.size) {
+          const revisions: SearchIndexRevision[] = [];
+          try {
+            const memories: Array<{ record: Memory; revision: SearchIndexRevision }> = [];
+            const observations: Array<{ record: CompressedObservation; revision: SearchIndexRevision }> = [];
+            for (const id of memoryIds) {
+              const revision = getSearchIndex().watchRevision(id);
+              revisions.push(revision);
+              const current = await kv.get<Memory>(KV.memories, id);
+              if (current) memories.push({ record: current, revision });
+            }
+            for (const [id, sessionId] of observationSessions) {
+              const revision = getSearchIndex().watchRevision(id);
+              revisions.push(revision);
+              const current = await kv.get<CompressedObservation>(KV.observations(sessionId), id);
+              if (current) observations.push({ record: current, revision });
+            }
+            await indexRecords(
+              observations.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
+              memories.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
+            );
+          } catch (err) {
+            indexError = err;
+          } finally {
+            for (const revision of revisions) revision.release();
+            await flushIndexSave();
+          }
+        }
+        if (restoreError) throw restoreError;
+        if (indexError) throw indexError;
 
         await recordAudit(kv, "import", "mem::snapshot-restore", [], {
           commitHash: data.commitHash,
-          sessions: state.sessions?.length || 0,
-          memories: state.memories?.length || 0,
-          graphNodes: state.graphNodes?.length || 0,
+          sessions: archive.sessions?.length || 0,
+          memories: archive.memories?.length || 0,
+          graphNodes: archive.graphNodes?.length || 0,
         });
 
         logger.info("Snapshot restored", {
           commitHash: data.commitHash,
         });
-        return { success: true, commitHash: data.commitHash };
+        return {
+          success: true,
+          commitHash: data.commitHash,
+          mode: "merge" as const,
+          note: "Records made after the snapshot were kept, and only sessions, observations, memories, access logs and the graph were restored. Use mode \"replace\" to return the whole store to the snapshot.",
+        };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("Snapshot restore failed", { error: msg });
         return { success: false, error: msg };
+      } finally {
+        restoring = false;
       }
     },
   );

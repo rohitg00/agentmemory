@@ -1,4 +1,3 @@
-import type { EmbeddingProvider } from "../../types.js";
 import { getEnvVar } from "../../config.js";
 import { fetchWithTimeout } from "../_fetch.js";
 import {
@@ -8,60 +7,13 @@ import {
   detectAzure,
   normalizeBaseUrl,
 } from "../_openai-shared.js";
+import { parseEmbeddings, readDimensionProbe, resolveDimensions } from "./_dimensions.js";
 
 const DEFAULT_MODEL = "text-embedding-3-small";
 
-/**
- * Known OpenAI embedding model dimensions. Extend as new models ship.
- * Override in any case via OPENAI_EMBEDDING_DIMENSIONS for custom or
- * self-hosted OpenAI-compatible endpoints returning non-standard sizes.
- */
-const MODEL_DIMENSIONS: Record<string, number> = {
-  "text-embedding-3-small": 1536,
-  "text-embedding-3-large": 3072,
-  "text-embedding-ada-002": 1536,
-};
-
-const DEFAULT_DIMENSIONS = MODEL_DIMENSIONS[DEFAULT_MODEL] ?? 1536;
-
-function resolveDimensions(model: string, override: string | undefined): number {
-  if (override !== undefined && override.trim().length > 0) {
-    const parsed = parseInt(override, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      throw new Error(
-        `OPENAI_EMBEDDING_DIMENSIONS must be a positive integer, got: ${override}`,
-      );
-    }
-    return parsed;
-  }
-  return MODEL_DIMENSIONS[model] ?? DEFAULT_DIMENSIONS;
-}
-
-/**
- * OpenAI-compatible embedding provider.
- *
- * Shares transport (URL builder, auth header, Azure detection) with
- * the OpenAI LLM provider via `_openai-shared` (#371). Same env knobs
- * pick up automatically: when `OPENAI_BASE_URL` points at an Azure
- * resource (`.openai.azure.com` hostname) the embedding request uses
- * Azure's `/embeddings` path with the `api-version` query param and
- * `api-key` header instead of `Authorization: Bearer`.
- *
- * Required env vars:
- *   OPENAI_API_KEY            — API key
- *
- * Optional:
- *   OPENAI_BASE_URL           — base URL without path (default: https://api.openai.com).
- *                               Azure: https://<resource>.openai.azure.com/openai/deployments/<deployment>
- *   OPENAI_API_VERSION        — Azure api-version query param (default: 2024-08-01-preview)
- *   OPENAI_EMBEDDING_MODEL    — model name (default: text-embedding-3-small)
- *   OPENAI_EMBEDDING_DIMENSIONS — override reported dimensions (required for
- *                                 custom / self-hosted models not in the
- *                                 MODEL_DIMENSIONS table above)
- */
-export class OpenAIEmbeddingProvider implements EmbeddingProvider {
+export class OpenAIEmbeddingProvider {
   readonly name = "openai";
-  readonly dimensions: number;
+  dimensions: number | undefined;
   private apiKey: string;
   private baseUrl: string;
   private model: string;
@@ -69,13 +21,31 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
   private azureApiVersion: string;
 
   constructor(apiKey?: string) {
-    this.apiKey = apiKey || getEnvVar("OPENAI_API_KEY") || "";
-    if (!this.apiKey) throw new Error("OPENAI_API_KEY is required");
-    this.baseUrl = normalizeBaseUrl(getEnvVar("OPENAI_BASE_URL"));
+    // Separate API key path: caller-passed wins, then OPENAI_EMBEDDING_API_KEY,
+    // then fall back to OPENAI_API_KEY. Allows e.g. a placeholder key for
+    // local endpoints that ignore Authorization (most do).
+    this.apiKey =
+      apiKey?.trim() ||
+      getEnvVar("OPENAI_EMBEDDING_API_KEY")?.trim() ||
+      getEnvVar("OPENAI_API_KEY")?.trim() ||
+      "";
+    if (!this.apiKey) {
+      throw new Error(
+        "API key is required (via constructor, OPENAI_EMBEDDING_API_KEY, or OPENAI_API_KEY)",
+      );
+    }
+    // Embedding-specific base URL override; falls back to OPENAI_BASE_URL,
+    // then normalizeBaseUrl's default. The chat-LLM path (src/providers/openai.ts)
+    // still reads only OPENAI_BASE_URL, so setting OPENAI_EMBEDDING_BASE_URL
+    // alone moves embeddings to the new endpoint without affecting chat.
+    this.baseUrl = normalizeBaseUrl(
+      getEnvVar("OPENAI_EMBEDDING_BASE_URL") || getEnvVar("OPENAI_BASE_URL"),
+    );
     this.model = getEnvVar("OPENAI_EMBEDDING_MODEL") || DEFAULT_MODEL;
     this.dimensions = resolveDimensions(
       this.model,
       getEnvVar("OPENAI_EMBEDDING_DIMENSIONS"),
+      "OPENAI_EMBEDDING_DIMENSIONS",
     );
     this.isAzure = detectAzure(this.baseUrl);
     this.azureApiVersion =
@@ -87,7 +57,7 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
     return result;
   }
 
-  async embedBatch(texts: string[]): Promise<Float32Array[]> {
+  async embedBatch(texts: string[], probe?: { timeoutMs: number }): Promise<Float32Array[]> {
     const url = buildEmbeddingUrl(
       this.baseUrl,
       this.isAzure,
@@ -100,17 +70,14 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
         model: this.model,
         input: texts,
       }),
-    });
+    }, probe?.timeoutMs);
 
+    if (probe) return readDimensionProbe(response);
     if (!response.ok) {
       const err = await response.text();
       throw new Error(`OpenAI embedding failed (${response.status}): ${err}`);
     }
 
-    const data = (await response.json()) as {
-      data: Array<{ embedding: number[] }>;
-    };
-
-    return data.data.map((d) => new Float32Array(d.embedding));
+    return parseEmbeddings(await response.json(), texts.length);
   }
 }

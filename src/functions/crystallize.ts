@@ -1,7 +1,8 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV, generateId } from "../state/schema.js";
 import type { Action, ActionEdge, Crystal, MemoryProvider } from "../types.js";
+import { scrubRecord } from "./privacy.js";
 
 interface CrystalDigest {
   narrative: string;
@@ -16,7 +17,7 @@ Extract: (1) what was accomplished in 1-2 sentences, (2) key decisions as bullet
 Return as JSON: { "narrative": "...", "keyOutcomes": ["..."], "filesAffected": ["..."], "lessons": ["..."] }`;
 
 export function registerCrystallizeFunction(
-  sdk: ISdk,
+  sdk: IIIClient,
   kv: StateKV,
   provider: MemoryProvider,
 ): void {
@@ -55,9 +56,9 @@ export function registerCrystallizeFunction(
 
       try {
         const response = await provider.summarize(CRYSTALLIZE_SYSTEM, prompt);
-        const digest = parseDigest(response);
+        const digest = scrubRecord(parseDigest(response));
 
-        const crystal: Crystal = {
+        const crystal: Crystal = scrubRecord({
           id: generateId("crys"),
           narrative: digest.narrative,
           keyOutcomes: digest.keyOutcomes,
@@ -67,7 +68,7 @@ export function registerCrystallizeFunction(
           sessionId: data.sessionId,
           project: data.project,
           createdAt: new Date().toISOString(),
-        };
+        });
 
         await kv.set(KV.crystals, crystal.id, crystal);
 
@@ -80,7 +81,7 @@ export function registerCrystallizeFunction(
                   content: lesson,
                   context: crystal.narrative,
                   confidence: 0.6,
-                  project: data.project,
+                  project: crystal.project,
                   tags: [],
                   source: "crystal",
                   sourceIds: [crystal.id],
@@ -109,10 +110,17 @@ export function registerCrystallizeFunction(
     async (data: {
       project?: string;
       sessionId?: string;
+      crystalId?: string;
       limit?: number;
     }) => {
       const limit = data.limit ?? 20;
-      let crystals = await kv.list<Crystal>(KV.crystals);
+      let crystals: Crystal[];
+      if (data.crystalId !== undefined) {
+        const crystal = await kv.get<Crystal>(KV.crystals, data.crystalId);
+        crystals = crystal ? [crystal] : [];
+      } else {
+        crystals = await kv.list<Crystal>(KV.crystals);
+      }
 
       if (data.project) {
         crystals = crystals.filter((c) => c.project === data.project);
@@ -258,6 +266,12 @@ function buildChainText(actions: Action[], edges: ActionEdge[]): string {
   return lines.join("\n");
 }
 
+function stringItems(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
 function parseDigest(response: string): CrystalDigest {
   try {
     const jsonMatch = response.match(/\{[\s\S]*\}/);
@@ -273,15 +287,9 @@ function parseDigest(response: string): CrystalDigest {
     return {
       narrative:
         typeof parsed.narrative === "string" ? parsed.narrative : response,
-      keyOutcomes: Array.isArray(parsed.keyOutcomes)
-        ? (parsed.keyOutcomes as string[])
-        : [],
-      filesAffected: Array.isArray(parsed.filesAffected)
-        ? (parsed.filesAffected as string[])
-        : [],
-      lessons: Array.isArray(parsed.lessons)
-        ? (parsed.lessons as string[])
-        : [],
+      keyOutcomes: stringItems(parsed.keyOutcomes),
+      filesAffected: stringItems(parsed.filesAffected),
+      lessons: stringItems(parsed.lessons),
     };
   } catch {
     return {

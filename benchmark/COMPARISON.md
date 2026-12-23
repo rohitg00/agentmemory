@@ -1,151 +1,44 @@
-# AI Agent Memory: Benchmark Comparison
+# Choosing a memory system
 
-How agentmemory compares against other persistent memory solutions for AI coding agents.
+[Compare the retrieval results](https://www.agent-memory.dev/vs) or [run the evaluation suites](../docs/benchmarks/README.md).
 
-All numbers here come from published benchmarks or public repositories. We link to primary sources wherever possible so you can reproduce.
+## Local retrieval measurements
 
----
+The [12 December 2026 run record](../website/public/comparison-runs.json) covers local configurations with original ranking order. Each cell counts questions for which every required passage or turn survived the cutoff. The comparison used AgentMemory hybrid retrieval and LangGraph locally, plus verified archived outputs from the other three configurations. No reader or judge generated an answer.
 
-## Retrieval Accuracy (LongMemEval)
+| Dataset and cutoff | Eligible | AgentMemory | Mem0 | LangGraph | Supermemory | Hindsight |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LoCoMo, 1,200 tokens | 1,531 | 1,111 | 1,081 | 1,055 | 1,035 | 952 |
+| LoCoMo, 400 tokens | 1,531 | 917 | 914 | 833 | 850 | 555 |
+| LoCoMo, first five results | 1,531 | 770 | 822 | 671 | 680 | 350 |
+| HotpotQA, 1,200 tokens | 200 | 184 | 192 | 188 | 182 | 183 |
 
-[LongMemEval](https://arxiv.org/abs/2410.10813) (ICLR 2025) measures long-term memory retrieval across ~48 sessions per question on the S variant (500 questions, ~115K tokens each).
+The ordering changes with the workload and cutoff. At 1,200 tokens AgentMemory covered 30 more LoCoMo questions than Mem0. At five results it covered 52 fewer. The [LoCoMo analysis](https://www.agent-memory.dev/research/locomo-retrieval) breaks down the difference by question type and reports a separate shared reranking experiment. The featured settings were chosen after inspecting the results. HotpotQA used only the first 200 distractor validation questions. Neither result establishes hosted performance or answer accuracy.
 
-| System | Benchmark | R@5 | Notes |
-|---|---|---|---|
-| **agentmemory** (BM25 + Vector) | LongMemEval-S | **95.2%** | `all-MiniLM-L6-v2` embeddings, no API key |
-| agentmemory (BM25-only) | LongMemEval-S | 86.2% | Fallback when no embedding provider available |
-| MemPalace | LongMemEval-S | ~96.6% | Vector-only, bigger embedding model |
-| Letta / MemGPT | LoCoMo | 83.2% | Different benchmark (LoCoMo, not LongMemEval) |
-| Mem0 | LoCoMo | 68.5% | Different benchmark (LoCoMo, not LongMemEval) |
+## Deployment guide
 
-**⚠️ Apples vs oranges caveat:** agentmemory and MemPalace are measured on LongMemEval-S. Letta and Mem0 publish on [LoCoMo](https://snap-stanford.github.io/LoCoMo/), a different benchmark. We're showing both so you can see the ballpark. We'd love to run all four on the same dataset — if any maintainer wants to collaborate, open an issue.
+The table below reflects primary sources checked on 28 October 2026. See the [comparison directory](https://www.agent-memory.dev/vs) for more tools. Deployment, model usage and commercial plans depend on the selected configuration.
 
-Full agentmemory methodology: [`LONGMEMEVAL.md`](LONGMEMEVAL.md)
+| Project | Main use | Deployment and integration |
+|---|---|---|
+| **[AgentMemory](../README.md)** | Shared project memory for existing coding agents | Apache-2.0 local service; automatic capture on supported integrations, MCP and REST. BM25 works without a model key; embeddings and LLM processing are optional. The CLI installs its runtime. |
+| **[Mem0](https://docs.mem0.ai/introduction)** | Memory APIs for applications and coding agents | Hosted platform or open-source library/server; SDKs, MCP and coding-agent plugins. Capture depends on the integration. [Platform and OSS differ](https://docs.mem0.ai/platform/platform-vs-oss), including graph availability. |
+| **[Supermemory](https://supermemory.ai/docs/self-hosting/overview)** | Memory and document context for applications and agents | Hosted API or local server binary, plus coding-agent plugins. The local server has embedded storage and local embeddings; its codebase is separate and non-public. Local and hosted capabilities differ. |
+| **[Zep / Graphiti](https://github.com/getzep/graphiti)** | Enterprise context and temporal knowledge graphs | Zep offers a managed or BYOC platform. Apache-2.0 Graphiti is a separate self-hosted graph framework with database and model configuration. |
+| **[Letta](https://docs.letta.com/)** | Stateful agents with managed memory | Agent harness, CLI and SDK with MemFS/shared memory; managed cloud or self-hosted runtime. It supplies the agent runtime as well as memory. |
+| **[Cognee](https://github.com/topoteretes/cognee)** | Searchable knowledge from documents, code and conversations | Open-source local library/server or Cognee Cloud, with plugins and MCP. Local extraction and embedding models support a keyless path. |
+| **[claude-mem](https://github.com/thedotmack/claude-mem)** | Capture and summarize coding sessions | Apache-2.0 project with multiple agent integrations. Model-backed summaries can use its hosted observer or a configured provider; installation and provider choices affect data flow and cost. |
 
----
+AgentMemory fits developers who want one local memory service shared by their existing tools, with inspectable observations, lessons, actions, source expansion and a live viewer. An application-facing API, managed enterprise platform, document graph or complete stateful-agent runtime may suit a different workload better.
 
-## Feature Matrix
+## Compare measurements on the same terms
 
-| Feature | agentmemory | mem0 | Letta/MemGPT | Khoj | claude-mem | Hippo |
-|---|---|---|---|---|---|---|
-| **GitHub stars** | Growing | 53K+ | 22K+ | 34K+ | 46K+ | Trending |
-| **Type** | Memory engine + MCP server | Memory layer API | Full agent runtime | Personal AI | MCP server | Memory system |
-| **Auto-capture via hooks** | ✅ 12 lifecycle hooks | ❌ Manual `add()` | ❌ Agent self-edits | ❌ Manual | ✅ Limited | ❌ Manual |
-| **Search strategy** | BM25 + Vector + Graph | Vector + Graph | Vector (archival) | Semantic | FTS5 | Decay-weighted |
-| **Multi-agent coordination** | ✅ Leases + signals + mesh | ❌ | Runtime-internal only | ❌ | ❌ | Multi-agent shared |
-| **Framework lock-in** | None | None | High | Standalone | Claude Code | None |
-| **External deps** | None | Qdrant/pgvector | Postgres + vector | Multiple | None (SQLite) | None |
-| **Self-hostable** | ✅ default | Optional | Optional | ✅ | ✅ | ✅ |
-| **Knowledge graph** | ✅ Entity extraction + BFS | ✅ Mem0g variant | ❌ | Doc links | ❌ | ❌ |
-| **Memory decay** | ✅ Ebbinghaus + tiered | ❌ | ❌ | ❌ | ❌ | ✅ Half-lives |
-| **4-tier consolidation** | ✅ Working → episodic → semantic → procedural | ❌ | OS-inspired tiers | ❌ | ❌ | Episodic + semantic |
-| **Version / supersession** | ✅ Jaccard-based | Passive | ❌ | ❌ | ❌ | ❌ |
-| **Real-time viewer** | ✅ Port 3113 | Cloud dashboard | Cloud dashboard | Web UI | ❌ | ❌ |
-| **Privacy filtering** | ✅ Strips secrets pre-store | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **Obsidian export** | ✅ Built-in | ❌ | ❌ | Native format | ❌ | ❌ |
-| **Cross-agent** | ✅ MCP + REST | API calls | Within runtime | Standalone | Claude-only | Multi-agent shared |
-| **Audit trail** | ✅ All mutations logged | ❌ | Limited | ❌ | ❌ | ❌ |
-| **Language SDKs** | Any (REST + MCP) | Python + TS | Python only | API | Any (MCP) | Node |
+The [October component report](../docs/benchmarks/2026-10-28-retrieval-evaluation.md) measures the BM25 component and a grep baseline over identical supplied sessions. It includes strict recall-all@5, partial recall, any-hit, coverage and failures. It does not rank the products above.
 
----
+A useful comparison must hold the dataset revision, ingestion path, retrieved unit, cutoff, model, context budget, reader and judge constant. Retrieval recall, answer accuracy, task completion and token use measure different things. Historical scores and unrelated datasets should not share a leaderboard.
 
-## Token Efficiency
+## Costs and data flow
 
-The main reason to use persistent memory at all: token cost. Here's what one year of heavy agent use looks like across approaches.
+AgentMemory has no license fee or hosted subscription. You operate its local runtime; optional hosted models charge for their usage. Installation, updates and first-use local model downloads need network access. Memory text stays local with keyless search or local models; configured remote services receive the text they process.
 
-| Approach | Tokens / year | Cost / year | Notes |
-|---|---|---|---|
-| Paste full history into context | 19.5M+ | Impossible | Exceeds context window after ~200 observations |
-| LLM-summarized memory (extraction-based) | ~650K | ~$500 | Lossy — summarization drops detail |
-| **agentmemory (API embeddings)** | **~170K** | **~$10** | Token-budgeted, only relevant memories injected |
-| **agentmemory (local embeddings)** | **~170K** | **$0** | `all-MiniLM-L6-v2` runs in-process |
-| claude-mem | Reports ~10x savings | — | SQLite + FTS5 + 3-layer filter |
-| Mem0 | Varies by integration | — | Extraction-based, no token budget |
-
-**agentmemory ships with a built-in token savings calculator.** Run `npx @agentmemory/agentmemory status` after a few sessions and you'll see exactly how many tokens you've saved vs. pasting the full history.
-
----
-
-## What Each Tool Is Best At
-
-This isn't a "agentmemory wins everything" page. Different tools solve different problems.
-
-**Choose agentmemory if you want:**
-- Automatic capture with zero manual `add()` calls
-- MCP server that works across Claude Code, Cursor, Codex, Gemini CLI, etc.
-- Hybrid BM25 + vector + graph search
-- Real-time viewer to see what your agent is learning
-- Self-hostable with zero external databases
-- Privacy filtering on API keys and secrets
-- Multi-agent coordination (leases, signals, routines)
-
-**Choose Mem0 if you want:**
-- Framework-agnostic API to bolt onto an existing agent
-- Managed cloud option with a dashboard
-- Python + TypeScript SDKs for direct integration
-- Entity/relationship extraction as the primary abstraction
-
-**Choose Letta/MemGPT if you want:**
-- A full agent runtime, not just memory
-- OS-inspired memory tiers (core/archival/recall)
-- Agents that self-edit their memory via function calls
-- Long-running conversational agents (weeks/months)
-
-**Choose Khoj if you want:**
-- A personal AI second brain, not agent infrastructure
-- Document-first search over your files and the web
-- Obsidian/Notion/Emacs integrations
-- Scheduled automations and research tasks
-
-**Choose claude-mem if you want:**
-- Claude Code-specific tooling with SQLite + FTS5
-- Minimal install footprint
-- Token compression via LLM
-
-**Choose Hippo if you want:**
-- Biologically-inspired memory model (decay, consolidation, sleep)
-- Multi-agent shared memory as a primary feature
-- "Forget by default, earn persistence through use" philosophy
-
----
-
-## Running Your Own Benchmarks
-
-We encourage you to measure this yourself rather than trust any README. Here's how:
-
-```bash
-# Clone the repo
-git clone https://github.com/rohitg00/agentmemory.git
-cd agentmemory && npm install
-
-# Run LongMemEval-S
-npm run bench:longmemeval
-
-# Run quality benchmark (240 observations, 20 queries)
-npm run bench:quality
-
-# Run scale benchmark
-npm run bench:scale
-
-# Run real embeddings benchmark
-npm run bench:real-embeddings
-```
-
-Results land in `benchmark/results/`. All scripts, datasets, and results are committed for reproducibility.
-
----
-
-## Corrections Welcome
-
-If you maintain one of these tools and we got a number wrong, please open an issue or PR. We'd rather have accurate numbers than convenient ones.
-
-If you want to add your tool to this comparison, open a PR with:
-1. A link to your benchmark methodology
-2. The metric and dataset you're measuring on
-3. A commit hash / version so we can reproduce
-
-**Sources:**
-- Mem0 LoCoMo benchmark: [mem0.ai blog](https://mem0.ai)
-- Letta LoCoMo benchmark: [letta.com/blog/benchmarking-ai-agent-memory](https://letta.com/blog/benchmarking-ai-agent-memory)
-- LongMemEval paper: [arxiv.org/abs/2410.10813](https://arxiv.org/abs/2410.10813)
-- LoCoMo paper: [snap-stanford.github.io/LoCoMo](https://snap-stanford.github.io/LoCoMo/)
+For commercial services, use their current plans instead of a copied monthly price: [Mem0](https://mem0.ai/pricing), [Supermemory](https://supermemory.ai/pricing), [Zep](https://www.getzep.com/pricing/), [Letta](https://docs.letta.com/), [Cognee](https://docs.cognee.ai/cognee-cloud/overview), and [claude-mem](https://github.com/thedotmack/claude-mem). Check the chosen deployment's provider, telemetry, retention and access controls before using private data.

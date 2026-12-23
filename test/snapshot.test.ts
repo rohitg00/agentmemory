@@ -1,4 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { writeFileSync } from "node:fs";
+
+const snapshotContent = vi.hoisted(() => vi.fn(() => '{"version":"0.4.0","sessions":[],"memories":[]}'));
+const gitCalls = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -19,7 +23,10 @@ vi.mock("node:util", async () => {
   >;
   return {
     ...actual,
-    promisify: () => async () => ({ stdout: "abc1234\n", stderr: "" }),
+    promisify: () => async (_file: string, args: string[]) => {
+      gitCalls(args);
+      return { stdout: args[0] === "show" ? snapshotContent() : "abc1234\n", stderr: "" };
+    },
   };
 });
 
@@ -27,12 +34,13 @@ vi.mock("node:fs", () => ({
   existsSync: vi.fn().mockReturnValue(true),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
-  readFileSync: vi
-    .fn()
-    .mockReturnValue('{"version":"0.4.0","sessions":[],"memories":[]}'),
 }));
 
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
+import { currentAuditScope } from "./helpers/mocks.js";
+import { withKeyedLock } from "../src/state/keyed-mutex.js";
+import { KV } from "../src/state/schema.js";
+import { getProjectSessionIndex } from "../src/state/session-index.js";
 import type { Session, Memory, SnapshotMeta } from "../src/types.js";
 
 function mockKV() {
@@ -45,6 +53,11 @@ function mockKV() {
       if (!store.has(scope)) store.set(scope, new Map());
       store.get(scope)!.set(key, data);
       return data;
+    },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>): Promise<void> => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
     },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
@@ -123,6 +136,45 @@ describe("Snapshot Functions", () => {
     expect(result.snapshot.message).toBe("Test snapshot");
     expect(result.snapshot.stats.sessions).toBe(1);
     expect(result.snapshot.stats.memories).toBe(1);
+    expect(result.snapshot.stats.observations).toBe(0);
+    const archive = JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    expect(archive.observations).toEqual({});
+    expect(archive.accessLogs).toEqual([]);
+  });
+
+  it.each([
+    ["observations", KV.observations("ses_1")],
+    ["access logs", KV.accessLog],
+  ])("snapshot-create fails without publishing when %s cannot be read", async (_name, failedScope) => {
+    const observation = { id: "obs_1", sessionId: "ses_1", title: "Keep this observation" };
+    const accessLog = { memoryId: "mem_1", accessCount: 1 };
+    await kv.set(KV.observations("ses_1"), observation.id, observation);
+    await kv.set(KV.accessLog, accessLog.memoryId, accessLog);
+    const list = kv.list.bind(kv);
+    let readFails = true;
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string): Promise<T[]> => {
+      if (readFails && scope === failedScope) throw new Error("State read failed");
+      return list<T>(scope);
+    });
+
+    const result = await sdk.trigger("mem::snapshot-create", {});
+
+    expect(result).toEqual({ success: false, error: "State read failed" });
+    expect(writeFileSync).not.toHaveBeenCalled();
+    expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["add"]));
+    expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["commit"]));
+    expect(await kv.get(KV.observations("ses_1"), observation.id)).toEqual(observation);
+
+    readFails = false;
+    const retry = await sdk.trigger("mem::snapshot-create", {}) as {
+      success: boolean;
+      snapshot: SnapshotMeta;
+    };
+    expect(retry.success).toBe(true);
+    expect(retry.snapshot.stats.observations).toBe(1);
+    const archive = JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    expect(archive.observations.ses_1).toEqual([observation]);
+    expect(archive.accessLogs).toEqual([accessLog]);
   });
 
   it("snapshot-list returns snapshots from git log", async () => {
@@ -157,10 +209,167 @@ describe("Snapshot Functions", () => {
     expect(result.commitHash).toBe("abc1234");
   });
 
+  it("snapshot-restore self-heals the project session index for restored sessions", async () => {
+    const restoredSession: Session = {
+      id: "ses_restored",
+      project: "proj-restored",
+      cwd: "/tmp/restored",
+      startedAt: "2026-02-01T00:00:00Z",
+      status: "completed",
+      observationCount: 0,
+    };
+    snapshotContent.mockReturnValueOnce(
+      JSON.stringify({
+        version: "0.4.0",
+        sessions: [restoredSession],
+        memories: [],
+      }),
+    );
+
+    expect(
+      await getProjectSessionIndex(kv as never, "proj-restored"),
+    ).toBeNull();
+
+    const result = (await sdk.trigger("mem::snapshot-restore", {
+      commitHash: "abc1234",
+    })) as { success: boolean };
+
+    expect(result.success).toBe(true);
+    const index = await getProjectSessionIndex(kv as never, "proj-restored");
+    expect(index?.map((e) => e.id)).toEqual(["ses_restored"]);
+  });
+
+  it("names the restored sessions that had no title when the snapshot was made", async () => {
+    const session = { id: "ses_old", project: "test", cwd: "/tmp", startedAt: "2026-02-01T00:00:00Z", status: "completed", observationCount: 1, firstPrompt: "status?" };
+    const prompt = { id: "obs_old", sessionId: "ses_old", timestamp: "2026-02-01T00:01:00Z", type: "conversation", title: "prompt_submit", facts: [], narrative: "fix the login redirect", concepts: [], files: [], importance: 5 };
+    snapshotContent.mockReturnValueOnce(JSON.stringify({ version: "0.9.38", sessions: [session], memories: [], observations: { ses_old: [prompt] } }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, "ses_old")).toMatchObject({ ...session, title: "fix the login redirect" });
+  });
+
+  it("waits for summary publication before replacing restored observation content", async () => {
+    const old = { id: "obs_locked", sessionId: "ses_1", timestamp: "2026-02-01T00:00:00Z",
+      type: "decision", title: "Original", narrative: "Old content", facts: [], concepts: [], files: [], importance: 5 };
+    const replacement = { ...old, title: "Restored", narrative: "Changed content" };
+    await kv.set(KV.observations("ses_1"), old.id, old);
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      sessions: [], memories: [], observations: { ses_1: [replacement] },
+    }));
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const publishing = withKeyedLock("obs:ses_1", async () => { entered(); await gate; });
+    await ready;
+    const restoring = sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" });
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(await kv.get(KV.observations("ses_1"), old.id)).toEqual(old);
+    } finally { release(); await publishing; }
+    expect(await restoring).toMatchObject({ success: true });
+    expect(await kv.get(KV.observations("ses_1"), old.id)).toEqual(replacement);
+  });
+
   it("snapshot-create records an audit entry", async () => {
     await sdk.trigger("mem::snapshot-create", { message: "Audit test" });
 
-    const audits = await kv.list("mem:audit");
+    const audits = await kv.list(currentAuditScope());
     expect(audits.length).toBe(1);
+  });
+});
+
+describe("snapshot-create reentrancy guard", () => {
+  // Regression (P2): mem::snapshot-create is triggered by the periodic timer,
+  // REST (api::snapshot-create), and MCP. Two runs writing state.json and
+  // committing in the same git repo at once race on the index lock. An
+  // overlapping call must be a no-op success while the first run finishes.
+  it("skips an overlapping call and releases the guard on completion", async () => {
+    let releaseFirst!: () => void;
+    const firstListGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let listCalls = 0;
+    const store = new Map<string, Map<string, unknown>>();
+    const gatedKv = {
+      get: async () => null,
+      set: async <T>(scope: string, key: string, data: T): Promise<T> => {
+        if (!store.has(scope)) store.set(scope, new Map());
+        store.get(scope)!.set(key, data);
+        return data;
+      },
+      delete: async () => {},
+      list: async <T>(scope: string): Promise<T[]> => {
+        listCalls++;
+        // Park the first snapshot inside its initial list() so a second
+        // snapshot-create observes the in-flight guard.
+        if (listCalls === 1) await firstListGate;
+        return (Array.from(store.get(scope)?.values() ?? []) as T[]) ?? [];
+      },
+    };
+    const localSdk = mockSdk();
+    registerSnapshotFunction(localSdk as never, gatedKv as never, "/tmp/reentrant");
+
+    // Start the first snapshot; it parks inside kv.list with the guard held.
+    const p1 = localSdk.trigger("mem::snapshot-create", { message: "first" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Overlapping call: must be rejected as already-in-progress, NOT run git.
+    const r2 = (await localSdk.trigger("mem::snapshot-create", {
+      message: "second",
+    })) as { success: boolean; message?: string; snapshot?: unknown };
+    expect(r2).toEqual({
+      success: true,
+      message: "Snapshot already in progress",
+    });
+    expect(r2.snapshot).toBeUndefined();
+
+    // Release the first run; it completes normally.
+    releaseFirst();
+    const r1 = (await p1) as { success: boolean; snapshot?: unknown };
+    expect(r1.success).toBe(true);
+    expect(r1.snapshot).toBeDefined();
+
+    // Guard is released: a fresh call runs the full body again.
+    const r3 = (await localSdk.trigger("mem::snapshot-create", {
+      message: "third",
+    })) as { success: boolean; snapshot?: unknown };
+    expect(r3.success).toBe(true);
+    expect(r3.snapshot).toBeDefined();
+  });
+});
+
+const bloatedIds = (prefix: string, n: number) =>
+  Array.from({ length: n }, (_, i) => `${prefix}_${String(i).padStart(3, "0")}`);
+
+describe("snapshot-restore bounds graph provenance", () => {
+  it("caps sourceObservationIds on restored graph nodes", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerSnapshotFunction(sdk as never, kv as never, "/tmp/agentmemory-snapshots");
+    snapshotContent.mockReturnValueOnce(
+      JSON.stringify({
+        version: "0.4.0",
+        sessions: [],
+        memories: [],
+        graphNodes: [
+          {
+            id: "gn_bloat",
+            type: "file",
+            name: "src/hot.ts",
+            properties: {},
+            sourceObservationIds: bloatedIds("obs", 250),
+            createdAt: "2026-03-01T00:00:00Z",
+          },
+        ],
+      }),
+    );
+    const result = (await sdk.trigger("mem::snapshot-restore", {
+      commitHash: "abc1234",
+    })) as { success: boolean };
+    expect(result.success).toBe(true);
+    const n = await kv.get<{ name: string; sourceObservationIds: string[] }>("mem:graph:nodes", "gn_bloat");
+    expect(n!.name).toBe("src/hot.ts");
+    expect(n!.sourceObservationIds).toEqual(bloatedIds("obs", 250).slice(-32));
   });
 });

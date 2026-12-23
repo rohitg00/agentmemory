@@ -11,12 +11,12 @@ import { OpenAIProvider } from "./openai.js";
 import { OpenRouterProvider } from "./openrouter.js";
 import { ResilientProvider } from "./resilient.js";
 import { FallbackChainProvider } from "./fallback-chain.js";
-import { getEnvVar } from "../config.js";
+import { getEnvVar, getProviderKey } from "../config.js";
 
 export { createEmbeddingProvider, createImageEmbeddingProvider } from "./embedding/index.js";
 
 function requireEnvVar(key: string): string {
-  const value = getEnvVar(key);
+  const value = getProviderKey(key);
   if (!value) {
     throw new Error(
       `Missing required environment variable: ${key}. Set it in ~/.agentmemory/.env or as an environment variable.`,
@@ -25,15 +25,53 @@ function requireEnvVar(key: string): string {
   return value;
 }
 
-/** Creates a resilient provider wrapping the configured base provider. */
+function defaultModelFor(providerType: ProviderConfig["provider"]): string {
+  switch (providerType) {
+    case "openai":
+      return getEnvVar("OPENAI_MODEL") || "gpt-5.6-luna";
+    case "anthropic":
+      return getEnvVar("ANTHROPIC_MODEL") || "claude-sonnet-5";
+    case "gemini":
+      return getEnvVar("GEMINI_MODEL") || "gemini-3.7-flash";
+    case "openrouter":
+      return getEnvVar("OPENROUTER_MODEL") || "anthropic/claude-sonnet-5";
+    case "minimax":
+      return getEnvVar("MINIMAX_MODEL") || "MiniMax-M3";
+    case "agent-sdk":
+      return "claude-sonnet-5";
+    case "noop":
+    default:
+      return "noop";
+  }
+}
+
+// Include request settings read directly by the providers, outside ProviderConfig.
+export function extractionProviderIdentity(config: ProviderConfig, fallbacks: FallbackConfig) {
+  const names = new Set([config.provider, ...fallbacks.providers]);
+  return {
+    config,
+    fallbacks: fallbacks.providers.map(name => [name, defaultModelFor(name)]),
+    // Without an explicit endpoint the Anthropic SDK reads the process environment.
+    anthropic: names.has("anthropic") &&
+      ((config.provider === "anthropic" && config.baseURL) || process.env["ANTHROPIC_BASE_URL"]),
+    openai: names.has("openai") && {
+      baseURL: (config.provider === "openai" && config.baseURL) || getEnvVar("OPENAI_BASE_URL"),
+      apiVersion: getEnvVar("OPENAI_API_VERSION"),
+      reasoningEffort: getEnvVar("OPENAI_REASONING_EFFORT"),
+    },
+    minimax: names.has("minimax") && getEnvVar("MINIMAX_BASE_URL"),
+    openrouter: names.has("openrouter") && {
+      reasoningEffort: getEnvVar("OPENROUTER_REASONING_EFFORT"),
+      includeReasoning: getEnvVar("OPENROUTER_INCLUDE_REASONING"),
+      retryIncomplete: getEnvVar("OPENROUTER_RETRY_INCOMPLETE"),
+    },
+  };
+}
+
 export function createProvider(config: ProviderConfig): ResilientProvider {
   return new ResilientProvider(createBaseProvider(config));
 }
 
-/**
- * Creates a provider with ordered fallback chain. Falls back to createProvider
- * when no fallback entries are configured or available.
- */
 export function createFallbackProvider(
   config: ProviderConfig,
   fallbackConfig: FallbackConfig,
@@ -48,7 +86,7 @@ export function createFallbackProvider(
     try {
       const fbConfig: ProviderConfig = {
         provider: providerType,
-        model: config.model,
+        model: defaultModelFor(providerType),
         maxTokens: config.maxTokens,
       };
       providers.push(createBaseProvider(fbConfig));
@@ -80,7 +118,7 @@ function createBaseProvider(config: ProviderConfig): MemoryProvider {
       );
     case "gemini": {
       const geminiKey =
-        getEnvVar("GEMINI_API_KEY") || getEnvVar("GOOGLE_API_KEY");
+        getProviderKey("GEMINI_API_KEY") || getProviderKey("GOOGLE_API_KEY");
       if (!geminiKey) {
         throw new Error(
           "GEMINI_API_KEY (or GOOGLE_API_KEY) is required for the gemini provider",
@@ -101,7 +139,7 @@ function createBaseProvider(config: ProviderConfig): MemoryProvider {
         "https://openrouter.ai/api/v1/chat/completions",
       );
     case "openai": {
-      const openaiKey = getEnvVar("OPENAI_API_KEY");
+      const openaiKey = getProviderKey("OPENAI_API_KEY");
       if (!openaiKey) {
         throw new Error(
           "OPENAI_API_KEY is required for the openai provider",
@@ -112,18 +150,6 @@ function createBaseProvider(config: ProviderConfig): MemoryProvider {
         config.model,
         config.maxTokens,
         config.baseURL,
-      );
-    }
-    case "azure-openai": {
-      // Routes through OpenAIProvider — detectAzure() and detectFoundry()
-      // handle Azure OpenAI (.openai.azure.com) and Azure AI Foundry (/anthropic)
-      // URL patterns automatically. Env vars: AZURE_OPENAI_API_KEY,
-      // AZURE_OPENAI_ENDPOINT, AZURE_OPENAI_DEPLOYMENT.
-      return new OpenAIProvider(
-        requireEnvVar("AZURE_OPENAI_API_KEY"),
-        config.model || requireEnvVar("AZURE_OPENAI_DEPLOYMENT"),
-        config.maxTokens,
-        config.baseURL || requireEnvVar("AZURE_OPENAI_ENDPOINT"),
       );
     }
     case "noop":

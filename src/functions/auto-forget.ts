@@ -1,9 +1,16 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
+import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
-import { StateKV } from "../state/kv.js";
+import { StateKV, collectAll } from "../state/kv.js";
+import { scanSessionObservations } from "../state/observation-scan.js";
+import { sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
+import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { unindexObservationSession } from "../state/obs-index.js";
 import { recordAudit } from "./audit.js";
 import { deleteAccessLog } from "./access-tracker.js";
+import { deleteFacetsForTargets } from "./facets.js";
+import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { logger } from "../logger.js";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -20,12 +27,12 @@ interface AutoForgetResult {
   dryRun: boolean;
 }
 
-export function registerAutoForgetFunction(sdk: ISdk, kv: StateKV): void {
+export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::auto-forget", 
     async (data: { dryRun?: boolean }): Promise<AutoForgetResult> => {
       const dryRun = data?.dryRun ?? false;
       const now = Date.now();
-      const { decrementImageRef } = await import("./image-refs.js");
+      const { releaseImageRef } = await import("./image-refs.js");
 
       const result: AutoForgetResult = {
         ttlExpired: [],
@@ -34,28 +41,42 @@ export function registerAutoForgetFunction(sdk: ISdk, kv: StateKV): void {
         dryRun,
       };
 
-      const memories = await kv.list<Memory>(KV.memories);
+      const memories = await collectAll<Memory>(kv, KV.memories);
       const deletedIds = new Set<string>();
-      for (const mem of memories) {
-        if (mem.forgetAfter) {
-          const expiry = new Date(mem.forgetAfter).getTime();
-          if (now > expiry) {
-            result.ttlExpired.push(mem.id);
-            deletedIds.add(mem.id);
-            if (!dryRun) {
-              if (mem.imageRef) {
-                await decrementImageRef(kv, sdk, mem.imageRef);
+      const facetIds = new Set<string>();
+      try {
+        for (const mem of memories) {
+          if (mem.forgetAfter) {
+            const expiry = new Date(mem.forgetAfter).getTime();
+            if (now > expiry) {
+              deletedIds.add(mem.id);
+              if (dryRun) {
+                result.ttlExpired.push(mem.id);
+                continue;
               }
-              await kv.delete(KV.memories, mem.id);
+              const removed = await withKeyedLocks(["mem:remember", `mem:memory:${mem.id}`], async () => {
+                const current = await kv.get<Memory>(KV.memories, mem.id);
+                if (!current?.forgetAfter || !(now > Date.parse(current.forgetAfter))) return null;
+                await kv.delete(KV.memories, mem.id);
+                getSearchIndex().remove(mem.id);
+                vectorIndexRemove(mem.id);
+                return current;
+              });
+              if (!removed) continue;
+              result.ttlExpired.push(mem.id);
+              if (removed.imageRef) await releaseImageRef(kv, sdk, mem.id, removed.imageRef);
+              facetIds.add(mem.id);
               await recordAudit(kv, "delete", "mem::auto-forget", [mem.id], {
                 resource: "memory",
                 reason: "auto-forget TTL",
-                timestamp: mem.forgetAfter,
+                timestamp: removed.forgetAfter,
               });
               await deleteAccessLog(kv, mem.id);
             }
           }
         }
+      } finally {
+        await deleteFacetsForTargets(kv, facetIds);
       }
 
       const latestMemories = memories
@@ -100,6 +121,7 @@ export function registerAutoForgetFunction(sdk: ISdk, kv: StateKV): void {
                 : `${memIds[j]}|${memIds[i]}`;
             if (compared.has(key)) continue;
             compared.add(key);
+            if (!sharesMemoryScope(memById.get(memIds[i])!, memById.get(memIds[j])!)) continue;
 
             const setA = tokenCache.get(memIds[i])!;
             const setB = tokenCache.get(memIds[j])!;
@@ -127,8 +149,19 @@ export function registerAutoForgetFunction(sdk: ISdk, kv: StateKV): void {
                     new Date(memB.createdAt).getTime()
                     ? memA
                     : memB;
-                older.isLatest = false;
-                await kv.set(KV.memories, older.id, older);
+                // Re-read under the shared lock: the snapshot from collectAll may
+                // predate a relate or evolve that rewrote this record since.
+                const superseded = await withReentrantKeyedLock("mem:remember", async () => {
+                  const current = await kv.get<Memory>(KV.memories, older.id);
+                  if (!current || current.isLatest === false) return false;
+                  current.isLatest = false;
+                  current.updatedAt = supersededAt(current.updatedAt, new Date().toISOString());
+                  await kv.set(KV.memories, older.id, current);
+                  return true;
+                });
+                if (!superseded) continue;
+                getSearchIndex().remove(older.id);
+                vectorIndexRemove(older.id);
                 await recordAudit(kv, "forget", "mem::auto-forget", [older.id], {
                   resource: "memory",
                   reason: "auto-forget contradiction",
@@ -142,47 +175,49 @@ export function registerAutoForgetFunction(sdk: ISdk, kv: StateKV): void {
       }
 
       const sessions = await kv.list<Session>(KV.sessions);
-      const obsPerSession: CompressedObservation[][] = [];
-      for (let batch = 0; batch < sessions.length; batch += 10) {
-        const chunk = sessions.slice(batch, batch + 10);
-        const results = await Promise.all(
-          chunk.map((s) =>
-            kv
-              .list<CompressedObservation>(KV.observations(s.id))
-              .catch(() => [] as CompressedObservation[]),
-          ),
-        );
-        obsPerSession.push(...results);
-      }
-      for (let i = 0; i < sessions.length; i++) {
-        for (const obs of obsPerSession[i]) {
+      for await (const { sessionId, observations } of scanSessionObservations(kv, sessions)) {
+        for (const obs of observations) {
           if (!obs.timestamp) continue;
           const age = now - new Date(obs.timestamp).getTime();
           if (age > 180 * MS_PER_DAY && (obs.importance ?? 5) <= 2) {
             result.lowValueObs.push(obs.id);
             if (!dryRun) {
-              let deletedOk = false;
+              let removed: CompressedObservation | null = null;
               try {
-                await kv.delete(KV.observations(sessions[i].id), obs.id);
-                deletedOk = true;
+                removed = await withKeyedLock(`obs:${sessionId}`, async () => {
+                  const current = await kv.get<CompressedObservation>(KV.observations(sessionId), obs.id);
+                  if (!current?.timestamp) return null;
+                  const currentAge = now - new Date(current.timestamp).getTime();
+                  if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
+                  await markCaptureEventDeleted(kv, current);
+                  await kv.delete(KV.observations(sessionId), obs.id);
+                  getSearchIndex().remove(obs.id);
+                  vectorIndexRemove(obs.id);
+                  return current;
+                });
               } catch {
-                deletedOk = false;
+                logger.warn("Auto-forget observation cleanup failed");
               }
-              if (deletedOk) {
-                if (obs.imageData) await decrementImageRef(kv, sdk, obs.imageData);
-                if (obs.imageRef && obs.imageRef !== obs.imageData) {
-                  await decrementImageRef(kv, sdk, obs.imageRef);
+              if (removed) {
+                await unindexObservationSession(kv, obs.id).catch(() => {});
+                if (removed.imageData) await releaseImageRef(kv, sdk, obs.id, removed.imageData);
+                if (removed.imageRef && removed.imageRef !== removed.imageData) {
+                  await releaseImageRef(kv, sdk, obs.id, removed.imageRef);
                 }
                 await recordAudit(kv, "delete", "mem::auto-forget", [obs.id], {
                   resource: "observation",
                   reason: "auto-forget low-value observation",
-                  sessionId: sessions[i].id,
+                  sessionId,
                   timestamp: obs.timestamp,
                 });
               }
             }
           }
         }
+      }
+
+      if (!dryRun && (result.ttlExpired.length > 0 || result.lowValueObs.length > 0 || result.contradictions.length > 0)) {
+        await flushIndexSave();
       }
 
       logger.info("Auto-forget complete", {

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -7,8 +8,14 @@ vi.mock("../src/logger.js", () => ({
 const fileStore = new Map<string, string>();
 const symlinkPaths = new Set<string>();
 const openEloopPaths = new Set<string>();
+const failWritePaths = new Set<string>();
+const matches = (set: Set<string>, path: string) =>
+  [...set].some((p) => path === p || path.startsWith(p.replace(/[^/\\]+$/, (name) => `.${name}.`)));
+
+const { constants: fsConstants } = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 vi.mock("node:fs/promises", () => ({
+  realpath: vi.fn(async (path: string) => path),
   lstat: vi.fn(async (path: string) => {
     if (symlinkPaths.has(path)) {
       return { isSymbolicLink: () => true };
@@ -18,20 +25,33 @@ vi.mock("node:fs/promises", () => ({
         code: "ENOENT",
       });
     }
-    return { isSymbolicLink: () => false };
+    return { isSymbolicLink: () => false, mode: 0o644 };
   }),
-  open: vi.fn(async (path: string) => {
-    if (openEloopPaths.has(path)) {
+  open: vi.fn(async (path: string, flags?: number) => {
+    if (typeof flags === "number" && (flags & fsConstants.O_TRUNC) && fileStore.has(path)) fileStore.set(path, "");
+    if (matches(openEloopPaths, path)) {
       throw Object.assign(new Error("ELOOP: too many levels of symbolic links"), {
         code: "ELOOP",
       });
     }
     return {
       writeFile: vi.fn(async (content: string) => {
+        if (matches(failWritePaths, path)) {
+          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+        }
         fileStore.set(path, content);
       }),
       close: vi.fn(async () => {}),
     };
+  }),
+  rename: vi.fn(async (from: string, to: string) => {
+    const value = fileStore.get(from);
+    if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    fileStore.set(to, value);
+    fileStore.delete(from);
+  }),
+  rm: vi.fn(async (path: string) => {
+    fileStore.delete(path);
   }),
   readFile: vi.fn(async (path: string) => {
     const value = fileStore.get(path);
@@ -93,9 +113,11 @@ describe("mem::compress-file", () => {
   let summarize: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    process.env.AGENTMEMORY_IMPORT_ROOT = "/tmp";
     fileStore.clear();
     symlinkPaths.clear();
     openEloopPaths.clear();
+    failWritePaths.clear();
     sdk = mockSdk();
     kv = mockKV();
     summarize = vi.fn();
@@ -107,9 +129,9 @@ describe("mem::compress-file", () => {
   });
 
   it("rejects symlinks", async () => {
-    symlinkPaths.add("/tmp/notes.md");
+    symlinkPaths.add(resolve("/tmp/notes.md"));
     const result = (await sdk.trigger("mem::compress-file", {
-      filePath: "/tmp/notes.md",
+      filePath: resolve("/tmp/notes.md"),
     })) as { success: boolean; error: string };
     expect(result.success).toBe(false);
     expect(result.error).toContain("symlink");
@@ -118,7 +140,7 @@ describe("mem::compress-file", () => {
   });
 
   it("rejects TOCTOU symlink swap at write time via O_NOFOLLOW", async () => {
-    const path = "/tmp/notes.md";
+    const path = resolve("/tmp/notes.md");
     fileStore.set(
       path,
       "# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nContent.",
@@ -133,6 +155,23 @@ describe("mem::compress-file", () => {
     })) as { success: boolean; error: string };
     expect(result.success).toBe(false);
     expect(result.error).toContain("symlink");
+  });
+
+  it("keeps the original file when writing the compressed version fails", async () => {
+    const path = resolve("/tmp/notes.md");
+    const original = "# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nContent.";
+    fileStore.set(path, original);
+    summarize.mockResolvedValue("# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nShort.");
+    failWritePaths.add(path);
+
+    const result = (await sdk.trigger("mem::compress-file", {
+      filePath: path,
+    })) as { success: boolean; error?: string };
+    expect(result.success).toBe(false);
+    expect(result.error ?? "").not.toContain("not found");
+    expect(summarize).toHaveBeenCalled();
+    expect(fileStore.get(path)).toBe(original);
+    expect([...fileStore.keys()].filter((k) => k.endsWith(".tmp"))).toEqual([]);
   });
 
   it("rejects non-markdown paths", async () => {
@@ -152,7 +191,7 @@ describe("mem::compress-file", () => {
   });
 
   it("compresses markdown and writes .original.md backup", async () => {
-    const path = "/tmp/notes.md";
+    const path = resolve("/tmp/notes.md");
     fileStore.set(
       path,
       "# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nSome long explanation.",
@@ -172,14 +211,14 @@ describe("mem::compress-file", () => {
     };
 
     expect(result.success).toBe(true);
-    expect(result.backupPath).toBe("/tmp/notes.original.md");
-    expect(fileStore.get("/tmp/notes.original.md")).toContain("Some long explanation.");
+    expect(result.backupPath).toBe(resolve("/tmp/notes.original.md"));
+    expect(fileStore.get(resolve("/tmp/notes.original.md"))).toContain("Some long explanation.");
     expect(fileStore.get(path)).toContain("Short explanation.");
     expect(result.compressedChars).toBeLessThan(result.originalChars);
   });
 
   it("fails validation when URLs change", async () => {
-    const path = "/tmp/guide.md";
+    const path = resolve("/tmp/guide.md");
     fileStore.set(path, "# Guide\n\nhttps://example.com\n");
     summarize.mockResolvedValue("# Guide\n\nhttps://different.example.com\n");
 
@@ -190,11 +229,11 @@ describe("mem::compress-file", () => {
     expect(result.success).toBe(false);
     expect(result.error).toContain("validation");
     expect(result.details.some((d) => d.includes("url"))).toBe(true);
-    expect(fileStore.get("/tmp/guide.original.md")).toBeUndefined();
+    expect(fileStore.get(resolve("/tmp/guide.original.md"))).toBeUndefined();
   });
 
   it("uses a distinct backup path for *.original.md inputs", async () => {
-    const path = "/tmp/notes.original.md";
+    const path = resolve("/tmp/notes.original.md");
     fileStore.set(path, "# Title\n\nLong original body.");
     summarize.mockResolvedValue("# Title\n\nShort body.");
 
@@ -203,8 +242,8 @@ describe("mem::compress-file", () => {
     })) as { success: boolean; backupPath: string };
 
     expect(result.success).toBe(true);
-    expect(result.backupPath).toBe("/tmp/notes.original.backup.md");
-    expect(fileStore.get("/tmp/notes.original.backup.md")).toBe(
+    expect(result.backupPath).toBe(resolve("/tmp/notes.original.backup.md"));
+    expect(fileStore.get(resolve("/tmp/notes.original.backup.md"))).toBe(
       "# Title\n\nLong original body.",
     );
     expect(fileStore.get(path)).toBe("# Title\n\nShort body.");

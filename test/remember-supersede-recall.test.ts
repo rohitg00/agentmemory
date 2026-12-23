@@ -1,0 +1,225 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { KV } from "../src/state/schema.js";
+import type { CompressedObservation, Session } from "../src/types.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
+
+vi.mock("../src/logger.js", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+async function setup() {
+  vi.resetModules();
+  const search = await import("../src/functions/search.js");
+  const { registerRememberFunction } = await import("../src/functions/remember.js");
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV();
+  registerRememberFunction(sdk as never, kv as never);
+  return { sdk, kv, search };
+}
+
+describe("mem::remember supersession and recall hygiene", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  describe("BM25 duplicate candidates", () => {
+    const sharedOpening = "canary gates protect releases ".repeat(10);
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function setupWithIndexedMemory(content: string) {
+      const { sdk, kv, search } = await setup();
+      const first = (await sdk.trigger("mem::remember", { content })) as {
+        memory: { id: string };
+      };
+      await search.rebuildIndex(kv as never);
+      expect(search.isMemoryIndexReady()).toBe(true);
+      return { sdk, kv, search, index: search.getSearchIndex(), firstId: first.memory.id };
+    }
+
+    it("supersedes a near-duplicate that observations crowd out of the top 50", async () => {
+      const content = sharedOpening + "Review each deployment after staging confirms steady response times.";
+      const { sdk, kv, search, index, firstId } = await setupWithIndexedMemory(content);
+      // A session observes its own saves, so the saved text comes back in the
+      // tool call and its result. Each observation here repeats the text of the
+      // next save, which makes every one of them score above the memory.
+      const sessionId = "sess-crowd";
+      await kv.set(KV.sessions, sessionId, {
+        id: sessionId,
+        project: "crowd",
+        cwd: "/tmp",
+        startedAt: new Date().toISOString(),
+        status: "completed",
+        observationCount: 60,
+      } as Session);
+      for (let i = 0; i < 60; i++) {
+        const id = `obs_crowd_${i}`;
+        await kv.set(KV.observations(sessionId), id, {
+          id,
+          sessionId,
+          timestamp: new Date().toISOString(),
+          type: "file_write",
+          title: "memory_save",
+          facts: [],
+          narrative: `${content} Record approval. `.repeat(3),
+          concepts: [],
+          files: [],
+          importance: 5,
+        } as CompressedObservation);
+      }
+      await search.rebuildIndex(kv as never);
+      expect(index.size).toBe(61);
+      const lookup = vi.spyOn(index, "search");
+
+      const result = await sdk.trigger("mem::remember", { content: content + " Record approval." });
+
+      expect(lookup.mock.results[0]?.value.map((hit) => hit.obsId)).toContain(firstId);
+      expect(result).toMatchObject({
+        success: true,
+        memory: { supersedes: [firstId], version: 2 },
+      });
+    });
+  });
+
+  it("removes the superseded version from the search index", async () => {
+    const { sdk, search } = await setup();
+    const first = (await sdk.trigger("mem::remember", {
+      content: "the deploy pipeline uses blue green rollout with health gates",
+      type: "architecture",
+    })) as { memory: { id: string } };
+    const idx = search.getSearchIndex();
+    expect(idx.has(first.memory.id)).toBe(true);
+
+    const second = (await sdk.trigger("mem::remember", {
+      content: "the deploy pipeline uses blue green rollout with health gates always",
+      type: "architecture",
+    })) as { memory: { id: string; supersedes: string[] } };
+
+    expect(second.memory.supersedes).toContain(first.memory.id);
+    expect(idx.has(first.memory.id)).toBe(false);
+    expect(idx.has(second.memory.id)).toBe(true);
+  });
+
+  it("keeps the previous version current when the new version cannot be written", async () => {
+    const { sdk, kv, search } = await setup();
+    const first = (await sdk.trigger("mem::remember", {
+      content: "the deploy pipeline uses blue green rollout with health gates",
+      type: "architecture",
+    })) as { memory: { id: string } };
+    const set = kv.set;
+    kv.set = (async (scope: string, key: string, data: unknown) => {
+      if (scope === KV.memories && key !== first.memory.id) throw new Error("state write failed");
+      return set(scope, key, data);
+    }) as typeof kv.set;
+
+    await expect(
+      sdk.trigger("mem::remember", {
+        content: "the deploy pipeline uses blue green rollout with health gates always",
+        type: "architecture",
+      }),
+    ).rejects.toThrow("state write failed");
+
+    const stored = (await kv.get(KV.memories, first.memory.id)) as { isLatest: boolean };
+    expect(stored.isLatest).toBe(true);
+    expect(search.getSearchIndex().has(first.memory.id)).toBe(true);
+  });
+
+  it("removes the new version when the previous one cannot be marked superseded", async () => {
+    const { sdk, kv, search } = await setup();
+    const first = (await sdk.trigger("mem::remember", {
+      content: "the deploy pipeline uses blue green rollout with health gates",
+      type: "architecture",
+    })) as { memory: { id: string } };
+    const set = kv.set;
+    kv.set = (async (scope: string, key: string, data: unknown) => {
+      if (scope === KV.memories && (data as { isLatest?: boolean }).isLatest === false) {
+        throw new Error("state write failed");
+      }
+      return set(scope, key, data);
+    }) as typeof kv.set;
+
+    await expect(
+      sdk.trigger("mem::remember", {
+        content: "the deploy pipeline uses blue green rollout with health gates always",
+        type: "architecture",
+      }),
+    ).rejects.toThrow("state write failed");
+
+    const memories = (await kv.list(KV.memories)) as Array<{ id: string; isLatest: boolean }>;
+    expect(memories.map((m) => m.id)).toEqual([first.memory.id]);
+    expect(memories[0].isLatest).toBe(true);
+    expect(search.getSearchIndex().has(first.memory.id)).toBe(true);
+  });
+
+  it("counts each superseding save as a recurrence", async () => {
+    const { sdk } = await setup();
+    const content = "always run the migration dry run before applying schema changes";
+    const first = (await sdk.trigger("mem::remember", { content, type: "pattern" })) as { memory: { recurrence?: number } };
+    const second = (await sdk.trigger("mem::remember", { content: `${content} now`, type: "pattern" })) as { memory: { recurrence?: number } };
+    const third = (await sdk.trigger("mem::remember", { content: `${content} now ok`, type: "pattern" })) as { memory: { recurrence?: number } };
+    expect(first.memory.recurrence).toBeUndefined();
+    expect(second.memory.recurrence).toBe(2);
+    expect(third.memory.recurrence).toBe(3);
+  });
+
+  it("reports a close-but-below-threshold match as similarTo without superseding", async () => {
+    const { sdk } = await setup();
+    const first = (await sdk.trigger("mem::remember", {
+      content: "redis cache layer fronting the primary database for hot reads",
+      type: "architecture",
+    })) as { memory: { id: string } };
+
+    const second = (await sdk.trigger("mem::remember", {
+      content: "redis cache layer fronting the primary database misses cold writes entirely",
+      type: "architecture",
+    })) as {
+      memory: { id: string; version: number };
+      similarTo?: { id: string; similarity: number };
+    };
+
+    expect(second.memory.version).toBe(1);
+    expect(second.similarTo).toBeDefined();
+    expect(second.similarTo!.id).toBe(first.memory.id);
+    expect(second.similarTo!.similarity).toBeGreaterThan(0.4);
+    expect(second.similarTo!.similarity).toBeLessThanOrEqual(0.7);
+  });
+
+  it("still finds the supersession target through index-backed candidates", async () => {
+    const { sdk } = await setup();
+    for (let i = 0; i < 30; i++) {
+      await sdk.trigger("mem::remember", {
+        content: `unrelated filler memory number ${i} about topic-${i} with words w${i}a w${i}b`,
+        type: "fact",
+      });
+    }
+    const target = (await sdk.trigger("mem::remember", {
+      content: "session tokens rotate every fifteen minutes via the auth broker",
+      type: "workflow",
+    })) as { memory: { id: string } };
+
+    const update = (await sdk.trigger("mem::remember", {
+      content: "session tokens rotate every fifteen minutes via the auth broker service",
+      type: "workflow",
+    })) as { memory: { supersedes: string[]; version: number } };
+
+    expect(update.memory.supersedes).toContain(target.memory.id);
+    expect(update.memory.version).toBe(2);
+  });
+  it.each([["alpha", "beta"], ["alpha", undefined], [undefined, "alpha"]])("does not supersede or suggest memories across agent scopes (%s, %s)", async (firstAgent, secondAgent) => {
+    const { sdk, kv, search } = await setup();
+    const content = "redis cache layer fronting the primary database for hot reads";
+    const first = await sdk.trigger("mem::remember", { content, project: "shared", agentId: firstAgent }) as any;
+    const duplicate = await sdk.trigger("mem::remember", { content, project: "shared", agentId: secondAgent }) as any;
+    const near = await sdk.trigger("mem::remember", { content: "redis cache layer fronting the primary database misses cold writes entirely", project: "shared", agentId: secondAgent }) as any;
+    expect(duplicate.memory.supersedes).toEqual([]);
+    expect(duplicate.similarTo).toBeUndefined();
+    expect(near.similarTo?.id).not.toBe(first.memory.id);
+    expect((await kv.get(KV.memories, first.memory.id))?.isLatest).not.toBe(false);
+    expect(search.getSearchIndex().has(first.memory.id)).toBe(true);
+    const own = await sdk.trigger("mem::remember", { content, project: "shared", agentId: firstAgent }) as any;
+    expect(own.memory.supersedes).toContain(first.memory.id);
+  });
+
+});

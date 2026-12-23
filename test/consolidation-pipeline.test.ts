@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -7,10 +7,12 @@ vi.mock("../src/logger.js", () => ({
 vi.mock("../src/config.js", () => ({
   getConsolidationDecayDays: () => 30,
   isConsolidationEnabled: vi.fn(() => true),
+  getReflectBudgetMs: vi.fn(() => 600_000),
 }));
 
 import { registerConsolidationPipelineFunction } from "../src/functions/consolidation-pipeline.js";
-import { isConsolidationEnabled } from "../src/config.js";
+import { getReflectBudgetMs, isConsolidationEnabled } from "../src/config.js";
+import { currentAuditScope } from "./helpers/mocks.js";
 import type { SessionSummary, Memory, SemanticMemory, ProceduralMemory } from "../src/types.js";
 
 function mockKV() {
@@ -83,6 +85,39 @@ function makePattern(i: number): Memory {
   };
 }
 
+function makeSemanticMemory(overrides: Partial<SemanticMemory> = {}): SemanticMemory {
+  const now = new Date().toISOString();
+  return {
+    id: "sem_1",
+    fact: "TypeScript is the primary language",
+    confidence: 0.9,
+    sourceSessionIds: [],
+    sourceMemoryIds: [],
+    accessCount: 1,
+    lastAccessedAt: now,
+    strength: 1,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
+function makeProceduralMemory(overrides: Partial<ProceduralMemory> = {}): ProceduralMemory {
+  const now = new Date().toISOString();
+  return {
+    id: "proc_1",
+    name: "Test Workflow",
+    steps: ["step 1"],
+    triggerCondition: "always",
+    frequency: 1,
+    sourceSessionIds: [],
+    strength: 1,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+}
+
 describe("Consolidation Pipeline", () => {
   let sdk: ReturnType<typeof mockSdk>;
   let kv: ReturnType<typeof mockKV>;
@@ -113,6 +148,24 @@ describe("Consolidation Pipeline", () => {
     expect(semantic.skipped).toBe(true);
     expect(semantic.reason).toContain("fewer than 5");
     expect(provider.summarize).not.toHaveBeenCalled();
+  });
+
+  it("gives reflect its budget, turns on the skip and waits for the budget, the call grace and headroom", async () => {
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn() };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+    sdk.registerFunction("mem::reflect", async () => ({ success: true }));
+    const trigger = vi.spyOn(sdk, "trigger");
+    vi.mocked(getReflectBudgetMs).mockReturnValueOnce(900_000);
+
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "reflect" });
+
+    const reflectCall = trigger.mock.calls.find(
+      ([input]) => typeof input === "object" && input.function_id === "mem::reflect",
+    );
+    expect(reflectCall?.[0]).toMatchObject({
+      payload: { maxClusters: 10, budgetMs: 900_000, skipUnchanged: true },
+      timeoutMs: 1_140_000,
+    });
   });
 
   it("pipeline skips procedural when fewer than 2 patterns", async () => {
@@ -167,6 +220,33 @@ describe("Consolidation Pipeline", () => {
     expect(stored[0].confidence).toBe(0.9);
   });
 
+  it("reinforces a restated semantic fact instead of storing a reworded copy", async () => {
+    const replies = [
+      `<facts><fact confidence="0.8">Redis was chosen over Memcached for session storage because Redis persists to disk with RDB snapshots</fact></facts>`,
+      `<facts><fact confidence="0.9">Decision recorded: Redis was chosen over Memcached for session storage because Redis persists to disk with RDB snapshots</fact></facts>`,
+      "",
+      `<facts><fact confidence="0.7">Payments run through the billing queue</fact></facts>`,
+    ];
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn(async () => replies.shift() ?? "") };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+    for (let i = 0; i < 6; i++) await kv.set("mem:summaries", `ses_${i}`, makeSummary(i));
+
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "semantic" });
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "semantic" });
+    const [first] = await kv.list<SemanticMemory>("mem:semantic");
+    replies[0] = `<facts><fact confidence="0.95" ref="${first.id}">Decision recorded in notes.md: use Redis over Memcached for sessions</fact></facts>`;
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "semantic" });
+
+    const stored = await kv.list<SemanticMemory>("mem:semantic");
+    expect(stored).toHaveLength(1);
+    expect(stored[0].accessCount).toBe(3);
+    expect(stored[0].confidence).toBe(0.95);
+    expect(provider.summarize.mock.calls[2][1]).toContain(`[${first.id}] Redis was chosen over Memcached`);
+
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "semantic" });
+    expect(await kv.list<SemanticMemory>("mem:semantic")).toHaveLength(2);
+  });
+
   it("with enough patterns, creates procedural memories from provider response", async () => {
     const provider = {
       name: "test",
@@ -196,6 +276,76 @@ describe("Consolidation Pipeline", () => {
     expect(stored[0].triggerCondition).toBe("when writing tests");
   });
 
+  it("counts re-saved pattern memories with no session attribution as recurring", async () => {
+    const provider = {
+      name: "test",
+      compress: vi.fn(),
+      summarize: vi.fn().mockResolvedValue(
+        `<procedures><procedure name="Saved Workflow" trigger="when saving"><step>Save it</step></procedure></procedures>`,
+      ),
+    };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+
+    for (let i = 0; i < 2; i++) {
+      await kv.set("mem:memories", `mem_${i}`, { ...makePattern(i), sessionIds: [], version: 2, recurrence: 2 });
+    }
+
+    const result = (await sdk.trigger("mem::consolidate-pipeline", {
+      tier: "procedural",
+    })) as { success: boolean; results: Record<string, unknown> };
+
+    expect(provider.summarize).toHaveBeenCalledOnce();
+    expect(result.results.procedural).toMatchObject({ newProcedures: 1 });
+  });
+
+  it("does not treat edited pattern memories as recurring", async () => {
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn() };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+
+    for (let i = 0; i < 3; i++) {
+      await kv.set("mem:memories", `mem_${i}`, { ...makePattern(i), sessionIds: [], version: 3 });
+    }
+
+    const result = (await sdk.trigger("mem::consolidate-pipeline", {
+      tier: "procedural",
+    })) as { success: boolean; results: Record<string, unknown> };
+
+    expect(provider.summarize).not.toHaveBeenCalled();
+    expect(result.results.procedural).toMatchObject({ skipped: true });
+  });
+
+  it("still skips single-save pattern memories with no session attribution", async () => {
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn() };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+
+    for (let i = 0; i < 3; i++) {
+      await kv.set("mem:memories", `mem_${i}`, { ...makePattern(i), sessionIds: [] });
+    }
+
+    const result = (await sdk.trigger("mem::consolidate-pipeline", {
+      tier: "procedural",
+    })) as { success: boolean; results: Record<string, unknown> };
+
+    expect(provider.summarize).not.toHaveBeenCalled();
+    expect(result.results.procedural).toMatchObject({ skipped: true });
+  });
+
+  it("does not count duplicate session ids twice", async () => {
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn() };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+
+    for (let i = 0; i < 3; i++) {
+      await kv.set("mem:memories", `mem_${i}`, { ...makePattern(i), sessionIds: ["ses_1", "ses_1"] });
+    }
+
+    const result = (await sdk.trigger("mem::consolidate-pipeline", {
+      tier: "procedural",
+    })) as { success: boolean; results: Record<string, unknown> };
+
+    expect(provider.summarize).not.toHaveBeenCalled();
+    expect(result.results.procedural).toMatchObject({ skipped: true });
+  });
+
   it("consolidation records an audit entry", async () => {
     const provider = {
       name: "test",
@@ -206,7 +356,7 @@ describe("Consolidation Pipeline", () => {
 
     await sdk.trigger("mem::consolidate-pipeline", { tier: "semantic" });
 
-    const audits = await kv.list("mem:audit");
+    const audits = await kv.list(currentAuditScope());
     expect(audits.length).toBe(1);
   });
 
@@ -248,5 +398,147 @@ describe("Consolidation Pipeline", () => {
     expect(result.success).toBe(true);
     expect(result.results).toBeDefined();
     vi.mocked(isConsolidationEnabled).mockReturnValue(true);
+  });
+});
+
+describe("Consolidation Pipeline decay tier", () => {
+  let sdk: ReturnType<typeof mockSdk>;
+  let kv: ReturnType<typeof mockKV>;
+
+  beforeEach(() => {
+    sdk = mockSdk();
+    kv = mockKV();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not write rows whose decay is not yet due", async () => {
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn() };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+
+    await kv.set(
+      "mem:semantic",
+      "sem_1",
+      makeSemanticMemory({ id: "sem_1", lastAccessedAt: new Date().toISOString(), strength: 1 }),
+    );
+    await kv.set(
+      "mem:procedural",
+      "proc_1",
+      makeProceduralMemory({ id: "proc_1", updatedAt: new Date().toISOString(), strength: 1 }),
+    );
+
+    const setSpy = vi.spyOn(kv, "set");
+
+    const result = (await sdk.trigger("mem::consolidate-pipeline", {
+      tier: "decay",
+    })) as { success: boolean; results: Record<string, unknown> };
+
+    expect(result.success).toBe(true);
+    const memoryWriteCalls = setSpy.mock.calls.filter(
+      (c) => c[0] === "mem:semantic" || c[0] === "mem:procedural",
+    );
+    expect(memoryWriteCalls.length).toBe(0);
+    expect(result.results.decay).toEqual({
+      semantic: { scanned: 1, written: 0 },
+      procedural: { scanned: 1, written: 0 },
+    });
+
+    const storedSemantic = await kv.list<SemanticMemory>("mem:semantic");
+    const storedProcedural = await kv.list<ProceduralMemory>("mem:procedural");
+    expect(storedSemantic[0].strength).toBe(1);
+    expect(storedProcedural[0].strength).toBe(1);
+  });
+
+  it("writes only rows whose decayed strength actually changed", async () => {
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn() };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+
+    const staleAccess = new Date(Date.now() - 45 * 86400000).toISOString();
+    const freshAccess = new Date().toISOString();
+
+    await kv.set(
+      "mem:semantic",
+      "sem_stale",
+      makeSemanticMemory({ id: "sem_stale", lastAccessedAt: staleAccess, strength: 1 }),
+    );
+    await kv.set(
+      "mem:semantic",
+      "sem_fresh",
+      makeSemanticMemory({ id: "sem_fresh", lastAccessedAt: freshAccess, strength: 1 }),
+    );
+
+    const setSpy = vi.spyOn(kv, "set");
+
+    const result = (await sdk.trigger("mem::consolidate-pipeline", {
+      tier: "decay",
+    })) as { success: boolean; results: Record<string, unknown> };
+
+    expect(result.success).toBe(true);
+    const decay = result.results.decay as {
+      semantic: { scanned: number; written: number };
+      procedural: { scanned: number; written: number };
+    };
+    expect(decay.semantic).toEqual({ scanned: 2, written: 1 });
+    expect(decay.procedural).toEqual({ scanned: 0, written: 0 });
+
+    const semanticSetCalls = setSpy.mock.calls.filter((c) => c[0] === "mem:semantic");
+    expect(semanticSetCalls.length).toBe(1);
+    expect(semanticSetCalls[0][1]).toBe("sem_stale");
+
+    const stored = await kv.list<SemanticMemory>("mem:semantic");
+    const stale = stored.find((s) => s.id === "sem_stale");
+    const fresh = stored.find((s) => s.id === "sem_fresh");
+    expect(stale?.strength).toBeCloseTo(0.9, 10);
+    expect(fresh?.strength).toBe(1);
+  });
+
+  it("decays at most once per period, anchored to the previous decay", async () => {
+    const provider = { name: "test", compress: vi.fn(), summarize: vi.fn() };
+    registerConsolidationPipelineFunction(sdk as never, kv as never, provider as never);
+
+    const createdAt = new Date().toISOString();
+    await kv.set(
+      "mem:semantic",
+      "sem_1",
+      makeSemanticMemory({ id: "sem_1", lastAccessedAt: createdAt, strength: 1 }),
+    );
+
+    const setSpy = vi.spyOn(kv, "set");
+    const semanticWrites = () =>
+      setSpy.mock.calls.filter((c) => c[0] === "mem:semantic" && c[1] === "sem_1");
+
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "decay" });
+    let stored = await kv.list<SemanticMemory>("mem:semantic");
+    expect(stored[0].strength).toBe(1);
+    expect(stored[0].lastDecayedAt).toBeUndefined();
+    expect(semanticWrites().length).toBe(0);
+
+    const day45 = new Date(new Date(createdAt).getTime() + 45 * 86400000);
+    vi.setSystemTime(day45);
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "decay" });
+    stored = await kv.list<SemanticMemory>("mem:semantic");
+    expect(stored[0].strength).toBeCloseTo(0.9, 10);
+    expect(stored[0].lastDecayedAt).toBe(day45.toISOString());
+    expect(semanticWrites().length).toBe(1);
+
+    const day50 = new Date(new Date(createdAt).getTime() + 50 * 86400000);
+    vi.setSystemTime(day50);
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "decay" });
+    stored = await kv.list<SemanticMemory>("mem:semantic");
+    expect(stored[0].strength).toBeCloseTo(0.9, 10);
+    expect(stored[0].lastDecayedAt).toBe(day45.toISOString());
+    expect(semanticWrites().length).toBe(1);
+
+    const day95 = new Date(new Date(createdAt).getTime() + 95 * 86400000);
+    vi.setSystemTime(day95);
+    await sdk.trigger("mem::consolidate-pipeline", { tier: "decay" });
+    stored = await kv.list<SemanticMemory>("mem:semantic");
+    expect(stored[0].strength).toBeCloseTo(0.81, 10);
+    expect(stored[0].lastDecayedAt).toBe(day95.toISOString());
+    expect(semanticWrites().length).toBe(2);
   });
 });

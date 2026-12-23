@@ -1,4 +1,11 @@
 #!/usr/bin/env node
+import {
+  captureOutputMax,
+  shouldCaptureTool,
+  truncateCaptureOutput,
+} from "./_capture-filter.js";
+import { resolveProject, hookCwd } from "./_project.js";
+import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -6,16 +13,11 @@ function isSdkChildContext(payload: unknown): boolean {
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
 
-const REST_URL = process.env["AGENTMEMORY_URL"] || "http://localhost:3111";
-const SECRET = process.env["AGENTMEMORY_SECRET"] || "";
-
-function authHeaders(): Record<string, string> {
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (SECRET) h["Authorization"] = `Bearer ${SECRET}`;
-  return h;
-}
+const OBSERVE_TIMEOUT_MS = 3000;
+const EXIT_CAP_MS = 3500;
 
 async function main() {
+  if (isDrainChild()) return runDrainChild();
   let input = "";
   for await (const chunk of process.stdin) {
     input += chunk;
@@ -28,35 +30,55 @@ async function main() {
     return;
   }
 
+  if (!data || typeof data !== "object") return;
   if (isSdkChildContext(data)) return;
 
-  const sessionId = (data.session_id as string) || "unknown";
+  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const toolName = data.tool_name ?? data.toolName;
+  if (!shouldCaptureTool(toolName)) return;
 
-  const { imageData, cleanOutput } = extractImageData(
-    data.tool_response ?? data.tool_output,
+  const toolInput = data.tool_input ?? data.toolArgs;
+  const agent = {
+    ...(typeof data.agent_id === "string" && data.agent_id ? { agent_id: data.agent_id } : {}),
+    ...(typeof data.agent_type === "string" && data.agent_type ? { agent_type: data.agent_type } : {}),
+  };
+
+  const { imageData, cleanOutput } = extractImageData(toolOutput(data));
+  const cwd = hookCwd(data) || process.cwd();
+  const outputMax = captureOutputMax();
+
+  const toolOutputText = truncateCaptureOutput(cleanOutput, outputMax);
+  const body = withEventId(
+    {
+      hookType: "post_tool_use",
+      sessionId,
+      project: resolveProject(cwd),
+      cwd,
+      timestamp: new Date().toISOString(),
+      data: {
+        ...agent,
+        tool_name: toolName,
+        tool_input: toolInput,
+        tool_output: toolOutputText,
+        ...(imageData ? { image_data: imageData } : {}),
+      },
+    },
+    data,
+    { ...agent, tool_name: toolName, tool_input: toolInput, tool_output: toolOutputText, image_data: imageData },
   );
+  void captureObservation(body, OBSERVE_TIMEOUT_MS);
+  setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
+}
 
-  try {
-    await fetch(`${REST_URL}/agentmemory/observe`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({
-        hookType: "post_tool_use",
-        sessionId,
-        project: data.cwd || process.cwd(),
-        cwd: data.cwd || process.cwd(),
-        timestamp: new Date().toISOString(),
-        data: {
-          tool_name: data.tool_name,
-          tool_input: data.tool_input,
-          tool_output: truncate(cleanOutput, 8000),
-          ...(imageData ? { image_data: imageData } : {}),
-        },
-      }),
-      signal: AbortSignal.timeout(3000),
-    });
-  } catch {
+function toolOutput(data: Record<string, unknown>): unknown {
+  if (data.tool_response !== undefined) return data.tool_response;
+  if (data.tool_output !== undefined) return data.tool_output;
+  const result = data.tool_result ?? data.toolResult;
+  if (typeof result === "object" && result !== null) {
+    const obj = result as Record<string, unknown>;
+    return obj.text_result_for_llm ?? obj.textResultForLlm ?? result;
   }
+  return result;
 }
 
 function isBase64Image(val: unknown): val is string {
@@ -92,16 +114,4 @@ function extractImageData(output: unknown): { imageData: string | undefined; cle
   return { imageData: undefined, cleanOutput: output };
 }
 
-function truncate(value: unknown, max: number): unknown {
-  if (typeof value === "string" && value.length > max) {
-    return value.slice(0, max) + "\n[...truncated]";
-  }
-  if (typeof value === "object" && value !== null) {
-    const str = JSON.stringify(value);
-    if (str.length > max) return str.slice(0, max) + "...[truncated]";
-    return value;
-  }
-  return value;
-}
-
-main();
+main().catch(() => process.exit(0));
