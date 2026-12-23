@@ -23,6 +23,7 @@ import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import {
   drainSpool,
   endpointSpoolDir,
@@ -629,7 +630,8 @@ function spoolPayload(body: Record<string, unknown>): HookPayload | null {
   const cwd = str(body["cwd"]);
   const timestamp = str(body["timestamp"]);
   if (!hookType || !sessionId || !project || !cwd || !timestamp) return null;
-  const agentId = str(body["agentId"])?.trim().slice(0, 128);
+  const rawAgentId = str(body["agentId"])?.trim();
+  const agentId = rawAgentId ? sliceUtf16Safe(rawAgentId, 128) : undefined;
   return {
     hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"],
     ...(agentId ? { agentId } : {}),
@@ -644,5 +646,5 @@ function previewPayload(payload: HookPayload | undefined): string {
   try {
     text = JSON.stringify(d["tool_input"] ?? d["prompt"] ?? payload.data ?? "");
   } catch {}
-  return `${label}: ${text}`.slice(0, 160);
+  return sliceUtf16Safe(`${label}: ${text}`, 160);
 }

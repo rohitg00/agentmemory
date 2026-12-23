@@ -23,6 +23,7 @@ import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
+import { sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
@@ -181,12 +182,14 @@ async function deriveCrystalAndLessons(
   // Content-addressed on sessionId so re-importing the same session
   // upserts the crystal in place instead of creating a new one.
   const crystalId = fingerprintId("crystal", sessionId);
-  const firstEvents = compressed
-    .slice(0, 5)
-    .map((c) => c.narrative || c.title)
-    .filter(Boolean)
-    .join(" · ")
-    .slice(0, 300);
+  const firstEvents = sliceUtf16Safe(
+    compressed
+      .slice(0, 5)
+      .map((c) => c.narrative || c.title)
+      .filter(Boolean)
+      .join(" · "),
+    300,
+  );
 
   try {
     const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
@@ -195,7 +198,7 @@ async function deriveCrystalAndLessons(
     const kept = told && isTypedPromptOf(await kv.list<CompressedObservation>(KV.observations(sessionId)), told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
-      narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+      narrative: firstPrompt || kept || firstEvents || `Session ${sliceUtf16Safe(sessionId, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
       lessons: lessonIds,
@@ -446,7 +449,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
-        const parsed = parseJsonlText(text, fingerprintId("sess", file));
+        const parsed = sanitizeUtf16Deep(parseJsonlText(text, fingerprintId("sess", file)));
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
