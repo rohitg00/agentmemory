@@ -13,8 +13,9 @@ const MIN_WORDS = 3;
 const MAX_READ = 2000;
 
 // The VS Code extension of Claude Code puts the open file, the selected text and its browser instructions in front of a prompt.
-// Only there do they count, so a prompt that is about these tags keeps its words.
-const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>[\s\S]*?(?:<\/\1>|$))+/;
+// Only there do they count, so a prompt that is about these tags keeps its words. A note can be cut off before it closes. Its text
+// starts right behind the tag, so an open tag with a space or a sign behind it is the person's own.
+const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>(?:[\s\S]*?<\/\1>|(?=[#\w])[\s\S]*$))+/;
 // T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
 // Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
 // its words.
@@ -31,6 +32,8 @@ const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^
 // "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
 const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
 const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
+// What tools put in front of those notes.
+const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})*`, "i");
 const CODE_BLOCK = /```[\s\S]*?(?:```|$)/g;
 const LINE_MARK = /^[\s#>*-]+/;
 const LINK = /\bhttps?:\/\/[^\s<>"'`]+/g;
@@ -110,11 +113,16 @@ function withoutHost(prompt: string): string {
   return ownSection && isHostNote(prompt.slice(note)) ? prompt.slice(0, note) : prompt;
 }
 
+function withoutEditorNotes(prompt: string): string {
+  const before = BEFORE_NOTES.exec(prompt)?.[0] ?? "";
+  return before + prompt.slice(before.length).replace(EDITOR_NOTES, " ");
+}
+
 // What the person typed and what they pasted, or null when their agent's harness wrote the whole prompt.
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
   if (typeof prompt !== "string") return null;
   // A typed command only counts at the start, so what a tool put around it goes first.
-  const text = withoutHost(prompt).replace(EDITOR_NOTES, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
+  const text = withoutEditorNotes(withoutHost(prompt)).replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text
@@ -221,7 +229,7 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const sent = withoutHost(prompt);
   // A long note that an editor puts in front must not push the paste out of what is kept.
-  const text = excerpt(readPrompt(prompt)?.own || sent.replace(EDITOR_NOTES, " ")) || excerpt(sent);
+  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || excerpt(sent);
   const isTyped = Boolean(promptPreview(prompt));
   const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
