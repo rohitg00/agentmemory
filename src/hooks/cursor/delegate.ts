@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCaptureDeniedHere } from "../_capture-paths.js";
 import { resolveWorkspace } from "./workspace.js";
 
 // Cursor fires camelCase lifecycle events; each one maps to the canonical
@@ -61,6 +62,11 @@ export function enrichPayload(data: HookPayload): {
   };
 }
 
+// Without a workspace the payload carries a placeholder instead of the folder, so the hook cannot check it.
+function isDeniedWithoutWorkspace(data: HookPayload, resolvedCwd: unknown): boolean {
+  return typeof resolvedCwd === "string" && !isAbsolute(resolvedCwd) && isCaptureDeniedHere(data);
+}
+
 export function delegateHook(
   hookKey: CursorHookKey,
   data: HookPayload,
@@ -85,6 +91,7 @@ export function delegateHook(
   }
 
   const { project, payload } = enrichPayload(data);
+  if (isDeniedWithoutWorkspace(data, payload.cwd)) return 0;
   if (hookKey === "subagentStop") {
     payload.agent_type ||= data.agentType || data.agentDisplayName || data.agentName || data.subagent_type;
     payload.last_assistant_message ??= data.response ?? data.summary;

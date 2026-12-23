@@ -381,10 +381,12 @@ function normalizePath(path) {
 	return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
 }
 function physicalPath(path) {
+	if (!isAbsolute(path)) return path;
 	try {
 		return realpathSync.native(path);
 	} catch {
-		return path;
+		const parent = dirname(path);
+		return parent === path ? path : join(physicalPath(parent), basename(path));
 	}
 }
 function expandHome(pattern) {
@@ -401,7 +403,7 @@ function patternForms(pattern) {
 }
 function folderRegExp(pattern) {
 	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*");
-	return new RegExp(`^${source}(?:/.*)?$`);
+	return new RegExp(`^${source}(?:/.*)?$`, "s");
 }
 function isPathDenied(path, patterns) {
 	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);

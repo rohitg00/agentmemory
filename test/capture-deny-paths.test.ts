@@ -47,16 +47,21 @@ afterAll(async () => {
 
 let runs = 0;
 
-async function requestsFrom(hook: string, cwd: string, extra: Record<string, string>): Promise<number> {
+async function requestsFrom(
+  hook: string,
+  cwd: string,
+  extra: Record<string, string>,
+  command = [hookScript(hook)],
+  home = join(root, `home${runs}`),
+): Promise<number> {
   const run = `run${++runs}`;
-  const home = join(root, run);
   mkdirSync(join(home, ".agentmemory"), { recursive: true });
   const { envFile, ...env } = extra;
   if (envFile) writeFileSync(join(home, ".agentmemory", ".env"), envFile);
   const inherited = Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !/^(AGENTMEMORY_|CLAUDE_|DEVIN_|XDG_)/i.test(key)),
+    Object.entries(process.env).filter(([key]) => !/^(AGENTMEMORY_|CLAUDE_|DEVIN_|CURSOR_|VSCODE_|XDG_|PWD$)/i.test(key)),
   );
-  const child = spawn(process.execPath, [hookScript(hook)], {
+  const child = spawn(process.execPath, command, {
     cwd: home,
     env: {
       ...inherited,
@@ -120,6 +125,19 @@ describe("isPathDenied", () => {
     expect(isPathDenied(join(scratch, "run"), join(root, "link", "r*"))).toBe(true);
   });
 
+  it("still follows links after the session folder is deleted", () => {
+    const gone = join("gone", "run");
+    expect(isPathDenied(join(root, "link", gone), scratch)).toBe(true);
+    expect(isPathDenied(join(scratch, gone), join(root, "link", "gone"))).toBe(true);
+    expect(isPathDenied(join(project, gone), scratch)).toBe(false);
+  });
+
+  it("matches folder names with line breaks", () => {
+    expect(isPathDenied("/srv/private/a\nb", "/srv/private")).toBe(true);
+    expect(isPathDenied("/srv/a\nb/scratch", "**/scratch")).toBe(true);
+    expect(isPathDenied("/srv/private-other/a\nb", "/srv/private")).toBe(false);
+  });
+
   it.runIf(process.platform === "win32")("ignores case and slash direction on Windows", () => {
     expect(isPathDenied("C:\\Scratch\\Run", "c:/scratch/**")).toBe(true);
     expect(isPathDenied("c:/scratch/run", "C:\\Scratch")).toBe(true);
@@ -145,6 +163,17 @@ describe("hooks in a denied folder", () => {
     ]);
     expect(movedIn).toBeGreaterThan(0);
     expect(movedOut).toBe(0);
+  });
+
+  it("covers a Cursor session without a workspace, started in the home folder", async () => {
+    const command = [join(__dirname, "..", "plugin", "scripts", "cursor", "run-hook.mjs"), "sessionStart"];
+    const [home, otherHome] = [join(root, "cursor-denied"), join(root, "cursor-allowed")];
+    const [denied, allowed] = await Promise.all([
+      requestsFrom("session-start", home, { AGENTMEMORY_CAPTURE_DENY_PATHS: "~" }, command, home),
+      requestsFrom("session-start", otherHome, { AGENTMEMORY_CAPTURE_DENY_PATHS: scratch }, command, otherHome),
+    ]);
+    expect(denied).toBe(0);
+    expect(allowed).toBeGreaterThan(0);
   });
 
   it("reads the list from the env file", async () => {

@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { readEnvFileValue } from "../secret-store.js";
 import { hookCwd, sessionStartDir } from "./_project.js";
 
@@ -12,11 +13,14 @@ function normalizePath(path: string): string {
 }
 
 // /tmp is a link to /private/tmp on macOS, and Windows can report 8.3 short names.
+// A run can delete its own folder before the last hooks fire, so a missing path resolves through its nearest existing parent.
 function physicalPath(path: string): string {
+  if (!isAbsolute(path)) return path;
   try {
     return realpathSync.native(path);
   } catch {
-    return path;
+    const parent = dirname(path);
+    return parent === path ? path : join(physicalPath(parent), basename(path));
   }
 }
 
@@ -24,6 +28,7 @@ function expandHome(pattern: string): string {
   return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
 }
 
+// Only the part before the first wildcard is resolved: following links behind one would list folders on every hook.
 function patternForms(pattern: string): string[] {
   const expanded = expandHome(pattern);
   const star = expanded.indexOf("*");
@@ -39,7 +44,7 @@ function folderRegExp(pattern: string): RegExp {
   const source = folder
     .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
     .replace(/\*\*\/|\*+/g, (glob) => (glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*"));
-  return new RegExp(`^${source}(?:/.*)?$`);
+  return new RegExp(`^${source}(?:/.*)?$`, "s");
 }
 
 export function isPathDenied(path: string, patterns: string | undefined): boolean {

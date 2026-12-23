@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.mjs";
 //#region src/hooks/_project.ts
@@ -85,10 +85,12 @@ function normalizePath(path) {
 	return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
 }
 function physicalPath(path) {
+	if (!isAbsolute(path)) return path;
 	try {
 		return realpathSync.native(path);
 	} catch {
-		return path;
+		const parent = dirname(path);
+		return parent === path ? path : join(physicalPath(parent), basename(path));
 	}
 }
 function expandHome(pattern) {
@@ -105,7 +107,7 @@ function patternForms(pattern) {
 }
 function folderRegExp(pattern) {
 	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*");
-	return new RegExp(`^${source}(?:/.*)?$`);
+	return new RegExp(`^${source}(?:/.*)?$`, "s");
 }
 function isPathDenied(path, patterns) {
 	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
