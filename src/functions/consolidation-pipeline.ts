@@ -159,25 +159,28 @@ function readableSummary(s: SessionSummary): SessionSummary {
 
 async function unreadSummaries(kv: StateKV, summaries: SessionSummary[]) {
   const stored = await readSemanticSources(kv);
+  const markOf = (s: SessionSummary) =>
+    stored && Object.hasOwn(stored, s.sessionId) ? stored[s.sessionId] : undefined;
   const newestFirst = [...summaries].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
   const unread = stored
-    ? newestFirst.filter((s) => stored[s.sessionId] !== summaryDigest(s)).reverse()
+    ? newestFirst.filter((s) => markOf(s) !== summaryDigest(s)).reverse()
     : newestFirst;
-  const failedAt = (s: SessionSummary) =>
-    stored?.[s.sessionId]?.startsWith(RETRY) ? stored[s.sessionId] : "";
+  const failedAt = (s: SessionSummary) => {
+    const mark = markOf(s);
+    return mark?.startsWith(RETRY) ? mark : "";
+  };
   const fresh = unread.filter((s) => !failedAt(s));
   const retries = unread.filter(failedAt).sort((a, b) => failedAt(a).localeCompare(failedAt(b)));
   const batch = (fresh.length ? fresh : retries).slice(0, SEMANTIC_BATCH);
 
   const save = async (marks: Map<string, string>) => {
-    const next: SemanticSources = {};
-    for (const s of summaries) {
-      const mark = marks.get(s.sessionId) ?? stored?.[s.sessionId];
-      if (mark) next[s.sessionId] = mark;
-    }
-    await writeSemanticSources(kv, next);
+    const next = summaries.flatMap((s) => {
+      const mark = marks.get(s.sessionId) ?? markOf(s);
+      return mark ? [[s.sessionId, mark] as const] : [];
+    });
+    await writeSemanticSources(kv, Object.fromEntries(next) as SemanticSources);
   };
   const markRead = () =>
     save(new Map((stored ? batch : summaries).map((s) => [s.sessionId, summaryDigest(s)])));

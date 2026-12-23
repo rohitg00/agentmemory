@@ -210,7 +210,8 @@ function consolidate(data: Fields) {
       group = "Skipped";
       const reason = text(row.reason);
       if (["fewer than 5 summaries", "no new or changed summaries", "fewer than 2 recurring patterns", "patterns changed during extraction"].includes(reason)) body = reason;
-    } else if (row.outOfTime === true) group = "Time limit";
+    } else if (row.applied === false) group = "Retry pending";
+    else if (row.outOfTime === true) group = "Time limit";
     else if (row.cacheHit === true) group = "Cached";
     else if (row.success === true) group = "Completed";
     else if (!body) return;

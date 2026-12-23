@@ -160,6 +160,13 @@ describe("maintenance reports", () => {
     checkPrivacy(disabled);
   });
 
+  it("shows a semantic batch that was not applied", () => {
+    const group = (semantic: object) =>
+      maintenance.memory_consolidate({ success: true, results: { semantic } }, {}).entries[0].group;
+    expect(group({ newFacts: 0, totalSummaries: 6, applied: false, remaining: 6 })).toBe("Retry pending");
+    expect(group({ newFacts: 1, totalSummaries: 30, applied: true, remaining: 5 })).toBe("Results");
+  });
+
   it("summarizes bridge reads, missing files and unchanged writes without revealing content", () => {
     const read = maintenance.memory_claude_bridge_sync({ success: true, content: hidden, sections: { [hidden]: hidden } }, {});
     expect(metrics(read)).toEqual({ Characters: hidden.length, Sections: 1 });

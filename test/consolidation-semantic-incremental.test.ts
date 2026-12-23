@@ -192,14 +192,31 @@ describe("semantic consolidation reads each summary once", () => {
     expect(prompt(1)).toContain("Session 7 summary");
   });
 
-  const replaceWith = (summaries: SessionSummary[]) =>
+  const replaceWith = (summaries: SessionSummary[], semanticMemories?: SemanticMemory[]) =>
     sdk.trigger("mem::import", {
       strategy: "replace",
       exportData: {
         version: VERSION, exportedAt: new Date().toISOString(),
-        sessions: [], observations: {}, memories: [], summaries,
+        sessions: [], observations: {}, memories: [], summaries, semanticMemories,
       },
     }) as Promise<any>;
+  const restored = () => [1, 2, 3, 4, 5, 6].map(makeSummary);
+
+  const holdRun = async () => {
+    let answer!: (reply: string) => void;
+    summarize.mockImplementationOnce(() => new Promise<string>((resolve) => { answer = resolve; }));
+    const done = run(sdk);
+    await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
+    return { done, answer: () => answer("<facts></facts>") };
+  };
+
+  const onWrite = (scope: string, key: string, effect: () => void) => {
+    const set = kv.set;
+    kv.set = async (s, k, data) => {
+      if (s === scope && k === key) effect();
+      return set(s, k, data);
+    };
+  };
 
   it("reads restored summaries again after a replace import", async () => {
     registerExportImportFunction(sdk as never, kv as never);
@@ -214,15 +231,45 @@ describe("semantic consolidation reads each summary once", () => {
   it("does not let a run in flight during a replace import mark summaries read", async () => {
     registerExportImportFunction(sdk as never, kv as never);
     await addSummaries(1, 6);
-    let answer!: (reply: string) => void;
-    summarize.mockImplementationOnce(() => new Promise<string>((resolve) => { answer = resolve; }));
-    const inFlight = run(sdk);
-    await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
-    const restore = replaceWith([1, 2, 3, 4, 5, 6].map(makeSummary));
-    answer("<facts></facts>");
-    await Promise.all([inFlight, restore]);
+    const inFlight = await holdRun();
+    let summariesRestored = false;
+    onWrite("mem:summaries", "ses_6", () => { summariesRestored = true; });
+    const restore = replaceWith(restored());
+    await vi.waitFor(() => expect(summariesRestored).toBe(true));
+    inFlight.answer();
+    await Promise.all([inFlight.done, restore]);
     await run(sdk);
     expect(summarize).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets what was read when a replace import fails partway", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    await addSummaries(1, 6);
+    const inFlight = await holdRun();
+    let failed = false;
+    onWrite("mem:semantic", "sem_1", () => {
+      failed = true;
+      throw new Error("disk full");
+    });
+    const restore = replaceWith(restored(), [makeSemanticMemory()]);
+    const rejected = expect(restore).rejects.toThrow("disk full");
+    await vi.waitFor(() => expect(failed).toBe(true));
+    inFlight.answer();
+    await inFlight.done;
+    await rejected;
+    await run(sdk);
+    expect(summarize).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles session ids that match object property names", async () => {
+    await addSummaries(1, 6);
+    await run(sdk);
+    for (const sessionId of ["constructor", "toString", "__proto__"]) {
+      await addSummary({ ...makeSummary(7), sessionId, title: `Summary of ${sessionId}` });
+    }
+    await run(sdk);
+    expect(prompt(1)).toContain("Summary of __proto__");
+    expect((await run(sdk)).results.semantic).toMatchObject({ skipped: true });
   });
 
   it("does not backfill older history on the first run", async () => {

@@ -596,6 +596,7 @@ export function createImporter(
       const indexMems = new Map<Memory, SearchIndexRevision>();
       // A memory that is forgotten between the read and the delete would give up its image twice.
       const storeKeys = strategy === "replace" ? ["mem:remember", ...sessionKeys] : sessionKeys;
+      let replacing = false;
       const writeSessions = () => withKeyedLocks(storeKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
@@ -713,6 +714,7 @@ export function createImporter(
           );
           // Replaced facts must be derived again. No lock here: a running consolidation
           // holds it through an LLM call, and this block holds the store locks.
+          replacing = true;
           await deleteSemanticSources(kv);
           await runChunked(semanticRows, (s) =>
             kv.delete(KV.semantic, s.id),
@@ -933,6 +935,14 @@ export function createImporter(
           });
         }
       } finally {
+        // A consolidation run that started during the replace read a partial store.
+        if (replacing) {
+          await forgetSemanticSources(kv).catch((err) => {
+            logger.warn("Could not reset semantic consolidation progress", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
         // Keep slow embeddings behind all restore writes. runChunked settles
         // siblings before throwing, so these lists contain only committed rows.
         if (indexObs.length || indexMems.size) {
@@ -952,9 +962,6 @@ export function createImporter(
           }
         }
       }
-
-      // A consolidation run that started during the replace read a partial store.
-      if (strategy === "replace") await forgetSemanticSources(kv);
 
       logger.info("Import complete", { strategy, ...stats });
       // A restore still has stores to write, so a failed audit entry must not end it here.
