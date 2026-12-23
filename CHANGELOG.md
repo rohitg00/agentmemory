@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `AGENTMEMORY_CAPTURE_DENY_PATHS` takes a comma-separated list of folders or globs, for example `/tmp,~/scratch/**`. Hooks do not record a session that starts in one of them, so no summary call is made for it (#1834).
+
 ## [0.9.40] — 2026-12-23
 
 ### Added

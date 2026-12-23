@@ -12,7 +12,7 @@ export function resolveProject(cwd?: string, gitEnv?: NodeJS.ProcessEnv): string
   return repositoryName(dir, gitEnv) ?? (startDir && repositoryName(startDir, gitEnv)) ?? basename(startDir ?? dir);
 }
 
-function sessionStartDir(): string | undefined {
+export function sessionStartDir(): string | undefined {
   return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
 }
 

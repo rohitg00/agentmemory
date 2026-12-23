@@ -1,0 +1,154 @@
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isPathDenied } from "../src/hooks/_capture-paths.js";
+
+// post-commit ships in dist only.
+const hookScript = (hook: string) =>
+  join(__dirname, "..", ...(hook === "post-commit" ? ["dist", "hooks"] : ["plugin", "scripts"]), `${hook}.mjs`);
+const HOOKS = [
+  "notification", "post-commit", "post-tool-failure", "post-tool-use", "pre-compact", "pre-tool-use",
+  "prompt-submit", "session-end", "session-start", "stop", "subagent-start", "subagent-stop", "task-completed",
+];
+
+let root: string;
+let scratch: string;
+let project: string;
+let server: Server;
+const requests = new Map<string, number>();
+
+beforeAll(async () => {
+  root = mkdtempSync(join(tmpdir(), "agentmemory-deny-"));
+  scratch = join(root, "scratch");
+  project = join(root, "project");
+  mkdirSync(join(scratch, "run"), { recursive: true });
+  mkdirSync(project);
+  symlinkSync(scratch, join(root, "link"), "junction");
+  server = createServer((req, res) => {
+    const run = (req.url ?? "").split("/")[1]!;
+    requests.set(run, (requests.get(run) ?? 0) + 1);
+    req.resume();
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+});
+
+afterAll(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+let runs = 0;
+
+async function requestsFrom(hook: string, cwd: string, extra: Record<string, string>): Promise<number> {
+  const run = `run${++runs}`;
+  const home = join(root, run);
+  mkdirSync(join(home, ".agentmemory"), { recursive: true });
+  const { envFile, ...env } = extra;
+  if (envFile) writeFileSync(join(home, ".agentmemory", ".env"), envFile);
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !/^(AGENTMEMORY_|CLAUDE_|DEVIN_|XDG_)/i.test(key)),
+  );
+  const child = spawn(process.execPath, [hookScript(hook)], {
+    cwd: home,
+    env: {
+      ...inherited,
+      HOME: home,
+      USERPROFILE: home,
+      APPDATA: home,
+      AGENTMEMORY_DATA_DIR: join(home, ".agentmemory"),
+      AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${run}`,
+      AGENTMEMORY_INJECT_CONTEXT: "true",
+      AGENTMEMORY_COMMIT_SHA: "0123456789abcdef0123456789abcdef01234567",
+      ...env,
+    },
+  });
+  child.stdin.end(JSON.stringify({
+    session_id: "ses_deny",
+    cwd,
+    prompt: "hello",
+    last_assistant_message: "done",
+    notification_type: "permission_prompt",
+    message: "needs permission",
+    tool_name: "Read",
+    tool_input: { file_path: join(cwd, "a.ts") },
+    tool_response: "ok",
+    error: "failed",
+  }));
+  await new Promise((resolve) => child.on("close", resolve));
+  return requests.get(run) ?? 0;
+}
+
+describe("isPathDenied", () => {
+  it("denies nothing without patterns", () => {
+    expect(isPathDenied("/srv/app", undefined)).toBe(false);
+    expect(isPathDenied("/srv/app", " , ")).toBe(false);
+  });
+
+  it("matches a folder and everything below it, not its siblings", () => {
+    for (const pattern of ["/srv/tmp", "/srv/tmp/", "/srv/tmp/**"]) {
+      expect(isPathDenied("/srv/tmp", pattern)).toBe(true);
+      expect(isPathDenied("/srv/tmp/a/b", pattern)).toBe(true);
+      expect(isPathDenied("/srv/tmpfiles", pattern)).toBe(false);
+      expect(isPathDenied("/srv", pattern)).toBe(false);
+    }
+  });
+
+  it("supports globs within and across folders", () => {
+    expect(isPathDenied("/srv/bench-1/x", "/srv/bench-*")).toBe(true);
+    expect(isPathDenied("/srv/a/bench-1", "/srv/bench-*")).toBe(false);
+    expect(isPathDenied("/srv/a/b/scratch/x", "**/scratch")).toBe(true);
+    expect(isPathDenied("/srv/a/scratchpad", "**/scratch")).toBe(false);
+  });
+
+  it("reads several patterns, spaces in names and ~", () => {
+    expect(isPathDenied("/srv/my notes/x", "/other, /srv/my notes")).toBe(true);
+    expect(isPathDenied(join(homedir(), "scratch", "x"), "~/scratch/**")).toBe(true);
+    expect(isPathDenied(join(homedir(), "work"), "~/scratch/**")).toBe(false);
+  });
+
+  it("follows links on either side", () => {
+    expect(isPathDenied(join(root, "link", "run"), scratch)).toBe(true);
+    expect(isPathDenied(join(scratch, "run"), join(root, "link"))).toBe(true);
+    expect(isPathDenied(join(scratch, "run"), join(root, "link", "r*"))).toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")("ignores case and slash direction on Windows", () => {
+    expect(isPathDenied("C:\\Scratch\\Run", "c:/scratch/**")).toBe(true);
+    expect(isPathDenied("c:/scratch/run", "C:\\Scratch")).toBe(true);
+  });
+});
+
+describe("hooks in a denied folder", () => {
+  it.each(HOOKS)("%s sends nothing from it and still sends from other folders", async (hook) => {
+    const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: scratch };
+    const [denied, allowed] = await Promise.all([
+      requestsFrom(hook, join(scratch, "run"), env),
+      requestsFrom(hook, project, env),
+    ]);
+    expect(denied).toBe(0);
+    expect(allowed).toBeGreaterThan(0);
+  });
+
+  it("goes by the folder the session started in, not a later cd", async () => {
+    const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: scratch };
+    const [movedIn, movedOut] = await Promise.all([
+      requestsFrom("post-tool-use", scratch, { ...env, CLAUDE_PROJECT_DIR: project }),
+      requestsFrom("post-tool-use", project, { ...env, CLAUDE_PROJECT_DIR: scratch }),
+    ]);
+    expect(movedIn).toBeGreaterThan(0);
+    expect(movedOut).toBe(0);
+  });
+
+  it("reads the list from the env file", async () => {
+    const envFile = `AGENTMEMORY_CAPTURE_DENY_PATHS=${scratch}\n`;
+    expect(await requestsFrom("post-tool-use", join(scratch, "run"), { envFile })).toBe(0);
+  });
+});

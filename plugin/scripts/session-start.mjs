@@ -11,7 +11,7 @@ function argValue(args, name) {
 	const idx = args.indexOf(name);
 	if (idx !== -1) return args[idx + 1];
 }
-function expandHome(pathValue, home) {
+function expandHome$1(pathValue, home) {
 	if (pathValue === "~") return home;
 	if (pathValue.startsWith("~/") || pathValue.startsWith("~\\")) return join(home, pathValue.slice(2));
 	return pathValue;
@@ -20,7 +20,7 @@ function isFullyQualifiedWindowsPath(pathValue) {
 	return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
 }
 function absoluteDataDir(pathValue, cwd, home) {
-	const expanded = expandHome(pathValue, home);
+	const expanded = expandHome$1(pathValue, home);
 	if (platform() === "win32") return resolve(cwd, expanded);
 	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
@@ -368,6 +368,48 @@ function hookCwd(data) {
 	return sessionStartDir();
 }
 //#endregion
+//#region src/hooks/_capture-paths.ts
+const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
+function normalizePath(path) {
+	const trimmed = (process.platform === "win32" ? path.replace(/\\/g, "/") : path).replace(/\/+$/, "");
+	return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
+}
+function physicalPath(path) {
+	try {
+		return realpathSync.native(path);
+	} catch {
+		return path;
+	}
+}
+function expandHome(pattern) {
+	return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
+}
+function patternForms(pattern) {
+	const expanded = expandHome(pattern);
+	const star = expanded.indexOf("*");
+	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
+	if (!fixed) return [expanded];
+	const rest = expanded.slice(fixed.length);
+	const physical = physicalPath(fixed);
+	return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
+}
+function folderRegExp(pattern) {
+	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*");
+	return new RegExp(`^${source}(?:/.*)?$`);
+}
+function isPathDenied(path, patterns) {
+	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+	if (list.length === 0) return false;
+	const forms = [path, physicalPath(path)].map(normalizePath);
+	return list.flatMap(patternForms).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
+}
+function isCaptureDeniedHere(data, fallback) {
+	const name = "AGENTMEMORY_CAPTURE_DENY_PATHS";
+	const patterns = process.env[name] ?? readEnvFileValue(name);
+	if (!patterns?.trim()) return false;
+	return isPathDenied(sessionStartDir() ?? hookCwd(data) ?? (fallback || process.cwd()), patterns);
+}
+//#endregion
 //#region src/hooks/session-start.ts
 function isSdkChildContext(payload) {
 	if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -407,7 +449,7 @@ async function main() {
 		return;
 	}
 	if (!data || typeof data !== "object") return;
-	if (isSdkChildContext(data)) return;
+	if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
 	if (reportBlockedTransport(ENDPOINT)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || `ses_${Date.now().toString(36)}`;
 	const cwd = hookCwd(data) || process.cwd();
