@@ -631,16 +631,16 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
     });
 
-    function delayWriteReply({ kv, sdk }: Awaited<ReturnType<typeof setup>>, delaySdk = false) {
+    function delayWriteReply({ kv, sdk }: Awaited<ReturnType<typeof setup>>, sdkOperation?: "state::set" | "state::delete") {
       let committed!: () => void;
       let release!: () => void;
       const visible = new Promise<void>(resolve => { committed = resolve; });
       const reply = new Promise<void>(resolve => { release = resolve; });
-      if (delaySdk) {
+      if (sdkOperation) {
         const trigger = sdk.trigger.bind(sdk);
         vi.spyOn(sdk, "trigger").mockImplementation(async input => {
           const result = await trigger(input);
-          if (input.function_id === "state::set" && input.payload.scope === KV.slots && input.payload.key === "extra") {
+          if (input.function_id === sdkOperation && input.payload.scope === KV.slots && input.payload.key === "extra") {
             committed();
             await reply;
           }
@@ -681,6 +681,38 @@ describe("Git snapshot ingestion", () => {
       expect(JSON.parse(r.git("show", `${restored.previousCommit}:state.json`)).keyed[KV.slots].extra.content).toBe("before restore");
     });
 
+    it.each([
+      ["create", "get"], ["delete", "get"], ["create", "list"], ["delete", "list"],
+    ])("replaces a slot after a %s observed by %s before restore despite a pending SDK reply", async (action, read) => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      const slot = { label: "extra", content: "visible" };
+      const deleting = action === "delete";
+      if (deleting) expect(await r.call("mem::slot-create", slot)).toMatchObject({ success: true });
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const { visible, release } = delayWriteReply(r, deleting ? "state::delete" : "state::set");
+      const mutation = r.call(`mem::slot-${action}`, slot);
+      await visible;
+      const observed = read === "get"
+        ? await r.kv.get(KV.slots, slot.label)
+        : (await r.call("mem::slot-list")).slots.find((row: { label: string }) => row.label === slot.label) ?? null;
+      if (deleting) expect(observed).toBeNull();
+      else expect(observed).toMatchObject(slot);
+      r.intercept(async (id, payload) => {
+        if (id !== "state::list_keys" || payload.scope !== KV.slots) return;
+        r.intercept();
+        release();
+        await mutation;
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(await mutation).toMatchObject({ success: true });
+      expect(restored).toMatchObject({ success: true });
+      const current = await r.kv.get(KV.slots, slot.label);
+      if (deleting) expect(current).toMatchObject(slot);
+      else expect(current).toBeNull();
+    });
+
     it.each(["undo capture", "undo capture with delayed SDK reply", "replacement"])("keeps an append to an extra slot started during %s", async (phase) => {
       const r = await setup();
       registerSlotsFunctions(r.sdk as never, r.kv);
@@ -693,7 +725,7 @@ describe("Git snapshot ingestion", () => {
       r.intercept(async (id, payload) => {
         if (payload.scope !== KV.slots) return;
         if (phase !== "replacement" && id === "state::list_keys" && !delayed) {
-          delayed = delayWriteReply(r, phase === "undo capture with delayed SDK reply");
+          delayed = delayWriteReply(r, phase === "undo capture with delayed SDK reply" ? "state::set" : undefined);
           pending = append();
           await delayed.visible;
         }
