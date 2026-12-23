@@ -18,7 +18,7 @@ import type {
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import { collectAll } from "../state/kv.js";
+import { collectAll, observeSlotChanges } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
@@ -29,7 +29,6 @@ import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingest
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
-import { observeSlotChanges } from "./slots.js";
 import { stableStringify } from "../capture/event-id.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
@@ -97,7 +96,12 @@ function isSlotScope(scope: string): boolean {
   return scope === KV.slots || scope === KV.globalSlots;
 }
 
-type SlotChanges = Map<string, { changed: Set<string>; expected: Set<string>; phase: "prepare" | "apply" | "verify" }>;
+type SlotChanges = Map<string, {
+  changed: Set<string>;
+  expected: Set<string>;
+  applyAfter?: number;
+  verifying: boolean;
+}>;
 
 // Preserve records created, edited or deleted since the undo commit. Progress is
 // always set back so it cannot claim work that the restored store does not hold.
@@ -116,7 +120,7 @@ async function replaceKeyedScopes(
     const archivedKeys = Object.keys(rows);
     const tracked = slots.get(scope);
     if (tracked) {
-      tracked.phase = "apply";
+      tracked.applyAfter = kv.slotWriteSequence;
       expectedKeys.set(scope, tracked.expected);
     }
     for (const key of new Set([...await kv.listKeys(scope), ...archivedKeys])) {
@@ -148,18 +152,20 @@ async function replaceKeyedScopes(
 
 async function hasExpectedKeys(kv: StateKV, scope: string, expected: Set<string>): Promise<boolean> {
   if (!expected.size) return true;
+  // A delete can commit during the listing. Keep the original labels so we
+  // still wait for the deleting handler to release its lock before returning.
+  const missing = isSlotScope(scope) ? new Set(expected) : expected;
   try {
-    for (const key of await kv.listKeys(scope)) expected.delete(key);
+    for (const key of await kv.listKeys(scope)) missing.delete(key);
   } catch {
-    const keys = [...expected];
+    const keys = [...missing];
     const values = await kv.getMany(scope, keys);
     for (const [index, value] of values.entries()) {
-      if (value !== null) expected.delete(keys[index]);
+      if (value !== null) missing.delete(keys[index]);
     }
   }
-  if (!isSlotScope(scope)) return expected.size === 0;
-  // A delete can be visible in the store before its reply reaches the slot listener.
-  for (const label of expected) {
+  if (!isSlotScope(scope)) return missing.size === 0;
+  for (const label of missing) {
     if (await withReentrantKeyedLock(`slot:${label}`, async () => expected.has(label))) return false;
   }
   return true;
@@ -426,7 +432,7 @@ export function registerSnapshotFunction(
     const missing: string[] = [];
     for (const [name, scope] of COUNTED_SCOPES) {
       const tracked = slots.get(scope);
-      if (tracked) tracked.phase = "verify";
+      if (tracked) tracked.verifying = true;
       const expected = expectedKeys.get(scope);
       if (expected) {
         if (!await hasExpectedKeys(live, scope, expected)) missing.push(name);
@@ -443,17 +449,15 @@ export function registerSnapshotFunction(
     const counts = archiveCounts(archive);
     const slots: SlotChanges = new Map();
     for (const scope of [KV.slots, KV.globalSlots]) {
-      slots.set(scope, { changed: new Set(), expected: new Set(), phase: "prepare" });
+      slots.set(scope, { changed: new Set(), expected: new Set(), verifying: false });
     }
-    const stopObserving = observeSlotChanges(state, ({ scope, label, value }) => {
+    const stopObserving = observeSlotChanges(state, (scope, label, change, started) => {
       const tracked = slots.get(scope)!;
-      // Undo may include the edit even if storage replies during replacement.
-      const preparing = tracked.phase === "prepare";
-      return () => {
-        if (preparing) tracked.changed.add(label);
-        if (value === null) tracked.expected.delete(label);
-        else if (tracked.phase !== "verify") tracked.expected.add(label);
-      };
+      // Protect every successful mutation overlapping preparation, including
+      // those whose storage reply arrives after replacement begins.
+      if (tracked.applyAfter === undefined || started <= tracked.applyAfter) tracked.changed.add(label);
+      if (change === "delete") tracked.expected.delete(label);
+      else if (!tracked.verifying) tracked.expected.add(label);
     });
     try {
       if (!force) {

@@ -1,5 +1,5 @@
 import type { IIIClient } from 'iii-sdk'
-import { withKeyedLock } from './keyed-mutex.js'
+import { isKeyedLockHeld, withKeyedLock } from './keyed-mutex.js'
 import { KV } from './schema.js'
 import { decodeCursor, encodeCursor } from './list-query.js'
 import { resolveGraphScope, notifyGraphGenerationChange } from './graph-generation.js'
@@ -123,10 +123,25 @@ export async function collectAll<T = unknown>(kv: StateKV, scope: string): Promi
   return out
 }
 
+type SlotChangeListener = (scope: string, label: string, change: 'write' | 'delete', started: number) => void
+const slotChangeListeners = new WeakMap<StateKV, SlotChangeListener>()
+
+export function observeSlotChanges(kv: StateKV, listener: SlotChangeListener): () => void {
+  slotChangeListeners.set(kv, listener)
+  return () => {
+    if (slotChangeListeners.get(kv) === listener) slotChangeListeners.delete(kv)
+  }
+}
+
 export class StateKV {
   readonly backend: StateBackend
   private memoryVersion = 0
   private memoryWrites = 0
+  private slotSequence = 0
+
+  get slotWriteSequence(): number {
+    return this.slotSequence
+  }
 
   // An in-flight write can already be visible in the engine before its RPC returns.
   get memoryRevision(): number | undefined {
@@ -158,14 +173,20 @@ export class StateKV {
     key: string,
     operation: (resolvedScope: string) => Promise<T>,
     knownValue?: { value: unknown },
+    change: 'write' | 'delete' = 'write',
   ): Promise<T> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
     const write = async () => {
       noteGraphSnapshotWrite(this, scope, key)
       if (scope === KV.memories) this.memoryWrites++
+      // Undo can read a slot before the engine acknowledges its mutation.
+      const slotStart = (scope === KV.slots || scope === KV.globalSlots) && isKeyedLockHeld(`slot:${key}`)
+        ? ++this.slotSequence : 0
       try {
-        return await operation(scope)
+        const result = await operation(scope)
+        if (slotStart) slotChangeListeners.get(this)?.(scope, key, change, slotStart)
+        return result
       } finally {
         if (scope === KV.memories) {
           this.memoryWrites--
@@ -220,7 +241,7 @@ export class StateKV {
         function_id: 'state::delete',
         payload: { scope: resolvedScope, key },
       })
-    })
+    }, undefined, 'delete')
   }
 
   async list<T = unknown>(scope: string): Promise<T[]> {

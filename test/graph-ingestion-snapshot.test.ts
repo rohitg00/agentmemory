@@ -631,18 +631,30 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
     });
 
-    function delayWriteReply(kv: StateKV) {
+    function delayWriteReply({ kv, sdk }: Awaited<ReturnType<typeof setup>>, delaySdk = false) {
       let committed!: () => void;
       let release!: () => void;
       const visible = new Promise<void>(resolve => { committed = resolve; });
       const reply = new Promise<void>(resolve => { release = resolve; });
-      const set = kv.set.bind(kv);
-      vi.spyOn(kv, "set").mockImplementationOnce(async (scope, key, value) => {
-        const result = await set(scope, key, value);
-        committed();
-        await reply;
-        return result;
-      });
+      if (delaySdk) {
+        const trigger = sdk.trigger.bind(sdk);
+        vi.spyOn(sdk, "trigger").mockImplementation(async input => {
+          const result = await trigger(input);
+          if (input.function_id === "state::set" && input.payload.scope === KV.slots && input.payload.key === "extra") {
+            committed();
+            await reply;
+          }
+          return result;
+        });
+      } else {
+        const set = kv.set.bind(kv);
+        vi.spyOn(kv, "set").mockImplementationOnce(async (scope, key, value) => {
+          const result = await set(scope, key, value);
+          committed();
+          await reply;
+          return result;
+        });
+      }
       return { visible, release };
     }
 
@@ -651,7 +663,7 @@ describe("Git snapshot ingestion", () => {
       registerSlotsFunctions(r.sdk as never, r.kv);
       await seed(r.kv);
       const { snapshot } = await r.call("mem::snapshot-create");
-      const { visible, release } = delayWriteReply(r.kv);
+      const { visible, release } = delayWriteReply(r);
       const creation = r.call("mem::slot-create", { label: "extra", content: "before restore" });
       await visible;
       r.intercept(async (id, payload) => {
@@ -669,7 +681,7 @@ describe("Git snapshot ingestion", () => {
       expect(JSON.parse(r.git("show", `${restored.previousCommit}:state.json`)).keyed[KV.slots].extra.content).toBe("before restore");
     });
 
-    it.each(["undo capture", "replacement"])("keeps an append to an extra slot started during %s and acknowledged during replacement", async (phase) => {
+    it.each(["undo capture", "undo capture with delayed SDK reply", "replacement"])("keeps an append to an extra slot started during %s", async (phase) => {
       const r = await setup();
       registerSlotsFunctions(r.sdk as never, r.kv);
       await seed(r.kv);
@@ -680,8 +692,8 @@ describe("Git snapshot ingestion", () => {
       let pending: Promise<unknown> | undefined;
       r.intercept(async (id, payload) => {
         if (payload.scope !== KV.slots) return;
-        if (phase === "undo capture" && id === "state::list_keys" && !delayed) {
-          delayed = delayWriteReply(r.kv);
+        if (phase !== "replacement" && id === "state::list_keys" && !delayed) {
+          delayed = delayWriteReply(r, phase === "undo capture with delayed SDK reply");
           pending = append();
           await delayed.visible;
         }
@@ -694,7 +706,7 @@ describe("Git snapshot ingestion", () => {
       const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
       expect(restored).toMatchObject({ success: true });
       const undo = JSON.parse(r.git("show", `${restored.previousCommit}:state.json`));
-      expect(undo.keyed[KV.slots].extra.content).toBe(phase === "undo capture" ? "before\nlive" : "before");
+      expect(undo.keyed[KV.slots].extra.content).toBe(phase === "replacement" ? "before" : "before\nlive");
       expect(await r.kv.get(KV.slots, "extra")).toMatchObject({ content: "before\nlive" });
     });
 
@@ -731,6 +743,69 @@ describe("Git snapshot ingestion", () => {
       expect(restored).toMatchObject({ success: true });
       expect(JSON.parse(r.git("show", `${restored.previousCommit}:state.json`)).keyed[KV.slots].extra.content).toBe("live");
       expect(await r.kv.get(KV.slots, "extra")).toMatchObject({ content: "live" });
+    });
+
+    it("keeps a pending slot delete that commits during the first restore read", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let started!: () => void;
+      let release!: () => void;
+      let committed!: () => void;
+      const pending = new Promise<void>(resolve => { started = resolve; });
+      const persist = new Promise<void>(resolve => { release = resolve; });
+      const visible = new Promise<void>(resolve => { committed = resolve; });
+      const remove = r.kv.delete.bind(r.kv);
+      vi.spyOn(r.kv, "delete").mockImplementationOnce(async (scope, key) => {
+        started();
+        await persist;
+        await remove(scope, key);
+        committed();
+      });
+      const deletion = r.call("mem::slot-delete", { label: "persona" });
+      await pending;
+      r.intercept(async (id, payload) => {
+        const slotRead = id === "state::get" && payload.scope === KV.slots && payload.key === "persona";
+        if (!slotRead && !(id === "state::list" && payload.scope === KV.sessions)) return;
+        r.intercept();
+        release();
+        await visible;
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(await deletion).toMatchObject({ success: true });
+      expect(restored).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.slots, "persona")).toBeNull();
+    });
+
+    it("restores a slot deleted before restore even if the caller receives its reply during undo capture", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      let committed!: () => void;
+      let release!: () => void;
+      const visible = new Promise<void>(resolve => { committed = resolve; });
+      const reply = new Promise<void>(resolve => { release = resolve; });
+      const remove = r.kv.delete.bind(r.kv);
+      vi.spyOn(r.kv, "delete").mockImplementationOnce(async (scope, key) => {
+        await remove(scope, key);
+        committed();
+        await reply;
+      });
+      const deletion = r.call("mem::slot-delete", { label: "persona" });
+      await visible;
+      expect(await r.kv.get(KV.slots, "persona")).toBeNull();
+      r.intercept(async (id, payload) => {
+        if (id !== "state::list_keys" || payload.scope !== KV.slots) return;
+        r.intercept();
+        release();
+        await deletion;
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(await deletion).toMatchObject({ success: true });
+      expect(restored).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.slots, "persona")).toMatchObject({ content: "before" });
     });
 
     it("keeps slot deletes during undo capture while restoring slots already absent at the start", async () => {
