@@ -1,3 +1,5 @@
+import { ownWordsFirst } from "../capture/editor-notes.js";
+
 export const COMPRESSION_SYSTEM = `You are a memory compression engine for an AI coding agent. Your job is to extract the essential information from a tool usage observation and compress it into structured data.
 
 Output EXACTLY this XML format with no additional text:
@@ -58,7 +60,7 @@ export function buildCompressionPrompt(observation: {
     parts.push(`Output:\n${truncate(output, 4000)}`);
   }
   if (observation.userPrompt) {
-    parts.push(`User prompt:\n${truncate(observation.userPrompt, 2000)}`);
+    parts.push(`User prompt:\n${truncate(ownWordsFirst(observation.userPrompt), 2000)}`);
   }
   if (observation.assistantResponse) {
     parts.push(`Assistant response:\n${truncate(observation.assistantResponse, 4000)}`);

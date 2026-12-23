@@ -1,3 +1,4 @@
+import { withoutEditorNotes } from "../capture/editor-notes.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { logger } from "../logger.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -12,9 +13,6 @@ const MAX_PREVIEW = 200;
 const MIN_WORDS = 3;
 const MAX_READ = 2000;
 
-// The VS Code extension of Claude Code puts the open file, the selected text and its browser instructions in front of a prompt.
-// Only there do they count, so a prompt that is about these tags keeps its words.
-const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>[\s\S]*?(?:<\/\1>|$))+/;
 // T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
 // Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
 // its words.
@@ -114,7 +112,7 @@ function withoutHost(prompt: string): string {
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
   if (typeof prompt !== "string") return null;
   // A typed command only counts at the start, so what a tool put around it goes first.
-  const text = withoutHost(prompt).replace(EDITOR_NOTES, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
+  const text = withoutEditorNotes(withoutHost(prompt)).replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text
@@ -221,7 +219,7 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const sent = withoutHost(prompt);
   // A long note that an editor puts in front must not push the paste out of what is kept.
-  const text = excerpt(readPrompt(prompt)?.own || sent.replace(EDITOR_NOTES, " ")) || excerpt(sent);
+  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || excerpt(sent);
   const isTyped = Boolean(promptPreview(prompt));
   const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
