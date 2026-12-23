@@ -1,0 +1,79 @@
+{
+  "name": "@agentmemory/convex",
+  "version": "0.1.0",
+  "description": "agentmemory as a Convex component: save memories from mutations, watch delivery in reactive queries, recall cited passages from actions.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "Rohit Ghumare <ghumare64@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rohitg00/agentmemory",
+    "directory": "integrations/convex"
+  },
+  "homepage": "https://github.com/rohitg00/agentmemory/tree/main/integrations/convex#readme",
+  "bugs": "https://github.com/rohitg00/agentmemory/issues",
+  "keywords": [
+    "convex",
+    "component",
+    "agentmemory",
+    "agent-memory",
+    "memory",
+    "ai",
+    "agents",
+    "search"
+  ],
+  "scripts": {
+    "codegen": "convex codegen --component-dir ./src/component",
+    "build": "tsc --project ./tsconfig.build.json",
+    "build:clean": "rm -rf dist *.tsbuildinfo && npm run codegen && npm run build",
+    "typecheck": "tsc --noEmit && tsc --project example/convex",
+    "test": "vitest run --typecheck",
+    "test:live": "vitest run --config vitest.live.config.js",
+    "prepack": "rm -rf dist *.tsbuildinfo && npm run build"
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client/index.js"
+    },
+    "./test": "./src/test.ts",
+    "./_generated/component.js": {
+      "types": "./dist/component/_generated/component.d.ts"
+    },
+    "./_generated/component": {
+      "types": "./dist/component/_generated/component.d.ts"
+    },
+    "./convex.config.js": {
+      "types": "./dist/component/convex.config.d.ts",
+      "default": "./dist/component/convex.config.js"
+    },
+    "./convex.config": {
+      "types": "./dist/component/convex.config.d.ts",
+      "default": "./dist/component/convex.config.js"
+    }
+  },
+  "types": "./dist/client/index.d.ts",
+  "module": "./dist/client/index.js",
+  "peerDependencies": {
+    "convex": "^1.49.0"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "convex": "^1.52.0",
+    "convex-test": "^0.0.76",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.6"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

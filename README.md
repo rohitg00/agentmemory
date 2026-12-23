@@ -18,7 +18,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="7,100+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="7,500+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -367,22 +367,10 @@ To bring in past work, [choose an import path for your history](#import-history)
 
 <h2 id="architecture">Architecture</h2>
 
-One local server sits between your agents and your memory. Each lane runs locally by default. The dashed line marks the optional providers.
-
-The [iii engine](https://github.com/iii-hq/iii) is written in Rust and routes calls between workers by namespace and function name. AgentMemory ships its memory functions in a TypeScript worker that runs on Node.js. A worker in another language can register its own functions and call `mem::remember` or `mem::smart-search` through its own iii SDK. [See the handoff across three languages](examples/workers/).
+One local server sits between your agents and your memory.
 
 <p align="center">
   <img src="assets/diagrams/architecture.svg" alt="agentmemory architecture: coding agents reach one local server through hooks, MCP and REST. Capture, recall and store each run locally by default, and each optional provider is turned on by its own environment variable." width="100%" />
-</p>
-
-Capture hooks write supported events. Agents can recall a passage within a [token budget](docs/recall.md#budgeted-recall) and request the source when they need more context.
-
-<p align="center">
-  <img src="assets/diagrams/pipeline.svg" alt="Memory pipeline: PostToolUse captures, filters, stores, compresses and indexes each tool call. Stop and SessionEnd write summaries. SessionStart builds a profile, runs hybrid search within a token budget and can inject context." width="100%" />
-</p>
-
-<p align="center">
-  <img src="assets/diagrams/stack.svg" alt="agentmemory as layers: your agents, hooks, MCP and REST, the agentmemory server, four memory tiers, three recall streams, and the file state store on your machine." width="80%" />
 </p>
 
 ---
@@ -878,6 +866,10 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **T3 Code** | `~/.t3/userdata/settings.json` (`T3CODE_HOME` moves it) | `agentmemory connect t3code` adds agentmemory to the MCP servers that [T3 Code gives the agents it runs](https://t3.codes/docs/tools): Claude, Codex, Grok Build, OpenCode and ACP agents. Start a new thread to load it. For automatic capture, also run `agentmemory connect <agent>` for each agent you use there. Pi and Muse Code don't load T3 Code's servers yet, so connect Pi with `agentmemory connect pi`. |
 | **Droid (Factory.ai)** | `~/.factory/mcp.json` | `agentmemory connect droid` writes the standard `mcpServers` block. Project-scoped overrides go in `<repo>/.factory/mcp.json`. Pass `--with-hooks` for native auto-capture. |
 | **DeepSeek Harness** | `$DSH_HOME/cordis.patch.yml` | `agentmemory connect dsh` enables MCP tools. Add `--with-hooks` to load the native capture plugin bundled with AgentMemory. No separate plugin package is needed. [DSH](docs/dsh.md). |
+| **Muse Code** | `~/.config/muse/settings.json` (`XDG_CONFIG_HOME` moves it) | `agentmemory connect muse-code` adds the server under `mcp_servers` as `optional`, so a stopped AgentMemory never aborts a run, and creates the file with the `schema_version` Muse Code requires. It also makes an existing bridge entry optional. Run `/mcp` in a new session. For a remote server, add `env` to the entry yourself. |
+| **Lumo Code** | `~/.lumo/mcp.json` | `agentmemory connect lumo` adds the server under `mcpServers` and keeps a remote `agentmemory` server you added yourself, unless you pass `--force`. Run `lumo mcp` to check the connection. For a remote server, add `env` to the entry yourself. |
+| **Raycast AI and Raycast Agents** | Settings in each app | Add a stdio server that runs `npx -y @agentmemory/mcp`: **Install MCP Server** in Raycast, **Add Custom Connector** in Raycast Agents. See [Raycast setup](docs/plugins/raycast.md). |
+| **Perplexity Computer and CLI** | Custom remote connector | Perplexity reaches only an HTTPS server. Add your hosted AgentMemory as a connector with a bearer token, then import the [Perplexity plugin](integrations/perplexity/) for the `project-memory` skill. |
 | **Goose** | Settings → Extensions | Add a custom stdio extension that runs `npx -y @agentmemory/mcp`. |
 | **OpenHuman** | Manual REST integration | `connect openhuman` prints guidance. A host-side Memory implementation is required. |
 | **Aider** | n/a | Use the [authenticated REST examples](#validate-a-fresh-install-and-restart-persistence) to save and search memory from scripts. |
@@ -895,6 +887,7 @@ A developer can save a decision privately, share a separate copy with a team, an
 | Cloud agent with Streamable HTTP | `/agentmemory/workspace/mcp` and its own bearer token | List tools, then call `workspace_search` in an authorized project. |
 | Local stdio agent | Set `AGENTMEMORY_URL` and `AGENTMEMORY_WORKSPACE_TOKEN` in its MCP process. | Check for `workspace_*` tools. This mode disables personal tools and local fallback. |
 | Bot or service in any language | `POST /agentmemory/workspace` with its own bearer token | Use `op: "search"` or [claim a scheduled job](docs/workspaces.md#scheduled-work-and-handoff). |
+| Convex app | The [Convex component](integrations/convex/) with its own bearer token | Run its `check` from an action. |
 
 For example, a client with read access to team `atlas` can call `workspace_search` with the following arguments.
 
@@ -911,6 +904,7 @@ Omit `team` to search the token owner’s private records. Keep `project` stable
 | Save and search from any language | [Authenticated REST with JSON](#validate-a-fresh-install-and-restart-persistence) |
 | Give an agent memory tools | [MCP server](#mcp-server) |
 | Grant a cloud agent or scheduled bot private or team access | [Scoped workspace credentials](docs/workspaces.md) |
+| Add memory to a Convex app | [Convex component](integrations/convex/) |
 | Call the local memory functions directly | [Python client examples](examples/python/) |
 | Register your own memory functions | [Python, Go and Rust workers](examples/workers/) |
 
@@ -1428,7 +1422,7 @@ What gets tagged when `AGENT_ID` is set: `Session.agentId`, `RawObservation.agen
 
 Pass `agentId` in the JSON body for `/agentmemory/search` and `/agentmemory/smart-search`, or as a query parameter on the sessions, memories and observations lists. A caller can select another agent or use `*` to read across agents. On `/memories`, `includeOrphans=true` includes older untagged records. Use [workspace credentials](#workspaces) when clients need different permissions.
 
-Per-call override: `POST /agentmemory/session/start` and `POST /agentmemory/remember` accept an `agentId` in the request body that takes precedence over `AGENT_ID`. This is useful for runtimes routing many roles through one server process. The MCP `memory_save` tool exposes the same `agentId` field, the standalone stdio server forwards both `agentId` and `project`, and saved memories carry `agentId` into the search index, so agent-scoped search covers memories as well as observations.
+Per-call override: `POST /agentmemory/session/start`, `POST /agentmemory/observe` and `POST /agentmemory/remember` accept an `agentId` in the request body that takes precedence over `AGENT_ID`. This is useful for runtimes routing many roles through one server process. Capture hooks send the `AGENT_ID` of the machine they run on, so agents that share a remote server keep their own identity. The MCP `memory_save` tool exposes the same `agentId` field, the standalone stdio server forwards both `agentId` and `project`, and saved memories carry `agentId` into the search index, so agent-scoped search covers memories as well as observations.
 
 In shared mode, a call without an explicit agent or default `AGENT_ID` can use unscoped records. In isolated mode, search requires an explicit agent filter or a configured default.
 
@@ -1612,7 +1606,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 7,100+ tests
+npm test                  # 7,500+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

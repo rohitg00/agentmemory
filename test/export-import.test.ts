@@ -501,8 +501,30 @@ describe("Export/Import Functions", () => {
     expect(await kv.get(KV.summaries, delayed.sessionId)).toEqual(published);
   });
 
+  it("keeps a session discoverable until replace finishes deleting its observations", async () => {
+    const captureKey = "cap_" + "a".repeat(40);
+    await kv.set(KV.observations(testSession.id), testObs.id, { ...testObs, captureKey });
+    const backup = (await sdk.trigger("mem::export", {})) as ExportData;
+    const empty = { ...backup, sessions: [], observations: {}, summaries: [] };
+    const set = kv.set;
+    kv.set = async (scope, key, value) => {
+      if (key === captureKey) throw Error("capture receipt unavailable");
+      return set(scope, key, value);
+    };
+
+    await expect(sdk.trigger("mem::import", { exportData: empty, strategy: "replace" })).rejects.toThrow("capture receipt unavailable");
+    expect(await kv.get(KV.sessions, testSession.id)).toEqual(testSession);
+    expect(await kv.get(KV.observations(testSession.id), testObs.id)).toMatchObject({ captureKey });
+
+    kv.set = set;
+    expect(await sdk.trigger("mem::import", { exportData: empty, strategy: "replace" })).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, testSession.id)).toBeNull();
+    expect(await kv.get(KV.observations(testSession.id), testObs.id)).toBeNull();
+  });
+
   it("import with replace strategy clears existing data first", async () => {
     await kv.set(KV.summaryRepairs, testSession.id, { sessionId: testSession.id, token: "old-repair", dueAt: 0, attempts: 0 });
+    await kv.set(KV.graphCoverage, testSession.id, { sessionId: testSession.id, observations: {}, updatedAt: "" });
     const newSession: Session = {
       id: "ses_new",
       project: "new-project",
@@ -531,6 +553,7 @@ describe("Export/Import Functions", () => {
     const oldSession = await kv.get("mem:sessions", "ses_1");
     expect(oldSession).toBeNull();
     expect(await kv.get(KV.summaryRepairs, testSession.id)).toBeNull();
+    expect(await kv.get(KV.graphCoverage, testSession.id)).toBeNull();
   });
 
   it.each([

@@ -350,6 +350,38 @@ describe("connect: T3 Code", () => {
     expect(readdirSync(join(home, ".agentmemory", "backups"))).toEqual([]);
   });
 
+  // An in-place save empties the file for a moment. The update comes from the text that the
+  // last check compares, not from a second read that can land in that moment.
+  it("does not stop on a file that was empty for a moment while the command ran", async () => {
+    const before = { mcpGatewayEnabled: true, mcpServers: { linear: { command: "linear-mcp" } } };
+    write(before);
+    vi.doMock("../src/cli/connect/util.js", async (original) => {
+      const util = await original<typeof import("../src/cli/connect/util.js")>();
+      let text: string | null = null;
+      return {
+        ...util,
+        readText: (path: string) => {
+          const read = util.readText(path);
+          if (text === null && read !== null) {
+            text = read;
+            writeFileSync(path, "");
+          }
+          return read;
+        },
+        backupFile: (source: string, agent: string) => {
+          if (text !== null) writeFileSync(source, text);
+          return util.backupFile(source, agent);
+        },
+      };
+    });
+
+    expect((await (await load()).install(RUN)).kind).toBe("installed");
+    const after = read();
+    expect(after.mcpGatewayEnabled).toBe(true);
+    expect(after.mcpServers.linear).toEqual(before.mcpServers.linear);
+    expect(after.mcpServers.agentmemory).toBeDefined();
+  });
+
   it("refuses to touch a settings file it cannot read", async () => {
     mkdirSync(join(settings, ".."), { recursive: true });
     writeFileSync(settings, '{ "mcpServers": { ');

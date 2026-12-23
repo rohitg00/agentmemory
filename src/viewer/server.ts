@@ -20,6 +20,12 @@ import {
 // data: URI so the viewer CSP can stay tight at `img-src 'self'`.
 // Mirrors loadViewerTemplate() in document.ts — same candidate paths so
 // it resolves both from source (vitest) and from dist/ (npm run start).
+// A graph build works through its time budget and may finish a model call after it.
+// The engine ends an invocation after 180 s.
+export function upstreamTimeoutMs(path: string): number {
+  return path === "/agentmemory/graph/build" ? 185_000 : 10_000;
+}
+
 function loadViewerFavicon(): Buffer | null {
   const base = dirname(fileURLToPath(import.meta.url));
   const candidates = [
@@ -480,7 +486,7 @@ async function proxyToRestApi(
   }
 
   const controller = new AbortController();
-  const fetchTimeout = setTimeout(() => controller.abort(), 10000);
+  const fetchTimeout = setTimeout(() => controller.abort(), upstreamTimeoutMs(upstreamPath));
   let upstream: Response;
   try {
     upstream = await fetch(upstreamUrl, {

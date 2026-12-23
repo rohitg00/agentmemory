@@ -3,6 +3,8 @@ export interface Session {
   project: string;
   cwd: string;
   startedAt: string;
+  // Resumes refresh startedAt for retrieval. Summary coverage follows the original start.
+  firstStartedAt?: string;
   updatedAt?: string;
   endedAt?: string;
   status: "active" | "completed" | "abandoned";
@@ -221,6 +223,8 @@ export interface HookPayload {
   cwd: string;
   timestamp: string;
   data: unknown;
+  // Who made this observation. Without it, the session's agent is used.
+  agentId?: string;
   eventId?: string;
   observationId?: string;
   captureKey?: string;
@@ -615,6 +619,14 @@ export interface GraphMutationJournal {
   snapshot: GraphSnapshot;
 }
 
+export interface GraphCoverage {
+  sessionId: string;
+  // Keyed by observation id. `text` identifies the text that was extracted, so an
+  // observation compressed later goes through extraction again.
+  observations: Record<string, { text: string; llm: boolean; failures?: number; failedAt?: string }>;
+  updatedAt: string;
+}
+
 export interface GraphSnapshot {
   version: 1;
   topNodes: GraphNode[];
@@ -625,6 +637,9 @@ export interface GraphSnapshot {
   // Keys are limited to the top-N set; non-top nodes track their
   // degree in KV.graphNodeDegree only.
   topDegrees: Record<string, number>;
+  // Set when the degrees leave out links from a node to itself, which are never
+  // shown. Snapshots from earlier versions count such a link twice until a rebuild.
+  selfLinksExcluded?: boolean;
   stats: {
     totalNodes: number;
     totalEdges: number;

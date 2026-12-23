@@ -1,4 +1,4 @@
-import { getXmlChildren, getXmlTag, parseXmlFields } from "./xml.js"
+import { lastAnswerText, getXmlChildren, getXmlTag, parseXmlFields } from "./xml.js"
 
 export const SUMMARY_SYSTEM = `You are a session summarizer for an AI coding agent's memory system. Given all compressed observations from a coding session, produce a concise session summary.
 
@@ -107,7 +107,7 @@ function stripXmlWrappers(raw: string): string {
 }
 
 export function readSummaryFields(xml: string) {
-  const cleaned = stripXmlWrappers(xml)
+  const cleaned = lastAnswerText(stripXmlWrappers(xml), "summary")
   return {
     title: getXmlTag(cleaned, "title"),
     narrative: getXmlTag(cleaned, "narrative"),

@@ -10,14 +10,14 @@ import { indexObservationSession } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
-import { getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
+import { getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
-import { getAgentId } from "../config.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { logger } from "../logger.js";
 import { saveImageToDisk } from "../utils/image-store.js";
 import { withoutObservationSource } from "./observation-source.js";
@@ -77,7 +77,7 @@ async function evictForSessionCap(
     await unindexObservationSession(kv, victim.id).catch(() => {});
     const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
     for (const ref of refs) {
-      await decrementImageRef(kv, sdk, ref).catch((err) => {
+      await decrementImageRef(kv, sdk, ref, victim.id).catch((err) => {
         logger.warn("Session cap eviction image ref release failed", {
           sessionId,
           obsId: victim.id,
@@ -188,7 +188,11 @@ export function registerObserveFunction(
       const durable =
         typeof payload.observationId === "string" && /^obs_[A-Za-z0-9_]{8,80}$/.test(payload.observationId);
       const obsId = durable ? payload.observationId! : generateId("obs");
+      const requestAgentId = typeof payload.agentId === "string"
+        ? payload.agentId.trim().slice(0, 128)
+        : "";
 
+      const isolated = getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated";
       let dedupHash: string | undefined;
       if (dedupMap && typeof payload.eventId !== "string") {
         const dataIsObject =
@@ -215,11 +219,12 @@ export function registerObserveFunction(
           dedupInput,
           dedupOutput,
           {
+            actorId: requestAgentId || undefined,
             agentId: typeof d["agent_id"] === "string" && d["agent_id"] ? d["agent_id"] : undefined,
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
           },
         );
-        if (dedupMap.isDuplicate(dedupHash)) {
+        if (!isolated && dedupMap.isDuplicate(dedupHash)) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }
@@ -294,6 +299,15 @@ export function registerObserveFunction(
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        // In isolated mode, even a replay can update the index or consume a live prompt.
+        const owner = isolated ? await kv.get<Session>(KV.sessions, payload.sessionId) : undefined;
+        if (sessionOwnerConflict(owner, payload.project ?? "", requestAgentId)) {
+          return { success: false, code: "session_conflict", error: SESSION_OWNER_ERROR };
+        }
+        if (isolated && dedupHash && dedupMap?.isDuplicate(dedupHash)) {
+          recordDedupSkip();
+          return { deduplicated: true, sessionId: payload.sessionId };
+        }
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;
@@ -314,10 +328,11 @@ export function registerObserveFunction(
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
-        const existingSession = await kv.get<Partial<Session>>(KV.sessions, payload.sessionId);
-        const inheritedAgentId = existingSession
-          ? existingSession.agentId
-          : getAgentId();
+        const existingSession = isolated ? owner : await kv.get<Session>(KV.sessions, payload.sessionId);
+        // An identity sent with the observation itself says who acted, so it
+        // wins, without changing the session's own agent.
+        const inheritedAgentId = requestAgentId ||
+          (existingSession ? existingSession.agentId : getAgentId());
         if (inheritedAgentId) {
           raw.agentId = inheritedAgentId;
         }
@@ -332,17 +347,6 @@ export function registerObserveFunction(
             payload: { deltaBytes: bytesWritten },
             action: TriggerAction.Void(),
           });
-          if (process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
-            sdk.trigger({
-              function_id: "mem::vision-embed",
-              payload: {
-                imageRef: filePath,
-                sessionId: payload.sessionId,
-                observationId: obsId,
-              },
-              action: TriggerAction.Void(),
-            });
-          }
         }
 
         const finalizeIdleMs = getFinalizeIdleMs();
@@ -382,7 +386,7 @@ export function registerObserveFunction(
             // original write error (the more useful failure to diagnose).
             try {
               const { decrementImageRef } = await import("./image-refs.js");
-              await decrementImageRef(kv, sdk, raw.imageData);
+              await decrementImageRef(kv, sdk, raw.imageData, raw.id);
             } catch (rollbackError) {
               logger.error("Failed to roll back image ref after observation write failure", {
                 imageRef: raw.imageData,
@@ -391,6 +395,18 @@ export function registerObserveFunction(
             }
           }
           throw error;
+        }
+        // The embedding names only a capture that is stored.
+        if (raw.imageData && process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
+          sdk.trigger({
+            function_id: "mem::vision-embed",
+            payload: {
+              imageRef: raw.imageData,
+              sessionId: payload.sessionId,
+              observationId: obsId,
+            },
+            action: TriggerAction.Void(),
+          });
         }
 
         let evictedCount = 0;
@@ -529,7 +545,7 @@ export function registerObserveFunction(
             try {
               await sdk.trigger({
                 function_id: "mem::compress",
-                payload: { observationId: obsId, sessionId: payload.sessionId },
+                payload: { observationId: obsId, sessionId: payload.sessionId, queued: true },
                 action: TriggerAction.Void(),
               });
             } catch {

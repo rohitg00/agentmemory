@@ -10,6 +10,14 @@ import { escapeXmlText } from "../prompts/xml.js";
 
 type SlotScope = "project" | "global";
 
+type SlotDeleteListener = (scope: string, label: string) => void;
+const slotDeleteListeners = new WeakMap<StateKV, SlotDeleteListener>();
+
+export function observeSlotDeletes(kv: StateKV, listener: SlotDeleteListener): () => void {
+  slotDeleteListeners.set(kv, listener);
+  return () => slotDeleteListeners.delete(kv);
+}
+
 const DEFAULT_SIZE_LIMIT = 2000;
 
 export const DEFAULT_SLOTS: ReadonlyArray<
@@ -348,7 +356,9 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
         const { slot, scope } = await readSlot(kv, label);
         if (!slot) return { success: false, error: "slot not found" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
-        await kv.delete(scopeKv(scope), label);
+        const target = scopeKv(scope);
+        await kv.delete(target, label);
+        slotDeleteListeners.get(kv)?.(target, label);
         await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], {
           scope,
           size: slot.content.length,

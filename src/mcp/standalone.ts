@@ -6,6 +6,7 @@ import { parse, resolve } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
 import { createStdioTransport, JsonRpcError } from "./transport.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
+import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { installCrashHandlers } from "./crash-log.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
@@ -530,6 +531,7 @@ function proxiedAgentIdentity(): ProxiedAgentIdentity {
 interface ToolResult {
   content: Array<{ type: string; text: string }>;
   isError?: boolean;
+  structuredContent?: { files: unknown[] };
 }
 
 async function handleProxyGeneric(
@@ -537,15 +539,20 @@ async function handleProxyGeneric(
   args: Record<string, unknown>,
   handle: ProxyHandle,
 ): Promise<ToolResult> {
-  // The server validates arguments for tools outside the local fallback.
+  // Personal stdio also advertises the app to hosts that discover it via tool
+  // metadata alone. Keep the original text and include the same display fields.
+  const appFileHistory = toolName === "memory_file_history";
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
-    body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity() }),
+    body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity(), ...(appFileHistory && { appFileHistory }) }),
   })) as Partial<ToolResult> | null;
   if (result && Array.isArray(result.content)) {
     return {
       content: result.content,
       ...(typeof result.isError === "boolean" && { isError: result.isError }),
+      ...(appFileHistory && Array.isArray(result.structuredContent?.files) && {
+        structuredContent: { files: result.structuredContent.files },
+      }),
     };
   }
   return textResponse(result, true);
@@ -676,24 +683,41 @@ export async function handleToolsList(): Promise<{ tools: unknown[] }> {
   return { tools: fallback };
 }
 
-const capabilities = {
-  tools: { listChanged: false },
-  ...(!workspaceMode && { resources: {}, ...skillCapabilities }),
-};
+let legacySupportsView = false;
 
 async function dispatch(method: string, params: Record<string, unknown>) {
+  if (method === "initialize") legacySupportsView = supportsMemoryApp(params.capabilities);
+  const meta = params._meta as Record<string, unknown> | undefined;
+  const supportsView = meta?.["io.modelcontextprotocol/protocolVersion"] === undefined
+    ? legacySupportsView
+    : supportsMemoryApp(meta["io.modelcontextprotocol/clientCapabilities"]);
+  const extensions = {
+    ...(!workspaceMode && skillCapabilities.extensions),
+    ...(supportsView && { "io.modelcontextprotocol/ui": {} }),
+  };
+  const resources = !workspaceMode || supportsView;
+  const capabilities = {
+    tools: { listChanged: false },
+    ...(resources && { resources: {}, extensions }),
+  };
   if (!workspaceMode) {
     const skill = handleSkillRequest(method, params);
     if (skill) return skill;
-    if (method === "resources/list") return { resources: listSkillResources(), ttlMs: 300_000, cacheScope: "public" };
-    if (method === "resources/templates/list") return { resourceTemplates: [], ttlMs: 300_000, cacheScope: "public" };
-    if (method === "resources/read") throw new JsonRpcError(-32602, "Unknown resource");
+  }
+  if (resources) {
+    if (method === "resources/list") return { resources: workspaceMode ? [] : [...listSkillResources(), memoryApp], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/templates/list") return { resourceTemplates: [appTemplate(workspaceMode)], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/read") {
+      const app = readMemoryApp(params.uri, workspaceMode);
+      if (!app) throw new JsonRpcError(-32602, "Unknown resource");
+      return app;
+    }
   }
   switch (method) {
     case "server/discover":
       return {
         supportedVersions,
-        capabilities, ttlMs: 300_000, cacheScope: "public",
+        capabilities, ttlMs: 0, cacheScope: "private",
       };
     case "initialize": {
       const requested = params.protocolVersion;
@@ -713,8 +737,11 @@ async function dispatch(method: string, params: Record<string, unknown>) {
     case "notifications/initialized":
       return {};
 
-    case "tools/list":
-      return handleToolsList();
+    case "tools/list": {
+      const list = await handleToolsList();
+      if (!resources) return list;
+      return { tools: list.tools.map(tool => withMemoryApp(tool, supportsView, workspaceMode)) };
+    }
 
     case "tools/call": {
       const toolName = params.name as string;

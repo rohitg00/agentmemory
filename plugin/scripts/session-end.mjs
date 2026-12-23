@@ -121,6 +121,24 @@ function hookCwd(data) {
 	return sessionStartDir();
 }
 //#endregion
+//#region src/hooks/_endpoint.ts
+const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+function filled(value) {
+	const trimmed = value?.trim();
+	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
+	return value;
+}
+function hookSetting(name, env = process.env) {
+	const optionKey = `${OPTION_PREFIX}${name}`;
+	const option = filled(env[optionKey])?.trim();
+	if (option) return option;
+	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
+	return filled(env[name]);
+}
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
+//#endregion
 //#region src/hooks/session-end.ts
 function isSdkChildContext(payload) {
 	if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -253,10 +271,10 @@ async function main() {
 	if (isSdkChildContext(data)) return;
 	if (data.hook_event_name === "SessionEnd" && await handOff(input)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
+	const cwd = hookCwd(data) || process.cwd();
+	const project = resolveProject(cwd);
 	const transcriptPrompts = await extractTranscriptPrompts(data);
 	if (transcriptPrompts.length > 0) {
-		const cwd = hookCwd(data) || process.cwd();
-		const project = resolveProject(cwd);
 		const timestamp = (/* @__PURE__ */ new Date()).toISOString();
 		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, truncated, timestamp: at }, index) => captureObservation(withEventId({
 			hookType: "prompt_submit",
@@ -292,6 +310,8 @@ async function main() {
 		headers: authHeaders(),
 		body: JSON.stringify({
 			sessionId,
+			project,
+			agentId: hookAgentId(),
 			final: true
 		}),
 		signal: AbortSignal.timeout(3e4)

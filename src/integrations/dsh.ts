@@ -24,6 +24,7 @@ interface Context {
   logger: { warn(message: string): void };
 }
 interface State {
+  id: string;
   cwd: string;
   project: string;
   tail: Promise<void>;
@@ -85,6 +86,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   const url = endpoint()?.url;
   const dir = url && endpointSpoolDir(url);
   const states = new Map<string, State>();
+  const conflicts = new Set<string>();
   const disposed = new WeakSet<Session>();
   const shutdown = new AbortController();
   let closing = false;
@@ -109,7 +111,11 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
         headers: { "Content-Type": "application/json", ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(1500), ...(finalizing ? [] : [shutdown.signal]), ...(signal ? [signal] : [])]),
       });
-      if (!response.ok) warn();
+      if ((path === "/session/start" || finalizing) && response.status === 409 && typeof body?.sessionId === "string") {
+        conflicts.add(body.sessionId);
+        states.get(body.sessionId)?.calls.clear();
+        ctx.logger.warn("AgentMemory paused capture because this session ID is already in use. Start a new session to resume capture.");
+      } else if (!response.ok) warn();
       else warned = false;
       return { status: response.status, body: record(await response.json().catch(() => ({}))) };
     } catch {
@@ -127,7 +133,8 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   }
 
   function enqueue(state: State, task: () => Promise<unknown>) {
-    state.tail = state.tail.then(task).then(() => {}, warn);
+    // A conflict can arrive after observations and session end have already queued.
+    state.tail = state.tail.then(() => conflicts.has(state.id) ? undefined : task()).then(() => {}, warn);
   }
 
   async function loadContext(path: "/session/start" | "/context", sessionId: string, state: State, signal?: AbortSignal) {
@@ -143,11 +150,11 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     let state = states.get(session.id);
     if (!state) {
       const cwd = session.header?.cwd || process.cwd();
-      state = { cwd, project: resolveProject(cwd), tail: Promise.resolve(), ready: Promise.resolve(), context: "", nextContextAttempt: 0, injected: false, closing: false, sequence: -1, calls: new Map() };
+      state = { id: session.id, cwd, project: resolveProject(cwd), tail: Promise.resolve(), ready: Promise.resolve(), context: "", nextContextAttempt: 0, injected: false, closing: false, sequence: -1, calls: new Map() };
       states.set(session.id, state);
       const current = state;
       enqueue(current, async () => {
-        current.context = await loadContext("/session/start", session.id, current);
+        current.context = await loadContext("/session/start", current.id, current);
       });
       current.ready = current.tail;
     }
@@ -156,7 +163,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
 
   function observe(session: Session, state: State, event: Event, hookType: string, data: Record<string, unknown>) {
     const eventId = deriveEventId(hookType, session.id, { request_id: `dsh:${event.seq}` }, data);
-    const body = { eventId, hookType, sessionId: session.id, project: state.project, cwd: state.cwd,
+    const body = { eventId, hookType, sessionId: session.id, project: state.project, agentId: "dsh", cwd: state.cwd,
       timestamp: new Date(event.time ?? Date.now()).toISOString(), data };
     enqueue(state, async () => {
       const { outcome, mark } = await deliver(body);
@@ -178,14 +185,14 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   function finish(id: string, state: State) {
     if (state.closing) return state.tail;
     state.closing = true;
-    enqueue(state, () => request("/session/end", { sessionId: id }));
+    enqueue(state, () => request("/session/end", { sessionId: id, project: state.project, agentId: "dsh" }));
     return state.tail.finally(() => states.delete(id));
   }
 
   ctx.on("session/created", sessionState);
   ctx.on("session/event", (session, event) => {
     const state = sessionState(session);
-    if (!state || state.closing || event.seq <= state.sequence) return;
+    if (!state || state.closing || conflicts.has(state.id) || event.seq <= state.sequence) return;
     state.sequence = event.seq;
     const data = event.data;
     if (event.type === "user/message") {
@@ -246,6 +253,12 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     if (!url || endpoint()?.url !== url) return;
     draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), {
       dir, maxRecords: 100, deadlineMs: 2000,
+      eligible: async item => {
+        const id = item.body.sessionId;
+        if (typeof id !== "string") return true;
+        await states.get(id)?.ready;
+        return !conflicts.has(id);
+      },
       readCaptureStatus: async () => {
         const result = await request("/capture?limit=1");
         if (result.status === 200 && endpoint()?.url === url) return result.body;

@@ -86,7 +86,6 @@ function diagramFacts(problems: string[]): DiagramFacts {
     hooks: countHookTypes(),
     rrfK: sourceNumber("src/state/hybrid-search.ts", /const RRF_K = (\d+);/, problems),
     tokenBudget: sourceNumber("src/config.ts", /tokenBudget: safeParseInt\(env\["TOKEN_BUDGET"\], (\d+)\)/, problems),
-    maxPerSession: sourceNumber("src/state/hybrid-search.ts", /maxPerSession = (\d+)/, problems),
   };
 }
 
@@ -438,7 +437,7 @@ function main(): void {
   files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");
 
   const diagramProblems: string[] = [];
-  const diagrams = renderReadmeDiagrams(diagramFacts(diagramProblems));
+  const diagrams = renderReadmeDiagrams(diagramFacts(diagramProblems), read("assets/diagrams/architecture.svg"));
   checkDiagramNames(diagrams, diagramProblems);
   if (diagramProblems.length > 0) {
     for (const problem of diagramProblems) console.error(`docs-sync: README diagrams: ${problem}`);
