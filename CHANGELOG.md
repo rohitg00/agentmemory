@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `POST /agentmemory/graph/build` starts new batches for up to 90 seconds per call, gives the last one up to 60 more to finish, and reports `truncated` and `remainingSessions`. Send the returned `cursor` with the next call to continue where it stopped. It skips observations that are already in the graph and answers 409 while another build runs. The viewer repeats the call until the build is done (#1339 reported by @sageri, #1127 reported by @deemaxx).
 - A provider call that gets a 429 is retried once, and only when the requested wait is five seconds or less. 408, 500, 502 and 504 are now retried once; 503 and 529 up to twice. Anthropic calls stop after 170 seconds, or after `AGENTMEMORY_LLM_TIMEOUT_MS` when it is set (#2035 reported by @7889545).
 - `POST /agentmemory/forget` rejects an empty or malformed `observationIds` list. An empty list used to delete the whole session.
-- With `AGENTMEMORY_AGENT_SCOPE=isolated`, a project mismatch or a missing or different owner tag triggers HTTP 409 on `/agentmemory/session/start` and `/agentmemory/session/end`, or HTTP 422 on `/agentmemory/observe`. Use a new session ID for a different owner. Shared mode still allows handoffs and project moves.
+- With `AGENTMEMORY_AGENT_SCOPE=isolated`, the project you supply must match the session's project. If the session has an owner, `agentId` must match it. If you omit `agentId`, the server uses its `AGENT_ID`. A mismatch returns HTTP 409 on `/agentmemory/session/start` and `/agentmemory/session/end`, or HTTP 422 on `/agentmemory/observe`. Use a new session ID for a different owner. Shared mode still allows handoffs and project moves.
 - On a start conflict, the session start hook can still fetch context without taking over the session. Update the Hermes provider with `agentmemory connect hermes` so it sends the owner when ending an isolated session.
 - Recall skips summaries with mismatched session or project IDs. SQLite imports reconcile summary projects with verified session records.
 - `agentmemory import-jsonl` warns when it imports no session logs and explains how to enable live capture in Claude Code (#927 by sham-jadhav03).
@@ -36,7 +36,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Project and global slots you delete during a `replace` restore stay deleted, even if the undo snapshot is still being saved. Slots deleted before the restore began can still be recovered.
-- A snapshot restore in `replace` mode respects project and global slots you delete after it saves the undo snapshot. Slots deleted before that point can still be restored.
 - `agentmemory connect lumo` and other connectors that share its JSON installer leave the file untouched if the root or server map is an array, `null` or another non-object value, even with `--force`.
 - Image search finds a shared screenshot in each session that captured it, tracking up to 500 captures per image. Forgetting one capture keeps the others searchable, even when the image is still being embedded (#2054).
 - A replacement import keeps each session until its observations are cleared, so a retry after an interruption can find the remaining observations (#1938 by M-T-D-N).

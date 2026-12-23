@@ -155,6 +155,11 @@ export class StateKV {
     }
   }
 
+  private pendingSlotReads(scope: string) {
+    if ((scope !== KV.slots && scope !== KV.globalSlots) || !this.pendingSlots.size) return
+    return [...this.pendingSlots].filter(([, edit]) => edit.scope === scope && edit.visibleAt === undefined)
+  }
+
   // An in-flight write can already be visible in the engine before its RPC returns.
   get memoryRevision(): number | undefined {
     return this.memoryWrites === 0 ? this.memoryVersion : undefined
@@ -174,15 +179,20 @@ export class StateKV {
   async get<T = unknown>(scope: string, key: string): Promise<T | null> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
+    return this.rawGet<T>(scope, key)
+  }
+
+  private rawGet<T>(scope: string, key: string): Promise<T | null> {
     const edit = scope === KV.slots || scope === KV.globalSlots ? this.pendingSlots.get(key) : undefined
     const read = this.sdk.trigger<{ scope: string; key: string }, T | null>({
       function_id: 'state::get',
       payload: { scope, key },
     })
     if (edit?.scope !== scope) return read
-    const value = await read
-    this.noteSlotRead(edit, value)
-    return value
+    return read.then(value => {
+      this.noteSlotRead(edit, value)
+      return value
+    })
   }
 
   private async mutate<T>(
@@ -272,17 +282,14 @@ export class StateKV {
   async list<T = unknown>(scope: string): Promise<T[]> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
-    const pending = (scope === KV.slots || scope === KV.globalSlots) && this.pendingSlots.size
-      ? [...this.pendingSlots] : undefined
+    const pending = this.pendingSlotReads(scope)
     const values = await this.sdk.trigger<{ scope: string }, T[]>({
       function_id: 'state::list',
       payload: { scope },
     })
-    if (pending && Array.isArray(values)) {
+    if (pending?.length && Array.isArray(values)) {
       const byLabel = new Map(values.map(value => [(value as { label?: string })?.label, value]))
-      for (const [label, edit] of pending) {
-        if (edit.scope === scope) this.noteSlotRead(edit, byLabel.get(label) ?? null)
-      }
+      for (const [label, edit] of pending) this.noteSlotRead(edit, byLabel.get(label) ?? null)
     }
     if (this.backend !== 'redis' || !Array.isArray(values)) return values
     return orderLikeInsertion(values)
@@ -303,6 +310,7 @@ export class StateKV {
   }
 
   private async rawListKeys(scope: string): Promise<string[]> {
+    const pending = this.pendingSlotReads(scope)
     const result = await this.sdk.trigger<{ scope: string }, unknown>({
       function_id: 'state::list_keys',
       payload: { scope },
@@ -310,6 +318,13 @@ export class StateKV {
     const keys = Array.isArray(result) ? result : (result as { keys?: unknown })?.keys
     if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string')) {
       throw new Error('state::list_keys returned an unexpected shape')
+    }
+    // A key listing proves a deletion. Writes need the actual value from rawGet.
+    if (pending?.length) {
+      const present = new Set(keys)
+      for (const [label, edit] of pending) {
+        if (!present.has(label)) this.noteSlotRead(edit, null)
+      }
     }
     return keys
   }
@@ -333,14 +348,7 @@ export class StateKV {
     const out: Array<T | null> = new Array(keys.length).fill(null)
     for (let start = 0; start < keys.length; start += concurrency) {
       const slice = keys.slice(start, start + concurrency)
-      const values = await Promise.all(
-        slice.map((key) =>
-          this.sdk.trigger<{ scope: string; key: string }, T | null>({
-            function_id: 'state::get',
-            payload: { scope, key },
-          }),
-        ),
-      )
+      const values = await Promise.all(slice.map(key => this.rawGet<T>(scope, key)))
       for (let i = 0; i < slice.length; i++) out[start + i] = values[i] ?? null
     }
     return out

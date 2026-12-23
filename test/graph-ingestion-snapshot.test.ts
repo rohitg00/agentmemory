@@ -683,6 +683,7 @@ describe("Git snapshot ingestion", () => {
 
     it.each([
       ["create", "get"], ["delete", "get"], ["create", "list"], ["delete", "list"],
+      ["create", "snapshot"], ["delete", "snapshot"],
     ])("replaces a slot after a %s observed by %s before restore despite a pending SDK reply", async (action, read) => {
       const r = await setup();
       registerSlotsFunctions(r.sdk as never, r.kv);
@@ -694,9 +695,16 @@ describe("Git snapshot ingestion", () => {
       const { visible, release } = delayWriteReply(r, deleting ? "state::delete" : "state::set");
       const mutation = r.call(`mem::slot-${action}`, slot);
       await visible;
-      const observed = read === "get"
-        ? await r.kv.get(KV.slots, slot.label)
-        : (await r.call("mem::slot-list")).slots.find((row: { label: string }) => row.label === slot.label) ?? null;
+      let observed;
+      if (read === "snapshot") {
+        const saved = await r.call("mem::snapshot-create");
+        expect(saved.success).toBe(true);
+        observed = JSON.parse(r.git("show", `${saved.snapshot.commitHash}:state.json`)).keyed[KV.slots][slot.label] ?? null;
+      } else if (read === "get") {
+        observed = await r.kv.get(KV.slots, slot.label);
+      } else {
+        observed = (await r.call("mem::slot-list")).slots.find((row: { label: string }) => row.label === slot.label) ?? null;
+      }
       if (deleting) expect(observed).toBeNull();
       else expect(observed).toMatchObject(slot);
       r.intercept(async (id, payload) => {
@@ -775,6 +783,22 @@ describe("Git snapshot ingestion", () => {
       expect(restored).toMatchObject({ success: true });
       expect(JSON.parse(r.git("show", `${restored.previousCommit}:state.json`)).keyed[KV.slots].extra.content).toBe("live");
       expect(await r.kv.get(KV.slots, "extra")).toMatchObject({ content: "live" });
+    });
+
+    it("keeps a slot deleted while Git is reading the target archive", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const restore = () => r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      const restoring = restore();
+      // Both the busy check and the in-memory delete finish before Git can deliver its I/O callback.
+      expect(await restore()).toMatchObject({ success: false, error: expect.stringContaining("Another restore is running") });
+      expect(await r.call("mem::slot-delete", { label: "persona" })).toMatchObject({ success: true });
+      const restored = await restoring;
+      expect(restored).toMatchObject({ success: true });
+      expect(JSON.parse(r.git("show", `${restored.previousCommit}:state.json`)).keyed[KV.slots]).not.toHaveProperty("persona");
+      expect(await r.kv.get(KV.slots, "persona")).toBeNull();
     });
 
     it("keeps a pending slot delete that commits during the first restore read", async () => {

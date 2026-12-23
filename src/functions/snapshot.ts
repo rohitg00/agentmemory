@@ -443,10 +443,7 @@ export function registerSnapshotFunction(
 
   // Makes the store equal to the snapshot. The state it replaces is committed and
   // read back first, so nothing is deleted unless the restore can itself be undone.
-  async function replaceWithSnapshot(kv: StateKV, commitHash: string, archive: SnapshotArchive, force: boolean) {
-    const refusal = replaceRefusal(archive);
-    if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
-    const counts = archiveCounts(archive);
+  async function replaceWithSnapshot(commitHash: string, force: boolean) {
     const slots: SlotChanges = new Map();
     for (const scope of [KV.slots, KV.globalSlots]) {
       slots.set(scope, { changed: new Set(), expected: new Set(), verifying: false });
@@ -460,6 +457,12 @@ export function registerSnapshotFunction(
       else if (!tracked.verifying) tracked.expected.add(label);
     });
     try {
+      // The restore is already exclusive while Git reads the target archive.
+      const kv = await pinGraphState(state);
+      const archive = await readArchive(commitHash);
+      const refusal = replaceRefusal(archive);
+      if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
+      const counts = archiveCounts(archive);
       if (!force) {
         const cutoff = Date.now() - ACTIVE_SESSION_MS;
         const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
@@ -503,7 +506,6 @@ export function registerSnapshotFunction(
 
   sdk.registerFunction("mem::snapshot-restore", 
     async (data: { commitHash: string; mode?: string; force?: boolean } | undefined) => {
-      const kv = await pinGraphState(state);
       if (!data || typeof data.commitHash !== "string" || !data.commitHash.trim()) {
         return { success: false, error: "commitHash is required" };
       }
@@ -518,8 +520,9 @@ export function registerSnapshotFunction(
 
       restoring = true;
       try {
+        if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
+        const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
-        if (mode === "replace") return await replaceWithSnapshot(kv, data.commitHash, archive, data.force === true);
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
