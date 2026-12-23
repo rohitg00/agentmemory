@@ -5,6 +5,7 @@ import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import type { SessionSummary, Memory, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { getAllTools, getVisibleTools } from "./tools-registry.js";
 import { parseSearchExpansionIds } from "./search-arguments.js";
 import { EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
@@ -1369,9 +1370,9 @@ export function registerMcpEndpoints(
             }
             const linkRecord = link as { sessionIds?: string[] };
             const fetched = await Promise.all(
-              (linkRecord.sessionIds ?? []).map((sid) => kv.get(KV.sessions, sid)),
+              (linkRecord.sessionIds ?? []).map((sid) => kv.get<Session>(KV.sessions, sid)),
             );
-            const sessions = fetched.filter((s) => s !== null);
+            const sessions = fetched.filter((s) => s !== null).map(publicSession);
             return {
               status_code: 200,
               body: { content: [{ type: "text", text: JSON.stringify({ commit: link, sessions }, null, 2) }] },
@@ -1841,7 +1842,7 @@ export function registerMcpEndpoints(
                     role: "user",
                     content: {
                       type: "text",
-                      text: `## Session Handoff\n\n### Session\n${JSON.stringify(session, null, 2)}\n\n### Summary\n${JSON.stringify(summary || "No summary available", null, 2)}`,
+                      text: `## Session Handoff\n\n### Session\n${JSON.stringify(session && publicSession(session), null, 2)}\n\n### Summary\n${JSON.stringify(summary || "No summary available", null, 2)}`,
                     },
                   },
                 ],

@@ -29,6 +29,13 @@ export interface Session {
   agentId?: string;
 }
 
+// Keep the original path in restorable state only. Session readers need the current cwd.
+export function publicSession(session: Session): Omit<Session, "firstCwd"> {
+  if (session.firstCwd === undefined) return session;
+  const { firstCwd: _, ...visible } = session;
+  return visible;
+}
+
 export interface ProjectSessionIndexEntry {
   id: string;
   startedAt: string;

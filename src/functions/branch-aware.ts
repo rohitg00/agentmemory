@@ -2,6 +2,7 @@ import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { execFile } from "node:child_process";
 import { resolve } from "node:path";
 
@@ -156,7 +157,7 @@ export function registerBranchAwareFunction(sdk: IIIClient, kv: StateKV): void {
 
       return {
         success: true,
-        sessions: matching,
+        sessions: matching.map(publicSession),
         projectRoot,
         branch,
         isWorktree: worktreeInfo.isWorktree,
