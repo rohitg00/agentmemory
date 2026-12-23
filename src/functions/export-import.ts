@@ -38,6 +38,7 @@ import {
   unindexObservationSession,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
+import { deleteSemanticSources, forgetSemanticSources } from "../state/semantic-progress.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { VERSION } from "../version.js";
 import { recordAudit, safeAudit } from "./audit.js";
@@ -710,6 +711,9 @@ export function createImporter(
           await runChunked(insights, (i) =>
             kv.delete(KV.insights, i.id),
           );
+          // Replaced facts must be derived again. No lock here: a running consolidation
+          // holds it through an LLM call, and this block holds the store locks.
+          await deleteSemanticSources(kv);
           await runChunked(semanticRows, (s) =>
             kv.delete(KV.semantic, s.id),
           );
@@ -948,6 +952,9 @@ export function createImporter(
           }
         }
       }
+
+      // A consolidation run that started during the replace read a partial store.
+      if (strategy === "replace") await forgetSemanticSources(kv);
 
       logger.info("Import complete", { strategy, ...stats });
       // A restore still has stores to write, so a failed audit entry must not end it here.

@@ -209,7 +209,7 @@ function consolidate(data: Fields) {
     else if (row.skipped === true) {
       group = "Skipped";
       const reason = text(row.reason);
-      if (["fewer than 5 summaries", "fewer than 2 recurring patterns", "patterns changed during extraction"].includes(reason)) body = reason;
+      if (["fewer than 5 summaries", "no new or changed summaries", "fewer than 2 recurring patterns", "patterns changed during extraction"].includes(reason)) body = reason;
     } else if (row.outOfTime === true) group = "Time limit";
     else if (row.cacheHit === true) group = "Cached";
     else if (row.success === true) group = "Completed";
@@ -219,7 +219,7 @@ function consolidate(data: Fields) {
   const semantic = fields(result.semantic);
   const reflect = fields(result.reflect);
   const procedural = fields(result.procedural);
-  tier("Semantic", semantic, { "New facts": semantic.newFacts, Summaries: semantic.totalSummaries });
+  tier("Semantic", semantic, { "New facts": semantic.newFacts, Summaries: semantic.totalSummaries, Remaining: semantic.remaining });
   tier("Reflection", reflect, {
     "New insights": reflect.newInsights, Reinforced: reflect.reinforced, "Clusters processed": reflect.clustersProcessed,
     Deferred: reflect.clustersDeferred, Failed: reflect.failedClusters,

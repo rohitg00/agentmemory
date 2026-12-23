@@ -11,6 +11,8 @@ vi.mock("../src/config.js", () => ({
 }));
 
 import { registerConsolidationPipelineFunction } from "../src/functions/consolidation-pipeline.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { VERSION } from "../src/version.js";
 import { getReflectBudgetMs, isConsolidationEnabled } from "../src/config.js";
 import { currentAuditScope } from "./helpers/mocks.js";
 import type { SessionSummary, SemanticMemory } from "../src/types.js";
@@ -139,6 +141,8 @@ describe("semantic consolidation reads each summary once", () => {
   it.each([
     ["a refusal", "I cannot help with that."],
     ["a truncated reply", '<facts><fact confidence="0.9">Feature work uses TypeScript'],
+    ["a refusal inside the wrapper", "<facts>I cannot help with that.</facts>"],
+    ["an unclosed fact", '<facts><fact confidence="0.8">Alpha<fact confidence="0.8">Beta</fact></facts>'],
   ])("retries the same summaries after %s", async (_label, reply) => {
     await addSummaries(1, 6);
     summarize.mockResolvedValueOnce(reply);
@@ -146,6 +150,79 @@ describe("semantic consolidation reads each summary once", () => {
     await run(sdk);
     expect(summarize).toHaveBeenCalledTimes(2);
     expect(prompt(1)).toContain("Session 1 summary");
+  });
+
+  it("keeps a fact whose text contains an angle bracket", async () => {
+    await addSummaries(1, 6);
+    summarize.mockResolvedValueOnce('<facts><fact confidence="0.9">Retries stop when attempts < 3 fails</fact></facts>');
+    await run(sdk);
+    const facts = await kv.list<SemanticMemory>("mem:semantic");
+    expect(facts.map((f) => f.fact)).toEqual(["Retries stop when attempts < 3 fails"]);
+  });
+
+  it("sends newer summaries ahead of a batch that keeps failing", async () => {
+    await addSummaries(1, 6);
+    await run(sdk);
+    await addSummaries(100, 119);
+    summarize.mockResolvedValueOnce("<facts><fact>cut off");
+    await run(sdk);
+    await addSummary(makeSummary(0));
+    await run(sdk);
+    expect(prompt(2)).toContain("Session 0 summary");
+    expect(prompt(2)).not.toContain("Session 100 summary");
+    await run(sdk);
+    expect(prompt(3)).toContain("Session 100 summary");
+  });
+
+  it("reports whether the batch was applied and how many summaries remain", async () => {
+    await addSummaries(1, 6);
+    expect((await run(sdk)).results.semantic).toMatchObject({ applied: true, remaining: 0 });
+    await addSummaries(100, 124);
+    summarize.mockResolvedValueOnce("no facts block");
+    expect((await run(sdk)).results.semantic).toMatchObject({ applied: false, remaining: 25 });
+    expect((await run(sdk)).results.semantic).toMatchObject({ applied: true, remaining: 20 });
+  });
+
+  it("accepts a stored summary without concepts", async () => {
+    await addSummaries(1, 6);
+    await run(sdk);
+    const { concepts: _concepts, ...legacy } = makeSummary(7);
+    await kv.set("mem:summaries", legacy.sessionId, legacy);
+    await run(sdk);
+    expect(prompt(1)).toContain("Session 7 summary");
+  });
+
+  const replaceWith = (summaries: SessionSummary[]) =>
+    sdk.trigger("mem::import", {
+      strategy: "replace",
+      exportData: {
+        version: VERSION, exportedAt: new Date().toISOString(),
+        sessions: [], observations: {}, memories: [], summaries,
+      },
+    }) as Promise<any>;
+
+  it("reads restored summaries again after a replace import", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    await addSummaries(1, 6);
+    await run(sdk);
+    expect(await replaceWith([1, 2, 3, 4, 5, 6].map(makeSummary))).toMatchObject({ success: true });
+    await run(sdk);
+    expect(summarize).toHaveBeenCalledTimes(2);
+    expect(prompt(1)).toContain("Session 1 summary");
+  });
+
+  it("does not let a run in flight during a replace import mark summaries read", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    await addSummaries(1, 6);
+    let answer!: (reply: string) => void;
+    summarize.mockImplementationOnce(() => new Promise<string>((resolve) => { answer = resolve; }));
+    const inFlight = run(sdk);
+    await vi.waitFor(() => expect(summarize).toHaveBeenCalled());
+    const restore = replaceWith([1, 2, 3, 4, 5, 6].map(makeSummary));
+    answer("<facts></facts>");
+    await Promise.all([inFlight, restore]);
+    await run(sdk);
+    expect(summarize).toHaveBeenCalledTimes(2);
   });
 
   it("does not backfill older history on the first run", async () => {

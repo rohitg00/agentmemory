@@ -26,6 +26,12 @@ import {
 } from "./consolidation-status.js";
 import { getConsolidationDecayDays, getReflectBudgetMs, isConsolidationEnabled } from "../config.js";
 import { logger } from "../logger.js";
+import {
+  readSemanticSources,
+  withSemanticProgressLock,
+  writeSemanticSources,
+  type SemanticSources,
+} from "../state/semantic-progress.js";
 import { REFLECT_CALL_GRACE_MS } from "./reflect.js";
 import { answerBlocks, answerText } from "../prompts/xml.js";
 
@@ -136,33 +142,52 @@ async function decayAndWriteChanged<
 }
 
 const SEMANTIC_BATCH = 20;
-const SEMANTIC_SOURCES = "consolidation:semanticSources";
-
-type SemanticSources = Record<string, string>;
+const RETRY = "retry:";
 
 function summaryDigest(s: SessionSummary): string {
   return fingerprintId("summary", stableStringify([s.title, s.narrative, s.concepts]));
 }
 
+function readableSummary(s: SessionSummary): SessionSummary {
+  return {
+    ...s,
+    title: s.title ?? "",
+    narrative: s.narrative ?? "",
+    concepts: Array.isArray(s.concepts) ? s.concepts : [],
+  };
+}
+
 async function unreadSummaries(kv: StateKV, summaries: SessionSummary[]) {
-  const stored = await kv.get<SemanticSources>(KV.config, SEMANTIC_SOURCES);
+  const stored = await readSemanticSources(kv);
   const newestFirst = [...summaries].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
   const unread = stored
     ? newestFirst.filter((s) => stored[s.sessionId] !== summaryDigest(s)).reverse()
     : newestFirst;
-  const batch = unread.slice(0, SEMANTIC_BATCH);
-  const markRead = async () => {
-    const read = new Set((stored ? batch : summaries).map((s) => s.sessionId));
+  const failedAt = (s: SessionSummary) =>
+    stored?.[s.sessionId]?.startsWith(RETRY) ? stored[s.sessionId] : "";
+  const fresh = unread.filter((s) => !failedAt(s));
+  const retries = unread.filter(failedAt).sort((a, b) => failedAt(a).localeCompare(failedAt(b)));
+  const batch = (fresh.length ? fresh : retries).slice(0, SEMANTIC_BATCH);
+
+  const save = async (marks: Map<string, string>) => {
     const next: SemanticSources = {};
     for (const s of summaries) {
-      const digest = read.has(s.sessionId) ? summaryDigest(s) : stored?.[s.sessionId];
-      if (digest) next[s.sessionId] = digest;
+      const mark = marks.get(s.sessionId) ?? stored?.[s.sessionId];
+      if (mark) next[s.sessionId] = mark;
     }
-    await kv.set(KV.config, SEMANTIC_SOURCES, next);
+    await writeSemanticSources(kv, next);
   };
-  return { batch, markRead };
+  const markRead = () =>
+    save(new Map((stored ? batch : summaries).map((s) => [s.sessionId, summaryDigest(s)])));
+  // Without a receipt the newest summaries are read first, so a failed batch blocks nothing.
+  const markFailed = async (now: string) => {
+    if (stored) await save(new Map(batch.map((s) => [s.sessionId, `${RETRY}${now}`])));
+  };
+  const remaining = (applied: boolean) =>
+    applied ? (stored ? unread.length - batch.length : 0) : unread.length;
+  return { batch, markRead, markFailed, remaining };
 }
 
 function relevantFacts(facts: SemanticMemory[], summaries: SessionSummary[]): SemanticMemory[] {
@@ -481,85 +506,95 @@ export function registerConsolidationPipelineFunction(
       const results: Record<string, unknown> = {};
 
       if (tier === "all" || tier === "semantic") {
-        const summaries = await kv.list<SessionSummary>(KV.summaries);
-        const existingSemantic = await collectAll<SemanticMemory>(kv, KV.semantic);
+        await withSemanticProgressLock(async () => {
+          const summaries = (await kv.list<SessionSummary>(KV.summaries)).map(readableSummary);
+          const existingSemantic = await collectAll<SemanticMemory>(kv, KV.semantic);
 
-        const { batch: recentSummaries, markRead } = await unreadSummaries(kv, summaries);
+          const { batch: recentSummaries, markRead, markFailed, remaining } = await unreadSummaries(kv, summaries);
 
-        if (summaries.length >= 5 && recentSummaries.length > 0) {
-          const known = relevantFacts(existingSemantic, recentSummaries)
-            .map((s) => ({ id: s.id, fact: s.fact.slice(0, 300) }));
-          const prompt = buildSemanticMergePrompt(
-            recentSummaries.map((s) => ({
-              title: s.title,
-              narrative: s.narrative,
-              concepts: s.concepts,
-            })),
-            known,
-          );
-
-          try {
-            const response = await provider.summarize(
-              SEMANTIC_MERGE_SYSTEM,
-              prompt,
+          if (summaries.length >= 5 && recentSummaries.length > 0) {
+            const known = relevantFacts(existingSemantic, recentSummaries)
+              .map((s) => ({ id: s.id, fact: s.fact.slice(0, 300) }));
+            const prompt = buildSemanticMergePrompt(
+              recentSummaries.map((s) => ({
+                title: s.title,
+                narrative: s.narrative,
+                concepts: s.concepts,
+              })),
+              known,
             );
 
-            const factRegex = /<fact\b([^>]*)>([^<]+)<\/fact>/g;
-            let match;
-            let newFacts = 0;
-            const now = new Date().toISOString();
-            const touched = new Map<string, SemanticMemory>();
+            try {
+              const response = await provider.summarize(
+                SEMANTIC_MERGE_SYSTEM,
+                prompt,
+              );
 
-            const answer = answerText(response, "facts");
-            while ((match = factRegex.exec(answer)) !== null) {
-              const attrs = match[1];
-              const parsedConf = parseFloat(/confidence="([^"]*)"/.exec(attrs)?.[1] ?? "");
-              const confidence = Number.isNaN(parsedConf) ? 0.5 : Math.min(1, Math.max(0, parsedConf));
-              const fact = match[2].trim();
-              if (!fact) continue;
+              const factRegex = /<fact\b([^>]*)>((?:(?!<\/?fact\b)[\s\S])*)<\/fact>/g;
+              let match;
+              let newFacts = 0;
+              const now = new Date().toISOString();
+              const touched = new Map<string, SemanticMemory>();
 
-              const existing = matchSemanticFact(existingSemantic, fact, /ref="([^"]*)"/.exec(attrs)?.[1]);
-              if (existing) {
-                existing.accessCount++;
-                existing.lastAccessedAt = now;
-                existing.updatedAt = now;
-                existing.confidence = Math.max(existing.confidence, confidence);
-                touched.set(existing.id, existing);
-              } else {
-                const sem: SemanticMemory = {
-                  id: generateId("sem"),
-                  fact,
-                  confidence,
-                  sourceSessionIds: recentSummaries.map((s) => s.sessionId),
-                  sourceMemoryIds: [],
-                  accessCount: 1,
-                  lastAccessedAt: now,
-                  strength: confidence,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                touched.set(sem.id, sem);
-                existingSemantic.push(sem);
-                newFacts++;
+              const answer = answerText(response, "facts");
+              while ((match = factRegex.exec(answer)) !== null) {
+                const attrs = match[1];
+                const parsedConf = parseFloat(/confidence="([^"]*)"/.exec(attrs)?.[1] ?? "");
+                const confidence = Number.isNaN(parsedConf) ? 0.5 : Math.min(1, Math.max(0, parsedConf));
+                const fact = match[2].trim();
+                if (!fact) continue;
+
+                const existing = matchSemanticFact(existingSemantic, fact, /ref="([^"]*)"/.exec(attrs)?.[1]);
+                if (existing) {
+                  existing.accessCount++;
+                  existing.lastAccessedAt = now;
+                  existing.updatedAt = now;
+                  existing.confidence = Math.max(existing.confidence, confidence);
+                  touched.set(existing.id, existing);
+                } else {
+                  const sem: SemanticMemory = {
+                    id: generateId("sem"),
+                    fact,
+                    confidence,
+                    sourceSessionIds: recentSummaries.map((s) => s.sessionId),
+                    sourceMemoryIds: [],
+                    accessCount: 1,
+                    lastAccessedAt: now,
+                    strength: confidence,
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  touched.set(sem.id, sem);
+                  existingSemantic.push(sem);
+                  newFacts++;
+                }
               }
+              await Promise.all([...touched.values()].map((row) => kv.set(KV.semantic, row.id, row)));
+              const blocks = answerBlocks(response, "facts");
+              const applied =
+                blocks.length > 0 &&
+                blocks.every((block) => block.complete) &&
+                !answer.replace(factRegex, "").trim();
+              await (applied ? markRead() : markFailed(now));
+              results.semantic = {
+                newFacts,
+                totalSummaries: summaries.length,
+                applied,
+                remaining: remaining(applied),
+              };
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              logger.error("Semantic consolidation failed", { error: msg });
+              await markFailed(new Date().toISOString());
+              results.semantic = { error: msg, applied: false, remaining: remaining(false) };
             }
-            await Promise.all([...touched.values()].map((row) => kv.set(KV.semantic, row.id, row)));
-            const blocks = answerBlocks(response, "facts");
-            if (blocks.length > 0 && blocks.every((block) => block.complete)) {
-              await markRead();
-            }
-            results.semantic = { newFacts, totalSummaries: summaries.length };
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.error("Semantic consolidation failed", { error: msg });
-            results.semantic = { error: msg };
+          } else {
+            results.semantic = {
+              skipped: true,
+              reason: summaries.length < 5 ? "fewer than 5 summaries" : "no new or changed summaries",
+            };
           }
-        } else {
-          results.semantic = {
-            skipped: true,
-            reason: summaries.length < 5 ? "fewer than 5 summaries" : "no new or changed summaries",
-          };
-        }
+        });
       }
 
       if (tier === "all" || tier === "reflect") {
