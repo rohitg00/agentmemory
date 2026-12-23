@@ -10,12 +10,12 @@ import { escapeXmlText } from "../prompts/xml.js";
 
 type SlotScope = "project" | "global";
 
-type SlotDeleteListener = (scope: string, label: string) => void;
-const slotDeleteListeners = new WeakMap<StateKV, SlotDeleteListener>();
+type SlotChangeListener = (scope: string, label: string, change: "write" | "delete") => void;
+const slotChangeListeners = new WeakMap<StateKV, SlotChangeListener>();
 
-export function observeSlotDeletes(kv: StateKV, listener: SlotDeleteListener): () => void {
-  slotDeleteListeners.set(kv, listener);
-  return () => slotDeleteListeners.delete(kv);
+export function observeSlotChanges(kv: StateKV, listener: SlotChangeListener): () => void {
+  slotChangeListeners.set(kv, listener);
+  return () => slotChangeListeners.delete(kv);
 }
 
 const DEFAULT_SIZE_LIMIT = 2000;
@@ -201,6 +201,13 @@ export function renderPinnedContext(slots: MemorySlot[]): string {
 }
 
 export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
+  async function writeSlot(scope: SlotScope, label: string, slot: MemorySlot) {
+    const target = scopeKv(scope);
+    const listener = slotChangeListeners.get(kv);
+    await kv.set(target, label, slot);
+    (listener ?? slotChangeListeners.get(kv))?.(target, label, "write");
+  }
+
   void seedDefaults(kv).catch((err) => {
     logger.warn("slot defaults seed failed", {
       error: err instanceof Error ? err.message : String(err),
@@ -273,7 +280,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
           createdAt: ts,
           updatedAt: ts,
         };
-        await kv.set(scopeKv(scope), label, slot);
+        await writeSlot(scope, label, slot);
         await recordAudit(kv, "slot_create", "mem::slot-create", [label], {
           scope,
           sizeLimit: slot.sizeLimit,
@@ -306,7 +313,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
           };
         }
         const updated: MemorySlot = { ...slot, content: next, updatedAt: nowIso() };
-        await kv.set(scopeKv(scope), label, updated);
+        await writeSlot(scope, label, updated);
         await recordAudit(kv, "slot_append", "mem::slot-append", [label], {
           scope,
           added: text.length,
@@ -336,7 +343,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
           };
         }
         const updated: MemorySlot = { ...slot, content, updatedAt: nowIso() };
-        await kv.set(scopeKv(scope), label, updated);
+        await writeSlot(scope, label, updated);
         await recordAudit(kv, "slot_replace", "mem::slot-replace", [label], {
           scope,
           before: slot.content.length,
@@ -359,7 +366,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
         const target = scopeKv(scope);
         await kv.delete(target, label);
-        slotDeleteListeners.get(kv)?.(target, label);
+        slotChangeListeners.get(kv)?.(target, label, "delete");
         // Snapshot verification only needs the deletion. The caller still awaits the audit.
         afterKeyedLock(lock, async () => {
           await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], { scope, size: slot.content.length });
