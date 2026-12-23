@@ -702,6 +702,24 @@ describe("bundled DSH plugin", () => {
     expect(observations().slice(2)).toEqual(original);
   });
 
+  it("tags captures queued before Harness sent its agent, in both the native and CLI drains", async () => {
+    const dir = endpointSpoolDir(url);
+    const queue = () => {
+      appendSpool(url, "evc_legacy000001", { sessionId: "old", project: "dsh-test" }, "unreachable", { dir });
+      appendSpool(url, "evc_tagged000001", { sessionId: "old", project: "dsh-test", agentId: "reviewer" }, "unreachable", { dir });
+    };
+    const sent = [["evc_legacy000001", "dsh"], ["evc_tagged000001", "reviewer"]];
+    queue();
+    await harness().stop();
+    expect(observations().map(r => [r.eventId, r.agentId])).toEqual(sent);
+    requests = [];
+    queue();
+    appendSpool(url, "evc_shared000001", { sessionId: "other" }, "unreachable");
+    const { runCaptureCommand } = await import("../src/cli/capture.js");
+    await runCaptureCommand({ base: url, args: ["--drain", "--json"], log: () => {} });
+    expect(observations().map(r => [r.eventId, r.agentId])).toEqual([["evc_shared000001", undefined], ...sent]);
+  });
+
   it.each([400, 422])("does not retry an agentmemory rejection with HTTP %s", async status => {
     reply = async () => Response.json({ status: "rejected", error: "invalid" }, { status });
     const h = harness();

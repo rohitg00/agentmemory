@@ -7870,6 +7870,11 @@
       }
     }
 
+    function endSessionBody(id) {
+      var s = store.entities.session[id] || {};
+      return { sessionId: id, project: s.project || undefined, agentId: s.agentId || undefined };
+    }
+
     function openEndSessionModal(id) {
       var s = store.entities.session[id];
       if (!s) return;
@@ -7877,7 +7882,7 @@
       openModal('<h3>End this session?</h3>' +
         '<p>Marks <b>' + esc(sessionDisplayName(s)) + '</b> (<code>' + esc(shortId(id, 22)) + '</code>) as completed and records the end time now. It does not stop the agent: if it keeps working, its observations are still recorded under this session id.</p>' +
         '<p>Ending runs the same wrap-up as the agent&rsquo;s own stop hook: ' + (llm ? 'an LLM summary of the session, knowledge-graph extraction and, when consolidation is on, crystals and lessons.' : 'with no LLM provider configured, the summary and graph extraction are skipped, so ending only changes the status.') + '</p>' +
-        '<p style="font-size:11px;">Same call from a terminal: <code>' + esc(curlPost('session/end', { sessionId: id }).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>' +
+        '<p style="font-size:11px;">Same call from a terminal: <code>' + esc(curlPost('session/end', endSessionBody(id)).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>' +
         '<div class="modal-actions"><button class="btn" data-action="close-modal">Cancel</button><button class="btn btn-danger" data-action="ses-confirm-end" data-session-id="' + esc(id) + '">End session</button></div>');
     }
 
@@ -7899,7 +7904,7 @@
 
     async function endSession(id) {
       closeModal();
-      var res = await apiPost('session/end', { sessionId: id });
+      var res = await apiPost('session/end', endSessionBody(id));
       state.sessions.notice = res && res.success !== false
         ? { id: id, html: 'Session ended. The wrap-up (summary, graph, consolidation) runs in the background and its results appear here live.' }
         : { id: id, err: true, html: 'Ending the session failed. Check that agentmemory is running and try again.' };

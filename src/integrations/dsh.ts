@@ -251,16 +251,14 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
 
   const drain = () => {
     if (!url || endpoint()?.url !== url) return;
-    draining = drainSpool(url, async item => {
-      const id = item.body.sessionId;
-      if (typeof id === "string") {
-        const state = states.get(id);
-        if (state) await state.ready;
-        if (conflicts.has(id)) return "deferred";
-      }
-      return deliver({ ...item.body, eventId: item.eventId });
-    }, {
+    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), {
       dir, maxRecords: 100, deadlineMs: 2000,
+      eligible: async item => {
+        const id = item.body.sessionId;
+        if (typeof id !== "string") return true;
+        await states.get(id)?.ready;
+        return !conflicts.has(id);
+      },
       readCaptureStatus: async () => {
         const result = await request("/capture?limit=1");
         if (result.status === 200 && endpoint()?.url === url) return result.body;

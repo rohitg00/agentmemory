@@ -277,7 +277,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     loadMode: "essential",
     async execute(_toolCallId, params: { query: string; limit?: number }): Promise<AgentToolResult> {
       const result = await callAgentMemory<SearchResponse>("smart-search", {
-        body: { query: params.query, limit: params.limit ?? 5, project: currentProject },
+        body: { query: params.query, limit: params.limit ?? 5, project: currentProject, agentId, contextScope: "default" },
         timeoutMs: 3000,
       });
       if (!result) {
@@ -306,7 +306,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     loadMode: "essential",
     async execute(_toolCallId, params: { content: string; type?: string }): Promise<AgentToolResult> {
       const result = await callAgentMemory<Record<string, unknown>>("remember", {
-        body: { content: params.content, type: params.type || "fact", project: currentProject },
+        body: { content: params.content, type: params.type || "fact", project: currentProject, agentId },
         timeoutMs: 3000,
       });
       if (!result) {
@@ -370,7 +370,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     let recallBlock = "";
     if (lastHealthOk) {
       const result = await callAgentMemory<SearchResponse>("smart-search", {
-        body: { query: lastPrompt, limit: 5, project: currentProject },
+        body: { query: lastPrompt, limit: 5, project: currentProject, agentId, contextScope: "default" },
         timeoutMs: 3000,
       });
       const results = result?.results || [];
@@ -439,7 +439,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   pi.on("session_before_compact", async () => {
     if (!lastHealthOk || preCompactBudget() === 0) return;
     const result = await callAgentMemory<{ context?: string }>("context", {
-      body: { sessionId, project: currentProject, budget: preCompactBudget() },
+      body: { sessionId, project: currentProject, agentId, contextScope: "default", budget: preCompactBudget() },
       timeoutMs: 1500,
     });
     cachedContext = result?.context;
@@ -457,7 +457,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
     // compaction still gets the summary.
     if (!lastHealthOk || preCompactBudget() === 0) return;
     const result = await callAgentMemory<{ context?: string }>("context", {
-      body: { sessionId, project: currentProject, budget: preCompactBudget() },
+      body: { sessionId, project: currentProject, agentId, contextScope: "default", budget: preCompactBudget() },
       timeoutMs: 1500,
     });
     if (result?.context) {

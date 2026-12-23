@@ -186,4 +186,19 @@ describe("session context scope", () => {
     await summary("dsh", day(2));
     expect(await oneSummary()).toEqual(["history-dsh"]);
   });
+
+  it.each([
+    ["isolated", { contextScope: "default" }, "developer"],
+    ["shared", { contextScope: "default" }, undefined],
+    ["shared", {}, "developer"],
+  ])("scopes smart search to the calling agent in %s mode with %j as %s", async (mode, fields, agentId) => {
+    vi.stubEnv("AGENT_ID", "operator");
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", mode);
+    const { sdk } = await fixture();
+    let payload: { agentId?: string } | undefined;
+    sdk.registerFunction("mem::smart-search", async (data: { agentId?: string }) => { payload = data; return { results: [] }; });
+    await sdk.trigger({ function_id: "api::smart-search", payload: { headers: {}, body: { query: "decision", agentId: "developer", ...fields } } });
+    expect(payload).toBeDefined();
+    expect(payload!.agentId).toBe(agentId);
+  });
 });

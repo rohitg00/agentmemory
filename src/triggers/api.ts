@@ -2055,6 +2055,7 @@ export function registerApiTriggers(
         targetLayer?: SearchLayer;
         agentId?: string;
         callerAgentId?: string;
+        contextScope?: "default";
         sessionId?: string;
         source?: string;
       }>,
@@ -2108,7 +2109,7 @@ export function registerApiTriggers(
         project: req.body?.project,
         includeLessons: req.body?.includeLessons,
         targetLayer: req.body?.targetLayer ?? "all",
-        agentId: req.body?.agentId,
+        agentId: contextAgentFilter(body.agentId, body.contextScope),
         callerAgentId: req.body?.callerAgentId,
         sessionId: req.body?.sessionId,
         source: req.body?.source ?? sourceFromHeader,

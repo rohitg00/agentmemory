@@ -76,6 +76,22 @@ describe("omp extension", () => {
     expect(JSON.parse(calls.find(([url]) => String(url).endsWith("session/start"))![1]!.body as string)).toMatchObject({ cwd: ctx.cwd });
   });
 
+  it("recalls and saves under the agent that owns its captures", async () => {
+    vi.stubEnv("AGENT_ID", "developer");
+    const { handlers, tools, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    await tools.get("memory_save").execute("save", { content: "Use pnpm" });
+    await tools.get("memory_search").execute("search", { query: "package manager" });
+    await handlers.get("before_agent_start")!({ prompt: "package manager", systemPrompt: [] }, ctx);
+    await handlers.get("session_before_compact")!({});
+    const bodies = (path: string) => vi.mocked(fetch).mock.calls
+      .filter(([url]) => String(url).endsWith(`/agentmemory/${path}`)).map(([, options]) => JSON.parse(options!.body as string));
+    expect(bodies("remember")).toEqual([expect.objectContaining({ agentId: "developer" })]);
+    const recalls = [...bodies("smart-search"), ...bodies("context")];
+    expect(recalls).toHaveLength(3);
+    for (const body of recalls) expect(body).toMatchObject({ agentId: "developer", contextScope: "default" });
+  });
+
   it("leaves complete tool output available to the model", async () => {
     const { handlers } = extension();
     const messages = [{ role: "toolResult", content: [{ type: "text", text: "x".repeat(12000) + "important final lines" }] }];

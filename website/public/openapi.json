@@ -11808,6 +11808,7 @@
                   "callerAgentId": {
                     "type": "string"
                   },
+                  "contextScope": {},
                   "expandIds": {
                     "type": "array",
                     "items": {}

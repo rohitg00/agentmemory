@@ -53,10 +53,9 @@ export function createCapture(
   }
   function replay() {
     if (stopped || draining) return draining;
-    const deliver = canReplay
-      ? async (record: SpoolRecord) => await canReplay(record.body) ? send(record) : "deferred" as const
-      : send;
-    draining = track(drainSpool(url, deliver, { maxRecords: 100, deadlineMs: 600 })).finally(() => { draining = undefined; });
+    draining = track(drainSpool(url, send, {
+      maxRecords: 100, deadlineMs: 600, eligible: canReplay && (record => canReplay(record.body)),
+    })).finally(() => { draining = undefined; });
     return draining;
   }
   return {

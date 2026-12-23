@@ -6,7 +6,8 @@ const viewer = readFileSync("src/viewer/index.html", "utf-8");
 function source(name: string): string {
   const start = viewer.indexOf(`function ${name}(`);
   if (start < 0) throw new Error(`function ${name} not found in the viewer`);
-  return viewer.slice(start, viewer.indexOf("\n    }\n", start) + 6);
+  const from = viewer.endsWith("async ", start) ? start - "async ".length : start;
+  return viewer.slice(from, viewer.indexOf("\n    }\n", start) + 6);
 }
 
 function load<T extends Record<string, unknown>>(names: string[], globals: Record<string, unknown> = {}): T {
@@ -106,5 +107,25 @@ describe("the graph in the viewer", () => {
     expect(visible()).toBe(2);
     state.graph.showUnlinked = true;
     expect(visible()).toBe(3);
+  });
+});
+
+describe("ending a session from the viewer", () => {
+  it("names the selected session's owner in the request and the terminal command", async () => {
+    const session = { tagged: { id: "tagged", project: "shop", agentId: "dsh" }, untagged: { id: "untagged", project: "shop" } };
+    const curl: unknown[] = [];
+    const post: unknown[] = [];
+    const { openEndSessionModal, endSession } = load<Record<string, (id: string) => unknown>>(
+      ["endSessionBody", "openEndSessionModal", "endSession"], {
+        store: { entities: { session }, provider: "noop" }, state: { sessions: {} },
+        openModal: () => {}, closeModal: () => {}, renderSessionHead: () => {},
+        esc: String, shortId: String, sessionDisplayName: () => "",
+        curlPost: (_path: string, body: unknown) => { curl.push(body); return ""; },
+        apiPost: (_path: string, body: unknown) => { post.push(body); return { success: true }; },
+      });
+    for (const id of ["tagged", "untagged"]) { openEndSessionModal(id); await endSession(id); }
+    const owners = [{ sessionId: "tagged", project: "shop", agentId: "dsh" }, { sessionId: "untagged", project: "shop" }];
+    expect(curl).toEqual(owners);
+    expect(post).toEqual(owners);
   });
 });
