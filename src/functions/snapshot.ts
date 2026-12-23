@@ -99,7 +99,9 @@ function isSlotScope(scope: string): boolean {
 
 // Preserve records created, edited or deleted since the undo commit. Progress is
 // always set back so it cannot claim work that the restored store does not hold.
-async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows, expectedKeys: Map<string, Set<string>>) {
+async function replaceKeyedScopes(
+  kv: StateKV, keyed: KeyedRows, undo: KeyedRows, expectedKeys: Map<string, Set<string>>, deletedSlots: Set<string>,
+) {
   for (const scope of KEYED_SCOPES) {
     const rows = keyed[scope];
     if (!rows) continue;
@@ -115,6 +117,7 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
     for (const key of new Set([...await kv.listKeys(scope), ...archivedKeys])) {
       // Slots are edited under this lock. For the other scopes it changes nothing.
       await withKeyedLock(`slot:${key}`, async () => {
+        if (expectedSlots && deletedSlots.has(`${scope}:${key}`)) return;
         const archived = Object.hasOwn(rows, key);
         if (archived) expectedSlots?.add(key);
         if (isRecord) {
@@ -395,7 +398,7 @@ export function registerSnapshotFunction(
   }
 
   // Returns what went wrong, or null.
-  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive): Promise<string | null> {
+  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive, deletedSlots: Set<string>): Promise<string | null> {
     const removed: Array<Memory | CompressedObservation> = [];
     const images = archive.keyed?.[KV.imageRefs] ?? {};
     await claimImageCounts(state, images, 1);
@@ -413,7 +416,7 @@ export function registerSnapshotFunction(
     try {
       await replaceKeyedScopes(live, archive.keyed ?? {}, {
         ...undo.keyed, [KV.imageRefs]: countImages(removed),
-      }, expectedKeys);
+      }, expectedKeys, deletedSlots);
       const counts = archiveCounts(archive);
       const missing: string[] = [];
       for (const [name, scope] of COUNTED_SCOPES) {
@@ -434,19 +437,27 @@ export function registerSnapshotFunction(
     const refusal = replaceRefusal(archive);
     if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
     const counts = archiveCounts(archive);
-    if (!force) {
-      const cutoff = Date.now() - ACTIVE_SESSION_MS;
-      const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
-        session?.status === "active" && Date.parse(session.updatedAt ?? session.startedAt) >= cutoff);
-      if (active.length > 0) {
-        return {
-          success: false,
-          activeSessions: active.length,
-          error: `${active.length} session(s) captured something in the last 10 minutes. End them first, or pass "force": true to replace the store anyway.`,
-        };
+    // A delete before the undo snapshot reads its slots leaves no row to compare against.
+    const deletedSlots = new Set<string>();
+    const stopObserving = observeSlotDeletes(state, (scope, label) => deletedSlots.add(`${scope}:${label}`));
+    let saved;
+    try {
+      if (!force) {
+        const cutoff = Date.now() - ACTIVE_SESSION_MS;
+        const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
+          session?.status === "active" && Date.parse(session.updatedAt ?? session.startedAt) >= cutoff);
+        if (active.length > 0) {
+          return {
+            success: false,
+            activeSessions: active.length,
+            error: `${active.length} session(s) captured something in the last 10 minutes. End them first, or pass "force": true to replace the store anyway.`,
+          };
+        }
       }
+      saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
+    } finally {
+      stopObserving();
     }
-    const saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
     if (!saved.success || saved.message === SNAPSHOT_BUSY) {
       return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
     }
@@ -460,7 +471,7 @@ export function registerSnapshotFunction(
 
     // The image cleanup waits for this lock. Until the counts are back, it would take
     // the images of restored records for unused ones.
-    const failure = await withKeyedLock("system:cleanupLock", () => applyArchive(archive, undo))
+    const failure = await withKeyedLock("system:cleanupLock", () => applyArchive(archive, undo, deletedSlots))
       .catch((err) => err instanceof Error ? err.message : String(err));
     if (failure) {
       logger.error("Snapshot restore failed", { error: failure, previousCommit });

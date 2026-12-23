@@ -631,6 +631,28 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.listKeys(KV.slots)).toEqual(["persona", "late"]);
     });
 
+    it("keeps slot deletes during undo capture while restoring slots already absent at the start", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      await r.kv.set(KV.globalSlots, "shared", { label: "shared", content: "global" });
+      await r.kv.set(KV.slots, "archived", { label: "archived", content: "restore me" });
+      const { snapshot } = await r.call("mem::snapshot-create");
+      expect(await r.call("mem::slot-delete", { label: "archived" })).toMatchObject({ success: true });
+      r.intercept(async (id, payload) => {
+        if (id !== "state::list_keys" || payload.scope !== KV.slots) return;
+        r.intercept();
+        for (const label of ["persona", "shared"]) {
+          expect(await r.call("mem::slot-delete", { label })).toMatchObject({ success: true });
+        }
+      });
+      const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(restored).toMatchObject({ success: true });
+      expect(await r.kv.get(KV.slots, "persona")).toBeNull();
+      expect(await r.kv.get(KV.globalSlots, "shared")).toBeNull();
+      expect(await r.kv.get(KV.slots, "archived")).toMatchObject({ content: "restore me" });
+    });
+
     it("keeps slots deleted during indexing but restores slots deleted before the undo commit", async () => {
       const r = await setup();
       registerSlotsFunctions(r.sdk as never, r.kv);
@@ -684,18 +706,24 @@ describe("Git snapshot ingestion", () => {
       expect(await r.kv.get(KV.slots, "persona")).toEqual(earlyDelete ? null : { label: "persona", content: "before" });
     });
 
-    it("waits for a committed slot delete whose reply is still in flight", async () => {
+    it("waits for a committed slot delete's reply without waiting for its audit", async () => {
       const r = await setup();
       registerSlotsFunctions(r.sdk as never, r.kv);
       await seed(r.kv);
       const { snapshot } = await r.call("mem::snapshot-create");
       let written = false;
       let deletion: Promise<unknown> | undefined;
+      let auditPending = false;
       r.intercept(async (id, payload) => {
         if (payload.scope !== KV.slots) return;
         if (id === "state::set" && payload.key === "persona") written = true;
         if (!written || id !== "state::list_keys") return;
-        r.intercept();
+        r.intercept(async (id, payload) => {
+          if (id !== "state::set" || payload.value?.functionId !== "mem::slot-delete") return;
+          auditPending = true;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          auditPending = false;
+        });
         const remove = r.kv.delete.bind(r.kv);
         let committed!: () => void;
         const visible = new Promise<void>((resolve) => { committed = resolve; });
@@ -708,9 +736,23 @@ describe("Git snapshot ingestion", () => {
         await visible;
       });
       const restored = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      const restoredDuringAudit = auditPending;
       expect(await deletion).toMatchObject({ success: true });
+      expect(auditPending).toBe(false);
+      expect(restoredDuringAudit).toBe(true);
       expect(await r.kv.get(KV.slots, "persona")).toBeNull();
       expect(restored).toMatchObject({ success: true });
+    });
+
+    it("reports a failed delete audit to the caller after removing the slot", async () => {
+      const r = await setup();
+      registerSlotsFunctions(r.sdk as never, r.kv);
+      await seed(r.kv);
+      r.intercept(async (id, payload) => {
+        if (id === "state::set" && payload.value?.functionId === "mem::slot-delete") throw new Error("audit unavailable");
+      });
+      await expect(r.call("mem::slot-delete", { label: "persona" })).rejects.toThrow("audit unavailable");
+      expect(await r.kv.get(KV.slots, "persona")).toBeNull();
     });
 
     it("detects a lost restore write after a temporary slot with the same label was deleted", async () => {
