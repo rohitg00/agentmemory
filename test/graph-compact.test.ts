@@ -552,6 +552,27 @@ describe("mem::graph-compact audit", () => {
     });
   });
 
+  it("a dry run reports the counts but writes no records and no audit entry", async () => {
+    const kv = mockKV();
+    await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    await seedEdge(kv, "ge_1", "gn_1", "gn_2", ids("eobs", 40));
+    const r = await registerCompact(kv)({ dryRun: true });
+    expect(r).toMatchObject({
+      success: true,
+      dryRun: true,
+      nodesTrimmed: 1,
+      edgesTrimmed: 1,
+      idsRemoved: 26,
+    });
+    expect(await auditEntries(kv)).toEqual([]);
+    const node = await kv.get<{ sourceObservationIds: string[] }>("mem:graph:nodes", "gn_1");
+    expect(node?.sourceObservationIds).toHaveLength(50);
+    // the same call without dryRun then really trims
+    const real = await registerCompact(kv)({});
+    expect(real).toMatchObject({ success: true, idsRemoved: 26 });
+    expect(real).not.toHaveProperty("dryRun");
+  });
+
   it("records nothing when there is nothing to trim", async () => {
     const kv = mockKV();
     await seedNode(kv, "gn_1", "hub", ids("obs", 5));
@@ -598,6 +619,8 @@ describe("api::graph-compact responses", () => {
       { scope: "nodes", offset: "5" },
       { scope: "nodes", limit: 0 },
       { scope: "nodes", limit: "5" },
+      { dryRun: "true" },
+      { dryRun: 1 },
     ]) {
       const r = await post(body);
       expect(r.status_code, JSON.stringify(body)).toBe(400);
@@ -615,6 +638,18 @@ describe("api::graph-compact responses", () => {
     expect(r.status_code).toBe(200);
     expect(seen).toEqual({ scope: "edges", offset: 0, limit: 1000 });
     expect((await post({})).status_code).toBe(200);
+  });
+
+  it("passes dryRun through to mem::graph-compact", async () => {
+    let seen: unknown;
+    const post = await route(async (req) => {
+      seen = req.payload;
+      return ok();
+    });
+    expect((await post({ scope: "nodes", dryRun: true })).status_code).toBe(200);
+    expect(seen).toMatchObject({ scope: "nodes", dryRun: true });
+    expect((await post({ dryRun: false })).status_code).toBe(200);
+    expect(seen).toMatchObject({ dryRun: false });
   });
 
   it("returns 500 when compaction reports its own failure, without leaking the error", async () => {

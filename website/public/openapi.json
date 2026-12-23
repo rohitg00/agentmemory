@@ -4293,6 +4293,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "dryRun": {},
                   "limit": {},
                   "offset": {},
                   "scope": {}

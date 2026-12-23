@@ -1586,7 +1586,13 @@ When the server is down, does not answer in time or returns a 5xx, the hook appe
 
 **Compacting graph provenance.** Legacy provenance compaction is deferred at startup because it reads complete legacy scopes. `/agentmemory/status` reports `deferred`, or `off` with `AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false`. Run the manual compaction below during maintenance. Retrieval index migration is separate: use `agentmemory graph-index migrate --allow-legacy-scan` as described in the [maintenance guide](docs/reliability/graph-index-migration.md).
 
-To run it by hand, call `POST /agentmemory/graph/compact`. It walks the name and edge-key indexes instead of listing every node and edge, and is safe to re-run. When it trims ids it writes a `graph_compact` audit entry.
+To run it by hand, call `POST /agentmemory/graph/compact`. It walks the name and edge-key indexes instead of listing every node and edge, and is safe to re-run. When it trims ids it writes a `graph_compact` audit entry. Trimming keeps the newest ids on each record and drops older ones, which cannot be recovered except from a snapshot, so preview first: send `"dryRun": true` to get the same counts (`nodesTrimmed`, `idsRemoved`, ...) without writing anything or leaving an audit entry. This is also the repair for the `graph-index-partial` status warning (records that exceed the graph index limits).
+
+```bash
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"dryRun":true}'
+```
+
+Then run it for real:
 
 ```bash
 curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{}'

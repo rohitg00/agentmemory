@@ -1182,8 +1182,10 @@ export function registerGraphFunction(
     try {
       const result = await compactGraphProvenance(kv, data ?? {});
       const tookMs = Date.now() - started;
-      logger.info("Graph provenance compacted", { ...result, tookMs });
-      if (result.idsRemoved > 0) {
+      const dryRun = data?.dryRun === true;
+      logger.info(dryRun ? "Graph provenance compaction previewed" : "Graph provenance compacted", { ...result, tookMs });
+      // A preview changes nothing, so it must not leave an audit entry saying it did.
+      if (result.idsRemoved > 0 && !dryRun) {
         await safeAudit(kv, "graph_compact", "mem::graph-compact", [], {
           scope: data?.scope ?? "all",
           offset: data?.offset,
@@ -1195,7 +1197,7 @@ export function registerGraphFunction(
           snapshotTrimmed: result.snapshotTrimmed,
         });
       }
-      return { success: true, ...result, tookMs };
+      return { success: true, ...result, tookMs, ...(dryRun ? { dryRun: true } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.error("Graph provenance compaction failed", { error: msg });
