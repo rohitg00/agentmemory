@@ -1,0 +1,13 @@
+{
+  "version": "2",
+  "plugins": [
+    {
+      "id": "agentmemory",
+      "displayName": "AgentMemory",
+      "source": "https://github.com/rohitg00/agentmemory/tree/main",
+      "clients": [
+        "cli"
+      ]
+    }
+  ]
+}

@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { OG_ART } from "./og-art";
+import { SITE_ICON } from "./site";
 
 export const OG_SIZE = { width: 1200, height: 630 };
 
@@ -10,6 +13,7 @@ export const OG_CACHE_CONTROL = "public, max-age=86400, s-maxage=604800, stale-w
 const INK = "#f2f2f2";
 const MUTED = "#8f8f8f";
 const ACCENT = "#ff7a17";
+export const MARK = `data:image/svg+xml;base64,${readFileSync(join(process.cwd(), "public", SITE_ICON), "base64")}`;
 const ART = `data:image/svg+xml;base64,${Buffer.from(OG_ART).toString("base64")}`;
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
 
@@ -35,17 +39,6 @@ function titleSize(title: string): number {
   return 52;
 }
 
-function Mark() {
-  return (
-    <svg width="40" height="40" viewBox="0 0 40 40">
-      <rect x="2" y="6" width="36" height="5" rx="2.5" fill={ACCENT} />
-      <rect x="2" y="15" width="36" height="5" rx="2.5" fill={INK} opacity="0.62" />
-      <rect x="2" y="24" width="36" height="5" rx="2.5" fill={INK} opacity="0.4" />
-      <rect x="2" y="33" width="36" height="5" rx="2.5" fill={INK} opacity="0.22" />
-    </svg>
-  );
-}
-
 export function renderOgCard(card: OgCard, headers: Record<string, string> = {}): ImageResponse {
   const eyebrow = cleanText(card.eyebrow, OG_LIMITS.eyebrow);
   const title = cleanText(card.title, OG_LIMITS.title) || "agentmemory";
@@ -56,7 +49,7 @@ export function renderOgCard(card: OgCard, headers: Record<string, string> = {})
         <img src={ART} width={1200} height={630} alt="" style={{ position: "absolute", top: 0, left: 0 }} />
         <div style={{ display: "flex", flexDirection: "column", width: 700, height: "100%", padding: "64px 0 56px 72px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <Mark />
+            <img src={MARK} width={40} height={40} alt="" />
             <div style={{ display: "flex", fontSize: 34, fontWeight: 600, letterSpacing: -0.5 }}>agentmemory</div>
           </div>
           <div style={{ display: "flex", flexDirection: "column", marginTop: "auto", marginBottom: "auto" }}>

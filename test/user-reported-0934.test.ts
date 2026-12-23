@@ -255,6 +255,7 @@ describe("function metrics", () => {
     expect(metrics?.totalCalls).toBe(30);
     expect(metrics?.recent).toHaveLength(RECENT_WINDOW);
     expect(metrics?.recent?.endsWith("0000011111")).toBe(true);
+    expect(Date.now() - Date.parse(metrics?.lastCallAt ?? "")).toBeLessThan(10_000);
     await store.record("mem::compress", 10, true);
     expect(await store.reset("mem::summarize")).toEqual({ reset: ["mem::summarize"], failed: [] });
     expect(await kv.get(KV.metrics, "mem::summarize")).toBeNull();

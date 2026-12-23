@@ -1,59 +1,128 @@
 import type { Metadata } from "next";
-import { DocPage, Prose } from "@/components/site/Doc";
+import { Nav } from "@/components/site/Nav";
+import { Footer } from "@/components/site/Footer";
+import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
+import { Summit } from "./Summit";
+import { Scorecard } from "./Scorecard";
+import { firsts, questions, results, total } from "@/lib/retrieval";
+import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
-import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, evaluationProse, percent } from "@/lib/bench";
-import s from "./page.module.css";
+import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
 import { pageMetadata } from "@/lib/seo";
+import runs from "@/public/benchmark-runs.json";
+import { Retrieval, RetrievalDataset } from "@/components/site/Retrieval";
+import { MultiHop } from "./MultiHop";
+import { Explorer } from "./Explorer";
+import { SearchExample } from "./SearchExample";
+import s from "./page.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
-  title: "Benchmarks",
-  description: "Reproducible retrieval evaluation with strict recall-all, coverage, baselines and limitations.",
+  title: "AI agent memory benchmarks | HotpotQA and LoCoMo",
+  description: "AgentMemory placed first in six local evidence coverage comparisons on HotpotQA and LoCoMo. Explore scores, answer accuracy and the inputs behind each result.",
 });
 
+const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
+
 export default function BenchmarksPage() {
-  const summary = evaluationProse();
-  return <DocPage eyebrow="Benchmarks" title="Complete evidence, measured in the open."
-    lede="AgentMemory 0.9.31 development checkout, measured on 2026-10-28. Every result has a dataset fingerprint and per-question receipts.">
-    <div className={s.figure}><QuestionDots /></div>
-    <Prose>
-      <h2>What the scores mean</h2>
-      <p>Strict recall-all@5 requires every gold source session in the first five distinct results. Fractional recall measures how much of the required evidence was found. Any-hit needs just one source.</p>
-      <p>Each question builds a fresh index over its supplied sessions. This run tests the production BM25 SearchIndex and a token-overlap grep baseline. It does not run the daemon, capture hooks, compression, vectors, graph or an answer-generating model.</p>
-      <p>{summary.longmemeval} Unanswerable questions count toward coverage, but have no retrieval score; abstention quality is not measured.</p>
-      <p>{summary.multiSession} Finding one relevant session can still leave an answer without all its evidence.</p>
-      <p><a href={src.longmemeval}>Full report, per-type results, manifests and compressed per-question receipts</a>.</p>
+  const extra = results.reduce((sum, dataset) => sum + dataset.short.lead, 0);
+  return (
+    <>
+      <Nav />
+      <main className={"wrap " + s.page}>
+        <header className={s.hero}>
+          <div>
+            <span className="eyebrow">Agent memory benchmarks</span>
+            <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
+            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
+            <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+          </div>
+          <Summit />
+        </header>
+        <nav aria-label="Benchmark sections" className={s.contents}>
+          <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
+          <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
+          <a href="#suites"><span aria-hidden="true">↓</span>Eight benchmark suites</a>
+          <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
+        </nav>
+        <Scorecard />
+        <Retrieval />
+        <RetrievalDataset />
+        <MultiHop />
+        <div id="suites" className={s.toolbar}>
+          <span>Local development builds <span>·</span> <time dateTime={runs.date}>
+            {new Date(runs.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}
+          </time></span>
+          <a href="/vs">Compare tools <span aria-hidden="true">→</span></a>
+          <a href="/benchmark-runs.json" download>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M8 2v8m-3-3 3 3 3-3M2 10v3h12v-3"/>
+            </svg>
+            Download JSON
+          </a>
+        </div>
+        {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
+          .map((id) => <div id={id} key={id} aria-hidden="true" />)}
+        <p className={s.scope}>The eight suites below test AgentMemory itself. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison</a>. HotpotQA is a separate test.</p>
+        <Explorer />
+        <SearchExample />
+        <section className={s.notes} aria-labelledby="methods">
+          <h2 id="methods">Methods and earlier runs</h2>
+          <details className={s.disclosure}>
+            <summary>How to read and reproduce these results</summary>
+            <Prose>
+              <p>Four suites measure retrieval. PersonaMem scores answers from a local model. Three pipeline checks use simulated outputs to test execution. Compare methods within the same dataset and question group. These local runs cannot establish a ranking of hosted products.</p>
+              <p>The download contains aggregate results with the source revision for each run. Open the method under a chart to inspect the runner at that revision. The <a href={guide}>evaluation guide</a> covers data downloads, local models, setup and commands for all eight suites.</p>
+              <p>Start in a clean clone with Node.js and Python 3.8+ installed. These commands run hybrid retrieval on ATM-Bench. The first run downloads the pinned dataset and model weights.</p>
+              <Command text={"git fetch origin " + runs.suites[0].rows[0].revision + "\ngit switch --detach FETCH_HEAD" + "\nnpm install\nnpm run build\nnpm run eval:atmbench -- --local-hybrid"} />
+              <p>Each question contributes equally. Finding two out of three sources gives that question 66.67% recall. Finding the only required source gives it 100%.</p>
+            </Prose>
+          </details>
+          <details className={s.disclosure}>
+            <summary>LongMemEval-S and coding sessions · 28 Oct 2026</summary>
+            <Prose>
+              <p>This earlier run compared in-process BM25 with a token-overlap baseline in the 0.9.31 development build. It built a fresh index per question and used no answer model. The chart excludes 30 unanswerable questions from the 500 attempted.</p>
+              <QuestionDots />
+              <p>On the small coding-session fixture, the baseline retrieved complete evidence more often. The table shows how often all required sessions appeared in the first five results.</p>
+              <div className={s.tableWrap}><table>
+                <thead><tr><th>Adapter</th><th>All@5</th><th>Completed</th><th>Failures</th></tr></thead>
+                <tbody>{ADAPTERS.map((adapter) => {
+                  const r = EVALUATION.coding.byAdapter[adapter];
+                  return <tr key={adapter}><td>{ADAPTER_LABELS[adapter]}</td><td>{percent(r.recallAll)}</td><td>{r.completed}/{r.n}</td><td>{r.failed}</td></tr>;
+                })}</tbody>
+              </table></div>
+              <p>The <a href={src.longmemeval}>full report and per-question results</a> include input hashes and the original methodology. Run these commands from the repository root with dependencies installed.</p>
+              <Command text={REPRODUCE.download} />
+              <p>Expected SHA256 <code>d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442</code></p>
+              <Command text={REPRODUCE.retrieval + "\n" + REPRODUCE.coding} />
+            </Prose>
+          </details>
+          <details className={s.disclosure}>
+            <summary>Historical experiments and runtime checks</summary>
+            <Prose>
+              <ul>
+                <li>The earlier <a href={REPO_URL + "/blob/main/benchmark/LONGMEMEVAL.md"}>hybrid LongMemEval experiment</a> used a different input pipeline and any-hit scoring.</li>
+                <li>The <a href={src.tokens}>token experiment</a> and <a href={src.agentLife}>coding-session benchmark</a> cover specific workloads.</li>
+                <li><a href={REPO_URL + "/blob/main/benchmark/capture-costs-budgets.json"}>Capture budgets</a> set machine-dependent regression limits.</li>
+                <li>See the <a href={src.evaluation}>live evaluation suites</a>, <a href={src.gate}>release gate</a> and <a href={src.releases}>release notes</a> for runtime behavior.</li>
+              </ul>
+              <p>For local retrieval across products, see <a href="/vs">LoCoMo and HotpotQA comparisons</a>.</p>
+            </Prose>
+          </details>
+        </section>
+      </main>
+      <Footer />
+    </>
+  );
+}
 
-      <h2>Coding-session regression fixture</h2>
-      <div className={s.tableWrap}><table>
-        <thead><tr><th>Adapter</th><th>Strict recall-all@5</th><th>Completed</th><th>Failures</th></tr></thead>
-        <tbody>{ADAPTERS.map((adapter) => {
-          const r = EVALUATION.coding.byAdapter[adapter];
-          return <tr key={adapter}><td>{ADAPTER_LABELS[adapter]}</td><td>{percent(r.recallAll)}</td><td>{r.completed}/{r.n}</td><td>{r.failed}</td></tr>;
-        })}</tbody>
-      </table></div>
-      <p>{summary.coding} This small fixture is useful regression coverage, not evidence that a system wins across coding workloads.</p>
-
-      <h2>Reproduce</h2>
-      <p>From the repository root with dependencies installed, download the pinned public dataset:</p>
-      <pre><code>{REPRODUCE.download}</code></pre>
-      <p>Expected SHA256: <code>d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442</code>.</p>
-      <pre><code>{`${REPRODUCE.retrieval}\n${REPRODUCE.coding}`}</code></pre>
-      <p>The loader strips answer labels, uses opaque IDs, retains dates and coalesces 13 identical repeated distractor IDs. See the <a href={src.evaluation}>evaluation guide</a> for the complete input and scoring contract.</p>
-
-      <h2>Release improvements and runtime checks</h2>
-      <p>0.9.31 adds scoped saved-memory recall, incremental summaries, paged exports, validated imports and native Pi, OMP and DeepSeek Harness integrations, alongside compression and recovery fixes. <a href={`${src.releases}/tag/v0.9.31`}>Release notes</a>.</p>
-      <p>Lifecycle and packaged startup/restart behavior are checked separately by the <a href={src.evaluation}>live evaluation suites</a> and <a href={src.gate}>release gate</a>. The component results above do not certify those paths or establish a speedup over the previous release.</p>
-
-      <h2>Historical measurements</h2>
-      <ul>
-        <li><a href={`${REPO_URL}/blob/main/benchmark/LONGMEMEVAL.md`}>Hybrid LongMemEval experiment</a>: older any-hit scoring and input pipeline, not comparable to strict recall-all.</li>
-        <li><a href={src.tokens}>v0.6.0 token experiment</a>: fixture-specific context savings, not a per-session guarantee.</li>
-        <li><a href={src.agentLife}>May coding-session benchmark</a>: older full-runtime experiment.</li>
-        <li><a href={`${REPO_URL}/blob/main/benchmark/capture-costs-budgets.json`}>Capture-cost budgets</a>: machine-dependent regression ceilings, not typical latency or a current speed claim.</li>
-      </ul>
-      <p>We have not run a matched evaluation of the other memory products. Compare products by <a href="/vs">deployment and use case</a>; answer accuracy, retrieval recall and token use require different measurements.</p>
-    </Prose>
-  </DocPage>;
+function Command({ text }: { text: string }) {
+  return (
+    <div className={s.command}>
+      <CopyButton className={s.copy} label="Copy commands" text={text} />
+      <pre><code>{text}</code></pre>
+    </div>
+  );
 }

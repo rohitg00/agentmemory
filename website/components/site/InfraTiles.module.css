@@ -4,7 +4,8 @@
 
 .row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px dashed var(--line-2);
 }
 
 .tile {
@@ -26,17 +27,14 @@
 }
 
 .tile h2 {
-  font-size: var(--t-16);
-  font-weight: 500;
-  letter-spacing: 0;
-  color: var(--ink);
+  font-size: var(--t-20);
 }
 
 .tile p {
   font-size: var(--t-14);
   color: var(--muted);
   line-height: 1.55;
-  max-width: 34ch;
+  max-width: 50ch;
 }
 
 .tile :global(.src) {
@@ -48,14 +46,6 @@
   place-items: center;
   min-height: 230px;
   padding: var(--s-4) 0;
-}
-
-:global(.js) .fill {
-  stroke-dashoffset: 1;
-}
-
-:global(.is-in) .float {
-  animation: float 900ms var(--ease-out) 300ms both;
 }
 
 .panel {
@@ -77,15 +67,6 @@
   color: var(--muted);
 }
 
-.query {
-  padding: 8px 10px;
-  border-radius: 4px;
-  background: var(--ink);
-  color: var(--bg);
-  font-size: var(--t-12);
-}
-
-.hits,
 .reqs {
   list-style: none;
   margin: 0;
@@ -93,40 +74,12 @@
   display: grid;
 }
 
-.hit {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: baseline;
-  gap: 10px;
-  padding: 7px 2px;
-  border-top: 1px solid var(--line);
-  font-size: var(--t-12);
-}
-
-.hit:first-child,
 .req:first-child {
   border-top: 0;
 }
 
-.hitTitle {
-  color: var(--ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hitLayer,
 .reqNote {
   color: var(--muted);
-}
-
-.hitScore {
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.hit:first-child .hitScore {
-  color: var(--accent-ink);
 }
 
 .req {
@@ -161,12 +114,10 @@
   color: var(--ink);
 }
 
-:global(.js) .hit,
 :global(.js) .req {
   opacity: 0;
 }
 
-:global(.is-in) .hit,
 :global(.is-in) .req {
   animation: show 300ms var(--ease-out) var(--rd, 0ms) both;
 }
@@ -341,11 +292,9 @@
   :global(.is-in) .ctxSummary,
   :global(.is-in) .ctxTag,
   :global(.is-in) .ctxMem,
-  :global(.is-in) .hit,
   :global(.is-in) .req {
     animation: none;
   }
-  :global(.js) .hit,
   :global(.js) .req {
     opacity: 1;
   }

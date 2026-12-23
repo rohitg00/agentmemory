@@ -24,8 +24,9 @@ import {
   llmOptInHint,
   parseEnvContent,
 } from "../config.js";
+import type { ClaudeHooks } from "./connect/claude-code.js";
 import { stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./state-store-check.js";
-import { DEFAULT_START_COMMAND, ENGINE_ONLY_DOCKER_GUIDE, engineOnlyFix, UNRECOGNIZED_DOCKER_NOTE, UNRECOGNIZED_SERVICE_FIX, type WorkerConnection } from "./worker-connection.js";
+import { DEFAULT_START_COMMAND, ENGINE_ONLY_DOCKER_GUIDE, engineOnlyFix, REDIRECT_FIX, UNRECOGNIZED_DOCKER_NOTE, UNRECOGNIZED_SERVICE_FIX, type WorkerConnection } from "./worker-connection.js";
 
 export type DiagnosticStatus = {
   ok: boolean;
@@ -54,6 +55,8 @@ export type DoctorContext = {
   pinnedVersion: string;
   startCommand?: string;
   targetArgs?: string;
+  /** How this person runs agentmemory: the bare command, or through npx. */
+  command?: string;
 };
 
 export type DoctorWorkerConnection = WorkerConnection | "managed-worker-down";
@@ -106,6 +109,7 @@ export const DIAGNOSTIC_IDS = [
   "stale-pidfile",
   "env-placeholder-keys",
   "iii-on-path-not-local-bin",
+  "claude-code-hooks",
 ] as const;
 
 export type DiagnosticId = (typeof DIAGNOSTIC_IDS)[number];
@@ -174,6 +178,9 @@ export type DoctorEffects = {
   runStart: () => Promise<DiagnosticFixResult>;
   /** Clear pidfile + engine-state. */
   clearEnginePidAndState: () => void;
+  claudeHooks: () => ClaudeHooks;
+  /** Replace every agentmemory hook in Claude Code's settings with one set from this install. */
+  installClaudeHooks: () => Promise<DiagnosticFixResult>;
 };
 
 export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
@@ -194,7 +201,7 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
     },
     {
       id: "no-llm-provider-key",
-      message: "No LLM provider chosen for agentmemory in ~/.agentmemory/.env or the environment.",
+      message: "The LLM settings are incomplete, so agentmemory runs without an LLM.",
       fixPreview:
         "Open ~/.agentmemory/.env in $EDITOR, set AGENTMEMORY_LLM_PROVIDER and that provider's key, then re-check.",
       moreInfo:
@@ -212,13 +219,7 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
         }
         if (detectLlmProviderKind(env) !== "llm") {
           const hint = llmOptInHint(env);
-          if (hint) return { ok: false, detail: hint };
-          return {
-            ok: false,
-            detail: effects.envFileExists()
-              ? "no provider chosen"
-              : "no provider chosen (run env-missing fix first)",
-          };
+          return hint ? { ok: false, detail: hint } : { ok: true, detail: "none chosen; LLM features are optional" };
         }
         const selected = (env.AGENTMEMORY_LLM_PROVIDER ?? "").trim().toLowerCase();
         const selectedKeys: readonly string[] =
@@ -308,12 +309,11 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
     },
     {
       id: "worker-not-connected",
-      message: "The server answers, but the agentmemory worker routes return 404.",
+      message: "The server answers, but the agentmemory worker could not be reached directly.",
       fixPreview: engineOnlyFix(),
       moreInfo:
-        "The REST port answers, but /agentmemory/livez and /agentmemory/health return 404. " +
-        "Only the agentmemory worker registers those routes, so the engine runs alone: status shows " +
-        "no version and no health, and the viewer is not served. Old Docker images from the legacy " +
+        "A redirect requires the final server address. If /agentmemory/livez and /agentmemory/health " +
+        "return 404, the engine may be running without the agentmemory worker. Old Docker images from the legacy " +
         "CLI Docker mode ran only the engine. Migration guide: " +
         ENGINE_ONLY_DOCKER_GUIDE,
       manualOnly: true,
@@ -321,6 +321,9 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
         const connection = await effects.workerConnection();
         const startCommand = ctx.startCommand ?? DEFAULT_START_COMMAND;
         const targetArgs = ctx.targetArgs ?? "";
+        if (connection === "redirected") {
+          return { ok: false, detail: "refused a redirect while checking worker health", manualFix: REDIRECT_FIX };
+        }
         if (connection === "engine-only") {
           return {
             ok: false,
@@ -483,6 +486,53 @@ export function buildDiagnostics(effects: DoctorEffects): Diagnostic[] {
             r.message ??
             "Installer wrote to ~/.agentmemory/bin/iii. Your PATH wasn't modified.",
         })),
+    },
+    {
+      id: "claude-code-hooks",
+      message: "The agentmemory hooks in Claude Code need repair.",
+      fixPreview:
+        "Keep one set: the plugin's, or without the plugin one from this install in Claude Code's settings.json. " +
+        "Your own hooks stay, and the old file is backed up.",
+      moreInfo:
+        "Claude Code runs every hook it finds. Two sets, from two installs of agentmemory or from the plugin and " +
+        "settings.json, do the same work twice, and the older one can behave differently. A set whose files are gone " +
+        "records nothing. Restart Claude Code after a fix.",
+      check: async (ctx) => {
+        const hooks = effects.claudeHooks();
+        const connect = `${ctx.command ?? "agentmemory"} connect claude-code --with-hooks`;
+        switch (hooks.state) {
+          case "no-claude":
+            return { ok: true, detail: "Claude Code is not set up here" };
+          case "off":
+            return {
+              ok: true,
+              detail: `not installed, so sessions are not recorded automatically; turn them on with: ${connect}`,
+            };
+          case "unreadable":
+            return { ok: false, detail: "Claude Code's settings could not be read", manualFix: hooks.reason };
+          case "plugin-missing":
+            return {
+              ok: false,
+              detail: `the plugin ${hooks.plugin} is turned on but not installed, so sessions are not recorded automatically`,
+              manualFix: `Install it in Claude Code with /plugin install ${hooks.plugin}. Or turn it off there and run: ${connect}`,
+            };
+          case "disabled":
+            return {
+              ok: true,
+              detail: "Claude Code runs no hooks, because its settings turn all of them off (disableAllHooks), so sessions are not recorded automatically",
+            };
+          case "ok":
+            return { ok: true, detail: `from ${hooks.from}` };
+          case "missing":
+            return { ok: false, detail: `their files are gone from ${hooks.from.join(" and ")}` };
+          case "doubled":
+            return {
+              ok: false,
+              detail: `hooks run more than once, from ${hooks.from.join(" and ")}`,
+            };
+        }
+      },
+      fix: () => effects.installClaudeHooks(),
     },
   ];
 }

@@ -12,6 +12,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { resolveDataDir } from "./cli-data-dir.js";
 
 const SECRET_KEY = "AGENTMEMORY_SECRET";
 
@@ -41,14 +42,16 @@ function unquote(value: string): string {
   return hash === -1 ? value : value.slice(0, hash).trim();
 }
 
-export function readEnvFileValue(name: string): string {
-  let content: unknown;
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]): string {
   try {
-    content = readFileSync(process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env"), "utf-8");
+    const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+    return typeof content === "string" ? content : "";
   } catch {
     return "";
   }
-  if (typeof content !== "string") return "";
+}
+
+export function readEnvFileValue(name: string, content = readEnvFile()): string {
   let found = "";
   for (const line of content.split("\n")) {
     const trimmed = line.trim();
@@ -60,6 +63,15 @@ export function readEnvFileValue(name: string): string {
     found = unquote(trimmed.slice(eq + 1).trim());
   }
   return found;
+}
+
+export function readClientFileSettings(path?: string) {
+  // Keep the URL and credential from the same snapshot during file rotation.
+  const content = readEnvFile(path);
+  return {
+    url: usable(readEnvFileValue("AGENTMEMORY_URL", content)),
+    secret: usable(readEnvFileValue(SECRET_KEY, content)),
+  };
 }
 
 export function readEnvFileSecret(): string {
@@ -107,7 +119,9 @@ export function isLoopbackUrl(url: string): boolean {
 
 export function secretTransportAllowed(url: string): boolean {
   try {
-    return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password &&
+      (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackUrl(url)));
   } catch {
     return false;
   }
@@ -120,7 +134,7 @@ export class InsecureSecretTransportError extends Error {
       target = new URL(url).origin;
     } catch {}
     super(
-      `Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. ` +
+      `Refusing to send memory data or credentials over plain HTTP to ${target}. ` +
         "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
         "(for example an SSH tunnel to http://localhost:3111).",
     );
@@ -128,22 +142,75 @@ export class InsecureSecretTransportError extends Error {
   }
 }
 
+function localEndpoint(url: string | undefined): string {
+  if (!url || !isLoopbackUrl(url)) return "";
+  // IPv4 and IPv6 loopback listeners can serve different daemons on the same port.
+  return new URL(url).href.replace(/\/+$/, "");
+}
+
+export function cliClientEnv(baseUrl: string, shellEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const target = localEndpoint(baseUrl);
+  if (!target) return process.env;
+  const fileUrl = readEnvFileValue("AGENTMEMORY_URL");
+  if (![process.env.AGENTMEMORY_URL, fileUrl].some(url => url && localEndpoint(url) !== target)) return process.env;
+
+  // Keep each credential paired with its URL when a local override changes the destination.
+  let secret = localEndpoint(shellEnv.AGENTMEMORY_URL) === target ? usable(shellEnv[SECRET_KEY]) : "";
+  if (!secret && process.env.AGENTMEMORY_CREDENTIAL_MODE !== "explicit") {
+    secret = (localEndpoint(fileUrl) === target && readEnvFileSecret()) || readStoredSecret();
+  }
+  return { AGENTMEMORY_CREDENTIAL_MODE: "explicit", [SECRET_KEY]: secret };
+}
+
 export function resolveClientSecret(
   baseUrl: string,
   env: NodeJS.ProcessEnv = process.env,
+  file?: ReturnType<typeof readClientFileSettings>,
 ): string {
+  if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
   const fromEnv = usable(env[SECRET_KEY]);
-  if (fromEnv) {
-    if (!secretTransportAllowed(baseUrl)) throw new InsecureSecretTransportError(baseUrl);
-    return fromEnv;
-  }
+  if (fromEnv) return fromEnv;
   if (env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return "";
   if (!isLoopbackUrl(baseUrl)) return "";
+  if (file) {
+    const matches = !file.url || localEndpoint(file.url) === localEndpoint(baseUrl);
+    return (matches && file.secret) || readStoredSecret(env);
+  }
   return readEnvFileSecret() || readStoredSecret(env);
 }
 
 function canonicalSecretPath(): string {
   return join(homedir(), ".agentmemory", "secret");
+}
+
+// Managed Compose binds REST to IPv4 loopback. Other listeners on the same
+// port, including IPv6, must not receive the generated credential.
+export function managedDaemonSecret(url: string): string {
+  const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+  if (!restPort || restPort > 65535) return "";
+  const dirs = [join(homedir(), ".agentmemory")];
+  // Only the CLI's standard --instance port identifies a named runtime directory.
+  const instance = (restPort - 3111) / 100;
+  if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+    const { APPDATA, XDG_DATA_HOME } = process.env;
+    dirs.push(resolveDataDir({
+      args: ["--instance", String(instance)],
+      env: { APPDATA, XDG_DATA_HOME },
+    }).dataDir);
+  }
+  for (const dir of dirs) {
+    try {
+      const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+      const { composePid } = state;
+      if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` ||
+          !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+      process.kill(composePid, 0);
+      return readSecretFile(canonicalSecretPath());
+    } catch {
+      // Missing, unreadable or stale metadata cannot authorize this endpoint.
+    }
+  }
+  return "";
 }
 
 function writeSecretFile(path: string, secret: string): void {

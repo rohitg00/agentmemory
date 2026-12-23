@@ -37,7 +37,9 @@ describe("PersonaMem dataset and QA runner", () => {
     expect(items[1].choices).toBe("(a) Heron, (b) Loon, (c) Tern, (d) Osprey");
     expect(items[0].haystack.map((s) => s.id)).toEqual(["fixture-bike:000000-4", "fixture-bike:000004-5"]);
     expect(items[0].haystack.map((s) => s.content).join("\n")).not.toContain("Juniper");
+    expect(items[0].haystack[1].turns).toEqual([{ role: "user", content: "My bike is named Aspen." }]);
     expect(items[1].haystack[0]).toEqual({
+      turns: [{ role: "user", content: "My kayak is named Osprey." }, { role: "assistant", content: "A fitting name." }],
       id: "fixture-kayak:000000-2", content: "[user] My kayak is named Osprey.\n\n[assistant] A fitting name.",
     });
   });

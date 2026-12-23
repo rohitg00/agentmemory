@@ -1,57 +1,52 @@
-# handoff worked examples
+# Resume a session
 
-## 1. Resume with an open question
+## A recorded decision with an open question
 
-User: "Where were we?"
-
-Project cwd: `/Users/dev/app`. Invocation:
-
-```json
-memory_sessions { "project": "app", "limit": 20 }
+```text
+memory_sessions {"project":"app","limit":20}
 ```
 
-Response:
+An abbreviated response can include a structured summary.
 
 ```json
 {
-  "sessions": [
-    { "id": "7f3a9c21", "cwd": "/Users/dev/app", "title": "Auth refresh rework",
-      "status": "completed", "startedAt": "2026-06-07T09:00:00Z",
-      "summary": "Reworked refresh rotation. Open: should logout revoke all device tokens?",
-      "concepts": ["jwt-refresh-rotation", "logout"] }
-  ]
+  "sessions": [{
+    "id":"7f3a9c21","project":"app","cwd":"/Users/dev/app",
+    "status":"completed","startedAt":"2026-06-07T09:00:00Z","observationCount":14,
+    "summary":{
+      "title":"Refresh rotation",
+      "narrative":"Still open: should logout revoke all device tokens?",
+      "keyDecisions":["Rotate each refresh token on use."],
+      "filesModified":["auth/refresh.ts"],
+      "concepts":["rotation","logout"]
+    }
+  }],
+  "nextCursor":null
 }
 ```
 
-Pull supporting context:
+With authorized personal REST access, check for later evidence in
+`GET /agentmemory/observations?sessionId=7f3a9c21` before presenting a
+question as unresolved. Preserve any requested `agentId` filter.
 
-```json
-memory_recall { "query": "jwt-refresh-rotation logout", "project": "app", "limit": 10 }
+If exact lookup is unavailable, try a limited search.
+
+```text
+memory_recall {"query":"rotation logout","project":"app","targetLayer":"observation","limit":10}
 ```
 
-Present:
+Only attribute observations with `sessionId` equal to `7f3a9c21` to this
+session. If other sessions fill all ten slots, say the search was incomplete
+and you could not verify whether logout was resolved. Cite any answer from
+another session separately.
 
-> Resuming `7f3a9c2` "Auth refresh rework".
-> **Open question:** should logout revoke all device tokens or just the current one?
-> Touched `auth/refresh.ts`, `auth/logout.ts`. Refresh rotation is done.
-> **Next step:** decide the revoke scope, then finish `auth/logout.ts`.
+## A sibling project
 
-## 2. Sibling-repo guard
+When resuming `/Users/dev/repo-a`, skip `/Users/dev/repo-a-staging`.
+The paths share a prefix but belong to different directory trees. Use the
+next cursor if available and keep the original project and agent filters.
 
-Project cwd: `/Users/dev/repo-a`. Sessions include one with `cwd:
-/Users/dev/repo-a-staging`.
+## No recorded work
 
-A raw prefix would match `repo-a-staging`. The boundary check rejects it because
-`/Users/dev/repo-a-staging` does not equal `/Users/dev/repo-a` and does not start
-with `/Users/dev/repo-a/`. Continue through `nextCursor` when another page is
-available. If no matching session exists, report that this project has no
-recorded session; do not substitute the most recent session from another repo.
-
-## 3. Empty session
-
-User: "Resume."
-
-If the matched session has zero observations:
-
-> The most recent session `c98f110` for this project has no recorded
-> observations. Nothing to hand off. Want to start fresh from the current state?
+A session with zero observations and no summary provides no evidence of
+completed work. Inspect the current checkout before suggesting a next step.

@@ -1,5 +1,6 @@
 .strip {
-  padding: var(--s-6) 0 var(--s-5);
+  overflow: clip;
+  padding: 28px 0 20px;
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
@@ -9,7 +10,7 @@
   align-items: baseline;
   justify-content: space-between;
   gap: var(--s-4);
-  margin-bottom: var(--s-5);
+  margin-bottom: 14px;
 }
 
 .label {
@@ -27,49 +28,47 @@
   transition: text-decoration-color var(--dur-1) ease;
 }
 
-.actions {
+.rail {
   display: flex;
-  align-items: baseline;
-  gap: var(--s-4);
-}
-
-.pause {
-  font-size: var(--t-12);
-  color: var(--muted);
-  transition: color var(--dur-1) ease;
-}
-
-.track[data-paused] {
-  animation-play-state: paused;
-}
-
-.viewport {
-  overflow: hidden;
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
-  mask-image: linear-gradient(to right, transparent, #000 8%, #000 92%, transparent);
-}
-
-.track {
-  display: flex;
-  width: max-content;
-  animation: slide calc(var(--count) * 3.4s) linear infinite;
-  will-change: transform;
+  overflow: clip;
 }
 
 .row {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+  --spacing: var(--s-6);
   display: flex;
-  flex: none;
+  gap: var(--spacing);
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-2) transparent;
+  list-style: none;
+  padding: 4px var(--spacing) 6px 0;
+  margin: 0;
+}
+
+.row[aria-hidden=true] { display: none; }
+
+@keyframes glide { to { transform: translateX(-100%); } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .rail:not(:has(:focus-visible)) .row {
+    display: flex;
+    flex: none;
+    overflow: visible;
+    animation: glide 92s linear infinite;
+  }
+  .rail:has(:focus-visible) { overflow: visible; }
+  .rail:active .row,
+  :global(#top:has(#pause-motion:checked)) .rail .row { animation-play-state: paused; }
 }
 
 .item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 var(--s-5);
   white-space: nowrap;
+  min-height: 44px;
 }
 
 .tile {
@@ -99,55 +98,15 @@
   color: var(--muted);
 }
 
-@keyframes slide {
-  to {
-    transform: translate3d(-50%, 0, 0);
-  }
-}
-
 @media (hover: hover) and (pointer: fine) {
-  .viewport:hover .track {
-    animation-play-state: paused;
-  }
-  .all:hover {
-    text-decoration-color: var(--ink);
-  }
-  .pause:hover {
-    color: var(--ink);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .viewport {
-    -webkit-mask-image: none;
-    mask-image: none;
-    max-width: var(--max);
-    margin: 0 auto;
-    padding: 0 calc(var(--gutter) - var(--s-5));
-  }
-  .track {
-    animation: none;
-    width: auto;
-  }
-  .row {
-    flex: 1 1 auto;
-    width: 100%;
-    flex-wrap: wrap;
-    row-gap: var(--s-3);
-  }
-  .pause {
-    display: none;
-  }
-  .row[aria-hidden] {
-    display: none;
-  }
+  .rail:hover .row { animation-play-state: paused; }
+  .item:hover .logo, .item:focus-visible .logo { filter: none; }
+  .item:hover .name { color: var(--ink); }
+  .all:hover { text-decoration-color: var(--ink); }
 }
 
 @media (max-width: 520px) {
-  .all {
-    display: none;
-  }
-  .item {
-    padding: 0 var(--s-4);
-  }
+  .head { flex-wrap: wrap; gap: 6px 12px; }
+  .all { padding-block: 5px; }
+  .row { --spacing: var(--s-5); }
 }

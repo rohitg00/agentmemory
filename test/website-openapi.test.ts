@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { buildOpenApi, renderOpenApi } from "../scripts/openapi.js";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
@@ -16,19 +16,31 @@ type Operation = {
   responses: Record<string, unknown>;
   security?: unknown[];
 };
-type Spec = { openapi: string; servers: Array<{ url: string }>; security: unknown[]; paths: Record<string, Record<string, Operation>> };
+type Spec = {
+  openapi: string;
+  servers: Array<{ url: string }>;
+  security: unknown[];
+  components: { securitySchemes: Record<string, unknown> };
+  paths: Record<string, Record<string, Operation>>;
+};
 
 function operations(spec: Spec): Array<[string, string, Operation]> {
   return Object.entries(spec.paths).flatMap(([path, item]) => Object.entries(item).map(([method, op]): [string, string, Operation] => [method, path, op]));
 }
 
 describe("website OpenAPI description", () => {
+  let rendered: string;
+  beforeAll(() => {
+    // Rendering parses the entire source tree and can exceed 5s on Windows CI.
+    rendered = renderOpenApi(root);
+  }, 30_000);
+
   it("matches the committed website/public/openapi.json (run npm run docs:sync)", () => {
-    expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(renderOpenApi(root));
+    expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
   it("has one operation for every registered HTTP route", () => {
-    const spec = JSON.parse(renderOpenApi(root)) as Spec;
+    const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));
     const documented = operations(spec).map(([method, path]) => `${method.toUpperCase()} ${path}`).sort();
     const expected = routes.map((r) => `${r.method} ${r.path.replace(/:([A-Za-z0-9_]+)/g, "{$1}")}`).sort();
@@ -39,7 +51,7 @@ describe("website OpenAPI description", () => {
   });
 
   it("documents fields, statuses and auth from the handler source", () => {
-    const spec = JSON.parse(renderOpenApi(root)) as Spec;
+    const spec = JSON.parse(rendered) as Spec;
     const remember = spec.paths["/agentmemory/remember"].post;
     expect(remember.requestBody?.content["application/json"].schema.properties.content).toEqual({ type: "string" });
     expect(Object.keys(remember.responses)).toEqual(expect.arrayContaining(["201", "400", "401", "403", "415"]));
@@ -53,6 +65,13 @@ describe("website OpenAPI description", () => {
       ttlDays: { type: ["number", "string"] },
     });
     expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.required).toEqual(["query"]);
+    expect(spec.paths["/agentmemory/routines"].post.requestBody).toMatchObject({
+      required: true,
+      content: { "application/json": { schema: {
+        required: ["name", "steps"],
+        properties: { name: { type: "string" }, steps: { type: "array" } },
+      } } },
+    });
     expect(Object.keys(spec.paths["/agentmemory/file-context"].post.requestBody?.content["application/json"].schema.properties ?? {})).toEqual(["files", "project", "sessionId"]);
     const context = spec.paths["/agentmemory/context"].post.requestBody?.content["application/json"].schema;
     expect(context?.required).toEqual(["project", "sessionId"]);
@@ -64,12 +83,40 @@ describe("website OpenAPI description", () => {
       { required: ["all"], properties: { all: { const: true } } },
     ]);
     expect(spec.paths["/agentmemory/slot/replace"].post.requestBody?.content["application/json"].schema.required).toEqual(["content", "label"]);
+    const workspace = spec.paths["/agentmemory/workspace"].post;
+    expect(spec.components.securitySchemes.workspaceBearerAuth).toMatchObject({
+      type: "http", scheme: "bearer", description: expect.stringContaining("workspaces.json"),
+    });
+    expect(workspace.security).toEqual([{ workspaceBearerAuth: [] }]);
+    expect(workspace.description).toContain("workspace bearer token");
+    expect(workspace.requestBody).toMatchObject({ required: true });
+    expect(JSON.stringify(workspace.requestBody)).toContain('"const":"checkpoint"');
+    expect(Object.keys(workspace.responses)).toEqual(expect.arrayContaining(["201", "401", "403", "409", "410"]));
+    const restricted = spec.paths["/agentmemory/workspace/mcp"];
+    for (const op of Object.values(restricted)) expect(op.security).toEqual([{ workspaceBearerAuth: [] }]);
+    expect(restricted.post.responses).toHaveProperty("413");
+    expect(restricted.post.description).toContain("workspace bearer token");
+    expect(restricted.get.responses).toHaveProperty("405");
+    expect(restricted.delete.responses).toHaveProperty("405");
     const mcp = spec.paths["/agentmemory/mcp"];
+    expect(mcp.post.security).toBeUndefined();
+    expect(restricted.post.requestBody).toEqual(mcp.post.requestBody);
+    expect(restricted.post.parameters).toEqual(mcp.post.parameters);
+    expect(mcp.post.parameters).toMatchObject([
+      {
+        name: "MCP-Protocol-Version", in: "header", required: false,
+        schema: { enum: expect.arrayContaining(["2026-07-28", "2025-03-26"]) },
+        description: expect.stringContaining('params._meta["io.modelcontextprotocol/protocolVersion"]'),
+      },
+      { name: "Mcp-Method", in: "header", required: false, description: expect.stringContaining("JSON-RPC method") },
+      { name: "Mcp-Name", in: "header", required: false, description: expect.stringMatching(/params.name.*params.uri/) },
+    ]);
     expect(Object.keys(mcp.post.responses)).toEqual(expect.arrayContaining(["200", "202"]));
     expect(Object.keys(mcp.get.responses)).toContain("405");
     const mcpBody = JSON.stringify(mcp.post.requestBody);
     expect(mcpBody).toContain('"enum":["initialize","server/discover"]');
     expect(mcpBody).toContain("io.modelcontextprotocol/protocolVersion");
+    expect(mcpBody).toContain("io.modelcontextprotocol/clientCapabilities");
     expect(mcp.post.responses["400"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
     expect(mcp.get.responses["405"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/JsonRpcError" } } } }));
     expect(mcp.post.responses["401"]).toEqual(expect.objectContaining({ content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } }));

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { DocPage, Prose } from "@/components/site/Doc";
+import { Article, DocPage } from "@/components/site/Doc";
 import { GATE_SOURCE, GATE_WORKFLOW } from "@/lib/trust";
 import { REPO_URL } from "@/lib/site";
 import { Durability } from "@/components/site/Durability";
@@ -14,13 +14,15 @@ export const metadata: Metadata = pageMetadata({
 export default function SecurityPage() {
   return (
     <DocPage
+      illustration="private"
       eyebrow="Security"
       title="The security model, in plain language"
+      actions={<a href="/privacy">Privacy policy <span aria-hidden>→</span></a>}
       lede="agentmemory is a local process that remembers what your coding agent did. This page lists what runs where, what is protected, and what is not."
     >
-      <Prose>
+      <Article>
         <h2>What runs where</h2>
-        <p>Everything runs on your machine. A default install starts these listeners, all bound to 127.0.0.1:</p>
+        <p>A default install starts three listeners on your machine. All three bind to 127.0.0.1.</p>
         <table>
           <thead>
             <tr>
@@ -63,17 +65,29 @@ export default function SecurityPage() {
         <h2>Authentication is on by default</h2>
         <p>
           When <code>AGENTMEMORY_SECRET</code> is not set, the server generates a random secret on first start and writes
-          it to <code>~/.agentmemory/secret</code> with mode <code>0600</code>. Every bundled client reads it from there:
-          the CLI, the viewer, the hooks, the MCP server and the configs written by <code>agentmemory connect</code>. The
-          stored secret is only sent to loopback addresses. Secrets are compared in constant time.
+          it to <code>~/.agentmemory/secret</code> with mode <code>0600</code>. Personal clients read this file for
+          loopback connections. Secrets are compared in constant time.
         </p>
         <pre>
           <code>{`curl -H "Authorization: Bearer $(cat ~/.agentmemory/secret)" \\
   http://localhost:3111/agentmemory/health`}</code>
         </pre>
         <p>
-          An explicit <code>AGENTMEMORY_SECRET</code> always wins. Remote clients need it set, and mesh sync between
-          machines requires it on both peers.
+          Set <code>AGENTMEMORY_SECRET</code> explicitly for remote access to the personal API. Mesh sync requires it
+          on both peers.
+        </p>
+
+        <h2>Workspace access</h2>
+        <p>
+          Give each client its own bearer token for <code>/agentmemory/workspace</code> or{" "}
+          <code>/agentmemory/workspace/mcp</code>. The server secret alone cannot open a workspace. For MCP over
+          stdio, set <code>AGENTMEMORY_URL</code> and <code>AGENTMEMORY_WORKSPACE_TOKEN</code>. That process
+          exposes only workspace tools.
+        </p>
+        <p>
+          For remote agents, expose only the workspace routes they need over HTTPS. The{" "}
+          <a href={`${REPO_URL}/blob/main/docs/workspaces.md`}>workspace guide</a> explains how to grant and
+          revoke team permissions.
         </p>
 
         <h2>Requests from browsers</h2>
@@ -119,9 +133,13 @@ export default function SecurityPage() {
 
         <h2>Export and deletion</h2>
         <p>
-          <code>memory_export</code> and <code>GET /agentmemory/export</code> return everything stored.{" "}
-          <code>memory_governance_delete</code> deletes records and keeps an audit entry of the deletion. Deleted
-          observations stay deleted after a restart or a replayed event.
+          <code>memory_export</code> and <code>GET /agentmemory/export</code> export personal records.{" "}
+          <code>memory_governance_delete</code> deletes personal records and logs the deletion.
+        </p>
+        <p>
+          Workspace records are separate. Use <code>workspace_export</code> for a project in your private workspace
+          or a specific team. The export includes earlier versions. Use <code>workspace_forget</code> on each
+          version you want to remove.
         </p>
 
         <h2>Supply chain</h2>
@@ -159,7 +177,7 @@ export default function SecurityPage() {
           Please report privately through{" "}
           <a href={`${REPO_URL}/security/advisories/new`}>GitHub security advisories</a> rather than a public issue.
         </p>
-      </Prose>
+      </Article>
       <Durability />
     </DocPage>
   );

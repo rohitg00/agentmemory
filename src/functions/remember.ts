@@ -10,10 +10,11 @@ import { memoryToObservation, observationEmbedText, sharesMemoryScope, writeSucc
 import { deleteAccessLog } from "./access-tracker.js";
 import { deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
+import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
-import { TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
+import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
 // extensions) mid surrogate pair, leaving a lone high surrogate that renders
@@ -60,17 +61,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       if (typeof data.ttlDays === "number" && data.ttlDays > 0 && ttlExpiry(data.ttlDays) === null) {
         return { success: false, error: TTL_TOO_LARGE };
       }
-      const validTypes = new Set([
-        "pattern",
-        "preference",
-        "architecture",
-        "bug",
-        "workflow",
-        "fact",
-      ]);
-      const memType = validTypes.has(data.type || "")
-        ? (data.type as Memory["type"])
-        : "fact";
+      const memType = MEMORY_TYPES.find((type) => type === data.type) ?? "fact";
 
       const now = new Date().toISOString();
       // Normalize project early so every subsequent comparison and storage
@@ -198,7 +189,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         }
 
         try {
-          getSearchIndex().add(memoryToObservation(memory), "memory");
+          getSearchIndex().add(memoryToObservation(memory), "memory", memory.project);
           scheduleIndexSave();
         } catch (err) {
           logger.warn("Failed to index saved memory into BM25", {
@@ -290,7 +281,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       };
 
       const cleanupFailures: Array<{ id: string; error: string }> = [];
-      const cleanup = async (id: string, steps: () => Promise<void>) => {
+      const cleanup = async (id: string, steps: () => Promise<void>, error = "cleanup_failed") => {
         try {
           await steps();
         } catch (err) {
@@ -298,7 +289,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             id,
             error: err instanceof Error ? err.message : String(err),
           });
-          cleanupFailures.push({ id, error: "cleanup_failed" });
+          cleanupFailures.push({ id, error });
         }
       };
 
@@ -320,17 +311,27 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           known ??
           (await kv.get<ObservationRef>(KV.observations(sessionId), obsId));
         if (!obs) return false;
-        await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
-        await kv.delete(KV.observations(sessionId), obsId);
+        // First, because nothing links the session's text to this observation once it is gone. A whole session goes anyway.
+        const sessionText = known ? undefined : await forgetInSession(kv, sessionId, obsId);
+        try {
+          await sessionText?.remove();
+          await markCaptureEventDeleted(kv, { ...obs, id: obsId, sessionId });
+          await kv.delete(KV.observations(sessionId), obsId);
+        } catch (err) {
+          // An error can also mean that the write was made and only its reply got lost. The text returns only with a row that is still there.
+          const row = await kv.get(KV.observations(sessionId), obsId).catch(() => undefined);
+          if (row) await sessionText?.putBack().catch(() => {});
+          if (row !== null) throw err;
+        }
         deletedObservationIds.push(obsId);
         getSearchIndex().remove(obsId);
         vectorIndexRemove(obsId);
         indexCleaned = true;
         await unindexObservationSession(kv, obsId).catch(() => {});
         await cleanup(obsId, async () => {
-          if (obs.imageData) await decrementImageRef(kv, sdk, obs.imageData);
+          if (obs.imageData) await decrementImageRef(kv, sdk, obs.imageData, obsId);
           if (obs.imageRef && obs.imageRef !== obs.imageData) {
-            await decrementImageRef(kv, sdk, obs.imageRef);
+            await decrementImageRef(kv, sdk, obs.imageRef, obsId);
           }
         });
         return true;
@@ -355,7 +356,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await cleanup(memoryId, async () => {
             await deleteAccessLog(kv, memoryId);
             await deleteFacetsForTargets(kv, [memoryId]);
-            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef);
+            if (mem.imageRef) await decrementImageRef(kv, sdk, mem.imageRef, memoryId);
           });
           return true;
         });
@@ -390,8 +391,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           await attempt(sessionId, async () => {
             const session = await kv.get<Session>(KV.sessions, sessionId);
             if (!session) return false;
-            await kv.delete(KV.sessions, sessionId);
+            // The session goes last, because a retry finds the rest through it.
             await kv.delete(KV.summaryRepairs, sessionId);
+            await kv.delete(KV.graphCoverage, sessionId);
+            await kv.delete(KV.sessions, sessionId);
             await removeSessionFromProjectIndex(
               kv,
               session.project,
@@ -413,35 +416,41 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         });
       }
 
+      // The records are gone by now, so a failure here must not hide what was deleted.
+      const target = data.sessionId ?? data.memoryId ?? "";
       if (deletedObservationIds.length > 0) {
-        await deleteFacetsForTargets(kv, deletedObservationIds, {
-          targetTypes: ["memory", "observation"],
+        await cleanup(target, async () => {
+          await deleteFacetsForTargets(kv, deletedObservationIds, {
+            targetTypes: ["memory", "observation"],
+          });
         });
       }
 
-      if (deleted > 0 || indexCleaned) await flushIndexSave();
+      if (deleted > 0 || indexCleaned) await cleanup(target, flushIndexSave);
 
       if (deleted > 0 || failures.length > 0) {
-        await recordAudit(
-          kv,
-          "forget",
-          "mem::forget",
-          [...deletedMemoryIds, ...deletedObservationIds],
-          {
-            sessionId: data.sessionId,
-            deleted,
-            memoriesDeleted: deletedMemoryIds.length,
-            observationsDeleted: deletedObservationIds.length,
-            sessionDeleted: deletedSession,
-            summaryDeleted: deletedSummary,
-            notFound: notFound.length,
-            failed: failures.length,
-            failures: failures.length > 0 ? failures : undefined,
-            cleanupFailed: cleanupFailures.length,
-            cleanupFailures: cleanupFailures.length > 0 ? cleanupFailures : undefined,
-            reason: "user-initiated forget",
-          },
-        );
+        await cleanup(target, async () => {
+          await recordAudit(
+            kv,
+            "forget",
+            "mem::forget",
+            [...deletedMemoryIds, ...deletedObservationIds],
+            {
+              sessionId: data.sessionId,
+              deleted,
+              memoriesDeleted: deletedMemoryIds.length,
+              observationsDeleted: deletedObservationIds.length,
+              sessionDeleted: deletedSession,
+              summaryDeleted: deletedSummary,
+              notFound: notFound.length,
+              failed: failures.length,
+              failures: failures.length > 0 ? failures : undefined,
+              cleanupFailed: cleanupFailures.length,
+              cleanupFailures: cleanupFailures.length > 0 ? cleanupFailures : undefined,
+              reason: "user-initiated forget",
+            },
+          );
+        }, "audit_failed");
       }
 
       logger.info("Memory forgotten", {

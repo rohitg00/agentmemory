@@ -98,6 +98,7 @@ export interface VectorCountShortfall {
 
 export interface IndexPersistenceStatus {
   saveIntervalMs: number;
+  hasVectorCheckpoint?: boolean;
   firstCheckpointPending?: boolean;
   nextSaveAt?: string | null;
   saving: boolean;
@@ -226,6 +227,9 @@ export class IndexPersistence {
   private logChains: Map<string, Promise<void>> = new Map();
   private logSuppressed = false;
   private pendingLogUnknown = false;
+  private offlineHistory?: Promise<boolean>;
+  private readonly failedOfflineRemovals = new Set<string>();
+  private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
   private earlySaveQueued = false;
   private backfillQueue: Promise<void> = Promise.resolve();
@@ -267,6 +271,9 @@ export class IndexPersistence {
   }
 
   save(): Promise<void> {
+    // A delete can flush while the stale-index reset is still awaiting storage.
+    // Keep its journal entry until replay has merged the checkpoint and live writes.
+    if (this.pendingReplay?.length) return this.flushPendingLog();
     this.clearTimer();
     if (this.queued) return this.queued;
     if (this.running) {
@@ -283,6 +290,7 @@ export class IndexPersistence {
   status(): IndexPersistenceStatus {
     return {
       saveIntervalMs: this.saveIntervalMs,
+      hasVectorCheckpoint: this.hasVectorCheckpoint,
       firstCheckpointPending: Boolean(this.vector && !this.hasVectorCheckpoint && (this.vector.pendingChanges > 0 || this.running)),
       nextSaveAt: this.nextSaveAt === null ? null : new Date(this.nextSaveAt).toISOString(),
       saving: this.running !== null,
@@ -296,39 +304,87 @@ export class IndexPersistence {
     };
   }
 
+  // Check once on the first offline deletion. Keyless stores without vector
+  // history need neither a checkpoint scan nor a permanent log of deleted IDs.
+  private async hasVectorHistory(): Promise<boolean> {
+    const keys = await this.kv.listKeys(KV.bm25Index);
+    if (keys.includes(LEGACY_VECTOR_MANIFEST_KEY) || keys.includes(LEGACY_VECTOR_KEY)) return true;
+    if (keys.includes(VECTOR_META_KEY)) {
+      const meta = await this.kv.get<VectorMeta>(KV.bm25Index, VECTOR_META_KEY);
+      if (meta?.v !== 3 || meta.bucketCount !== 0 || meta.count !== 0) return true;
+    }
+    const pending = await this.kv.list<unknown>(KV.vectorPendingLog);
+    return pending.some((row) => isPendingVectorRow(row) && row.t !== 1 && row.c !== 1);
+  }
+
+  removeWhileDisabled(id: string): void {
+    if (this.vector) {
+      // An unread or unreplayed journal may hide an older add for this ID.
+      if (this.pendingLogUnknown || this.pendingReplay?.length) this.logChange(id, null);
+      return;
+    }
+    this.offlineHistory ??= this.hasVectorHistory().catch(() => true);
+    // A tombstone replaces an uncheckpointed add under the same key.
+    void this.enqueueLog(id, async () => {
+      if (!await this.offlineHistory) return;
+      await this.kv.set<PendingVectorRow>(KV.vectorPendingLog, id, { q: this.nextSeq(), id, t: 1 });
+      this.failedOfflineRemovals.delete(id);
+      if (!this.failedOfflineRemovals.size) this.pendingLogError = null;
+    }).catch((err) => {
+      this.failedOfflineRemovals.add(id);
+      this.pendingLogError = errorMessage(err);
+      this.logFailure(err);
+    });
+  }
+
+  private async readPendingLog(): Promise<PendingVectorRow[]> {
+    const rows = await this.kv.list<unknown>(KV.vectorPendingLog);
+    return (Array.isArray(rows) ? rows : []).filter(isPendingVectorRow).sort((a, b) => a.q - b.q);
+  }
+
   async replayPendingLog(expectedDimensions = 0): Promise<PendingReplayResult> {
     const result: PendingReplayResult = { entries: 0, added: 0, removed: 0, cleared: false, skipped: 0 };
     const vector = this.vector;
     if (!vector || this.recoveryError) return result;
-    let rows: unknown[];
+    let rows: PendingVectorRow[];
     try {
-      rows = await this.kv.list<unknown>(KV.vectorPendingLog);
+      rows = this.pendingReplay ?? await this.readPendingLog();
+      this.pendingReplay = undefined;
     } catch (err) {
       this.pendingLogUnknown = true;
       this.pendingLogError = errorMessage(err);
       logger.warn("index persistence: could not read the pending vector log", { message: this.pendingLogError });
       return result;
     }
-    const valid = (Array.isArray(rows) ? rows : []).filter(isPendingVectorRow).sort((a, b) => a.q - b.q);
+    const hasLiveWrites = this.pendingLog.size > 0;
     this.logSuppressed = true;
     try {
-      for (const row of valid) {
+      for (const row of rows) {
         result.entries++;
         const key = row.c === 1 ? PENDING_CLEAR_KEY : row.id!;
-        if ((this.pendingLog.get(key) ?? -Infinity) < row.q) this.pendingLog.set(key, row.q);
-        if (this.pendingLog.get(key) === row.q) this.acknowledgedLog.set(key, row.q);
+        if ((this.pendingLog.get(key) ?? -Infinity) > row.q) continue;
+        this.pendingLog.set(key, row.q);
+        this.acknowledgedLog.set(key, row.q);
         if (row.q > this.seq) this.seq = row.q;
+        if ((this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
         if (row.c === 1) {
-          vector.clear();
+          if (hasLiveWrites) {
+            for (const [id] of vector.entries()) {
+              if ((this.pendingLog.get(id) ?? -Infinity) <= row.q) vector.remove(id);
+            }
+          } else {
+            vector.clear();
+          }
           result.cleared = true;
           continue;
         }
         const id = row.id!;
         if (row.t === 1) {
-          if (vector.has(id)) {
-            vector.remove(id);
-            result.removed++;
-          }
+          if (vector.has(id) || this.bucketOfId.has(id)) result.removed++;
+          // A capture receipt may survive without a checkpointed vector.
+          vector.remove(id);
+          // Even an absent ID needs a save to retire its pending tombstone.
+          vector.markRemoved(id);
           continue;
         }
         let embedding: Float32Array;
@@ -351,7 +407,7 @@ export class IndexPersistence {
     if (result.skipped > 0) {
       try { await this.markBackfillSince(null); } catch (err) { this.pauseRecovery(err); }
     }
-    if (result.added + result.removed > 0 || result.cleared) this.scheduleSave();
+    if (result.entries > 0) this.scheduleSave();
     return result;
   }
 
@@ -407,6 +463,23 @@ export class IndexPersistence {
     }
     const shortfall = loaded.expectedCount !== undefined && (loaded.vector?.size ?? 0) < loaded.expectedCount;
     const since = forceFull || loaded.state === "none" || shortfall || !Number.isFinite(Date.parse(loaded.savedAt ?? "")) ? null : loaded.savedAt;
+    // Read the pending log once. Remove forgotten IDs before validating the
+    // checkpoint width or exposing its entries to concurrent searches.
+    if (!this.recoveryReady) {
+      try {
+        this.pendingReplay = await this.readPendingLog();
+        for (const row of this.pendingReplay) {
+          this.seq = Math.max(this.seq, row.q);
+          if (row.t === 1) loaded.vector?.remove(row.id!);
+        }
+      } catch (err) {
+        loaded.vector = null;
+        this.pendingLogUnknown = true;
+        this.pendingLogError = errorMessage(err);
+        this.pauseRecovery(err);
+        return undefined;
+      }
+    }
     try {
       const fallback = loaded.backfillSince;
       if (fallback !== undefined && fallback !== null && (typeof fallback !== "string" || !Number.isFinite(Date.parse(fallback)))) {
@@ -489,7 +562,10 @@ export class IndexPersistence {
   }
 
   private logChange(id: string | null, entry: VectorEntry | null): void {
-    if (this.logSuppressed || !this.recoveryReady || this.recoveryError) return;
+    if (this.logSuppressed) return;
+    // An unreadable journal blocks checkpoints and global clears. Individual
+    // live writes can still update their own keys without replacing the index.
+    if (this.isRecoveryPaused() && (!this.pendingLogUnknown || id === null)) return;
     const key = id ?? PENDING_CLEAR_KEY;
     const q = this.nextSeq();
     let row: PendingVectorRow;
@@ -513,7 +589,7 @@ export class IndexPersistence {
       if (this.pendingLog.get(key) === q) this.acknowledgedLog.set(key, q);
     }).then(
       () => {
-        this.pendingLogError = null;
+        if (!this.pendingLogUnknown) this.pendingLogError = null;
       },
       (err) => {
         this.pendingLogError = errorMessage(err);
@@ -674,7 +750,21 @@ export class IndexPersistence {
 
   private async runSave(): Promise<void> {
     const vector = this.vector;
-    if (!vector || this.isRecoveryPaused()) return;
+    if (!vector) {
+      await this.flushPendingLog();
+      // Retry each failed ID once per flush, including the final shutdown save.
+      if (!this.failedOfflineRemovals.size) return;
+      for (const id of this.failedOfflineRemovals) this.removeWhileDisabled(id);
+      return this.flushPendingLog();
+    }
+    if (this.isRecoveryPaused()) {
+      if (!this.pendingLogUnknown) return;
+      await this.flushPendingLog();
+      for (const [id, q] of this.pendingLog) {
+        if (this.acknowledgedLog.get(id) !== q) this.logChange(id, vector.get(id) ?? null);
+      }
+      return this.flushPendingLog();
+    }
     if (!vector.pendingChanges && !this.needsRecoveryCheckpoint()) return;
     const hasVectorChanges = vector.pendingChanges > 0;
     const epoch = this.dirtyEpoch;

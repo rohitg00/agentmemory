@@ -9,21 +9,26 @@ The user wants to resume work. Optional cwd override: $ARGUMENTS
 
 ## Quick start
 
-```json
-memory_sessions { "project": "<current-project-id>", "limit": 20 }
+```text
+memory_sessions {"project":"app","limit":20}
 ```
 
-Pick the most recent session whose `cwd` matches this project, then:
-`memory_recall { "query": "<session top concepts>", "project": "<current-project-id>", "limit": 10 }`.
-When an agent is requested, pass the same `agentId` to both calls.
+Choose the most recent matching session by its `cwd` and project. With
+authorized personal REST access, inspect its observations first using
+`GET /agentmemory/observations?sessionId=<id>`. Encode the full session ID
+and preserve any requested `agentId` filter.
 
-Expected output:
+If exact lookup is unavailable, use a concept from the summary for partial
+evidence.
 
 ```text
-Resuming 7f3a9c2 "Auth refresh rework".
-Open question: should logout revoke all device tokens or just the current one?
-Next step: decide revoke scope, then update auth/logout.ts.
+memory_recall {"project":"app","query":"refresh rotation","targetLayer":"observation","limit":10}
 ```
+
+Keep the same project and agent filters. `memory_recall` has no session filter.
+Other sessions can fill the result limit. Use only hits with the chosen
+`sessionId` and disclose that the search cannot establish the session’s
+complete state, even if no hits remain.
 
 ## Why
 
@@ -42,14 +47,16 @@ gets mistaken for this one. Never invent observations for an empty session.
    OR `projectPath.startsWith(cwd + sep)`. Prefer `completed` over `abandoned`.
    No match: report that this project has no matching session and stop. Do not
    substitute a different project's session.
-3. If the session ended on an unanswered user-facing question, surface it FIRST.
-   Look in `summary` or recent `conversation` observations whose `narrative`
-   ends in `?`.
-4. Summarize: title/summary, key files, key decisions or errors, using
-   `memory_recall` on the top concepts, limit 10, preserving the chosen project
-   and agent scope. Check each result's session or
-   project provenance before including it; a query alone does not enforce scope.
-5. End with one concrete "next step?" pointer.
+3. Check the returned `summary`. Structured summaries can include `title`,
+   `narrative`, `keyDecisions`, `filesModified` and `concepts`. Some sessions
+   have only a short string or no summary. Use `title` or `firstPrompt` when
+   present to identify the task, without inferring its outcome.
+4. Surface a genuinely unresolved question first. Inspect later observations
+   from the exact session before treating a question as open. If you have
+   only partial recall, say which decisions you could not verify.
+5. Check current files and state before recommending a next step. A scheduled
+   workspace job requires its own claim and lease check. Never resume a job
+   from a personal session summary alone.
 
 ## Anti-patterns
 
@@ -64,11 +71,12 @@ a directory-boundary check that cannot cross sibling repos.
 - cwd override resolved to an absolute, normalized path.
 - Match used a directory-boundary check, not a raw prefix.
 - Unanswered question (if any) leads the response.
-- Empty session is reported plainly, with an offer to start fresh.
+- Empty sessions are reported plainly. Any proposed action is grounded in current state.
 
 ## See also
 
-- `recap`, `session-history`, `recall`: same session data, broader views.
+- `recap`, `session-history` and `recall` for broader views.
+- `agentmemory-workspaces` for a worker resuming a leased job.
 
 ## Troubleshooting
 

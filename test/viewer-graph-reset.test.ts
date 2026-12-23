@@ -209,6 +209,18 @@ describe("viewer graph reset boundaries", () => {
     expect(r.graph.requestSeq).toBe(0);
   });
 
+  it("treats an index warning without rows as unavailable and recovers on retry", async () => {
+    const r = rig();
+    const warning = "Graph index is unavailable.";
+    r.apiPost.mockResolvedValueOnce({ nodes: [], edges: [], truncated: true, warning });
+    await r.loadGraph();
+    expect(r.graph).toMatchObject({ loaded: true, queryError: warning, nodeMap: { old: oldNode } });
+    expect(r.route).not.toHaveBeenCalled();
+    r.apiPost.mockResolvedValueOnce({ nodes: [oldNode], edges: [], truncated: true, warning: "Partial results" });
+    await r.loadGraph();
+    expect(r.graph).toMatchObject({ queryError: null, warning: "Partial results", nodeMap: { old: oldNode } });
+  });
+
   it("clears stale selected data when a reload returns an empty graph without a reset event", async () => {
     const r = rig();
     const detail = deferred();

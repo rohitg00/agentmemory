@@ -812,12 +812,12 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
       expect(snap!.stats.nodesByType["function"]).toBeGreaterThan(0);
     });
 
-    it("graph-query reads indexed inventory independently of the viewer snapshot", async () => {
+    it("graph-query serves an unfiltered overview from the current ranked snapshot", async () => {
       await seed(20, 30);
       await sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
 
       const result = (await sdk.trigger("mem::graph-query", {})) as GraphQueryResult;
-      expect(result.fromSnapshot).toBe(false);
+      expect(result.fromSnapshot).toBe(true);
       expect(result.totalNodes).toBe(20);
       expect(result.totalEdges).toBe(30);
     });

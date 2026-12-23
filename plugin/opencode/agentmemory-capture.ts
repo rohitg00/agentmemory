@@ -3,9 +3,8 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-const API = process.env.AGENTMEMORY_URL || "http://localhost:3111";
 // OpenCode reports tool names in lowercase ("read", "edit", ...); matching is
 // case-insensitive at the call site so a future casing change cannot silently
 // kill file enrichment again.
@@ -14,34 +13,38 @@ const FILE_KEYS = ["filePath", "file_path", "path", "file", "pattern"];
 const MAX_STASHED_FILES = 20;
 
 const DEBUG = process.env.OPENCODE_AGENTMEMORY_DEBUG === "1";
-function usableSecret(value: unknown): string {
+function setting(value: unknown): string {
   const trimmed = typeof value === "string" ? value.trim() : "";
   if (!trimmed || (trimmed.startsWith("${") && trimmed.endsWith("}"))) return "";
   return trimmed;
 }
 
-function readAgentmemoryFile(name: string): string {
+function readAgentmemoryFile(name: string, path?: string): string {
   try {
-    return readFileSync(join(homedir(), ".agentmemory", name), "utf-8");
+    return readFileSync(path || join(homedir(), ".agentmemory", name), "utf-8");
   } catch {
     return "";
   }
 }
 
-function envFileSecret(): string {
-  let found = "";
-  for (const line of readAgentmemoryFile(".env").split("\n")) {
+// This plugin is installed as a single file. Read both settings from one snapshot.
+function fileSettings(): { url: string; secret: string } {
+  const found = { url: "", secret: "" };
+  if (process.env.AGENTMEMORY_CREDENTIAL_MODE === "explicit") return found;
+  for (const line of readAgentmemoryFile(".env", process.env.AGENTMEMORY_ENV_FILE).split("\n")) {
     const trimmed = line.trim();
     if (trimmed.startsWith("#")) continue;
     const eq = trimmed.indexOf("=");
     if (eq === -1) continue;
-    if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== "AGENTMEMORY_SECRET") continue;
+    const key = trimmed.slice(0, eq).replace(/^export\s+/, "").trim();
+    if (key !== "AGENTMEMORY_SECRET" && key !== "AGENTMEMORY_URL") continue;
     let value = trimmed.slice(eq + 1).trim();
     const quote = value[0];
     const close = quote === '"' || quote === "'" ? value.indexOf(quote, 1) : -1;
     if (close > 0) value = value.slice(1, close);
     else if (value.includes(" #")) value = value.slice(0, value.indexOf(" #"));
-    found = usableSecret(value);
+    if (key === "AGENTMEMORY_URL") found.url = setting(value);
+    else found.secret = setting(value);
   }
   return found;
 }
@@ -55,47 +58,107 @@ function isLoopbackUrl(url: string): boolean {
   }
 }
 
-function resolveSecret(url: string, explicit: string | undefined): string {
-  const configured = usableSecret(explicit);
-  if (configured) return configured;
-  if (!isLoopbackUrl(url)) return "";
-  return envFileSecret() || usableSecret(readAgentmemoryFile("secret"));
-}
-
 function secretTransportAllowed(url: string): boolean {
   try {
-    return new URL(url).protocol === "https:" || isLoopbackUrl(url);
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password && !/[?#\s]/.test(url) &&
+      (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackUrl(url)));
   } catch {
     return false;
   }
 }
 
-const SECRET = resolveSecret(API, process.env.AGENTMEMORY_SECRET);
-const TRANSPORT_REFUSED = Boolean(SECRET) && !secretTransportAllowed(API);
-if (TRANSPORT_REFUSED) {
-  let target = "AGENTMEMORY_URL";
-  try {
-    target = new URL(API).origin;
-  } catch {}
-  console.error(
-    `[agentmemory] Refusing to send AGENTMEMORY_SECRET over plain HTTP to ${target}. ` +
-      "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
-      "(for example an SSH tunnel to http://localhost:3111). Nothing will be sent.",
-  );
+// Standalone equivalent of managedDaemonSecret in src/secret-store.ts.
+function managedDaemonSecret(url: string): string {
+  const restPort = Number(/^http:\/\/127\.0\.0\.1:(\d+)\/*$/i.exec(url)?.[1]);
+  if (!restPort || restPort > 65535) return "";
+  const home = homedir();
+  const dirs = [join(home, ".agentmemory")];
+  // Only the CLI's standard --instance port identifies a named runtime directory.
+  const instance = (restPort - 3111) / 100;
+  if (Number.isInteger(instance) && instance >= 1 && instance <= 50) {
+    const { APPDATA, XDG_DATA_HOME } = process.env;
+    let root;
+    if (process.platform === "darwin") {
+      root = join(home, "Library", "Application Support", "agentmemory");
+    } else if (process.platform === "win32") {
+      root = APPDATA && (/^[A-Za-z]:[\\/]/.test(APPDATA) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(APPDATA))
+        ? join(APPDATA, "agentmemory") : dirs[0];
+    } else {
+      root = join(XDG_DATA_HOME && isAbsolute(XDG_DATA_HOME) ? XDG_DATA_HOME : join(home, ".local", "share"), "agentmemory");
+    }
+    dirs.push(join(root, `instance-${instance}`));
+  }
+  for (const dir of dirs) {
+    try {
+      const state = JSON.parse(readFileSync(join(dir, "engine-state.json"), "utf8"));
+      const { composePid } = state;
+      if (state.kind !== "compose" || state.restPort !== restPort || state.namespace !== `agentmemory-${restPort}` ||
+          !Number.isSafeInteger(composePid) || composePid <= 0) continue;
+      process.kill(composePid, 0);
+      return setting(readAgentmemoryFile("secret"));
+    } catch {
+      // Missing, unreadable or stale metadata cannot authorize this endpoint.
+    }
+  }
+  return "";
 }
 
-function authHeaders(): Record<string, string> {
+let warned = false;
+function endpoint() {
+  const host = setting(process.env.AGENTMEMORY_URL);
+  const file = fileSettings();
+  const url = (host || file.url || "http://localhost:3111").replace(/\/+$/, "");
+  const local = isLoopbackUrl(url);
+  if (!secretTransportAllowed(url) || (!host && !local)) {
+    if (!warned) {
+      warned = true;
+      let target = "AGENTMEMORY_URL";
+      try { target = new URL(url).origin; } catch {}
+      console.error(!host && !local
+        ? "[agentmemory] Only loopback URLs are discovered from the env file. Set a remote HTTPS URL explicitly in OpenCode."
+        : `[agentmemory] Refusing to send memory data or credentials over plain HTTP to ${target}. Use HTTPS or a loopback address.`);
+    }
+    return null;
+  }
+  const discovered = !host && new URL(url).href !== "http://localhost:3111/";
+  let secret = discovered ? file.secret || managedDaemonSecret(url) : setting(process.env.AGENTMEMORY_SECRET);
+  if (!discovered && !secret && local && process.env.AGENTMEMORY_CREDENTIAL_MODE !== "explicit") {
+    const matches = !file.url || (isLoopbackUrl(file.url) &&
+      new URL(file.url).href.replace(/\/+$/, "") === new URL(url).href.replace(/\/+$/, ""));
+    secret = (matches && file.secret) || setting(readAgentmemoryFile("secret"));
+  }
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (SECRET) headers["Authorization"] = `Bearer ${SECRET}`;
-  return headers;
+  if (secret) headers["Authorization"] = `Bearer ${secret}`;
+  return { url, headers };
 }
 
-async function post(path: string, body: Record<string, unknown>, timeoutMs = 5000): Promise<void> {
-  if (TRANSPORT_REFUSED) return;
+type Endpoint = NonNullable<ReturnType<typeof endpoint>>;
+const sessionWriters = new Map<string, Endpoint>();
+
+// New sessions pick up URL changes. Existing sessions keep their original
+// writer, refreshing credentials only while that same daemon is selected.
+function sessionWriter(sid: string) {
+  const current = endpoint();
+  if (!current) return null;
+  const owner = sessionWriters.get(sid);
+  if (owner && owner.url !== current.url) return owner;
+  sessionWriters.set(sid, current);
+  return current;
+}
+
+async function post(
+  path: string,
+  body: Record<string, unknown>,
+  target = typeof body.sessionId === "string" ? sessionWriter(body.sessionId) : null,
+  timeoutMs = 5000,
+) {
+  if (!target) return;
   try {
-    await fetch(`${API}/agentmemory${path}`, {
+    return await fetch(`${target.url}/agentmemory${path}`, {
       method: "POST",
-      headers: authHeaders(),
+      redirect: "error",
+      headers: target.headers,
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -104,20 +167,54 @@ async function post(path: string, body: Record<string, unknown>, timeoutMs = 500
   }
 }
 
-async function postJson(path: string, body: Record<string, unknown>): Promise<unknown | null> {
-  if (TRANSPORT_REFUSED) return null;
+type DaemonContext = { url: string; context: string };
+
+async function postJson(path: string, body: Record<string, unknown> & { sessionId: string }): Promise<DaemonContext | null> {
+  const registering = path === "/session/start";
+  const target = registering ? sessionWriter(body.sessionId) : endpoint();
+  if (!target) return null;
   try {
-    const res = await fetch(`${API}/agentmemory${path}`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(5000),
-    });
-    return res.ok ? await res.json() : null;
+    const res = await post(path, body, target);
+    if (!res?.ok) return null;
+    const data = await res.json() as { context?: unknown } | null;
+    if (!data) return null;
+    // A successful registration still owns its first event even if its context is stale.
+    if (target.url !== endpoint()?.url) return registering ? { url: target.url, context: "" } : null;
+    return { url: target.url, context: typeof data.context === "string" ? data.context : "" };
   } catch (e) {
     if (DEBUG) console.error(`[agentmemory] POST ${path} failed:`, (e as Error).message);
     return null;
   }
+}
+
+// After a plugin restart a deletion may be the first event for a saved session.
+// Verify the exact ID on the selected daemon without registering a new session.
+async function hasSavedSession(target: Endpoint, sessionId: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${target.url}/agentmemory/sessions?q=${encodeURIComponent(sessionId)}&limit=10`, {
+      redirect: "error",
+      headers: target.headers,
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return false;
+    const { sessions } = await response.json() as { sessions?: { id: string }[] };
+    return Array.isArray(sessions) && sessions.some(row => row.id === sessionId);
+  } catch {
+    return false;
+  }
+}
+
+async function endSession(sessionId: string) {
+  const registered = sessionWriters.has(sessionId);
+  const target = registered ? sessionWriter(sessionId) : endpoint();
+  if (!target) return;
+  if (!registered && (!await hasSavedSession(target, sessionId) || target.url !== endpoint()?.url)) return;
+  const res = await post("/session/end", { sessionId, final: true }, target);
+  if (!registered || !res?.ok) return;
+  const result = await res.json().catch(() => null) as { ended?: boolean } | null;
+  if (result?.ended !== true || target.url !== endpoint()?.url) return;
+  void post("/crystals/auto", { olderThanDays: 7 }, target, 30000);
+  void post("/consolidate-pipeline", { tier: "all", force: true }, target, 30000);
 }
 
 async function observe(
@@ -198,12 +295,31 @@ const stashedFiles = new Map<string, Set<string>>();
 const seenSubtaskIds = new Map<string, Set<string>>();
 const seenToolCallIds = new Map<string, Set<string>>();
 const contextInjectedSessions = new Set<string>();
+const initialContextUrls = new Map<string, string>();
 // cache the context returned by POST /session/start so the chat
 // system-transform hook can inject it without a second /context fetch.
 // Auto-injection now happens at session.created (immediately) AND at
 // the first prompt_submit (fallback for older OpenCode builds that
 // don't implement experimental.chat.system.transform).
-const startContextCache = new Map<string, string>();
+const startContextCache = new Map<string, DaemonContext>();
+
+async function sessionContext(sid: string, cached?: DaemonContext) {
+  if (cached && cached.url === endpoint()?.url) return cached;
+  return postJson("/context", { sessionId: sid, project: projectFor(sid).name });
+}
+
+function currentContext(result: DaemonContext | null) {
+  if (result?.context && result.url === endpoint()?.url) return result.context;
+}
+
+function fileContext(sid: string, files: string[]) {
+  return postJson("/enrich", {
+    sessionId: sid,
+    project: projectFor(sid).name || undefined,
+    files,
+    toolName: "enrich_inject",
+  });
+}
 
 function stashFor(sid: string): Set<string> {
   let s = stashedFiles.get(sid);
@@ -224,6 +340,8 @@ function toolCallSetFor(sid: string): Set<string> {
 }
 
 function pruneSessionMaps(sid: string): void {
+  sessionWriters.delete(sid);
+  initialContextUrls.delete(sid);
   stashedFiles.delete(sid);
   seenSubtaskIds.delete(sid);
   seenToolCallIds.delete(sid);
@@ -303,7 +421,9 @@ function extractErrorMessage(err: unknown): string {
 }
 
 const v1Hooks: Plugin = async (ctx) => {
-  defaultProjectCwd = ctx.worktree || ctx.project?.id || process.cwd();
+  // OpenCode can report "/" outside a repository and a commit hash as project.id.
+  defaultProjectCwd = [ctx.worktree, ctx.project?.worktree, ctx.directory, ctx.project?.id]
+    .find((path) => path && isAbsolute(path) && dirname(path) !== path) || process.cwd();
   defaultProjectName = resolveProjectName(defaultProjectCwd);
 
   return {
@@ -320,6 +440,7 @@ const v1Hooks: Plugin = async (ctx) => {
         seenSubtaskIds.delete(activeSessionId);
         seenToolCallIds.delete(activeSessionId);
         contextInjectedSessions.delete(activeSessionId);
+        initialContextUrls.delete(activeSessionId);
         // Snapshot the session id locally — `activeSessionId` is mutable
         // and another `session.created` event during the await could
         // rebind it, causing context to be cached against the wrong key.
@@ -349,9 +470,8 @@ const v1Hooks: Plugin = async (ctx) => {
         });
         // cache the context returned at session/start so the
         // chat.system.transform hook injects it without a second fetch.
-        const startCtx = (startResult as any)?.context;
-        if (typeof startCtx === "string" && startCtx.length > 0) {
-          startContextCache.set(sessionId, startCtx);
+        if (startResult?.context) {
+          startContextCache.set(sessionId, startResult);
         }
         if (pendingConfig) {
           await observe(sessionId, "config_loaded", pendingConfig);
@@ -419,9 +539,7 @@ const v1Hooks: Plugin = async (ctx) => {
           if (DEBUG) console.error("[agentmemory] session.deleted with no session ID");
           return;
         }
-        await post("/session/end", { sessionId: sid, final: true });
-        post("/crystals/auto", { olderThanDays: 7 }, 30000);
-        post("/consolidate-pipeline", { tier: "all", force: true }, 30000);
+        await endSession(sid);
         if (sid === activeSessionId) activeSessionId = null;
         pruneSessionMaps(sid);
         startContextCache.delete(sid);
@@ -751,39 +869,31 @@ const v1Hooks: Plugin = async (ctx) => {
       const sid = input.sessionID || activeSessionId;
       if (!sid) return;
 
+      if (!Array.isArray(output.system)) return;
       if (!contextInjectedSessions.has(sid)) {
-        if (!Array.isArray(output.system)) return;
         output.system.push(AGENTMEMORY_INSTRUCTIONS);
+        contextInjectedSessions.add(sid);
+      }
+      if (!initialContextUrls.has(sid) || initialContextUrls.get(sid) !== endpoint()?.url) {
         // prefer the context already fetched at session.created;
         // fall back to a fresh /context call if the cache missed (e.g.
         // session resumed across plugin reloads).
-        let ctx = startContextCache.get(sid);
-        if (typeof ctx !== "string" || ctx.length === 0) {
-          const result = await postJson("/context", {
-            sessionId: sid,
-            project: projectFor(sid).name,
-          });
-          ctx = (result as any)?.context;
-        } else {
-          startContextCache.delete(sid);
+        const cached = startContextCache.get(sid);
+        startContextCache.delete(sid);
+        const result = await sessionContext(sid, cached);
+        if (result && result.url === endpoint()?.url) {
+          if (result.context) output.system.push(result.context);
+          initialContextUrls.set(sid, result.url);
         }
-        if (typeof ctx === "string" && ctx.length > 0) {
-          output.system.push(ctx);
-        }
-        contextInjectedSessions.add(sid);
       }
 
       const stash = stashFor(sid);
       if (stash.size === 0) return;
       const files = [...stash].slice(0, 10);
 
-      const enrichResult = await postJson("/enrich", {
-        sessionId: sid,
-        files,
-        toolName: "enrich_inject",
-      });
+      const enrichResult = await fileContext(sid, files);
 
-      const enrichCtx = (enrichResult as any)?.context;
+      const enrichCtx = currentContext(enrichResult);
       if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
         if (Array.isArray(output.system)) {
           output.system.push(enrichCtx);
@@ -801,7 +911,7 @@ const v1Hooks: Plugin = async (ctx) => {
         sessionId: sid,
         project: projectFor(sid).name,
       });
-      const ctx = (result as any)?.context;
+      const ctx = currentContext(result);
       if (typeof ctx === "string" && ctx.length > 0) {
         if (Array.isArray(output.context)) {
           output.context.push(ctx);
@@ -875,7 +985,14 @@ async function v2Setup(ctx: any) {
   }
 
   const shellSessions = new Map<string, string>();
-  const turnContextCache = new Map<string, string>();
+  const turnContextCache = new Map<string, DaemonContext>();
+
+  async function turnContext(sid: string, cached?: DaemonContext) {
+    const result = await sessionContext(sid, cached ?? turnContextCache.get(sid));
+    if (result?.context) turnContextCache.set(sid, result);
+    else turnContextCache.delete(sid);
+    return result;
+  }
 
   function stashAdd(sid: string, paths: Iterable<string>): void {
     const stash = stashFor(sid);
@@ -1009,22 +1126,16 @@ async function v2Setup(ctx: any) {
       contextInjectedSessions.add(sid);
     }
 
-    let ctxText = startContextCache.get(sid) ?? turnContextCache.get(sid);
-    if (typeof ctxText !== "string" || ctxText.length === 0) {
-      const result = await postJson("/context", { sessionId: sid, project: projectFor(sid).name });
-      ctxText = (result as any)?.context;
-    }
-    if (typeof ctxText === "string" && ctxText.length > 0) {
-      turnContextCache.set(sid, ctxText);
-      startContextCache.delete(sid);
-      event.system.push({ type: "text", text: ctxText });
-    }
+    const cached = startContextCache.get(sid);
+    startContextCache.delete(sid);
+    const ctxText = currentContext(await turnContext(sid, cached));
+    if (ctxText) event.system.push({ type: "text", text: ctxText });
 
     const stash = stashFor(sid);
     if (stash.size === 0) return;
     const files = [...stash].slice(0, 10);
-    const enrichResult = await postJson("/enrich", { sessionId: sid, files, toolName: "enrich_inject" });
-    const enrichCtx = (enrichResult as any)?.context;
+    const enrichResult = await fileContext(sid, files);
+    const enrichCtx = currentContext(enrichResult);
     if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
       event.system.push({ type: "text", text: enrichCtx });
       for (const f of files) stash.delete(f);
@@ -1035,15 +1146,8 @@ async function v2Setup(ctx: any) {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
     if (!Array.isArray(event?.system)) return;
-    let ctxText = turnContextCache.get(sid);
-    if (typeof ctxText !== "string" || ctxText.length === 0) {
-      const result = await postJson("/context", { sessionId: sid, project: projectFor(sid).name });
-      ctxText = (result as any)?.context;
-      if (typeof ctxText === "string" && ctxText.length > 0) turnContextCache.set(sid, ctxText);
-    }
-    if (typeof ctxText === "string" && ctxText.length > 0) {
-      event.system.push({ type: "text", text: ctxText });
-    }
+    const ctxText = currentContext(await turnContext(sid));
+    if (ctxText) event.system.push({ type: "text", text: ctxText });
   });
 
   const controller = new AbortController();
@@ -1054,7 +1158,7 @@ async function v2Setup(ctx: any) {
     const eventSid = typeof data.sessionID === "string" && data.sessionID ? data.sessionID : null;
     const sid0 = eventSid || activeSessionId;
 
-    if (eventSid && !registeredSessions.has(eventSid)) {
+    if (eventSid && type !== "session.deleted" && !registeredSessions.has(eventSid)) {
       if (!activeSessionId) activeSessionId = eventSid;
       stashedFiles.set(sid0, new Set());
       seenSubtaskIds.delete(sid0);
@@ -1074,6 +1178,7 @@ async function v2Setup(ctx: any) {
       });
 
       if (startResult === null) {
+        sessionWriters.delete(eventSid);
         stashedFiles.delete(sid0);
         contextInjectedSessions.delete(sid0);
         if (activeSessionId === eventSid) activeSessionId = null;
@@ -1084,8 +1189,7 @@ async function v2Setup(ctx: any) {
       }
       registeredSessions.add(eventSid);
 
-      const startCtx = (startResult as any)?.context;
-      if (typeof startCtx === "string" && startCtx.length > 0) startContextCache.set(sid0, startCtx);
+      if (startResult.context) startContextCache.set(sid0, startResult);
       await observeV2(sid0, "session_started", {}, { id: "session_started" });
       if (pendingConfig) {
         await observeV2(sid0, "config_loaded", pendingConfig, { id: "config_loaded" });
@@ -1329,9 +1433,7 @@ async function v2Setup(ctx: any) {
       case "session.deleted": {
         const sid = (data.sessionID as string) || activeSessionId;
         if (!sid) return;
-        await post("/session/end", { sessionId: sid, final: true });
-        void post("/crystals/auto", { olderThanDays: 7 }, 30000);
-        void post("/consolidate-pipeline", { tier: "all", force: true }, 30000);
+        await endSession(sid);
         if (sid === activeSessionId) activeSessionId = null;
         registeredSessions.delete(sid);
         pruneSessionMaps(sid);
@@ -1371,6 +1473,7 @@ async function v2Setup(ctx: any) {
 
   return () => {
     controller.abort();
+    for (const sid of registeredSessions) sessionWriters.delete(sid);
     startContextCache.clear();
     contextInjectedSessions.clear();
   };

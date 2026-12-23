@@ -323,11 +323,11 @@ describe("Pi extension", () => {
     });
 
     it("reports a name that does not resolve", async () => {
-      vi.stubEnv("AGENTMEMORY_URL", "http://memory.example.invalid:3111/");
+      vi.stubEnv("AGENTMEMORY_URL", "https://memory.example.invalid:3111/");
       for (const code of ["ENOTFOUND", "EAI_AGAIN"]) {
         answers({ "/agentmemory/livez": failure(code) });
         const result = await memoryHealth();
-        expect(result.content[0].text).toBe("agentmemory name memory.example.invalid does not resolve (AGENTMEMORY_URL http://memory.example.invalid:3111).");
+        expect(result.content[0].text).toBe("agentmemory name memory.example.invalid does not resolve (AGENTMEMORY_URL https://memory.example.invalid:3111).");
         expect(result.details).toMatchObject({ ok: false, state: "dns-error", status: 0, path: "/agentmemory/livez" });
       }
     });

@@ -107,6 +107,15 @@ describe("slots — primitive", () => {
     expect(tooBig.error).toMatch(/exceed sizeLimit/);
   });
 
+  it("uses the validated content while a replacement waits for the slot lock", async () => {
+    const created = await handlers["mem::slot-create"]({ label: "inbox" });
+    expect(created.slot).toMatchObject({ sizeLimit: 2000 });
+    const input = { label: "inbox", content: "first" };
+    const replacing = handlers["mem::slot-replace"](input);
+    input.content = "later";
+    expect(await replacing).toMatchObject({ success: true, slot: { content: "first" }, size: 5 });
+  });
+
   it("replace refuses content above sizeLimit", async () => {
     await handlers["mem::slot-create"]({ label: "tiny", content: "", sizeLimit: 5 });
     const res = (await handlers["mem::slot-replace"]({ label: "tiny", content: "exceeds" })) as {

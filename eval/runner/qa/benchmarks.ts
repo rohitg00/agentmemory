@@ -164,7 +164,7 @@ export function longMemEval(options: LongMemEvalOptions): JudgedQaBenchmark {
     readerMaxTokens: options.cot ? 800 : 500,
     judgeMaxTokens: 10,
     ...(options.con ? {
-      contextSource: "reader-model reading notes on each retrieved session, ordered by session date",
+      contextSource: "reading notes for retrieved sessions, ordered by session date",
       noteMaxTokens: 500,
       note: (item: QaItem, context: RetrievedContext): BuiltPrompt => ({ id: "longmemeval-con-note",
         text: fill(LONGMEMEVAL_CON, [context.timestamp ?? "", pythonJsonDumps(sessionTurns(context)), item.timestamp ?? "", item.question]) }),

@@ -1,5 +1,5 @@
 {
-  "version": "0.9.35",
+  "version": "0.9.40",
   "facts": {
     "mcpTools": [
       "54"
@@ -11,28 +11,34 @@
       "7"
     ],
     "restEndpoints": [
-      "148"
+      "149"
     ],
     "skills": [
-      "17"
+      "18"
     ],
     "hooks": [
       "12"
     ],
     "tests": [
-      "5700+"
+      "7500+"
     ],
     "functions": [
-      "325"
+      "329"
     ],
     "sourceFiles": [
-      "267"
+      "308"
     ],
     "loc": [
-      "65000"
+      "76000"
     ],
     "kvScopes": [
-      "67"
+      "70"
+    ],
+    "defaultTools": [
+      "48"
+    ],
+    "workspaceTools": [
+      "14"
     ]
   },
   "engineVersion": "0.25.1"

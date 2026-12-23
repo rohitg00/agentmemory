@@ -26,6 +26,7 @@ export interface ChatResult {
 
 export interface ChatClient {
   endpoint: string;
+  batchMode?: string;
   complete(request: ChatRequest): Promise<ChatResult>;
 }
 

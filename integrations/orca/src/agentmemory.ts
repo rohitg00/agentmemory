@@ -7,7 +7,7 @@ import type { MemoryItem } from './protocol'
 export const DEFAULT_URL = 'http://localhost:3111'
 export const DEFAULT_VIEWER_URL = 'http://localhost:3113'
 
-export type Reply = { status: number; body: unknown }
+export type Reply = { status: number; body: unknown; refusal?: 'credentials' | 'transport' }
 
 function usableSecret(value: unknown): string {
   const trimmed = typeof value === 'string' ? value.trim() : ''
@@ -61,6 +61,14 @@ export function normalizeUrl(value: unknown, fallback: string): string {
   }
 }
 
+// A server started with default settings listens on 127.0.0.1 only, so `[::1]` and 127.0.0.2 miss it.
+const DEFAULT_SERVER_URLS = ['http://localhost:3111/', 'http://127.0.0.1:3111/']
+
+/** Whether a server started with default settings answers at `url`. */
+export function isDefaultServer(url: string): boolean {
+  return isLoopbackUrl(url) && DEFAULT_SERVER_URLS.includes(new URL(url).href)
+}
+
 export function resolveSecret(url: string): string {
   const configured = usableSecret(process.env.AGENTMEMORY_SECRET)
   if (configured) return configured
@@ -68,12 +76,13 @@ export function resolveSecret(url: string): string {
   return envFileSecret() || usableSecret(readAgentmemoryFile('secret'))
 }
 
-export function secretAllowed(url: string, secret: string): boolean {
-  if (!secret) return true
+function transportRefusal(url: string): Reply['refusal'] {
   try {
-    return new URL(url).protocol === 'https:' || isLoopbackUrl(url)
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopbackUrl(url))) return 'transport'
+    if (parsed.username || parsed.password) return 'credentials'
   } catch {
-    return false
+    return 'transport'
   }
 }
 
@@ -82,8 +91,9 @@ export async function callServer(
   path: string,
   options: { method?: 'GET' | 'POST'; body?: unknown; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<Reply> {
+  const refusal = transportRefusal(url)
+  if (refusal) return { status: -1, body: null, refusal }
   const secret = resolveSecret(url)
-  if (!secretAllowed(url, secret)) return { status: -1, body: null }
   const signals = [AbortSignal.timeout(options.timeoutMs ?? 4000)]
   if (options.signal) signals.push(options.signal)
   try {
@@ -104,8 +114,9 @@ export async function callServer(
 }
 
 export function failureText(reply: Reply): string {
-  if (reply.status === -1) return 'Refusing to send the agentmemory secret over plain HTTP to a remote host. Use HTTPS or a loopback address.'
-  if (reply.status === 0) return 'agentmemory is not running at this URL. Start it with: npx @agentmemory/agentmemory'
+  if (reply.refusal === 'credentials') return 'The server URL contains embedded credentials. Remove the username and password from the URL and set AGENTMEMORY_SECRET instead.'
+  if (reply.status === -1) return 'Refusing to send memory data over plain HTTP to a remote host. Use HTTPS or a loopback address.'
+  if (reply.status === 0) return 'agentmemory is not running at this URL. Start it with: npx -y @agentmemory/agentmemory@latest'
   if (reply.status === 401 || reply.status === 403) return 'agentmemory rejected the request. Check AGENTMEMORY_SECRET or ~/.agentmemory/.env.'
   const error = (reply.body as { error?: unknown } | null)?.error
   return typeof error === 'string' && error ? error : `agentmemory answered ${reply.status}.`
@@ -195,9 +206,12 @@ export function memoryItem(value: unknown): MemoryItem | null {
   const memory = (value ?? null) as Record<string, unknown> | null
   if (!memory || !text(memory.id)) return null
   const content = text(memory.content)
+  const firstLine = content.split('\n')[0] ?? ''
+  const title = text(memory.title)
   return {
     id: text(memory.id),
-    title: text(memory.title) || content.split('\n')[0]?.slice(0, 80) || 'Untitled',
+    // The server cuts a title taken from the text mid-word; the whole line lets Orca add the ellipsis.
+    title: (firstLine.startsWith(title) ? firstLine.slice(0, 200) : title) || 'Untitled',
     type: text(memory.type) || 'memory',
     text: content,
     files: files(memory.files),

@@ -1,5 +1,4 @@
-import { Fragment } from "react";
-import { DocPage, Prose } from "./Doc";
+import { Article, DocPage } from "./Doc";
 import type { Segment, TrustPage } from "@/lib/trust-pages";
 
 function renderSegment(segment: Segment, key: number) {
@@ -17,17 +16,21 @@ function renderSegment(segment: Segment, key: number) {
 
 export function TrustPageView({ page, eyebrow }: { page: TrustPage; eyebrow: string }) {
   return (
-    <DocPage eyebrow={eyebrow} title={page.title} lede={page.lede}>
-      <Prose>
-        {page.sections.map((section) => (
-          <Fragment key={section.heading}>
-            <h2>{section.heading}</h2>
-            {section.paragraphs.map((paragraph, i) => (
-              <p key={i}>{paragraph.map(renderSegment)}</p>
-            ))}
-          </Fragment>
-        ))}
-      </Prose>
+    <DocPage
+      eyebrow="Project"
+      illustration={eyebrow === "About" ? "stack" : "contact"}
+      title={page.title}
+      lede={page.lede}
+      actions={eyebrow === "About" ? <a href="/contact">Contact maintainers <span aria-hidden>→</span></a> : <a href="/security">Security policy <span aria-hidden>→</span></a>}
+    >
+      <Article>
+        {page.sections.flatMap((section) => [
+          <h2 key={section.heading}>{section.heading}</h2>,
+          ...section.paragraphs.map((paragraph, i) => (
+            <p key={`${section.heading}-${i}`}>{paragraph.map(renderSegment)}</p>
+          )),
+        ])}
+      </Article>
     </DocPage>
   );
 }

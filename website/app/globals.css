@@ -1,21 +1,22 @@
 :root {
-  --bg: #fafafa;
+  --bg: #faf9f6;
+  --header-height: 69px;
   --surface: #ffffff;
-  --sunk: #f2f2f2;
-  --ink: #0a0a0a;
-  --ink-2: #3a3a3a;
-  --muted: #6b6b6b;
+  --sunk: #f3f2ee;
+  --ink: #20201e;
+  --ink-2: #474743;
+  --muted: #676762;
   --faint: #a3a3a3;
-  --line: #e6e6e6;
-  --line-2: #d0d0d0;
-  --invert-bg: #0a0a0a;
-  --invert-ink: #fafafa;
+  --line: #e7e5df;
+  --line-2: #d9d7d1;
+  --invert-bg: #20201e;
+  --invert-ink: #faf9f6;
   --dot: rgba(10, 10, 10, 0.16);
-  --dot-on: #0a0a0a;
+  --dot-on: #20201e;
   --shadow: 0 1px 0 rgba(0, 0, 0, 0.04), 0 8px 24px -12px rgba(0, 0, 0, 0.12);
   --accent: #ff7a17;
   --accent-strong: #e26a0f;
-  --accent-ink: #b8520a;
+  --accent-ink: #ac4708;
   --accent-soft: rgba(255, 122, 23, 0.12);
 
   --t-12: 0.75rem;
@@ -25,7 +26,7 @@
   --t-25: 1.5625rem;
   --t-31: clamp(1.5rem, 1.2rem + 1.2vw, 1.953rem);
   --t-39: clamp(1.75rem, 1.3rem + 1.9vw, 2.441rem);
-  --t-49: clamp(2rem, 1.3rem + 2.9vw, 3.052rem);
+  --t-lead: clamp(1rem, .82rem + .4vw, 1.125rem);
   --t-76: clamp(2.5rem, 1.2rem + 5.4vw, 4.768rem);
 
   --lh-tight: 1.04;
@@ -63,19 +64,19 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0a0a0a;
-    --surface: #111111;
-    --sunk: #161616;
-    --ink: #f2f2f2;
-    --ink-2: #c8c8c8;
-    --muted: #8f8f8f;
+    --bg: #181917;
+    --surface: #1f201f;
+    --sunk: #272825;
+    --ink: #eeede8;
+    --ink-2: #cdccc6;
+    --muted: #acaca6;
     --faint: #5c5c5c;
-    --line: #222222;
-    --line-2: #333333;
-    --invert-bg: #f2f2f2;
-    --invert-ink: #0a0a0a;
+    --line: #353632;
+    --line-2: #464742;
+    --invert-bg: #eeede8;
+    --invert-ink: #181917;
     --dot: rgba(242, 242, 242, 0.16);
-    --dot-on: #f2f2f2;
+    --dot-on: #eeede8;
     --shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
     --accent-ink: #ff8f5e;
     --accent-soft: rgba(255, 122, 23, 0.16);
@@ -84,19 +85,19 @@
 }
 
 :root[data-theme="dark"] {
-  --bg: #0a0a0a;
-  --surface: #111111;
-  --sunk: #161616;
-  --ink: #f2f2f2;
-  --ink-2: #c8c8c8;
-  --muted: #8f8f8f;
+  --bg: #181917;
+  --surface: #1f201f;
+  --sunk: #272825;
+  --ink: #eeede8;
+  --ink-2: #cdccc6;
+  --muted: #acaca6;
   --faint: #5c5c5c;
-  --line: #222222;
-  --line-2: #333333;
-  --invert-bg: #f2f2f2;
-  --invert-ink: #0a0a0a;
+  --line: #353632;
+  --line-2: #464742;
+  --invert-bg: #eeede8;
+  --invert-ink: #181917;
   --dot: rgba(242, 242, 242, 0.16);
-  --dot-on: #f2f2f2;
+  --dot-on: #eeede8;
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.03), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
   --accent-ink: #ff8f5e;
   --accent-soft: rgba(255, 122, 23, 0.16);
@@ -109,10 +110,14 @@
   box-sizing: border-box;
 }
 
+@media (max-width: 1020px) {
+  :root { --header-height: 63px; }
+}
+
 html {
   font-size: clamp(100%, 0.5rem + 0.5vw, 118.75%);
   -webkit-text-size-adjust: 100%;
-  scroll-padding-top: 72px;
+  scroll-padding-top: calc(var(--header-height) + 6px);
 }
 
 body {
@@ -140,6 +145,13 @@ h4 {
   text-wrap: balance;
 }
 
+h1 {
+  font-size: clamp(2.25rem, 4.3vw, 4.25rem);
+  letter-spacing: -.045em;
+  line-height: 1.06;
+  overflow-wrap: anywhere;
+}
+
 p {
   margin: 0;
   text-wrap: pretty;
@@ -150,9 +162,15 @@ a {
   text-decoration: none;
 }
 
+input,
+select,
+textarea,
 button {
   font: inherit;
   color: inherit;
+}
+
+button {
   background: none;
   border: 0;
   padding: 0;
@@ -225,24 +243,25 @@ video {
   display: grid;
   gap: var(--s-4);
   max-width: 48rem;
-  margin-bottom: var(--s-7);
+  margin-bottom: var(--s-6);
 }
 
+.section-title,
 .section-head h2 {
-  font-size: var(--t-49);
+  font-size: var(--t-39);
   letter-spacing: var(--track-display);
-  line-height: 1.08;
+  line-height: 1.1;
 }
 
 .section-head p {
-  font-size: var(--t-20);
+  font-size: var(--t-lead);
   line-height: 1.5;
   color: var(--muted);
   max-width: 640px;
 }
 
 @media (min-width: 1000px) {
-  .section-head {
+  .section-head:has(> p) {
     max-width: none;
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
     column-gap: var(--s-8);
@@ -410,12 +429,8 @@ video {
 }
 
 @media (max-width: 720px) {
-  .section-head {
-    margin-bottom: var(--s-6);
-  }
-  .section-head p {
-    font-size: var(--t-16);
-  }
+  h1 { font-size: clamp(1.75rem, 8.6vw, 2.25rem); }
+  .section-head { gap: var(--s-3); margin-bottom: var(--s-5); }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,5 @@
-import { CLI_BIN, CONTACT_URL, MAINTAINER, NPM_PACKAGE, NPM_URL, REPO_URL, SITE_URL } from "./site";
-import { POSTS, RESEARCH_DESCRIPTION, postAuthor, postUrl, type Post } from "./research";
+import { CLI_BIN, CONTACT_URL, MAINTAINER, NPM_PACKAGE, NPM_URL, REPO_URL, SITE_ICON, SITE_URL } from "./site";
+import { POSTS, RESEARCH_DESCRIPTION, categoryLabel, postAuthor, postUrl, type Post } from "./research";
 
 export const KEYWORDS = [
   "agentmemory",
@@ -7,9 +7,14 @@ export const KEYWORDS = [
   "persistent memory for AI coding agents",
   "AI coding agent memory",
   "MCP memory server",
+  "AI agent memory benchmarks",
+  "multi-hop retrieval",
+  "HotpotQA evidence coverage",
+  "LoCoMo conversation recall",
   "Claude Code memory",
   "Codex CLI memory",
-  "Cursor memory",
+  "Grok Build memory",
+  "Antigravity CLI memory",
   "local-first memory",
   "long-term memory for LLM agents",
 ];
@@ -27,7 +32,7 @@ export function homeJsonLd(version: string, description: string) {
         "@id": ORG_ID,
         name: "agentmemory",
         url: SITE_URL,
-        logo: `${SITE_URL}/logo.svg`,
+        logo: `${SITE_URL}${SITE_ICON}`,
         sameAs,
         contactPoint: {
           "@type": "ContactPoint",
@@ -94,6 +99,11 @@ function blogPosting(post: Post) {
     headline: post.title,
     description: post.dek,
     datePublished: post.date,
+    articleSection: post.categories.map(categoryLabel),
+    isPartOf: { "@id": `${SITE_URL}/research#blog` },
+    isAccessibleForFree: true,
+    encoding: { "@type": "MediaObject", encodingFormat: "text/markdown", contentUrl: postUrl(post) + ".md" },
+    citation: post.references.map(r => new URL(r.href, SITE_URL).href),
     url,
     mainEntityOfPage: url,
     inLanguage: "en",

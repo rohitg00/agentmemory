@@ -2,6 +2,8 @@
 
 LLM compression is optional. With `AGENTMEMORY_AUTO_COMPRESS=true`, capture first stores a searchable synthetic observation with privacy-filtered source. If no usable source remains, capture skips model compression and does not mark the observation pending. A provider error, invalid response or interrupted worker leaves that observation available for search and records a pending or failed compression state. Capture acknowledgement means the observation was stored; it does not mean model compression succeeded.
 
+Live capture runs at most four model calls at once and queues the rest. Set `AGENTMEMORY_COMPRESS_CONCURRENCY` from 1 to 64 to match your provider; use 1 or 2 for a self-hosted model. The timeout of a call starts when the call starts. A call that passes its timeout keeps its place until the provider request ends. Up to 1,000 observations can wait. Past that, an observation keeps its synthetic text and stays pending for a retry.
+
 Inspect a session before retrying:
 
 ```sh

@@ -1,4 +1,5 @@
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
+import { isDefaultServer } from './agentmemory'
 import * as main from './worker'
 
 type Call = { url: string; method: string; auth: string | null; body: unknown }
@@ -48,7 +49,9 @@ function host(
       },
       'terminal.sendText': { accepted: true },
       'editor.open': { opened: true },
-      'statusBar.update': {}
+      'statusBar.update': {},
+      'terminal.create': { terminalId: 't9' },
+      'terminal.focus': { focused: true }
     }
   })
 }
@@ -195,7 +198,9 @@ test('explains an offline server and a rejected secret', async () => {
   const server = fakeServer(() => reply)
   try {
     const worker = await mountWorker(main, { host: host() })
-    assert.equal((await worker.request('memory.status')).state, 'unreachable')
+    const down = await worker.request('memory.status')
+    assert.equal(down.state, 'unreachable')
+    assert.equal(down.state === 'unreachable' && down.startable, true)
     reply = { status: 401, body: { error: 'unauthorized' } }
     assert.equal((await worker.request('memory.status')).state, 'unauthorized')
     const search = await worker.request('memory.search', { query: 'x', scope: 'all' })
@@ -206,16 +211,81 @@ test('explains an offline server and a rejected secret', async () => {
   }
 })
 
-test('never sends the secret to a remote host over plain HTTP', async () => {
-  const server = fakeServer(() => ({ status: 200, body: {} }))
+test('starts the server in a terminal of the focused workspace, only at the default address', async () => {
+  const server = fakeServer(() => 'down')
   try {
-    const worker = await mountWorker(main, { host: host({ url: 'http://memory.example.com:3111/' }) })
+    const local = host()
+    const worker = await mountWorker(main, { host: local })
+    assert.deepEqual(await worker.request('memory.startServer'), { ok: true, message: null })
+    assert.deepEqual(
+      local.calls.filter((call) => call.method.startsWith('terminal.')).map((call) => [call.method, call.params]),
+      [
+        ['terminal.create', { workspaceId: 'w1', title: 'agentmemory', command: 'npx -y @agentmemory/agentmemory@latest' }],
+        ['terminal.focus', { terminalId: 't9' }]
+      ]
+    )
+    await worker.deactivate()
+
+    for (const url of ['http://localhost:4111', 'https://localhost:3111', 'https://memory.example.com']) {
+      const elsewhere = host({ url })
+      const other = await mountWorker(main, { host: elsewhere })
+      const status = await other.request('memory.status')
+      assert.equal(status.state === 'unreachable' && status.startable, false)
+      assert.equal((await other.request('memory.startServer')).ok, false)
+      assert.equal(elsewhere.calls.some((call) => call.method === 'terminal.create'), false)
+      await other.deactivate()
+    }
+  } finally {
+    server.restore()
+  }
+})
+
+test('recognizes only the addresses a default server answers on', () => {
+  for (const url of ['http://localhost:3111', 'HTTP://LOCALHOST:3111', 'http://127.0.0.1:3111']) assert.equal(isDefaultServer(url), true, url)
+  for (const url of ['http://[::1]:3111', 'http://127.0.0.2:3111', 'http://localhost:3111/base', 'HTTPS://localhost:3111', 'http://localhost:4111', 'not a url']) {
+    assert.equal(isDefaultServer(url), false, url)
+  }
+})
+
+test('calls the Orca CLI by its name on each platform', () => {
+  assert.equal(main.orcaCommand('linux'), 'orca-ide')
+  assert.equal(main.orcaCommand('darwin'), 'orca')
+  assert.equal(main.orcaCommand('win32'), 'orca')
+})
+
+test('refuses embedded credentials without echoing them in the panel', async () => {
+  const server = fakeServer(healthy)
+  try {
+    const worker = await mountWorker(main, { host: host({ url: 'https://fixture-user@memory.example.com' }) })
     const status = await worker.request('memory.status')
     assert.equal(status.state, 'refused')
-    assert.equal(status.url, 'http://memory.example.com:3111')
+    assert.match(status.message, /embedded credentials.*Remove the username and password.*AGENTMEMORY_SECRET/)
+    assert.equal(/plain HTTP/.test(status.message), false)
+    assert.equal(JSON.stringify(status).includes('fixture-user'), false)
     assert.equal(server.calls.length, 0)
     await worker.deactivate()
   } finally {
+    server.restore()
+  }
+})
+
+test('refuses remote HTTP with and without credentials', async () => {
+  const oldSecret = process.env.AGENTMEMORY_SECRET
+  const server = fakeServer(() => ({ status: 200, body: {} }))
+  try {
+    for (const secret of ['test-secret', '']) {
+      process.env.AGENTMEMORY_SECRET = secret
+      const worker = await mountWorker(main, { host: host({ url: 'http://memory.example.com:3111/' }) })
+      const status = await worker.request('memory.status')
+      assert.equal(status.state, 'refused')
+      assert.equal(status.message, 'Refusing to send memory data over plain HTTP to a remote host. Use HTTPS or a loopback address.')
+      assert.equal(status.url, 'http://memory.example.com:3111')
+      assert.equal(server.calls.length, 0)
+      await worker.deactivate()
+    }
+  } finally {
+    if (oldSecret === undefined) delete process.env.AGENTMEMORY_SECRET
+    else process.env.AGENTMEMORY_SECRET = oldSecret
     server.restore()
   }
 })

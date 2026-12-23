@@ -77,6 +77,19 @@ describe("probeWorkerConnection", () => {
     }
   });
 
+  it("prefers a direct response and reports a redirect when neither route answers directly", async () => {
+    for (const [livez, health, expected] of [
+      [307, 200, "connected"],
+      [200, 308, "connected"],
+      [302, 401, "connected"],
+      [404, 301, "redirected"],
+      [307, 307, "redirected"],
+    ] as const) {
+      const fetchImpl = fakeFetch({ "/agentmemory/livez": livez, "/agentmemory/health": health });
+      expect(await probeWorkerConnection(base, { fetchImpl }), `livez ${livez}, health ${health}`).toBe(expected);
+    }
+  });
+
   it("reports unreachable when nothing answers", async () => {
     const fetchImpl = fakeFetch({});
     expect(await probeWorkerConnection(base, { timeoutMs: 500, fetchImpl })).toBe("unreachable");

@@ -2,8 +2,10 @@
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { truncateText } from "./_capture-filter.js";
+import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
 
 function isSdkChildContext(payload: unknown): boolean {
@@ -27,9 +29,6 @@ type TranscriptLine = {
 };
 
 type TranscriptPrompt = { prompt: string; promptId?: string; fullText?: string; truncated?: boolean; timestamp?: string };
-
-const HARNESS_TEXT =
-  /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
 
 function isUserTurn(msg: TranscriptLine): boolean {
   if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
@@ -171,11 +170,11 @@ async function main() {
   if (data.hook_event_name === "SessionEnd" && (await handOff(input))) return;
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const cwd = hookCwd(data) || process.cwd();
+  const project = resolveProject(cwd);
 
   const transcriptPrompts = await extractTranscriptPrompts(data);
   if (transcriptPrompts.length > 0) {
-    const cwd = hookCwd(data) || process.cwd();
-    const project = resolveProject(cwd);
     const timestamp = new Date().toISOString();
     await Promise.allSettled(
       transcriptPrompts.map(({ prompt, promptId, fullText, truncated, timestamp: at }, index) =>
@@ -198,14 +197,16 @@ async function main() {
   }
 
   fetch(`${REST_URL}/agentmemory/session/end`, {
+    redirect: "error",
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({ sessionId, final: true }),
+    body: JSON.stringify({ sessionId, project, agentId: hookAgentId(), final: true }),
     signal: AbortSignal.timeout(30000),
   }).catch(() => {});
 
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
       signal: AbortSignal.timeout(30000),

@@ -1,10 +1,17 @@
 import "server-only";
+import { cache } from "react";
+import { githubStats } from "./github-stats.mjs";
 import generated from "./generated-meta.json" with { type: "json" };
 import { REPO } from "./site";
 
 export interface ProjectMeta {
   version: string;
+  published: string;
   mcpTools: number;
+  defaultTools: number;
+  coreTools: number;
+  workspaceTools: number;
+  skills: number;
   hooks: number;
   restEndpoints: number;
   testCases: string;
@@ -28,19 +35,14 @@ const NPM_FIRST_DAY = "2026-04-01";
 const NPM_RANGE_DAYS = 540;
 const DAY_MS = 86_400_000;
 
-async function liveFetch(url: string, headers: Record<string, string> = {}): Promise<Response> {
+async function liveFetch(url: string): Promise<Response> {
   const res = await fetch(url, {
-    headers: { "user-agent": "agentmemory-website", ...headers },
+    headers: { "user-agent": "agentmemory-website" },
     next: { revalidate: LIVE_STATS_REVALIDATE_SECONDS },
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) throw new Error(`${url} ${res.status}`);
   return res;
-}
-
-function lastPage(link: string | null): number | undefined {
-  const m = link?.match(/[?&]page=(\d+)>;\s*rel="last"/);
-  return m ? Number(m[1]) : undefined;
 }
 
 async function npmAllTime(): Promise<number> {
@@ -61,24 +63,28 @@ async function npmAllTime(): Promise<number> {
   return counts.reduce((sum, n) => sum + n, 0);
 }
 
-export async function getLiveProjectMeta(): Promise<ProjectMeta> {
+// Main carries the next version before npm serves it, so the site names the one people can install.
+export const publishedVersion = cache(async (): Promise<string> => {
+  try {
+    const latest = (await (await liveFetch(`https://registry.npmjs.org/${NPM_PACKAGES[0]}/latest`)).json()) as { version: string };
+    return latest.version;
+  } catch {
+    return getProjectMeta().published;
+  }
+});
+
+export const getLiveProjectMeta = cache(async (): Promise<ProjectMeta> => {
   const base = getProjectMeta();
-  const gh: Record<string, string> = { accept: "application/vnd.github+json" };
-  if (process.env.GITHUB_TOKEN) gh.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const [stars, contributors, npm] = await Promise.allSettled([
-    liveFetch(`https://api.github.com/repos/${REPO}`, gh).then(async (res) => ((await res.json()) as { stargazers_count?: number }).stargazers_count),
-    liveFetch(`https://api.github.com/repos/${REPO}/contributors?per_page=1&anon=false`, gh).then((res) => lastPage(res.headers.get("link"))),
-    npmAllTime(),
+  const [github, downloads] = await Promise.all([
+    githubStats(REPO, process.env.GITHUB_TOKEN),
+    npmAllTime().catch(() => base.npmAllTime),
   ]);
-  const pick = (result: PromiseSettledResult<number | undefined>, fallback: number) =>
-    result.status === "fulfilled" && Number.isFinite(result.value) && (result.value ?? 0) > 0 ? (result.value as number) : fallback;
   return {
     ...base,
-    stars: pick(stars, base.stars),
-    contributors: pick(contributors, base.contributors),
-    npmAllTime: Math.max(pick(npm, base.npmAllTime), base.npmAllTime),
+    ...github,
+    npmAllTime: Number.isSafeInteger(downloads) ? Math.max(downloads, base.npmAllTime) : base.npmAllTime,
   };
-}
+});
 
 export function compact(n: number): string {
   if (n >= 1000) {

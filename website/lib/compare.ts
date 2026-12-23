@@ -1,417 +1,743 @@
-import { AGENTS, REPO_URL, src } from "@/lib/site";
-import { EVALUATION, percent } from "@/lib/bench";
+import { REPO_URL } from "@/lib/site";
+import { BUYING_GUIDES_CHECKED_ON } from "./buying-guides";
 
-export const CHECKED_ON = "2026-10-28";
+export const CHECKED_ON = "2026-12-12";
 
-export type RowKey =
-  | "what"
-  | "license"
-  | "deployment"
-  | "storage"
-  | "capture"
-  | "integrations"
-  | "retrieval"
-  | "benchmarks"
-  | "pricing";
-
-export const ROWS: { key: RowKey; label: string }[] = [
-  { key: "what", label: "What it is" },
-  { key: "license", label: "License" },
-  { key: "deployment", label: "Where it runs" },
-  { key: "storage", label: "What it needs" },
-  { key: "capture", label: "How memory is captured" },
-  { key: "integrations", label: "Agent integrations" },
+export const ROWS = [
+  { key: "deployment", label: "Deployment" },
+  { key: "capture", label: "Capture" },
   { key: "retrieval", label: "Retrieval" },
-  { key: "benchmarks", label: "Published benchmarks" },
-  { key: "pricing", label: "Pricing" },
-];
+  { key: "storage", label: "Storage" },
+  { key: "integrations", label: "Integrations" },
+  { key: "license", label: "License" },
+] as const;
 
-export interface Fact {
-  value: string;
-  src?: string;
-}
-
-export interface Competitor {
-  slug: string;
+export type RowKey = (typeof ROWS)[number]["key"];
+export type Fact = { value: string; src: string };
+export type Tool = {
   name: string;
-  tagline: string;
-  links: { home: string; docs: string; github?: string };
+  focus: string;
   rows: Record<RowKey, Fact>;
-  summary: string;
-  differ: string[];
-  chooseThem: string[];
-  chooseUs: string[];
-  moving?: string[];
+};
+
+export const CATEGORIES = ["Memory services", "Developer tools", "Frameworks", "Platforms"] as const;
+
+export interface Competitor extends Tool {
+  category: typeof CATEGORIES[number];
+  aliases?: string[];
+  slug: string;
+  docs: string;
+  checkedOn?: string;
+  scenario: string;
+  chooseUs: string;
+  chooseThem: string;
 }
 
-const README = `${REPO_URL}#readme`;
-export const AGENTMEMORY: Record<RowKey, Fact> = {
-  what: { value: "Shared memory for existing coding agents.", src: README },
-  license: { value: "Apache-2.0", src: `${REPO_URL}/blob/main/LICENSE` },
-  deployment: { value: "Local service; REST and viewer bind to loopback by default.", src: README },
-  storage: { value: "CLI-installed runtime with file-backed state; no separate database service required by default.", src: README },
-  capture: { value: "Automatic capture on supported integrations; explicit MCP and REST writes.", src: README },
-  integrations: { value: `${AGENTS.length} listed agents through native plugins, MCP or REST. Capabilities vary by host.`, src: `${REPO_URL}#works-with-every-agent` },
-  retrieval: { value: "Keyless BM25; optional vectors and graph. Scoped recall, context budgets and source expansion.", src: src.recall },
-  benchmarks: { value: `BM25 component strict recall-all@5: ${percent(EVALUATION.longmemeval.byAdapter["agentmemory-bm25-component"].recallAll)} on 470 answerable LongMemEval-S questions. No reader or daemon.`, src: src.longmemeval },
-  pricing: { value: "No license fee. You operate the runtime; optional hosted providers bill their usage.", src: README },
+const project = REPO_URL + "#readme";
+const mem0 = "https://docs.mem0.ai/open-source/overview";
+const supermemory = "https://supermemory.ai/docs/self-hosting/overview";
+const hindsight = "https://github.com/hindsightai/hindsight";
+const graphiti = "https://github.com/getzep/graphiti";
+const claudeMem = "https://docs.claude-mem.ai/introduction";
+const claudeCode = "https://code.claude.com/docs/en/memory";
+const letta = "https://github.com/letta-ai/letta-code";
+const memfs = "https://docs.letta.com/concepts/memfs";
+const cognee = "https://github.com/topoteretes/cognee";
+const cogneeCloud = "https://docs.cognee.ai/cognee-cloud/overview";
+
+export const AGENTMEMORY: Tool = {
+  name: "agentmemory",
+  focus: "Sharing project history across agents",
+  rows: {
+    deployment: { value: "Local service or self-hosted with Docker and cloud templates", src: REPO_URL + "/tree/main/deploy" },
+    capture: { value: "Hooks on supported agents, explicit writes over MCP or HTTP", src: "/agents" },
+    retrieval: { value: "BM25 without a model, graph matches and optional vectors", src: REPO_URL + "#search" },
+    storage: { value: "File-backed state by default, optional Redis", src: project },
+    integrations: { value: "Agent plugins, MCP and JSON over HTTP from Python, Go, Rust or TypeScript", src: REPO_URL + "#programmatic-access" },
+    license: { value: "Apache 2.0. You cover hosting and any model usage.", src: REPO_URL + "/blob/main/LICENSE" },
+  },
 };
 
 export const COMPETITORS: Competitor[] = [
   {
-    "slug": "mem0",
-    "name": "Mem0",
-    "tagline": "Memory APIs and agent plugins, with hosted and open-source options.",
-    "links": {
-      "home": "https://mem0.ai",
-      "docs": "https://docs.mem0.ai/introduction",
-      "github": "https://github.com/mem0ai/mem0"
+    slug: "mem0",
+    category: "Memory services",
+    aliases: ["Memzero","OpenMemory MCP"],
+    name: "Mem0",
+    focus: "Personalizing apps for each user",
+    docs: "https://docs.mem0.ai/introduction",
+    scenario: "A customer changes their preferred language. Should the next support chat remember it, or should the next coding session explain how you implemented it?",
+    chooseUs: "Keep the implementation, tests and decisions together when you hand a repository to another agent.",
+    chooseThem: "Save preferences against user IDs and look them up from a product you already run.",
+    rows: {
+      deployment: { value: "In-process library, self-hosted server or managed platform", src: "https://github.com/mem0ai/mem0" },
+      capture: { value: "Add messages through an SDK or use a coding agent plugin", src: "https://docs.mem0.ai/introduction" },
+      retrieval: { value: "Search memories by query within a user’s history", src: "https://github.com/mem0ai/mem0" },
+      storage: { value: "Local Qdrant and SQLite in the library, Postgres with pgvector in the server", src: mem0 },
+      integrations: { value: "Python and JavaScript clients, API and agent plugins", src: "https://docs.mem0.ai/introduction" },
+      license: { value: "Apache 2.0 library. Managed service available separately.", src: "https://github.com/mem0ai/mem0" },
     },
-    "rows": {
-      "what": {
-        "value": "Memory for apps and coding agents",
-        "src": "https://docs.mem0.ai/introduction"
-      },
-      "license": {
-        "value": "Apache-2.0 library; commercial platform",
-        "src": "https://docs.mem0.ai/introduction"
-      },
-      "deployment": {
-        "value": "Hosted, self-hosted, or in-process",
-        "src": "https://docs.mem0.ai/introduction"
-      },
-      "storage": {
-        "value": "Configured models and stores; managed on Platform",
-        "src": "https://docs.mem0.ai/introduction"
-      },
-      "capture": {
-        "value": "API calls or agent integrations",
-        "src": "https://docs.mem0.ai/introduction"
-      },
-      "integrations": {
-        "value": "SDKs, MCP, coding-agent plugins",
-        "src": "https://docs.mem0.ai/introduction"
-      },
-      "retrieval": {
-        "value": "Memory search; graph availability differs between OSS and Platform",
-        "src": "https://docs.mem0.ai/introduction"
-      },
-      "benchmarks": {
-        "value": "No matched head-to-head run in this evaluation.",
-        "src": "https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md"
-      },
-      "pricing": {
-        "value": "See current plans and provider costs.",
-        "src": "https://mem0.ai/pricing"
-      }
-    },
-    "summary": "Memory APIs and agent plugins, with hosted and open-source options. AgentMemory provides local memory shared by existing coding agents.",
-    "differ": [
-      "Mem0 provides application-facing APIs and agent plugins. Check the Platform-versus-OSS feature matrix for the deployment you choose."
-    ],
-    "chooseThem": [
-      "You want a memory API inside an application or a managed platform."
-    ],
-    "chooseUs": [
-      "You want shared coding history with scoped recall, source expansion and a local viewer.",
-      "You want keyword retrieval without an API key."
-    ]
   },
   {
-    "slug": "supermemory",
-    "name": "Supermemory",
-    "tagline": "Memory and document context through hosted or local deployment.",
-    "links": {
-      "home": "https://supermemory.ai",
-      "docs": "https://supermemory.ai/docs/self-hosting/overview",
-      "github": "https://github.com/supermemoryai/supermemory"
+    slug: "supermemory",
+    category: "Memory services",
+    name: "Supermemory",
+    focus: "Searching documents and user profiles",
+    docs: supermemory,
+    scenario: "Your agent needs the reason for an API change. Did the decision happen in a coding session or in a design document on a shared drive?",
+    chooseUs: "Trace a change from the original prompt to the files touched and the lesson the agent saved.",
+    chooseThem: "Bring documents from Drive or Notion into a hosted search API alongside user profiles.",
+    rows: {
+      deployment: { value: "Hosted platform or a local server binary", src: supermemory },
+      capture: { value: "Document API on both editions, connected apps on the platform", src: supermemory },
+      retrieval: { value: "Hybrid search and profiles within a namespace", src: supermemory },
+      storage: { value: "Embedded graph and local embeddings on the self-hosted server", src: supermemory },
+      integrations: { value: "SDKs for both editions, MCP and cloud connectors on the platform", src: supermemory },
+      license: { value: "Proprietary server with a capped free local edition. Separate hosted plans.", src: supermemory },
     },
-    "rows": {
-      "what": {
-        "value": "Memory and document context",
-        "src": "https://supermemory.ai/docs/self-hosting/overview"
-      },
-      "license": {
-        "value": "Local server code is non-public; SDKs are public",
-        "src": "https://supermemory.ai/docs/self-hosting/overview"
-      },
-      "deployment": {
-        "value": "Hosted API or local server binary",
-        "src": "https://supermemory.ai/docs/self-hosting/overview"
-      },
-      "storage": {
-        "value": "Embedded storage and local embeddings in the local server",
-        "src": "https://supermemory.ai/docs/self-hosting/overview"
-      },
-      "capture": {
-        "value": "API, MCP or coding-agent plugins",
-        "src": "https://supermemory.ai/docs/self-hosting/overview"
-      },
-      "integrations": {
-        "value": "SDKs and agent integrations",
-        "src": "https://supermemory.ai/docs/self-hosting/overview"
-      },
-      "retrieval": {
-        "value": "Memory and document retrieval",
-        "src": "https://supermemory.ai/docs/self-hosting/overview"
-      },
-      "benchmarks": {
-        "value": "No matched head-to-head run in this evaluation.",
-        "src": "https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md"
-      },
-      "pricing": {
-        "value": "See current plans and provider costs.",
-        "src": "https://supermemory.ai/pricing"
-      }
-    },
-    "summary": "Memory and document context through hosted or local deployment. AgentMemory provides local memory shared by existing coding agents.",
-    "differ": [
-      "Supermemory supports local deployment. Its local server and hosted API have different feature sets and licensing; the local server is a separate non-public codebase."
-    ],
-    "chooseThem": [
-      "You want application context APIs or its document integrations."
-    ],
-    "chooseUs": [
-      "You want shared coding history with scoped recall, source expansion and a local viewer.",
-      "You want keyword retrieval without an API key."
-    ]
   },
   {
-    "slug": "zep",
-    "name": "Zep",
-    "tagline": "Enterprise context, alongside the open-source Graphiti framework.",
-    "links": {
-      "home": "https://www.getzep.com",
-      "docs": "https://github.com/getzep/graphiti",
-      "github": "https://github.com/getzep/graphiti"
+    slug: "hindsight",
+    category: "Memory services",
+    aliases: ["Vectorize"],
+    name: "Hindsight",
+    focus: "Reasoning over past experiences",
+    docs: "https://hindsight.ai/oss",
+    scenario: "An export fails twice. Do you need the exact command and file behind the last fix, or an agent’s synthesis of failures across many runs?",
+    chooseUs: "Open a session, replay its tool calls and bring a verified fix into another coding agent.",
+    chooseThem: "Give an agent a memory bank and ask it to reflect on patterns across earlier experiences.",
+    rows: {
+      deployment: { value: "Embedded Python, self-hosted server or managed cloud", src: hindsight },
+      capture: { value: "Retain content in a named memory bank or use an integration", src: hindsight },
+      retrieval: { value: "Recall relevant memories or ask Reflect to synthesize an answer", src: hindsight },
+      storage: { value: "PostgreSQL and a configured model for memory processing", src: hindsight },
+      integrations: { value: "Python, Node.js and Go clients, MCP and agent integrations", src: hindsight },
+      license: { value: "MIT project with separate cloud and enterprise options.", src: hindsight },
     },
-    "rows": {
-      "what": {
-        "value": "Enterprise context; Graphiti temporal graphs",
-        "src": "https://github.com/getzep/graphiti"
-      },
-      "license": {
-        "value": "Commercial Zep; Apache-2.0 Graphiti",
-        "src": "https://github.com/getzep/graphiti"
-      },
-      "deployment": {
-        "value": "Managed or BYOC Zep; self-hosted Graphiti",
-        "src": "https://github.com/getzep/graphiti"
-      },
-      "storage": {
-        "value": "Zep manages its stack; Graphiti needs configured database/models",
-        "src": "https://github.com/getzep/graphiti"
-      },
-      "capture": {
-        "value": "Application ingestion",
-        "src": "https://github.com/getzep/graphiti"
-      },
-      "integrations": {
-        "value": "SDKs and MCP",
-        "src": "https://github.com/getzep/graphiti"
-      },
-      "retrieval": {
-        "value": "Temporal graph and hybrid retrieval",
-        "src": "https://github.com/getzep/graphiti"
-      },
-      "benchmarks": {
-        "value": "No matched head-to-head run in this evaluation.",
-        "src": "https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md"
-      },
-      "pricing": {
-        "value": "See current plans and provider costs.",
-        "src": "https://www.getzep.com/pricing/"
-      }
-    },
-    "summary": "Enterprise context, alongside the open-source Graphiti framework. AgentMemory provides local memory shared by existing coding agents.",
-    "differ": [
-      "Zep and Graphiti are distinct deployment choices. Evaluate Zep for enterprise context and Graphiti for a graph framework you operate."
-    ],
-    "chooseThem": [
-      "You need shared business context or temporal graph infrastructure."
-    ],
-    "chooseUs": [
-      "You want shared coding history with scoped recall, source expansion and a local viewer.",
-      "You want keyword retrieval without an API key."
-    ]
   },
   {
-    "slug": "claude-mem",
-    "name": "claude-mem",
-    "tagline": "Coding-session capture with model-backed summaries.",
-    "links": {
-      "home": "https://github.com/thedotmack/claude-mem",
-      "docs": "https://github.com/thedotmack/claude-mem",
-      "github": "https://github.com/thedotmack/claude-mem"
+    slug: "zep",
+    category: "Memory services",
+    aliases: ["GetZep"],
+    name: "Zep",
+    focus: "Governing context across a company",
+    docs: "https://www.getzep.com/",
+    scenario: "A team changes owners. You may need to find the commit that changed permissions or reconstruct the reporting structure at a point in time.",
+    chooseUs: "Find the work behind a code change and carry its context across projects and sessions.",
+    chooseThem: "Serve governed enterprise context to applications. For a graph you build yourself, evaluate Graphiti separately.",
+    rows: {
+      deployment: { value: "Managed cloud or deployment in your own VPC", src: "https://www.getzep.com/" },
+      capture: { value: "Ingest application data into managed context graphs", src: graphiti },
+      retrieval: { value: "Query context graphs that track changes over time", src: graphiti },
+      storage: { value: "Zep’s managed graph database. Graphiti uses your own graph store.", src: graphiti },
+      integrations: { value: "SDKs for Python, TypeScript and Go", src: "https://help.getzep.com/install-sdks" },
+      license: { value: "Commercial service. The separate Graphiti framework is Apache 2.0.", src: graphiti },
     },
-    "rows": {
-      "what": {
-        "value": "Coding-session memory",
-        "src": "https://github.com/thedotmack/claude-mem"
-      },
-      "license": {
-        "value": "Apache-2.0 project",
-        "src": "https://github.com/thedotmack/claude-mem"
-      },
-      "deployment": {
-        "value": "Local worker; hosted observer option",
-        "src": "https://github.com/thedotmack/claude-mem"
-      },
-      "storage": {
-        "value": "Worker storage and a selected summary provider",
-        "src": "https://github.com/thedotmack/claude-mem"
-      },
-      "capture": {
-        "value": "Native integrations and hooks",
-        "src": "https://github.com/thedotmack/claude-mem"
-      },
-      "integrations": {
-        "value": "Multiple coding agents, including Pi and OMP",
-        "src": "https://github.com/thedotmack/claude-mem"
-      },
-      "retrieval": {
-        "value": "Search, timeline and source observations",
-        "src": "https://github.com/thedotmack/claude-mem"
-      },
-      "benchmarks": {
-        "value": "No matched head-to-head run in this evaluation.",
-        "src": "https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md"
-      },
-      "pricing": {
-        "value": "See current plans and provider costs.",
-        "src": "https://github.com/thedotmack/claude-mem"
-      }
-    },
-    "summary": "Coding-session capture with model-backed summaries. AgentMemory provides local memory shared by existing coding agents.",
-    "differ": [
-      "claude-mem offers several summary providers, including a hosted observer. AgentMemory also offers optional LLM processing, while its keyless mode stores and searches captures without a model."
-    ],
-    "chooseThem": [
-      "You prefer its observer and session-summary workflow."
-    ],
-    "chooseUs": [
-      "You want shared coding history with scoped recall, source expansion and a local viewer.",
-      "You want keyword retrieval without an API key."
-    ]
   },
   {
-    "slug": "letta",
-    "name": "Letta",
-    "tagline": "A stateful-agent runtime with persistent memory.",
-    "links": {
-      "home": "https://www.letta.com",
-      "docs": "https://docs.letta.com/",
-      "github": "https://github.com/letta-ai/letta-code"
+    slug: "claude-mem",
+    category: "Developer tools",
+    aliases: ["Claude Mem"],
+    name: "claude-mem",
+    focus: "Summarizing coding sessions",
+    docs: claudeMem,
+    scenario: "You reopen a repository after a week away. How much processing should happen between a tool call and the summary in your next session?",
+    chooseUs: "Start with searchable captures without an LLM, then enable model features as you need them.",
+    chooseThem: "Run an observer alongside your agent to condense observations and prepare the next session.",
+    rows: {
+      deployment: { value: "Local worker with a choice of observer providers", src: "https://github.com/thedotmack/claude-mem" },
+      capture: { value: "Lifecycle hooks record tool use and prepare a session summary", src: claudeMem },
+      retrieval: { value: "Full-text search with an optional semantic index", src: claudeMem },
+      storage: { value: "SQLite for sessions and observations, optional Chroma index", src: claudeMem },
+      integrations: { value: "Coding agent installer, hooks and MCP search tools", src: "https://github.com/thedotmack/claude-mem" },
+      license: { value: "Apache 2.0 project. Observer provider costs vary.", src: "https://github.com/thedotmack/claude-mem" },
     },
-    "rows": {
-      "what": {
-        "value": "Stateful-agent platform and harness",
-        "src": "https://docs.letta.com/"
-      },
-      "license": {
-        "value": "Open-source harness; commercial cloud options",
-        "src": "https://docs.letta.com/"
-      },
-      "deployment": {
-        "value": "Managed cloud or self-hosted runtime",
-        "src": "https://docs.letta.com/"
-      },
-      "storage": {
-        "value": "Agent runtime and configured models",
-        "src": "https://docs.letta.com/"
-      },
-      "capture": {
-        "value": "Agent-managed memory",
-        "src": "https://docs.letta.com/"
-      },
-      "integrations": {
-        "value": "CLI, Agent SDK, ACP and MCP",
-        "src": "https://docs.letta.com/"
-      },
-      "retrieval": {
-        "value": "MemFS and shared memory",
-        "src": "https://docs.letta.com/"
-      },
-      "benchmarks": {
-        "value": "No matched head-to-head run in this evaluation.",
-        "src": "https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md"
-      },
-      "pricing": {
-        "value": "See current plans and provider costs.",
-        "src": "https://docs.letta.com/"
-      }
-    },
-    "summary": "A stateful-agent runtime with persistent memory. AgentMemory provides local memory shared by existing coding agents.",
-    "differ": [
-      "Letta supplies the agent runtime and its memory system. AgentMemory supplies a shared memory service for tools you already use."
-    ],
-    "chooseThem": [
-      "You want to build or run stateful agents in an integrated harness."
-    ],
-    "chooseUs": [
-      "You want shared coding history with scoped recall, source expansion and a local viewer.",
-      "You want keyword retrieval without an API key."
-    ]
   },
   {
-    "slug": "cognee",
-    "name": "Cognee",
-    "tagline": "Knowledge graphs from documents, code and conversations.",
-    "links": {
-      "home": "https://www.cognee.ai",
-      "docs": "https://github.com/topoteretes/cognee",
-      "github": "https://github.com/topoteretes/cognee"
+    slug: "claude-code-memory",
+    category: "Developer tools",
+    aliases: ["CLAUDE.md", "Claude Code auto memory"],
+    name: "Claude Code memory",
+    focus: "Carrying notes between local Claude Code sessions",
+    docs: claudeCode,
+    checkedOn: BUYING_GUIDES_CHECKED_ON,
+    scenario: "You know how to fix an export failure. Does only Claude need to remember it, or should a second coding agent be able to find it?",
+    chooseUs: "Make project decisions searchable across the coding agents you already use.",
+    chooseThem: "Keep editable notes in Claude Code without running a separate memory service.",
+    rows: {
+      deployment: { value: "Built into local Claude Code sessions", src: claudeCode },
+      capture: { value: "Claude saves notes; you write instructions in CLAUDE.md", src: claudeCode },
+      retrieval: { value: "Loads a short index at startup; reads topic files on demand", src: claudeCode },
+      storage: { value: "Machine-local Markdown files shared across worktrees of the same repo", src: claudeCode },
+      integrations: { value: "Claude Code auto memory and CLAUDE.md", src: claudeCode },
+      license: { value: "Included with eligible Claude Code access; Pro is $20 billed monthly.", src: "https://claude.com/pricing" },
     },
-    "rows": {
-      "what": {
-        "value": "Memory platform and knowledge pipeline",
-        "src": "https://github.com/topoteretes/cognee"
-      },
-      "license": {
-        "value": "Open-source project; commercial offerings",
-        "src": "https://github.com/topoteretes/cognee"
-      },
-      "deployment": {
-        "value": "Local library/server or Cognee Cloud",
-        "src": "https://github.com/topoteretes/cognee"
-      },
-      "storage": {
-        "value": "Configured storage; local extraction/embedding models available",
-        "src": "https://github.com/topoteretes/cognee"
-      },
-      "capture": {
-        "value": "API, CLI, plugins and MCP",
-        "src": "https://github.com/topoteretes/cognee"
-      },
-      "integrations": {
-        "value": "Python, TypeScript, Rust and coding-agent integrations",
-        "src": "https://github.com/topoteretes/cognee"
-      },
-      "retrieval": {
-        "value": "Graph, vector and code retrieval",
-        "src": "https://github.com/topoteretes/cognee"
-      },
-      "benchmarks": {
-        "value": "No matched head-to-head run in this evaluation.",
-        "src": "https://github.com/rohitg00/agentmemory/blob/main/docs/benchmarks/2026-10-28-retrieval-evaluation.md"
-      },
-      "pricing": {
-        "value": "See current plans and provider costs.",
-        "src": "https://docs.cognee.ai/cognee-cloud/overview"
-      }
+  },
+  {
+    slug: "letta",
+    category: "Platforms",
+    aliases: ["MemGPT","Letta Code"],
+    name: "Letta",
+    focus: "Running a persistent agent",
+    docs: "https://docs.letta.com/",
+    scenario: "A nightly job has to pick up where your laptop stopped. Should another agent retrieve your work, or should the same agent continue on a new machine?",
+    chooseUs: "Keep your current agents and connect a scheduled worker to their project history over HTTP.",
+    chooseThem: "Run a stateful agent whose identity, memory files and conversations move between machines.",
+    rows: {
+      deployment: { value: "Local backend, Letta Cloud or a self-hosted runtime", src: "https://docs.letta.com/" },
+      capture: { value: "Agents edit their own memory files as they work", src: memfs },
+      retrieval: { value: "Search memory files or keep selected context in the prompt", src: memfs },
+      storage: { value: "Git-backed MemFS for agent memory and shared files", src: memfs },
+      integrations: { value: "Letta Code CLI, Agent SDK, MCP and scheduled tasks", src: "https://docs.letta.com/" },
+      license: { value: "Apache 2.0 Letta Code harness. Cloud services are separate.", src: letta },
     },
-    "summary": "Knowledge graphs from documents, code and conversations. AgentMemory provides local memory shared by existing coding agents.",
-    "differ": [
-      "Cognee builds connected knowledge from varied data and supports a keyless local path. AgentMemory focuses on captured coding history, scoped recall and a shared viewer."
-    ],
-    "chooseThem": [
-      "You want a knowledge pipeline across documents, code and conversations."
-    ],
-    "chooseUs": [
-      "You want shared coding history with scoped recall, source expansion and a local viewer.",
-      "You want keyword retrieval without an API key."
-    ]
-  }
+  },
+  {
+    slug: "cognee",
+    category: "Frameworks",
+    name: "Cognee",
+    focus: "Connecting knowledge across sources",
+    docs: "https://docs.cognee.ai/",
+    scenario: "A release depends on a decision scattered across a ticket, a conversation and a patch. Which of those sources should your system connect first?",
+    chooseUs: "Start at the patch, inspect its coding session and keep the lessons available to the next agent.",
+    chooseThem: "Model relationships across tickets, conversations and documents with a custom knowledge graph.",
+    rows: {
+      deployment: { value: "Local Python library, local UI or managed cloud", src: cogneeCloud },
+      capture: { value: "Ingest documents and sessions with custom entity models", src: cognee },
+      retrieval: { value: "Recall graph-linked passages with local or hosted models", src: cognee },
+      storage: { value: "Local storage or managed PostgreSQL per cloud workspace", src: cogneeCloud },
+      integrations: { value: "Python, CLI, local UI and MCP service", src: cognee },
+      license: { value: "Apache 2.0 project with separate cloud workspaces.", src: cognee },
+    },
+  },
+  {
+    slug: "agentcore",
+    name: "AWS AgentCore Memory",
+    category: "Platforms",
+    aliases: ["Amazon Bedrock AgentCore Memory", "AWS Bedrock"],
+    focus: "Carrying customer context across AWS agent sessions",
+    docs: "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-get-started.html",
+    scenario: "A support ticket reopens after a billing fix. The developer needs the patch history and the support agent needs the customer’s last conversation.",
+    chooseUs: "Find the commands and tests behind the fix when another coding agent takes over.",
+    chooseThem: "Recover a support session or recall customer preferences across sessions in an AWS application.",
+    rows: {
+      deployment: { value: "Managed memory service in Amazon Bedrock AgentCore", src: "https://aws.amazon.com/bedrock/agentcore/pricing/" },
+      capture: { value: "Record session events and extract facts or preferences in the background", src: "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-types.html" },
+      retrieval: { value: "List session events or search long-term records by meaning", src: "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-types.html" },
+      storage: { value: "Raw session events and separate records for long-term knowledge", src: "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-types.html" },
+      integrations: { value: "AgentCore CLI for setup and Python SDK for writing events", src: "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/memory-get-started.html" },
+      license: { value: "AWS charges by usage for events and long-term records.", src: "https://aws.amazon.com/bedrock/agentcore/pricing/" },
+    },
+  },
+  {
+    slug: "gemini-memory-bank",
+    name: "Gemini Memory Bank",
+    category: "Platforms",
+    aliases: ["Google Cloud", "Vertex AI Memory Bank", "Gemini Enterprise Agent Platform", "Agent Engine", "Google ADK"],
+    focus: "Personalizing Google Cloud agents by user",
+    docs: "https://docs.cloud.google.com/gemini/platform/scale/memory-bank",
+    scenario: "A travel assistant remembers a passenger’s preferred seat. A developer needs to know why the seat selector changed.",
+    chooseUs: "Keep the reasoning behind the UI change available to the next agent working on the project.",
+    chooseThem: "Give a travel agent a separate collection of preferences for each returning passenger.",
+    rows: {
+      deployment: { value: "Google Cloud manages Memory Bank for local or hosted agents", src: "https://docs.cloud.google.com/gemini/platform/scale/memory-bank" },
+      capture: { value: "Generate memories from conversations or batches of incoming events", src: "https://docs.cloud.google.com/gemini/platform/scale/memory-bank" },
+      retrieval: { value: "List memories or search by similarity within a chosen scope", src: "https://docs.cloud.google.com/gemini/platform/scale/memory-bank/fetch-memories" },
+      storage: { value: "Separate collections by identity with optional expiry and revision history", src: "https://docs.cloud.google.com/gemini/platform/scale/memory-bank" },
+      integrations: { value: "Google ADK tools or custom callbacks in other frameworks", src: "https://docs.cloud.google.com/gemini/platform/scale/memory-bank" },
+      license: { value: "Google Cloud’s generative AI service terms apply.", src: "https://docs.cloud.google.com/gemini/platform/scale/memory-bank" },
+    },
+  },
+  {
+    slug: "foundry-memory",
+    name: "Microsoft Foundry Memory",
+    category: "Platforms",
+    aliases: ["Azure AI Foundry", "Foundry Agent Service", "Memory Store API"],
+    focus: "Keeping user profiles in Azure agents",
+    docs: "https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory",
+    scenario: "A user asks a reporting bot to remember their preferred date format. The engineering team also needs a record of the change to the export code.",
+    chooseUs: "Trace the export change back to the coding session that produced it.",
+    chooseThem: "Attach a memory store to a Foundry agent and let users update their saved preferences.",
+    rows: {
+      deployment: { value: "Managed feature of Microsoft Foundry Agent Service in preview", src: "https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory" },
+      capture: { value: "Extract details from conversations or accept requests to remember and forget", src: "https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory" },
+      retrieval: { value: "Search for relevant memories through an agent tool or the store API", src: "https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory" },
+      storage: { value: "Managed memory items with store-level expiration settings", src: "https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory" },
+      integrations: { value: "REST API and SDKs for Python, C#, JavaScript and Java", src: "https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/memory-usage" },
+      license: { value: "Azure subscription and preview terms apply.", src: "https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/what-is-memory" },
+    },
+  },
+  {
+    slug: "openai-agents-sdk",
+    name: "OpenAI Agents SDK",
+    category: "Platforms",
+    aliases: ["OpenAI Python SDK", "Sandbox agent memory", "OpenAI sessions"],
+    focus: "Reusing lessons in a sandbox workspace",
+    docs: "https://openai.github.io/openai-agents-python/sandbox/memory/",
+    scenario: "An agent fixes a flaky test in a sandbox. Tomorrow’s verifier needs the fix and the steps that reproduced the failure.",
+    chooseUs: "Retrieve the original test run from a different coding tool without resuming the sandbox.",
+    chooseThem: "Restore the sandbox’s memory files so the next SDK run can consult its past work.",
+    rows: {
+      deployment: { value: "Optional memory capability for sandbox agents in the Python SDK", src: "https://openai.github.io/openai-agents-python/sandbox/memory/" },
+      capture: { value: "Distill lessons when the sandbox session closes", src: "https://openai.github.io/openai-agents-python/sandbox/memory/" },
+      retrieval: { value: "Start with a short summary and search the memory files for details", src: "https://openai.github.io/openai-agents-python/sandbox/memory/" },
+      storage: { value: "Workspace files persist across runs when you preserve the memory directory", src: "https://openai.github.io/openai-agents-python/sandbox/memory/" },
+      integrations: { value: "Pair sandbox memory with SDK sessions for multi-turn conversation history", src: "https://openai.github.io/openai-agents-python/sandbox/memory/" },
+      license: { value: "MIT license for the Python SDK.", src: "https://github.com/openai/openai-agents-python/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "langgraph",
+    name: "LangGraph Store",
+    category: "Frameworks",
+    aliases: ["LangChain", "LangGraph long-term memory", "PostgresStore"],
+    focus: "Sharing application data across graph threads",
+    docs: "https://docs.langchain.com/oss/python/langgraph/stores",
+    scenario: "Several workflows need the same customer settings. Do you want a record of the work behind the settings or a store that each workflow can query?",
+    chooseUs: "Carry the implementation history across coding tools without building a graph workflow.",
+    chooseThem: "Define the keys and namespaces your LangGraph nodes use to share data across threads.",
+    rows: {
+      deployment: { value: "Library in your application with a storage backend you choose", src: "https://docs.langchain.com/oss/python/langgraph/stores" },
+      capture: { value: "Write a value under a key and namespace from application code", src: "https://docs.langchain.com/oss/python/langgraph/stores" },
+      retrieval: { value: "Search a namespace with optional embedding-based similarity", src: "https://docs.langchain.com/oss/python/langgraph/stores" },
+      storage: { value: "In memory for testing or persistent stores such as PostgreSQL, MongoDB and Redis", src: "https://docs.langchain.com/oss/python/langgraph/stores" },
+      integrations: { value: "LangGraph nodes can share a store across conversation threads", src: "https://docs.langchain.com/oss/python/langgraph/stores" },
+      license: { value: "MIT license for the LangGraph library.", src: "https://github.com/langchain-ai/langgraph/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "basic-memory",
+    name: "Basic Memory",
+    category: "Developer tools",
+    aliases: ["Basic Machines", "Obsidian"],
+    focus: "Sharing editable Markdown notes with agents",
+    docs: "https://github.com/basicmachines-co/basic-memory",
+    scenario: "A teammate asks why you picked a queue for background jobs. Where would you look first, the session that tested it or the architecture notes?",
+    chooseUs: "Find the commands, tests and decisions behind the queue change in the original coding session.",
+    chooseThem: "Keep a linked design note that you can edit in Obsidian and your agent can update through MCP.",
+    rows: {
+      deployment: { value: "Local install or a hosted workspace with optional sync", src: "https://github.com/basicmachines-co/basic-memory#basic-memory-cloud" },
+      capture: { value: "People and agents write to the same Markdown files", src: "https://github.com/basicmachines-co/basic-memory#why-basic-memory" },
+      retrieval: { value: "Search by text or meaning and follow links between notes", src: "https://github.com/basicmachines-co/basic-memory" },
+      storage: { value: "Markdown files with a local SQLite index by default", src: "https://github.com/basicmachines-co/basic-memory#why-basic-memory" },
+      integrations: { value: "MCP clients including Codex and Cursor, plus direct editing in Obsidian", src: "https://github.com/basicmachines-co/basic-memory#works-with-the-tools-you-already-use" },
+      license: { value: "AGPL 3.0 project with separate hosted plans.", src: "https://github.com/basicmachines-co/basic-memory#cloud-vs-local" },
+    },
+  },
+  {
+    slug: "beads",
+    name: "Beads",
+    category: "Developer tools",
+    aliases: ["Gastownhall", "Steve Yegge"],
+    focus: "Tracking dependencies between agent tasks",
+    docs: "https://github.com/gastownhall/beads",
+    scenario: "The migration passed, but a second agent still needs to update the client. What should the handoff include?",
+    chooseUs: "Give the second agent the migration history, including which tests failed and what fixed them.",
+    chooseThem: "Link the client task to the migration so an agent can claim it as soon as the blocker clears.",
+    rows: {
+      deployment: { value: "Local CLI with an embedded database or a separate Dolt server", src: "https://github.com/gastownhall/beads" },
+      capture: { value: "Record issues, dependencies and project facts with the bd CLI", src: "https://github.com/gastownhall/beads" },
+      retrieval: { value: "List unblocked tasks or inspect an issue’s history", src: "https://github.com/gastownhall/beads" },
+      storage: { value: "Dolt database with version history and remote sync", src: "https://github.com/gastownhall/beads" },
+      integrations: { value: "Project setup for Claude Code, Codex and Cursor", src: "https://github.com/gastownhall/beads" },
+      license: { value: "MIT license.", src: "https://github.com/gastownhall/beads/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "byterover",
+    name: "ByteRover",
+    category: "Developer tools",
+    aliases: ["Cipher", "brv"],
+    focus: "Reviewing and versioning project knowledge",
+    docs: "https://github.com/campfirein/byterover-cli",
+    scenario: "After debugging a flaky test, your team wants every coding agent to follow the same rule for retries.",
+    chooseUs: "Keep the failing command, the attempted fixes and the final decision together for the next debugging session.",
+    chooseThem: "Curate the retry rule, review it and merge it into a shared context tree.",
+    rows: {
+      deployment: { value: "Local CLI and dashboard with optional team sync through ByteRover Cloud", src: "https://github.com/campfirein/byterover-cli#byterover-cloud" },
+      capture: { value: "Add project knowledge with brv curate and review pending changes", src: "https://github.com/campfirein/byterover-cli#core-workflow" },
+      retrieval: { value: "Ask questions about the project’s context tree with brv query", src: "https://github.com/campfirein/byterover-cli#core-workflow" },
+      storage: { value: "Local context tree with branches, commits and merges", src: "https://github.com/campfirein/byterover-cli#version-control" },
+      integrations: { value: "CLI and MCP server for agents including Cursor and Claude Code", src: "https://github.com/campfirein/byterover-cli#overview" },
+      license: { value: "Elastic License 2.0 for the CLI.", src: "https://github.com/campfirein/byterover-cli/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "graphiti",
+    name: "Graphiti",
+    category: "Frameworks",
+    aliases: ["Zep", "getzep"],
+    focus: "Building graphs of facts that change over time",
+    docs: "https://github.com/getzep/graphiti",
+    scenario: "A customer changed plans halfway through a billing cycle. Do you need the code that handled the upgrade or the plan in effect on a particular day?",
+    chooseUs: "Revisit the billing fix and its regression tests when a new agent takes over the code.",
+    chooseThem: "Build a graph that tracks when each plan applied and which event established that fact.",
+    rows: {
+      deployment: { value: "Python framework you run with a graph database and models", src: "https://github.com/getzep/graphiti#graphiti-and-zep" },
+      capture: { value: "Add text, messages or JSON as episodes that provide evidence for facts", src: "https://github.com/getzep/graphiti/tree/main/mcp_server" },
+      retrieval: { value: "Combine semantic and keyword search with graph traversal and time filters", src: "https://github.com/getzep/graphiti" },
+      storage: { value: "Your own graph store, including Neo4j, FalkorDB or Amazon Neptune", src: "https://github.com/getzep/graphiti#zep-vs-graphiti" },
+      integrations: { value: "Python library with reference MCP and REST servers", src: "https://github.com/getzep/graphiti#reference-mcp-and-rest-servers" },
+      license: { value: "Apache 2.0 for the framework.", src: "https://github.com/getzep/graphiti/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "longmemory",
+    name: "LongMemory",
+    category: "Developer tools",
+    aliases: ["OpenMemory", "CaviraOSS"],
+    focus: "Recalling facts as of a specific date",
+    docs: "https://github.com/CaviraOSS/LongMemory",
+    scenario: "A support ticket mentions an endpoint you retired last month. Which version of the configuration matters?",
+    chooseUs: "Find the coding session that removed the endpoint and the commands that verified its replacement.",
+    chooseThem: "Ask which endpoint was valid on the day of the ticket, even after a later update replaced it.",
+    rows: {
+      deployment: { value: "TypeScript library or self-hosted service with Docker support", src: "https://github.com/CaviraOSS/LongMemory" },
+      capture: { value: "Ingest text under a user ID through the library or service", src: "https://github.com/CaviraOSS/LongMemory#1-use-it-in-10-seconds" },
+      retrieval: { value: "Choose strict, historical or associative recall for each query", src: "https://github.com/CaviraOSS/LongMemory#4-recall-modes" },
+      storage: { value: "In memory or in a persistent SQLite file", src: "https://github.com/CaviraOSS/LongMemory#persist-with-sqlite" },
+      integrations: { value: "TypeScript, Python HTTP client, CLI, MCP and VS Code", src: "https://github.com/CaviraOSS/LongMemory" },
+      license: { value: "Apache 2.0 project.", src: "https://github.com/CaviraOSS/LongMemory/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "pieces",
+    name: "Pieces",
+    category: "Developer tools",
+    aliases: ["PiecesOS", "Pieces Long-Term Memory", "Pieces for Developers"],
+    focus: "Recalling work across desktop apps",
+    docs: "https://docs.pieces.app/products/desktop",
+    scenario: "You remember seeing a workaround yesterday. It might be in a coding session, a browser tab or a meeting.",
+    chooseUs: "Search the agent’s tool output and replay the session that applied the workaround.",
+    chooseThem: "Look back through activity from the desktop apps you allowed Pieces to capture.",
+    rows: {
+      deployment: { value: "Desktop app with PiecesOS on macOS, Windows or Linux", src: "https://docs.pieces.app/products/desktop" },
+      capture: { value: "Capture activity from selected apps and pause recording when needed", src: "https://docs.pieces.app/products/desktop/configuration/long-term-memory" },
+      retrieval: { value: "Browse a timeline or ask about past activity in conversational search", src: "https://docs.pieces.app/products/desktop" },
+      storage: { value: "On-device storage by default, with cloud models for memory processing", src: "https://pieces.app/legal/privacy" },
+      integrations: { value: "MCP connects desktop context to Cursor and GitHub Copilot", src: "https://docs.pieces.app/products/mcp" },
+      license: { value: "Commercial software under the Pieces terms of service.", src: "https://pieces.app/legal/terms" },
+    },
+  },
+  {
+    slug: "yourmemory",
+    name: "YourMemory",
+    category: "Memory services",
+    focus: "Ranking memories by age and file path",
+    docs: "https://github.com/sachitrafa/YourMemory",
+    scenario: "A temporary fix for a build script keeps appearing in unrelated projects. When should an agent bring it back?",
+    chooseUs: "Replay the original build session to check what failed and which command fixed it.",
+    chooseThem: "Give older fixes less weight over time and boost memories tied to the directory you are working in.",
+    rows: {
+      deployment: { value: "Local Python server or standalone binary", src: "https://github.com/sachitrafa/YourMemory" },
+      capture: { value: "Store facts over MCP with importance levels and optional file paths", src: "https://github.com/sachitrafa/YourMemory" },
+      retrieval: { value: "Combine BM25, vector search and graph links with memory decay", src: "https://github.com/sachitrafa/YourMemory" },
+      storage: { value: "DuckDB locally or PostgreSQL with pgvector", src: "https://github.com/sachitrafa/YourMemory" },
+      integrations: { value: "MCP clients, HTTP API and a model proxy", src: "https://github.com/sachitrafa/YourMemory" },
+      license: { value: "CC BY-NC 4.0. Commercial use requires a separate agreement.", src: "https://github.com/sachitrafa/YourMemory/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "atomicmemory",
+    name: "AtomicMemory",
+    category: "Memory services",
+    aliases: ["Atomic Strata"],
+    focus: "Correcting facts as information changes",
+    docs: "https://github.com/atomicstrata/atomicmemory",
+    scenario: "A customer changes their delivery instructions twice. Which details should the next order use, and how can developers investigate a mistake?",
+    chooseUs: "Find the session where a developer changed the order logic and inspect the tests they ran.",
+    chooseThem: "Replace an obsolete preference, clarify the change and look up the current instructions for that user.",
+    rows: {
+      deployment: { value: "Docker deployment of Core or managed cloud", src: "https://github.com/atomicstrata/atomicmemory" },
+      capture: { value: "Ingest messages for a specific user or add a fact from the CLI", src: "https://github.com/atomicstrata/atomicmemory" },
+      retrieval: { value: "Search within a user’s history after correcting or replacing facts", src: "https://github.com/atomicstrata/atomicmemory" },
+      storage: { value: "PostgreSQL with pgvector in Core", src: "https://github.com/atomicstrata/atomicmemory" },
+      integrations: { value: "TypeScript SDK, CLI, MCP server and framework adapters", src: "https://github.com/atomicstrata/atomicmemory" },
+      license: { value: "Apache 2.0 for Core. Hosted service available separately.", src: "https://github.com/atomicstrata/atomicmemory" },
+    },
+  },
+  {
+    slug: "gbrain",
+    name: "GBrain",
+    category: "Developer tools",
+    focus: "Searching a collection of linked Markdown notes",
+    docs: "https://github.com/garrytan/gbrain",
+    scenario: "A pricing change appears in meeting notes and a pull request. Do you want to follow links between notes or reconstruct the implementation?",
+    chooseUs: "Inspect the edits, tool calls and tests that turned a pricing decision into code.",
+    chooseThem: "Index a Markdown folder and follow links from the pricing note back to the meetings that mention it.",
+    rows: {
+      deployment: { value: "Local installation, self-hosted PostgreSQL or managed service", src: "https://github.com/garrytan/gbrain" },
+      capture: { value: "Index Markdown files and turn wiki links and frontmatter into graph edges", src: "https://github.com/garrytan/gbrain" },
+      retrieval: { value: "Search keywords and graph links, with optional vector search", src: "https://github.com/garrytan/gbrain" },
+      storage: { value: "PGlite by default or PostgreSQL with pgvector", src: "https://github.com/garrytan/gbrain" },
+      integrations: { value: "CLI and MCP for Claude Code, Codex, Cursor and ChatGPT", src: "https://github.com/garrytan/gbrain" },
+      license: { value: "MIT for the project. Managed hosting is separate.", src: "https://github.com/garrytan/gbrain" },
+    },
+  },
+  {
+    slug: "a-mem",
+    name: "A-MEM",
+    category: "Frameworks",
+    aliases: ["Agentic Memory", "AGI Research"],
+    focus: "Experimenting with links between memory notes",
+    docs: "https://github.com/agiresearch/A-mem",
+    scenario: "A research agent adds a paper that changes the interpretation of an earlier one. How should it update the notes it already has?",
+    chooseUs: "Keep the commands, observations and results behind an experiment available to the next coding agent.",
+    chooseThem: "Build a Python experiment that updates tags and links on prior notes when new evidence arrives.",
+    rows: {
+      deployment: { value: "Python package installed from the research repository", src: "https://github.com/agiresearch/A-mem" },
+      capture: { value: "Generate context and tags for new notes and link them to earlier ones", src: "https://github.com/agiresearch/A-mem" },
+      retrieval: { value: "Search for semantically similar notes and return a chosen number of results", src: "https://github.com/agiresearch/A-mem" },
+      storage: { value: "ChromaDB for vector search and note metadata", src: "https://github.com/agiresearch/A-mem" },
+      integrations: { value: "Python interface with OpenAI and Ollama backends", src: "https://github.com/agiresearch/A-mem" },
+      license: { value: "MIT for the research implementation.", src: "https://github.com/agiresearch/A-mem" },
+    },
+  },
+  {
+    slug: "honcho",
+    name: "Honcho",
+    category: "Memory services",
+    aliases: ["Plastic Labs"],
+    focus: "Modeling what people and agents know about each other",
+    docs: "https://github.com/plastic-labs/honcho",
+    scenario: "An engineer joins an ongoing project. Do they need a record of past changes or an assistant that understands what each teammate already knows?",
+    chooseUs: "Give the new engineer a searchable history of project decisions, code changes and test runs.",
+    chooseThem: "Track each participant’s evolving perspective and use it to tailor an explanation.",
+    rows: {
+      deployment: { value: "Managed API, local stack or self-hosted server", src: "https://github.com/plastic-labs/honcho" },
+      capture: { value: "Save messages and events in sessions and build participant profiles in the background", src: "https://github.com/plastic-labs/honcho#core-concepts" },
+      retrieval: { value: "Ask about a participant or search sessions with BM25 and vectors", src: "https://github.com/plastic-labs/honcho#what-honcho-gives-you" },
+      storage: { value: "PostgreSQL with pgvector for self-hosting, optional Redis cache", src: "https://github.com/plastic-labs/honcho#self-hosting" },
+      integrations: { value: "Python and TypeScript SDKs, agent plugins and MCP", src: "https://github.com/plastic-labs/honcho" },
+      license: { value: "AGPL 3.0 for the server.", src: "https://github.com/plastic-labs/honcho/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "redis-agent-memory",
+    name: "Redis Agent Memory",
+    category: "Memory services",
+    aliases: ["Redis Iris", "Redis Agent Memory Server"],
+    focus: "Separating session history from durable facts",
+    docs: "https://redis.io/docs/latest/develop/ai/context-engine/agent-memory/",
+    scenario: "You’re migrating a chat app. The team wants old conversations to expire while keeping useful preferences for future visits.",
+    chooseUs: "Carry the migration plan and debugging history between the agents working on your application.",
+    chooseThem: "Use Redis Iris to expire old session events while keeping selected facts available across conversations.",
+    rows: {
+      deployment: { value: "Redis Cloud or self-managed Kubernetes, replacing the deprecated Agent Memory Server", src: "https://github.com/redis/agent-memory-server" },
+      capture: { value: "Extract long-term facts from session events or write them directly", src: "https://redis.io/docs/latest/develop/ai/context-engine/agent-memory/" },
+      retrieval: { value: "Search by meaning and filter by owner, session, topic or namespace", src: "https://redis.io/docs/latest/develop/ai/context-engine/agent-memory/" },
+      storage: { value: "Session events with optional expiry and long-term records with embeddings", src: "https://redis.io/docs/latest/develop/ai/context-engine/agent-memory/" },
+      integrations: { value: "Python and TypeScript SDKs, CLI, REST and MCP", src: "https://redis.io/docs/latest/develop/ai/context-engine/agent-memory/" },
+      license: { value: "Self-managed deployments require a Redis Iris suite license.", src: "https://redis.io/docs/latest/operate/iris/self-managed/" },
+    },
+  },
+  {
+    slug: "backboard",
+    name: "Backboard.io",
+    category: "Memory services",
+    aliases: ["Backboard"],
+    focus: "Sharing preferences across an assistant’s threads",
+    docs: "https://docs.backboard.io/concepts/memory",
+    scenario: "A user asks for shorter answers. How should your team handle a one-off request for a more detailed explanation?",
+    chooseUs: "Preserve the team’s decision about when an exception should override a saved preference.",
+    chooseThem: "Save the preference automatically and use read-only recall for the exception.",
+    rows: {
+      deployment: { value: "Hosted API for assistants, messages and conversation threads", src: "https://docs.backboard.io/index" },
+      capture: { value: "Enable automatic memory per message or add a fact directly", src: "https://docs.backboard.io/concepts/memory" },
+      retrieval: { value: "Recall facts across threads or search the assistant’s memories explicitly", src: "https://docs.backboard.io/concepts/memory" },
+      storage: { value: "A semantic knowledge base scoped to an assistant ID", src: "https://docs.backboard.io/concepts/memory" },
+      integrations: { value: "Python and TypeScript SDKs", src: "https://docs.backboard.io/sdk/memory" },
+      license: { value: "Commercial service with subscription and credit options.", src: "https://docs.backboard.io/concepts/billing" },
+    },
+  },
+  {
+    slug: "mastra",
+    name: "Mastra Memory",
+    category: "Frameworks",
+    aliases: ["Mastra", "@mastra/memory", "Observational Memory"],
+    focus: "Adding conversation memory to TypeScript agents",
+    docs: "https://mastra.ai/docs/memory/overview",
+    scenario: "You’re building a tutoring agent. A learner’s goals should carry across lessons while each exercise keeps its own conversation history.",
+    chooseUs: "Keep the implementation notes and tests for the tutor available to the agents developing it.",
+    chooseThem: "Scope working memory to the learner and keep a separate thread for each exercise in your Mastra app.",
+    rows: {
+      deployment: { value: "Memory package configured inside a Mastra application", src: "https://mastra.ai/docs/memory/overview" },
+      capture: { value: "Store message history and optionally compress older exchanges into observations", src: "https://mastra.ai/docs/memory/overview" },
+      retrieval: { value: "Retrieve similar messages from the current thread or across a user’s threads", src: "https://mastra.ai/docs/memory/semantic-recall" },
+      storage: { value: "Configurable message store plus a vector index for semantic recall", src: "https://mastra.ai/docs/memory/semantic-recall" },
+      integrations: { value: "Mastra agents with storage adapters including LibSQL and PostgreSQL", src: "https://mastra.ai/docs/memory/semantic-recall" },
+      license: { value: "Apache 2.0 for the memory package.", src: "https://github.com/mastra-ai/mastra/blob/main/packages/memory/package.json" },
+    },
+  },
+  {
+    slug: "engram",
+    name: "Engram",
+    category: "Developer tools",
+    aliases: ["Gentle AI", "Gentleman Programming"],
+    focus: "Keeping a curated record of coding decisions",
+    docs: "https://github.com/Gentleman-Programming/engram",
+    scenario: "You have revised the caching policy three times. A new agent may need the current rule or the experiments that led to it.",
+    chooseUs: "Review the failed experiments and tool output from earlier sessions before attempting another change.",
+    chooseThem: "Use a stable topic key to update one project memory as the caching policy evolves.",
+    rows: {
+      deployment: { value: "Local Go binary with optional project sync through Engram Cloud", src: "https://github.com/Gentleman-Programming/engram" },
+      capture: { value: "Agents save decisions and fixes explicitly and can update them by topic key", src: "https://github.com/Gentleman-Programming/engram" },
+      retrieval: { value: "Search full text, inspect nearby events and open the complete observation", src: "https://github.com/Gentleman-Programming/engram" },
+      storage: { value: "Local SQLite database with an FTS5 index and optional Git Sync exports", src: "https://github.com/Gentleman-Programming/engram" },
+      integrations: { value: "MCP, HTTP API, CLI and interactive terminal interface", src: "https://github.com/Gentleman-Programming/engram" },
+      license: { value: "MIT license for the local project.", src: "https://github.com/Gentleman-Programming/engram/blob/main/LICENSE" },
+    },
+  },
+  {
+    slug: "insightmem",
+    name: "InsightMem",
+    category: "Developer tools",
+    aliases: ["Kline-song", "Insight Mem"],
+    focus: "Testing evidence retrieval on coding transcripts",
+    docs: "https://github.com/Kline-song/InsightMem",
+    scenario: "You have a set of coding conversations and want to check whether a search returns the lines that explain a failed build.",
+    chooseUs: "Capture the build as it happens, inspect the session and reuse the fix in another agent.",
+    chooseThem: "Rank passages from saved transcripts and let the evaluation platform generate the answers.",
+    rows: {
+      deployment: { value: "Python service with a Docker Compose option", src: "https://github.com/Kline-song/InsightMem#docker" },
+      capture: { value: "Store the original messages and index smaller passages on each write", src: "https://github.com/Kline-song/InsightMem#what-it-does" },
+      retrieval: { value: "Fuse BM25 results for source text and expanded code terms with vector matches", src: "https://github.com/Kline-song/InsightMem#what-it-does" },
+      storage: { value: "SQLite database tied to an indexing configuration and embedding model", src: "https://github.com/Kline-song/InsightMem/blob/main/docs/operations.md" },
+      integrations: { value: "HTTP add and search endpoints for the Agent Memory Leaderboard protocol", src: "https://github.com/Kline-song/InsightMem" },
+      license: { value: "MIT for original code. Separate terms apply to third-party contributions.", src: "https://github.com/Kline-song/InsightMem#license-and-third-party-provenance" },
+    },
+  },
+  {
+    slug: "memori",
+    name: "Memori",
+    category: "Memory services",
+    aliases: ["Memori Labs", "GibsonAI"],
+    focus: "Attributing memories to users and processes",
+    docs: "https://memorilabs.ai/docs/memori-cloud/",
+    scenario: "Your app runs a support bot and a refund agent. Which past decisions should each one see for the same customer?",
+    chooseUs: "Trace the code and tests behind the refund policy as you move between coding agents.",
+    chooseThem: "Register the app’s model client and attribute each interaction to a customer and a process.",
+    rows: {
+      deployment: { value: "Managed cloud, private VPC or on-premises deployment", src: "https://github.com/MemoriLabs/Memori" },
+      capture: { value: "Record model calls, tool use and workflow outcomes", src: "https://memorilabs.ai/docs/memori-cloud/" },
+      retrieval: { value: "Inject relevant memories into prompts or recall them manually", src: "https://memorilabs.ai/docs/memori-cloud/" },
+      storage: { value: "Memori Cloud manages the database and stored memories", src: "https://memorilabs.ai/docs/memori-cloud/" },
+      integrations: { value: "Python and TypeScript SDKs, MCP and OpenClaw", src: "https://github.com/MemoriLabs/Memori" },
+      license: { value: "Apache 2.0 for the repository. Cloud service available separately.", src: "https://github.com/MemoriLabs/Memori" },
+    },
+  },
+  {
+    slug: "memobase",
+    name: "Memobase",
+    category: "Memory services",
+    focus: "Building user profiles from chats",
+    docs: "https://github.com/memodb-io/memobase",
+    scenario: "A learner’s goals change every few weeks. How should a tutoring app keep today’s goals alongside a history of completed lessons?",
+    chooseUs: "Give the next coding agent the history of changes to your tutoring app.",
+    chooseThem: "Define profile topics such as goals and reading level, then add recent learning events to each prompt.",
+    rows: {
+      deployment: { value: "Self-hosted Docker service or Memobase Cloud", src: "https://github.com/memodb-io/memobase" },
+      capture: { value: "Buffer chat messages for each user and process them in batches", src: "https://github.com/memodb-io/memobase" },
+      retrieval: { value: "Fetch profile topics and recent events within a token budget", src: "https://github.com/memodb-io/memobase" },
+      storage: { value: "PostgreSQL and Redis in the self-hosted service", src: "https://github.com/memodb-io/memobase" },
+      integrations: { value: "HTTP API and Python, Node.js and Go SDKs", src: "https://github.com/memodb-io/memobase" },
+      license: { value: "Apache 2.0 for the server. Cloud service available separately.", src: "https://github.com/memodb-io/memobase" },
+    },
+  },
+  {
+    slug: "memos",
+    name: "MemOS",
+    category: "Memory services",
+    aliases: ["MemTensor"],
+    focus: "Combining images, text and tool traces",
+    docs: "https://github.com/MemTensor/MemOS",
+    scenario: "A bug report contains a screenshot, a description and the steps an agent took to reproduce it. Which evidence should a future agent retrieve?",
+    chooseUs: "Recover the files a coding agent changed and the commands it ran to test a fix.",
+    chooseThem: "Store images, text and tool traces together in an editable memory graph.",
+    rows: {
+      deployment: { value: "Self-hosted API, local plugin or MemOS Cloud", src: "https://github.com/MemTensor/MemOS" },
+      capture: { value: "Add text, images and tool traces through a memory API", src: "https://github.com/MemTensor/MemOS" },
+      retrieval: { value: "The local plugin combines full-text and vector search", src: "https://github.com/MemTensor/MemOS" },
+      storage: { value: "Neo4j and Qdrant in Docker, SQLite in the local plugin", src: "https://github.com/MemTensor/MemOS" },
+      integrations: { value: "HTTP API and plugins for OpenClaw, Hermes and DeepSeek Harness", src: "https://github.com/MemTensor/MemOS" },
+      license: { value: "Apache 2.0 for the open-source project. Cloud plans are separate.", src: "https://github.com/MemTensor/MemOS" },
+    },
+  },
+  {
+    slug: "everos",
+    name: "EverOS",
+    category: "Memory services",
+    aliases: ["EverMind", "EverMemOS"],
+    focus: "Keeping portable memories in Markdown",
+    docs: "https://github.com/EverMind-AI/EverOS",
+    scenario: "An engineer wants to review an agent’s research. Would they start from a session replay or edit the underlying notes in a text editor?",
+    chooseUs: "Replay the session to check which actions produced a result and pass that context to another agent.",
+    chooseThem: "Keep conversations and agent activity as readable Markdown files with local search indexes.",
+    rows: {
+      deployment: { value: "Local Python runtime, self-hosted server or EverOS Cloud", src: "https://github.com/EverMind-AI/EverOS" },
+      capture: { value: "Import conversations, files and agent activity", src: "https://github.com/EverMind-AI/EverOS" },
+      retrieval: { value: "Keyword search or hybrid retrieval with an embedding model", src: "https://github.com/EverMind-AI/EverOS" },
+      storage: { value: "Markdown files with local SQLite and LanceDB indexes", src: "https://github.com/EverMind-AI/EverOS" },
+      integrations: { value: "Python, HTTP API and MCP for Claude Code, Codex and Cursor", src: "https://github.com/EverMind-AI/EverOS" },
+      license: { value: "Apache 2.0 for the runtime. Cloud service available separately.", src: "https://github.com/EverMind-AI/EverOS" },
+    },
+  },
+  {
+    slug: "tenure",
+    name: "Tenure",
+    category: "Memory services",
+    aliases: ["TenureHQ"],
+    focus: "Applying team decisions through a model proxy",
+    docs: "https://github.com/tenurehq/tenure",
+    scenario: "Two teams use different release rules. Where should an agent look up which rule applies to the repository it just opened?",
+    chooseUs: "Inspect the last release session and reuse its deployment commands from your existing agent.",
+    chooseThem: "Route model requests through a proxy that applies project and team rules with optional human approval.",
+    rows: {
+      deployment: { value: "Local model proxy or Kubernetes deployment with Helm", src: "https://github.com/tenurehq/tenure" },
+      capture: { value: "Extract decisions from conversations and tool outputs", src: "https://github.com/tenurehq/tenure" },
+      retrieval: { value: "Inject current decisions within project, team or user scopes", src: "https://github.com/tenurehq/tenure" },
+      storage: { value: "Local state with versioned decisions and an audit trail", src: "https://github.com/tenurehq/tenure" },
+      integrations: { value: "OpenAI-compatible clients, Claude Code and VS Code", src: "https://github.com/tenurehq/tenure" },
+      license: { value: "MIT for the proxy project.", src: "https://github.com/tenurehq/tenure" },
+    },
+  },
+  {
+    slug: "memmachine",
+    name: "MemMachine",
+    category: "Memory services",
+    focus: "Separating user facts from conversation history",
+    docs: "https://github.com/MemMachine/MemMachine",
+    scenario: "A traveler usually prefers an aisle seat but requested a window for one flight. How should your app store the preference and the exception?",
+    chooseUs: "Find where the booking logic changed and share the relevant test run with another coding agent.",
+    chooseThem: "Keep a user profile and individual conversation episodes in separate stores for a travel assistant.",
+    rows: {
+      deployment: { value: "Local or Docker server, or a managed platform", src: "https://github.com/MemMachine/MemMachine" },
+      capture: { value: "Add messages and metadata per user, agent and session", src: "https://github.com/MemMachine/MemMachine" },
+      retrieval: { value: "Search prior conversations and retrieve user profile facts", src: "https://github.com/MemMachine/MemMachine" },
+      storage: { value: "Neo4j for episodes and SQL for profiles", src: "https://github.com/MemMachine/MemMachine" },
+      integrations: { value: "Python and TypeScript SDKs, REST API and MCP", src: "https://github.com/MemMachine/MemMachine" },
+      license: { value: "Apache 2.0 for the project. Managed service available separately.", src: "https://github.com/MemMachine/MemMachine" },
+    },
+  },
+  {
+    slug: "memu",
+    name: "memU",
+    category: "Memory services",
+    aliases: ["NevaMind"],
+    focus: "Turning past tasks into reusable skills",
+    docs: "https://github.com/NevaMind-AI/memU",
+    scenario: "After three similar dependency upgrades, should the next agent inspect the original work or follow a procedure distilled from those sessions?",
+    chooseUs: "Inspect the exact tool calls and outcomes before applying an earlier fix to another project.",
+    chooseThem: "Schedule an agent to turn completed tasks into Markdown skills and retrieve them during similar work.",
+    rows: {
+      deployment: { value: "Local installation with an embedding provider or memU Cloud", src: "https://github.com/NevaMind-AI/memU" },
+      capture: { value: "Scheduled tasks read agent transcripts and tool calls", src: "https://github.com/NevaMind-AI/memU" },
+      retrieval: { value: "Match a task to indexed skill names and descriptions", src: "https://github.com/NevaMind-AI/memU" },
+      storage: { value: "Markdown skills with a shared local or cloud memory backend", src: "https://github.com/NevaMind-AI/memU" },
+      integrations: { value: "CLI, Python and adapters for Claude Code, Cursor and Hermes", src: "https://github.com/NevaMind-AI/memU" },
+      license: { value: "Apache 2.0 for the project. Cloud service available separately.", src: "https://github.com/NevaMind-AI/memU" },
+    },
+  },
 ];
 
 export function getCompetitor(slug: string) {

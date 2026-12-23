@@ -11,14 +11,14 @@ import type {
   RawObservation,
   Session,
 } from "../types.js";
-import { importOrigin } from "../types.js";
+import { importOrigin, publicSession } from "../types.js";
 import type { StateKV } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
-import { lessonLockKey, reinforceLesson, resetLessonIndex } from "./lessons.js";
+import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
@@ -27,6 +27,7 @@ import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
+import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -98,10 +99,11 @@ async function deriveCrystalAndLessons(
   project: string,
   rawObs: RawObservation[],
   compressed: CompressedObservation[],
-  firstPrompt: string | undefined,
 ): Promise<void> {
   if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
+  // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
+  const firstPrompt = promptPreview(takeFromTranscript({}, rawObs).firstPrompt);
 
   const files = new Set<string>();
   const tools = new Set<string>();
@@ -134,14 +136,9 @@ async function deriveCrystalAndLessons(
   const lessonEntries = Array.from(lessonMatches.values()).slice(0, 20);
   const lessonIds: string[] = [];
   for (const content of lessonEntries) {
-    // Content-addressed ID so re-importing the same JSONL does not
-    // duplicate lessons. fingerprintId hashes the normalized content,
-    // giving a stable lesson_xxx for identical text.
-    const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
     try {
-      const live = await withKeyedLock(lessonLockKey(lessonId), async () => {
-        const existing = await kv.get<Lesson>(KV.lessons, lessonId);
-        if (existing?.deleted) return false;
+      const liveId = await withProjectLesson(kv, { replaySessionId: sessionId }, project, content, async (lessonId, existing) => {
+        if (existing?.deleted) return null;
         if (existing) {
           const existingSources = existing.sourceIds || [];
           const existingTags = existing.tags || [];
@@ -174,9 +171,9 @@ async function deriveCrystalAndLessons(
           };
           await kv.set(KV.lessons, lessonId, lesson);
         }
-        return true;
+        return lessonId;
       });
-      if (live) lessonIds.push(lessonId);
+      if (liveId) lessonIds.push(liveId);
     } catch {}
   }
   if (lessonIds.length > 0) resetLessonIndex();
@@ -184,20 +181,21 @@ async function deriveCrystalAndLessons(
   // Content-addressed on sessionId so re-importing the same session
   // upserts the crystal in place instead of creating a new one.
   const crystalId = fingerprintId("crystal", sessionId);
-  const narrativePreview = firstPrompt
-    ? firstPrompt.slice(0, 300)
-    : compressed
-        .slice(0, 5)
-        .map((c) => c.narrative || c.title)
-        .filter(Boolean)
-        .join(" · ")
-        .slice(0, 300);
+  const firstEvents = compressed
+    .slice(0, 5)
+    .map((c) => c.narrative || c.title)
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 300);
 
   try {
     const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
+    // A subagent's transcript has the id of its session, but nobody typed a prompt in it. A crystal that tells a prompt of the session keeps it.
+    const told = firstPrompt ? undefined : existingCrystal?.narrative;
+    const kept = told && isTypedPromptOf(await kv.list<CompressedObservation>(KV.observations(sessionId)), told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
-      narrative: narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+      narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
       lessons: lessonIds,
@@ -298,6 +296,21 @@ async function findJsonlFiles(
   };
 }
 
+// A transcript marks the prompts that nobody typed: an expanded command, the task of a subagent, the summary of a resumed session.
+function isUntyped({ userPrompt, raw }: RawObservation): boolean {
+  const { isMeta, isSidechain, isCompactSummary } = raw as { isMeta?: boolean; isSidechain?: boolean; isCompactSummary?: boolean };
+  return Boolean(userPrompt && (isMeta || isSidechain || isCompactSummary));
+}
+
+// What a session takes from the prompts that a person typed in a transcript.
+function takeFromTranscript(session: Partial<Session>, observations: RawObservation[]): Partial<Session> {
+  const taken: Partial<Session> = {};
+  for (const obs of observations) {
+    if (obs.userPrompt && !isUntyped(obs)) Object.assign(taken, takeFromPrompt({ ...session, ...taken }, obs.userPrompt, obs.timestamp));
+  }
+  return taken;
+}
+
 export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction(
     "mem::replay::load",
@@ -311,7 +324,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       const session = await kv.get<Session>(KV.sessions, data.sessionId);
       const { observations, sourceRetention } = await loadObservations(kv, data.sessionId);
       const timeline = projectTimeline(observations);
-      const result = { success: true as const, timeline, session, sourceRetention };
+      const result = { success: true as const, timeline, session: session && publicSession(session), sourceRetention };
       return checkPayloadFrameSize(result, "this session is too large to replay in one response") ?? result;
     },
   );
@@ -321,7 +334,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
     async (): Promise<{ success: true; sessions: Session[] }> => {
       const sessions = await kv.list<Session>(KV.sessions);
       sessions.sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
-      return { success: true, sessions };
+      return { success: true, sessions: sessions.map(publicSession) };
     },
   );
 
@@ -437,16 +450,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
-        const firstPromptObs = parsed.observations.find(
-          (o) => typeof o.userPrompt === "string" && o.userPrompt.trim().length > 0,
-        );
-        const firstPrompt = firstPromptObs?.userPrompt
-          ? firstPromptObs.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200)
-          : undefined;
-
         const incoming = parsed.observations.map((obs) => {
           const synthetic = buildSyntheticCompression(obs);
-          synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, "jsonl");
+          synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
           return synthetic;
         });
         const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
@@ -463,7 +469,6 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             status: "completed",
             observationCount: 0,
             tags: ["jsonl-import"],
-            firstPrompt,
           };
           sessionRow.id ||= parsed.sessionId;
           const knownIds = new Set(existingRows.map((row) => row.id));
@@ -472,7 +477,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
           if (sessionRow.status === "active") sessionRow.status = "completed";
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
-          if (!sessionRow.firstPrompt && firstPrompt) sessionRow.firstPrompt = firstPrompt;
+          Object.assign(sessionRow, takeFromTranscript(sessionRow, parsed.observations));
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);
@@ -484,6 +489,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         });
         if (!committed.success) return { ...committed, imported: sessionIds.length, sessionIds, observations: observationCount };
         const { sessionRow, observations: compressed } = committed;
+        // Prompts that say too little leave a session without a title. It is then named after the files it edited.
+        await nameSession(kv, parsed.sessionId);
         sourceTruncated += committed.sourceTruncated;
         sourceOmitted += committed.sourceOmitted;
         await addSessionToProjectIndex(kv, sessionRow.project, {
@@ -507,10 +514,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         await deriveCrystalAndLessons(
           kv,
           parsed.sessionId,
-          parsed.project,
+          sessionRow.project || parsed.project,
           parsed.observations,
           compressed,
-          firstPrompt,
         );
       }
 

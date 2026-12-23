@@ -1,8 +1,12 @@
 import Link from "next/link";
+import { BudgetFigure } from "./BudgetFigure";
+import { GuideHeader } from "./GuideHeader";
 import { Nav } from "./Nav";
 import { Footer } from "./Footer";
 import {
   FEED_PATH,
+  RESEARCH_CATALOG,
+  RESEARCH_DESCRIPTION,
   authorPath,
   categoryLabel,
   categoryPath,
@@ -11,6 +15,7 @@ import {
   pagePosts,
   postAuthor,
   postPath,
+  readingMinutes,
   usedCategories,
   type CategorySlug,
   type Post,
@@ -19,58 +24,60 @@ import s from "./ResearchBlog.module.css";
 
 export function RssLine() {
   return (
-    <p className={s.rss}>
-      <a href={FEED_PATH}>Get the RSS feed</a>
-    </p>
+    <a className={s.rss} href={FEED_PATH}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden>
+        <circle cx="3" cy="13" r="1" fill="currentColor" />
+        <path d="M2.5 7.5a6 6 0 016 6m-6-11a11 11 0 0111 11" />
+      </svg>
+      RSS feed
+    </a>
   );
 }
 
-function Categories({ links }: { links: CategorySlug[] }) {
+function RecoveryFigure() {
   return (
-    <>
-      [{" "}
-      {links.map((c, i) => (
-        <span key={c}>
-          {i > 0 && ", "}
-          <Link href={categoryPath(c)}>{categoryLabel(c)}</Link>
-        </span>
-      ))}{" "}
-      ]
-    </>
+    <figure className={s.recovery}>
+      <figcaption>After restart <span>29 workspace jobs</span></figcaption>
+      <div>
+        <svg viewBox="0 0 112 88" aria-hidden>
+          {Array.from({ length: 28 }, (_, i) => (
+            <rect key={i} x={i % 7 * 16} y={Math.floor(i / 7) * 16} width="13" height="13" rx="1" fill="currentColor" />
+          ))}
+          <rect x="1" y="73" width="11" height="11" rx="1" strokeWidth="2" stroke="var(--ink)" fill="none" />
+          <path d="M19 79H108" stroke="var(--muted)" strokeDasharray="2 3"/>
+        </svg>
+        <dl>
+          <div><dt>28 completed</dt><dd>All retries recognized</dd></div>
+          <div><dt>1 in progress</dt><dd>Checkpoint recovered</dd></div>
+        </dl>
+      </div>
+    </figure>
   );
 }
 
-function Entry({ post }: { post: Post }) {
+function Entry({ post, first }: { post: Post; first: boolean }) {
   const author = postAuthor(post);
+  const featured = first && (post.slug === "retrieval-budgets" || post.slug === "retrying-agent-jobs");
   return (
-    <article className={s.entry}>
-      <h2 className={s.entryTitle}>
-        <Link href={postPath(post)}>{post.title}</Link>
-      </h2>
-      <p className={s.entryCats}>
-        <Categories links={post.categories} />
-      </p>
-      <p className={s.entryByline}>
-        <Link href={authorPath(author)}>{author.name}</Link>
-        {author.x && (
-          <>
-            {" "}
-            [{" "}
-            <a href={`https://x.com/${author.x}`} target="_blank" rel="noreferrer">
-              @{author.x}
-            </a>{" "}
-            ]
-          </>
-        )}
-        {" | "}
+    <article className={s.entry} data-featured={featured || undefined}>
+      <div className={s.entryMeta}>
         <time dateTime={post.date}>{longDate(post.date)}</time>
-      </p>
-      <p className={s.entrySummary}>
-        {post.dek}{" "}
-        <Link href={postPath(post)} aria-label={`Read ${post.title}`}>
-          →
-        </Link>
-      </p>
+        <span>{readingMinutes(post)} min read</span>
+      </div>
+      <div>
+        <h2 className={s.entryTitle}>
+          <Link href={postPath(post)}>{post.title}{featured && <span aria-hidden="true"> ↗</span>}</Link>
+        </h2>
+        <p className={s.entrySummary}>{post.dek}</p>
+        <div className={s.entryByline}>
+          <Link href={authorPath(author)}>{author.name}</Link>
+          {author.x && <a href={`https://x.com/${author.x}`} target="_blank" rel="noreferrer">@{author.x}</a>}
+          {post.categories.map((c) => <Link key={c} href={categoryPath(c)}>{categoryLabel(c)}</Link>)}
+        </div>
+      </div>
+      {featured ? (post.slug === "retrieval-budgets" ? <BudgetFigure /> : <RecoveryFigure />) : (
+        <Link className={s.read} href={postPath(post)} aria-label={`Read ${post.title}`}>Read article <span aria-hidden>→</span></Link>
+      )}
     </article>
   );
 }
@@ -120,33 +127,37 @@ export function ResearchListPage({
     <>
       <Nav />
       <main className={s.listMain}>
+        <GuideHeader
+          eyebrow="AgentMemory journal"
+          illustration="signal"
+          title={title}
+          lede={intro ?? RESEARCH_DESCRIPTION}
+        >
+          <Link href="/benchmarks">Explore benchmarks <span aria-hidden>→</span></Link>
+          <a href={basePath + ".md" + (page > 1 ? `?page=${page}` : "")} download>Markdown <span aria-hidden>↓</span></a>
+          <a href={RESEARCH_CATALOG}>Article index <span className="mono">JSON</span></a>
+          <RssLine />
+        </GuideHeader>
         <div className="wrap">
-          <div className={s.list}>
-            <h1 className={s.listTitle}>{title}</h1>
-            <RssLine />
-            {intro && <p className={s.intro}>{intro}</p>}
-            <nav className={s.filters} aria-label="Categories">
-              <Link href="/research" aria-current={!active && basePath === "/research" ? "page" : undefined}>
-                All
+          <nav className={s.filters} aria-label="Categories">
+            <Link href="/research" aria-current={!active && basePath === "/research" ? "page" : undefined}>
+              All
+            </Link>
+            {usedCategories().map((c) => (
+              <Link key={c.slug} href={categoryPath(c.slug)} aria-current={active === c.slug ? "page" : undefined}>
+                {c.label}
               </Link>
-              {usedCategories().map((c) => (
-                <span key={c.slug}>
-                  {" | "}
-                  <Link href={categoryPath(c.slug)} aria-current={active === c.slug ? "page" : undefined}>
-                    {c.label}
-                  </Link>
-                </span>
-              ))}
-            </nav>
-            {pagePosts(posts, page).map((post) => (
-              <div key={post.slug}>
-                <hr className={s.rule} />
-                <Entry post={post} />
-              </div>
             ))}
-            <hr className={s.rule} />
-            <Pagination page={page} total={pageCount(posts)} basePath={basePath} />
-          </div>
+            <span>{posts.length} {posts.length === 1 ? "article" : "articles"}</span>
+          </nav>
+          {pagePosts(posts, page).map((post, index) => (
+            <div key={post.slug}>
+              <hr className={s.rule} />
+              <Entry post={post} first={index === 0} />
+            </div>
+          ))}
+          <hr className={s.rule} />
+          <Pagination page={page} total={pageCount(posts)} basePath={basePath} />
         </div>
       </main>
       <Footer />

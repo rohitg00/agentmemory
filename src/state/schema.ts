@@ -24,6 +24,7 @@ export const KV = {
   graphEdgeKey: "mem:graph:edge-key",
   graphNodeDegree: "mem:graph:node-degree",
   graphMembership: "mem:graph:membership",
+  graphCoverage: "mem:graph:coverage",
   graphRetrievalControl: "mem:graph:retrieval-control",
   graphRetrievalData: "mem:graph:retrieval-data",
   graphRetrievalDataShard: (index: number) => `mem:graph:retrieval-data:shard:${index.toString(16).padStart(2, "0")}`,
@@ -31,6 +32,8 @@ export const KV = {
   graphIndexManifest: "mem:graph:index-manifest",
   semantic: "mem:semantic",
   procedural: "mem:procedural",
+  workspace: (id: string) => `mem:workspace:${id}`,
+  workspaceJobs: (scope: string) => `${scope}:jobs`,
   teamShared: (teamId: string) => `mem:team:${teamId}:shared`,
   teamUsers: (teamId: string, userId: string) =>
     `mem:team:${teamId}:users:${userId}`,

@@ -1,8 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { realpathSync } from "node:fs";
 import { VERSION } from "../version.js";
-import { resolveSettingSecret } from "../hooks/_endpoint.js";
-import { callTimeoutMs, resolveEnvOrEmpty } from "./rest-proxy.js";
+import { callTimeoutMs, resolveMcpEndpoint } from "./rest-proxy.js";
 import { createStdioTransport, JsonRpcError, type RequestHandler } from "./transport.js";
 
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -10,17 +9,14 @@ const SETUP = "Start Agent Memory, check `agentmemory status`, and verify AGENTM
 
 // This bridge owns no memory store. All operations use the same daemon as hooks.
 export function createPluginBridge(): RequestHandler {
-  const base = new URL(resolveEnvOrEmpty("AGENTMEMORY_URL") || "http://localhost:3111");
-  if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
-    throw new Error("AGENTMEMORY_URL must be an HTTP(S) base URL without credentials, query, or fragment.");
-  }
-  resolveSettingSecret(base.href);
+  resolveMcpEndpoint().resolveSecret();
 
   async function call(path: string, body?: Record<string, unknown>): Promise<any> {
-    const secret = resolveSettingSecret(base.href);
+    const { url, resolveSecret } = resolveMcpEndpoint();
+    const secret = resolveSecret();
     let response: Response;
     try {
-      response = await fetch(`${base.href.replace(/\/$/, "")}/agentmemory/mcp/${path}`, {
+      response = await fetch(`${url}/agentmemory/mcp/${path}`, {
         method: body === undefined ? "GET" : "POST",
         headers: {
           "content-type": "application/json",
@@ -112,7 +108,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   try {
     createStdioTransport(createPluginBridge()).start();
   } catch {
-    process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL; authenticated non-loopback URLs require HTTPS.\n");
+    process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL. Set remote URLs explicitly in the MCP host using HTTPS.\n");
     process.exitCode = 1;
   }
 }

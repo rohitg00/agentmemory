@@ -22,9 +22,6 @@
 }
 
 .head h2 {
-  font-size: var(--t-49);
-  letter-spacing: var(--track-display);
-  line-height: 1.08;
   max-width: 20em;
   text-wrap: balance;
   color: var(--band-ink);
@@ -41,6 +38,8 @@
 
 .cell {
   display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
   justify-items: start;
   gap: var(--s-2);
   padding: var(--s-5) var(--s-6) 0;
@@ -66,6 +65,7 @@
 
 .text {
   display: grid;
+  grid-template-rows: auto 1fr auto;
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: var(--s-3);
   row-gap: var(--s-2);
@@ -112,7 +112,9 @@
   .cell,
   .cell:first-child,
   .cell:last-child {
-    grid-template-columns: 9rem minmax(0, 1fr);
+    grid-row: auto;
+    grid-template-rows: auto;
+    grid-template-columns: clamp(4.5rem, 22vw, 9rem) minmax(0, 1fr);
     align-items: center;
     padding: var(--s-5) 0;
     border-left: 0;
@@ -123,5 +125,6 @@
   }
   .figure {
     width: 100%;
+    filter: brightness(1.3);
   }
 }

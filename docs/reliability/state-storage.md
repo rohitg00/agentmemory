@@ -8,6 +8,31 @@ The default store holds records in memory and periodically writes them to `state
 
 An accepted write is not necessarily on disk yet. Capture clients retain acknowledged events for the configured save interval plus a safety margin and replay them after a restart when needed. This does not establish power-loss durability for every API write. Stop AgentMemory cleanly before taking a filesystem backup, and preserve the entire data directory.
 
+The state worker saves each scope as one value and cannot save a scope past 1 GiB. `agentmemory status` and the Health page report `state-scope-limit` when a scope that holds every record of one kind passes half of that. Insight records written before their source lists were capped shrink in the insight sweep, which runs ten minutes after a start and then once a day.
+
+### Git snapshots
+
+With `SNAPSHOT_ENABLED=true`, `POST /agentmemory/snapshot/create` commits the store to `state.json` in the snapshot directory. A snapshot holds sessions, observations, memories, summaries, profiles, access logs, the graph, lessons, insights, crystals, facts, procedures, actions, routines and their runs, signals, checkpoints, slots, commit links, relations, superseded graph links, image references and image vectors. It does not hold leases, audit entries, mesh peers, workspaces, team records, search indexes or the image files themselves. Search indexes are rebuilt from the restored records.
+
+`POST /agentmemory/snapshot/restore` takes a `commitHash` and a `mode`:
+
+- `merge` is the default. It writes the snapshot's sessions, observations, memories, access logs and graph over the current store and keeps everything made since. Images of the restored records are searchable again if their files are still on disk.
+- `replace` returns the store to the snapshot and deletes records made since. It first commits the current state, checks that this commit can be restored, and returns it as `previousCommit`, so you can go back. Images captured since stay on disk for that until the image store needs the space. It refuses a snapshot from a version that did not save every store, a snapshot whose record counts do not match, and a store with a session that captured something in the last ten minutes. It also stops without changing anything if a record is saved or changed while it prepares. A slot, commit link or relation that changes while it runs keeps the change, but an edit to another existing record can be replaced, so pause agents first. Until it ends, other snapshots and restores are refused. A graph takes about 10 ms per node or link, so with more than about 15,000 of them the request ends after 180 seconds while the restore goes on. The server log says `Snapshot restored` when it is done. Pass `"force": true` to replace the store while a session is active.
+
+To undo a replacement, send `previousCommit` as the next `commitHash` with `"mode": "replace"` on the same server version. Do this before downgrading. AgentMemory 0.9.39 and earlier only merge snapshots, so they cannot undo a replacement.
+
+### Workspace recovery
+
+File-backed [workspaces](../workspaces.md) also keep one private recovery file per written record or job in `state_store.db/.workspace-recovery/`. New records, instruction changes, replacement checkpoints and final states use an atomic file replacement. An initial claim, renewal or first checkpoint can append a checksummed copy to an existing file. In both cases the file sync finishes before the state worker receives the update. A short final write leaves the last complete copy available. A complete copy that fails validation produces HTTP 503. An authorized read or claim repairs the state worker if its last snapshot is missing a write. A forget replaces the recovery content with a tombstone. Completion and cancellation remove the instruction and checkpoint from the recovery file. Include the hidden directory in backups and restore it together with its matching store.
+
+Allow space for one recovery copy per workspace record or job. Active jobs can retain up to eight copies in a file. If the next append would exceed eight copies or 128 KiB, AgentMemory replaces the file with the latest copy. A single large copy can exceed 128 KiB. Use one AgentMemory writer per data directory. This protects against state worker crashes with the same disk intact. It does not cover disk failure, external side effects, a rollback to an older program that ignores the recovery files, or unrelated personal memory writes. Redis uses its own persistence settings.
+
+Run `node --import tsx eval/runner/workspace-durability.ts` after building to measure a local schedule, claim, checkpoint and acknowledgement. The runner warms up with four jobs, reports median and 95th percentile times for the next 24, then restarts its sandbox with only the recovery files. It checks every completion and resumes a checkpoint without resubmitting any jobs.
+
+### Checking the managed store
+
+For a managed engine, `agentmemory status` prints `State store: <path>` for a configured file store (or `State store: redis` for Redis), prints `State store: unverified (...)` without failing if the Worker Compose file cannot be read, and logs an error and exits 1 when the Compose config is not persistent (an adapter other than `redis` or file-backed `kv`, a missing or relative `file_path`, or no store file on disk after the worker runs past the flush window). When the managed server's health endpoint answers, `agentmemory doctor` runs the same check and reports a non-persistent store as `state-store-not-persistent`; if the health endpoint does not answer, `doctor` skips the Compose file inspection and leaves the check unverified.
+
 ## Redis
 
 For a CLI installation, add these settings to `~/.agentmemory/.env`, then restart AgentMemory:
@@ -80,3 +105,5 @@ Continue only after that block exits successfully. Stop AgentMemory, update the 
 Check `import-result.json`, confirm representative old memories are recalled, and allow the configured persistence window before testing a restart. Keep the export private: it contains memory contents. Once verified, resume capture and writes.
 
 For larger stores, `/agentmemory/export` accepts `maxSessions` and `offset` for sessions; `collectionLimit` and `collectionOffset` for other collections; and `collections` for a named subset. Collect every page before switching backends and import each with `merge`. The single-export validation above deliberately rejects paginated or selected exports. Import also supports `skip` and `replace`; `replace` requires a complete export and deletes destination records.
+
+Access logs follow each exported memory, lesson or observation. Selecting `accessLogs` alone returns no rows. For large backups, page `collections=memories,lessons,accessLogs` with `collectionLimit` and `collectionOffset`, then page `collections=sessions,accessLogs` with `maxSessions` and `offset` to include observation logs. Export other collections separately. The `accessLogs` total counts all stored logs. Continue until the target collections report no more pages. With `skip`, existing targets keep their local access history. If an import saves a target but fails to save its log, retry the same backup page with `skip`. The importer can finish the interrupted pair without rewriting the target or replacing any local history recorded since the failure.

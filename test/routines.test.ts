@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerRoutinesFunction } from "../src/functions/routines.js";
+import { registerApiTriggers } from "../src/triggers/api.js";
 import type { Action, Routine, RoutineRun } from "../src/types.js";
 
 function mockKV() {
@@ -54,6 +55,42 @@ describe("Routines Functions", () => {
     sdk = mockSdk();
     kv = mockKV();
     registerRoutinesFunction(sdk as never, kv as never);
+  });
+
+  describe("api::routine-create", () => {
+    beforeEach(() => {
+      registerApiTriggers(sdk as never, kv as never);
+    });
+
+    const create = (body: unknown) => sdk.trigger("api::routine-create", {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+    });
+
+    it("accepts a minimal step and preserves an explicit false frozen flag", async () => {
+      const result = await create({ name: "Build", steps: [{ title: "Test" }], frozen: false });
+      expect(result).toMatchObject({
+        status_code: 201,
+        body: { success: true, routine: { name: "Build", frozen: false, steps: [{ title: "Test", order: 0 }] } },
+      });
+    });
+
+    it.each([
+      { steps: [] },
+      { steps: [{ title: 123 }] },
+      { steps: [{ title: "Test", description: false }] },
+      { steps: [{ title: "Test", order: "first" }] },
+      { steps: [{ title: "Test", actionTemplate: [] }] },
+      { steps: [{ title: "Test", dependsOn: 1 }] },
+      { steps: [{ title: "Test", dependsOn: [9] }] },
+      { description: 42 },
+      { tags: "ci" },
+      { sourceProceduralIds: [1] },
+      { frozen: "false" },
+    ])("rejects invalid routine input %j without persisting it", async (invalid) => {
+      const result = await create({ name: "Build", steps: [{ title: "Test" }], ...invalid });
+      expect(result).toMatchObject({ status_code: 400, body: { error: expect.any(String) } });
+      expect(await sdk.trigger("mem::routine-list", {})).toMatchObject({ routines: [] });
+    });
   });
 
   describe("mem::routine-create", () => {

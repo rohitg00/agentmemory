@@ -1,5 +1,7 @@
 # AgentMemory for Hermes Agent
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
 The native provider adds automatic recall, conversation capture, and three memory tools to Hermes. Its default memory scope follows the active Hermes profile and, on a messaging gateway, the author of each turn. The connector installs the provider and the bundled skills from the same AgentMemory package.
 
 ## Setup
@@ -14,7 +16,15 @@ hermes memory setup
 hermes memory status
 ```
 
-Hermes Desktop installs the same entry from `hermes://plugin/install?catalog=agentmemory`. The catalog pins the commit that Hermes reviewed, so it can lag the latest npm release.
+Hermes Desktop installs the same entry from `hermes://plugin/install?catalog=agentmemory`. The catalog pins the reviewed provider commit. Its version identifies the Python integration. You can upgrade a compatible AgentMemory server without reinstalling the provider or waiting for a catalog update.
+
+To run a specific server release, replace `<version>` and run this command in the server terminal.
+
+```bash
+npx -y @agentmemory/agentmemory@<version>
+```
+
+Use the same server URL, credential and data directory when replacing a running server.
 
 To install the provider and the bundled skills from your installed AgentMemory package instead, connect it to Hermes:
 
@@ -47,19 +57,25 @@ URL precedence is the active Hermes scope's `AGENTMEMORY_URL`, the active home's
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AGENTMEMORY_URL` | `http://localhost:3111` | HTTP or HTTPS backend endpoint |
+| `AGENTMEMORY_URL` | `http://localhost:3111` | HTTPS backend endpoint or HTTP on loopback |
 | `AGENTMEMORY_SECRET` | Unset | Bearer credential resolved by Hermes |
 | `AGENTMEMORY_PROJECT_NAME` | Active workspace's repository or directory name | Explicit project scope |
 | `AGENTMEMORY_AGENT_ID` | Derived from the Hermes home and author | Deliberate shared identity override |
-| `AGENTMEMORY_REQUIRE_HTTPS` | Off | Process policy: refuse bearer authentication over remote plaintext HTTP |
 
 The default `agentId` is a deterministic hash of the canonical Hermes home and the local or gateway-author identity. Backend session IDs also include that identity, so equal Hermes session IDs in separate profiles or gateway authors do not collide. New sessions and restarts under the same profile retain the same default identity. Moving a profile to another directory creates a new default scope.
 
-Hermes supplies the active workspace as `cwd` when available. The provider otherwise uses Hermes's runtime workspace, then the local CLI working directory or nonlocal profile home. `AGENTMEMORY_PROJECT_NAME` provides a deliberate override. Gateway author changes are applied per turn; a gateway turn without an author cannot fall back to the profile's previous author. Background writes retain the context of the originating turn. Subagent, cron, and flush contexts do not write native memory.
+Hermes supplies the workspace as `cwd` when available. Otherwise the provider uses the session or terminal workspace, including the profile's absolute `terminal.cwd` and the local terminal's default home directory. A gateway with no identifiable workspace falls back to the profile home.
+
+By default, if Hermes returns the gateway's launch directory and the workspace is ambiguous, the provider checks the saved session before resuming. It reuses the project and path only when both the session ID and the active `agentId` match. A failed lookup stops operations that need the default project. A tool call with an explicit `project` skips workspace discovery and still checks the active profile, endpoint and author.
+
+- Setting `AGENTMEMORY_PROJECT_NAME` pins the project and skips this lookup. Resuming can replace the stored `cwd` with the current path, including the profile home.
+- Setting `AGENTMEMORY_AGENT_ID` gives gateway authors a shared identity. Authors in the same profile and session can then reuse the same saved workspace. Leave it unset for per-author isolation.
+
+Gateway author changes are applied per turn. A turn without an author cannot fall back to the previous author. Background writes retain the context of the originating turn. Subagent, cron, and flush contexts do not write native memory.
 
 Native `memory_save`, `memory_recall`, and `memory_search` default to the current project and identity. They accept explicit `project` and `agentId` arguments for a deliberately selected scope; wildcard identities are rejected. `AGENTMEMORY_AGENT_ID` can deliberately share an identity across profiles. These filters are application-level scope, not separate server credentials or a replacement for access control. Legacy unscoped records are not automatically included in native recall.
 
-Remote plaintext HTTP emits a warning unless HTTPS is required. Redirects are refused. Authentication failures and unavailable servers return errors, never an empty successful recall result or a save into a fallback store.
+Hermes requires HTTPS for remote connections, even without a token. Use HTTP only on loopback (`localhost`, `127.0.0.0/8` or `::1`). The provider refuses redirects. Authentication failures and unavailable servers return errors, never an empty successful recall result or a save into a fallback store.
 
 ## Lifecycle and limits
 
@@ -68,7 +84,7 @@ The names below are Hermes memory provider methods, not plugin hooks. The provid
 - `system_prompt_block` supplies static tool guidance. Recalled content enters through `prefetch` with project and identity filters.
 - `on_turn_start` records the current author in context-local state.
 - `sync_turn` captures conversation text through Hermes's serialized background worker.
-- `on_session_switch` ends the previous session and binds later writes to the new session.
+- `on_session_switch` ends the previous session and binds later writes to the new session. When Hermes compresses a conversation, the child inherits the active identity's workspace unless it has an explicit or previously saved workspace of its own. After a gateway restart, the provider can recover an absent author's previous workspace from the compression history in the active Hermes profile. It reads that history through Hermes in read-only mode. Resets and branches start separately.
 - `on_session_end` completes the current session; failed completion requests remain retryable.
 - `on_pre_compress` returns bounded, scoped recall without changing the transcript.
 - `on_memory_write` mirrors native add and replacement content.
@@ -87,7 +103,7 @@ Native setup includes save, recall, and search. Enable the wider AgentMemory too
 agentmemory connect hermes --with-mcp
 ```
 
-This adds a bundled stdio bridge under `mcp_servers.agentmemory` in the same profile's `config.yaml`. It uses the installed package, requires the configured backend, and obtains URL and secret values from Hermes. It does not fetch a second npm runtime or silently create a standalone memory store. Re-run the connector after upgrading to refresh the installed provider and skills. Existing MCP entries are preserved; if the package location changed, review any custom MCP settings and run `agentmemory connect hermes --with-mcp --force` to refresh its absolute runtime path with a backup.
+This adds a bundled stdio bridge under `mcp_servers.agentmemory` in the same profile's `config.yaml`. It uses the installed package, requires the configured backend, and obtains URL and secret values from Hermes. It does not fetch a second npm runtime or silently create a standalone memory store. Re-run the connector when you want to refresh the bundled provider and skills. Existing MCP entries are preserved. If the package location changed, review any custom MCP settings and run `agentmemory connect hermes --with-mcp --force` to refresh its absolute runtime path with a backup.
 
 The MCP bridge does not enforce the native provider's profile or author filters. Its tools include operations across the configured backend. Enable it only for a trusted, deliberately shared backend, or use a separate AgentMemory instance and credential for each isolated user. A workflow requiring tools beyond native save, recall, and search needs this explicit MCP connection; use the names exposed by Hermes's tool catalog.
 

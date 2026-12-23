@@ -313,6 +313,24 @@ describe("evaluateStatus", () => {
     expect(building.status).toBe("error");
   });
 
+  it("warns about any scope that nears the size the state worker can save", () => {
+    const { problems } = evaluateStatus(inputs({ largeScopes: [
+      { scope: "mem:graph:edges", bytes: 1_070_000_000 },
+      { scope: "mem:insights", bytes: 600 * 1024 * 1024 },
+    ] }));
+    expect(problems.filter(({ code }) => code === "state-scope-limit")).toMatchObject([
+      { level: "error", message: expect.stringContaining("mem:graph:edges") },
+      { level: "warn", message: expect.stringContaining("600 MiB"), fix: expect.stringContaining("trims oversized insight records") },
+    ]);
+  });
+
+  it("says that vector search is off when the saved vectors do not fit the model", () => {
+    const { problems } = evaluateStatus(inputs({ vectorsOffReason: "19 of 19 saved vectors do not fit." }));
+    expect(problems.find(({ code }) => code === "vector-width-mismatch")).toMatchObject({
+      level: "warn", message: expect.stringContaining("19 of 19"), fix: expect.stringContaining("AGENTMEMORY_DROP_STALE_INDEX=true"),
+    });
+  });
+
   it("does not recommend legacy snapshot scans for an index-backed graph", () => {
     const report = evaluateStatus(inputs({ graph: { fromIndex: true, totalNodes: 12, totalEdges: 2, updatedAt: "2020-01-01T00:00:00Z" }, graphIndex: { state: "ready", ready: true, coverage: "complete" } }));
     expect(report.problems).toEqual([]);
@@ -610,7 +628,7 @@ describe("status wiring", () => {
 
   it("time-boxes every status probe so a slow store cannot hang the page", () => {
     const reporter = api.slice(api.indexOf("export function createStatusReporter"), api.indexOf("export function createConsolidationStatusReader"));
-    expect(reporter.match(/valueWithin\(/g)?.length).toBe(7);
+    expect(reporter.match(/valueWithin\(/g)?.length).toBe(8);
     expect(reporter).toContain("valueWithin(getGraphIndexMigrationStatus(kv), STATUS_CHECK_TIMEOUT_MS)");
     expect(reporter).toMatch(/valueWithin\(scan\.run\(\), STATUS_CHECK_TIMEOUT_MS\)/);
     expect(api).toMatch(/run: singleFlight\(async \(\) => \{\s*const value = await findUnindexedObservations\(kv\);/);
@@ -628,7 +646,8 @@ describe("status wiring", () => {
 
   it("names the embedding provider instead of a generic label", () => {
     expect(api).not.toContain('? "embeddings" : "none"');
-    expect(api.match(/describeEmbeddingProvider\(\)/g)?.length).toBe(3);
+    expect(api).toContain("embeddingProvider: describeEmbeddingProvider()");
+    expect(api).toContain("const embeddingProvider = describeEmbeddingProvider()");
   });
 
   it("config flags and status share one flag list", () => {
@@ -642,7 +661,8 @@ describe("status wiring", () => {
   });
 
   it("the viewer has a Health tab that reads the status report", () => {
-    expect(viewer).toMatch(/<button type="button" role="tab" data-tab="health"[^>]*>Health<\/button>/);
+    const healthTab = viewer.match(/<button type="button" role="tab" data-tab="health"[^>]*>(.*?)<\/button>/)?.[1];
+    expect(healthTab?.replace(/<[^>]+>/g, "")).toBe("Health");
     expect(viewer).toContain('<div id="view-health" class="view" role="tabpanel" aria-label="Health"></div>');
     expect(viewer).toMatch(/'activity', 'profile', 'health', 'audit'\];/);
     expect(viewer).toMatch(/case 'health': renderHealth\(\); break;/);
@@ -682,6 +702,23 @@ describe("vector backfill pause reason", () => {
 });
 
 describe("vector durability rows", () => {
+  it("reports a failed deletion in keyword mode without promising a checkpoint", () => {
+    const report = evaluateStatus(inputs({
+      embeddingProvider: "none",
+      index: { ...inputs().index, vectorDocuments: null },
+      indexPersistence: {
+        saveIntervalMs: 600000, saving: false, buckets: 0, pendingChanges: 0,
+        vector: null, vectorCountShortfall: null, pendingLogError: "deletion write refused",
+      },
+    }));
+    const problem = report.problems.find((p) => p.code === "index-pending-log-failing");
+    expect(problem?.level).toBe("warn");
+    expect(problem?.message).toContain("vector journal");
+    expect(problem?.message).toContain("deletion write refused");
+    expect(problem?.fix).toContain("state store");
+    expect(renderStatusHtml(report, "n")).not.toMatch(/next index save|Each new vector retries/);
+  });
+
   it("shows the pending vector log and a paused backlog in plain language", () => {
     const report = evaluateStatus(
       inputs({
@@ -694,15 +731,18 @@ describe("vector durability rows", () => {
           vector: { lastSavedAt: "2026-09-24T11:59:00.000Z", dirtySince: null, lastError: null, lastErrorAt: null },
           vectorCountShortfall: null,
           pendingLog: 3,
-          pendingLogError: "state write timed out",
+          pendingLogError: "journal read timed out",
         },
       }),
     );
-    expect(codes(report)).toContain("index-pending-log-failing");
+    const journal = report.problems.find((p) => p.code === "index-pending-log-failing");
+    expect(journal?.message).toContain("journal read timed out");
+    expect(journal?.fix).toContain("restart agentmemory");
     const backlog = report.problems.find((p) => p.code === "index-vector-backfill-pending");
     expect(backlog?.fix).toContain("retried on the next start");
     const html = renderStatusHtml(report, "n");
     expect(html).toContain("3 vector changes");
+    expect(html).not.toMatch(/New vectors could not be written|next index save|nothing is embedded twice/);
     expect(html).toContain("paused, retried on the next start");
   });
 });

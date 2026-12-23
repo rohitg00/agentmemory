@@ -1,71 +1,75 @@
 import Link from "next/link";
-import { src } from "@/lib/site";
-import { EVALUATION, REPRODUCE, percent } from "@/lib/bench";
-import { CopyButton, Reveal } from "./client";
-import { QuestionDots } from "./BenchFigures";
+import { firsts, questions, reportPath, retrieval, total } from "@/lib/retrieval";
+import { EvidenceTable } from "./EvidenceTable";
+import study from "@/public/multi-hop-evidence.json";
+import runs from "@/public/benchmark-runs.json";
 import s from "./Benchmarks.module.css";
 
 export function Benchmarks() {
-  const bm25 = EVALUATION.longmemeval.byAdapter["agentmemory-bm25-component"];
-  const baseline = EVALUATION.longmemeval.byAdapter.grep;
-  const improvement = ((bm25.recallAll - baseline.recallAll) * 100).toFixed(1);
+  const coverage = study.primary.budgets.find((b) => b.tokens === study.readerTokens)!;
+  const atm = runs.suites.find((suite) => suite.id === "atmbench")!;
+  const methods = ["Scoped BM25", "Local hybrid"].map((name) => atm.rows.findIndex((row) => row.label === name));
   return (
     <section id="benchmarks" className="section" aria-labelledby="benchmarks-title">
       <div className="wrap">
-        <div className="section-head">
-          <span className="eyebrow">Benchmarks</span>
-          <h2 id="benchmarks-title">Useful recall. No model API required.</h2>
-          <p>
-            Keyless BM25 finds every required source for {percent(bm25.recallAll)} of answerable LongMemEval-S questions,
-            {" "}{improvement} percentage points above the lexical baseline on the same inputs.
-            At least one relevant source is found for {percent(bm25.hit / bm25.scored)}. No embedding model or paid API.
-          </p>
-        </div>
-
-        <Reveal>
-          <QuestionDots />
-        </Reveal>
-        <p className={s.cite}>
-          <a className="src" href={src.longmemeval} target="_blank" rel="noreferrer">
-            Results and per-question receipts
-          </a>
-          <span>
-            {bm25.n} questions per adapter, {EVALUATION.longmemeval.failed} execution failures.
-            {" "}{bm25.unanswerable} unanswerable questions excluded from retrieval metrics.
-          </span>
-        </p>
-
-        <div className={s.reproduce}>
+        <div className={s.preview}>
+          <div className={s.intro}>
+            <span className="eyebrow">Local retrieval benchmarks</span>
+            <div className={s.record}>
+              <strong>{firsts}<span>/</span>{total}</strong>
+              <span>first-place finishes<br />across {questions} questions</span>
+            </div>
+            <h2 className="section-title" id="benchmarks-title">First on HotpotQA and LoCoMo in local tests.</h2>
+            <p>We checked how often each system found every supporting sentence or conversation turn. We scored two datasets at three cutoffs without generating answers.</p>
+            <div className={s.links}>
+              <Link className="btn btn-solid" href="/benchmarks#retrieval">All six results <span aria-hidden="true">→</span></Link>
+              <a href={reportPath} download>Download JSON <span aria-hidden="true">↓</span></a>
+            </div>
+          </div>
           <div>
-            <span className="eyebrow">Reproduce it</span>
-            <p className={s.reproText}>
-              Download the dataset from{" "}
-              <a className="src" href={src.dataset} target="_blank" rel="noreferrer">
-                Hugging Face
-              </a>
-              , then run the same evaluation. The pinned dataset and checksum are in the report. See the{" "}
-              <a className="src" href={src.paper} target="_blank" rel="noreferrer">
-                LongMemEval paper
-              </a>
-              .
+            <EvidenceTable />
+            <p className={s.note}>
+              We compared the {retrieval.version} candidate with five archived local runs on development samples. We kept the original result order.
+              {" "}<Link href="/vs#coverage">Earlier runs ↗</Link>
             </p>
           </div>
-          <div className={s.cmds}>
-            <CopyButton text={REPRODUCE.retrieval} label="Copy the LongMemEval evaluation command" className={s.cmd}>
-              <span className={s.prompt} aria-hidden="true">
-                $
-              </span>
-              <code>{REPRODUCE.retrieval}</code>
-            </CopyButton>
-            <CopyButton text={REPRODUCE.coding} label="Copy the coding fixture evaluation command" className={s.cmd}>
-              <span className={s.prompt} aria-hidden="true">
-                $
-              </span>
-              <code>{REPRODUCE.coding}</code>
-            </CopyButton>
-            <Link className="btn btn-ghost" href="/benchmarks">
-              Methodology, limitations and historical results
+        </div>
+        <div className={s.explore}>
+          <Link href="/research/retrieval-budgets" className={s.study}>
+            <span>
+              <b>What do 800 extra tokens buy?</b>
+              Our HotpotQA lead fell from 30 questions to one. See what changed as each system got more room.
+            </span>
+            <span aria-hidden="true">→</span>
+          </Link>
+          <div>
+            <Link className={s.suites} href="/benchmarks#multi-hop">
+              Separate study · {100 * coverage.after / study.primary.n}% coverage at {coverage.tokens} tokens <span aria-hidden="true">→</span>
             </Link>
+            <Link className={s.suites} href="/benchmarks#suites">Explore all {runs.suites.length} benchmark suites <span aria-hidden="true">→</span></Link>
+            <details className={s.more}>
+              <summary>Compare search methods on ATM-Bench</summary>
+              <table className={s.comparison}>
+                <caption>ATM-Bench · Recall@10 · Local development builds</caption>
+                <thead>
+                  <tr><th scope="col">Question type</th><th scope="col">Scoped BM25</th><th scope="col">Local hybrid</th></tr>
+                </thead>
+                <tbody>
+                  {atm.views.filter((view) => view.id !== "hard").map((view) => (
+                    <tr key={view.id}>
+                      <th scope="row">
+                        <Link href={"/benchmarks#atmbench/" + view.id}>{view.label} <span aria-hidden="true">↗</span></Link>
+                      </th>
+                      {methods.map((index) => (
+                        <td key={index} data-best={view.values[index] === Math.max(...view.values) || undefined}>
+                          {(view.values[index] * 100).toFixed(2) + "%"}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
           </div>
         </div>
       </div>

@@ -1,9 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
-import type { CompressedObservation, HookPayload } from "../types.js";
+import type { CompressedObservation, HookPayload, Session } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -16,7 +15,10 @@ import {
   captureEventScope as eventScope,
   type CompletedEvent,
 } from "../capture/event-record.js";
+import { CaptureVectors } from "../capture/vector-receipts.js";
+import { getEmbeddingProvider, getVectorIndex } from "./search.js";
 import { restoreIndexEntries } from "./observe.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
@@ -24,15 +26,15 @@ import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
 import {
   drainSpool,
+  endpointSpoolDir,
   reconcileSent,
-  retainSent,
   spoolDir,
   spoolHasRecords,
   spoolReadDirs,
   spoolPolicy,
   spoolSummary,
   type DrainResult,
-  type SendOutcome,
+  type Delivery,
   type SentMark,
   type SpoolRecord,
   type SpoolSummary,
@@ -65,7 +67,7 @@ export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
   | { status: "accepted"; state: "retrying"; eventId: string; observationId: string; attempts: number; nextAttemptAt: string; error: string }
   | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true }
-  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string };
+  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" };
 
 export interface CapturePolicy {
   maxAttempts: number;
@@ -78,6 +80,7 @@ export interface CapturePolicy {
 
 export interface CaptureStatus {
   policy: CapturePolicy;
+  durability?: SentMark;
   inbox: {
     pending: number;
     retrying: number;
@@ -145,8 +148,9 @@ function errorText(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).slice(0, ERROR_MAX_CHARS);
 }
 
-function serverSpoolTargets(restPort: number): string[] {
-  const url = `http://localhost:${restPort}`;
+function serverSpoolTargets(restPort: number) {
+  // The managed HTTP worker binds IPv4. Never claim an alias, IPv6 or proxy's endpoint queue.
+  const url = `http://127.0.0.1:${restPort}`;
   const dirs = new Set<string>([spoolDir()]);
   try {
     const { AGENTMEMORY_DATA_DIR: _workerDataDir, AGENTMEMORY_CAPTURE_SPOOL_DIR: _spoolDir, ...hookEnv } = process.env;
@@ -154,12 +158,9 @@ function serverSpoolTargets(restPort: number): string[] {
   } catch {}
   const legacySpool = process.env["AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__"]?.trim();
   if (legacySpool) dirs.add(resolve(legacySpool));
-  return [...dirs].map((dir) => `${url}|${dir}`);
-}
-
-function splitTarget(target: string): { url: string; dir: string } {
-  const at = target.indexOf("|");
-  return { url: target.slice(0, at), dir: target.slice(at + 1) };
+  const shared = [...dirs].map(dir => ({ url, dir }));
+  const scoped = [...dirs].map(root => ({ url, dir: endpointSpoolDir(url, root) }));
+  return () => [...shared, ...scoped.filter(({ dir }) => existsSync(dir))];
 }
 
 export function serverDurableAfterMs(): number {
@@ -198,13 +199,20 @@ export interface CaptureController {
 export function registerCaptureFunctions(
   sdk: IIIClient,
   kv: StateKV,
-  options: { restPort?: number; durableAfterMs?: number } = {},
+  options: { restPort?: number; durableAfterMs?: number; secret?: string } = {},
 ): CaptureController {
   const policy = capturePolicy();
   const mark: SentMark = {
     bootId: randomBytes(12).toString("hex"),
     durableAfterMs: options.durableAfterMs ?? serverDurableAfterMs(),
   };
+  const dir = process.env.AGENTMEMORY_DATA_DIR;
+  const vectors = dir && options.secret ? getVectorIndex() : null;
+  if (dir && options.secret) {
+    const provider = vectors && kv.backend === "file" && spoolPolicy().enabled ? getEmbeddingProvider() : null;
+    const receipts = CaptureVectors.open(dir, options.secret, provider, mark.durableAfterMs);
+    if (vectors) vectors.captureVectors = receipts;
+  }
   const counters: CaptureStatus["sinceStart"] = {
     accepted: 0,
     completed: 0,
@@ -221,11 +229,21 @@ export function registerCaptureFunctions(
   let sweeping: Promise<{ processed: number; recovered: number; deadLettered: number }> | null = null;
   let inboxSize: number | null = null;
   const timers: Array<ReturnType<typeof setInterval>> = [];
-  const spoolTargets = options.restPort ? serverSpoolTargets(options.restPort) : [];
+  const spoolTargets = options.restPort ? serverSpoolTargets(options.restPort) : () => [];
 
   async function currentInboxSize(): Promise<number> {
     if (inboxSize === null) inboxSize = (await kv.list<InboxRecord>(KV.captureInbox)).length;
     return inboxSize;
+  }
+
+  async function removeInbox(key: string): Promise<void> {
+    await kv.delete(KV.captureInbox, key);
+    if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+  }
+
+  function rejectConflict(eventId: string): CaptureResult {
+    counters.rejected++;
+    return { status: "rejected", eventId, code: "session_conflict", error: SESSION_OWNER_ERROR, retryable: false };
   }
 
   async function complete(rec: InboxRecord, observationId: string): Promise<void> {
@@ -240,8 +258,7 @@ export function registerCaptureFunctions(
       attempts: rec.attempts,
     };
     if (rec.eventSource === "client") await kv.set(eventScope(rec.key), rec.key, done);
-    await kv.delete(KV.captureInbox, rec.key);
-    if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+    await removeInbox(rec.key);
     counters.completed++;
   }
 
@@ -254,7 +271,7 @@ export function registerCaptureFunctions(
     }
   }
 
-  async function legacyPromptCapture(payload: HookPayload, key: string): Promise<string | null> {
+  async function legacyPromptCapture(payload: HookPayload, key: string) {
     if (payload.hookType !== "prompt_submit" || !isBackfillPrompt(payload.data)) return null;
     const { prompt, prompt_id: promptId, prompt_truncated: truncated } = payload.data as Record<string, unknown>;
     if (typeof prompt !== "string" || typeof promptId !== "string" || !promptId.trim()) return null;
@@ -271,13 +288,12 @@ export function registerCaptureFunctions(
       observationId = stored!.id;
     }
     const ref = observationIdFor(key, payload.timestamp, 0);
-    await withKeyedLock(`obs:${payload.sessionId}`, () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref));
-    return observationId;
+    return { observationId, claim: () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref) };
   }
 
-  async function attempt(rec: InboxRecord): Promise<CaptureResult> {
+  async function attempt(rec: InboxRecord, fresh = false): Promise<CaptureResult> {
     rec.attempts++;
-    type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string };
+    type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string; code?: string };
     let result = null as ObserveResult | null;
     let failure: string | null = null;
     try {
@@ -291,6 +307,12 @@ export function registerCaptureFunctions(
       })) as ObserveResult | null;
     } catch (err) {
       failure = errorText(err);
+    }
+    // A refused new event must leave its ID available to the owner. Retain older retries as dead letters.
+    if (fresh && result?.code === "session_conflict") {
+      await removeInbox(rec.key);
+      counters.accepted--;
+      return rejectConflict(rec.eventId);
     }
     const now = new Date();
     if (!failure && result && typeof result.observationId === "string") {
@@ -326,20 +348,26 @@ export function registerCaptureFunctions(
     const clientEventId = isValidEventId(input.eventId) ? input.eventId : undefined;
     const eventId = clientEventId ?? generateId("evs");
     const key = captureKey(payload.project, payload.sessionId, eventId);
+    function duplicate(state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>): Promise<CaptureResult> {
+      return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") {
+          const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
+          if (sessionOwnerConflict(owner, payload.project ?? "", payload.agentId)) return rejectConflict(eventId);
+        }
+        await restore?.();
+        counters.duplicates++;
+        return { status: "duplicate", state, eventId, observationId, deduplicated: true };
+      });
+    }
     return withKeyedLock(`capture:${key}`, async () => {
       let storedObservationId: string | undefined;
       if (clientEventId) {
         const done = await kv.get<CompletedEvent>(eventScope(key), key);
-        if (done?.state === "deleted") {
-          counters.duplicates++;
-          return { status: "duplicate", state: "completed", eventId, observationId: done.observationId, deduplicated: true };
-        }
+        if (done?.state === "deleted") return duplicate("completed", done.observationId);
         if (done) {
           const stored = await storedObservation(done);
           if (stored !== null) {
-            if (stored) await restoreIndexEntries(stored).catch(() => {});
-            counters.duplicates++;
-            return { status: "duplicate", state: "completed", eventId, observationId: done.observationId, deduplicated: true };
+            return duplicate("completed", done.observationId, stored ? () => restoreIndexEntries(stored).catch(() => {}) : undefined);
           }
           storedObservationId = done.observationId;
           logger.warn("capture event was marked stored but its observation is missing, storing it again", {
@@ -349,16 +377,10 @@ export function registerCaptureFunctions(
         }
       }
       const queued = await kv.get<InboxRecord>(KV.captureInbox, key);
-      if (queued) {
-        counters.duplicates++;
-        return { status: "duplicate", state: queued.status, eventId, observationId: queued.observationId, deduplicated: true };
-      }
+      if (queued) return duplicate(queued.status, queued.observationId);
       if (clientEventId && !storedObservationId) {
-        const legacyObservationId = await legacyPromptCapture(payload, key);
-        if (legacyObservationId) {
-          counters.duplicates++;
-          return { status: "duplicate", state: "completed", eventId, observationId: legacyObservationId, deduplicated: true };
-        }
+        const legacy = await legacyPromptCapture(payload, key);
+        if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
       }
       if ((await currentInboxSize()) >= policy.inboxMax) {
         counters.rejected++;
@@ -383,7 +405,7 @@ export function registerCaptureFunctions(
       await kv.set(KV.captureInbox, key, rec);
       if (inboxSize !== null) inboxSize++;
       counters.accepted++;
-      return attempt(rec);
+      return attempt(rec, true);
     });
   }
 
@@ -394,8 +416,7 @@ export function registerCaptureFunctions(
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
       if (rec.eventSource === "client" && (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted") {
-        await kv.delete(KV.captureInbox, key);
-        if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+        await removeInbox(key);
         counters.duplicates++;
         return "gone";
       }
@@ -471,25 +492,20 @@ export function registerCaptureFunctions(
     return removed;
   }
 
-  function spoolSender(url: string, dir: string) {
-    return async (record: SpoolRecord): Promise<SendOutcome> => {
-      const body = record.body as Record<string, unknown>;
-      const payload = spoolPayload(body);
-      if (!payload) return "rejected";
-      const outcome = await capture({ payload, eventId: record.eventId });
-      if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
-      retainSent(url, record.eventId, body, mark, { dir });
-      return outcome.status === "duplicate" ? "duplicate" : "delivered";
-    };
+  async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "rejected"> {
+    const payload = spoolPayload(record.body);
+    if (!payload) return "rejected";
+    const outcome = await capture({ payload, eventId: record.eventId });
+    if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
+    return { outcome: outcome.status === "duplicate" ? "duplicate" : "delivered", mark };
   }
 
   async function settleRetained(): Promise<number> {
     let requeued = 0;
-    for (const target of spoolTargets) {
-      const { url, dir } = splitTarget(target);
+    for (const { url, dir } of spoolTargets()) {
       const settled = reconcileSent(url, mark.bootId, { dir });
       if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
-        await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() });
+        await drainSpool(url, spoolSender, { dir });
         requeued += settled.requeued;
       }
     }
@@ -498,10 +514,9 @@ export function registerCaptureFunctions(
 
   async function drainLocalSpool(): Promise<DrainResult[]> {
     const results: DrainResult[] = [];
-    for (const target of spoolTargets) {
-      const { url, dir } = splitTarget(target);
+    for (const { url, dir } of spoolTargets()) {
       reconcileSent(url, mark.bootId, { dir });
-      results.push(await drainSpool(url, spoolSender(url, dir), { dir, policy: spoolPolicy() }));
+      results.push(await drainSpool(url, spoolSender, { dir }));
     }
     const total = results.reduce<DrainResult>(
       (acc, r) => ({
@@ -545,14 +560,13 @@ export function registerCaptureFunctions(
     } catch {}
     const seen = new Set<string>();
     const spool: SpoolSummary[] = [];
-    for (const target of spoolTargets) {
-      const { url, dir } = splitTarget(target);
+    for (const { url, dir } of spoolTargets()) {
       const summary = spoolSummary(url, { dir });
       if (seen.has(summary.path)) continue;
       seen.add(summary.path);
       spool.push(summary);
     }
-    return { policy, inbox, sinceStart: { ...counters }, lastSweepAt, lastPruneAt, lastBootDrain, spool };
+    return { policy, durability: { ...mark }, inbox, sinceStart: { ...counters }, lastSweepAt, lastPruneAt, lastBootDrain, spool };
   }
 
   sdk.registerFunction("mem::capture", async (input: { payload: HookPayload; eventId?: string }) => capture(input));
@@ -614,6 +628,7 @@ export function registerCaptureFunctions(
     },
     stop() {
       for (const t of timers.splice(0)) clearInterval(t);
+      vectors?.captureVectors?.close();
     },
   };
   activeController = controller;
@@ -628,7 +643,11 @@ function spoolPayload(body: Record<string, unknown>): HookPayload | null {
   const cwd = str(body["cwd"]);
   const timestamp = str(body["timestamp"]);
   if (!hookType || !sessionId || !project || !cwd || !timestamp) return null;
-  return { hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"] };
+  const agentId = str(body["agentId"])?.trim().slice(0, 128);
+  return {
+    hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"],
+    ...(agentId ? { agentId } : {}),
+  };
 }
 
 function previewPayload(payload: HookPayload | undefined): string {

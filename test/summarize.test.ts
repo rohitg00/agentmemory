@@ -324,37 +324,47 @@ describe("mem::summarize chunking", () => {
     expect(result.error).toMatch(/too_many_chunks_skipped: 2\/3/);
   });
 
-  it("provider error on one chunk after retry is skipped, not propagated", async () => {
+  it.each([
+    new Error("OpenAI API error (400): content rejected"),
+    new Error("OpenAI API error (429): too many requests"),
+    new DOMException("request timed out", "TimeoutError"),
+    Object.assign(new Error("service busy"), { status: 503, retryAfter: 30 }),
+  ])("skips a failed chunk without replaying a provider error (%s)", async (error) => {
     process.env.SUMMARIZE_CHUNK_SIZE = "100";
     process.env.SUMMARIZE_CHUNK_CONCURRENCY = "1";
-    let i = 0;
-    const provider: MemoryProvider & { calls: any[] } = {
-      name: "test",
-      calls: [],
-      compress: async () => "",
-      summarize: async (system: string, user: string) => {
-        (provider as any).calls.push({ system, user });
-        i += 1;
-        if (i === 1) return summaryXml({ title: "ok1" });
-        // chunk 2: both attempts throw (e.g. provider 400)
-        if (i === 2 || i === 3) throw new Error("OpenAI API error (400): content rejected");
-        if (i === 4) return summaryXml({ title: "ok3" });
-        return summaryXml({ title: "merged-with-skip" });
-      },
-    };
-    const { handler, kv } = await setupHandler({
-      sessionId: "ses_net",
-      obsCount: 250,
-      provider,
-    });
+    const summarize = vi.fn()
+      .mockResolvedValueOnce(summaryXml({ title: "ok1" }))
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(summaryXml({ title: "ok3" }))
+      .mockResolvedValueOnce(summaryXml({ title: "merged-with-skip" }));
+    const provider = { ...makeProvider([]), summarize };
+    const sessionId = "ses_net";
+    const { handler, kv } = await setupHandler({ sessionId, obsCount: 250, provider });
+    expect(await handler({ sessionId })).toMatchObject({ success: true, incomplete: true });
+    expect(summarize).toHaveBeenCalledTimes(4);
+    expect(await kv.get("summaries", sessionId)).toMatchObject({ title: "merged-with-skip" });
+  });
 
-    const result: any = await handler({ sessionId: "ses_net" });
-
-    expect(result.success).toBe(true);
-    // 1 ok + 2 fail + 1 ok + 1 reduce = 5 calls.
-    expect((provider as any).calls.length).toBe(5);
-    const stored: any = await kv.get("summaries", "ses_net");
-    expect(stored?.title).toBe("merged-with-skip");
+  it("backs off and retries just the malformed merge without regenerating the chunks", async () => {
+    process.env.SUMMARIZE_CHUNK_SIZE = "100";
+    const provider = makeProvider([
+      summaryXml({ title: "first" }), summaryXml({ title: "second" }),
+      "<invalid/>", summaryXml({ title: "merged" }),
+    ]);
+    const sessionId = "ses_reduce";
+    const { handler } = await setupHandler({ sessionId, obsCount: 150, provider });
+    vi.useFakeTimers();
+    try {
+      const pending = handler({ sessionId });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(provider.calls).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(251);
+      expect(await pending).toMatchObject({ success: true, summary: { title: "merged" } });
+      expect(provider.calls).toHaveLength(4);
+      expect(provider.calls[3]).toEqual(provider.calls[2]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("every chunk failing on provider error trips too_many_chunks_skipped", async () => {

@@ -10,14 +10,14 @@ import { indexObservationSession } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
-import { getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
+import { getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
-import { getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
+import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
-import { getAgentId } from "../config.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { logger } from "../logger.js";
 import { saveImageToDisk } from "../utils/image-store.js";
 import { withoutObservationSource } from "./observation-source.js";
@@ -26,6 +26,7 @@ import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
+import { givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -76,7 +77,7 @@ async function evictForSessionCap(
     await unindexObservationSession(kv, victim.id).catch(() => {});
     const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
     for (const ref of refs) {
-      await decrementImageRef(kv, sdk, ref).catch((err) => {
+      await decrementImageRef(kv, sdk, ref, victim.id).catch((err) => {
         logger.warn("Session cap eviction image ref release failed", {
           sessionId,
           obsId: victim.id,
@@ -123,6 +124,25 @@ export function extractImage(d: unknown): string | undefined {
   return undefined;
 }
 
+async function indexCapture(obs: CompressedObservation): Promise<void> {
+  const vectors = getVectorIndex();
+  if (vectors?.captureVectors?.restore(vectors, obs, getEmbeddingProvider())) {
+    scheduleIndexSave();
+    return;
+  }
+  const receipts = vectors?.captureVectors;
+  await vectorIndexAddGuarded(
+    obs.id, obs.sessionId, observationEmbedText(obs),
+    { kind: "synthetic", logId: obs.id },
+    vectors && receipts ? async (embedding, isCurrent) => {
+      if (!isCurrent()) return false;
+      vectors.add(obs.id, obs.sessionId, embedding);
+      await receipts.save(obs, getEmbeddingProvider(), embedding);
+      return true;
+    } : undefined,
+  );
+}
+
 export async function restoreIndexEntries(obs: CompressedObservation): Promise<void> {
   if (typeof obs.title !== "string" || !obs.sessionId) return;
   const search = getSearchIndex();
@@ -132,10 +152,7 @@ export async function restoreIndexEntries(obs: CompressedObservation): Promise<v
   }
   const vectors = getVectorIndex();
   if (vectors && !vectors.has(obs.id)) {
-    await vectorIndexAddGuarded(obs.id, obs.sessionId, observationEmbedText(obs), {
-      kind: "synthetic",
-      logId: obs.id,
-    });
+    await indexCapture(obs);
   }
 }
 
@@ -171,7 +188,11 @@ export function registerObserveFunction(
       const durable =
         typeof payload.observationId === "string" && /^obs_[A-Za-z0-9_]{8,80}$/.test(payload.observationId);
       const obsId = durable ? payload.observationId! : generateId("obs");
+      const requestAgentId = typeof payload.agentId === "string"
+        ? payload.agentId.trim().slice(0, 128)
+        : "";
 
+      const isolated = getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated";
       let dedupHash: string | undefined;
       if (dedupMap && typeof payload.eventId !== "string") {
         const dataIsObject =
@@ -198,11 +219,12 @@ export function registerObserveFunction(
           dedupInput,
           dedupOutput,
           {
+            actorId: requestAgentId || undefined,
             agentId: typeof d["agent_id"] === "string" && d["agent_id"] ? d["agent_id"] : undefined,
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
           },
         );
-        if (dedupMap.isDuplicate(dedupHash)) {
+        if (!isolated && dedupMap.isDuplicate(dedupHash)) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }
@@ -268,11 +290,24 @@ export function registerObserveFunction(
       const pendingImageData = extractedImage;
       const submittedPrompt =
         payload.hookType === "prompt_submit" && typeof raw.userPrompt === "string" ? raw.userPrompt : undefined;
+      // OpenCode sends the title it gave the session in an event of its own.
+      const agentTitle = (payload.hookType as string) === "session_updated"
+        ? givenTitle((sanitizedRaw as { title?: unknown } | null)?.title)
+        : undefined;
       const backfillPrompt = submittedPrompt && isBackfillPrompt(payload.data) ? submittedPrompt : undefined;
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        // In isolated mode, even a replay can update the index or consume a live prompt.
+        const owner = isolated ? await kv.get<Session>(KV.sessions, payload.sessionId) : undefined;
+        if (sessionOwnerConflict(owner, payload.project ?? "", requestAgentId)) {
+          return { success: false, code: "session_conflict", error: SESSION_OWNER_ERROR };
+        }
+        if (isolated && dedupHash && dedupMap?.isDuplicate(dedupHash)) {
+          recordDedupSkip();
+          return { deduplicated: true, sessionId: payload.sessionId };
+        }
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;
@@ -293,15 +328,11 @@ export function registerObserveFunction(
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
-        const existingSession = await kv.get<{
-          agentId?: string;
-          observationCount?: number;
-          firstPrompt?: string;
-          status?: Session["status"];
-        }>(KV.sessions, payload.sessionId);
-        const inheritedAgentId = existingSession
-          ? existingSession.agentId
-          : getAgentId();
+        const existingSession = isolated ? owner : await kv.get<Session>(KV.sessions, payload.sessionId);
+        // An identity sent with the observation itself says who acted, so it
+        // wins, without changing the session's own agent.
+        const inheritedAgentId = requestAgentId ||
+          (existingSession ? existingSession.agentId : getAgentId());
         if (inheritedAgentId) {
           raw.agentId = inheritedAgentId;
         }
@@ -316,17 +347,6 @@ export function registerObserveFunction(
             payload: { deltaBytes: bytesWritten },
             action: TriggerAction.Void(),
           });
-          if (process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
-            sdk.trigger({
-              function_id: "mem::vision-embed",
-              payload: {
-                imageRef: filePath,
-                sessionId: payload.sessionId,
-                observationId: obsId,
-              },
-              action: TriggerAction.Void(),
-            });
-          }
         }
 
         const finalizeIdleMs = getFinalizeIdleMs();
@@ -366,7 +386,7 @@ export function registerObserveFunction(
             // original write error (the more useful failure to diagnose).
             try {
               const { decrementImageRef } = await import("./image-refs.js");
-              await decrementImageRef(kv, sdk, raw.imageData);
+              await decrementImageRef(kv, sdk, raw.imageData, raw.id);
             } catch (rollbackError) {
               logger.error("Failed to roll back image ref after observation write failure", {
                 imageRef: raw.imageData,
@@ -375,6 +395,18 @@ export function registerObserveFunction(
             }
           }
           throw error;
+        }
+        // The embedding names only a capture that is stored.
+        if (raw.imageData && process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
+          sdk.trigger({
+            function_id: "mem::vision-embed",
+            payload: {
+              imageRef: raw.imageData,
+              sessionId: payload.sessionId,
+              observationId: obsId,
+            },
+            action: TriggerAction.Void(),
+          });
         }
 
         let evictedCount = 0;
@@ -443,14 +475,15 @@ export function registerObserveFunction(
             updates.push({ type: "set", path: "status", value: "active" });
             updates.push({ type: "remove", path: "endedAt" });
           }
-          if (!session.firstPrompt && typeof raw.userPrompt === "string") {
-            const trimmed = raw.userPrompt.replace(/\s+/g, " ").trim();
-            if (trimmed.length > 0) {
-              updates.push({
-                type: "set",
-                path: "firstPrompt",
-                value: trimmed.slice(0, 200),
-              });
+          if (agentTitle && !isRenamedSince(session, raw.timestamp)) {
+            updates.push(
+              { type: "set", path: "title", value: agentTitle },
+              { type: "set", path: "agentTitleAt", value: raw.timestamp },
+              { type: "remove", path: "titleAt" },
+            );
+          } else if (submittedPrompt) {
+            for (const [path, value] of Object.entries(takeFromPrompt(session, submittedPrompt, raw.timestamp))) {
+              updates.push({ type: "set", path, value });
             }
           }
           await kv.update(KV.sessions, payload.sessionId, updates);
@@ -468,10 +501,6 @@ export function registerObserveFunction(
           // the observation payload — but only when project + cwd are
           // present (HookPayload contract). Older test payloads without
           // those fields keep their original no-op behaviour.
-          const trimmedPrompt =
-            typeof raw.userPrompt === "string"
-              ? raw.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200)
-              : undefined;
           const ts = new Date().toISOString();
           const startedAt = payload.timestamp ?? ts;
           await kv.set(KV.sessions, payload.sessionId, {
@@ -483,9 +512,8 @@ export function registerObserveFunction(
             status: "active",
             observationCount: 1,
             ...(inheritedAgentId ? { agentId: inheritedAgentId } : {}),
-            ...(trimmedPrompt && trimmedPrompt.length > 0
-              ? { firstPrompt: trimmedPrompt }
-              : {}),
+            ...(agentTitle ? { title: agentTitle, agentTitleAt: raw.timestamp } : {}),
+            ...(submittedPrompt ? takeFromPrompt({}, submittedPrompt, raw.timestamp) : {}),
           });
           await addSessionToProjectIndex(kv, payload.project, {
             id: payload.sessionId,
@@ -501,12 +529,7 @@ export function registerObserveFunction(
 
         getSearchIndex().add(synthetic);
         scheduleIndexSave();
-        await vectorIndexAddGuarded(
-          synthetic.id,
-          synthetic.sessionId,
-          observationEmbedText(synthetic),
-          { kind: "synthetic", logId: synthetic.id },
-        );
+        await indexCapture(synthetic);
         emitLiveEvent({
           id: `compressed-${obsId}`,
           type: "compressed_observation",
@@ -522,7 +545,7 @@ export function registerObserveFunction(
             try {
               await sdk.trigger({
                 function_id: "mem::compress",
-                payload: { observationId: obsId, sessionId: payload.sessionId },
+                payload: { observationId: obsId, sessionId: payload.sessionId, queued: true },
                 action: TriggerAction.Void(),
               });
             } catch {

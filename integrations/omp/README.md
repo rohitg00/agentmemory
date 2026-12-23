@@ -1,5 +1,7 @@
 # AgentMemory for Oh My Pi
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
 Native project recall, automatic capture and memory tools for Oh My Pi (OMP). Tested with OMP 18.12.6. The extension is included in `@agentmemory/agentmemory`; no separate npm package is required.
 
 ## Install
@@ -18,7 +20,7 @@ agentmemory connect omp --with-mcp
 
 Restart OMP, run `/agentmemory-status`, then save a fact with `memory_save` and recall it in a new session with `memory_search`. Use the same project directory in both sessions.
 
-The connector copies the built extension and 17 skills into `~/.omp/agent/agentmemory` and adds that directory to `extensions` in OMP's `config.yml` (or existing `config.yaml`). It preserves unrelated settings and comments. `--dry-run` previews the installation; `--force` replaces customized managed files with a backup. Re-run connect after upgrading AgentMemory. No checkout needs to remain on disk.
+The connector copies the built extension and 18 skills into `~/.omp/agent/agentmemory` and adds that directory to `extensions` in OMP's `config.yml` (or existing `config.yaml`). It preserves unrelated settings and comments. `--dry-run` previews the installation; `--force` replaces customized managed files with a backup. Re-run connect after upgrading AgentMemory. No checkout needs to remain on disk.
 
 `--with-mcp` adds the full memory toolset through the installed AgentMemory MCP runtime. Without it, the native extension provides `memory_search`, `memory_save`, `memory_health` and automatic capture. The other skills require the MCP connection. An existing AgentMemory server in OMP's `mcp.json` is preserved; reconnect removes the connector's redundant managed MCP file. Customized managed files require `--force` and are backed up; unmanaged conflicts require manual cleanup. Review an existing server's endpoint and tool visibility yourself. Credentials are read at runtime, never copied into OMP configuration.
 
@@ -69,7 +71,7 @@ The conversation continues when the daemon is unavailable. Explicit save/search 
 | `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` | `5242880` | Queue size limit |
 | `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` | `168` | Maximum queued-event age |
 
-Export remote URL and credentials in the environment that starts OMP. Bearer credentials require HTTPS for non-loopback hosts; redirects are refused. Reconnect with `--with-mcp` after moving or upgrading the installed npm package so its runtime path stays current.
+Export remote URL and credentials in the environment that starts OMP. Remote connections require HTTPS even without a bearer token. The extension refuses redirects. Reconnect with `--with-mcp` after moving or upgrading the installed npm package so its runtime path stays current.
 
 To remove the connector installation, remove its directory from OMP's `extensions` array and then remove the copied `agentmemory` directory. Restart OMP. Existing user MCP entries and stored memories are independent.
 
