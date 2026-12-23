@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The server honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, also from `~/.agentmemory/.env`, on Node 24.14 or later. Older versions print how to turn the proxy on (#220, #594).
 - Azure OpenAI resources on `*.services.ai.azure.com` and `*.cognitiveservices.azure.com` get the `api-key` header and Azure URL paths. Other APIs on those hosts, such as `/models`, are unchanged.
 - A long session no longer goes to the graph model as one oversized prompt. Extraction sends batches of up to 25 observations and 24 KiB, skips observations that are done, tries failed ones up to three times, and reports `llm`, `llmFailed` and `failedBatches` when the model failed and only file and concept links were stored (#2037 reported by @7889545).
 - Rebuilding the graph snapshot has 60 seconds to read the graph instead of 6, and a link from a node to itself no longer turns off the ranked overview (#2036 reported by @VisionCrizzal).

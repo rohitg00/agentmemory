@@ -26,6 +26,7 @@ import {
   getFinalizeIdleMs,
   getAutoForgetIntervalMs,
 } from "./config.js";
+import { applyOutboundProxy } from "./outbound-proxy.js";
 import {
   createProvider,
   createFallbackProvider,
@@ -215,6 +216,7 @@ async function main() {
   hydrateProcessEnvFromFile();
 
   const config = loadConfig();
+  applyOutboundProxy(config.engineUrl);
   const embeddingConfig = loadEmbeddingConfig();
   const fallbackConfig = loadFallbackConfig();
 
