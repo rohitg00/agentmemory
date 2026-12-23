@@ -261,6 +261,30 @@ describe("semantic consolidation reads each summary once", () => {
     expect(summarize).toHaveBeenCalledTimes(2);
   });
 
+  const failFinalReset = () => {
+    const remove = kv.delete;
+    let resets = 0;
+    kv.delete = async (scope, key) => {
+      if (scope === "mem:config" && ++resets === 2) throw new Error("reset failed");
+      return remove(scope, key);
+    };
+  };
+
+  it("reports a replace import whose final reset fails", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    failFinalReset();
+    await expect(replaceWith(restored())).rejects.toThrow("reset failed");
+  });
+
+  it("keeps the import error when the final reset also fails", async () => {
+    registerExportImportFunction(sdk as never, kv as never);
+    failFinalReset();
+    onWrite("mem:semantic", "sem_1", () => {
+      throw new Error("disk full");
+    });
+    await expect(replaceWith(restored(), [makeSemanticMemory()])).rejects.toThrow("disk full");
+  });
+
   it("handles session ids that match object property names", async () => {
     await addSummaries(1, 6);
     await run(sdk);

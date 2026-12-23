@@ -597,6 +597,7 @@ export function createImporter(
       // A memory that is forgotten between the read and the delete would give up its image twice.
       const storeKeys = strategy === "replace" ? ["mem:remember", ...sessionKeys] : sessionKeys;
       let replacing = false;
+      let resetFailure: unknown;
       const writeSessions = () => withKeyedLocks(storeKeys, async () => {
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
@@ -938,6 +939,7 @@ export function createImporter(
         // A consolidation run that started during the replace read a partial store.
         if (replacing) {
           await forgetSemanticSources(kv).catch((err) => {
+            resetFailure = err;
             logger.warn("Could not reset semantic consolidation progress", {
               error: err instanceof Error ? err.message : String(err),
             });
@@ -962,6 +964,9 @@ export function createImporter(
           }
         }
       }
+
+      // Thrown here so that it never replaces the error of an import that already failed.
+      if (resetFailure) throw resetFailure;
 
       logger.info("Import complete", { strategy, ...stats });
       // A restore still has stores to write, so a failed audit entry must not end it here.
