@@ -18,7 +18,7 @@ import type {
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import { collectAll } from "../state/kv.js";
+import { collectAll, observeSlotChanges } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
@@ -29,7 +29,6 @@ import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingest
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
-import { observeSlotDeletes } from "./slots.js";
 import { stableStringify } from "../capture/event-id.js";
 import { VERSION } from "../version.js";
 import { logger } from "../logger.js";
@@ -97,9 +96,18 @@ function isSlotScope(scope: string): boolean {
   return scope === KV.slots || scope === KV.globalSlots;
 }
 
+type SlotChanges = Map<string, {
+  changed: Set<string>;
+  expected: Set<string>;
+  applyAfter?: number;
+  verifying: boolean;
+}>;
+
 // Preserve records created, edited or deleted since the undo commit. Progress is
 // always set back so it cannot claim work that the restored store does not hold.
-async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows, expectedKeys: Map<string, Set<string>>) {
+async function replaceKeyedScopes(
+  kv: StateKV, keyed: KeyedRows, undo: KeyedRows, expectedKeys: Map<string, Set<string>>, slots: SlotChanges,
+) {
   for (const scope of KEYED_SCOPES) {
     const rows = keyed[scope];
     if (!rows) continue;
@@ -110,13 +118,17 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
     const before = undo[scope] ?? {};
     const isRecord = (RECORD_SCOPES as readonly string[]).includes(scope);
     const archivedKeys = Object.keys(rows);
-    const expectedSlots = isSlotScope(scope) ? new Set<string>() : undefined;
-    if (expectedSlots) expectedKeys.set(scope, expectedSlots);
+    const tracked = slots.get(scope);
+    if (tracked) {
+      tracked.applyAfter = kv.slotWriteSequence;
+      expectedKeys.set(scope, tracked.expected);
+    }
     for (const key of new Set([...await kv.listKeys(scope), ...archivedKeys])) {
       // Slots are edited under this lock. For the other scopes it changes nothing.
       await withKeyedLock(`slot:${key}`, async () => {
+        if (tracked?.changed.has(key)) return;
         const archived = Object.hasOwn(rows, key);
-        if (archived) expectedSlots?.add(key);
+        if (archived) tracked?.expected.add(key);
         if (isRecord) {
           const live = await kv.get(scope, key);
           if (live !== null && stableStringify(live) !== stableStringify(before[key])) return;
@@ -129,7 +141,10 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
           }
         }
         if (archived) await kv.set(scope, key, rows[key]);
-        else if (Object.hasOwn(before, key)) await kv.delete(scope, key);
+        else if (Object.hasOwn(before, key)) {
+          await kv.delete(scope, key);
+          tracked?.expected.delete(key);
+        }
       });
     }
   }
@@ -137,18 +152,20 @@ async function replaceKeyedScopes(kv: StateKV, keyed: KeyedRows, undo: KeyedRows
 
 async function hasExpectedKeys(kv: StateKV, scope: string, expected: Set<string>): Promise<boolean> {
   if (!expected.size) return true;
+  // A delete can commit during the listing. Keep the original labels so we
+  // still wait for the deleting handler to release its lock before returning.
+  const missing = isSlotScope(scope) ? new Set(expected) : expected;
   try {
-    for (const key of await kv.listKeys(scope)) expected.delete(key);
+    for (const key of await kv.listKeys(scope)) missing.delete(key);
   } catch {
-    const keys = [...expected];
+    const keys = [...missing];
     const values = await kv.getMany(scope, keys);
     for (const [index, value] of values.entries()) {
-      if (value !== null) expected.delete(keys[index]);
+      if (value !== null) missing.delete(keys[index]);
     }
   }
-  if (!isSlotScope(scope)) return expected.size === 0;
-  // A delete can be visible in the store before its reply reaches the slot listener.
-  for (const label of expected) {
+  if (!isSlotScope(scope)) return missing.size === 0;
+  for (const label of missing) {
     if (await withReentrantKeyedLock(`slot:${label}`, async () => expected.has(label))) return false;
   }
   return true;
@@ -395,7 +412,7 @@ export function registerSnapshotFunction(
   }
 
   // Returns what went wrong, or null.
-  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive): Promise<string | null> {
+  async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive, slots: SlotChanges): Promise<string | null> {
     const removed: Array<Memory | CompressedObservation> = [];
     const images = archive.keyed?.[KV.imageRefs] ?? {};
     await claimImageCounts(state, images, 1);
@@ -408,24 +425,20 @@ export function registerSnapshotFunction(
     // The import published a new graph generation.
     const live = await pinGraphState(state);
     const expectedKeys = new Map<string, Set<string>>();
-    // A user can delete a slot after its lock is released but before verification.
-    const stopObserving = observeSlotDeletes(state, (scope, label) => expectedKeys.get(scope)?.delete(label));
-    try {
-      await replaceKeyedScopes(live, archive.keyed ?? {}, {
-        ...undo.keyed, [KV.imageRefs]: countImages(removed),
-      }, expectedKeys);
-      const counts = archiveCounts(archive);
-      const missing: string[] = [];
-      for (const [name, scope] of COUNTED_SCOPES) {
-        const expected = expectedKeys.get(scope);
-        if (expected) {
-          if (!await hasExpectedKeys(live, scope, expected)) missing.push(name);
-        } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
-      }
-      return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
-    } finally {
-      stopObserving();
+    await replaceKeyedScopes(live, archive.keyed ?? {}, {
+      ...undo.keyed, [KV.imageRefs]: countImages(removed),
+    }, expectedKeys, slots);
+    const counts = archiveCounts(archive);
+    const missing: string[] = [];
+    for (const [name, scope] of COUNTED_SCOPES) {
+      const tracked = slots.get(scope);
+      if (tracked) tracked.verifying = true;
+      const expected = expectedKeys.get(scope);
+      if (expected) {
+        if (!await hasExpectedKeys(live, scope, expected)) missing.push(name);
+      } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
     }
+    return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
   }
 
   // Makes the store equal to the snapshot. The state it replaces is committed and
@@ -434,42 +447,58 @@ export function registerSnapshotFunction(
     const refusal = replaceRefusal(archive);
     if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
     const counts = archiveCounts(archive);
-    if (!force) {
-      const cutoff = Date.now() - ACTIVE_SESSION_MS;
-      const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
-        session?.status === "active" && Date.parse(session.updatedAt ?? session.startedAt) >= cutoff);
-      if (active.length > 0) {
-        return {
-          success: false,
-          activeSessions: active.length,
-          error: `${active.length} session(s) captured something in the last 10 minutes. End them first, or pass "force": true to replace the store anyway.`,
-        };
+    const slots: SlotChanges = new Map();
+    for (const scope of [KV.slots, KV.globalSlots]) {
+      slots.set(scope, { changed: new Set(), expected: new Set(), verifying: false });
+    }
+    const stopObserving = observeSlotChanges(state, (scope, label, change, started) => {
+      const tracked = slots.get(scope)!;
+      // Protect every successful mutation overlapping preparation, including
+      // those whose storage reply arrives after replacement begins.
+      if (tracked.applyAfter === undefined || started <= tracked.applyAfter) tracked.changed.add(label);
+      if (change === "delete") tracked.expected.delete(label);
+      else if (!tracked.verifying) tracked.expected.add(label);
+    });
+    try {
+      if (!force) {
+        const cutoff = Date.now() - ACTIVE_SESSION_MS;
+        const active = (await kv.list<Session>(KV.sessions)).filter((session) =>
+          session?.status === "active" && Date.parse(session.updatedAt ?? session.startedAt) >= cutoff);
+        if (active.length > 0) {
+          return {
+            success: false,
+            activeSessions: active.length,
+            error: `${active.length} session(s) captured something in the last 10 minutes. End them first, or pass "force": true to replace the store anyway.`,
+          };
+        }
       }
-    }
-    const saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
-    if (!saved.success || saved.message === SNAPSHOT_BUSY) {
-      return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
-    }
-    const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
-    const undo = await readArchive(previousCommit);
-    const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
-    const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
-    if (undoRefusal) {
-      return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
-    }
+      const saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
+      if (!saved.success || saved.message === SNAPSHOT_BUSY) {
+        return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
+      }
+      const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
+      const undo = await readArchive(previousCommit);
+      const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
+      const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
+      if (undoRefusal) {
+        return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
+      }
 
-    // The image cleanup waits for this lock. Until the counts are back, it would take
-    // the images of restored records for unused ones.
-    const failure = await withKeyedLock("system:cleanupLock", () => applyArchive(archive, undo))
-      .catch((err) => err instanceof Error ? err.message : String(err));
-    if (failure) {
-      logger.error("Snapshot restore failed", { error: failure, previousCommit });
-      return { success: false, previousCommit, error: `The restore stopped: ${failure}` };
+      // The image cleanup waits for this lock. Until the counts are back, it would take
+      // the images of restored records for unused ones.
+      const failure = await withKeyedLock("system:cleanupLock", () => applyArchive(archive, undo, slots))
+        .catch((err) => err instanceof Error ? err.message : String(err));
+      if (failure) {
+        logger.error("Snapshot restore failed", { error: failure, previousCommit });
+        return { success: false, previousCommit, error: `The restore stopped: ${failure}` };
+      }
+      // The store is already replaced, so a failed audit write must not hide the undo commit.
+      await safeAudit(kv, "import", "mem::snapshot-restore", [], { commitHash, mode: "replace", previousCommit, counts });
+      logger.info("Snapshot restored", { commitHash, mode: "replace", previousCommit });
+      return { success: true, commitHash, mode: "replace" as const, previousCommit, counts };
+    } finally {
+      stopObserving();
     }
-    // The store is already replaced, so a failed audit write must not hide the undo commit.
-    await safeAudit(kv, "import", "mem::snapshot-restore", [], { commitHash, mode: "replace", previousCommit, counts });
-    logger.info("Snapshot restored", { commitHash, mode: "replace", previousCommit });
-    return { success: true, commitHash, mode: "replace" as const, previousCommit, counts };
   }
 
   sdk.registerFunction("mem::snapshot-restore", 

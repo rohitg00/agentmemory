@@ -1,5 +1,6 @@
 import type { IIIClient } from 'iii-sdk'
-import { withKeyedLock } from './keyed-mutex.js'
+import { isDeepStrictEqual } from 'node:util'
+import { isKeyedLockHeld, withKeyedLock } from './keyed-mutex.js'
 import { KV } from './schema.js'
 import { decodeCursor, encodeCursor } from './list-query.js'
 import { resolveGraphScope, notifyGraphGenerationChange } from './graph-generation.js'
@@ -123,10 +124,36 @@ export async function collectAll<T = unknown>(kv: StateKV, scope: string): Promi
   return out
 }
 
+type SlotChangeListener = (scope: string, label: string, change: 'write' | 'delete', started: number) => void
+type PendingSlot = { scope: string; value: unknown; visibleAt?: number }
+const slotChangeListeners = new WeakMap<StateKV, { listener: SlotChangeListener; since: number }>()
+
+export function observeSlotChanges(kv: StateKV, listener: SlotChangeListener): () => void {
+  const observer = { listener, since: kv.slotWriteSequence }
+  slotChangeListeners.set(kv, observer)
+  return () => {
+    if (slotChangeListeners.get(kv) === observer) slotChangeListeners.delete(kv)
+  }
+}
+
 export class StateKV {
   readonly backend: StateBackend
   private memoryVersion = 0
   private memoryWrites = 0
+  private slotSequence = 0
+  private readonly pendingSlots = new Map<string, PendingSlot>()
+
+  get slotWriteSequence(): number {
+    return this.slotSequence
+  }
+
+  // A read can confirm a write before its RPC returns. Only the first such
+  // observation counts, so undo capture cannot move it across a restore.
+  private noteSlotRead(edit: PendingSlot, value: unknown): void {
+    if (edit.visibleAt === undefined && isDeepStrictEqual(edit.value, value)) {
+      edit.visibleAt = ++this.slotSequence
+    }
+  }
 
   // An in-flight write can already be visible in the engine before its RPC returns.
   get memoryRevision(): number | undefined {
@@ -147,10 +174,15 @@ export class StateKV {
   async get<T = unknown>(scope: string, key: string): Promise<T | null> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
-    return this.sdk.trigger<{ scope: string; key: string }, T | null>({
+    const edit = scope === KV.slots || scope === KV.globalSlots ? this.pendingSlots.get(key) : undefined
+    const read = this.sdk.trigger<{ scope: string; key: string }, T | null>({
       function_id: 'state::get',
       payload: { scope, key },
     })
+    if (edit?.scope !== scope) return read
+    const value = await read
+    this.noteSlotRead(edit, value)
+    return value
   }
 
   private async mutate<T>(
@@ -158,15 +190,29 @@ export class StateKV {
     key: string,
     operation: (resolvedScope: string) => Promise<T>,
     knownValue?: { value: unknown },
+    change: 'write' | 'delete' = 'write',
   ): Promise<T> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
     const write = async () => {
       noteGraphSnapshotWrite(this, scope, key)
       if (scope === KV.memories) this.memoryWrites++
+      // Undo can read a slot before the engine acknowledges its mutation.
+      const edit: PendingSlot | undefined = (scope === KV.slots || scope === KV.globalSlots) && isKeyedLockHeld(`slot:${key}`)
+        ? { scope, value: change === 'delete' ? null : knownValue?.value } : undefined
+      const started = edit ? ++this.slotSequence : 0
+      if (edit) this.pendingSlots.set(key, edit)
       try {
-        return await operation(scope)
+        const result = await operation(scope)
+        if (edit) {
+          const observer = slotChangeListeners.get(this)
+          if (observer && (edit.visibleAt === undefined || edit.visibleAt > observer.since)) {
+            observer.listener(scope, key, change, started)
+          }
+        }
+        return result
       } finally {
+        if (edit) this.pendingSlots.delete(key)
         if (scope === KV.memories) {
           this.memoryWrites--
           this.noteMemoryChange()
@@ -220,16 +266,24 @@ export class StateKV {
         function_id: 'state::delete',
         payload: { scope: resolvedScope, key },
       })
-    })
+    }, undefined, 'delete')
   }
 
   async list<T = unknown>(scope: string): Promise<T[]> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
+    const pending = (scope === KV.slots || scope === KV.globalSlots) && this.pendingSlots.size
+      ? [...this.pendingSlots] : undefined
     const values = await this.sdk.trigger<{ scope: string }, T[]>({
       function_id: 'state::list',
       payload: { scope },
     })
+    if (pending && Array.isArray(values)) {
+      const byLabel = new Map(values.map(value => [(value as { label?: string })?.label, value]))
+      for (const [label, edit] of pending) {
+        if (edit.scope === scope) this.noteSlotRead(edit, byLabel.get(label) ?? null)
+      }
+    }
     if (this.backend !== 'redis' || !Array.isArray(values)) return values
     return orderLikeInsertion(values)
   }
