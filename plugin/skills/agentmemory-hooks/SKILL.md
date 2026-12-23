@@ -22,11 +22,11 @@ A working MCP connection allows explicit calls. Lifecycle capture needs hooks or
 
 ### Host setup
 
-For Claude Code, install its plugin:
+In Claude Code, run these commands to install the plugin from its repository marketplace.
 
-```bash
+```text
 /plugin marketplace add rohitg00/agentmemory
-/plugin install agentmemory
+/plugin install agentmemory@agentmemory
 ```
 
 For Devin CLI and Devin Desktop, install the plugin and start a new session:
