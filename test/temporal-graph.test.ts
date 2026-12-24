@@ -42,6 +42,42 @@ function mockSdk() {
 }
 
 describe("TemporalGraph", () => {
+  it.each(["all", "bounded"])("preserves paged temporal evidence in %s mode", async mode => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { expandSources, querySourcePage } = await import("../src/state/graph-provenance.js");
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    const xml = '<temporal_graph><entities><entity type="person" name="Alice"></entity></entities></temporal_graph>';
+    registerTemporalGraphFunctions(sdk as never, kv, {
+      name: "test", compress: vi.fn().mockResolvedValue(xml), summarize: vi.fn(),
+    });
+    const extract = (ids: string[]) => sdk.trigger("mem::temporal-graph-extract", {
+      observations: ids.map(id => ({ id, title: id, narrative: id, type: "discovery", timestamp: "2026-01-01" })),
+    });
+    const old = Array.from({ length: 129 }, (_, i) => "obs_" + i);
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      expect(await extract(old)).toMatchObject({ success: true });
+      const [before] = await kv.list<GraphNode>(KV.graphNodes);
+      expect(before.sourceRef?.total).toBe(129);
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+      const result = await extract(["obs_1", "new"]);
+      const rows = await kv.list<GraphNode>(KV.graphNodes);
+      expect(rows).toHaveLength(1);
+      if (mode === "bounded") {
+        expect(result).toMatchObject({ success: false, error: "Protected graph provenance" });
+        expect(rows[0]).toEqual(before);
+      } else {
+        expect(result.success).toBe(true);
+        expect((await expandSources(kv, rows[0])).sourceObservationIds).toEqual([...old, "new"]);
+        const page = await querySourcePage(kv, { sourceKind: "observation", sourceId: "new" }, "test");
+        expect(page.sourceOwners).toEqual([{ kind: "node", id: before.id }]);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("imports without errors", async () => {
     const mod = await import("../src/functions/temporal-graph.js");
     expect(mod.registerTemporalGraphFunctions).toBeDefined();

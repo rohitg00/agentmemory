@@ -1,4 +1,5 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
+import { allSources, expandSources } from "../state/graph-provenance.js";
 import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
 import { projectGraph, projectScoped, writeGraph } from "../state/graph-project.js";
@@ -216,17 +217,19 @@ export function registerTemporalGraphFunctions(
             if (names.cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal node reconciliation exceeded the graph read budget or changed revision");
             if (existing) {
               const oldId = node.id;
+              if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+              const prior = await expandSources(kv, existing);
               const merged = {
-                ...existing,
+                ...prior,
                 sourceObservationIds: boundSources(
-                  existing.sourceObservationIds ?? [],
+                  prior.sourceObservationIds ?? [],
                   node.sourceObservationIds ?? [],
                 ),
-                properties: { ...existing.properties, ...node.properties },
+                properties: { ...prior.properties, ...node.properties },
                 updatedAt: new Date().toISOString(),
                 aliases: [
                   ...new Set([
-                    ...(existing.aliases || []),
+                    ...(prior.aliases || []),
                     ...(node.aliases || []),
                   ]),
                 ],
