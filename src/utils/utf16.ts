@@ -1,3 +1,5 @@
+import { fingerprintId } from "../state/schema.js";
+
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const LONE_SURROGATE_RE =
@@ -11,9 +13,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+export function hasLoneSurrogate(text: string): boolean {
+  return HAS_LONE_SURROGATE_RE.test(text);
+}
+
 export function toWellFormedUtf16(text: string): string {
-  if (!HAS_LONE_SURROGATE_RE.test(text)) return text;
+  if (!hasLoneSurrogate(text)) return text;
   return text.replace(LONE_SURROGATE_RE, "\uFFFD");
+}
+
+export function safeSessionId(sessionId: string): string {
+  if (!hasLoneSurrogate(sessionId)) return sessionId;
+  return fingerprintId("sess", `utf16:${JSON.stringify(sessionId)}`);
 }
 
 export function sanitizeUtf16Deep<T>(value: T): T {
@@ -28,14 +39,33 @@ export function sanitizeUtf16Deep<T>(value: T): T {
     return (changed ? copy : value) as T;
   }
   if (isPlainObject(value)) {
-    let changed = false;
-    const entries = Object.entries(value).map(([k, v]) => {
-      const ck = toWellFormedUtf16(k);
-      const cv = sanitizeUtf16Deep(v);
-      if (ck !== k || cv !== v) changed = true;
-      return [ck, cv] as const;
+    const rawEntries = Object.entries(value);
+    const hasDirtyKey = rawEntries.some(([k]) => hasLoneSurrogate(k));
+    if (!hasDirtyKey) {
+      let changed = false;
+      const entries = rawEntries.map(([k, v]) => {
+        const cv = sanitizeUtf16Deep(v);
+        if (cv !== v) changed = true;
+        return [k, cv] as const;
+      });
+      return (changed ? Object.fromEntries(entries) : value) as T;
+    }
+
+    const reserved = new Set(rawEntries.map(([k]) => k));
+    const used = new Set<string>();
+    const entries = rawEntries.map(([k, v]) => {
+      const base = toWellFormedUtf16(k);
+      let unique = base;
+      if ((base !== k && reserved.has(unique)) || used.has(unique)) {
+        let suffix = 2;
+        do {
+          unique = `${base}_${suffix++}`;
+        } while (reserved.has(unique) || used.has(unique));
+      }
+      used.add(unique);
+      return [unique, sanitizeUtf16Deep(v)] as const;
     });
-    return (changed ? Object.fromEntries(entries) : value) as T;
+    return Object.fromEntries(entries) as T;
   }
   return value;
 }

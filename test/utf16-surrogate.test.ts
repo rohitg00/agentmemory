@@ -7,7 +7,7 @@ import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { projectTimeline } from "../src/replay/timeline.js";
 import { KV } from "../src/state/schema.js";
-import { sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+import { hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -81,6 +81,43 @@ describe("utf16 helpers", () => {
       "bad\uFFFD": "prefix \uFFFD mid \uFFFD",
       list: ["ok 🤖", { inner: "\uFFFD" }],
     });
+  });
+
+  it("preserves all entries when sanitized object keys collide", () => {
+    const collidingWithValid = sanitizeUtf16Deep({ ["bad\uD800"]: 1, ["bad\uFFFD"]: 2 });
+    assertWellFormedDeep(collidingWithValid);
+    expect(collidingWithValid).toEqual({ "bad\uFFFD": 2, "bad\uFFFD_2": 1 });
+
+    const collidingMalformed = sanitizeUtf16Deep({ ["bad\uD800"]: 1, ["bad\uD801"]: 2 });
+    assertWellFormedDeep(collidingMalformed);
+    expect(collidingMalformed).toEqual({ "bad\uFFFD": 1, "bad\uFFFD_2": 2 });
+
+    const collidingWithSuffix = sanitizeUtf16Deep({
+      ["bad\uD800"]: 1,
+      ["bad\uFFFD"]: 2,
+      ["bad\uFFFD_2"]: 3,
+    });
+    assertWellFormedDeep(collidingWithSuffix);
+    expect(collidingWithSuffix).toEqual({
+      "bad\uFFFD": 2,
+      "bad\uFFFD_2": 3,
+      "bad\uFFFD_3": 1,
+    });
+  });
+
+  it("derives distinct deterministic session IDs for lone surrogates", () => {
+    const valid = "run\uFFFD";
+    const malformedA = "run\uD800";
+    const malformedB = "run\uD801";
+    expect(hasLoneSurrogate(valid)).toBe(false);
+    expect(hasLoneSurrogate(malformedA)).toBe(true);
+    expect(safeSessionId(valid)).toBe(valid);
+    const idA = safeSessionId(malformedA);
+    const idB = safeSessionId(malformedB);
+    expect(hasLoneSurrogate(idA)).toBe(false);
+    expect(hasLoneSurrogate(idB)).toBe(false);
+    expect(new Set([valid, idA, idB]).size).toBe(3);
+    expect(safeSessionId(malformedA)).toBe(idA);
   });
 });
 
@@ -230,6 +267,86 @@ describe("replay, observe, and timeline surrogate safety", () => {
       assertWellFormedDeep(write.key);
       assertWellFormedDeep(write.value);
     }
+  });
+
+  it("keeps malformed session IDs distinct from well-formed replacement IDs in replay and observe", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "agentmemory-utf16-sess-"));
+    tempDirs.push(folder);
+    process.env.AGENTMEMORY_IMPORT_ROOT = folder;
+
+    const transcriptValid = join(folder, "valid.jsonl");
+    const transcriptMalformedA = join(folder, "malformed-a.jsonl");
+    const transcriptMalformedB = join(folder, "malformed-b.jsonl");
+    writeFileSync(
+      transcriptValid,
+      '{"type":"user","uuid":"u-v","sessionId":"run\\ufffd","timestamp":"2026-12-23T10:00:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"valid session"}}\n',
+      "utf8",
+    );
+    writeFileSync(
+      transcriptMalformedA,
+      '{"type":"user","uuid":"u-a","sessionId":"run\\ud800","timestamp":"2026-12-23T10:01:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"malformed a"}}\n',
+      "utf8",
+    );
+    writeFileSync(
+      transcriptMalformedB,
+      '{"type":"user","uuid":"u-b","sessionId":"run\\ud801","timestamp":"2026-12-23T10:02:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"malformed b"}}\n',
+      "utf8",
+    );
+
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async () => ({}),
+    };
+    let importJsonl: (data: { path: string }) => Promise<{ sessionIds: string[]; observations: number }> = async () => ({
+      sessionIds: [],
+      observations: 0,
+    });
+    let observeHandler: (payload: HookPayload) => Promise<unknown> = async () => undefined;
+    const sdk = {
+      registerFunction: (id: string, handler: unknown) => {
+        if (id === "mem::replay::import-jsonl") importJsonl = handler as typeof importJsonl;
+        if (id === "mem::observe") observeHandler = handler as typeof observeHandler;
+      },
+      trigger: vi.fn(async () => ({})),
+    };
+    registerReplayFunctions(sdk as never, kv as never);
+    registerObserveFunction(sdk as never, kv as never);
+
+    const resValid = await importJsonl({ path: transcriptValid });
+    const resA = await importJsonl({ path: transcriptMalformedA });
+    const resB = await importJsonl({ path: transcriptMalformedB });
+    const resAReplay = await importJsonl({ path: transcriptMalformedA });
+
+    const allIds = [resValid.sessionIds[0], resA.sessionIds[0], resB.sessionIds[0]];
+    expect(new Set(allIds).size).toBe(3);
+    expect(resValid.sessionIds[0]).toBe("run\uFFFD");
+    expect(resAReplay.sessionIds[0]).toBe(resA.sessionIds[0]);
+    expect(store.get(KV.sessions)?.size).toBe(3);
+    expect(store.get(KV.crystals)?.size).toBe(3);
+    expect(store.get(KV.observations(resValid.sessionIds[0]))?.size).toBe(1);
+    expect(store.get(KV.observations(resA.sessionIds[0]))?.size).toBe(1);
+    expect(store.get(KV.observations(resB.sessionIds[0]))?.size).toBe(1);
+
+    await observeHandler({
+      hookType: "prompt_submit",
+      sessionId: "run\uD800",
+      project: "proj",
+      cwd: "/tmp/proj",
+      timestamp: "2026-12-23T10:03:00.000Z",
+      data: { prompt: "live malformed" },
+    });
+    expect(store.get(KV.observations(resA.sessionIds[0]))?.size).toBe(2);
+    expect(store.get(KV.observations(resValid.sessionIds[0]))?.size).toBe(1);
+    expect(store.get(KV.sessions)?.size).toBe(3);
   });
 
   it("truncates timeline prompt labels without splitting emoji surrogate pairs", () => {

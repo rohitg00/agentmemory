@@ -23,7 +23,7 @@ import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
+import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
@@ -449,8 +449,16 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
-        const parsed = sanitizeUtf16Deep(parseJsonlText(text, fingerprintId("sess", file)));
-        if (parsed.observations.length === 0) continue;
+        const rawParsed = parseJsonlText(text, fingerprintId("sess", file));
+        if (rawParsed.observations.length === 0) continue;
+        const sessionId = safeSessionId(rawParsed.sessionId);
+        const parsed = sanitizeUtf16Deep({
+          ...rawParsed,
+          sessionId,
+          observations: rawParsed.observations.map((obs) =>
+            obs.sessionId === sessionId ? obs : { ...obs, sessionId },
+          ),
+        });
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
         const incoming = parsed.observations.map((obs) => {

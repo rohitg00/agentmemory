@@ -27,7 +27,7 @@ import { compressionRaw, markCompressionDispatchFailed, pendingCompression } fro
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 import { givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
-import { sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
+import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -181,7 +181,9 @@ export function registerObserveFunction(
         };
       }
 
-      payload = sanitizeUtf16Deep(payload);
+      const sessionId = safeSessionId(payload.sessionId);
+      const sanitizedPayload = sanitizeUtf16Deep(payload);
+      payload = sanitizedPayload.sessionId === sessionId ? sanitizedPayload : { ...sanitizedPayload, sessionId };
 
       const gateFailMarker = process.env["AGENTMEMORY_RELEASE_GATE_FAIL_OBSERVE__"];
       if (gateFailMarker && JSON.stringify(payload.data ?? null).includes(gateFailMarker)) {
