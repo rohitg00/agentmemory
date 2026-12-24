@@ -743,7 +743,7 @@ agentmemory connect openclaw
 openclaw config validate
 ```
 
-Restart OpenClaw and test recall in a new session. For the [ClawHub plugin](https://clawhub.ai/rohitg00/plugins/agentmemory), use the owner-qualified install command in the [OpenClaw guide](integrations/openclaw/README.md#install-from-clawhub) instead.
+Restart OpenClaw and test recall in a new session. For the [ClawHub plugin](https://clawhub.ai/agentmemory/plugins/agentmemory), use the owner-qualified install command in the [OpenClaw guide](integrations/openclaw/README.md#install-from-clawhub) instead.
 
 ### Hermes Agent (Hermes plugin catalog)
 
