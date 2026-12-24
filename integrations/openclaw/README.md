@@ -20,10 +20,10 @@ Repeat these commands to upgrade the bundled plugin. Setup preserves unrelated s
 
 ### Install from ClawHub
 
-To use [the plugin published by rohitg00](https://clawhub.ai/rohitg00/plugins/agentmemory) instead, include the owner in the package name.
+To use [the plugin published by agentmemory](https://clawhub.ai/agentmemory/plugins/agentmemory) instead, include the owner in the package name.
 
 ```bash
-openclaw plugins install clawhub:@rohitg00/agentmemory
+openclaw plugins install clawhub:@agentmemory/agentmemory
 ```
 
 If OpenClaw requests capability consent, review the publisher and requested capabilities. Only if you trust the plugin and approve those capabilities, repeat the command with `--accept-capabilities`. Set `plugins.slots.memory` to `"agentmemory"` and `plugins.entries.agentmemory.hooks.allowConversationAccess` to `true` in your OpenClaw configuration.

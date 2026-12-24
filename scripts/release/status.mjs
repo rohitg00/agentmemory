@@ -90,11 +90,11 @@ export function surfaces(version, engine) {
     },
     {
       name: "ClawHub plugin",
-      find: async () => (await getJSON("https://clawhub.ai/api/v1/packages/%40rohitg00%2Fagentmemory")).package?.latestVersion,
+      find: async () => (await getJSON("https://clawhub.ai/api/v1/packages/%40agentmemory%2Fagentmemory")).package?.latestVersion,
       // The skills are not in git, so copy them in first.
       fix: fromTag(
         "node scripts/plugins/prepare-native.mjs",
-        `clawhub package publish ./integrations/openclaw --family code-plugin --owner rohitg00 --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse HEAD) --source-path integrations/openclaw`,
+        `clawhub package publish ./integrations/openclaw --family code-plugin --owner agentmemory --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse HEAD) --source-path integrations/openclaw`,
       ),
     },
     {
