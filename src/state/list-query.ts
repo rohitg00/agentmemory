@@ -49,9 +49,14 @@ export function parseTimeBounds(
   return { bounds };
 }
 
+function parseTimestamp(raw: string): number {
+  const trimmed = raw.trim();
+  return ISO_TIMESTAMP.test(trimmed) ? parseIso(trimmed) : Date.parse(trimmed);
+}
+
 export function inTimeRange(value: string | undefined, after?: number, before?: number): boolean {
   if (after === undefined && before === undefined) return true;
-  const ms = value ? Date.parse(value) : Number.NaN;
+  const ms = value ? parseTimestamp(value) : Number.NaN;
   if (Number.isNaN(ms)) return false;
   return (after === undefined || ms >= after) && (before === undefined || ms < before);
 }

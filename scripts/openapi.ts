@@ -11,6 +11,7 @@ interface Field {
   guarded: Set<JsonType>;
   used: Set<JsonType>;
   required: boolean;
+  items?: Record<string, unknown>;
 }
 
 interface Analysis {
@@ -40,6 +41,7 @@ const CONTENT_TYPE = /^(text\/html|text\/event-stream|text\/plain|text\/markdown
 const INTEGER_PARSERS = new Set(["parseInt", "parseOptionalInt", "parseOptionalPositiveInt"]);
 const NUMBER_PARSERS = new Set(["Number", "parseFloat", "parseOptionalFiniteNumber"]);
 const NONBLANK_PARSERS = new Set(["asNonEmptyString"]);
+const NONBLANK_ARRAY_PARSERS = new Set(["parseExcludeObservationIds"]);
 const AUTH_CHECKS = new Set(["checkAuth"]);
 const MAX_DEPTH = 4;
 
@@ -158,11 +160,19 @@ function emptyAnalysis(fallback: "body" | "query"): Analysis {
   return { fallback, body: new Map(), query: new Map(), forwardsBody: false, readsBody: false, statuses: new Set(), statusTypes: new Map(), plainStatuses: new Set(), contentTypes: new Set(), calls: new Set(), checksAuth: false, alternatives: [] };
 }
 
-function addField(analysis: Analysis, role: Role, name: string, types: JsonType[] = [], guarded = false): Field | undefined {
+function addField(
+  analysis: Analysis,
+  role: Role,
+  name: string,
+  types: JsonType[] = [],
+  guarded = false,
+  items?: Record<string, unknown>,
+): Field | undefined {
   if (!name || name === "length") return undefined;
   const fields = analysis[role === "either" ? analysis.fallback : role];
   const field = fields.get(name) ?? { guarded: new Set<JsonType>(), used: new Set<JsonType>(), required: false };
   for (const type of types) (guarded ? field.guarded : field.used).add(type);
+  if (items) field.items = items;
   fields.set(name, field);
   return field;
 }
@@ -230,6 +240,18 @@ function inferType(index: SourceIndex, access: ts.Node, role: Role): JsonType[] 
     if (role === "body" && (other.kind === ts.SyntaxKind.TrueKeyword || other.kind === ts.SyntaxKind.FalseKeyword)) return ["boolean"];
   }
   return [];
+}
+
+function inferItems(access: ts.Node): Record<string, unknown> | undefined {
+  let node: ts.Node = access;
+  while (ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) || ts.isAsExpression(node.parent)) node = node.parent;
+  const parent = node.parent;
+  if (ts.isCallExpression(parent) && parent.arguments[0] === node) {
+    const callee = parent.expression;
+    const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+    if (NONBLANK_ARRAY_PARSERS.has(name)) return { type: "string", pattern: "\\S" };
+  }
+  return undefined;
 }
 
 function orTerms(node: ts.Expression): ts.Expression[] {
@@ -318,7 +340,7 @@ function analyze(
   };
 
   const recordField = (node: ts.Node, role: Role, name: string): void => {
-    addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node));
+    addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node), inferItems(node));
   };
 
   const missingField = (term: ts.Expression): { role: Role; name: string; schema: Record<string, unknown> } | undefined => {
@@ -612,7 +634,7 @@ function fieldTypes(field: Field): Set<JsonType> {
 function fieldSchema(field: Field): Record<string, unknown> {
   const types = [...fieldTypes(field)].sort();
   if (types.length === 0) return {};
-  if (types.length === 1) return types[0] === "array" ? { type: "array", items: {} } : { type: types[0] };
+  if (types.length === 1) return types[0] === "array" ? { type: "array", items: field.items ?? {} } : { type: types[0] };
   return { type: types };
 }
 

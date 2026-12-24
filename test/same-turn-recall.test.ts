@@ -368,4 +368,116 @@ describe("same-turn prompt_submit self-recall prevention", () => {
     const empty = await post("api::search", { query: "test", excludeObservationIds: [] });
     expect(empty.status_code).toBe(200);
   });
+
+  it("treats zone-less ISO timestamps consistently as UTC across index, graph, and post-load checks", async () => {
+    const { post } = createHarness();
+    const sessionId = "ses_zoneless_cutoff";
+
+    const prior = await post("api::observe", {
+      hookType: "prompt_submit",
+      sessionId,
+      project: "repro",
+      cwd: "/tmp/repro",
+      timestamp: "2026-12-23T10:00:00",
+      data: { prompt: "zoneless boundary anchor earlier turn" },
+    });
+    const priorId = prior.body.observationId as string;
+
+    const atBoundary = await post("api::observe", {
+      hookType: "prompt_submit",
+      sessionId,
+      project: "repro",
+      cwd: "/tmp/repro",
+      timestamp: "2026-12-23T10:05:00",
+      data: { prompt: "zoneless boundary anchor exact turn" },
+    });
+    const atBoundaryId = atBoundary.body.observationId as string;
+
+    const offsetBoundary = await post("api::observe", {
+      hookType: "prompt_submit",
+      sessionId,
+      project: "repro",
+      cwd: "/tmp/repro",
+      timestamp: "2026-12-23T19:05:00+09:00",
+      data: { prompt: "zoneless boundary anchor offset equivalent" },
+    });
+    const offsetBoundaryId = offsetBoundary.body.observationId as string;
+
+    const later = await post("api::observe", {
+      hookType: "prompt_submit",
+      sessionId,
+      project: "repro",
+      cwd: "/tmp/repro",
+      timestamp: "2026-12-23T10:05:00.250",
+      data: { prompt: "zoneless boundary anchor later turn" },
+    });
+    const laterId = later.body.observationId as string;
+
+    // 1. Index prefilter path
+    for (const createdBefore of ["2026-12-23T10:05:00", "2026-12-23T19:05:00+09:00"]) {
+      const res = await post("api::search", {
+        query: "zoneless boundary anchor",
+        limit: 5,
+        format: "full",
+        createdBefore,
+      });
+      expect(res.status_code).toBe(200);
+      expect(resultIds(res.body)).toEqual([priorId]);
+    }
+
+    // 2. Graph authorization path
+    const read = async () => null;
+    setHybridRanker(async (_query, _limit, _layer, authorizeGraph) => {
+      const base: CompressedObservation = {
+        id: priorId,
+        sessionId,
+        timestamp: "2026-12-23T10:00:00",
+        type: "conversation",
+        title: "prompt_submit",
+        facts: [],
+        narrative: "zoneless boundary anchor",
+        concepts: [],
+        files: [],
+        importance: 5,
+      };
+      const candidates: CompressedObservation[] = [
+        { ...base, id: laterId, timestamp: "2026-12-23T10:05:00.250" },
+        { ...base, id: offsetBoundaryId, timestamp: "2026-12-23T19:05:00+09:00" },
+        { ...base, id: atBoundaryId, timestamp: "2026-12-23T10:05:00" },
+        base,
+      ];
+      const out = [];
+      for (const observation of candidates) {
+        if (await authorizeGraph?.(observation, sessionId, read as never)) {
+          out.push({ observation, sessionId, combinedScore: observation.id === priorId ? 1 : 2, layer: "observation" as const });
+        }
+      }
+      return out;
+    });
+    const graphRes = await post("api::search", {
+      query: "zoneless boundary anchor",
+      limit: 5,
+      format: "full",
+      createdBefore: "2026-12-23T10:05:00",
+    });
+    expect(graphRes.status_code).toBe(200);
+    expect(resultIds(graphRes.body)).toEqual([priorId]);
+    setHybridRanker(null);
+
+    // 3. Authoritative post-load path (deserialized index entry without cached timestamp)
+    const serialized = JSON.parse(getSearchIndex().serialize()) as {
+      entries: Array<[string, Record<string, unknown>]>;
+    };
+    for (const [, entry] of serialized.entries) delete entry.timestamp;
+    getSearchIndex().restoreFrom(SearchIndex.deserialize(JSON.stringify(serialized)));
+
+    const postLoadRes = await post("api::search", {
+      query: "zoneless boundary anchor",
+      limit: 5,
+      format: "full",
+      createdBefore: "2026-12-23T10:05:00",
+    });
+    expect(postLoadRes.status_code).toBe(200);
+    expect(resultIds(postLoadRes.body)).toEqual([priorId]);
+  });
 });

@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
   LIST_PAGE_MAX,
@@ -7,10 +9,13 @@ import {
   pageAfterCursor,
   pageByOffset,
   inTimeRange,
+  parseIso,
   parseListQuery,
   parseTimeBounds,
   sortByKeyDesc,
 } from "../src/state/list-query.js";
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 type Row = { id: string; at: string };
 const keyOf = (r: Row) => r.at;
@@ -116,5 +121,49 @@ describe("time range filters", () => {
     expect(inTimeRange("2026-10-08T23:59:59Z", after, before)).toBe(false);
     expect(inTimeRange(undefined, after)).toBe(false);
     expect(inTimeRange(undefined)).toBe(true);
+  });
+
+  it("matches parseIso UTC rules for zone-less ISO values and preserves legacy non-ISO parsing across timezones", () => {
+    const cutoff = parseIso("2026-12-23T10:05:00");
+    expect(inTimeRange("2026-12-23T10:05:00", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("2026-12-23 10:05:00", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("2026-12-23T19:05:00+09:00", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("2026-12-23T10:04:59", undefined, cutoff)).toBe(true);
+    expect(inTimeRange("2026-12-23T05:04:59-05:00", undefined, cutoff)).toBe(true);
+    expect(inTimeRange("2026-02-30T10:05:00", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("Wed, 23 Dec 2026 10:04:00 GMT", undefined, cutoff)).toBe(true);
+    expect(inTimeRange("Wed, 23 Dec 2026 10:05:00 GMT", undefined, cutoff)).toBe(false);
+
+    for (const tz of ["Asia/Tokyo", "Asia/Kolkata", "America/New_York"]) {
+      const script = `
+        import { inTimeRange, parseIso } from "./src/state/list-query.ts";
+        const cutoff = parseIso("2026-12-23T10:05:00");
+        console.log(JSON.stringify({
+          tz: process.env.TZ,
+          equalZoneless: inTimeRange("2026-12-23T10:05:00", undefined, cutoff),
+          equalSpace: inTimeRange("2026-12-23 10:05:00", undefined, cutoff),
+          equalOffset: inTimeRange("2026-12-23T15:35:00+05:30", undefined, cutoff),
+          earlierZoneless: inTimeRange("2026-12-23T10:04:59.999", undefined, cutoff),
+          laterZoneless: inTimeRange("2026-12-23T10:05:00.001", undefined, cutoff),
+          legacyGmtEarlier: inTimeRange("Wed, 23 Dec 2026 10:04:59 GMT", undefined, cutoff),
+          legacyGmtEqual: inTimeRange("Wed, 23 Dec 2026 10:05:00 GMT", undefined, cutoff),
+        }));
+      `;
+      const out = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
+        cwd: ROOT,
+        encoding: "utf8",
+        env: { ...process.env, TZ: tz },
+      });
+      expect(JSON.parse(out)).toEqual({
+        tz,
+        equalZoneless: false,
+        equalSpace: false,
+        equalOffset: false,
+        earlierZoneless: true,
+        laterZoneless: false,
+        legacyGmtEarlier: true,
+        legacyGmtEqual: false,
+      });
+    }
   });
 });

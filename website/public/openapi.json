@@ -9451,7 +9451,10 @@
                   },
                   "excludeObservationIds": {
                     "type": "array",
-                    "items": {}
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
                   },
                   "format": {
                     "type": "string"
