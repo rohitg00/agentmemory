@@ -113,6 +113,7 @@
   }
 }
 
+:global(#top:has(#pause-motion:checked)) .track,
 .marquee:focus-within .track {
   animation-play-state: paused;
 }

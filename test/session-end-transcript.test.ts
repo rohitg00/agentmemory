@@ -81,6 +81,10 @@ describe("session-end transcript prompt backfill", () => {
             content: [{ type: "text", text: "bare second prompt" }],
           },
         }),
+        JSON.stringify({
+          role: "user",
+          message: { content: [{ type: "text", text: "<user_query>\nBase directory for this skill: /skills/cart\n\nrun it on the cart page\n</user_query>" }] },
+        }),
         "",
       ].join("\n"),
     );
@@ -98,6 +102,7 @@ describe("session-end transcript prompt backfill", () => {
     expect(observes.map((p) => (p.body.data as { prompt: string }).prompt)).toEqual([
       "first prompt here",
       "bare second prompt",
+      "Base directory for this skill: /skills/cart\n\nrun it on the cart page",
     ]);
     for (const p of observes) {
       expect(p.body.hookType).toBe("prompt_submit");
@@ -138,11 +143,14 @@ describe("session-end transcript prompt backfill", () => {
     const code = await runHook(
       { session_id: "ses_worker", hook_event_name: "SessionEnd", transcript_path: transcript },
       undefined,
-      { AGENTMEMORY_SESSION_END_WORKER: "1" },
+      { AGENTMEMORY_SESSION_END_WORKER: "1", AGENTMEMORY_PROJECT_NAME: "alpha", CLAUDE_PLUGIN_OPTION_AGENT_ID: "claude" },
     );
     expect(code).toBe(0);
     expect(posts.filter((p) => p.path.includes("/observe")).map((p) => (p.body.data as { prompt: string }).prompt)).toEqual(["worker prompt"]);
-    expect(posts.some((p) => p.path.includes("/session/end"))).toBe(true);
+    for (const post of posts) {
+      expect(post.body).toMatchObject({ sessionId: "ses_worker", project: "alpha", agentId: "claude" });
+    }
+    expect(posts.find((p) => p.path.includes("/session/end"))?.body.final).toBe(true);
   });
 
   it("posts prompts from a Claude Code transcript, skipping tool results", async () => {
@@ -229,6 +237,8 @@ describe("session-end transcript prompt backfill", () => {
         userLine("<bash-stderr>ls: no such file</bash-stderr>"),
         userLine('<cross-session-message from="other-session">status?</cross-session-message>'),
         userLine('<scheduled-task name="daily-check">run the check</scheduled-task>'),
+        userLine('Another Claude session sent a message:\n<agent-message from="a1">\nstatus?\n</agent-message>'),
+        userLine("Another Claude session sent a message: <example> is the tag to document"),
         "",
       ].join("\n"),
     );
@@ -241,7 +251,8 @@ describe("session-end transcript prompt backfill", () => {
     });
 
     const observes = posts.filter((p) => p.path.includes("/observe"));
-    expect(observes.map((p) => (p.body.data as { prompt: string }).prompt)).toEqual([
+    expect(observes.map((p) => (p.body.data as { prompt: string }).prompt).sort()).toEqual([
+      "Another Claude session sent a message: <example> is the tag to document",
       "typed by the user",
     ]);
   });

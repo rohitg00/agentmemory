@@ -1,7 +1,12 @@
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { readHeader } from "../auth.js";
+import { logger } from "../logger.js";
 import { checkAuth } from "../triggers/api.js";
 import { VERSION } from "../version.js";
+import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
+import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
+import { READ_ONLY_TOOLS } from "./tools-registry.js";
+import { JsonRpcError } from "./transport.js";
 
 export const MCP_HTTP_PATH = "/agentmemory/mcp";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -47,6 +52,7 @@ type RestHandler = (req: HttpRequest<never>) => Promise<McpHttpResponse>;
 
 export type McpHttpDeps = {
   secret?: string;
+  skills?: boolean;
   isKnownTool: (name: string) => boolean;
   singleRequestTools?: ReadonlySet<string>;
   rest: Record<
@@ -165,7 +171,7 @@ function validateModernEnvelope(call: Call, meta: JsonObject, headerVersion: str
   return name === expected ? null : headerMismatch("Mcp-Name", name, expected);
 }
 
-function initializeResult(params: JsonObject): JsonObject {
+function initializeResult(params: JsonObject, skills = false): JsonObject {
   const requested = params["protocolVersion"];
   const protocolVersion =
     typeof requested === "string" && LEGACY_PROTOCOL_VERSIONS.includes(requested)
@@ -177,20 +183,34 @@ function initializeResult(params: JsonObject): JsonObject {
       tools: { listChanged: false },
       resources: { subscribe: false, listChanged: false },
       prompts: { listChanged: false },
+      ...(skills ? skillCapabilities : {}),
     },
     serverInfo: SERVER_INFO,
   };
 }
 
-function discoverResult(): JsonObject {
+function discoverResult(skills = false, apps = false): JsonObject {
+  const extensions = {
+    ...(skills && skillCapabilities.extensions),
+    ...(apps && { "io.modelcontextprotocol/ui": {} }),
+  };
   return {
     supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
-    capabilities: { tools: {}, resources: {}, prompts: {} },
+    capabilities: { tools: {}, resources: {}, prompts: {}, ...((skills || apps) && { extensions }) },
   };
 }
 
 async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
   const { req, method, params, modern } = call;
+  // HTTP is stateless. Only opt in on requests carrying their own UI capabilities.
+  const apps = modern && isObject(params._meta) && supportsMemoryApp(params._meta[META_CLIENT_CAPABILITIES]);
+  const workspace = apps && deps.isKnownTool("workspace_search");
+  const cache = apps ? PRIVATE_LIVE : PUBLIC_LIST;
+  if (deps.skills) {
+    const result = handleSkillRequest(method, params);
+    if (result) return succeed(result);
+  }
+
   const rest = (handler: RestHandler, body?: unknown) =>
     handler({ ...req, body } as HttpRequest<never>);
   const list = async (handler: RestHandler): Promise<Outcome> => {
@@ -200,15 +220,19 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
 
   switch (method) {
     case "server/discover":
-      return succeed(discoverResult(), PUBLIC_LIST);
+      return succeed(discoverResult(deps.skills, apps), cache);
     case "initialize":
       if (modern) break;
-      return succeed(initializeResult(params));
+      return succeed(initializeResult(params, deps.skills));
     case "ping":
       if (modern) break;
       return succeed({});
-    case "tools/list":
-      return list(deps.rest.listTools);
+    case "tools/list": {
+      const result = await list(deps.rest.listTools);
+      if (!apps || !result.ok || !Array.isArray(result.result.tools)) return result;
+      const tools = result.result.tools.map(tool => withMemoryApp(tool, true, workspace));
+      return succeed({ ...result.result, tools }, PRIVATE_LIVE);
+    }
     case "resources/list":
     case "resources/templates/list": {
       const res = await rest(deps.rest.listResources);
@@ -218,12 +242,23 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const isTemplate = (entry: JsonObject) => typeof entry["uri"] === "string" && entry["uri"].includes("{");
       const resources = entries.filter(isObject);
       if (method === "resources/list") {
-        return succeed({ resources: resources.filter((entry) => !isTemplate(entry)) }, PUBLIC_LIST);
+        const concrete = resources.filter((entry) => !isTemplate(entry));
+        if (apps && !workspace) concrete.push(memoryApp);
+        if (deps.skills) {
+          try {
+            concrete.push(...listSkillResources());
+          } catch {
+            logger.warn("MCP skill catalog unavailable, listing daemon resources only");
+            return succeed({ resources: concrete }, PRIVATE_LIVE);
+          }
+        }
+        return succeed({ resources: concrete }, cache);
       }
       const resourceTemplates = resources
         .filter(isTemplate)
         .map(({ uri, ...rest }) => ({ ...rest, uriTemplate: uri }));
-      return succeed({ resourceTemplates }, PUBLIC_LIST);
+      if (apps) resourceTemplates.push(appTemplate(workspace));
+      return succeed({ resourceTemplates }, cache);
     }
     case "prompts/list":
       return list(deps.rest.listPrompts);
@@ -233,7 +268,8 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const args = params["arguments"] ?? {};
       if (!isObject(args)) return fail(INVALID_PARAMS, "arguments must be an object");
       if (!deps.isKnownTool(name)) return fail(INVALID_PARAMS, `Unknown tool: ${clip(name)}`);
-      const res = await rest(deps.rest.callTool, { name, arguments: args });
+      const appFileHistory = apps && !workspace && name === "memory_file_history";
+      const res = await rest(deps.rest.callTool, { name, arguments: args, ...(appFileHistory && { appFileHistory }) });
       if (res.status_code === 500) return fail(INTERNAL_ERROR, "Internal error");
       if (!isSuccess(res)) {
         return succeed({ content: [{ type: "text", text: errorText(res.body) }], isError: true });
@@ -242,11 +278,21 @@ async function dispatch(deps: McpHttpDeps, call: Call): Promise<Outcome> {
       const content = Array.isArray(body["content"])
         ? body["content"]
         : [{ type: "text", text: JSON.stringify(res.body ?? null) }];
-      return succeed({ content, isError: body["isError"] === true });
+      const structured = body.structuredContent;
+      return succeed({
+        content, isError: body["isError"] === true,
+        ...(appFileHistory && isObject(structured) && Array.isArray(structured.files) && {
+          structuredContent: { files: structured.files },
+        }),
+      });
     }
     case "resources/read": {
       const uri = params["uri"];
       if (typeof uri !== "string" || !uri) return fail(INVALID_PARAMS, "uri is required");
+      if (apps && (uri.startsWith("ui://agentmemory/") || uri.startsWith("ui://agentmemory-workspace/"))) {
+        const resource = readMemoryApp(uri, workspace);
+        return resource ? succeed(resource, PRIVATE_LIVE) : fail(INVALID_PARAMS, "Unknown resource");
+      }
       const res = await rest(deps.rest.readResource, { uri });
       if (isSuccess(res) && isObject(res.body)) return succeed(res.body, PRIVATE_LIVE);
       if (res.status_code !== 404) return restFailure(res);
@@ -286,6 +332,14 @@ function resultResponse(id: string | number, success: Success, modern: boolean):
   return { status_code: 200, body: { jsonrpc: "2.0", id, result } };
 }
 
+function requestsSkillContent(entry: unknown): boolean {
+  if (!isObject(entry) || !("id" in entry)) return false;
+  const method = entry["method"];
+  if (method === "skills/list" || method === "skills/get" || method === "resources/list") return true;
+  const uri = isObject(entry["params"]) && entry["params"]["uri"];
+  return method === "resources/read" && typeof uri === "string" && uri.startsWith("skill:");
+}
+
 export function createMcpHttpHandler(deps: McpHttpDeps): (req: HttpRequest) => Promise<McpHttpResponse> {
   return async (req) => {
     const rejected = checkAuth(req, deps.secret);
@@ -314,16 +368,23 @@ export function createMcpHttpHandler(deps: McpHttpDeps): (req: HttpRequest) => P
       return errorResponse(undefined, fail(INVALID_REQUEST, "Invalid JSON-RPC message: empty batch", 400));
     }
     // A large sibling reply can overflow the frame after a write has committed and hide its receipt.
-    if (deps.singleRequestTools) {
+    const includesSkills = deps.skills && message.some(requestsSkillContent);
+    let batchError: Failure | undefined;
+    if (deps.singleRequestTools || includesSkills) {
       for (const entry of message) {
         if (!isObject(entry) || !("id" in entry) || entry["method"] !== "tools/call" || !isObject(entry["params"])) continue;
         const name = entry["params"]["name"];
-        if (typeof name === "string" && deps.singleRequestTools.has(name)) {
+        if (typeof name !== "string") continue;
+        if (deps.singleRequestTools?.has(name)) {
           return errorResponse(null, fail(INVALID_REQUEST, `Send ${clip(name)} as a single request. Only read-only tools are allowed in a batch.`, 400));
+        }
+        if (includesSkills && deps.isKnownTool(name) && !READ_ONLY_TOOLS.has(name)) {
+          batchError = fail(INVALID_REQUEST, `Batch rejected. Send ${clip(name)} separately from skill requests.`);
+          break;
         }
       }
     }
-    const replies = await Promise.all(message.map((entry) => handleMessage(deps, req, entry, true)));
+    const replies = await Promise.all(message.map((entry) => handleMessage(deps, req, entry, true, batchError)));
     const bodies = replies.filter((reply): reply is McpHttpResponse => reply !== null).map((reply) => reply.body);
     return bodies.length === 0 ? ACCEPTED : { status_code: 200, body: bodies };
   };
@@ -334,6 +395,7 @@ async function handleMessage(
   req: HttpRequest,
   message: unknown,
   inBatch: boolean,
+  batchError?: Failure,
 ): Promise<McpHttpResponse | null> {
   if (!isObject(message) || message["jsonrpc"] !== "2.0") {
     return errorResponse(undefined, fail(INVALID_REQUEST, "Invalid JSON-RPC message", 400));
@@ -375,11 +437,15 @@ async function handleMessage(
     if (invalid) return errorResponse(id, invalid);
   }
 
+  if (batchError) return errorResponse(id, batchError);
+
   let outcome: Outcome;
   try {
     outcome = await dispatch(deps, call);
-  } catch {
-    outcome = fail(INTERNAL_ERROR, "Internal error");
+  } catch (error) {
+    outcome = error instanceof JsonRpcError
+      ? fail(error.code, error.message)
+      : fail(INTERNAL_ERROR, "Internal error");
   }
   return outcome.ok ? resultResponse(id, outcome, modern) : errorResponse(id, outcome);
 }

@@ -1,28 +1,36 @@
 #!/usr/bin/env node
 
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { parse, resolve } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
-import { createStdioTransport } from "./transport.js";
+import { createStdioTransport, JsonRpcError } from "./transport.js";
+import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
+import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { installCrashHandlers } from "./crash-log.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
 import { memoryToObservation } from "../state/memory-utils.js";
-import { buildRecallResponse } from "../functions/recall-response.js";
+import { buildRecallResponse, MAX_RECALL_LIMIT } from "../functions/recall-response.js";
 import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { parseSearchExpansionIds, type SearchExpansionId } from "./search-arguments.js";
 import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Memory, SearchResult, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { VERSION } from "../version.js";
 import { workspaceArguments } from "./workspace-tools.js";
 import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
 import { generateId } from "../state/schema.js";
 import { queryAudit, safeAudit } from "../functions/audit.js";
+import { resolveProject } from "../hooks/_project.js";
 import {
   resolveHandle,
   invalidateHandle,
   isProxyRequired,
+  McpEndpointError,
   ProxyCallError,
   type Handle,
   type ProxyHandle,
@@ -38,12 +46,14 @@ const IMPLEMENTED_TOOLS = new Set([
   "memory_governance_delete",
 ]);
 
-const SUPPORTED_PROTOCOL_VERSIONS = [
+const MODERN_VERSION = "2026-07-28";
+const LEGACY_VERSIONS = [
   "2025-11-25",
   "2025-06-18",
   "2025-03-26",
   "2024-11-05",
 ];
+const supportedVersions = [MODERN_VERSION, ...LEGACY_VERSIONS];
 
 const SERVER_INFO = {
   name: "agentmemory",
@@ -53,17 +63,6 @@ const SERVER_INFO = {
 const workspaceMode = process.env.AGENTMEMORY_WORKSPACE_TOKEN !== undefined;
 const kv = new InMemoryKV(workspaceMode ? undefined : getStandalonePersistPath());
 let modeAnnounced = false;
-
-function displayAgentmemoryUrl(): string {
-  // Match the literal-placeholder guard in rest-proxy.ts so log lines
-  // don't show `${AGENTMEMORY_URL}` when an MCP host passed the
-  // placeholder through unexpanded.
-  const raw = process.env["AGENTMEMORY_URL"];
-  if (!raw || (raw.startsWith("${") && raw.endsWith("}"))) {
-    return "http://localhost:3111";
-  }
-  return raw;
-}
 
 function announceMode(handle: Handle): void {
   if (modeAnnounced) return;
@@ -75,18 +74,18 @@ function announceMode(handle: Handle): void {
   } else {
     const fullToolCount = getAllTools().length;
     process.stderr.write(
-      `[@agentmemory/mcp] no server reachable at ${displayAgentmemoryUrl()}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx @agentmemory/agentmemory' and point AGENTMEMORY_URL at it to use the server's enabled tools.\n`,
+      `[@agentmemory/mcp] no server reachable at ${handle.baseUrl}; running reduced LOCAL FALLBACK with ${IMPLEMENTED_TOOLS.size} of ${fullToolCount} tools. Start 'npx -y @agentmemory/agentmemory@latest' and point AGENTMEMORY_URL at it to use the server's enabled tools.\n`,
     );
   }
 }
 
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 100;
-function parseLimit(raw: unknown, fallback = DEFAULT_LIMIT): number {
+function parseLimit(raw: unknown, fallback = DEFAULT_LIMIT, max = MAX_LIMIT): number {
   if (typeof raw !== "number" && typeof raw !== "string") return fallback;
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.min(Math.floor(n), MAX_LIMIT);
+  return Math.max(1, Math.min(Math.floor(n), max));
 }
 
 function textResponse(payload: unknown, pretty = false): {
@@ -99,8 +98,8 @@ function textResponse(payload: unknown, pretty = false): {
   };
 }
 
-function isAuthenticationError(error: unknown): boolean {
-  return error instanceof InsecureSecretTransportError ||
+function isConfigurationError(error: unknown): boolean {
+  return error instanceof McpEndpointError || error instanceof InsecureSecretTransportError ||
     (error instanceof ProxyCallError && (error.status === 401 || error.status === 403));
 }
 
@@ -130,6 +129,24 @@ interface Validated {
   sessionQuery?: Record<string, string>;
 }
 
+function physicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+// Hosts that start the bridge in the agent's workspace opt in. Elsewhere the
+// working folder says nothing about the project, so the home folder and the
+// filesystem root never name one.
+function workingFolderProject(): string | undefined {
+  if (process.env["AGENTMEMORY_PROJECT_FROM_CWD"] !== "1") return undefined;
+  const cwd = physicalPath(process.cwd());
+  if (cwd === physicalPath(homedir()) || cwd === parse(cwd).root) return undefined;
+  return resolveProject(cwd);
+}
+
 function validate(toolName: string, args: Record<string, unknown>): Validated {
   if (!IMPLEMENTED_TOOLS.has(toolName)) {
     throw new Error(`Unknown tool: ${toolName}`);
@@ -151,6 +168,8 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
       // package specifically.
       if (typeof args["project"] === "string" && args["project"].trim()) {
         v.project = args["project"].trim();
+      } else {
+        v.project = workingFolderProject();
       }
       if (typeof args["agentId"] === "string" && args["agentId"].trim()) {
         v.agentId = args["agentId"].trim();
@@ -179,7 +198,8 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
       } else {
         v.query = query.trim();
       }
-      v.limit = parseLimit(args["limit"]);
+      // Keep the requested size through to the server so it can report the cap.
+      v.limit = parseLimit(args["limit"], DEFAULT_LIMIT, toolName === "memory_recall" ? Number.MAX_SAFE_INTEGER : MAX_LIMIT);
       if (toolName === "memory_recall") {
         const format = typeof args.format === "string" ? args.format.trim().toLowerCase() : args.format ?? "full";
         if (format !== "full" && format !== "compact" && format !== "narrative" && format !== "evidence") {
@@ -337,13 +357,13 @@ async function handleProxy(
   }
 }
 
-function localFallbackNotice(persisted: boolean) {
+function localFallbackNotice(persisted: boolean, baseUrl: string) {
   const store = persisted
     ? "the local fallback file, which the server does not read"
     : "this process's in-memory fallback store, which is lost when the process exits";
   return {
     storage: "local",
-    warning: `agentmemory server at ${displayAgentmemoryUrl()} did not confirm this call, so it ran against ${store}.`,
+    warning: `agentmemory server at ${baseUrl} did not confirm this call, so it ran against ${store}.`,
   };
 }
 
@@ -368,6 +388,7 @@ async function liveLocalMemories(kvInstance: InMemoryKV, now = Date.now()): Prom
 async function handleLocal(
   v: Validated,
   kvInstance: InMemoryKV,
+  baseUrl: string,
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
   switch (v.tool) {
     case "memory_save": {
@@ -392,7 +413,7 @@ async function handleLocal(
         ...((v.agentId ?? getAgentId()) !== undefined && { agentId: v.agentId ?? getAgentId() }),
       });
       const persisted = kvInstance.persist();
-      return textResponse({ saved: id, ...localFallbackNotice(persisted) });
+      return textResponse({ saved: id, ...localFallbackNotice(persisted, baseUrl) });
     }
 
     case "memory_recall":
@@ -403,7 +424,7 @@ async function handleLocal(
         throw new Error("AGENTMEMORY_AGENT_SCOPE=isolated requires an agentId; pass '*' to read across agents");
       }
       const query = (v.query || "").toLowerCase();
-      const limit = v.limit ?? DEFAULT_LIMIT;
+      const limit = Math.min(v.limit ?? DEFAULT_LIMIT, MAX_RECALL_LIMIT);
       const all = v.targetLayer === "observation" ? [] : await liveLocalMemories(kvInstance);
       const sessions = v.project || v.cwd ? await kvInstance.list<Session>("mem:sessions") : [];
       const sessionsById = new Map(sessions.map((session) => [session.id, session]));
@@ -434,8 +455,8 @@ async function handleLocal(
           const observation = memoryToObservation(memory);
           return { sessionId: observation.sessionId, observation, score: 1, layer: "memory" };
         });
-        if (v.format === "evidence") return textResponse(await buildEvidenceResponse(matches, v.query!, v.tokenBudget));
-        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query), true);
+        if (v.format === "evidence") return textResponse(await buildEvidenceResponse(matches, v.query!, v.tokenBudget, false, undefined, v.limit));
+        return textResponse(buildRecallResponse(matches, v.format ?? "full", v.tokenBudget, v.query, v.limit), true);
       }
       return textResponse({ mode: "compact", results: results.map((memory) => ({
         ...memory, type: "decision", memoryType: memory.type, obsId: memory.id, sessionId: memory.sessionIds?.[0] ?? "memory", layer: "memory",
@@ -456,7 +477,7 @@ async function handleLocal(
       );
       const withSummary = await Promise.all(page.map(async (session) => {
         const summary = await kvInstance.get("mem:summaries", session.id);
-        return summary ? { ...session, summary } : session;
+        return summary ? { ...publicSession(session), summary } : publicSession(session);
       }));
       return textResponse({ sessions: withSummary, nextCursor }, true);
     }
@@ -475,7 +496,7 @@ async function handleLocal(
         deleted,
         requested: (v.memoryIds || []).length,
         reason: v.reason,
-        ...localFallbackNotice(persisted),
+        ...localFallbackNotice(persisted, baseUrl),
       });
     }
 
@@ -508,18 +529,32 @@ function proxiedAgentIdentity(): ProxiedAgentIdentity {
   return { agentId: scope.agentId, agentScope: scope.mode };
 }
 
+interface ToolResult {
+  content: Array<{ type: string; text: string }>;
+  isError?: boolean;
+  structuredContent?: { files: unknown[] };
+}
+
 async function handleProxyGeneric(
   toolName: string,
   args: Record<string, unknown>,
   handle: ProxyHandle,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
-  // The server validates arguments for tools outside the local fallback.
+): Promise<ToolResult> {
+  // Personal stdio also advertises the app to hosts that discover it via tool
+  // metadata alone. Keep the original text and include the same display fields.
+  const appFileHistory = toolName === "memory_file_history";
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
-    body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity() }),
-  })) as { content?: Array<{ type: string; text: string }> } | null;
+    body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity(), ...(appFileHistory && { appFileHistory }) }),
+  })) as Partial<ToolResult> | null;
   if (result && Array.isArray(result.content)) {
-    return { content: result.content };
+    return {
+      content: result.content,
+      ...(typeof result.isError === "boolean" && { isError: result.isError }),
+      ...(appFileHistory && Array.isArray(result.structuredContent?.files) && {
+        structuredContent: { files: result.structuredContent.files },
+      }),
+    };
   }
   return textResponse(result, true);
 }
@@ -549,7 +584,7 @@ export async function handleToolCall(
   toolName: string,
   args: Record<string, unknown>,
   kvInstance: InMemoryKV = kv,
-): Promise<{ content: Array<{ type: string; text: string }> }> {
+): Promise<ToolResult> {
   if (workspaceMode) return callWorkspace(toolName, args);
   const handle = await resolveHandle();
   announceMode(handle);
@@ -576,17 +611,23 @@ export async function handleToolCall(
     try {
       return await handleProxy(validated, handle);
     } catch (err) {
-      if (toolName === "memory_sessions" || validated.format === "evidence" || isAuthenticationError(err) || isProxyRequired()) {
-        invalidateHandle();
+      invalidateHandle();
+      // A failed daemon query says nothing about matches in the user's store.
+      if (
+        toolName === "memory_sessions" ||
+        toolName === "memory_recall" ||
+        toolName === "memory_smart_search" ||
+        isConfigurationError(err) ||
+        isProxyRequired()
+      ) {
         throw err;
       }
       process.stderr.write(
         `[@agentmemory/mcp] proxy call failed for ${toolName}: ${err instanceof Error ? err.message : String(err)}; invalidating handle and falling back to local KV\n`,
       );
-      invalidateHandle();
     }
   }
-  return handleLocal(validated, kvInstance);
+  return handleLocal(validated, kvInstance, handle.baseUrl);
 }
 
 export async function handleToolsList(): Promise<{ tools: unknown[] }> {
@@ -628,7 +669,7 @@ export async function handleToolsList(): Promise<{ tools: unknown[] }> {
       );
     } catch (err) {
       invalidateHandle();
-      if (isAuthenticationError(err) || isProxyRequired()) throw err;
+      if (isConfigurationError(err) || isProxyRequired()) throw err;
       process.stderr.write(
         `[@agentmemory/mcp] tools/list proxy failed: ${err instanceof Error ? err.message : String(err)}; falling back to local list\n`,
       );
@@ -643,31 +684,65 @@ export async function handleToolsList(): Promise<{ tools: unknown[] }> {
   return { tools: fallback };
 }
 
-const transport = createStdioTransport(async (method, params) => {
+let legacySupportsView = false;
+
+async function dispatch(method: string, params: Record<string, unknown>) {
+  if (method === "initialize") legacySupportsView = supportsMemoryApp(params.capabilities);
+  const meta = params._meta as Record<string, unknown> | undefined;
+  const supportsView = meta?.["io.modelcontextprotocol/protocolVersion"] === undefined
+    ? legacySupportsView
+    : supportsMemoryApp(meta["io.modelcontextprotocol/clientCapabilities"]);
+  const extensions = {
+    ...(!workspaceMode && skillCapabilities.extensions),
+    ...(supportsView && { "io.modelcontextprotocol/ui": {} }),
+  };
+  const resources = !workspaceMode || supportsView;
+  const capabilities = {
+    tools: { listChanged: false },
+    ...(resources && { resources: {}, extensions }),
+  };
+  if (!workspaceMode) {
+    const skill = handleSkillRequest(method, params);
+    if (skill) return skill;
+  }
+  if (resources) {
+    if (method === "resources/list") return { resources: workspaceMode ? [] : [...listSkillResources(), memoryApp], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/templates/list") return { resourceTemplates: [appTemplate(workspaceMode)], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/read") {
+      const app = readMemoryApp(params.uri, workspaceMode);
+      if (!app) throw new JsonRpcError(-32602, "Unknown resource");
+      return app;
+    }
+  }
   switch (method) {
+    case "server/discover":
+      return {
+        supportedVersions,
+        capabilities, ttlMs: 0, cacheScope: "private",
+      };
     case "initialize": {
-      const requested = (params as { protocolVersion?: unknown } | undefined)
-        ?.protocolVersion;
+      const requested = params.protocolVersion;
       const protocolVersion =
         typeof requested === "string" &&
-        SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        LEGACY_VERSIONS.includes(requested)
           ? requested
-          : SUPPORTED_PROTOCOL_VERSIONS[0];
+          : LEGACY_VERSIONS[0];
       return {
         protocolVersion,
-        capabilities: { tools: { listChanged: false } },
-        serverInfo: {
-          name: SERVER_INFO.name,
-          version: SERVER_INFO.version,
-        },
+        capabilities,
+        serverInfo: SERVER_INFO,
       };
     }
 
+    case "ping":
     case "notifications/initialized":
       return {};
 
-    case "tools/list":
-      return handleToolsList();
+    case "tools/list": {
+      const list = await handleToolsList();
+      if (!resources) return list;
+      return { tools: list.tools.map(tool => withMemoryApp(tool, supportsView, workspaceMode)) };
+    }
 
     case "tools/call": {
       const toolName = params.name as string;
@@ -688,8 +763,35 @@ const transport = createStdioTransport(async (method, params) => {
     }
 
     default:
-      throw new Error(`Unknown method: ${method}`);
+      throw new JsonRpcError(-32601, `Unknown method: ${method}`);
   }
+}
+
+const transport = createStdioTransport(async (method, params = {}) => {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new JsonRpcError(-32602, "Expected object params");
+  }
+  const meta = params._meta as Record<string, unknown> | undefined;
+  const version = meta?.["io.modelcontextprotocol/protocolVersion"];
+  if (version === undefined && method !== "server/discover") return dispatch(method, params);
+  if (typeof version !== "string") throw new JsonRpcError(-32602, "Missing protocol version");
+  if (version !== MODERN_VERSION) {
+    throw new JsonRpcError(-32022, "Unsupported protocol version", {
+      supported: supportedVersions, requested: version.slice(0, 128),
+    });
+  }
+  const client = meta?.["io.modelcontextprotocol/clientCapabilities"];
+  if (!client || typeof client !== "object" || Array.isArray(client)) {
+    throw new JsonRpcError(-32602, "Missing client capabilities");
+  }
+  if (method === "initialize" || method === "ping") throw new JsonRpcError(-32601, "Legacy method");
+  const result = await dispatch(method, params);
+  return {
+    resultType: "complete",
+    ...result,
+    ...(method === "tools/list" && { ttlMs: 0, cacheScope: "private" }),
+    _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO },
+  };
 }, {
   onDisconnect: () => {
     kv.persist();

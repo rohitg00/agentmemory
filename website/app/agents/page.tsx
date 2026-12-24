@@ -28,8 +28,9 @@ export default function Page() {
         }) }} />
         <GuideHeader
           eyebrow="Integrations"
+          illustration="agents"
           title="Connect your agent"
-          lede={<>Find setup instructions for {AGENTS.length} agents and clients. Use memory tools on request or add supported hooks for automatic capture.</>}
+          lede={<>Choose from {AGENTS.length} setups. Copy the connection command, then check which clients can capture work automatically.</>}
         >
           <a href="/use-cases">Example sessions <span aria-hidden="true">→</span></a>
           <a href="/agents.json">JSON catalog <span aria-hidden="true">→</span></a>

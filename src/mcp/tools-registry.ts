@@ -8,12 +8,22 @@ export type McpToolAnnotations = {
   openWorldHint: boolean;
 };
 
+type McpArgumentSchema = {
+  type?: string;
+  enum?: string[];
+  anyOf?: McpArgumentSchema[];
+  items?: McpArgumentSchema;
+  properties?: Record<string, McpArgumentSchema>;
+  required?: string[];
+  additionalProperties?: boolean;
+};
+
 export type McpToolDef = {
   name: string;
   description: string;
   inputSchema: {
     type: "object";
-    properties: Record<string, { type: string; description: string; enum?: string[]; items?: { type: string } }>;
+    properties: Record<string, McpArgumentSchema & { description: string }>;
     required?: string[];
     additionalProperties?: boolean;
   };
@@ -92,7 +102,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         },
         limit: {
           type: "number",
-          description: "Max results to return (default 10)",
+          description: "Max results to return (default 10, max 100). Larger requests return applied_limit when the evidence budget permits.",
         },
         format: {
           type: "string",
@@ -232,8 +242,24 @@ export const CORE_TOOLS: McpToolDef[] = [
       properties: {
         query: { type: "string", description: "Search query" },
         expandIds: {
-          type: "string",
-          description: "Comma-separated memory or observation IDs to expand; query is optional when provided",
+          description: "Expand comma-separated IDs or an array of evidence references. Keep each observation's sessionId when available. The query is optional.",
+          anyOf: [
+            { type: "string" },
+            {
+              type: "array",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: { obsId: { type: "string" }, sessionId: { type: "string" } },
+                    required: ["obsId"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          ],
         },
         limit: { type: "number", description: "Max results (default 10)" },
         targetLayer: {
@@ -258,6 +284,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         queryImageRef: { type: "string", description: "Absolute path to a stored image to match against" },
         queryImageBase64: { type: "string", description: "Raw base64 image bytes or data URL" },
         topK: { type: "number", description: "Max results (default 10, max 50)" },
+        limit: { type: "number", description: "Alias for topK; topK wins when both are given" },
         sessionId: { type: "string", description: "Filter to a single session" },
       },
     },
@@ -469,13 +496,13 @@ export const V040_TOOLS: McpToolDef[] = [
   },
   {
     name: "memory_governance_delete",
-    description: "Delete specific memories with audit trail.",
+    description: "Delete specific memories or captured observations with audit trail.",
     inputSchema: {
       type: "object",
       properties: {
         memoryIds: {
           type: "string",
-          description: "Comma-separated memory IDs to delete",
+          description: "Comma-separated memory IDs (mem_...) or observation IDs (obs_...) to delete",
         },
         reason: { type: "string", description: "Reason for deletion" },
       },

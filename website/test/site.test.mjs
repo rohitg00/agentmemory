@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, relative, sep } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const websiteDir = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,6 +143,34 @@ if (!remote) {
   });
 }
 
+// Pages keep npm's answer for an hour, so check that npm has the version, not that it is the newest.
+async function assertOnNpm(version) {
+  assert.match(version ?? "", /^\d+\.\d+\.\d+$/);
+  let status;
+  for (let attempt = 0; attempt < 3 && status !== 200 && status !== 404; attempt++) {
+    await sleep(attempt * 2000);
+    const release = await fetch(`https://registry.npmjs.org/@agentmemory/agentmemory/${version}`, { signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
+    status = release?.status;
+  }
+  assert.equal(status, 200, status === 404 ? `npm does not serve ${version}` : `npm did not answer for ${version}`);
+}
+
+test("every page names a version that npm serves", async () => {
+  const [home, changelog, llms, full] = await Promise.all(["/", "/changelog", "/llms.txt", "/llms-full.txt"].map((path) => get(path).then((r) => r.text())));
+  const app = jsonLd(home).flatMap((item) => item["@graph"] ?? item).find((item) => item.softwareVersion);
+  const named = [
+    app?.softwareVersion,
+    llms.match(/Current version: ([\d.]+)\. /)?.[1],
+    full.match(/^Version ([\d.]+)\. /m)?.[1],
+    ...[home, changelog].map((html) => text(html).match(/Changelog · v\s*([\d.]+)/)?.[1]),
+  ];
+  for (const version of new Set(named)) await assertOnNpm(version);
+  if (remote) return; // Live pages refresh on their own timers, and a deployment has its own changelog.
+  assert.equal(new Set(named).size, 1, named.join(", "));
+  const noted = JSON.parse(readFileSync(join(websiteDir, "lib", "generated-changelog.json"), "utf8")).map((release) => release.version);
+  assert.equal(changelog.match(/<h2><a href="#v([\d.]+)"/)?.[1], noted.includes(named[0]) ? named[0] : noted[0]);
+});
+
 describe("markdown content negotiation", () => {
   test("/ returns Markdown to Accept: text/markdown", async () => {
     const res = await accept("/", "text/markdown");
@@ -150,8 +179,8 @@ describe("markdown content negotiation", () => {
     assert.ok(varyIncludesAccept(res));
     const body = await res.text();
     assert.match(body, /^# agentmemory: persistent memory for AI coding agents\n/);
-    const version = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
-    assert.ok(body.includes(`Version ${version}.`), "markdown carries the current version");
+    await assertOnNpm(body.match(/^Version ([\d.]+)\. /m)?.[1]);
+    assert.equal(res.headers.get("cache-control"), "public, max-age=0, must-revalidate"); // It names the version on npm.
     assert.ok(body.includes("npx -y @agentmemory/agentmemory@latest"));
     assert.ok(!body.includes("<html"));
   });
@@ -179,6 +208,12 @@ describe("markdown content negotiation", () => {
     }
   });
 
+  test("/ as Markdown is not prerendered, because Vercel replaces Vary on prerendered routes", { skip: remote ? "needs a local build" : false }, () => {
+    const { routes } = JSON.parse(readFileSync(join(websiteDir, ".next", "prerender-manifest.json"), "utf8"));
+    assert.ok("/llms.txt" in routes);
+    assert.ok(!("/index.md" in routes));
+  });
+
   test("/ HTML response varies on Accept", { skip: remote ? false : "next start rewrites Vary on prerendered pages; run with SITE_TEST_URL against a Vercel deployment" }, async () => {
     const res = await accept("/", "text/html");
     assert.ok(varyIncludesAccept(res), `vary: ${res.headers.get("vary")}`);
@@ -196,7 +231,11 @@ describe("markdown content negotiation", () => {
       const res = await accept(path, "text/markdown");
       assert.equal(res.status, 200);
       assert.match(res.headers.get("content-type"), /^text\/markdown/);
-      assert.match(await res.text(), /^# /);
+      const markdown = await res.text();
+      assert.match(markdown, /^# /);
+      assert.match(markdown, /agent-memory\.dev is the only official AgentMemory website/);
+      assert.match(markdown, /no account on X\./);
+      assert.doesNotMatch(markdown, /linkedin/i);
     }
   });
 
@@ -256,7 +295,111 @@ describe("tool comparisons", () => {
     }
   });
 
-  test("the first comparison is measured, including cases where fewer results reverse the order", async () => {
+  test("the benchmark headline matches all six original-order results", async () => {
+    const path = "/retrieval-0.9.37.json";
+    const report = await accept(path, "application/json").then(r => r.json());
+    assert.equal(report.peerDate, comparison.date);
+    assert.equal(report.peerRevision, comparison.revision);
+    assert.deepEqual(report.datasets.map(d => d.name), [hotpot.name, locomo.name]);
+    const [home, vs, page, md, full, index] = await Promise.all([
+      accept("/", "text/html"), accept("/vs", "text/html"), accept("/benchmarks", "text/html"),
+      accept("/benchmarks", "text/markdown"), get("/llms-full.txt"), get("/llms.txt"),
+    ].map(async res => (await res).text()));
+    const teaser = home.match(/<section id="benchmarks"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const board = html => text(html.match(/<section id="retrieval"[\s\S]*?<\/section>/)?.[0] ?? "");
+    assert.ok(home.includes('href="/benchmarks#retrieval"'));
+    assert.match(text(teaser), /First on HotpotQA and LoCoMo in local tests/);
+    assert.match(text(teaser), /30 more HotpotQA questions and 64 more LoCoMo questions/);
+    assert.match(text(page), /LoCoMo is the only one with a cross-tool comparison/);
+    assert.match(text(teaser), /archived local runs/);
+    for (const doc of [md, full, index]) {
+      assert.ok(doc.includes(SITE + path));
+      assert.match(doc, /six local comparisons on HotpotQA and LoCoMo/);
+      assert.match(doc, /three cutoffs on each of two datasets/);
+      assert.match(doc, /archived runs/);
+    }
+    assert.equal(jsonLd(page).find(entry => entry["@type"] === "Dataset").distribution.contentUrl, SITE + path);
+    const keys = { Mem0: "mem0", "Supermemory Local": "supermemory", LangGraph: "langgraph", Hindsight: "hindsight", "SQLite FTS5": "sqlite" };
+    for (const [i, { n, rows }] of report.datasets.entries()) {
+      const all = [hotpot, locomo][i].views.find(v => v.id === "all");
+      assert.equal(n, all.n);
+      assert.deepEqual(rows.map(row => row.tool), ["AgentMemory", ...Object.keys(keys), "AgentMemory 0.9.36"]);
+      for (const row of rows) {
+        for (const cutoff of ["five", "short", "long"]) {
+          const hits = row[cutoff];
+          assert.ok(Number.isInteger(hits) && hits >= 0 && hits <= n);
+          if (row !== rows[0]) assert.ok(hits < rows[0][cutoff], row.tool);
+          assert.equal(row.archived, row.tool in keys);
+          if (row.archived) assert.equal(hits, all.original[cutoff][keys[row.tool]].hits);
+          const value = Number((100 * hits / n).toFixed(2)) + "%";
+          for (const doc of [board(vs), board(page), md, full]) assert.ok(doc.includes(value), row.tool + " " + cutoff);
+          if (cutoff === "short") assert.ok(text(teaser).includes(value));
+        }
+      }
+    }
+  });
+
+  test("the homepage and research note explain the same six margins as the report", async () => {
+    const path = "/research/retrieval-budgets";
+    const [report, home, page, article] = await Promise.all([
+      get("/retrieval-0.9.37.json").then(r => r.json()),
+      get("/").then(r => r.text()),
+      get("/benchmarks").then(r => r.text()),
+      accept(path, "text/markdown").then(r => r.text()),
+    ]);
+    const table = home.match(/<section id="benchmarks"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const controls = [...table.matchAll(/aria-pressed="(true|false)" aria-controls="coverage-table"[^>]*>([^<]+)/g)];
+    assert.deepEqual(controls.map(m => [m[2], m[1]]), [
+      ["Top 5", "false"], ["400 tokens", "true"], ["1,200 tokens", "false"],
+    ]);
+    assert.ok(home.indexOf('id="benchmarks"') < home.indexOf('id="how"'));
+    for (const html of [home, page]) assert.ok(html.includes('href="' + path + '"'));
+    assert.ok(page.includes('aria-controls="retrieval-tables"'));
+    assert.match(text(page), /Show counts/);
+    const targets = [...page.matchAll(/<a href="#([^"]+)"/g)].map(m => m[1]);
+    for (const id of ["retrieval", "multi-hop", "suites", "methods"]) {
+      assert.ok(targets.includes(id) && page.includes('id="' + id + '"'), id);
+    }
+    let wins = 0;
+    for (const { name, rows, n } of report.datasets) {
+      for (const [key, label] of Object.entries(report.limits)) {
+        const hits = rows.find(row => row.tool === "AgentMemory")[key];
+        const peer = Math.max(...rows.filter(row => row.archived).map(row => row[key]));
+        if (hits > peer) wins++;
+        assert.ok(article.includes(`| ${name} | ${label} | ${hits} / ${n} | ${peer} / ${n} | +${hits - peer} |`));
+      }
+    }
+    assert.ok(text(page).includes(`First in ${wins} of 6 local retrieval tests`));
+    assert.match(text(table), /6\s*\/\s*6 first-place finishes across 1,731 questions/);
+  });
+
+  test("score grids and tool matchups start with the same recorded local results", async () => {
+    const report = await get("/retrieval-0.9.37.json").then(r => r.json());
+    const benchmark = await get("/benchmarks").then(r => r.text());
+    const compare = await get("/vs").then(r => r.text());
+    const grids = text(benchmark.replaceAll("<!-- -->", "").split('id="score-grids"')[1]?.split("</section>")[0] ?? "");
+    const match = text(compare.split('id="match-scores"')[1]?.split("</section>")[0] ?? "");
+    const choices = [...compare.matchAll(/aria-pressed="(true|false)" aria-controls="match-scores"[^>]*>([^<]+)/g)]
+      .map(([, pressed, label]) => [label, pressed]);
+    const archived = report.datasets[0].rows.filter(row => row.archived);
+    const margin = report.datasets.reduce((sum, { rows }) => sum + rows[0].short -
+      Math.max(...rows.filter(row => row.archived).map(row => row.short)), 0);
+    assert.ok(text(benchmark).includes(margin + " more questions"));
+    assert.match(text(compare), /AgentMemory led in 6 of 6/);
+    assert.deepEqual(choices.slice(0, archived.length), archived.map(({ tool }, i) => [tool, String(i === 0)]));
+    for (const { n, rows } of report.datasets) {
+      const candidate = rows.find(row => row.tool === "AgentMemory");
+      const peer = rows.find(row => row.tool === archived[0].tool);
+      const best = Math.max(...rows.filter(row => row.archived).map(row => row.short));
+      assert.ok(grids.includes(candidate.short.toLocaleString("en-US") + " of " + n.toLocaleString("en-US") + " questions"));
+      assert.ok(grids.includes("+" + (candidate.short - best) + " questions"));
+      for (const key of Object.keys(report.limits)) {
+        for (const tool of [candidate, peer]) assert.ok(match.includes(Number((tool[key] * 100 / n).toFixed(2)) + "%"));
+      }
+    }
+  });
+
+  test("the earlier comparison stays available, including cases where fewer results reverse the order", async () => {
     const [all] = locomo.views;
     const { short, long, five } = all.original;
     assert.equal(all.n, 1531);
@@ -276,20 +419,56 @@ describe("tool comparisons", () => {
     assert.match(chart, /Featured run/);
     assert.match(chart, /140.*110/);
     assert.ok(html.includes('href="/vs/mem0#locomo/all/long/hybrid/original/mem0"'));
-    const home = await accept("/", "text/html").then((r) => r.text());
-    const teaser = home.match(/<section id="benchmarks"[\s\S]*?<\/section>/)?.[0] ?? "";
-    assert.ok(teaser.includes('href="/vs#locomo/all/long/hybrid/original/mem0"'));
-    assert.ok(teaser.includes('href="/vs#hotpot/all/long/lexical/reranked/mem0"'));
-    assert.match(text(teaser), /questions\. That’s 30 more than Mem0/);
-    assert.match(text(teaser), /experimental BGE/i);
-    assert.ok(text(teaser).includes((long.hybrid.hits / all.n * 100).toFixed(2) + "%"));
-    const hp = hotpot.views[0];
-    assert.ok(text(teaser).includes((hp.reranked.long.lexical.hits / hp.n * 100).toFixed(2) + "%"));
     assert.match(html, /href="\/comparison-runs.json"/);
     assert.ok(html.indexOf("Evidence coverage") < html.indexOf("Compare features"));
     for (const type of ["text/html", "text/markdown"]) {
       const page = await accept("/benchmarks", type).then((r) => r.text());
       assert.ok(page.includes("/vs"));
+    }
+  });
+
+  test("the Markdown comparison index includes the full directory and archived retrieval evidence", async () => {
+    const res = await accept("/vs", "text/markdown");
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type"), /^text\/markdown/);
+    const markdown = await res.text();
+    const [featuredAndEvidence, directory] = markdown.split("## Full comparison directory");
+    assert.match(featuredAndEvidence, /## Buying guides/);
+    assert.match(featuredAndEvidence, /archived runs/);
+    assert.ok(featuredAndEvidence.includes(SITE + "/comparison-runs.json"));
+    assert.ok(!markdown.includes(`](${SITE}/vs)`));
+    for (const slug of comparisonSlugs()) {
+      assert.ok(directory.includes(`](${SITE}/vs/${slug})`), slug);
+    }
+  });
+
+  test("featured buying guides give a sourced recommendation before the comparison evidence", async () => {
+    const slugs = ["mem0", "supermemory", "claude-code-memory"];
+    const directory = await accept("/vs", "text/html").then((response) => response.text());
+    const featured = directory.match(/<section[^>]+id="buying-guides"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const full = await get("/llms-full.txt").then((response) => response.text());
+    for (const slug of slugs) {
+      const path = `/vs/${slug}`;
+      assert.ok(featured.includes(`href="${path}"`), slug);
+      assert.ok(full.includes(SITE + path), slug);
+      const res = await accept(path, "text/html");
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      assert.ok(html.includes(`rel="canonical" href="${SITE}${path}"`));
+      assert.ok(html.indexOf('id="verdict"') < html.indexOf('id="feature-comparison"'));
+      for (const id of ["verdict", "same-job", "decision-table", "monthly-cost", "switching", "comparison-method"]) {
+        assert.ok(html.includes(`id="${id}"`), id);
+      }
+      const rows = html.match(/<section id="decision-table"[\s\S]*?<\/section>/)?.[0] ?? "";
+      assert.equal((rows.match(/Source for /g) || []).length, 12);
+      const md = await accept(path, "text/markdown");
+      assert.equal(md.status, 200);
+      assert.match(md.headers.get("content-type"), /^text\/markdown/);
+      const markdown = await md.text();
+      assert.match(markdown, /Which should I choose\?/);
+      assert.match(markdown, /Tested firsthand[\s\S]+Documented only/);
+      assert.ok(markdown.includes('export AGENTMEMORY_SECRET="$(cat "$HOME/.agentmemory/secret")"'));
+      assert.match(markdown, /Facts checked 2026-12-18/);
     }
   });
 
@@ -299,7 +478,8 @@ describe("tool comparisons", () => {
     for (const slug of [...peers, ...published]) assert.ok(slugs.includes(slug), slug);
     const directory = await accept("/vs", "text/html").then((r) => r.text());
     const main = directory.slice(directory.indexOf("<main"), directory.indexOf("</main>"));
-    assert.ok(main.includes('href="#retrieval"'));
+    assert.equal(main.match(/href="#retrieval"/g)?.length, 1, "only the scores link targets the results");
+    assert.match(main, /href="#feature-retrieval"[^>]*>Retrieval<\/a>/);
     assert.match(main, /aria-label="Search comparisons"/);
     assert.match(text(main), new RegExp("browse all " + slugs.length + " comparisons"));
     assert.match(text(main), /With scores.*Memory services.*Developer tools.*Frameworks.*Platforms/);
@@ -310,7 +490,14 @@ describe("tool comparisons", () => {
       const res = await accept(`/vs/${slug}`, "text/html");
       assert.equal(res.status, 200);
       const html = await res.text();
-      const table = html.slice(html.indexOf("<table"), html.indexOf("</table>"));
+      const table = html.match(/<table\b[^>]*id="feature-comparison"[\s\S]*?<\/table>/)?.[0] ?? "";
+      const measured = html.match(/<section id="retrieval"[\s\S]*?<\/section>/)?.[0];
+      assert.equal(Boolean(measured), peers.includes(slug), slug);
+      if (measured) {
+        const names = [...measured.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map(m => m[1]);
+        const peer = { mem0: "Mem0", supermemory: "Supermemory Local", hindsight: "Hindsight", langgraph: "LangGraph" }[slug];
+        assert.deepEqual(names, ["AgentMemory", peer, "AgentMemory", peer]);
+      }
       assert.match(text(table), /When to choose/);
       assert.match(table, /<table[^>]*role="table"/);
       assert.equal((table.match(/role="row"/g) || []).length, 9);
@@ -392,7 +579,8 @@ describe("benchmark explorer", () => {
     assert.deepEqual(names(localReaders), ["Qwen3 0.6B", "Qwen3 1.7B"]);
     assert.equal(earlier.n, 200);
     assert.deepEqual(names(earlier.readers), Object.keys(rates).sort());
-    const tables = html.replace(/<!--[\s\S]*?-->/g, "").match(/<table\b[\s\S]*?<\/table>/g) ?? [];
+    const studyHtml = html.match(/<section id="multi-hop"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const tables = studyHtml.replace(/<!--[\s\S]*?-->/g, "").match(/<table\b[\s\S]*?<\/table>/g) ?? [];
     function checkTable(count, expected) {
       const table = tables.find((t) => text(t).includes(`${count} questions`));
       assert.ok(table, `reader table for ${count} questions`);
@@ -712,6 +900,22 @@ describe("agent setup guides", () => {
       assert.equal((await accept(path, "text/markdown")).status, 404, path);
     }
   });
+
+  test("Rovo CLI is set up through ~/.rovo/mcp.json and the Rovo Dev CLI guide redirects to it", async () => {
+    const rovo = catalog.agents.find((agent) => agent.id === "rovo-cli");
+    assert.ok(rovo, "rovo-cli");
+    assert.deepEqual(rovo.aliases, ["Rovo Dev CLI"]);
+    assert.match(rovo.description, /^Run rovo mcp to edit ~\/\.rovo\/mcp\.json\./);
+    assert.match(rovo.description, /acli rovodev mcp opens ~\/\.rovodev\/mcp\.json/);
+    assert.deepEqual(JSON.parse(rovo.setup.value), {
+      mcpServers: { agentmemory: { transport: "stdio", command: "npx", args: ["-y", "@agentmemory/mcp"] } },
+    });
+    for (const [from, to] of [["/agents/rovo-dev-cli", "/agents/rovo-cli"], ["/agents/rovo-dev-cli.md", "/agents/rovo-cli.md"]]) {
+      const res = await get(from);
+      assert.equal(res.status, 308, from);
+      assert.equal(new URL(res.headers.get("location"), base).pathname, to, from);
+    }
+  });
 });
 
 describe("structured data, canonical URLs and discovery", () => {
@@ -781,10 +985,28 @@ describe("structured data, canonical URLs and discovery", () => {
     }
   });
 
+  test("the demo stays on the homepage and its fallback waits for playback", async () => {
+    const home = await (await get("/")).text();
+    const dialog = home.match(/<dialog[^>]*aria-label="AgentMemory demo"[\s\S]*?<\/dialog>/)?.[0] ?? "";
+    assert.match(dialog, /aria-label="Close video"/);
+    assert.doesNotMatch(dialog, /<(?:video|iframe|a)\b/);
+    assert.doesNotMatch(home, /youtube(?:-nocookie)?\.com|youtu\.be|href="[^"]*AgentMemory\.mp4"/i);
+    const fallback = home.match(/<noscript><figure[^>]*id="demo-film"[\s\S]*?<\/noscript>/)?.[0] ?? "";
+    assert.match(fallback, /<video[^>]*preload="none"/);
+    assert.match(fallback, /<source[^>]*AgentMemory\.mp4"[^>]*type="video\/mp4"/);
+    assert.match(fallback, /<track[^>]*kind="captions"[^>]*src="\/demo-film\.en\.vtt"/);
+    const captions = await get("/demo-film.en.vtt");
+    assert.match(captions.headers.get("content-type"), /^text\/vtt/);
+    assert.match(await captions.text(), /^WEBVTT\n/);
+  });
+
   test("setup commands work without assuming a global CLI install", async () => {
     const home = await (await get("/")).text();
     const hero = home.match(/<main[^>]*>\s*<section[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? "";
-    assert.match(text(hero), /persistent memory across your agents/);
+    const heading = text(hero.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1] ?? "");
+    assert.match(heading, /Persistent memory across your agents/);
+    assert.match(heading, /Switch agents.*Keep your context/);
+    assert.match(hero, /id="pause-motion"/);
     assert.match(hero, /Copy install command.*?Copy skills command/s);
     assert.match(text(hero), /No API key required/);
     assert.match(text(hero), /Claude Code saves the fix.*Codex picks up the work.*Grok Build checks the change/);
@@ -798,8 +1020,18 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.doesNotMatch(hero, /<video\b/, "wait for the site theme before requesting a video");
     const agents = home.match(/<section[^>]*aria-label="Supported agents and clients"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(agents, /href="\/agents"/);
+    const guides = new Set(catalog.agents.map(agent => new URL(agent.url).pathname));
+    const links = [...agents.matchAll(/href="(\/agents\/[^"]+)"/g)];
+    assert.equal(links.length, (agents.match(/<li[ >]/g) ?? []).length);
+    for (const [, href] of links) assert.ok(guides.has(href), href);
     assert.doesNotMatch(agents, /<button\b/);
     assert.match(agents, /<ul[^>]+tabindex="0"/i);
+    assert.match(agents, /<ul[^>]+aria-hidden="true"/);
+    const duplicate = agents.slice(agents.lastIndexOf("<ul"));
+    assert.ok([...duplicate.matchAll(/<a [^>]+>/g)].every(([tag]) => /tabindex="-1"/i.test(tag)));
+    const order = ['aria-label="Supported agents and clients"', 'aria-label="Project numbers"', 'Featured in', 'id="benchmarks"'];
+    const positions = order.map(label => home.indexOf(label));
+    assert.ok(positions.every((p, i) => p >= 0 && (!i || p > positions[i - 1])), positions.join(", "));
     assert.ok(hero.replaceAll("<wbr/>", "").includes("npx skills add rohitg00/agentmemory"));
     const install = home.match(/<section id="install"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(install, /<button[^>]+id="connect-agent"[^>]+aria-expanded="false"/);
@@ -849,6 +1081,53 @@ describe("structured data, canonical URLs and discovery", () => {
     assert.doesNotMatch(install, /<details[^>]* open/);
   });
 
+  test("file import examples in the source picker and agent guides agree", async () => {
+    const guide = "https://github.com/rohitg00/agentmemory/blob/main/docs/import.md";
+    const [home, cases, index, full, markdown] = await Promise.all(
+      ["/", "/use-cases", "/llms.txt", "/llms-full.txt", "/index.md"].map((path) => get(path).then((r) => r.text())),
+    );
+    for (const html of [home, cases]) assert.ok(html.includes(`href="${guide}"`));
+    assert.match(cases, /<label[^>]*for="uc-import-source"/);
+    const picker = cases.match(/<select[^>]*id="uc-import-source"[^>]*>[\s\S]*?<\/select>/)?.[0] ?? "";
+    const options = [...picker.matchAll(/<option[^>]*value="([^"]+)"/g)].map((m) => m[1]);
+    assert.equal(new Set(options).size, options.length);
+    for (const source of ["json", "jsonl", "csv", "agentmemory", "markdown", "text", "codex", "claude-code", "messages"]) {
+      assert.ok(options.includes(source), source);
+    }
+    assert.match(cases, /aria-label="Copy file preview command"/);
+    const preview = "agentmemory import json memories.json --project acme-api --dry-run --json";
+    assert.ok(text(cases).includes(preview));
+    assert.doesNotMatch(text(cases), /@latest import /);
+    for (const doc of [index, full, markdown]) {
+      assert.ok(doc.includes(guide) && doc.includes(preview));
+      assert.match(doc, /--require-on-device/);
+      assert.match(doc, /POST \/agentmemory\/import/);
+    }
+    for (const doc of [full, markdown]) {
+      const sources = [...doc.matchAll(/`agentmemory import ([a-z-]+) [^\s]+ --project acme-api --dry-run --json`/g)];
+      assert.deepEqual(new Set(sources.map((m) => m[1])), new Set(options));
+    }
+  });
+
+  test("Entire checkpoint previews stay separate from published transcript imports", async () => {
+    const guide = "https://github.com/rohitg00/agentmemory/tree/main/integrations/entire";
+    const preview = "agentmemory import entire --dry-run";
+    const [home, cases] = await Promise.all(["/", "/use-cases"].map((path) => get(path).then((r) => r.text())));
+    assert.ok(home.includes(`href="${guide}"`), "homepage guide");
+    assert.ok(cases.includes(`href="${guide}"`), "use cases guide");
+    const examples = text(cases);
+    assert.match(examples, /@latest import-jsonl\b/);
+    assert.ok(examples.includes(preview));
+    assert.doesNotMatch(examples, /@latest import entire\b/);
+    for (const path of ["/llms.txt", "/llms-full.txt", "/index.md"]) {
+      const doc = await get(path).then((r) => r.text());
+      const paragraph = doc.split("\n\n").find((part) => part.includes(preview)) ?? "";
+      assert.ok(paragraph.includes(guide), path);
+      assert.match(paragraph, /AgentMemory 0\.9\.39 or later/, path);
+      assert.doesNotMatch(paragraph, /source build|build from source/i, path);
+    }
+  });
+
   test("the homepage provides all five stages of the memory example without scroll scripting", async () => {
     const home = await (await get("/")).text();
     const demo = home.match(/<section id="how"[\s\S]*?<\/section>/)?.[0] ?? "";
@@ -882,6 +1161,9 @@ describe("structured data, canonical URLs and discovery", () => {
       const image = metaContent(html, "property", "og:image");
       assert.ok(image?.startsWith(path === "/" ? `${SITE}/opengraph-image` : `${SITE}/og?`), `${path} og:image ${image}`);
       assert.match(html, /<html lang="en"/);
+      assert.ok(html.includes('id="page-start"') && html.includes('href="#page-start"'), path);
+      assert.ok(html.includes('aria-label="Primary"') && html.includes('id="primary-links"'), path);
+      assert.ok(html.includes('href="#after-nav"') && html.includes('id="after-nav"'), path);
     }
   });
 
@@ -934,6 +1216,28 @@ describe("trust pages", () => {
     }
   });
 
+  test("the privacy page describes Google Analytics exactly when the site loads it", async () => {
+    const [home, privacy] = await Promise.all(["/", "/privacy"].map((path) => accept(path, "text/html").then((r) => r.text())));
+    const tag = 'src="https://www.googletagmanager.com/';
+    const loaded = home.includes(tag);
+    assert.equal(privacy.includes(tag), loaded, "every page shares the root layout");
+    const main = text(privacy.slice(privacy.indexOf("<main"), privacy.indexOf("</main>")));
+    assert.equal(/\bGoogle Analytics\b/.test(main), loaded);
+    assert.equal(privacy.includes('<h2 id="this-website">'), loaded, "the section is in the page index");
+  });
+
+  // Reads public/ so a fork that deletes its copy of the file still passes.
+  test("a Search Console verification file is served whatever the Accept header", async () => {
+    const names = readdirSync(join(websiteDir, "public")).filter((name) => /^google[0-9a-f]+\.html$/.test(name));
+    for (const name of names) {
+      for (const value of ["*/*", "text/html", "application/json", "text/markdown"]) {
+        const res = await accept(`/${name}`, value);
+        assert.equal(res.status, 200, `${name} ${value}`);
+        assert.equal((await res.text()).trim(), `google-site-verification: ${name}`, `${name} ${value}`);
+      }
+    }
+  });
+
   for (const path of ["/about", "/contact"]) {
     test(`${path} has substantial content and links to the official channels`, async () => {
       const html = await accept(path, "text/html").then((r) => r.text());
@@ -950,11 +1254,17 @@ describe("trust pages", () => {
     assert.ok(html.includes('href="https://github.com/rohitg00/agentmemory/blob/main/SECURITY.md"'));
   });
 
-  test("footer links to About and Contact once each", async () => {
-    const html = await accept("/", "text/html").then((r) => r.text());
-    const footer = html.slice(html.lastIndexOf("<footer"));
-    assert.equal(footer.match(/href="\/about"/g)?.length, 1);
-    assert.equal(footer.match(/href="\/contact"/g)?.length, 1);
+  test("the shared footer identifies official channels and links to About and Contact once each", async () => {
+    for (const path of ["/", "/benchmarks", "/security"]) {
+      const html = await accept(path, "text/html").then((r) => r.text());
+      const footer = html.slice(html.lastIndexOf("<footer"), html.lastIndexOf("</footer>"));
+      assert.equal(footer.match(/id="official-channels"/g)?.length, 1);
+      assert.match(text(footer), /agent-memory\.dev is the only official AgentMemory website/);
+      assert.match(text(footer), /no account on X\./);
+      assert.doesNotMatch(footer, /linkedin/i);
+      assert.equal(footer.match(/href="\/about"/g)?.length, 1);
+      assert.equal(footer.match(/href="\/contact"/g)?.length, 1);
+    }
   });
 });
 
@@ -1096,12 +1406,99 @@ describe("research", () => {
     assert.ok(ld.isBasedOn.includes("https://rohitghumare.com/blog/llm-wiki-v2/"));
   });
 
-  test("research pages have Markdown versions", async () => {
-    for (const path of ["/research", ...posts().map((p) => `/research/${p.slug}`)]) {
-      const res = await accept(path, "text/markdown");
-      assert.equal(res.status, 200, path);
+  test("article summaries, sources and canonical links agree across HTML, Markdown and JSON", async () => {
+    const response = await get("/research.json");
+    assert.match(response.headers.get("content-type"), /^application\/json/);
+    const { articles } = await response.json();
+    const byUrl = new Map(articles.map(article => [article.url, article]));
+    assert.equal(byUrl.size, posts().length);
+    for (const post of posts()) {
+      const path = "/research/" + post.slug;
+      const article = byUrl.get(SITE + path);
+      assert.equal(article.title, post.title);
+      assert.equal(article.date, post.date);
+      assert.equal(article.canonical, post.canonical ?? article.url);
+      assert.equal(article.markdown, article.url + ".md");
+      assert.ok(byUrl.has(article.next) && article.next !== article.url);
+      const [page, download, negotiated] = await Promise.all([
+        get(path), get(path + ".md"), accept(path, "text/markdown"),
+      ]);
+      const html = await page.text();
+      assert.ok(html.includes(`type="text/markdown" href="${article.markdown}"`));
+      assert.ok(html.includes(`type="application/rss+xml" href="${SITE}/research/feed.xml"`));
+      assert.ok(html.includes('aria-label="Copy for agent"'));
+      const ld = jsonLd(html).find(item => item["@type"] === "BlogPosting");
+      assert.equal(ld.encoding.contentUrl, article.markdown);
+      assert.ok(ld.citation.includes(article.source.href));
+      const md = await download.text();
+      assert.equal(md, await negotiated.text());
+      assert.match(download.headers.get("content-type"), /^text\/markdown/);
+      assert.equal(download.headers.get("link"), `<${post.canonical ?? path}>; rel="canonical"`);
+      assert.doesNotMatch(md, /\]\(\//, "no origin-relative links in exported Markdown");
+      assert.match(md, /^# /);
+      for (const value of [article.action, article.summary, article.limit, article.source.href, article.next]) {
+        assert.ok(value && md.includes(value), `${post.slug} lacks ${value}`);
+      }
+    }
+  });
+
+  test("each section is directly addressable with its scope, source links and HTML anchor", async () => {
+    const { articles } = await get("/research.json").then(r => r.json());
+    for (const article of articles) {
+      const html = await get(new URL(article.url).pathname).then(r => r.text());
+      const parts = new Map();
+      for (const section of article.sections) {
+        const url = new URL(section.markdown);
+        const id = url.searchParams.get("section");
+        assert.equal(section.url, article.url + "#" + id);
+        assert.ok(html.includes(`id="${id}"`));
+        const response = await get(url.pathname + url.search);
+        assert.equal(response.status, 200);
+        const body = await response.text();
+        assert.ok(body.includes(section.url) && body.includes(section.title) && body.includes(article.limit));
+        assert.ok(body.includes(article.markdown));
+        assert.doesNotMatch(body, /^## Contents$/m);
+        assert.doesNotMatch(body, /\]\(\//);
+        parts.set(id, body);
+      }
+      if (article.url.endsWith("/retrying-agent-jobs")) {
+        const section = parts.get("what-made-the-retry-safe");
+        assert.match(section, /workspace-recovery\.ts/);
+        assert.match(section, /workspace-jobs\.ts/);
+        assert.doesNotMatch(section, /Change the instructions mid-job/);
+        assert.match(parts.get("change-the-instructions-mid-job"), /The first worker must stop/);
+      }
+      if (article.url.endsWith("/llm-wiki-v2")) {
+        assert.match(parts.get("how-agentmemory-implements-it"), /### Observations/);
+        assert.doesNotMatch(parts.get("how-agentmemory-implements-it-observations"), /### Compression/);
+      }
+    }
+  });
+
+  test("research archives match their filters, with or without Accept headers", async () => {
+    for (const path of pageRoutes().filter(p => p === "/research" || /^\/research\/(author|category)\//.test(p))) {
+      const [download, negotiated] = await Promise.all([get(path + ".md"), accept(path, "text/markdown")]);
+      const body = await download.text();
+      assert.equal(body, await negotiated.text());
+      assert.equal(download.status, 200);
+      for (const p of posts()) {
+        const match = path === "/research" || path === "/research/author/" + p.author ||
+          p.categories.some(c => path === "/research/category/" + c);
+        assert.equal(body.includes(`(${SITE}/research/${p.slug}.md)`), match, p.slug + " in " + path);
+      }
+      assert.equal((await get(path + ".md?page=1&page=1")).status, 404);
+    }
+    for (const suffix of ["missing.md", "feed.xml.md", "category/missing.md", "beat-grep-first.md?section=",
+      "beat-grep-first.md?section=x", "beat-grep-first.md?section=limits&section=limits"]) {
+      const res = await get("/research/" + suffix);
+      assert.equal(res.status, 404, suffix);
       assert.match(res.headers.get("content-type"), /^text\/markdown/);
-      assert.match(await res.text(), /^# /, path);
+      assert.match(res.headers.get("cache-control"), /no-store/);
+    }
+    for (const path of ["/llms.txt", "/llms-full.txt"]) {
+      const body = await get(path).then(r => r.text());
+      assert.ok(body.includes(SITE + "/research.json"));
+      for (const post of posts()) assert.ok(body.includes(SITE + "/research/" + post.slug + ".md"));
     }
   });
 
@@ -1111,14 +1508,6 @@ describe("research", () => {
     assert.match(res.headers.get("content-type"), /^application\/rss\+xml/);
     const xml = await res.text();
     for (const post of posts()) assert.ok(xml.includes(`<link>${SITE}/research/${post.slug}</link>`), post.slug);
-  });
-
-  test("llms.txt and llms-full.txt name every post", async () => {
-    const [llms, full] = await Promise.all(["/llms.txt", "/llms-full.txt"].map((p) => get(p).then((r) => r.text())));
-    for (const post of posts()) {
-      assert.ok(llms.includes(`${SITE}/research/${post.slug}`), post.slug);
-      assert.ok(full.includes(`${SITE}/research/${post.slug}`), post.slug);
-    }
   });
 
   test("header and footer link to /research once each", async () => {

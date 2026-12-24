@@ -11,9 +11,10 @@ export async function Nav() {
   const stars = `${meta.stars.toLocaleString("en-US")} stars`;
   return (
     <header className={s.bar}>
+      <a className={s.skip} href="#after-nav">Skip navigation</a>
       <div className={`wrap ${s.inner}`}>
         <HomeLink className={s.brand} label="agentmemory home">
-          <Logo />
+          <Logo size={28} />
           <span>agentmemory</span>
         </HomeLink>
         <PrimaryNav links={NAV} />
@@ -36,10 +37,11 @@ export async function Nav() {
           </a>
           <ThemeToggle className={s.icon} />
           <Link href="/#install" className={`btn btn-solid ${s.cta}`}>
-            Install
+            Install <span aria-hidden="true">↓</span>
           </Link>
         </div>
       </div>
+      <span id="after-nav" className={s.end} tabIndex={-1} />
     </header>
   );
 }

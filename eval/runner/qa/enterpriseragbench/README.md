@@ -1,5 +1,7 @@
 # EnterpriseRAG-Bench for AgentMemory
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../../../../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs.
+
 [EnterpriseRAG-Bench](https://github.com/onyx-dot-app/EnterpriseRAG-Bench)
 evaluates answers to 500 employee questions over 511,958 synthetic enterprise
 documents. The harness uses the core questions only, not the 100 extra

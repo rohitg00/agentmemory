@@ -4,6 +4,8 @@ import { describeGraphCompactBoot, type GraphCompactBootStatus } from "./graph-c
 import type { CaptureStatus } from "./capture.js";
 import type { GraphIndexMigrationStatus } from "../state/graph-index-migration.js";
 import { RECENT_WINDOW } from "../eval/metrics-store.js";
+import { STATE_SCOPE_SAVE_LIMIT_BYTES, type ScopeSize } from "../state/scope-size.js";
+import { KV } from "../state/schema.js";
 
 export type StatusLevel = "ok" | "info" | "warn" | "error";
 
@@ -21,6 +23,7 @@ export interface FunctionMetricInput {
   failureCount: number;
   avgLatencyMs: number;
   recent?: string;
+  lastCallAt?: string;
 }
 
 export interface StatusFlag {
@@ -90,6 +93,9 @@ export interface StatusInputs {
   auditLegacy: { status: string; sizeBytes?: number } | null;
   indexPersistence?: IndexPersistenceStatus | null;
   stateStore?: { ok: boolean; latencyMs?: number } | null;
+  largeScopes?: ScopeSize[] | null;
+  // Set when the saved vectors do not fit the embedding model, so search runs on keywords.
+  vectorsOffReason?: string | null;
   capture?: CaptureStatus | null;
   observeDedup?: ObserveDedupStatus | null;
 }
@@ -153,7 +159,6 @@ function isFailing(m: FunctionMetricInput & { offWithoutLlm: boolean }): boolean
 }
 const FAILURE_MIN_CALLS = 5;
 const GRAPH_SNAPSHOT_STALE_SECONDS = 24 * 60 * 60;
-const STATE_SCOPE_SAVE_LIMIT_BYTES = 2 ** 30;
 const LEVEL_RANK: Record<StatusLevel, number> = { ok: 0, info: 1, warn: 2, error: 3 };
 
 const FUNCTION_FIXES: Record<string, string> = {
@@ -207,14 +212,14 @@ export function describeHealthAlert(slug: string): { level: "warn" | "error"; me
     return {
       level: "warn",
       message: "The connection to the iii engine dropped and is reconnecting.",
-      fix: "Wait a few seconds. If it does not recover, check that the engine is running with npx @agentmemory/agentmemory status.",
+      fix: "Wait a few seconds. If it does not recover, check that the engine is running with npx -y @agentmemory/agentmemory@latest status.",
     };
   }
   if ((m = /^connection_(.+)$/.exec(slug))) {
     return {
       level: "error",
       message: `The connection to the iii engine is ${m[1]}, so nothing can be stored or searched.`,
-      fix: "Restart agentmemory. Run npx @agentmemory/agentmemory doctor if the engine does not start.",
+      fix: "Restart agentmemory. Run npx -y @agentmemory/agentmemory@latest doctor if the engine does not start.",
     };
   }
   return { level: "warn", message: slug, fix: "Look for this alert in the server log." };
@@ -416,8 +421,8 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
     problems.push({
       level: "warn",
       code: "index-pending-log-failing",
-      message: `New vectors could not be written to the pending vector log: ${persistence.pendingLogError}. They are still kept by the next index save, but a crash before then means they are embedded again at the next start.`,
-      fix: "Check the server log for the failing state write. Each new vector retries the log write.",
+      message: `The vector journal reported an error (${persistence.pendingLogError}). The index may be missing recent additions or deletions.`,
+      fix: "Check the server log and verify that agentmemory can read and write the state store. If recovery is paused, fix the storage issue before you restart agentmemory and check status again.",
     });
   }
   if (persistence?.vectorCountShortfall) {
@@ -485,6 +490,30 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
         ? `The graph index data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and graph index changes that are not saved do not survive a restart.`
         : `The graph index data file is ${size} and grows with the graph. The state worker cannot save one scope past 1 GiB.`,
       fix: "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance. It rebuilds the index across smaller scopes.",
+    });
+  }
+
+  for (const { scope, bytes } of input.largeScopes ?? []) {
+    const atLimit = bytes >= STATE_SCOPE_SAVE_LIMIT_BYTES * 0.95;
+    const size = `${Math.round(bytes / (1024 * 1024))} MiB`;
+    problems.push({
+      level: atLimit ? "error" : "warn",
+      code: "state-scope-limit",
+      message: atLimit
+        ? `The ${scope} data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and changes that are not saved do not survive a restart.`
+        : `The ${scope} data file is ${size}. The state worker cannot save one scope past 1 GiB.`,
+      fix: scope === KV.insights
+        ? "agentmemory trims oversized insight records shortly after it starts and then once a day. Keep it running for an hour, then check this size again. If INSIGHT_DECAY_ENABLED=false is set, remove it and restart first."
+        : "Back up the data directory, then remove records you no longer need. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md",
+    });
+  }
+
+  if (input.vectorsOffReason) {
+    problems.push({
+      level: "warn",
+      code: "vector-width-mismatch",
+      message: `Vector search is off, and keyword and graph search keep working. ${input.vectorsOffReason}`,
+      fix: "Switch back to the embedding model that wrote the vectors, or set AGENTMEMORY_DROP_STALE_INDEX=true and AGENTMEMORY_VECTOR_BACKFILL=all to embed every record again with the current one. Then restart agentmemory.",
     });
   }
 
@@ -606,7 +635,7 @@ export function captureRestBase(restPort: number | null): string {
 export const NO_HOOK_CAPTURE = {
   message:
     "No capture has been observed yet: there are no sessions and no hook events. An agent connected with MCP only records no session observations; it saves long-term memories only when it calls memory_save.",
-  fix: "Run one agent session, then check again. If there are still no sessions and the agent supports hooks or an agentmemory plugin, rerun npx @agentmemory/agentmemory connect <agent> --with-hooks or install the plugin. Agents without either stay MCP only and keep memories only through memory_save.",
+  fix: "Run one agent session, then check again. If there are still no sessions and the agent supports hooks or an agentmemory plugin, rerun npx -y @agentmemory/agentmemory@latest connect <agent> --with-hooks or install the plugin. Agents without either stay MCP only and keep memories only through memory_save.",
 };
 
 export function hookCaptureMissing(sessions: number | null, capture: CaptureStatus | null | undefined): boolean {
@@ -653,7 +682,7 @@ function captureProblems(capture: CaptureStatus | null, now: Date, restPort: num
       level: "info",
       code: "capture-spool-waiting",
       message: `${plural(waiting, "observation")} captured while the server was unreachable ${waiting === 1 ? "is" : "are"} waiting in the local capture spool.`,
-      fix: `They are sent on the next hook call and at every start. To send them now: npx @agentmemory/agentmemory capture --drain, or curl -X POST ${base}/capture/drain ${CURL_AUTH_HEADER}.`,
+      fix: `They are sent on the next hook call and at every start. To send them now: npx -y @agentmemory/agentmemory@latest capture --drain, or curl -X POST ${base}/capture/drain ${CURL_AUTH_HEADER}.`,
     });
   }
   let dropped = 0;
@@ -763,7 +792,7 @@ function legSummary(report: StatusReport, leg: IndexLegStatus): string {
 }
 
 const PENDING_LOG_EXPLAINER =
-  "Every new or removed vector is also written right away to this small log. After a crash or force-kill it is replayed at start, so vectors are not lost and nothing is embedded twice. Each index save empties it.";
+  "The vector journal records additions and deletions between index saves. At startup, agentmemory uses it to recover pending changes.";
 
 function indexPersistenceRows(report: StatusReport): string {
   const persistence = report.indexPersistence;
@@ -969,7 +998,7 @@ ${report.graphIndex ? row("Retrieval index", escapeHtml(`${report.graphIndex.sta
 ${processRows(report)}
 </table>
 <h2>Functions</h2><table class="list"><tr><th>Function</th><th>Calls</th><th>Failed</th><th>Failure rate</th><th>Avg latency</th></tr>${functions}</table>
-<h2>More</h2><p>Environment checks (keys, engine binary, stale pid files) run on your machine with <code>npx @agentmemory/agentmemory doctor</code>. JSON: <code>GET /agentmemory/status</code> with <code>Accept: application/json</code>, or add <code>?format=json</code>.</p>
+<h2>More</h2><p>Environment checks (keys, engine binary, stale pid files) run on your machine with <code>npx -y @agentmemory/agentmemory@latest doctor</code>. JSON: <code>GET /agentmemory/status</code> with <code>Accept: application/json</code>, or add <code>?format=json</code>.</p>
 </main></body></html>`;
 }
 

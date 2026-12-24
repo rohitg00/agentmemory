@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { resolveProject, hookCwd } from "./_project.js";
+import { hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
 
 // Inlined — see src/hooks/sdk-guard.ts for canonical version. Kept local
@@ -48,15 +49,16 @@ async function main() {
   }
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const cwd = hookCwd(data) || process.cwd();
+  const project = resolveProject(cwd);
   const reply = data.last_assistant_message;
   if (typeof reply === "string" && reply.trim()) {
     const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-    const cwd = hookCwd(data) || process.cwd();
     const bounded = boundReply(reply);
     const body = {
       hookType: "stop",
       sessionId,
-      project: resolveProject(cwd),
+      project,
       cwd,
       timestamp: new Date().toISOString(),
       data: {
@@ -74,7 +76,7 @@ async function main() {
     redirect: "error",
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({ sessionId, final: false }),
+    body: JSON.stringify({ sessionId, project, agentId: hookAgentId(), final: false }),
     signal: AbortSignal.timeout(5000),
   }).catch(() => {});
 }

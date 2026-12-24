@@ -18,11 +18,11 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="6,200+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="7,500+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
-  <strong>Persistent memory across your agents.</strong><br/>
+  <strong>AgentMemory gives AI agents persistent, local-first memory.</strong><br/>
   Save a decision in Claude Code and recall it in Codex. Your project history stays on your machine by default.
 </p>
 
@@ -37,10 +37,13 @@
 ---
 
 <p align="center">
-  <strong>How much evidence fits in 200 tokens?</strong><br/>
-  In an opt-in HotpotQA test, AgentMemory selected every supporting sentence within that budget for <strong>369 of 450 questions (82%)</strong>.<br/>
-  <a href="https://www.agent-memory.dev/benchmarks#multi-hop">Explore the results</a> ·
-  <a href="docs/benchmarks/2026-12-14-multi-hop-evidence.md">Read the study</a>
+  <strong>First in all six local retrieval comparisons on HotpotQA and LoCoMo</strong><br/>
+  At 400 tokens, AgentMemory found every supporting sentence for <strong>175 of 200</strong> HotpotQA questions.
+  The next highest score was Mem0’s <strong>145 of 200</strong>.<br/>
+  <sub>0.9.37 candidate · Archived local peer runs · Retrieval only</sub><br/>
+  <a href="#benchmarks">Compare all six results</a> ·
+  <a href="docs/benchmarks/2026-12-15-retrieval.md">Read the method</a> ·
+  <a href="https://www.agent-memory.dev/benchmarks#retrieval">Explore benchmarks</a>
 </p>
 
 <details>
@@ -108,7 +111,7 @@
   <a href="#benchmarks">Benchmarks</a> &bull;
   <a href="#vs-competitors">vs Competitors</a> &bull;
   <a href="#works-with-every-agent">Agents</a> &bull;
-  <a href="#native-skills-via-npx-skills-add">Skills</a> &bull;
+  <a href="#skills-over-mcp">Skills</a> &bull;
   <a href="#workspaces">Teams and bots</a> &bull;
   <a href="#programmatic-access">Languages</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
@@ -150,7 +153,7 @@ Without an embedding provider, `memory_recall` and `memory_smart_search` use BM2
 
 The API is at `http://localhost:3111` and the live viewer at `http://localhost:3113`. Both bind to loopback by default. Configuration lives in `~/.agentmemory/.env`; see [data storage](#data-storage) for memory locations and separate instances.
 
-Run the demo against a test store if you want sample history. For a host without bundled [skills](#native-skills-via-npx-skills-add), the second command lets you choose which to install.
+Run the demo against a test store if you want sample history. Use the second command only if your host gets no skills from a plugin or [Skills over MCP](#skills-over-mcp).
 
 ```bash
 npx -y @agentmemory/agentmemory@latest demo  # seed sample sessions + exercise recall
@@ -209,6 +212,8 @@ Browse [agent and client setup guides](https://www.agent-memory.dev/agents) or u
 For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [Kimi Code CLI](docs/plugins/terminal.md#kimi-code-cli), [Qwen Code](docs/plugins/terminal.md#qwen-code) or [legacy Gemini CLI](docs/plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](#real-time-viewer).
+
+To bring in past work, [choose an import path for your history](#import-history).
 
 <table>
 <tr>
@@ -362,22 +367,10 @@ A successful MCP connection lets an agent call tools. Automatic capture needs a 
 
 <h2 id="architecture">Architecture</h2>
 
-One local server sits between your agents and your memory. Each lane runs locally by default. The dashed line marks the optional providers.
-
-The [iii engine](https://github.com/iii-hq/iii) is written in Rust and routes calls between workers by namespace and function name. AgentMemory ships its memory functions in a TypeScript worker that runs on Node.js. A worker in another language can register its own functions and call `mem::remember` or `mem::smart-search` through its own iii SDK. [See the handoff across three languages](examples/workers/).
+One local server sits between your agents and your memory.
 
 <p align="center">
   <img src="assets/diagrams/architecture.svg" alt="agentmemory architecture: coding agents reach one local server through hooks, MCP and REST. Capture, recall and store each run locally by default, and each optional provider is turned on by its own environment variable." width="100%" />
-</p>
-
-Capture hooks write supported events. Agents can recall a passage within a [token budget](docs/recall.md#budgeted-recall) and request the source when they need more context.
-
-<p align="center">
-  <img src="assets/diagrams/pipeline.svg" alt="Memory pipeline: PostToolUse captures, filters, stores, compresses and indexes each tool call. Stop and SessionEnd write summaries. SessionStart builds a profile, runs hybrid search within a token budget and can inject context." width="100%" />
-</p>
-
-<p align="center">
-  <img src="assets/diagrams/stack.svg" alt="agentmemory as layers: your agents, hooks, MCP and REST, the agentmemory server, four memory tiers, three recall streams, and the file state store on your machine." width="80%" />
 </p>
 
 ---
@@ -405,22 +398,40 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.36
+### What's new in 0.9.40
 
-- **Share a project across agents.** [Workspaces](docs/workspaces.md) give each client its own credentials. Keep records private or grant a team access. Scheduled workers can claim jobs and report results.
-- **Trace a search result to its source.** Workspace search returns supporting passages. File history includes structured observations alongside Markdown.
-- **Check the viewer connection.** The viewer distinguishes a rejected secret from an offline server. Saving a secret across tabs is optional.
-- **Test a handoff.** Run the [eight-suite workspace smoke test](eval/README.md#test-workspaces-across-all-eight-benchmarks) with local fixtures and stubs.
+- **[Explore memories in chat](https://github.com/rohitg00/agentmemory/blob/main/packages/mcp/README.md#explore-results-in-the-conversation).** In clients that support MCP Apps, compare two sources side by side, browse a session timeline or inspect a workspace job.
+- **[Connect more agents](#other-agents).** Run `agentmemory connect` with `t3code`, `muse-code` or `lumo`. The Lumo installer leaves malformed server maps untouched, even with `--force`.
+- **Incremental summaries.** Resume a session or compact its context without sending the whole history back to the model. If earlier observations are unchanged, only new ones need summarizing.
+- **[Restore Git snapshots](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#git-snapshots).** The new `replace` mode preserves slot deletions throughout the restore, including while it saves the undo snapshot.
+- **[Build large knowledge graphs](#knowledge-graph).** The viewer continues the build in batches and skips observations already in the graph. API clients can resume with the returned `cursor`.
+- **Search shared screenshots.** Find the same screenshot across sessions. Forgetting one capture leaves the others searchable.
 
-[Upgrade notes and changes](CHANGELOG.md#0936--2026-12-13).
+[Upgrade notes and changes](CHANGELOG.md#0940--2026-12-23).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
-[Explore benchmarks](https://www.agent-memory.dev/benchmarks) or [run the suites from source](docs/benchmarks/README.md).
+### Which agent memory tools retrieved the most evidence?
+
+**AgentMemory ranked first at all three cutoffs on both datasets.** At 400 tokens it covered 30 more HotpotQA questions and 64 more LoCoMo questions than Mem0. At 1,200 tokens the HotpotQA lead narrowed to one question.
+
+| Tool | HotpotQA top 5 | 400 tokens | 1,200 tokens | LoCoMo top 5 | 400 tokens | 1,200 tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **AgentMemory 0.9.37** | **94%** | **87.5%** | **96.5%** | **56.11%** | **63.88%** | **74%** |
+| Mem0 | 85% | 72.5% | 96% | 53.69% | 59.7% | 70.61% |
+| Supermemory Local | 76% | 66.5% | 91% | 44.42% | 55.52% | 67.6% |
+| LangGraph | 79% | 69% | 94% | 43.83% | 54.41% | 68.91% |
+| Hindsight | 61% | 39.5% | 91.5% | 22.86% | 36.25% | 62.18% |
+| SQLite FTS5 | 73.5% | 55.5% | 91.5% | 42.78% | 50.16% | 61.33% |
+| AgentMemory 0.9.36 | 71.5% | 59% | 90% | 49.51% | 57.54% | 69.63% |
+
+Each score counts questions with every required sentence or conversation turn in the retrieved text. We reran the 0.9.37 candidate and 0.9.36 on 15 December 2026. The other rows come from archived local runs on 12 December. These samples informed development. The comparison measures retrieval only.
+
+[Counts, configurations and limitations](docs/benchmarks/2026-12-15-retrieval.md) · [Download the data](website/public/retrieval-0.9.37.json) · [Explore all eight suites](https://www.agent-memory.dev/benchmarks#suites) · [Reproduce the evaluations](docs/benchmarks/README.md)
 
 ### HotpotQA with 200 tokens of evidence
 
-For each of 450 questions, two versions of AgentMemory chose sentences from the same five passages. This opt-in evaluation tested sentence selection and reader instructions. The default memory search is unchanged.
+For each of 450 questions, two versions of AgentMemory chose sentences from the same five passages. This opt-in evaluation measured sentence selection and reader instructions. It used the same search results for both versions.
 
 | HotpotQA, 450 questions | Previous | Revised |
 |---|---:|---:|
@@ -436,7 +447,7 @@ With short instructions, **Qwen3 1.7B** matched 204 of 450 answers at 128 eviden
 
 On a [separate 200-question sample](docs/benchmarks/2026-12-14-multi-hop-evidence.md#earlier-budget-test-on-200-different-questions), GPT-4.1 mini matched 121 answers at 128 tokens and 122 at 200. Estimated reader API cost rose from $0.09 to $0.12 per 1,000 questions at the rates used for the run. [Check the cost assumptions](docs/benchmarks/2026-12-14-multi-hop-evidence.md#estimated-api-cost-per-1000-questions).
 
-### LongMemEval-S without a model API
+### Earlier LongMemEval-S comparison with grep
 
 | LongMemEval-S, top 5 distinct sessions | AgentMemory BM25 | grep baseline |
 |---|---:|---:|
@@ -536,6 +547,52 @@ agentmemory doctor             # interactive diagnostics + fix prompts
 agentmemory remove --keep-data # review the uninstall plan after stopping the server
 ```
 
+### Import history
+
+Switching agents? Bring over the decisions you still want to use. Connecting an agent leaves your existing history where it is.
+
+Preview a local file before saving. If you skipped the global install, replace `agentmemory` with `npx -y @agentmemory/agentmemory@latest`.
+
+```sh
+agentmemory import json memories.json --project shop --dry-run --json
+agentmemory import codex rollout.jsonl --project shop --limit 5 --dry-run
+agentmemory import markdown MEMORY.md --project shop --dry-run
+```
+
+| What you want to bring over | Command |
+| --- | --- |
+| Notes and rules | `import markdown`, `import text` or any connected agent name with a `.md`, `.mdc` or `.txt` file |
+| Memory provider exports | `import json`, `import jsonl` or `import csv` with [supported memory fields](docs/import.md#provider-exports) |
+| Your messages from an agent or chat | `import codex`, `import claude-code`, `import gemini`, `import chatgpt` or [another conversation source](docs/import.md#conversation-files) |
+| Current memory text from a backup | `import agentmemory backup.json` with the destination project |
+| [Entire checkpoints](#entire-checkpoints) | `import entire --dry-run` in the repository |
+| [Claude Code session playback](#session-replay) | `import-jsonl` to populate Replay |
+| [Full AgentMemory restore](docs/reliability/state-storage.md#moving-between-backends) | Send the versioned export to authenticated `POST /agentmemory/import` |
+
+File previews run offline. Review the filtered text privately. To prevent a changing file from adding unreviewed memories, pass `--expect-preview ID` when saving, using the `previewId` from the JSON preview. Start a trusted local server from the same build, check `agentmemory status` and remove `--dry-run` to save. A configured cloud embedding provider can receive filtered text. Add `--require-on-device` for local indexing during import.
+
+Repeated file imports skip identical filtered text in the same project and agent scope, even across formats. For isolated servers, set a matching `AGENT_ID` before previewing. Conversation imports save user messages as memories. Check old questions before saving them. See the [import guide](docs/import.md) for supported files, selection and retries.
+
+### Entire checkpoints
+
+Save the reasoning behind a change so your next agent can pick it up. Each imported checkpoint becomes one project memory with the summary, changed file paths and matching Git commit when available. Raw transcripts, prompts and tool calls stay out of the import.
+
+Make sure Git and the Entire CLI are on your `PATH`. Run the preview from your repository to read up to 10 recent checkpoints without contacting AgentMemory. Entire may fetch data from its remote.
+
+```bash
+agentmemory import entire --dry-run --json
+```
+
+Start a local AgentMemory server and check `agentmemory status` before saving. Imports require a loopback address. If you enabled cloud embeddings on that server, it can send filtered checkpoint text to the provider for indexing. To require keyword search or local embeddings during import, run the server from the same build and add `--require-on-device` to the save command.
+
+Replace the example ID with a full ID from the preview, or use `--limit 5` instead of `--checkpoint` to import a batch.
+
+```bash
+agentmemory import entire --checkpoint a1b2c3d4e5f6
+```
+
+Open **Memories** and filter by project to confirm storage. Check search separately. Repeating the import skips IDs already saved in that project. See the [Entire guide](integrations/entire/) for `entire agentmemory`, local credentials and indexing checks.
+
 ### Session Replay
 
 Open **Replay** in the viewer and select a recorded session. The timeline shows the prompts, tool calls, results and responses retained by your integration. Press space to play or pause, use the arrows to step through events, or adjust playback speed from 0.5x to 4x.
@@ -566,9 +623,17 @@ The command offers to reinstall the engine. It refreshes JavaScript dependencies
 
 ### Claude Code (one block, paste it)
 
-```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Start the [memory server](#install) in a separate terminal. Skip the standalone Claude Code connection during setup because the plugin includes its own MCP bridge. Paste this block into your shell.
+
+```bash
+claude plugin marketplace add rohitg00/agentmemory
+claude plugin install agentmemory@agentmemory
+claude plugin list
 ```
+
+Check that `agentmemory@agentmemory` is enabled, then start a new Claude Code session or run `/reload-plugins`. The plugin registers 12 hooks, 18 skills and a bundled stdio MCP bridge that lists the running daemon's enabled tools. See the [plugin guide](plugin/README.md) for updates and data handling.
+
+For the default local server, leave both plugin settings empty and set `AGENTMEMORY_URL=http://localhost:3111` in the environment that starts Claude Code, or remove any remote URL from `~/.agentmemory/.env`. If only that file supplies a remote HTTPS URL, the MCP bridge rejects it but hooks can send events there without credentials. For remote access, run `/plugin configure agentmemory@agentmemory` and enter the HTTPS URL and secret.
 
 #### Claude Code without the plugin install (MCP-standalone path)
 
@@ -584,7 +649,7 @@ This command configures the MCP server and merges the bundled hooks into Claude 
 
 Hook commands use absolute paths to the installed package’s bundled `plugin/` directory. Re-run the command after upgrading agentmemory to refresh those paths. User entries in the configuration files are preserved; only previous agentmemory entries are replaced. Using `/plugin install` remains the recommended approach.
 
-For a remote server with the plugin, enter its `https://` URL and secret in the plugin settings that Claude Code asks for when you enable the plugin. The hooks and the bundled MCP server read both from there. With the URL setting empty, they use `AGENTMEMORY_URL` from your environment, then `http://localhost:3111`; with the secret setting empty, they send only the local server's own secret, and only to a loopback address. With `agentmemory connect claude-code` there are no plugin settings: set `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` in the environment that starts Claude Code.
+For a remote server with `agentmemory connect claude-code`, set `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` in the environment that starts Claude Code.
 
 ### Codex CLI (Codex plugin platform)
 
@@ -664,25 +729,21 @@ agentmemory connect dsh --with-hooks
 
 Choose the command for your host. Pi and OMP install native recall/capture, offline replay and 18 skills; `--with-mcp` adds the full toolset. Run `/reload` in Pi or restart OMP, then check `/agentmemory-status`. DSH installs MCP and the bundled capture plugin; restart DSH after connecting.
 
-Pi also supports an installable `@agentmemory/pi` package. See the [Pi package guide](integrations/pi/) for local installation and npm availability. Use one installation method per host.
+Pi also supports an installable `@agentmemory/pi` package. See the [Pi package guide](integrations/pi/) for installation and migration instructions. Use one installation method per host.
 
 Guides: [Pi](integrations/pi/), [Oh My Pi](integrations/omp/), [DSH](docs/dsh.md).
 
 ### OpenClaw (ClawHub)
 
-agentmemory is listed on ClawHub: [AgentMemory for OpenClaw](https://clawhub.ai/rohitg00/plugins/agentmemory).
+Use OpenClaw 2026.7.1 or later. Start the [memory server](#install) in a separate terminal. The connector installs the bundled plugin and skills, selects AgentMemory as the memory provider and grants conversation access for capture. Preview the change in your active OpenClaw profile before applying it.
 
 ```bash
-# 1. start the memory server in a separate terminal
-npx -y @agentmemory/agentmemory@latest
-
-# 2. install the plugin from ClawHub
-openclaw plugins install clawhub:agentmemory
+agentmemory connect openclaw --dry-run
+agentmemory connect openclaw
+openclaw config validate
 ```
 
-Then select agentmemory as the memory plugin and allow it to read conversations in `~/.openclaw/openclaw.json`: set `plugins.slots.memory` to `"agentmemory"` and `plugins.entries.agentmemory.hooks.allowConversationAccess` to `true`. Without conversation access, capture is blocked. Restart OpenClaw and run `openclaw config validate`.
-
-`agentmemory connect openclaw` does the same from an installed package: it installs the plugin and skills, selects the memory slot and grants conversation access. Add `--with-mcp` for the full MCP tool set. Full guide: [`integrations/openclaw/`](integrations/openclaw/).
+Restart OpenClaw and test recall in a new session. For the [ClawHub plugin](https://clawhub.ai/agentmemory/plugins/agentmemory), use the owner-qualified install command in the [OpenClaw guide](integrations/openclaw/README.md#install-from-clawhub) instead.
 
 ### Hermes Agent (Hermes plugin catalog)
 
@@ -704,24 +765,41 @@ Hermes Desktop can install it from the link `hermes://plugin/install?catalog=age
 
 `agentmemory connect hermes` installs the provider and the bundled skills from the installed package instead. Add `--with-mcp` for the full MCP tool set. Full guide: [`integrations/hermes/`](integrations/hermes/).
 
-### Orca (plugin panel)
+### Orca (plugin)
 
-The Orca plugin adds an agentmemory panel to Orca's sidebar: server status and memory counts, the latest memories of the focused workspace, search, quick saves, Send to agent, and links that open a memory's files and the viewer inside Orca.
+The Orca plugin gives every agent Orca launches agentmemory's MCP tools, and adds a sidebar panel: server status and memory counts, the latest memories of the focused workspace, search, quick saves, Send to agent, and links that open a memory's files and the viewer inside Orca.
 
 ```bash
-npx -y @agentmemory/agentmemory@latest
 orca plugin install https://github.com/rohitg00/agentmemory/tree/main/integrations/orca
 ```
 
-Capture comes from each agent's own connection, so run `agentmemory connect <agent>` for the agents you launch in Orca. For an agent you cannot connect, turn on the plugin's Capture agent tool calls setting. Full guide: [`integrations/orca/`](integrations/orca/).
+If the server isn't running, open a local workspace and press Start agentmemory in the panel, or run `npx -y @agentmemory/agentmemory@latest` yourself. The button needs the default Server URL. Automatic capture comes from each agent's own hooks, so run `agentmemory connect <agent> --with-hooks` for the agents you launch in Orca. For an agent without hooks, turn on the plugin's Capture agent tool calls setting. Full guide: [`integrations/orca/`](integrations/orca/).
+
+### Rex (terminal plugin)
+
+The Rex plugin adds memory actions to the terminal's command palette: search the project's memories and paste one into the agent in front of you, save a decision, or continue one agent's session in another agent beside it.
+
+```bash
+npx -y @agentmemory/agentmemory@latest
+agentmemory connect rex
+rex config reload
+```
+
+Run `agentmemory connect <agent>` for each agent you use in Rex. The optional `rex-team` skill runs several agents in panes, with agentmemory tracking who has claimed what and what is finished. Full guide: [`integrations/rex/`](integrations/rex/).
 
 ### Other agents
 
 Start the memory server: `npx -y @agentmemory/agentmemory@latest`
 
+#### Skills over MCP
+
+Clients that support Skills over MCP can discover all 18 bundled skills over personal [stdio](#standard-mcp-block) or [Streamable HTTP](#mcp-over-streamable-http). Try [saving a decision in Claude Code and recalling it in OpenCode](packages/mcp/README.md#skills-over-mcp) without installing skills separately.
+
+`skills/list` lists workflows. [`tools/list`](#mcp-server) shows which tools the connection offers. Loading a skill grants no additional permissions. Automatic capture still requires a native integration or hooks.
+
 #### Native skills via `npx skills add`
 
-The repository includes 18 skills. Install them once per host. Skip the separate install when a plugin already supplies them or you used the Hermes, OpenClaw, Pi or Oh My Pi connector. To choose a host and skills interactively, run the first command. The second targets one host directly.
+Skip this step if MCP or a plugin already supplies the skills, or you used the Hermes, OpenClaw, Pi or Oh My Pi connector. Otherwise, install the skills once per host. The first command lets you choose a host and skills interactively. The second targets one host directly.
 
 ```bash
 npx skills add rohitg00/agentmemory
@@ -765,20 +843,20 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Cline / Roo Code** | MCP settings | Merge the `agentmemory` server entry. |
 | **Kilo Code** | `kilo.json` | Add `"agentmemory": {"type":"local","command":["npx","-y","@agentmemory/mcp"]}` under `mcp`. |
 | **Devin CLI (MCP + hooks)** | `~/.config/devin/config.json` | `agentmemory connect devin` merges the MCP entry; `--with-hooks` adds six native auto-capture hooks (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SessionEnd) with Devin's lowercase tool matchers. Verify with `devin mcp list` and `/hooks` inside devin. |
-| **Devin CLI (full plugin)** | `plugin/.devin-plugin/` | `devin plugins install ./plugin` from a checkout registers the bundled skills and the MCP server. Devin plugin hooks cannot fire `SessionStart`/`SessionEnd`, so pair it with `connect devin --with-hooks` for full session capture. |
+| **Devin CLI (full plugin)** | `plugin/.devin-plugin/` | With the daemon running, use `devin plugins install ./plugin` from the repository root. The plugin includes the skills and runs its bundled MCP bridge with Node.js, even before the matching npm release. For full session capture, see the hook setup above. |
 | **Devin (cloud)** | Settings → Connections → MCP servers | Run `npx -y @agentmemory/mcp@latest` with `AGENTMEMORY_URL` pointing at a reachable HTTPS [deployment](deploy/). For scoped access set `AGENTMEMORY_WORKSPACE_TOKEN` via Devin Secrets and verify `workspace_search`. A trusted client with full personal access can instead use `AGENTMEMORY_SECRET` and `AGENTMEMORY_FORCE_PROXY=1` to require a live daemon. |
 | **Grok Build TUI** | [Terminal plugin](docs/plugins/terminal.md#grok-build-tui) | Review the plugin before running `grok plugin install rohitg00/agentmemory#integrations/grok --trust`. For MCP alone, use `grok mcp add agentmemory -- npx -y @agentmemory/mcp`. |
 | **Kimi Code CLI** | [Kimi plugin](docs/plugins/terminal.md#kimi-code-cli) | Run `/plugins install https://github.com/rohitg00/agentmemory/tree/main` inside Kimi, then `/reload`. |
 | **Gemini CLI (legacy)** | `~/.gemini/settings.json` | `agentmemory connect gemini-cli`. For `agy` use `antigravity-cli`. |
 | **GitHub Copilot CLI (MCP only)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` merges `mcpServers.agentmemory`; Copilot picks it up on next launch or `/mcp`. |
 | **GitHub Copilot CLI (full plugin)** | Copilot plugin install | `copilot plugin install rohitg00/agentmemory:plugin` for the plugin from the GitHub subdir. |
-| **OpenClaw** | `~/.openclaw/openclaw.json` | `openclaw plugins install clawhub:agentmemory` installs the [ClawHub listing](https://clawhub.ai/rohitg00/plugins/agentmemory). Alternatively, `agentmemory connect openclaw` installs the bundled native plugin and skills, selects `plugins.slots.memory` and grants `hooks.allowConversationAccess`, without which capture is blocked. Add `--with-mcp` to the connector for the MCP tool set. See [`integrations/openclaw`](integrations/openclaw/). |
+| **OpenClaw** | `~/.openclaw/openclaw.json` | `agentmemory connect openclaw` installs the bundled plugin and skills, selects the memory slot and grants conversation access for capture. See the [OpenClaw guide](integrations/openclaw/) for ClawHub installation and optional MCP tools. |
 | **Codex CLI (MCP only)** | `~/.codex/config.toml` | TOML shape: `codex mcp add agentmemory -- npx -y @agentmemory/mcp`, or add `[mcp_servers.agentmemory]` manually. |
 | **Codex CLI (skills, official listing)** | [OpenAI plugin directory](https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972) | Skills only. Pair it with `agentmemory connect codex` for the MCP server. |
 | **Codex CLI (full plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory` then `codex plugin add agentmemory@agentmemory`. Registers MCP + 6 lifecycle hooks + 18 skills. Trust hooks and verify capture in your host; see [Codex setup and validation](docs/plugins/codex-local.md). |
-| **OpenCode (MCP only)** | `opencode.json` | Different shape: top-level `mcp` key, command as array: `{"mcp": {"agentmemory": {"type": "local", "command": ["npx", "-y", "@agentmemory/mcp"], "enabled": true}}}`. |
+| **OpenCode (MCP only)** | `opencode.json` | Run `opencode mcp add agentmemory -- npx -y @agentmemory/mcp`. OpenCode 2.6.5 stores the entry under `mcp.servers`. |
 | **OpenCode (full plugin)** | `plugin/opencode/` | 22 auto-capture hooks covering session lifecycle, messages, tools, errors. Project attribution is per-session, so one OpenCode process spanning several repositories files each session under its own project. Two slash commands (`/recall`, `/remember`). Copy `plugin/opencode/` into your OpenCode workspace and add the plugin entry to `opencode.json`. See [`plugin/opencode/README.md`](plugin/opencode/README.md) for the full hook table + gap analysis. |
-| **pi** | Active Pi agent directory, default `~/.pi/agent` | `agentmemory connect pi --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Or build `integrations/pi` and use `pi install ./integrations/pi`; after npm publication, `pi install npm:@agentmemory/pi`. Use one method and run `/reload`. See [setup and migration](integrations/pi/). |
+| **pi** | Active Pi agent directory, default `~/.pi/agent` | `agentmemory connect pi --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Alternatively, install the extension with `pi install npm:@agentmemory/pi` or build `integrations/pi` and run `pi install ./integrations/pi`. Use one method and run `/reload`. See [setup and migration](integrations/pi/). |
 | **Oh My Pi (OMP)** | Active OMP agent directory, default `~/.omp/agent/config.yml` | `agentmemory connect omp --with-mcp` installs native recall/capture, offline replay, 18 skills and the full MCP toolset. Restart OMP and run `/agentmemory-status`. See [setup, profiles and commands](integrations/omp/). |
 | **Hermes Agent** | `$HERMES_HOME/config.yaml`, default `~/.hermes/config.yaml` | `hermes plugins install agentmemory` installs the [Hermes catalog entry](https://hermes-agent.nousresearch.com/marketplace/agentmemory) at its reviewed commit. `agentmemory connect hermes` installs the native provider and skills. Configure its scoped credentials with `hermes memory setup`. Add `--with-mcp` for the wider tool surface. See [setup and scope](integrations/hermes/). |
 | **Qwen Code** | `~/.qwen/settings.json` | `agentmemory connect qwen` writes the standard `mcpServers` block. Configure the host’s hooks separately for automatic capture. |
@@ -789,8 +867,13 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Cline (CLI)** | `~/.cline/data/settings/cline_mcp_settings.json` | `agentmemory connect cline` writes the standard `mcpServers` block. Set `CLINE_MCP_SETTINGS_PATH` to use another settings file. VS Code extension users: paste the same block via Cline Settings → MCP Servers → Edit JSON. |
 | **Continue.dev** | `~/.continue/config.yaml` (preferred) or `config.json` (legacy) | `agentmemory connect continue` creates `config.yaml` from scratch when neither exists, or modifies existing `config.json`. **If you already have `config.yaml`** the adapter prints the exact block to paste under `mcpServers:`; it won't silently rewrite your yaml so your existing comments and anchors are preserved. Continue uses array form (not object) for `mcpServers`. |
 | **Zed** | `~/.config/zed/settings.json` | `agentmemory connect zed` writes under `context_servers` (Zed's key, NOT `mcpServers`). Remote MCP servers can be wired via `{"url": "..."}` instead. |
+| **T3 Code** | `~/.t3/userdata/settings.json` (`T3CODE_HOME` moves it) | `agentmemory connect t3code` adds agentmemory to the MCP servers that [T3 Code gives the agents it runs](https://t3.codes/docs/tools): Claude, Codex, Grok Build, OpenCode and ACP agents. Start a new thread to load it. For automatic capture, also run `agentmemory connect <agent>` for each agent you use there. Pi and Muse Code don't load T3 Code's servers yet, so connect Pi with `agentmemory connect pi`. |
 | **Droid (Factory.ai)** | `~/.factory/mcp.json` | `agentmemory connect droid` writes the standard `mcpServers` block. Project-scoped overrides go in `<repo>/.factory/mcp.json`. Pass `--with-hooks` for native auto-capture. |
 | **DeepSeek Harness** | `$DSH_HOME/cordis.patch.yml` | `agentmemory connect dsh` enables MCP tools. Add `--with-hooks` to load the native capture plugin bundled with AgentMemory. No separate plugin package is needed. [DSH](docs/dsh.md). |
+| **Muse Code** | `~/.config/muse/settings.json` (`XDG_CONFIG_HOME` moves it) | `agentmemory connect muse-code` adds the server under `mcp_servers` as `optional`, so a stopped AgentMemory never aborts a run, and creates the file with the `schema_version` Muse Code requires. It also makes an existing bridge entry optional. Run `/mcp` in a new session. For a remote server, add `env` to the entry yourself. |
+| **Lumo Code** | `~/.lumo/mcp.json` | `agentmemory connect lumo` adds the server under `mcpServers` and keeps a remote `agentmemory` server you added yourself, unless you pass `--force`. Run `lumo mcp` to check the connection. For a remote server, add `env` to the entry yourself. |
+| **Raycast AI and Raycast Agents** | Settings in each app | Add a stdio server that runs `npx -y @agentmemory/mcp`: **Install MCP Server** in Raycast, **Add Custom Connector** in Raycast Agents. See [Raycast setup](docs/plugins/raycast.md). |
+| **Perplexity Computer and CLI** | Custom remote connector | Perplexity reaches only an HTTPS server. Add your hosted AgentMemory as a connector with a bearer token, then import the [Perplexity plugin](integrations/perplexity/) for the `project-memory` skill. |
 | **Goose** | Settings → Extensions | Add a custom stdio extension that runs `npx -y @agentmemory/mcp`. |
 | **OpenHuman** | Manual REST integration | `connect openhuman` prints guidance. A host-side Memory implementation is required. |
 | **Aider** | n/a | Use the [authenticated REST examples](#validate-a-fresh-install-and-restart-persistence) to save and search memory from scripts. |
@@ -801,13 +884,14 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 <a id="workspaces"></a>
 ### Teams, cloud agents and scheduled bots
 
-A developer can save a decision privately, share a separate copy with a team, and let a bot read that team’s decisions without handing it the daemon secret. [Provision a workspace token](docs/workspaces.md#provision-a-client) for each client. These examples use features on `main`. [Build from source](#from-source) if your installed server or shim lacks workspace support.
+A developer can save a decision privately, share a separate copy with a team, and let a bot read that team’s decisions without handing it the daemon secret. [Provision a workspace token](docs/workspaces.md#provision-a-client) for each client. If your installed server or MCP shim lacks workspace support, upgrade both to the latest release.
 
 | Client | Connection | First check |
 | --- | --- | --- |
 | Cloud agent with Streamable HTTP | `/agentmemory/workspace/mcp` and its own bearer token | List tools, then call `workspace_search` in an authorized project. |
 | Local stdio agent | Set `AGENTMEMORY_URL` and `AGENTMEMORY_WORKSPACE_TOKEN` in its MCP process. | Check for `workspace_*` tools. This mode disables personal tools and local fallback. |
 | Bot or service in any language | `POST /agentmemory/workspace` with its own bearer token | Use `op: "search"` or [claim a scheduled job](docs/workspaces.md#scheduled-work-and-handoff). |
+| Convex app | The [Convex component](integrations/convex/) with its own bearer token | Run its `check` from an action. |
 
 For example, a client with read access to team `atlas` can call `workspace_search` with the following arguments.
 
@@ -824,6 +908,7 @@ Omit `team` to search the token owner’s private records. Keep `project` stable
 | Save and search from any language | [Authenticated REST with JSON](#validate-a-fresh-install-and-restart-persistence) |
 | Give an agent memory tools | [MCP server](#mcp-server) |
 | Grant a cloud agent or scheduled bot private or team access | [Scoped workspace credentials](docs/workspaces.md) |
+| Add memory to a Convex app | [Convex component](integrations/convex/) |
 | Call the local memory functions directly | [Python client examples](examples/python/) |
 | Register your own memory functions | [Python, Go and Rust workers](examples/workers/) |
 
@@ -1059,7 +1144,7 @@ The personal daemon registry contains 54 tools, 6 resources, and 3 prompts. A se
 
 ### 54 Tools
 
-The daemon advertises 48 tools by default. Set `AGENTMEMORY_SLOTS=true` on the daemon to include `memory_slot_*` tools in `AGENTMEMORY_TOOLS=all`. Select `AGENTMEMORY_TOOLS=core` for 9 essentials (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_lesson_recall`, `memory_reflect`). Restart the daemon and reconnect the host after changes.
+The daemon advertises 48 tools by default. To enable all 54 tools, including `memory_slot_*`, set `AGENTMEMORY_TOOLS=all` and `AGENTMEMORY_SLOTS=true` on the daemon. Select `AGENTMEMORY_TOOLS=core` for 9 essentials (`memory_save`, `memory_recall`, `memory_consolidate`, `memory_smart_search`, `memory_sessions`, `memory_diagnose`, `memory_lesson_save`, `memory_lesson_recall`, `memory_reflect`). Restart the daemon and reconnect the host after changes.
 
 <details>
 <summary>Base tools (14)</summary>
@@ -1129,7 +1214,7 @@ Slots hold editable, size-limited notes such as tool guidelines or user preferen
 
 ### 6 Resources · 3 Prompts · 18 Skills
 
-Resources and prompts are available through the daemon's Streamable HTTP transport and the bundled plugin bridge. The npm stdio shim described below advertises tools only.
+The daemon's Streamable HTTP transport and the bundled plugin bridge expose the resources and prompts below. The personal [stdio shim](#standalone-mcp) and HTTP endpoint serve the [full skill catalog](#skills-over-mcp). The table shows a few skill examples.
 
 | Type | Name | Description |
 |------|------|-------------|
@@ -1160,21 +1245,11 @@ npx -y @agentmemory/mcp                # shim package alias
 
 For most hosts, use the [standard MCP block](#standard-mcp-block). Set `AGENTMEMORY_FORCE_PROXY=1` in the shim environment to require a personal daemon. For [workspace mode](docs/workspaces.md#connect-an-mcp-client), supply only the workspace token and server origin. This mode always requires a server.
 
-OpenCode (`opencode.json`):
-```json
-{
-  "mcp": {
-    "agentmemory": {
-      "type": "local",
-      "command": ["npx", "-y", "@agentmemory/mcp"],
-      "enabled": true
-    }
-  },
-  "plugin": ["./plugins/agentmemory-capture.ts"]
-}
-```
+The shim reports HTTP errors from the liveness probe and failed `memory_recall` or `memory_smart_search` calls. It checks the connection again on the next call. For HTTP 401 or 403, check the server URL and secret in the MCP client, then restart the client. For an interrupted search, wait for the worker to reconnect and try again. Use `/agentmemory/livez` for process liveness. A busy dependency can make `/agentmemory/health` return 503 while the process is still running.
 
-Copy the plugin file from the repo:
+For OpenCode, register the server with `opencode mcp add agentmemory -- npx -y @agentmemory/mcp`.
+
+For automatic capture, [configure the OpenCode plugin](plugin/opencode/README.md) and copy its files from the repository.
 ```bash
 mkdir -p ~/.config/opencode/plugins ~/.config/opencode/commands
 cp plugin/opencode/agentmemory-capture.ts ~/.config/opencode/plugins/
@@ -1206,8 +1281,9 @@ For a host that reads a config file, the shape depends on the host. Most take a 
 
 `<secret>` is the value of `AGENTMEMORY_SECRET`, or the generated secret in `~/.agentmemory/secret`.
 
-- The path accepts `POST` and returns `405` for `GET` and `DELETE`. It serves the daemon's tools, resources and prompts. Its tool list respects `AGENTMEMORY_TOOLS` and the same slot gating as the daemon-backed stdio shim.
-- It accepts both protocol generations on the same path: the stateless requests of MCP revision `2026-07-28` (including `server/discover`), and the `initialize` handshake of revisions `2025-03-26` to `2025-11-25`. JSON-RPC batches are accepted only from `2025-03-26` clients, the one revision that allows them. The server keeps no MCP session, issues no session id and opens no server-to-client stream, so any worker can answer any request.
+- The path accepts `POST` and returns `405` for `GET` and `DELETE`. It serves the daemon's tools, resources, prompts and skills. Its tool list respects `AGENTMEMORY_TOOLS` and the same slot gating as the daemon-backed stdio shim.
+- It accepts stateless requests from MCP revision `2026-07-28` (including `server/discover`) and the `initialize` handshake from revisions `2025-03-26` to `2025-11-25`. The server keeps no MCP session, issues no session id and opens no server-to-client stream, so any worker can answer any request.
+- Only `2025-03-26` clients can send JSON-RPC batches. Send writes separately from `skills/list`, `skills/get`, `resources/list` and reads of `skill:` resources. The server rejects a mixed batch before any write runs so a large response cannot hide the write receipt.
 - It uses the bearer secret and the `Origin` check of the REST API. A browser-based client needs its origin in `VIEWER_ALLOWED_ORIGINS`; `agentmemory start` also adds those origins to the HTTP worker's CORS allowlist. In the Docker image, put the origin in both `VIEWER_ALLOWED_ORIGINS` and `REST_ALLOWED_ORIGINS`.
 - Keep the stdio shim for a host that supports only stdio, or that cannot send an `Authorization` header.
 
@@ -1266,6 +1342,10 @@ agentmemory sends session content to an LLM only after you select a provider wit
 | Claude subscription fallback | `AGENTMEMORY_ALLOW_AGENT_SDK=true` | Opt-in only. Spawns `@anthropic-ai/claude-agent-sdk` sessions; it used to cause unbounded Stop-hook recursion, so it is no longer the default. If an LLM provider key is also present and `AGENTMEMORY_LLM_PROVIDER` is unset, agentmemory does not pick either one and runs zero-LLM until you add `AGENTMEMORY_LLM_PROVIDER=<provider>` or `AGENTMEMORY_LLM_PROVIDER=agent-sdk`. A key claimed by `EMBEDDING_PROVIDER` does not count. |
 
 OpenRouter reasoning models can spend the whole `MAX_TOKENS` budget thinking and return a blank or cut-off answer. When that happens on OpenRouter, agentmemory retries once with `max(4096, 2 × MAX_TOKENS)` tokens, capped at 16384. The retry has to finish inside the same `AGENTMEMORY_LLM_TIMEOUT_MS` budget and at least 2 s before the caller's own timeout (compression, summary, reflection or consolidation), and is skipped when less than 1 s of that is left. A blank answer is not retried when another provider from `FALLBACK_PROVIDERS` comes next; that provider gets the time instead. The retry answer is used when it finished normally, or was cut off but is at least as long as the first one. Otherwise (blank, shorter and cut off, stopped for another reason such as a content filter, failed or out of time) the first partial answer is used, as before. The retry is billed like any other completion. Set `OPENROUTER_RETRY_INCOMPLETE=false` to turn it off, and `OPENROUTER_REASONING_EFFORT=low` (or `none`, `minimal`, `medium`, `high`, `xhigh`, `max`) to send OpenRouter's `reasoning.effort` so less of the budget goes to reasoning. Gemini does not get either.
+
+If your OpenRouter model returns the requested XML in `reasoning` or `reasoning_content` with blank `content`, set `OPENROUTER_INCLUDE_REASONING=true`. Regular answer text takes priority. AgentMemory checks standalone observations and session summaries after privacy filtering. Workflow summaries keep their own format and retry behavior. If the document fails validation, the next configured provider gets a chance. With no provider left, the normal correction step can retry without seeing the rejected draft.
+
+Truncated replies, refusals and free-form reasoning are ineligible for recovery. Set the option to `false` to ask OpenRouter to exclude reasoning, or leave it unset for the provider default. Gemini ignores this setting.
 
 ### Local models (Ollama / LM Studio / vLLM)
 
@@ -1346,7 +1426,7 @@ What gets tagged when `AGENT_ID` is set: `Session.agentId`, `RawObservation.agen
 
 Pass `agentId` in the JSON body for `/agentmemory/search` and `/agentmemory/smart-search`, or as a query parameter on the sessions, memories and observations lists. A caller can select another agent or use `*` to read across agents. On `/memories`, `includeOrphans=true` includes older untagged records. Use [workspace credentials](#workspaces) when clients need different permissions.
 
-Per-call override: `POST /agentmemory/session/start` and `POST /agentmemory/remember` accept an `agentId` in the request body that takes precedence over `AGENT_ID`. This is useful for runtimes routing many roles through one server process. The MCP `memory_save` tool exposes the same `agentId` field, the standalone stdio server forwards both `agentId` and `project`, and saved memories carry `agentId` into the search index, so agent-scoped search covers memories as well as observations.
+Per-call override: `POST /agentmemory/session/start`, `POST /agentmemory/observe` and `POST /agentmemory/remember` accept an `agentId` in the request body that takes precedence over `AGENT_ID`. This is useful for runtimes routing many roles through one server process. Capture hooks send the `AGENT_ID` of the machine they run on, so agents that share a remote server keep their own identity. The MCP `memory_save` tool exposes the same `agentId` field, the standalone stdio server forwards both `agentId` and `project`, and saved memories carry `agentId` into the search index, so agent-scoped search covers memories as well as observations.
 
 In shared mode, a call without an explicit agent or default `AGENT_ID` can use unscoped records. In isolated mode, search requires an explicit agent filter or a configured default.
 
@@ -1473,7 +1553,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/enrich` | File context + memories + bugs |
 | `GET` | `/agentmemory/profile` | Project profile |
 | `GET` | `/agentmemory/export` | Export selected personal collections with paging for large stores |
-| `POST` | `/agentmemory/import` | Import from JSON |
+| `POST` | `/agentmemory/import` | Import a versioned AgentMemory JSON export |
 | `POST` | `/agentmemory/graph/query` | Knowledge graph query |
 | `POST` | `/agentmemory/graph/reset` | Start an empty graph generation; retain observations and memories |
 | `POST` | `/agentmemory/graph/compact` | Trim oversized graph provenance |
@@ -1498,7 +1578,7 @@ Failed events are retried every `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 s) w
 
 If you move an HTTP server to HTTPS on a different port or use an SSH tunnel, the old queue stays on disk. Set `AGENTMEMORY_URL` to the **same server** at its new secure address. Run `agentmemory capture --from-url http://memory.example:3111` with the old address to inspect the queue. Add `--drain` to send pending records to the new address. The old URL only selects a local file. Never point a project’s queue at an unrelated server.
 
-When the server is down, does not answer in time or returns a 5xx, the hook appends the observation to a local spool file, `<data dir>/capture-spool/<host>-<port>.jsonl` (override the folder with `AGENTMEMORY_CAPTURE_SPOOL_DIR`). The file is private to your user (mode 600), secrets are redacted the same way the server redacts them, it holds at most `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (5 MiB) and drops entries older than `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168). When it is full, new entries are dropped and counted, and `/agentmemory/status` reports it. The hook still exits 0 within its time limit and adds no request when the server is healthy. The spool is sent at the next start and by the first hook that reaches the server again, in a background process so the agent does not wait. Event ids make this safe: an observation that did arrive before a timeout is not stored twice. `npx @agentmemory/agentmemory capture` shows the spool and the server inbox, `--drain` sends the spool now, and `GET /agentmemory/capture` returns the same as JSON. Set `AGENTMEMORY_CAPTURE_SPOOL=false` to turn the spool off.
+When the server is down, does not answer in time or returns a 5xx, the hook appends the observation to a local spool file, `<data dir>/capture-spool/<host>-<port>.jsonl` (override the folder with `AGENTMEMORY_CAPTURE_SPOOL_DIR`). The file is private to your user (mode 600), secrets are redacted the same way the server redacts them, it holds at most `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (5 MiB) and drops entries older than `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168). When it is full, new entries are dropped and counted, and `/agentmemory/status` reports it. The hook still exits 0 within its time limit and adds no request when the server is healthy. The spool is sent at the next start and by the first hook that reaches the server again, in a background process so the agent does not wait. Event ids make this safe: an observation that did arrive before a timeout is not stored twice. `npx -y @agentmemory/agentmemory@latest capture` shows the spool and the server inbox, `--drain` sends the spool now, and `GET /agentmemory/capture` returns the same as JSON. Set `AGENTMEMORY_CAPTURE_SPOOL=false` to turn the spool off.
 
 **Resetting the graph.** Call `POST /agentmemory/graph/reset` to start a new graph generation. The previous graph becomes inaccessible to graph queries, node lookups, statistics, and MCP reads; new imports and extraction populate the new generation. Existing observations and memories remain available. Old graph storage is retained.
 
@@ -1530,7 +1610,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 6,200+ tests
+npm test                  # 7,500+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

@@ -36,6 +36,25 @@ function setup() {
 describe("session tools across transports", () => {
   afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); resetHandleForTests(); });
 
+  it("shows only the current directory in commit lookups and session handoffs", async () => {
+    const { kv, handlers, headers } = setup();
+    const session = { id: "moved", project: "app", cwd: "/app/current", firstCwd: "/app/previous" };
+    const sha = "abc123def";
+    await kv.set("mem:sessions", session.id, session);
+    await kv.set("mem:commits", sha, { sha, sessionIds: [session.id] });
+
+    const lookup = await handlers.get("mcp::tools::call")!({ headers, body: { name: "memory_commit_lookup", arguments: { sha } } });
+    const [row] = readPage(lookup).sessions;
+    expect(row).toMatchObject({ id: session.id, cwd: session.cwd });
+    expect.soft(row).not.toHaveProperty("firstCwd");
+
+    const handoff = await handlers.get("mcp::prompts::get")!({ headers, body: { name: "session_handoff", arguments: { session_id: session.id } } });
+    const text = (handoff.body.messages as Array<{ content: { text: string } }>)[0].content.text;
+    expect(text).toContain(session.cwd);
+    expect(text).not.toContain("firstCwd");
+    expect(text).not.toContain(session.firstCwd);
+  });
+
   it("filters before limiting and shares the REST page and summary", async () => {
     const { kv, call, handlers, headers } = setup();
     for (const [id, project, startedAt] of [
@@ -67,13 +86,17 @@ describe("session tools across transports", () => {
     const { kv } = setup();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline fixture")));
     for (const [id, project, agentId] of [["a", "app", "one"], ["b", "app", "one"], ["c", "app", "two"], ["d", "other", "one"]]) {
-      await kv.set("mem:sessions", id, { id, project, agentId, startedAt: "2026-01-01" });
+      await kv.set("mem:sessions", id, { id, project, agentId, startedAt: "2026-01-01", cwd: "/app/src", firstCwd: "/app" });
     }
     await kv.set("mem:summaries", "b", { title: "Local summary" });
     const first = JSON.parse((await handleToolCall("memory_sessions", { project: "app", agentId: "one", limit: 1 }, kv)).content[0].text);
     expect(first.sessions).toEqual([expect.objectContaining({ id: "b", summary: { title: "Local summary" } })]);
     const second = JSON.parse((await handleToolCall("memory_sessions", { project: "app", agentId: "one", limit: 1, cursor: first.nextCursor }, kv)).content[0].text);
     expect(second.sessions.map((s: { id: string }) => s.id)).toEqual(["a"]);
+    for (const page of [first, second]) {
+      expect(page.sessions[0].cwd).toBe("/app/src");
+      expect(page.sessions[0]).not.toHaveProperty("firstCwd");
+    }
     expect(second.nextCursor).toBeNull();
   });
 

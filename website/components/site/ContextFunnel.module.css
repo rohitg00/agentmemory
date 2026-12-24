@@ -80,7 +80,7 @@
 
 .grid .included, .legend span:first-child::before,
 .results button[data-fits="true"]::before {
-  background: var(--accent);
+  background: radial-gradient(var(--accent-ink) .65px, transparent .9px) center / 3px 3px var(--accent);
   border: 1px solid var(--accent-strong);
 }
 
@@ -94,6 +94,25 @@
   outline: 2px solid var(--ink);
   outline-offset: 1px;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  :global(.js) .grid[data-scan="true"] :is(.included, .waiting) {
+    animation: match var(--dur-3) var(--ease-out) backwards;
+    animation-play-state: paused;
+  }
+
+  :global(.js) .grid[data-scan="true"][data-visible="true"] :is(.included, .waiting) {
+    animation-play-state: running;
+  }
+}
+
+@keyframes match {
+  from { transform: scale(.95); opacity: .45; }
+  32% { transform: scale(1.16); opacity: 1; }
+}
+
+.figure:has(:focus-visible) .grid span,
+.figure:has(:focus-visible) .results button { transition: none; }
 
 .legend { justify-content: center; gap: 4px 14px; font-size: var(--t-12); }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }

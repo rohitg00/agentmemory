@@ -262,3 +262,42 @@ describe("api::session::end with final", () => {
     expect(harness.trigger).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("listing every session", () => {
+  const sessions = (count: number) => Array.from({ length: count }, (_, i): [string, unknown] => [
+    `s${i}`, { id: `s${i}`, project: "p", cwd: "/p", startedAt: "2026-12-22T10:00:00.000Z", status: "completed", observationCount: 1 },
+  ]);
+  const summaryReads = (kv: ReturnType<typeof makeHarness>["kv"]) => kv.get.mock.calls.filter(([scope]) => scope === KV.summaries).length;
+
+  it("reads the summaries of a large list in one call", async () => {
+    const { functions, kv, store } = makeHarness(sessions(250));
+    store.get(KV.summaries)!.set("s7", { sessionId: "s7", title: "Fix the login form" });
+    const result = await functions.get("api::sessions")!({ headers: {}, query_params: {} }) as ApiResponse;
+    const rows = result.body.sessions as Session[];
+    expect(rows).toHaveLength(250);
+    expect(rows.find(({ id }) => id === "s7")!.title).toBe("Fix the login form");
+    expect(summaryReads(kv)).toBe(0);
+  });
+
+  it("falls back to single reads when the summaries do not fit one response", async () => {
+    const { functions, kv, store } = makeHarness(sessions(120));
+    const list = kv.list.getMockImplementation()!;
+    kv.list.mockImplementation(async (scope: string) => {
+      if (scope === KV.summaries) throw new Error("payload_too_large");
+      return list(scope);
+    });
+    store.get(KV.summaries)!.set("s7", { sessionId: "s7", title: "Fix the login form" });
+    const result = await functions.get("api::sessions")!({ headers: {}, query_params: {} }) as ApiResponse;
+    expect((result.body.sessions as Session[]).find(({ id }) => id === "s7")!.title).toBe("Fix the login form");
+    expect(summaryReads(kv)).toBe(120);
+  });
+});
+
+describe("POST /agentmemory/forget", () => {
+  it.each([[[]], ["obs_1"], [[""]], [[7]]])("rejects the observation list %j instead of deleting the whole session", async (observationIds) => {
+    const { functions, trigger } = makeHarness();
+    const result = await functions.get("api::forget")!({ headers: {}, body: { sessionId: "s1", observationIds } }) as ApiResponse;
+    expect(result.status_code).toBe(400);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+});

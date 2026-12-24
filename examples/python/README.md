@@ -1,10 +1,12 @@
 # Call AgentMemory from Python
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](../../docs/benchmarks/2026-12-15-retrieval.md) on HotpotQA and LoCoMo against archived peer runs.
+
 Use the Python iii SDK to call the running daemon's memory functions directly. If your process should also handle requests from other agents, see [registering Python, Go and Rust workers](../workers/).
 
 ## Run the examples
 
-Start a local daemon with `npx -y @agentmemory/agentmemory`. From a checkout of this repository in a separate terminal, install the matching Python SDK in a virtual environment and run the scripts.
+Start a local daemon with `npx -y @agentmemory/agentmemory@latest`. From a checkout of this repository in a separate terminal, install the matching Python SDK in a virtual environment and run the scripts.
 
 ```sh
 python -m pip install iii-sdk==0.25.1

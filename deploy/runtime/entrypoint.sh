@@ -70,7 +70,7 @@ if (!input.includes(marker)) throw new Error("Could not locate REST CORS allowli
 const origins = process.env.REST_ALLOWED_ORIGINS.split(",").map((origin) => origin.trim()).filter(Boolean);
 if (origins.length === 0 || origins.some((origin) => /[\u0000-\u001f\u007f]/.test(origin))) throw new Error("REST_ALLOWED_ORIGINS must contain comma-separated origins without control characters");
 input = input.replace(marker, `        allowed_origins:\n${origins.map((origin) => `          - ${JSON.stringify(origin)}`).join("\n")}`);
-const { parse, stringify } = require("/opt/agentmemory/node_modules/yaml");
+const { parse, parseDocument, stringify } = require("/opt/agentmemory/node_modules/yaml");
 const configPath = `${process.env.AGENTMEMORY_DATA_DIR}/config/iii-observability.yaml`;
 let entry;
 try {
@@ -102,15 +102,20 @@ fs.chownSync(observabilityDir, 1000, 1000);
 fs.chmodSync(observabilityDir, 0o700);
 fs.chownSync(tracesDir, 1000, 1000);
 fs.chmodSync(tracesDir, 0o700);
+const compose = parseDocument(input);
+if (compose.errors.length) throw compose.errors[0];
+// An empty Compose default would shadow a tokenizer set in the daemon's .env.
+if (!process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR) {
+  compose.deleteIn(["containers", "agentmemory", "environment", "AGENTMEMORY_EVIDENCE_TOKENIZER_DIR"]);
+}
 if (process.env.AGENTMEMORY_STATE_BACKEND === "redis") {
-  const compose = parse(input);
-  if (!compose.containers?.state?.config_override?.adapter) throw new Error("Could not locate state adapter config");
+  const adapter = ["containers", "state", "config_override", "adapter"];
+  if (!compose.hasIn(adapter)) throw new Error("Could not locate state adapter config");
   const redisUrl = process.env.AGENTMEMORY_REDIS_URL;
   if (!redisUrl || /[\u0000-\u001f\u007f]/.test(redisUrl)) throw new Error("AGENTMEMORY_REDIS_URL is required and must not contain control characters");
-  compose.containers.state.config_override.adapter = { name: "redis", config: { redis_url: redisUrl } };
-  input = stringify(compose);
+  compose.setIn(adapter, { name: "redis", config: { redis_url: redisUrl } });
 }
-fs.writeFileSync(target, input, { mode: 0o600 });
+fs.writeFileSync(target, compose.toString({ lineWidth: 0 }), { mode: 0o600 });
 NODE
 chown node:node "$DATA_DIR/config/iii-observability.yaml" "$WORKER_COMPOSE_FILE"
 

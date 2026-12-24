@@ -137,6 +137,7 @@ describe("capture cost benchmark", () => {
     expect(vectorCheckpointBeforeKill({ ...pending, hasVectorCheckpoint: false })).toBe(0);
     const allocated = { ...pending, buckets: 1 };
     expect(vectorCheckpointBeforeKill(allocated)).toBeNull();
+    expect(vectorCheckpointBeforeKill({ ...allocated, hasVectorCheckpoint: false })).toBe(0);
     expect(vectorCheckpointBeforeKill({ ...allocated, hasVectorCheckpoint: false, saving: true })).toBeNull();
     expect(vectorCheckpointBeforeKill({
       ...allocated, hasVectorCheckpoint: true, firstCheckpointPending: false, pendingChanges: 0,

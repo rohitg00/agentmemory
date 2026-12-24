@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { GRAPH_BUILD_BUDGET_MS } from "../src/functions/graph.js";
+import { upstreamTimeoutMs } from "../src/viewer/server.js";
 
 const viewer = readFileSync("src/viewer/index.html", "utf-8");
 
@@ -176,6 +179,21 @@ describe("viewer live event reducer", () => {
     expect(s.entities.session.a).toBeUndefined();
   });
 
+  it("takes a forgotten name off the screen, and keeps the LLM summary that only a list carries", () => {
+    const reduce = reducer();
+    const s = emptyStore();
+    const named = { id: "a", title: "call Ada", titleAt: "t", fallbackTitle: "Edited ada.ts", firstPrompt: "call Ada", firstPromptAt: "t", endedAt: "t" };
+    s.entities.session.a = { ...named, summary: { title: "Cart fixed" } };
+    reduce(s, "session.updated", { session: { id: "a", status: "active" } });
+    expect(s.entities.session.a).toEqual({ id: "a", status: "active", summary: { title: "Cart fixed" } });
+    // An agent can send a title at the start of the session, which is stored as its summary.
+    reduce(s, "session.updated", { session: { id: "a", status: "active", summary: "call Ada" } });
+    expect(s.entities.session.a).toEqual({ id: "a", status: "active", summary: { title: "Cart fixed" } });
+    s.entities.session.b = { ...named, id: "b", summary: "call Ada" };
+    reduce(s, "session.updated", { session: { id: "b", title: "add tests", titleAt: "t2" } });
+    expect(s.entities.session.b).toEqual({ id: "b", title: "add tests", titleAt: "t2" });
+  });
+
   it("takes counts, health and graph stats straight from the events", () => {
     const reduce = reducer();
     const s = emptyStore();
@@ -189,6 +207,113 @@ describe("viewer live event reducer", () => {
     expect(g).toMatchObject({ kind: "graph", source: "snapshot" });
     expect(s.graph).toEqual({ stats: { totalNodes: 3 }, updatedAt: "t", resetAt: null });
     expect(reduce(s, "unknown.thing", {})).toBeNull();
+  });
+});
+
+describe("viewer graph preview", () => {
+  function preview() {
+    const elements = {
+      "graph-overview": { innerHTML: "" },
+      "graph-summary": { innerHTML: "" },
+      "graph-type-filter": { innerHTML: "" },
+    };
+    const graph = { loaded: true, hidden: {} as Record<string, boolean>, rev: 0 };
+    const deps = [
+      "setGraphData", "mergeGraphRows", "graphNodeList", "graphEdgeList", "graphPreviewEdges",
+      "graphLocalDegrees", "graphDegree", "graphIsolatedCount", "graphNodeVisible", "graphTypeVisible", "graphNodeLabel",
+      "graphStats", "graphTotals", "graphTypeCounts", "graphTypeRank", "graphEdgeTypeCounts",
+      "graphLlmMode", "graphLlmNote", "truncate", "setViewHtml", "renderGraphOverview", "renderGraphToolbar",
+    ].map(extractFunction).join("\n");
+    const noop = () => "";
+    const f = runInNewContext(`
+      ${deps}
+      async ${extractFunction("fetchGraphDetail")}
+      ({ setGraphData, renderGraphOverview, renderGraphToolbar, fetchGraphDetail })
+    `, {
+      state: { graph }, store: {}, window: { matchMedia: () => ({ matches: false }) }, GRAPH_LLM_SETUP: "", GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
+      document: { querySelector: () => null, getElementById: (id: keyof typeof elements) => elements[id] },
+      api: async () => ({
+        node: { id: "c", type: "file" }, degree: 1, relationsTotalExact: true,
+        relations: [{ edgeId: "bc", type: "uses", direction: "in", neighbor: { id: "b" } }],
+      }),
+      esc: String, fmtNum: String, shapeSvg: noop, edgeSvg: noop, help: noop, cmdBlock: noop, curlPost: noop,
+      renderGraphDetail: noop, syncGraphSim: noop, centerGraphOn: noop, requestGraphDraw: noop, renderGraphSearchResults: noop,
+    });
+    return { ...f, graph, elements };
+  }
+
+  const nodes = [{ id: "b", type: "concept" }, { id: "a", type: "concept" }];
+  const edges = [{ id: "ab", type: "uses", sourceNodeId: "a", targetNodeId: "b" }];
+
+  it("counts links outside a ranked slice without claiming an index sample is ranked", () => {
+    const r = preview();
+    const page = { nodes, edges: [], degrees: { a: 23, b: 339 }, truncated: true, totalNodes: 19598, totalEdges: 43009 };
+    r.setGraphData({ ...page, fromSnapshot: true });
+    r.renderGraphOverview();
+    const overview = r.elements["graph-overview"];
+    expect(overview.innerHTML).toContain("Showing the 2 most connected of 19598 nodes");
+    expect(overview.innerHTML).toContain('<b>0</b><span>Unlinked');
+    expect(overview.innerHTML).not.toContain("graph-toggle-unlinked");
+    expect(overview.innerHTML).not.toContain("Sparse graph");
+    expect(overview.innerHTML).toContain(">339<");
+    expect(overview.innerHTML.indexOf(">339<")).toBeLessThan(overview.innerHTML.indexOf(">23<"));
+
+    r.setGraphData({ ...page, fromSnapshot: false, degrees: { b: 339 } });
+    r.renderGraphOverview();
+    expect(overview.innerHTML).not.toContain("most connected of");
+    expect(overview.innerHTML).toContain("No known links");
+    expect(overview.innerHTML).not.toContain("Sparse graph");
+  });
+
+  it("keeps visible nodes keyboard-selectable when the preview has no links", () => {
+    const r = preview();
+    r.setGraphData({ nodes: [...nodes, { id: "c", type: "file" }], edges: [] });
+    r.graph.hidden.file = true;
+    r.renderGraphOverview();
+    const html = r.elements["graph-overview"].innerHTML;
+    const buttons = [...html.matchAll(/<button [^>]*data-action="graph-select" data-node-id="([^"]+)"/g)];
+    expect(buttons.map((m) => m[1])).toEqual(["a", "b"]);
+    expect(html).not.toContain("Most connected");
+    expect(html).toContain("Sparse graph.");
+
+    r.setGraphData({ nodes: [...nodes, { id: "c", type: "file" }], edges: [], truncated: true, totalNodes: 500 });
+    r.renderGraphOverview();
+    expect(r.elements["graph-overview"].innerHTML).not.toContain("Sparse graph.");
+  });
+
+  it("lists only connected nodes until their types are hidden", () => {
+    const r = preview();
+    r.setGraphData({ nodes: [...nodes, { id: "c", type: "file" }], edges });
+    r.renderGraphOverview();
+    const overview = r.elements["graph-overview"];
+    expect(overview.innerHTML).toContain("Most connected in the preview");
+    expect(overview.innerHTML).not.toContain('data-node-id="c"');
+    r.graph.hidden.concept = true;
+    r.renderGraphOverview();
+    expect(overview.innerHTML).toContain('data-node-id="c"');
+    expect(overview.innerHTML).not.toContain("Most connected");
+  });
+
+  it("connects a search hit already on the canvas when its detail supplies the missing edge", async () => {
+    const r = preview();
+    r.setGraphData({ nodes: [...nodes, { id: "c", type: "file" }], edges, truncated: true,
+      totalNodes: 5000, totalEdges: 9000, degrees: { a: 1, b: 2 } });
+    await r.fetchGraphDetail("c");
+    expect(r.graph.degrees.c).toBe(1);
+    expect(r.graph.edgeMap.bc).toMatchObject({ sourceNodeId: "b", targetNodeId: "c" });
+    expect(r.elements["graph-summary"].innerHTML).toMatch(/3 of 5000 nodes.*2 of 9000 relations/);
+    expect(r.elements["graph-overview"].innerHTML).toContain("<b>0</b><span>Unlinked");
+  });
+
+  it("refreshes toolbar counts when opening a neighbor outside the preview", async () => {
+    const r = preview();
+    r.setGraphData({ nodes, edges, totalNodes: 3, totalEdges: 2 });
+    r.renderGraphToolbar();
+    const summary = r.elements["graph-summary"];
+    expect(summary.innerHTML).toMatch(/2 of 3 nodes.*1 of 2 relations/);
+    await r.fetchGraphDetail("c");
+    expect(summary.innerHTML).toMatch(/3 of 3 nodes.*2 of 2 relations/);
+    expect(r.elements["graph-type-filter"].innerHTML).toContain("Only file (1)");
   });
 });
 
@@ -313,16 +438,44 @@ describe("viewer navigation and shared components", () => {
     const rebuild = extractFunction("rebuildGraph");
     expect(rebuild).toMatch(/if \(graphRebuilding\) return;/);
     expect(rebuild).toMatch(/window\.confirm\(/);
-    expect(rebuild).toMatch(/result && result\.success/);
+    expect(rebuild).toMatch(/!result \|\| !result\.success/);
     expect(rebuild).toMatch(/finally \{\s*graphRebuilding = false;/);
-    expect(rebuild).toMatch(/New ones arrive on the SSE feed\./);
     expect(rebuild).not.toMatch(/loadGraph\(/);
+  });
+
+  it("Rebuild Graph follows the cursor to the end, also through calls that only read finished sessions", async () => {
+    const answers = [
+      { success: true, sessions: 3, batches: 1, nodes: 2, edges: 1, remainingSessions: 2, truncated: true, cursor: "s1", llmFailed: "busy" },
+      { success: true, sessions: 3, batches: 0, nodes: 0, edges: 0, remainingSessions: 1, busySessions: 1, truncated: true, cursor: "s2" },
+      { success: true, sessions: 3, batches: 1, nodes: 3, edges: 2, remainingSessions: 0, truncated: false },
+    ];
+    const sent: unknown[] = [];
+    const state = { graph: { rebuildResult: "" } };
+    const rebuild = new Function("state", "window", "apiPost", "renderGraphOverview", "renderGraphView",
+      `var graphRebuilding = false; async ${extractFunction("rebuildGraph")}; return rebuildGraph;`,
+    )(state, { confirm: () => true }, async (_path: string, body: unknown) => { sent.push(body); return answers.shift(); }, () => {}, () => {});
+    await rebuild();
+    expect(sent).toEqual([{ timeBudgetMs: 15000 }, { timeBudgetMs: 15000, cursor: "s1" }, { timeBudgetMs: 15000, cursor: "s2" }]);
+    expect(state.graph.rebuildResult).toContain("5 nodes and 3 relations");
+    expect(state.graph.rebuildResult).toContain("1 sessions were already being extracted. Build again later to check them.");
+    expect(state.graph.rebuildResult).toContain("Some LLM calls failed");
+  });
+
+  it("Rebuild Graph waits for a whole call and says when another build is running", async () => {
+    expect(upstreamTimeoutMs("/agentmemory/graph/build")).toBeGreaterThan(GRAPH_BUILD_BUDGET_MS + 60_000);
+    expect(upstreamTimeoutMs("/agentmemory/graph/query")).toBe(10_000);
+    const state = { graph: { rebuildResult: "" } };
+    const rebuild = new Function("state", "window", "apiPost", "renderGraphOverview", "renderGraphView",
+      `var graphRebuilding = false; async ${extractFunction("rebuildGraph")}; return rebuildGraph;`,
+    )(state, { confirm: () => true }, async () => ({ success: false, busy: true }), () => {}, () => {});
+    await rebuild();
+    expect(state.graph.rebuildResult).toContain("Another build is running");
   });
 
   it("the graph never builds itself: loading only reads, a rebuild is always a user click", () => {
     const loader = extractFunction("loadGraph");
     expect(loader).not.toMatch(/graph\/build/);
-    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT \}\)/);
+    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT, overview: true \}\)/);
   });
 
   it("graph.changed patches the loaded graph from the event payload and refetches only when it must", () => {

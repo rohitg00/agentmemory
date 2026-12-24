@@ -143,9 +143,8 @@ Reserve `--force` for replacing the agentmemory MCP entry after reviewing any
 custom settings.
 
 If the package moves, inspect `~/.codex/hooks.json` before reconnecting.
-Remove only the AgentMemory handlers pointing to the old `plugin/scripts/`
-path. The installer replaces handlers for the current path only, so stale
-commands can fail or capture an event twice.
+Reconnecting replaces the AgentMemory handlers of every install it can find, and of one that
+is gone if its folder was named `agentmemory`. Remove other old handlers yourself.
 
 After publishing the selected runtime and shim versions, run:
 

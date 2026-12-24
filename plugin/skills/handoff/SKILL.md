@@ -49,8 +49,8 @@ gets mistaken for this one. Never invent observations for an empty session.
    substitute a different project's session.
 3. Check the returned `summary`. Structured summaries can include `title`,
    `narrative`, `keyDecisions`, `filesModified` and `concepts`. Some sessions
-   have only a short string or no summary. Use `firstPrompt` when present
-   to identify the task, without inferring its outcome.
+   have only a short string or no summary. Use `title` or `firstPrompt` when
+   present to identify the task, without inferring its outcome.
 4. Surface a genuinely unresolved question first. Inspect later observations
    from the exact session before treating a question as open. If you have
    only partial recall, say which decisions you could not verify.

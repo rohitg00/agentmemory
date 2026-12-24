@@ -1,4 +1,4 @@
-import { readEnvFileValue, resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
+import { isLoopbackUrl, managedDaemonSecret, readClientFileSettings, readEnvFileValue, resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
 
 export { secretTransportAllowed };
 
@@ -28,26 +28,45 @@ export function hookSetting(
   return filled(env[name]);
 }
 
+// The machine the agent runs on knows its identity. A shared daemon only knows
+// its own.
+export function hookAgentId(): string | undefined {
+  return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
+
 export function contextInjectionEnabled(): boolean {
   const name = "AGENTMEMORY_INJECT_CONTEXT";
   return (process.env[name] ?? readEnvFileValue(name)) === "true";
 }
 
-export function resolveSettingSecret(url: string, env: NodeJS.ProcessEnv = process.env): string {
-  const secretEnv: NodeJS.ProcessEnv = { ...env };
-  const explicit = hookSetting("AGENTMEMORY_SECRET", env);
-  if (explicit === undefined) delete secretEnv["AGENTMEMORY_SECRET"];
-  else secretEnv["AGENTMEMORY_SECRET"] = explicit;
-  return resolveClientSecret(url, secretEnv);
+export function endpointSettings(env: NodeJS.ProcessEnv = process.env) {
+  const hostUrl = hookSetting("AGENTMEMORY_URL", env);
+  const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit"
+    ? undefined : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
+  const url = hostUrl || file?.url || DEFAULT_URL;
+  const fromFile = !hostUrl && !!file?.url;
+  const inheritedUrl = filled(env.AGENTMEMORY_URL);
+  const changed = inheritedUrl && inheritedUrl.replace(/\/+$/, "") !== url.replace(/\/+$/, "");
+  const secret = changed && !(`${OPTION_PREFIX}AGENTMEMORY_SECRET` in env)
+    ? undefined : hookSetting("AGENTMEMORY_SECRET", env);
+  return {
+    url,
+    fromFile,
+    resolveSecret: () => {
+      // Changing the destination in a file cannot redirect the host's credentials.
+      if (fromFile && new URL(url).href.replace(/\/+$/, "") !== DEFAULT_URL) {
+        if (!isLoopbackUrl(url) || !secretTransportAllowed(url)) return "";
+        return file.secret || managedDaemonSecret(url);
+      }
+      return resolveClientSecret(url, { ...env, AGENTMEMORY_SECRET: secret }, file);
+    },
+  };
 }
 
 export function resolveHookEndpoint(env: NodeJS.ProcessEnv = process.env): HookEndpoint {
-  const url =
-    hookSetting("AGENTMEMORY_URL", env) ||
-    filled(readEnvFileValue("AGENTMEMORY_URL"))?.trim() ||
-    DEFAULT_URL;
+  const { url, resolveSecret } = endpointSettings(env);
   const blocked = !secretTransportAllowed(url);
-  return { url, secret: blocked ? "" : resolveSettingSecret(url, env), blocked };
+  return { url, secret: blocked ? "" : resolveSecret(), blocked };
 }
 
 let blockedNoticeShown = false;
@@ -61,6 +80,16 @@ export function reportBlockedTransport(endpoint: HookEndpoint): boolean {
     );
   }
   return true;
+}
+
+let rejectedLoginNoticeShown = false;
+
+export function reportRejectedLogin(status: number): void {
+  if (rejectedLoginNoticeShown || (status !== 401 && status !== 403)) return;
+  rejectedLoginNoticeShown = true;
+  process.stderr.write(
+    `[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`,
+  );
 }
 
 export function hookAuthHeaders(endpoint: HookEndpoint): Record<string, string> {

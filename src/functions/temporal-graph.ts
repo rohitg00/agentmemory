@@ -21,6 +21,7 @@ import {
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
+import { answerText } from "../prompts/xml.js";
 
 const TEMPORAL_EXTRACTION_SYSTEM = `You are a temporal knowledge extraction engine. Given observations, extract entities AND their temporal relationships with full context metadata.
 
@@ -57,9 +58,10 @@ Rules:
 - Weight relationships by directness: 1.0 = explicit statement, 0.5 = inferred, 0.1 = speculative`;
 
 function parseTemporalGraphXml(
-  xml: string,
+  response: string,
   observationIds: string[],
 ): { nodes: GraphNode[]; edges: GraphEdge[]; rejected: RejectedEntityCounts } {
+  const xml = answerText(response, "temporal_graph");
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const rejected: RejectedEntityCounts = {};

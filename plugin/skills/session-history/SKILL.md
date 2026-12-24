@@ -30,9 +30,9 @@ real answer, never a cue to invent past work.
    `nextCursor`. State when the displayed history is a partial page. Present in
    reverse chronological order: session id (first 8), project, start
    time, status.
-3. Use `observationCount` as the recorded count. Each session can include
-   `firstPrompt` and an optional `summary`. A structured summary can carry
-   `title`, `keyDecisions` and `filesModified`. Handle missing summaries.
+3. Use `observationCount` as the recorded count. Each session can include a
+   `title`, `firstPrompt` and an optional `summary`. A structured summary can
+   carry `title`, `keyDecisions` and `filesModified`. Handle missing summaries.
 4. For highlights, prefer `GET /agentmemory/observations?sessionId=<id>`
    with authorized personal REST access. Use the full session ID, keep any
    requested `agentId` filter and encode all query values.

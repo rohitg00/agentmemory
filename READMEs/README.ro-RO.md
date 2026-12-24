@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 de instrumente MCP" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 hook-uri automate" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 baze de date externe" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="6,200+ teste trecute" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="7,500+ teste trecute" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -24,6 +24,11 @@
     Memorie persistentă între sesiuni și agenți de programare.
   </strong><br/>
   Memorie persistentă pentru Claude Code, GitHub Copilot CLI, Cursor, Gemini CLI, Codex CLI, Hermes, OpenClaw, pi, Oh My Pi, DeepSeek Harness, OpenCode și orice client MCP.
+</p>
+
+<p align="center">
+  <a href="../docs/benchmarks/2026-12-15-retrieval.md"><strong>AgentMemory a ocupat primul loc în toate cele șase comparații de regăsire a informațiilor pe HotpotQA și LoCoMo cu rezultate locale arhivate.</strong></a><br/>
+  <sub dir="ltr">AgentMemory 0.9.37 (6b6f8a00) · HotpotQA 175/200 · LoCoMo 978/1,531 · 400 tokens · 2026-12-15</sub>
 </p>
 
 <p align="center">
@@ -451,7 +456,7 @@ Comanda actualizează mediul local și poate modifica dependențele JavaScript d
 ### Claude Code (un singur bloc, lipește-l)
 
 ```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory@agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
 ```
 
 #### Claude Code fără instalarea plugin-ului (cale MCP independentă)
@@ -1220,7 +1225,7 @@ Lista completă a endpoint-urilor: [Referința REST generată](../plugin/skills/
 
 Evenimentele care eșuează sunt reîncercate la fiecare `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 s), cu backoff dublat, până la `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5). Evenimentele care încă eșuează rămân în inbox ca dead letters, sunt listate pe `/agentmemory/status` și pe pagina Health a vizualizatorului, și pot fi reîncercate cu `POST /agentmemory/capture/retry` (`{"eventId": "..."}` sau `{"all": true}`). ID-urile evenimentelor acceptate sunt reținute timp de `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 de ore, cel mult `AGENTMEMORY_CAPTURE_EVENTS_MAX` id-uri), astfel încât un hook reluat după un timeout sau o repornire este stocat o singură dată, în timp ce două apeluri de instrument separate, cu propriile lor id-uri de host, sunt stocate de două ori, chiar dacă conținutul lor este identic. Când o observație este ștearsă (forget, ștergerea sesiunii, eviction, uitare automată sau un import care înlocuiește magazinul), evenimentul ei este marcat ca șters înainte ca observația să fie eliminată, astfel încât o reluare a acelui eveniment în aceeași fereastră este tratată ca un duplicat și nu stochează nimic. State store-ul scrie pe disc la fiecare 2 secunde, așa că un eveniment confirmat poate fi încă doar în memorie, pentru o clipă. Pentru a acoperi acest lucru, fiecare răspuns `2xx` poartă și `bootId`-ul serverului (nou la fiecare pornire), `acceptedAt` și `durableAfterMs` (intervalul de salvare plus 1.5 s pe magazinul de fișiere, 1.5 s pe redis, unde persistența este setarea operatorului). Hook-urile păstrează evenimentul în coada locală (spool), până trece acea fereastră, și îl șterg la un apel ulterior, fără o altă cerere. Dacă `bootId`-ul s-a schimbat până atunci, serverul a repornit, așa că hook-ul trimite din nou evenimentul, cu același `eventId`; un eveniment care a ajuns deja pe disc nu este stocat de două ori. Serverul trimite el însuși astfel de evenimente, la pornire și la fiecare interval de reîncercare, așa că o repornire nu pierde nimic, chiar dacă niciun hook nu mai rulează după aceea. Hook-urile mai vechi ignoră câmpurile suplimentare, iar hook-urile noi, în fața unui server mai vechi, elimină evenimentul la `2xx`, ca înainte.
 
-Când serverul este căzut, nu răspunde la timp sau returnează un 5xx, hook-ul adaugă observația într-un fișier local de coadă (spool), `<data dir>/capture-spool/<host>-<port>.jsonl` (suprascrie directorul cu `AGENTMEMORY_CAPTURE_SPOOL_DIR`). Fișierul este privat pentru utilizatorul tău (mod 600), secretele sunt redactate la fel cum le redactează serverul, ține cel mult `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (5 MiB) și elimină intrările mai vechi de `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168). Când este plin, intrările noi sunt eliminate și contorizate, iar `/agentmemory/status` raportează asta. Hook-ul tot iese cu 0, în limita sa de timp, și nu adaugă nicio cerere, când serverul este sănătos. Coada este trimisă la următoarea pornire și de către primul hook care ajunge din nou la server, într-un proces de fundal, astfel încât agentul nu așteaptă. ID-urile de eveniment fac acest lucru sigur: o observație care a ajuns deja înainte de un timeout nu este stocată de două ori. `npx @agentmemory/agentmemory capture` arată coada și inbox-ul serverului, `--drain` trimite coada acum, iar `GET /agentmemory/capture` returnează aceleași date, ca JSON. Setează `AGENTMEMORY_CAPTURE_SPOOL=false` pentru a dezactiva coada.
+Când serverul este căzut, nu răspunde la timp sau returnează un 5xx, hook-ul adaugă observația într-un fișier local de coadă (spool), `<data dir>/capture-spool/<host>-<port>.jsonl` (suprascrie directorul cu `AGENTMEMORY_CAPTURE_SPOOL_DIR`). Fișierul este privat pentru utilizatorul tău (mod 600), secretele sunt redactate la fel cum le redactează serverul, ține cel mult `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (5 MiB) și elimină intrările mai vechi de `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168). Când este plin, intrările noi sunt eliminate și contorizate, iar `/agentmemory/status` raportează asta. Hook-ul tot iese cu 0, în limita sa de timp, și nu adaugă nicio cerere, când serverul este sănătos. Coada este trimisă la următoarea pornire și de către primul hook care ajunge din nou la server, într-un proces de fundal, astfel încât agentul nu așteaptă. ID-urile de eveniment fac acest lucru sigur: o observație care a ajuns deja înainte de un timeout nu este stocată de două ori. `npx -y @agentmemory/agentmemory@latest capture` arată coada și inbox-ul serverului, `--drain` trimite coada acum, iar `GET /agentmemory/capture` returnează aceleași date, ca JSON. Setează `AGENTMEMORY_CAPTURE_SPOOL=false` pentru a dezactiva coada.
 
 **Compactarea provenienței grafului.** Compactarea provenienței vechi este amânată la pornire deoarece citește scope-urile vechi în întregime. `/agentmemory/status` raportează `deferred`, sau `off` cu `AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false`. Rulează compactarea manuală de mai jos în timpul mentenanței. Migrarea indexului de căutare este separată: folosește `agentmemory graph-index migrate --allow-legacy-scan` conform [ghidului de mentenanță](../docs/reliability/graph-index-migration.md).
 
@@ -1244,7 +1249,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 6,200+ tests
+npm test                  # 7,500+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

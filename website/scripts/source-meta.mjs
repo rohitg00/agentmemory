@@ -9,6 +9,11 @@ export function sourceMeta({ version, facts }) {
   return meta;
 }
 
+export function releaseAnchor(text, version) {
+  const heading = text.split("\n").find(line => line.startsWith(`## [${version}]`));
+  return heading?.slice(3).trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, "").replaceAll(" ", "-");
+}
+
 export function parseChangelog(text) {
   const releases = [];
   const re = /^## \[(\d+\.\d+\.\d+)\][^\n]*?(\d{4}-\d{2}-\d{2})?\s*$/gm;

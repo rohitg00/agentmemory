@@ -57,6 +57,18 @@ describe("paired retrieval comparison", () => {
       .toMatchObject({ scored: 470, unscorable: 30, baseline: 417, candidate: 452, gains: 38, regressions: 3 });
   });
 
+  it("detects swapped gold sources even when both runs have the same partial recall", () => {
+    const left = fixture();
+    const right = fixture();
+    right.evidence[0].returned.reverse();
+    const a = left.save();
+    const b = right.save();
+    const result = compareRuns(a, "local", b, "local", "recall-all", 1);
+    expect(result.totals.neither).toBe(1);
+    expect(result.lostSources).toEqual([{ id: "q", type: "multi" }]);
+    expect(compareRuns(a, "local", b, "local").lostSources).toEqual([]);
+  });
+
   it("validates the recorded depth before measuring shorter prefixes and their strict ceiling", () => {
     const a = fixture();
     const path = a.save();

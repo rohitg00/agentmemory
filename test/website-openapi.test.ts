@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { buildOpenApi, renderOpenApi } from "../scripts/openapi.js";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
@@ -29,12 +29,18 @@ function operations(spec: Spec): Array<[string, string, Operation]> {
 }
 
 describe("website OpenAPI description", () => {
+  let rendered: string;
+  beforeAll(() => {
+    // Rendering parses the entire source tree and can exceed 5s on Windows CI.
+    rendered = renderOpenApi(root);
+  }, 30_000);
+
   it("matches the committed website/public/openapi.json (run npm run docs:sync)", () => {
-    expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(renderOpenApi(root));
+    expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
   it("has one operation for every registered HTTP route", () => {
-    const spec = JSON.parse(renderOpenApi(root)) as Spec;
+    const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));
     const documented = operations(spec).map(([method, path]) => `${method.toUpperCase()} ${path}`).sort();
     const expected = routes.map((r) => `${r.method} ${r.path.replace(/:([A-Za-z0-9_]+)/g, "{$1}")}`).sort();
@@ -45,7 +51,7 @@ describe("website OpenAPI description", () => {
   });
 
   it("documents fields, statuses and auth from the handler source", () => {
-    const spec = JSON.parse(renderOpenApi(root)) as Spec;
+    const spec = JSON.parse(rendered) as Spec;
     const remember = spec.paths["/agentmemory/remember"].post;
     expect(remember.requestBody?.content["application/json"].schema.properties.content).toEqual({ type: "string" });
     expect(Object.keys(remember.responses)).toEqual(expect.arrayContaining(["201", "400", "401", "403", "415"]));
@@ -59,6 +65,13 @@ describe("website OpenAPI description", () => {
       ttlDays: { type: ["number", "string"] },
     });
     expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.required).toEqual(["query"]);
+    expect(spec.paths["/agentmemory/routines"].post.requestBody).toMatchObject({
+      required: true,
+      content: { "application/json": { schema: {
+        required: ["name", "steps"],
+        properties: { name: { type: "string" }, steps: { type: "array" } },
+      } } },
+    });
     expect(Object.keys(spec.paths["/agentmemory/file-context"].post.requestBody?.content["application/json"].schema.properties ?? {})).toEqual(["files", "project", "sessionId"]);
     const context = spec.paths["/agentmemory/context"].post.requestBody?.content["application/json"].schema;
     expect(context?.required).toEqual(["project", "sessionId"]);
