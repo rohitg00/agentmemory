@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.mjs";
+import { captureObservation, isDrainChild, runDrainChild, stripPrivateData, withEventId } from "./_capture.mjs";
 //#region src/secret-store.ts
 function unquote(value) {
 	const quote = value[0];
@@ -163,6 +163,7 @@ async function main() {
 	const project = resolveProject(cwd);
 	const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : void 0;
 	if (enabled && !bound) return;
+	const prompt = data.prompt ?? data.userPrompt;
 	const body = {
 		hookType: "prompt_submit",
 		sessionId,
@@ -171,7 +172,7 @@ async function main() {
 		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 		data: {
 			...bound ? { turn_id: bound.turn.turnId } : {},
-			prompt: data.prompt ?? data.userPrompt
+			prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt
 		}
 	};
 	captureObservation(bound ? {

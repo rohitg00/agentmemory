@@ -2,7 +2,7 @@
 import { codexHookEnabled } from "./_endpoint.js";
 import { codexEvent } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
-import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
+import { stripPrivateData, captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -38,13 +38,14 @@ async function main() {
   const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : undefined;
   if (enabled && !bound) return;
 
+  const prompt = data.prompt ?? data.userPrompt;
   const body = {
     hookType: "prompt_submit",
     sessionId,
     project,
     cwd,
     timestamp: new Date().toISOString(),
-    data: { ...(bound ? { turn_id: bound.turn.turnId } : {}), prompt: data.prompt ?? data.userPrompt },
+    data: { ...(bound ? { turn_id: bound.turn.turnId } : {}), prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt },
   };
   void captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, data), OBSERVE_TIMEOUT_MS);
   setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();

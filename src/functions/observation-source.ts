@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { KV } from "../state/schema.js";
+import type { StateKV } from "../state/kv.js";
 import type { CompressedObservation, HookType, ObservationSource, RawObservation } from "../types.js";
 import { stripPrivateData } from "./privacy.js";
 
@@ -133,4 +136,52 @@ export function rawFromObservationSource(observation: CompressedObservation): Ra
     agentId: observation.agentId,
     origin: observation.origin,
   };
+}
+
+const PAGE_BYTES = 32 * 1024;
+export const TURN_TEXT_LIMIT = 16 * 1024 * 1024;
+type TurnRow = Pick<CompressedObservation, "id" | "sessionId" | "turnText">;
+
+function checksum(bytes: Buffer) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+// Each observation has a private scope. Never expose a manifest before all pages round-trip.
+export async function writeTurnText(kv: StateKV, row: TurnRow, text: string) {
+  const bytes = Buffer.from(stripPrivateData(text));
+  if (!bytes.length || bytes.length > TURN_TEXT_LIMIT) throw new Error("turn_text_too_large_or_empty");
+  const scope = KV.turnText(row.sessionId, row.id);
+  let count = 0;
+  for (let start = 0; start < bytes.length;) {
+    let end = Math.min(start + PAGE_BYTES, bytes.length);
+    while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
+    await kv.set(scope, String(count++), { text: bytes.toString("utf8", start, end) });
+    start = end;
+  }
+  row.turnText = { bytes: bytes.length, sha256: checksum(bytes), count };
+  return readTurnText(kv, row);
+}
+
+export async function readTurnText(kv: StateKV, row: TurnRow): Promise<string> {
+  const ref = row.turnText;
+  if (!ref) return "";
+  if (!Number.isSafeInteger(ref.count) || ref.count < 1 || ref.count > Math.ceil(TURN_TEXT_LIMIT / (PAGE_BYTES - 3))) {
+    throw new Error("Invalid turn text manifest");
+  }
+  const scope = KV.turnText(row.sessionId, row.id);
+  const parts: string[] = [];
+  for (let i = 0; i < ref.count; i += 8) {
+    const pages = await Promise.all(Array.from({ length: Math.min(8, ref.count - i) },
+      (_, j) => kv.get<{ text: string }>(scope, String(i + j))));
+    for (const page of pages) {
+      if (!page || typeof page.text !== "string" || Buffer.byteLength(page.text) > PAGE_BYTES) {
+        throw new Error("Missing or invalid turn text page");
+      }
+      parts.push(page.text);
+    }
+  }
+  const text = parts.join("");
+  const bytes = Buffer.from(text);
+  if (bytes.length !== ref.bytes || checksum(bytes) !== ref.sha256) throw new Error("Incomplete turn text");
+  return text;
 }

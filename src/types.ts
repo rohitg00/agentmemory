@@ -133,6 +133,7 @@ export interface CompressedObservation {
   importance: number;
   confidence?: number;
   source?: ObservationSource;
+  turnText?: { bytes: number; sha256: string; count: number };
   imageRef?: string;
   imageData?: string;
   imageDescription?: string;

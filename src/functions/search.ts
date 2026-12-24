@@ -1,4 +1,5 @@
 import type { IIIClient } from 'iii-sdk'
+import { readTurnText } from "./observation-source.js";
 import type { GraphObservationAuthorization } from "./graph-retrieval.js";
 import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import type { IndexPersistenceStatus } from "../state/index-persistence.js";
@@ -437,9 +438,22 @@ function getRebuildEmbedBatchSize(): number {
 // first; importers add. When no embedding provider is configured it skips
 // the vector enqueue entirely, so a keyless install never allocates embed
 // jobs it would immediately discard.
+async function indexRetained(idx: SearchIndex, kv: StateKV, obs: CompressedObservation) {
+  const lease = idx.watchRevision(obs.id)
+  try {
+    const text = await readTurnText(kv, obs)
+    if (!lease.isCurrent()) return false
+    idx.add(obs, "observation", undefined, text)
+    return true
+  } finally {
+    lease.release()
+  }
+}
+
 export async function indexRecords(
   observations: CompressedObservation[],
   memories: Memory[],
+  kv?: StateKV,
 ): Promise<number> {
   const idx = getSearchIndex()
   const vectorEnabled = Boolean(vectorIndex && currentEmbeddingProvider)
@@ -454,7 +468,9 @@ export async function indexRecords(
   }
   for (const obs of observations) {
     if (!obs.title || !obs.narrative) continue
-    idx.add(obs)
+    if (obs.turnText && kv) {
+      if (!await indexRetained(idx, kv, obs)) continue
+    } else idx.add(obs)
     if (vectorEnabled) revisions.set(obs, idx.watchRevision(obs.id))
     count++
   }
@@ -521,7 +537,7 @@ export async function reconcileIndex(kv: StateKV): Promise<number> {
   const { missing } = await findUnindexedObservations(kv)
   const stillMissing = missing.filter((obs) => !idx.has(obs.id))
   if (stillMissing.length === 0) return 0
-  return indexRecords(stillMissing, [])
+  return indexRecords(stillMissing, [], kv)
 }
 
 export async function rebuildIndex(kv: StateKV): Promise<number> {
@@ -569,7 +585,7 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
     )
     const chunkObs = results.flat()
     if (chunkObs.length > 0) {
-      indexed += await indexRecords(chunkObs, [])
+      indexed += await indexRecords(chunkObs, [], kv)
     }
   }
   if (failedSessions.length > 0) {
@@ -753,7 +769,14 @@ async function runKeywordRebuild(
     )
     for (const obs of results.flat()) {
       if (!obs.title || !obs.narrative) continue
-      idx.add(obs)
+      if (obs.turnText) {
+        try {
+          if (!await indexRetained(idx, kv, obs)) continue
+        } catch {
+          failedSessions.push(obs.sessionId)
+          continue
+        }
+      } else idx.add(obs)
       if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
       consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
       documents++
@@ -912,7 +935,9 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
         if (!observations) continue
         for (const obs of observations) {
           if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
-          idx.add(obs)
+          if (obs.turnText) {
+            if (!await indexRetained(idx, kv, obs)) continue
+          } else idx.add(obs)
           added++
         }
         keywordRetry.sessions.delete(chunk[i])

@@ -3,6 +3,8 @@ import { hasCjk, segmentCjk } from "./cjk-segmenter.js";
 
 export const KV = {
   sessions: "mem:sessions",
+  turnText: (session: string, id: string) =>
+    "mem:turn-text:" + createHash("sha256").update(JSON.stringify([session, id])).digest("hex"),
   observations: (sessionId: string) => `mem:obs:${sessionId}`,
   memories: "mem:memories",
   summaries: "mem:summaries",

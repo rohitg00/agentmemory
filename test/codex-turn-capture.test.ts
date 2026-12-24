@@ -1,4 +1,7 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { getSearchIndex, rebuildKeywordIndex } from "../src/functions/search.js";
+import { markCaptureEventDeleted } from "../src/capture/event-record.js";
+import { readTurnText } from "../src/functions/observation-source.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { registerObserveFunction, checkTurnCapacity } from "../src/functions/observe.js";
@@ -76,4 +79,69 @@ it("blocks startup before handlers are registered on unsafe limits, overfull or 
   vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "false");
   await checkTurnCapacity(state, 500);
   expect(state.count).toHaveBeenCalledTimes(3);
+});
+
+describe("retained turns", () => {
+  it("round trips UTF-8 and searches the middle of turns at each byte boundary", async () => {
+    const { send, kv } = setup();
+    vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");
+    await kv.set(KV.sessions, "s", { id: "s", project: "p", status: "active", observationCount: 0 });
+    const search = getSearchIndex();
+    search.clear();
+    const sizes = [3999, 4000, 4001, 16383, 16384, 16385, 8388607, 8388608, 8388609];
+    for (const size of sizes) {
+      const word = "centrewitness" + size;
+      const mid = " 한글😀 " + word + " ";
+      const prefix = size < 5000 ? "a ".repeat(900) : " ".repeat(size / 2);
+      const body = prefix + mid + " ".repeat(size - Buffer.byteLength(prefix + mid) - 1) + "!";
+      expect(Buffer.byteLength(body)).toBe(size);
+      const result = await send(String(size), "stop", body);
+      expect(result.state).toBe("completed");
+      const row = await kv.get<any>(KV.observations("s"), result.observationId);
+      expect(row.turnText?.bytes).toBe(size);
+      expect(await readTurnText(kv as never, row)).toBe(body);
+      expect(search.search(word).map(entry => entry.obsId)).toEqual([result.observationId]);
+    }
+    search.clear();
+    await rebuildKeywordIndex(kv as never);
+    expect(search.search("centrewitness8388609")).toHaveLength(1);
+    const target = (await kv.list<any>(KV.observations("s")))[0];
+    const scope = KV.turnText("s", target.id);
+    await markCaptureEventDeleted(Object.assign(kv, {
+      listKeys: async (name: string) => [...(kv.store.get(name)?.keys() ?? [])],
+    }) as never, target);
+    expect(await kv.list(scope)).toHaveLength(0);
+  }, 60000);
+
+  it("scrubs before chunking, retains partial writes for retry and publishes only complete turns", async () => {
+    const { send, kv, sdk } = setup();
+    vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");
+    const set = kv.set;
+    let fail = true;
+    kv.set = async (scope, key, value) => {
+      if (scope.startsWith("mem:turn-text:") && key === "1" && fail) {
+        fail = false;
+        throw new Error("interrupted");
+      }
+      return set(scope, key, value);
+    };
+    const body = " ".repeat(32763) + "한글😀 <private>secretfixture</private> recoveryfixture";
+    const result = await send("partial", "prompt_submit", body);
+    expect(result.state).toBe("retrying");
+    expect(await kv.list(KV.observations("s"))).toHaveLength(0);
+    await sdk.trigger("mem::capture-retry", { eventId: result.eventId });
+    const [row] = await kv.list<any>(KV.observations("s"));
+    expect(await readTurnText(kv as never, row)).toBe(body.replace("<private>secretfixture</private>", "[REDACTED]"));
+    const scope = KV.turnText("s", row.id);
+    await kv.set(scope, "1", "bad");
+    await expect(readTurnText(kv as never, row)).rejects.toThrow();
+  });
+
+  it("reports omissions above the retained input budget", async () => {
+    const { send, kv } = setup();
+    vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");
+    const result = await send("large", "stop", "x".repeat(16 * 1024 * 1024 + 1));
+    expect(result).toMatchObject({ status: "rejected", error: expect.stringContaining("turn_text_too_large") });
+    expect(await kv.list(KV.observations("s"))).toHaveLength(0);
+  }, 15000);
 });

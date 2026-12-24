@@ -17,6 +17,7 @@ import {
 } from "../capture/event-record.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex } from "./search.js";
+import { TURN_TEXT_LIMIT } from "./observation-source.js";
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
@@ -355,6 +356,14 @@ export function registerCaptureFunctions(
     }
     const clientEventId = turn?.eventId ?? (isValidEventId(input.eventId) ? input.eventId : undefined);
     const eventId = clientEventId ?? generateId("evs");
+    if (turn && getEnvVar("AGENTMEMORY_RETAIN_TURN_TEXT") === "true") {
+      const data = payload.data as Record<string, unknown>;
+      const value = turn.turn.role === "user" ? data.prompt ?? data.userPrompt : data.last_assistant_message;
+      if (typeof value === "string" && (Buffer.byteLength(value) > TURN_TEXT_LIMIT ||
+          Buffer.byteLength(JSON.stringify(payload)) > 24 * 1024 * 1024)) {
+        return { status: "rejected", eventId, error: "turn_text_too_large", retryable: false };
+      }
+    }
     const key = captureKey(payload.project, payload.sessionId, eventId);
     function duplicate(state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>): Promise<CaptureResult> {
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
@@ -375,7 +384,7 @@ export function registerCaptureFunctions(
         if (done) {
           const stored = await storedObservation(done);
           if (stored !== null) {
-            return duplicate("completed", done.observationId, stored ? () => restoreIndexEntries(stored).catch(() => {}) : undefined);
+            return duplicate("completed", done.observationId, stored ? () => restoreIndexEntries(stored, kv).catch(() => {}) : undefined);
           }
           storedObservationId = done.observationId;
           logger.warn("capture event was marked stored but its observation is missing, storing it again", {

@@ -20,7 +20,7 @@ import { safeAudit } from "./audit.js";
 import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { logger } from "../logger.js";
 import { saveImageToDisk } from "../utils/image-store.js";
-import { withoutObservationSource } from "./observation-source.js";
+import { readTurnText, writeTurnText, withoutObservationSource } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
 import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
@@ -143,11 +143,12 @@ async function indexCapture(obs: CompressedObservation): Promise<void> {
   );
 }
 
-export async function restoreIndexEntries(obs: CompressedObservation): Promise<void> {
+export async function restoreIndexEntries(obs: CompressedObservation, kv?: StateKV): Promise<void> {
   if (typeof obs.title !== "string" || !obs.sessionId) return;
   const search = getSearchIndex();
   if (!search.has(obs.id)) {
-    search.add(obs);
+    if (obs.turnText && kv) search.add(obs, "observation", undefined, await readTurnText(kv, obs));
+    else search.add(obs);
     scheduleIndexSave();
   }
   const vectors = getVectorIndex();
@@ -248,6 +249,19 @@ export function registerObserveFunction(
         ? undefined
         : scrubRecord(JSON.parse(serializedData), { scrubKeys: true });
 
+      let retained: string | undefined;
+      if (payload.codexTurn && getEnvVar("AGENTMEMORY_RETAIN_TURN_TEXT") === "true" && sanitizedRaw && typeof sanitizedRaw === "object") {
+        const data = sanitizedRaw as Record<string, unknown>;
+        const field = payload.hookType === "stop" ? "last_assistant_message" : "prompt";
+        const value = data[field];
+        if (typeof value !== "string" || !value) throw new Error("Missing Codex turn text");
+        retained = value;
+        if (value.length > 4000) {
+          data[field] = value.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "") + "…" +
+            value.slice(-1999).replace(/^[\uDC00-\uDFFF]/, "");
+          if (field === "last_assistant_message") data.last_assistant_message_bytes = Buffer.byteLength(value);
+        }
+      }
       let originChannel: Origin["channel"] = "agent";
       if (payload.hookType === "prompt_submit") originChannel = "user";
       else if (TOOL_HOOKS.has(payload.hookType)) originChannel = "tool";
@@ -329,7 +343,7 @@ export function registerObserveFunction(
         const stored = keyed ?? (durable ? existing.find((o) => o?.id === obsId) : undefined);
         if (stored) {
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
-          await restoreIndexEntries(stored);
+          await restoreIndexEntries(stored, kv);
           return { observationId: obsId, deduplicated: true, existing: true };
         }
         if (codexTurnsEnabled() && existing.length >= MAX_IMPORT_OBS_PER_SESSION) {
@@ -379,6 +393,7 @@ export function registerObserveFunction(
         const unbudgeted = buildSyntheticCompression(raw);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
         if (payload.codexTurn) synthetic.codexTurn = payload.codexTurn;
+        if (retained) retained = await writeTurnText(kv, synthetic, retained);
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
         try {
@@ -544,7 +559,8 @@ export function registerObserveFunction(
           });
         }
 
-        getSearchIndex().add(synthetic);
+        if (retained) getSearchIndex().add(synthetic, "observation", undefined, retained);
+        else getSearchIndex().add(synthetic);
         scheduleIndexSave();
         await indexCapture(synthetic);
         emitLiveEvent({

@@ -237,6 +237,22 @@ describe("packaged Stop hook reply capture", () => {
     expect(new Set(observes(daemon).map(r => r.body.eventId)).size).toBe(1);
     expect(storedReplies(daemon)).toHaveLength(1);
   }, 20000);
+  it("passes the scrubbed middle through the packaged opt-in hook", async () => {
+    vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "true");
+    vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");
+    try {
+      const daemon = await startDaemon();
+      const message = "a ".repeat(3000) + "<private>neverstorefixture</private> midreplyfixture " + "b ".repeat(3000);
+      await runHook(daemon.port, stop({ turn_id: "long", last_assistant_message: message }), {
+        AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true",
+      });
+      const sent = JSON.stringify(observes(daemon));
+      expect(sent).toContain("midreplyfixture");
+      expect(sent).not.toContain("neverstorefixture");
+      expect(storedReplies(daemon)[0]?.turnText?.bytes).toBeGreaterThan(4000);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("stores a delayed reply before an immediate finalization summarizes the session", async () => {
     vi.stubEnv("AGENTMEMORY_FINALIZE_IDLE_MS", "0");
     const llm = provider();

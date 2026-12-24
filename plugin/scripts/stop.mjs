@@ -196,7 +196,10 @@ async function main() {
 	const reply = data.last_assistant_message;
 	if (typeof reply === "string" && reply.trim()) {
 		const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-		const bounded = boundReply(reply);
+		const bounded = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT") ? {
+			text: stripPrivateData(reply),
+			bytes: void 0
+		} : boundReply(reply);
 		const body = {
 			hookType: "stop",
 			sessionId,

@@ -37,7 +37,13 @@ export async function markCaptureEventDeleted(
   if (!observation || !isCaptureKey(key)) return;
   const scope = captureEventScope(key);
   const existing = await kv.get<CompletedEvent>(scope, key);
-  if (existing?.state === "deleted") return;
+  // Replace, forget and eviction converge here. A repeated delete also resumes page cleanup.
+  const removePages = async () => {
+    if (!observation.sessionId || !observation.id.startsWith("obs_turn_")) return;
+    const scope = KV.turnText(observation.sessionId, observation.id);
+    for (const page of await kv.listKeys(scope)) await kv.delete(scope, page);
+  };
+  if (existing?.state === "deleted") return removePages();
   const now = new Date().toISOString();
   const marker: CompletedEvent = {
     key,
@@ -52,4 +58,5 @@ export async function markCaptureEventDeleted(
     deletedAt: now,
   };
   await kv.set(scope, key, marker);
+  await removePages();
 }

@@ -1,4 +1,5 @@
 import type { IIIClient } from "iii-sdk";
+import { readTurnText } from "./observation-source.js";
 import { readFileSync } from "node:fs";
 import { isManagedImagePath } from "../utils/image-store.js";
 import type { RawObservation, CompressedObservation, MemoryProvider, ObservationCompression, Session } from "../types.js";
@@ -63,8 +64,10 @@ export function compressionInFlight(kv: StateKV, sessionId: string, observationI
   return activeByStore.get(kv)?.has(JSON.stringify([sessionId, observationId])) ?? false;
 }
 
-function indexObservation(observation: CompressedObservation): void {
-  getSearchIndex().add(observation);
+async function indexObservation(kv: StateKV, observation: CompressedObservation) {
+  const text = observation.turnText ? await readTurnText(kv, observation) : undefined;
+  if (text) getSearchIndex().add(observation, "observation", undefined, text);
+  else getSearchIndex().add(observation);
   scheduleIndexSave();
 }
 
@@ -120,7 +123,7 @@ export function registerCompressFunction(
       await kv.set(KV.observations(sessionId), observationId, claimed);
       attempt.revisions.add(observationRevision(stored));
       attempt.revisions.add(observationRevision(claimed));
-      if ("title" in claimed) indexObservation(claimed);
+      if ("title" in claimed) await indexObservation(kv, claimed);
       return { raw, claimed, fallback, revision: observationRevision(claimed) };
     });
     if (!prepared) return { success: false, error: "observation_not_found", skipped: true, retryable: false };
@@ -212,7 +215,7 @@ export function registerCompressFunction(
         await kv.set(KV.observations(sessionId), observationId, bounded);
         attempt.resultRevision = observationRevision(bounded);
         attempt.revisions.add(attempt.resultRevision);
-        indexObservation(bounded);
+        await indexObservation(kv, bounded);
         return bounded;
       });
       if (!compressed) return { success: false, error: "observation_changed", skipped: true, retryable: false };

@@ -70,6 +70,9 @@ async function post(body: Record<string, unknown>, timeoutMs: number): Promise<{
     signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text().catch(() => "");
+  if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) {
+    process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
+  }
   const outcome = sendOutcome(res.status, text);
   let mark: SentMark | null = null;
   if (outcome === "delivered" || outcome === "duplicate") {
@@ -115,7 +118,11 @@ export async function captureObservation(body: ObserveBody, timeoutMs: number): 
   const eventId = body.eventId ?? deriveEventId(body.hookType, body.sessionId, null, body.data);
   const agentId = hookAgentId();
   const payload = { ...body, eventId, ...(agentId ? { agentId } : {}) } as unknown as Record<string, unknown>;
-  const queue = (reason: string): CaptureOutcome => appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+  const queue = (reason: string): CaptureOutcome => {
+    if (appendSpool(REST_URL, eventId, payload, reason).spooled) return "spooled";
+    if (eventId.startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn was not delivered or spooled.\n");
+    return "dropped";
+  };
   const deadline = Date.now() + timeoutMs;
   let result: Awaited<ReturnType<typeof post>>;
   try {
