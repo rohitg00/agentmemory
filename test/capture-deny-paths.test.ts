@@ -130,6 +130,15 @@ describe("isPathDenied", () => {
     expect(isPathDenied(project, "./src")).toBe(false);
   });
 
+  it("resolves relative entries from both ends of a link", () => {
+    mkdirSync(join(root, "shortcuts"), { recursive: true });
+    symlinkSync(join(scratch, "run"), join(root, "shortcuts", "demo"), "junction");
+    const session = join(root, "shortcuts", "demo");
+    expect(isPathDenied(session, "../../scratch")).toBe(true);
+    expect(isPathDenied(session, "../run")).toBe(true);
+    expect(isPathDenied(session, "../other")).toBe(false);
+  });
+
   it("reads a star in the session folder's own name literally", () => {
     expect(isPathDenied("/srv/work*/a", "../a")).toBe(true);
     expect(isPathDenied("/srv/work*/a", "../b")).toBe(false);

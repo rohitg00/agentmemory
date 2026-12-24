@@ -190,8 +190,9 @@ function folderRegExp(pattern) {
 function isPathDenied(path, patterns) {
 	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
 	if (list.length === 0) return false;
-	const forms = [path, physicalPath(path)].map(normalizePath);
-	return list.flatMap((pattern) => patternForms(pattern, path)).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
+	const folders = [...new Set([path, physicalPath(path)])];
+	const forms = folders.map(normalizePath);
+	return list.flatMap((pattern) => folders.flatMap((folder) => patternForms(pattern, folder))).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
 }
 function isCaptureDeniedHere(data, fallback) {
 	const name = "AGENTMEMORY_CAPTURE_DENY_PATHS";

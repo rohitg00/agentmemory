@@ -57,8 +57,10 @@ function folderRegExp(pattern: string): RegExp {
 export function isPathDenied(path: string, patterns: string | undefined): boolean {
   const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
   if (list.length === 0) return false;
-  const forms = [path, physicalPath(path)].map(normalizePath);
-  return list.flatMap((pattern) => patternForms(pattern, path)).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
+  const folders = [...new Set([path, physicalPath(path)])];
+  const forms = folders.map(normalizePath);
+  const denied = list.flatMap((pattern) => folders.flatMap((folder) => patternForms(pattern, folder)));
+  return denied.map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
 }
 
 // The cwd follows the agent's cd, so the folder the session started in decides when the host names it.
