@@ -23,7 +23,7 @@ import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
-import { sliceUtf16Safe } from "../utils/utf16.js";
+import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import {
   drainSpool,
   endpointSpoolDir,
@@ -330,7 +330,8 @@ export function registerCaptureFunctions(
   }
 
   async function capture(input: { payload: HookPayload; eventId?: string }): Promise<CaptureResult> {
-    const payload = input.payload;
+    const sessionId = safeSessionId(input.payload.sessionId);
+    const payload = sanitizeUtf16Deep({ ...input.payload, sessionId });
     const clientEventId = isValidEventId(input.eventId) ? input.eventId : undefined;
     const eventId = clientEventId ?? generateId("evs");
     const key = captureKey(payload.project, payload.sessionId, eventId);

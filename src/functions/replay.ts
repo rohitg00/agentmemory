@@ -23,7 +23,7 @@ import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
+import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { rawFromObservationSource } from "./observation-source.js";
@@ -324,8 +324,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       if (!data?.sessionId || typeof data.sessionId !== "string") {
         return { success: false, error: "sessionId is required" };
       }
-      const session = await kv.get<Session>(KV.sessions, data.sessionId);
-      const { observations, sourceRetention } = await loadObservations(kv, data.sessionId);
+      const sessionId = safeSessionId(data.sessionId);
+      const session = await kv.get<Session>(KV.sessions, sessionId);
+      const { observations, sourceRetention } = await loadObservations(kv, sessionId);
       const timeline = projectTimeline(observations);
       const result = { success: true as const, timeline, session, sourceRetention };
       return checkPayloadFrameSize(result, "this session is too large to replay in one response") ?? result;

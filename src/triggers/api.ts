@@ -54,6 +54,7 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
+import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../utils/utf16.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -837,12 +838,13 @@ export function registerApiTriggers(
     async (req: HttpRequest<Partial<HookPayload>>): Promise<Response> => {
       const body = req.body ?? {};
       const hookType = asNonEmptyString(body.hookType);
-      const sessionId = asNonEmptyString(body.sessionId);
+      const rawSessionId = asNonEmptyString(body.sessionId);
       const project = asNonEmptyString(body.project);
       const cwd = asNonEmptyString(body.cwd);
       const timestamp = asNonEmptyString(body.timestamp);
-      const agentId = asNonEmptyString(body.agentId)?.trim().slice(0, 128);
-      if (!hookType || !sessionId || !project || !cwd || !timestamp) {
+      const rawAgentId = asNonEmptyString(body.agentId);
+      const agentId = rawAgentId ? sliceUtf16Safe(toWellFormedUtf16(rawAgentId.trim()), 128) : undefined;
+      if (!hookType || !rawSessionId || !project || !cwd || !timestamp) {
         return {
           status_code: 400,
           body: {
@@ -852,6 +854,7 @@ export function registerApiTriggers(
           },
         };
       }
+      const sessionId = safeSessionId(rawSessionId);
       const eventId = body.eventId;
       if (eventId !== undefined && !isValidEventId(eventId)) {
         return {
@@ -862,7 +865,7 @@ export function registerApiTriggers(
           },
         };
       }
-      const payload: HookPayload = {
+      const payload: HookPayload = sanitizeUtf16Deep({
         hookType: hookType as HookPayload["hookType"],
         sessionId,
         project,
@@ -870,7 +873,7 @@ export function registerApiTriggers(
         timestamp,
         data: body.data,
         ...(agentId ? { agentId } : {}),
-      };
+      });
       const result = await sdk.trigger<unknown, CaptureResult>({
         function_id: "mem::capture",
         payload: { payload, eventId },
@@ -1241,10 +1244,10 @@ export function registerApiTriggers(
       req: HttpRequest<{ sessionId: string; project: string; cwd: string; agentId?: string; contextScope?: "default" }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const sessionId = asNonEmptyString(body.sessionId);
-      const project = asNonEmptyString(body.project);
-      const cwd = asNonEmptyString(body.cwd);
-      if (!sessionId || !project || !cwd) {
+      const rawSessionId = asNonEmptyString(body.sessionId);
+      const rawProject = asNonEmptyString(body.project);
+      const rawCwd = asNonEmptyString(body.cwd);
+      if (!rawSessionId || !rawProject || !rawCwd) {
         return {
           status_code: 400,
           body: {
@@ -1252,13 +1255,16 @@ export function registerApiTriggers(
           },
         };
       }
-      const title = typeof body.title === "string" ? givenTitle(stripPrivateData(body.title)) : undefined;
+      const sessionId = safeSessionId(rawSessionId);
+      const project = toWellFormedUtf16(rawProject);
+      const cwd = toWellFormedUtf16(rawCwd);
+      const title = typeof body.title === "string" ? givenTitle(stripPrivateData(toWellFormedUtf16(body.title))) : undefined;
       // allow session/start to override AGENT_ID from request body
       // (multi-agent runtimes that route many roles through one server
       // process). Falls back to the AGENT_ID env on the server.
       const requestAgentId =
         typeof body.agentId === "string" && body.agentId.trim().length > 0
-          ? body.agentId.trim().slice(0, 128)
+          ? sliceUtf16Safe(toWellFormedUtf16(body.agentId.trim()), 128)
           : undefined;
       const agentId = requestAgentId ?? getAgentId();
       const freshSession: Session = {
@@ -1329,13 +1335,14 @@ export function registerApiTriggers(
   sdk.registerFunction("api::session::end",
     async (req: HttpRequest<{ sessionId: string; final?: boolean }>): Promise<Response> => {
       const body = req.body as Record<string, unknown> | undefined;
-      const sessionId = asNonEmptyString(body?.sessionId);
-      if (!sessionId) {
+      const rawSessionId = asNonEmptyString(body?.sessionId);
+      if (!rawSessionId) {
         return {
           status_code: 400,
           body: { error: "sessionId is required and must be a non-empty string" },
         };
       }
+      const sessionId = safeSessionId(rawSessionId);
       if (body?.final === false && getFinalizeIdleMs() > 0) {
         const deferResult = await withKeyedLock(`obs:${sessionId}`, async () => {
           const session = await kv.get<Session>(KV.sessions, sessionId);
@@ -1447,7 +1454,8 @@ export function registerApiTriggers(
           body: { error: "sha is required and must be a non-empty string" },
         };
       }
-      const sessionId = asNonEmptyString(body.sessionId) ?? undefined;
+      const rawSessionId = asNonEmptyString(body.sessionId);
+      const sessionId = rawSessionId ? safeSessionId(rawSessionId) : undefined;
       const branch = asNonEmptyString(body.branch) ?? undefined;
       const repo = asNonEmptyString(body.repo) ?? undefined;
       const rawMessage = asNonEmptyString(body.message);
@@ -1678,9 +1686,10 @@ export function registerApiTriggers(
     async (req: HttpRequest): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const sessionId = asNonEmptyString(req.query_params?.["sessionId"]);
-      if (!sessionId)
+      const rawSessionId = asNonEmptyString(req.query_params?.["sessionId"]);
+      if (!rawSessionId)
         return { status_code: 400, body: { error: "sessionId required" } };
+      const sessionId = safeSessionId(rawSessionId);
       const observations = await kv.list<CompressedObservation>(
         KV.observations(sessionId),
       );

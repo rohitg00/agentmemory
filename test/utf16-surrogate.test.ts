@@ -2,13 +2,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CompressedObservation, Crystal, HookPayload } from "../src/types.js";
+import type { CompressedObservation, Crystal, HookPayload, Session } from "../src/types.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { projectTimeline } from "../src/replay/timeline.js";
 import { KV, fingerprintId } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+
+vi.mock("iii-sdk", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("iii-sdk")>();
+  return {
+    ...actual,
+    TriggerAction: {
+      ...actual.TriggerAction,
+      Void: vi.fn(() => ({ type: "void" })),
+    },
+  };
+});
+
+import { registerApiTriggers } from "../src/triggers/api.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -119,6 +132,26 @@ describe("utf16 helpers", () => {
     expect(hasLoneSurrogate(idB)).toBe(false);
     expect(new Set([valid, idA, idB]).size).toBe(3);
     expect(safeSessionId(malformedA)).toBe(idA);
+  });
+
+  it("retains next suffix per repaired base key across thousands of colliding entries", () => {
+    const input: Record<string, number> = {
+      ["\uFFFD\uFFFD"]: -1,
+      ["\uFFFD\uFFFD_2"]: -2,
+    };
+    const collidingCount = 2000;
+    for (let i = 0; i < collidingCount; i++) {
+      const key = String.fromCharCode(0xD800 + (i % 1024), 0xD800 + Math.floor(i / 1024));
+      input[key] = i;
+    }
+
+    const sanitized = sanitizeUtf16Deep(input);
+    assertWellFormedDeep(sanitized);
+    expect(Object.keys(sanitized)).toHaveLength(collidingCount + 2);
+    expect(sanitized["\uFFFD\uFFFD"]).toBe(-1);
+    expect(sanitized["\uFFFD\uFFFD_2"]).toBe(-2);
+    expect(sanitized["\uFFFD\uFFFD_3"]).toBe(0);
+    expect(sanitized[`\uFFFD\uFFFD_${collidingCount + 2}`]).toBe(collidingCount - 1);
   });
 });
 
@@ -430,6 +463,80 @@ describe("replay, observe, and timeline surrogate safety", () => {
     expect(searchIndex.search("uniquetwo")).toMatchObject([
       { obsId: obsReplacement[0].id, sessionId: resReplacement.sessionIds[0] },
     ]);
+  });
+
+  it("completes implicit sessions created with malformed session IDs via api::session::end", async () => {
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async (
+        bucket: string,
+        key: string,
+        ops: Array<{ type: "set" | "remove"; path: string; value?: unknown }>,
+      ) => {
+        const values = store.get(bucket) ?? new Map<string, unknown>();
+        store.set(bucket, values);
+        const existing = values.get(key);
+        const next =
+          existing && typeof existing === "object"
+            ? { ...(existing as Record<string, unknown>) }
+            : {};
+        for (const op of ops) {
+          if (op.type === "remove") delete next[op.path];
+          else next[op.path] = op.value;
+        }
+        values.set(key, next);
+        return next;
+      },
+      delete: vi.fn(),
+    };
+
+    const functions = new Map<string, Function>();
+    const sdk = {
+      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
+      registerTrigger: vi.fn(),
+      trigger: vi.fn(async () => ({})),
+    };
+    registerObserveFunction(sdk as never, kv as never);
+    registerApiTriggers(sdk as never, kv as never);
+
+    const rawSessionId = "run\uD800";
+    const expectedSessionId = safeSessionId(rawSessionId);
+
+    const observeHandler = functions.get("mem::observe")!;
+    await observeHandler({
+      hookType: "prompt_submit",
+      sessionId: rawSessionId,
+      project: "proj",
+      cwd: "/tmp/proj",
+      timestamp: "2026-12-24T00:00:00.000Z",
+      data: { prompt: "implicit session prompt" },
+    });
+
+    const implicit = store.get(KV.sessions)?.get(expectedSessionId) as Session | undefined;
+    expect(implicit).toBeDefined();
+    expect(implicit?.status).toBe("active");
+
+    const endHandler = functions.get("api::session::end")!;
+    const endResponse = (await endHandler({
+      body: { sessionId: rawSessionId },
+    })) as { status_code: number; body: Record<string, unknown> };
+
+    expect(endResponse).toEqual({
+      status_code: 200,
+      body: { success: true, ended: true },
+    });
+    const completed = store.get(KV.sessions)?.get(expectedSessionId) as Session | undefined;
+    expect(completed?.status).toBe("completed");
+    expect(completed?.endedAt).toBeDefined();
   });
 
   it("truncates timeline prompt labels without splitting emoji surrogate pairs", () => {

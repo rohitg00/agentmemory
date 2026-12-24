@@ -53,14 +53,16 @@ export function sanitizeUtf16Deep<T>(value: T): T {
 
     const reserved = new Set(rawEntries.map(([k]) => k));
     const used = new Set<string>();
+    const nextSuffix = new Map<string, number>();
     const entries = rawEntries.map(([k, v]) => {
       const base = toWellFormedUtf16(k);
       let unique = base;
       if ((base !== k && reserved.has(unique)) || used.has(unique)) {
-        let suffix = 2;
+        let suffix = nextSuffix.get(base) ?? 2;
         do {
           unique = `${base}_${suffix++}`;
         } while (reserved.has(unique) || used.has(unique));
+        nextSuffix.set(base, suffix);
       }
       used.add(unique);
       return [unique, sanitizeUtf16Deep(v)] as const;
