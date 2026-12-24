@@ -313,6 +313,23 @@ const graphNodeTypes = new Set<GraphNode["type"]>([
   "person", "project", "preference", "location", "organization", "event",
 ]);
 
+const graphEdgeTypes = new Set<GraphEdge["type"]>([
+  "uses", "imports", "modifies", "causes", "fixes", "depends_on", "related_to",
+  "works_at", "prefers", "blocked_by", "caused_by", "optimizes_for", "rejected",
+  "avoids", "located_in", "succeeded_by",
+]);
+
+// Sources persist without a session address. A repeated ID cannot identify either input.
+function repeatedIds(observations: readonly CompressedObservation[]): Set<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { id } of observations) {
+    if (seen.has(id)) repeated.add(id);
+    seen.add(id);
+  }
+  return repeated;
+}
+
 // Every graph write costs a round trip per posting it touches, so a repeated
 // mention that changes nothing, not even the order that trimming relies on, is
 // left alone.
@@ -330,18 +347,17 @@ function parseGraphXml(
   response: string,
   observationIds: string[],
   heuristicNodes: readonly GraphNode[] = [],
-  observations?: readonly CompressedObservation[],
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  rejected: boolean;
 } {
   const xml = answerText(response, "entities", "relationships");
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const now = new Date().toISOString();
   const idByRef = new Map(observationIds.map((id, index) => [String(index + 1), id]));
-  const occurrences = new Map<string, number>();
-  for (const id of observationIds) occurrences.set(id, (occurrences.get(id) ?? 0) + 1);
+  let records = 0;
 
   const citedSources = (attrs: Record<string, string>): string[] => {
     // Stored IDs may contain CSV delimiters or whitespace. Only split the batch-local references.
@@ -352,8 +368,7 @@ function parseGraphXml(
     const ids = new Set<string>();
     for (const ref of citation.split(",")) {
       const id = idByRef.get(ref.trim());
-      // The graph stores IDs without session addresses, so repeat IDs cannot identify a unique row.
-      if (typeof id !== "string" || id.length === 0 || occurrences.get(id) !== 1) return [];
+      if (typeof id !== "string" || id.length === 0) return [];
       ids.add(id);
     }
     return [...ids];
@@ -365,6 +380,7 @@ function parseGraphXml(
   const uncitedTypes = new Map<string, Set<string>>();
   const invalidCitations = new Set<string>();
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
+    records++;
     const attrs = parseAttrs(rawAttrs);
     if (!attrs) return;
     const type = attrs["type"] as GraphNode["type"] | undefined;
@@ -414,17 +430,7 @@ function parseGraphXml(
     sources.add(id);
     sourcesByNode.set(key, sources);
   };
-  // Display nodes fold case. Read the original spellings for exact path and concept evidence.
-  for (const obs of observations ?? []) {
-    for (const file of obs.files ?? []) addSource(nameIndexKey("file", file.trim()), obs.id);
-    for (const concept of obs.concepts ?? []) addSource(nameIndexKey("concept", concept.trim()), obs.id);
-  }
-  for (const node of heuristicNodes) {
-    const key = nameIndexKey(node.type, node.name);
-    candidates.set(key, node);
-    if (!observations) sourcesByNode.set(key, new Set(node.sourceObservationIds));
-  }
-  for (const node of nodes) {
+  for (const node of [...heuristicNodes, ...nodes]) {
     const key = nameIndexKey(node.type, node.name);
     candidates.set(key, node);
     for (const id of node.sourceObservationIds) addSource(key, id);
@@ -432,13 +438,14 @@ function parseGraphXml(
 
   const relRegex = /<relationship\b([^>]*?)\/>/g;
   while ((match = relRegex.exec(xml)) !== null) {
+    records++;
     const attrs = parseAttrs(match[1]);
     if (!attrs) continue;
     const type = attrs["type"] as GraphEdge["type"] | undefined;
     const sourceName = attrs["source"]?.trim();
     const targetName = attrs["target"]?.trim();
     const sourceObservationIds = citedSources(attrs);
-    if (!type || !sourceName || !targetName || sourceObservationIds.length === 0) continue;
+    if (!type || !graphEdgeTypes.has(type) || !sourceName || !targetName || sourceObservationIds.length === 0) continue;
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
@@ -449,7 +456,11 @@ function parseGraphXml(
       const cited = nodes.filter(overlaps);
       // Persistence merges repeated declarations with the same name and type.
       if (cited.length) {
-        return cited.every(node => node.type === cited[0].type) ? cited[0] : undefined;
+        const type = cited[0].type;
+        if (cited.some(node => node.type !== type)) return undefined;
+        const other = heuristicNodes.some(node => node.type !== type &&
+          uncitedTypes.get(name)?.has(node.type) && overlaps(node));
+        return other ? undefined : cited[0];
       }
 
       // A missing citation can identify the intended type separately from a
@@ -486,7 +497,7 @@ function parseGraphXml(
     });
   }
 
-  return { nodes, edges };
+  return { nodes, edges, rejected: records > nodes.length + edges.length };
 }
 
 const HEURISTIC_EDGE_WEIGHT = 0.4;
@@ -495,6 +506,7 @@ const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
 ): { nodes: GraphNode[]; edges: GraphEdge[] } {
+  const repeated = repeatedIds(observations);
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
@@ -508,7 +520,7 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const key = `${type}\u0000${trimmed.toLowerCase()}`;
+    const key = nameIndexKey(type, trimmed);
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -528,6 +540,7 @@ export function extractGraphHeuristics(
   };
 
   for (const obs of observations) {
+    if (!obs.id || repeated.has(obs.id)) continue;
     let budget = MAX_HEURISTIC_EDGES_PER_OBS;
     const link = (a: GraphNode | null, b: GraphNode | null): void => {
       if (!a || !b || a.id === b.id) return;
@@ -557,9 +570,13 @@ export function extractGraphHeuristics(
     const fileNodes = (obs.files ?? []).map((f) =>
       nodeFor("file", f, obs.id),
     );
-    const conceptNodes = (obs.concepts ?? []).map((c) =>
-      nodeFor("concept", c, obs.id),
-    );
+    // Fold aliases only inside one observation. Never transfer evidence between spellings.
+    const aliases = new Map<string, GraphNode | null>();
+    const conceptNodes = (obs.concepts ?? []).map((concept) => {
+      const key = concept.trim().toLowerCase();
+      if (!aliases.has(key)) aliases.set(key, nodeFor("concept", concept, obs.id));
+      return aliases.get(key)!;
+    });
 
     for (const concept of conceptNodes) {
       for (const file of fileNodes) link(concept, file);
@@ -920,7 +937,6 @@ export function registerGraphFunction(
     prompt: string,
     obsIds: string[],
     heuristicNodes: readonly GraphNode[],
-    observations: readonly CompressedObservation[],
     hardDeadline?: number,
   ) {
     const call = () => provider.compress(GRAPH_EXTRACTION_SYSTEM, prompt);
@@ -929,7 +945,7 @@ export function registerGraphFunction(
       : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline));
     // An empty block is an answer. A refusal, or a block cut off before its first
     // whole entity, is not, and must not mark the batch as done.
-    const parsed = parseGraphXml(response, obsIds, heuristicNodes, observations);
+    const parsed = parseGraphXml(response, obsIds, heuristicNodes);
     const blocks = answerBlocks(response, "entities", "relationships");
     const last = blocks.filter(({ name }) => name === "entities").at(-1);
     const answered = last
@@ -937,19 +953,21 @@ export function registerGraphFunction(
       : blocks.length === 0 && parsed.nodes.length > 0;
     if (!answered) throw new Error("The response has no <entities> block");
     // A rejected batch must stay eligible for retry. A genuinely empty answer is complete.
-    if (!parsed.nodes.length && !parsed.edges.length && /<entity\b/.test(last?.content ?? "")) {
-      throw new Error("No graph entity has a usable source reference");
+    if (parsed.rejected && !parsed.nodes.length && !parsed.edges.length) {
+      throw new Error("No graph record has usable type, endpoints and source references");
     }
     return parsed;
   }
 
   async function extractBatch(
     kv: StateKV,
-    observations: CompressedObservation[],
+    batch: CompressedObservation[],
     prompt: string | undefined,
+    repeated: Set<string>,
     hardDeadline?: number,
   ): Promise<GraphBatchResult> {
-    const obsIds = observations.map((o) => o.id);
+    const obsIds = batch.map((o) => o.id);
+    const observations = repeated.size ? batch.filter((row) => !repeated.has(row.id)) : batch;
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     try {
@@ -964,7 +982,9 @@ export function registerGraphFunction(
     let llmError: string | undefined;
     if (prompt !== undefined) {
       try {
-        const parsed = await llmPass(prompt, obsIds, nodes, observations, hardDeadline);
+        // Keep the numbered positions, even for IDs repeated across batch boundaries.
+        const refs = obsIds.map(id => repeated.has(id) ? "" : id);
+        const parsed = await llmPass(prompt, refs, nodes, hardDeadline);
         nodes = nodes.concat(parsed.nodes);
         edges = edges.concat(parsed.edges);
         outcome = "llm";
@@ -995,6 +1015,7 @@ export function registerGraphFunction(
     onStored?: (batch: CompressedObservation[], outcome: GraphPassOutcome) => Promise<void>,
   ): Promise<GraphExtractResult> {
     const llmEnabled = llmPassEnabled();
+    const repeated = repeatedIds(observations);
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
       : batchWithoutPrompt(observations, options.batchSize);
@@ -1012,7 +1033,7 @@ export function registerGraphFunction(
     for (const batch of batches) {
       if ((done > 0 || mayStopFirst) && deadline !== undefined && Date.now() >= deadline) break;
       try {
-        const result = await extractBatch(kv, batch.observations, batch.prompt, hardDeadline);
+        const result = await extractBatch(kv, batch.observations, batch.prompt, repeated, hardDeadline);
         for (const key of ["nodes", "edges", "newNodes", "newEdges"] as const) total[key] += result[key];
         if (result.llmError) {
           failedBatches++;

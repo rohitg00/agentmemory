@@ -58,6 +58,19 @@ afterEach(() => {
 });
 
 describe("graph prompt batches", () => {
+  it("keeps all 25 numbered references within the UTF-8 prompt budget", () => {
+    const rows = Array.from({ length: 25 }, (_, i) => observation(String(i), { narrative: "한글".repeat(90) }));
+    const remaining = GRAPH_BATCH_MAX_BYTES - rows.reduce((n, row) => n + bytes(batchForGraphPrompt([row])[0].prompt), 0);
+    expect(remaining).toBeGreaterThan(0);
+    rows[24].narrative += "x".repeat(remaining);
+    const [batch] = batchForGraphPrompt(rows);
+    expect(batch.observations).toHaveLength(25);
+    expect(bytes(batch.prompt)).toBeLessThanOrEqual(GRAPH_BATCH_MAX_BYTES);
+    expect(batch.prompt.match(/^Source reference: \d+$/gm)).toEqual(rows.map((_, i) => "Source reference: " + (i + 1)));
+    rows[24].narrative += "x";
+    expect(batchForGraphPrompt(rows).map(b => b.observations.length)).toEqual([24, 1]);
+  });
+
   it("bounds every prompt by count and bytes and keeps each observation once", () => {
     const rows = Array.from({ length: 150 }, (_, i) => observation(`o${i}`, { narrative: "x".repeat(i % 3 ? 1200 : 40) }));
     const batches = batchForGraphPrompt(rows);
@@ -90,6 +103,81 @@ describe("graph prompt batches", () => {
 });
 
 describe("mem::graph-extract", () => {
+  it.each([
+    ["invalid entity before an empty numbered block", '1. <entities><entity type="file" name="x" source_refs="99"/></entities>\n2. <entities></entities>', true],
+    ["invalid relationship", '<entities/><relationships><relationship type="uses" source="x" target="y" source_refs="99"/></relationships>', true],
+    ["uncited relationship", '<entities></entities><relationships><relationship type="uses" source="x" target="y"/></relationships>', true],
+    ["empty prose mentioning a tag", "<entities>No <entity> found</entities>", false],
+  ] as const)("distinguishes rejected records from an empty answer: %s", async (_, xml, retry) => {
+    const { add, call, compress, kv } = await setup();
+    await add("s1", [observation("a", { files: ["x", "y"] }), observation("b")]);
+    compress.mockResolvedValueOnce(xml);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ llm: !retry, failedBatches: Number(retry) });
+    expect((await kv.list<GraphEdge>(KV.graphEdges)).some(edge => edge.type === "uses")).toBe(false);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ batches: Number(retry) });
+  });
+
+  it.each(["explicit", "omitted"])("resolves exact case with an %s file declaration", async mode => {
+    const { kv, call, compress } = await setup();
+    const file = mode === "explicit" ? '<entity type="file" name="parser.ts"/>' : "";
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="2"/>${file}</entities>
+      <relationships><relationship type="uses" source="main" target="parser.ts" source_refs="2"/></relationships>`);
+    await call("mem::graph-extract", { observations: [observation("a", { files: ["Parser.ts"] }), observation("b", { files: ["parser.ts"] })] });
+    const uses = (await kv.list<GraphEdge>(KV.graphEdges)).filter(edge => edge.type === "uses");
+    expect(uses).toHaveLength(1);
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    expect(nodes.find(n => n.id === uses[0].targetNodeId)).toMatchObject({ name: "parser.ts", sourceObservationIds: ["b"] });
+    expect(uses[0].sourceObservationIds).toEqual(["b"]);
+  });
+
+  it("keeps case-distinct paths separate on heuristic writes and re-extraction", async () => {
+    const { kv, call } = await setup();
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "false");
+    const rows = [observation("a", { files: ["Parser.ts"] }), observation("b", { files: ["parser.ts"] })];
+    for (const observations of [rows, [...rows].reverse()]) {
+      await call("mem::graph-extract", { observations });
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      expect(nodes).toHaveLength(2);
+      expect(Object.fromEntries(nodes.map(n => [n.name, n.sourceObservationIds]))).toEqual({ "Parser.ts": ["a"], "parser.ts": ["b"] });
+    }
+  });
+
+  it.each(["toString", "constructor", "hallucinated"])("rejects unknown edge type %s before indexing", async type => {
+    const { kv, call, compress } = await setup();
+    const link = (kind: string) => `<relationship type="${kind}" source="main" target="x" source_refs="1"/>`;
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1"/></entities>
+      <relationships>${link(type)}${link("uses")}</relationships>`);
+    await call("mem::graph-extract", { observations: [observation("a", { files: ["x"] })] });
+    const snap = await kv.get<GraphSnapshot>(KV.graphSnapshot, "current");
+    expect(snap?.stats.edgesByType).toEqual({ uses: 1 });
+    expect((await kv.list<GraphEdge>(KV.graphEdges)).map(edge => edge.type)).toEqual(["uses"]);
+  });
+
+  it("excludes repeated observation IDs from both passes without renumbering valid rows", async () => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="bad" source_refs="1"/>
+      <entity type="function" name="good" source_refs="3"/></entities>
+      <relationships><relationship type="uses" source="good" target="ok.ts" source_refs="3"/></relationships>`);
+    await call("mem::graph-extract", { observations: [
+      observation("dup", { files: ["a.ts", "ok.ts"] }), observation("dup", { concepts: ["bad"] }),
+      observation("ok", { files: ["ok.ts"] }),
+    ] });
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    expect(nodes.map(n => n.name).sort()).toEqual(["good", "ok.ts"]);
+    expect(nodes.every(n => n.sourceObservationIds.join() === "ok")).toBe(true);
+    expect(await kv.list<GraphEdge>(KV.graphEdges)).toEqual([expect.objectContaining({ type: "uses", sourceObservationIds: ["ok"] })]);
+  });
+
+  it("does not prefer a cited function over an equally supported declared file", async () => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1"/>
+      <entity type="function" name="auth" source_refs="1"/><entity type="file" name="auth"/></entities>
+      <relationships><relationship type="uses" source="main" target="auth" source_refs="1"/></relationships>`);
+    await call("mem::graph-extract", { observations: [observation("a", { files: ["auth"] }), observation("b")] });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).filter(n => n.name === "auth")).toHaveLength(2);
+    expect((await kv.list<GraphEdge>(KV.graphEdges)).filter(e => e.type === "uses")).toEqual([]);
+  });
+
   it("says when the LLM failed and only heuristic links were stored", async () => {
     const { call, compress } = await setup();
     compress.mockRejectedValue(new Error("context length exceeded"));
