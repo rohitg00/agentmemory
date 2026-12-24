@@ -817,6 +817,8 @@ export interface GraphBuildResult {
   nodes?: number;
   edges?: number;
   failedBatches?: number;
+  // Entity names left out of the graph in the sessions this call read, by reason.
+  nodesRejected?: RejectedEntityCounts;
   // Sessions that this build did not finish, including the busy ones.
   remainingSessions?: number;
   // Sessions skipped because their own extraction was already running.
@@ -1022,6 +1024,7 @@ export function registerGraphFunction(
         const first = after === undefined ? 0 : sessions.filter((id) => id <= after).length;
         let next = first;
         const total = { batches: 0, nodes: 0, edges: 0, failedBatches: 0, busySessions: 0 };
+        let nodesRejected: RejectedEntityCounts = {};
         let llmFailed: string | undefined;
         let error: string | undefined;
         for (; next < sessions.length; next++) {
@@ -1038,6 +1041,7 @@ export function registerGraphFunction(
           total.nodes += result.nodesAdded;
           total.edges += result.edgesAdded;
           total.failedBatches += result.failedBatches;
+          nodesRejected = mergeRejectedEntityCounts(nodesRejected, result.nodesRejected);
           llmFailed ??= result.llmFailed;
           // Anything but a provider failure means that the store is in trouble.
           if (!result.success && result.error !== result.llmFailed) error = result.error;
@@ -1047,6 +1051,7 @@ export function registerGraphFunction(
         const summary = {
           sessions: sessions.length,
           ...total,
+          nodesRejected,
           remainingSessions: sessions.length - next + total.busySessions,
           truncated,
           ...(truncated && next > 0 ? { cursor: sessions[next - 1] } : {}),

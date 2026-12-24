@@ -283,6 +283,15 @@ describe("a session that stops after every turn", () => {
 });
 
 describe("mem::graph-build", () => {
+  it("reports the entity names it left out, across sessions", async () => {
+    const { call, add, compress } = await setup();
+    for (const id of ["s1", "s2"]) await add(id, [observation(`${id}-a`)]);
+    compress.mockResolvedValue(answer("t_544d1c28"));
+    expect(await call<GraphBuildResult>("mem::graph-build")).toMatchObject({
+      success: true, sessions: 2, batches: 2, nodesRejected: { identifier: 2 },
+    });
+  });
+
   it("stops at its budget, reports what is left and continues on the next call", async () => {
     const { call, add, compress, prompts } = await setup();
     for (const id of ["s1", "s2", "s3"]) await add(id, [observation(`${id}-a`)]);
