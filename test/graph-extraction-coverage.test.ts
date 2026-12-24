@@ -139,6 +139,28 @@ describe("mem::graph-extract", () => {
     });
   });
 
+  it("counts an alias self-pair before choosing a same-name file", async () => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValueOnce(`<entities></entities><relationships>
+      <relationship type="depends_on" source="JWT" target="jwt" source_refs="1"/></relationships>`);
+    await call("mem::graph-extract", { observations: [observation("a", { files: ["jwt"], concepts: ["JWT", "jwt"] })] });
+    expect(await kv.list(KV.graphNodes)).toHaveLength(2);
+    expect((await kv.list<GraphEdge>(KV.graphEdges)).filter(e => e.type === "depends_on")).toEqual([]);
+  });
+
+  it("keeps an observed endpoint despite a missing entity type", async () => {
+    const { kv, call, compress, add } = await setup();
+    await add("s1", [observation("a", { files: ["x"], concepts: [] })]);
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1"/>
+      <entity name="x" source_refs="1"/></entities><relationships>
+      <relationship type="uses" source="main" target="x" source_refs="1"/></relationships>`);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ failedBatches: 1 });
+    const file = (await kv.list<GraphNode>(KV.graphNodes)).find(n => n.type === "file")!;
+    expect(await kv.list(KV.graphEdges)).toContainEqual(expect.objectContaining({
+      type: "uses", targetNodeId: file.id, sourceObservationIds: ["a"],
+    }));
+  });
+
   it.each([
     ["JWT", ""], ["jwt", ""], ["JWT", '<entity type="concept" name="JWT" source_refs="1"/>'],
   ])("drops a self-link from the spelling %s with declaration %s", async (source, declaration) => {

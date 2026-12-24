@@ -392,11 +392,15 @@ function parseGraphXml(
       malformed = true;
       return;
     }
-    if (!type || !graphNodeTypes.has(type) || !sourceObservationIds.length) {
+    if (!type) {
+      malformed = true;
+      return;
+    }
+    if (!graphNodeTypes.has(type) || !sourceObservationIds.length) {
       const types = uncitedTypes.get(name) ?? new Set<string>();
-      uncitedTypes.set(name, types.add(type ?? ""));
+      uncitedTypes.set(name, types.add(type));
       // An uncited declaration can be a type hint for an independently observed endpoint.
-      if (!type || !graphNodeTypes.has(type) ||
+      if (!graphNodeTypes.has(type) ||
           !observed.some(node => node.name === name && node.type === type)) malformed = true;
       return;
     }
@@ -479,7 +483,6 @@ function parseGraphXml(
     let ambiguous = false;
     for (const from of endpoints(sourceName)) {
       for (const to of targets) {
-        if (from.node.id === to.node.id) continue;
         const shared = sourceObservationIds.filter(id => from.sources.has(id) && to.sources.has(id));
         if (!shared.length) continue;
         if (pair) { ambiguous = true; break; }
@@ -487,7 +490,7 @@ function parseGraphXml(
       }
       if (ambiguous) break;
     }
-    if (!pair || ambiguous) continue;
+    if (!pair || ambiguous || pair.source.id === pair.target.id) continue;
     const { source: sourceNode, target: targetNode, shared } = pair;
     edges.push({
       id: generateId("ge"),
