@@ -741,8 +741,11 @@ function enrichPayload(data) {
 		}
 	};
 }
-function isDeniedWithoutWorkspace(data, resolvedCwd) {
-	return typeof resolvedCwd === "string" && !isAbsolute(resolvedCwd) && isCaptureDeniedHere(data);
+function isReportedFolderDenied(data, resolvedCwd) {
+	if (typeof resolvedCwd === "string" && !isAbsolute(resolvedCwd)) return isCaptureDeniedHere(data);
+	const roots = data["workspace_roots"];
+	const reported = hookCwd(Array.isArray(roots) && roots.length > 0 ? { workspace_roots: roots } : data);
+	return reported !== void 0 && !existsSync(reported) && isCaptureDeniedHere({ cwd: reported });
 }
 function delegateHook(hookKey, data, options = {}) {
 	const script = HOOK_MAP[hookKey];
@@ -752,7 +755,7 @@ function delegateHook(hookKey, data, options = {}) {
 		return 0;
 	}
 	const { project, payload } = enrichPayload(data);
-	if (isDeniedWithoutWorkspace(data, payload.cwd)) return 0;
+	if (isReportedFolderDenied(data, payload.cwd)) return 0;
 	if (hookKey === "subagentStop") {
 		payload.agent_type ||= data.agentType || data.agentDisplayName || data.agentName || data.subagent_type;
 		payload.last_assistant_message ??= data.response ?? data.summary;

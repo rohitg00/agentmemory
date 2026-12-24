@@ -176,6 +176,18 @@ describe("hooks in a denied folder", () => {
     expect(allowed).toBeGreaterThan(0);
   });
 
+  it("keeps a Cursor session denied after its folder is deleted", async () => {
+    const command = [join(__dirname, "..", "plugin", "scripts", "cursor", "run-hook.mjs"), "postToolUse"];
+    const [home, otherHome] = [join(root, "cursor-gone"), join(root, "cursor-other")];
+    const gone = join(project, "deleted");
+    const [denied, allowed] = await Promise.all([
+      requestsFrom("post-tool-use", gone, { AGENTMEMORY_CAPTURE_DENY_PATHS: gone }, command, home),
+      requestsFrom("post-tool-use", gone, { AGENTMEMORY_CAPTURE_DENY_PATHS: scratch }, command, otherHome),
+    ]);
+    expect(denied).toBe(0);
+    expect(allowed).toBeGreaterThan(0);
+  });
+
   it("reads the list from the env file", async () => {
     const envFile = `AGENTMEMORY_CAPTURE_DENY_PATHS=${scratch}\n`;
     expect(await requestsFrom("post-tool-use", join(scratch, "run"), { envFile })).toBe(0);
