@@ -848,9 +848,12 @@ export function registerGraphFunction(
     const parsed = parseGraphXml(response, obsIds);
     const blocks = answerBlocks(response, "entities", "relationships");
     const last = blocks.filter(({ name }) => name === "entities").at(-1);
+    // An entity left out for its name was still a whole entity in the answer.
+    const hasEntities = (graph: ReturnType<typeof parseGraphXml>) =>
+      graph.nodes.length > 0 || Object.keys(graph.rejected).length > 0;
     const answered = last
-      ? last.complete || parseGraphXml(last.content, obsIds).nodes.length > 0
-      : blocks.length === 0 && parsed.nodes.length > 0;
+      ? last.complete || hasEntities(parseGraphXml(last.content, obsIds))
+      : blocks.length === 0 && hasEntities(parsed);
     if (!answered) throw new Error("The response has no <entities> block");
     return parsed;
   }

@@ -177,6 +177,20 @@ describe("Graph Functions", () => {
     });
   });
 
+  it("graph-extract takes a cut-off answer whose whole entities were all rejected as an answer", async () => {
+    // The block ends mid-entity, but it already holds a whole entity, left out for its name.
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="concept" name="t_544d1c28"/>
+<entity type="concept" name="cut`);
+
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [{ ...testObs, files: [], concepts: [] }],
+    })) as { success: boolean; failedBatches: number; nodesRejected: Record<string, number> };
+
+    expect(result).toMatchObject({ success: true, failedBatches: 0 });
+    expect(result.nodesRejected).toEqual({ identifier: 1 });
+  });
+
   it("graph-extract tolerates reordered attributes", async () => {
     // Codex CLI's LLM tends to emit attribute order name→type and
     // source→target→type rather than the hard-coded type-first /
