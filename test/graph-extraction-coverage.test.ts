@@ -104,9 +104,110 @@ describe("graph prompt batches", () => {
 
 describe("mem::graph-extract", () => {
   it.each([
+    ["known file hint", '<entity type="file" name="x"/>', "x", 1],
+    ["unresolved endpoint", "", "unknown", 0],
+    ["disjoint sources", '<entity type="function" name="other" source_refs="2"/>', "other", 0],
+  ] as const)("does not retry a valid answer with a %s", async (_, entity, target, count) => {
+    const { kv, call, compress, add } = await setup();
+    await add("s1", [observation("a", { files: ["x"] }), observation("b")]);
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1"/>${entity}</entities>
+      <relationships><relationship type="uses" source="main" target="${target}" source_refs="1,2"/></relationships>`);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ llm: true, failedBatches: 0 });
+    expect(await kv.list(KV.graphEdges)).toHaveLength(count);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ batches: 0 });
+  });
+
+  describe.each([false, true])("shared concept spelling (reverse order: %s)", reverse => {
+    it.each(["1", "2", "1,2"])("resolves only the canonical owner cited by %s", async refs => {
+      const { kv, call, compress } = await setup();
+      const rows = [
+        observation("A", { files: [], concepts: ["OAuth", "oauth"] }),
+        observation("B", { files: [], concepts: ["OAUTH", "oauth"] }),
+      ];
+      if (reverse) rows.reverse();
+      compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1,2"/></entities>
+        <relationships><relationship type="uses" source="main" target="oauth" source_refs="${refs}"/>
+        <relationship type="depends_on" source="oauth" target="main" source_refs="${refs}"/></relationships>`);
+      await call("mem::graph-extract", { observations: rows });
+      const edges = await kv.list<GraphEdge>(KV.graphEdges);
+      if (refs === "1,2") return expect(edges).toEqual([]);
+      const owner = rows[Number(refs) - 1];
+      const node = (await kv.list<GraphNode>(KV.graphNodes)).find(n => n.name === owner.concepts[0])!;
+      expect(edges).toHaveLength(2);
+      expect(edges.find(e => e.type === "uses")).toMatchObject({ targetNodeId: node.id, sourceObservationIds: [owner.id] });
+      expect(edges.find(e => e.type === "depends_on")).toMatchObject({ sourceNodeId: node.id, sourceObservationIds: [owner.id] });
+    });
+  });
+
+  it.each([
+    ["JWT", ""], ["jwt", ""], ["JWT", '<entity type="concept" name="JWT" source_refs="1"/>'],
+  ])("drops a self-link from the spelling %s with declaration %s", async (source, declaration) => {
+    const { kv, call, compress } = await setup();
+    const target = source === "JWT" ? "jwt" : "JWT";
+    compress.mockResolvedValueOnce(`<entities>${declaration}</entities><relationships>
+      <relationship type="related_to" source="${source}" target="${target}" source_refs="1"/></relationships>`);
+    await call("mem::graph-extract", { observations: [observation("a", { files: [], concepts: ["JWT", "jwt"] })] });
+    expect(await kv.list(KV.graphNodes)).toHaveLength(1);
+    expect(await kv.list(KV.graphEdges)).toEqual([]);
+  });
+
+  it.each([
+    ["main", "auth", "1"], ["auth", "main", "1"],
+    ["main", "auth", "1,2"], ["auth", "main", "1,2"],
+  ])("checks shared evidence for %s → %s with main in %s", async (source, target, refs) => {
+    const { kv, call, compress, add } = await setup();
+    await add("s1", [observation("a", { files: [] }), observation("b", { files: ["auth"] })]);
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="${refs}"/>
+      <entity type="function" name="auth" source_refs="1"/><entity type="file" name="auth"/></entities>
+      <relationships><relationship type="uses" source="${source}" target="${target}" source_refs="1,2"/></relationships>`);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ llm: true, failedBatches: 0 });
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    if (refs === "1,2") return expect(edges).toEqual([]);
+    const nodes = (await kv.list<GraphNode>(KV.graphNodes)).filter(n => n.type === "function");
+    expect(edges).toEqual([expect.objectContaining({
+      sourceNodeId: nodes.find(n => n.name === source)!.id,
+      targetNodeId: nodes.find(n => n.name === target)!.id,
+      sourceObservationIds: ["a"],
+    })]);
+  });
+
+  it.each([
+    ["mixed references", '<entity type="concept" name="bad" source_refs="2,99"/>'],
+    ["unknown reference", '<entity type="concept" name="bad" source_refs="99"/>'],
+    ["unknown entity type", '<entity type="class" name="bad" source_refs="2"/>'],
+    ["missing name", '<entity type="concept" source_refs="2"/>'],
+    ["duplicate attribute", '<entity type="concept" name="bad" source_refs="1" source_refs="2"/>'],
+    ["broken attribute", '<entity type="concept" name="bad" source_refs=2/>'],
+    ["unclosed entity", '<entity type="concept" name="bad" source_refs="2">'],
+    ["truncated entity", '<entity type="concept" name="bad" source_refs="2"</entity>'],
+    ["unknown edge type", '<relationship type="class" source="x" target="y" source_refs="2"/>'],
+    ["missing endpoint", '<relationship type="uses" source="x" source_refs="2"/>'],
+    ["uncited edge", '<relationship type="uses" source="x" target="y"/>'],
+    ["misplaced citation", '<relationship type="uses" source="x" target="y" source_observation_ids="b"/>'],
+    ["bad edge reference", '<relationship type="uses" source="x" target="y" source_refs="99"/>'],
+    ["unclosed edge", '<relationship type="uses" source="x" target="y" source_refs="2">'],
+    ["truncated edge", '<relationship type="uses" source="x" target="y" source_refs="2"</relationship>'],
+  ])("keeps the good record and retries a partial answer: %s", async (_, bad) => {
+    const { kv, call, compress, add } = await setup();
+    await add("s1", [observation("a", { files: [] }), observation("b", { files: [] })]);
+    const edge = bad.startsWith("<relationship");
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="ok" source_refs="1"/>${edge ? "" : bad}</entities>
+      <relationships>${edge ? bad : ""}</relationships>`).mockResolvedValueOnce(answer("recovered", "2"));
+    const extract = () => call("mem::graph-extract", { sessionId: "s1" });
+    const result = await extract();
+    expect(await kv.list<GraphNode>(KV.graphNodes)).toEqual([expect.objectContaining({ name: "ok", sourceObservationIds: ["a"] })]);
+    expect(result).toMatchObject({ llm: false, failedBatches: 1, llmFailed: expect.any(String) });
+    expect(await extract()).toMatchObject({ llm: true, batches: 1 });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).find(n => n.name === "recovered")?.sourceObservationIds).toEqual(["b"]);
+    expect(await extract()).toMatchObject({ batches: 0 });
+  });
+
+  it.each([
     ["invalid entity before an empty numbered block", '1. <entities><entity type="file" name="x" source_refs="99"/></entities>\n2. <entities></entities>', true],
     ["invalid relationship", '<entities/><relationships><relationship type="uses" source="x" target="y" source_refs="99"/></relationships>', true],
     ["uncited relationship", '<entities></entities><relationships><relationship type="uses" source="x" target="y"/></relationships>', true],
+    ["missing entity bracket", '<entities><entity type="function" name="main" source_refs="1"</entity></entities>', true],
+    ["missing relationship bracket", '<entities/><relationships><relationship type="uses" source="x" target="y" source_refs="1"</relationship></relationships>', true],
     ["unclosed entity", '<entities><entity type="function" name="a" source_refs="1"></entities>', true],
     ["invalid explicitly closed relationship", '<entities></entities><relationships><relationship type="uses" source="x" target="y" source_refs="99"></relationship></relationships>', true],
     ["empty prose mentioning a tag", "<entities>No <entity> found</entities>", false],

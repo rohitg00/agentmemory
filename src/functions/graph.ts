@@ -347,17 +347,18 @@ function parseGraphXml(
   response: string,
   observationIds: string[],
   heuristicNodes: readonly GraphNode[] = [],
+  aliases: readonly GraphNode[] = [],
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  rejected: boolean;
+  malformed: boolean;
 } {
   const xml = answerText(response, "entities", "relationships");
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const now = new Date().toISOString();
   const idByRef = new Map(observationIds.map((id, index) => [String(index + 1), id]));
-  let records = 0;
+  let malformed = false;
 
   const citedSources = (attrs: Record<string, string>): string[] => {
     // Stored IDs may contain CSV delimiters or whitespace. Only split the batch-local references.
@@ -374,25 +375,29 @@ function parseGraphXml(
     return [...ids];
   };
 
-
+  const observed = [...heuristicNodes, ...aliases];
   const uncitedTypes = new Map<string, Set<string>>();
   const invalidCitations = new Set<string>();
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
     const attrs = parseAttrs(rawAttrs);
-    if (!attrs) return;
-    const type = attrs["type"] as GraphNode["type"] | undefined;
-    const name = attrs["name"]?.trim();
-    if (!name) return;
-    const sourceObservationIds = citedSources(attrs);
-    const hasCitation = attrs.source_refs !== undefined || attrs.source_observation_ids !== undefined;
-    if (hasCitation && !sourceObservationIds.length) {
-      invalidCitations.add(name);
+    const type = attrs?.type as GraphNode["type"] | undefined;
+    const name = attrs?.name?.trim();
+    if (!attrs || !name) {
+      malformed = true;
       return;
     }
-    if (!type) return;
-    if (!graphNodeTypes.has(type) || !sourceObservationIds.length) {
+    const sourceObservationIds = citedSources(attrs);
+    if (!sourceObservationIds.length && (attrs.source_refs !== undefined || attrs.source_observation_ids !== undefined)) {
+      invalidCitations.add(name);
+      malformed = true;
+      return;
+    }
+    if (!type || !graphNodeTypes.has(type) || !sourceObservationIds.length) {
       const types = uncitedTypes.get(name) ?? new Set<string>();
-      uncitedTypes.set(name, types.add(type));
+      uncitedTypes.set(name, types.add(type ?? ""));
+      // An uncited declaration can be a type hint for an independently observed endpoint.
+      if (!type || !graphNodeTypes.has(type) ||
+          !observed.some(node => node.name === name && node.type === type)) malformed = true;
       return;
     }
     const properties: Record<string, string> = {};
@@ -411,92 +416,79 @@ function parseGraphXml(
     });
   };
 
-  // Count attributed start tags even when the model forgot the closing tag.
-  // A bare tag in prose ("No <entity> found") does not describe a record.
+  // Stop at the next tag even if the current one has no closing bracket.
   const entityBody = /((?:[^<]|<(?!\/?(?:entity|relationship)\b))*)<\/entity\s*>/y;
-  for (const match of xml.matchAll(/<entity\b([^<>]*?)(\/?>)/g)) {
+  for (const match of xml.matchAll(/<entity\b([^<>]*?)(\/?>|(?=<|$))/g)) {
     if (match[2] === "/>") {
-      records++;
       addEntity(match[1]);
       continue;
     }
     entityBody.lastIndex = match.index + match[0].length;
-    const body = entityBody.exec(xml);
-    if (body || match[1].trim()) records++;
+    const body = match[2] && entityBody.exec(xml);
     if (body) addEntity(match[1], body[1]);
+    else if (match[1].trim()) malformed = true;
   }
 
-  // Use the same identity as persistence, without changing any node's own citations.
-  const sourcesByNode = new Map<string, Set<string>>();
-  const candidates = new Map<string, GraphNode>();
-  const addSource = (key: string, id: string) => {
-    const sources = sourcesByNode.get(key) ?? new Set<string>();
-    sources.add(id);
-    sourcesByNode.set(key, sources);
-  };
-  for (const node of [...heuristicNodes, ...nodes]) {
-    const key = nameIndexKey(node.type, node.name);
-    candidates.set(key, node);
-    for (const id of node.sourceObservationIds) addSource(key, id);
+  type Candidate = { node: GraphNode; sources: Set<string> };
+  const exact = new Map<string, GraphNode>();
+  const candidates = new Map<string, Map<string, Candidate>>();
+  for (const node of [...nodes, ...heuristicNodes]) exact.set(nameIndexKey(node.type, node.name), node);
+  for (const entry of [...observed, ...nodes]) {
+    // Exact spellings win. Otherwise aliases with distinct owners must never pool evidence.
+    const node = exact.get(nameIndexKey(entry.type, entry.name)) ?? entry;
+    const byId = candidates.get(entry.name) ?? new Map<string, Candidate>();
+    const candidate = byId.get(node.id) ?? { node, sources: new Set<string>() };
+    for (const id of entry.sourceObservationIds) candidate.sources.add(id);
+    byId.set(node.id, candidate);
+    candidates.set(entry.name, byId);
   }
 
   const relationshipEnd = /\s*<\/relationship\s*>/y;
-  for (const match of xml.matchAll(/<relationship\b([^<>]*?)(\/?>)/g)) {
-    if (match[2] === ">") {
+  for (const match of xml.matchAll(/<relationship\b([^<>]*?)(\/?>|(?=<|$))/g)) {
+    if (match[2] !== "/>") {
       relationshipEnd.lastIndex = match.index + match[0].length;
-      if (!relationshipEnd.test(xml)) {
-        if (match[1].trim()) records++;
+      if (!match[2] || !relationshipEnd.test(xml)) {
+        if (match[1].trim()) malformed = true;
         continue;
       }
     }
-    records++;
     const attrs = parseAttrs(match[1]);
-    if (!attrs) continue;
-    const type = attrs["type"] as GraphEdge["type"] | undefined;
-    const sourceName = attrs["source"]?.trim();
-    const targetName = attrs["target"]?.trim();
-    const sourceObservationIds = citedSources(attrs);
-    if (!type || !graphEdgeTypes.has(type) || !sourceName || !targetName || sourceObservationIds.length === 0) continue;
+    const type = attrs?.type as GraphEdge["type"] | undefined;
+    const sourceName = attrs?.source?.trim();
+    const targetName = attrs?.target?.trim();
+    const sourceObservationIds = attrs ? citedSources(attrs) : [];
+    if (!attrs || !type || !graphEdgeTypes.has(type) || !sourceName || !targetName || !sourceObservationIds.length) {
+      malformed = true;
+      continue;
+    }
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
-    const endpoint = (name: string) => {
-      const overlaps = (node: GraphNode) =>
-        node.name === name &&
-        node.sourceObservationIds.some((id) => sourceObservationIds.includes(id));
-      const cited = nodes.filter(overlaps);
-      // Persistence merges repeated declarations with the same name and type.
-      if (cited.length) {
-        const type = cited[0].type;
-        if (cited.some(node => node.type !== type)) return undefined;
-        const other = heuristicNodes.some(node => node.type !== type &&
-          uncitedTypes.get(name)?.has(node.type) && overlaps(node));
-        return other ? undefined : cited[0];
-      }
-
-      // A missing citation can identify the intended type separately from a
-      // namesake in another observation. Otherwise respect the declared types.
-      const types = uncitedTypes.get(name) ??
-        new Set(nodes.filter(node => node.name === name).map(node => node.type));
-      // An invalid reference alone cannot authorize a name-only fallback.
-      if (types.size > 1 || (!types.size && invalidCitations.has(name))) return undefined;
-      let match: GraphNode | undefined;
-      for (const [key, node] of candidates) {
-        if (node.name !== name || (types.size && !types.has(node.type))) continue;
-        const evidence = sourcesByNode.get(key);
-        if (!sourceObservationIds.some(id => evidence?.has(id))) continue;
-        if (match) return undefined;
-        match = node;
-      }
-      return match;
+    const endpoints = (name: string): Candidate[] => {
+      const declared = nodes.filter(node => node.name === name);
+      const cited = declared.filter(node => node.sourceObservationIds.some(id => sourceObservationIds.includes(id)));
+      const hints = uncitedTypes.get(name);
+      const types = cited.length
+        ? new Set([...cited.map(node => node.type), ...(hints ?? [])])
+        : hints ?? new Set(declared.map(node => node.type));
+      if (!cited.length && (types.size > 1 || (!types.size && invalidCitations.has(name)))) return [];
+      return [...(candidates.get(name)?.values() ?? [])].filter(({ node }) => !types.size || types.has(node.type));
     };
-    const sourceNode = endpoint(sourceName);
-    const targetNode = endpoint(targetName);
-    if (!sourceNode || !targetNode) continue;
-    const from = sourcesByNode.get(nameIndexKey(sourceNode.type, sourceNode.name));
-    const to = sourcesByNode.get(nameIndexKey(targetNode.type, targetNode.name));
-    const shared = sourceObservationIds.filter(id => from?.has(id) && to?.has(id));
-    if (!shared.length) continue;
+    const targets = endpoints(targetName);
+    let pair: { source: GraphNode; target: GraphNode; shared: string[] } | undefined;
+    let ambiguous = false;
+    for (const from of endpoints(sourceName)) {
+      for (const to of targets) {
+        if (from.node.id === to.node.id) continue;
+        const shared = sourceObservationIds.filter(id => from.sources.has(id) && to.sources.has(id));
+        if (!shared.length) continue;
+        if (pair) { ambiguous = true; break; }
+        pair = { source: from.node, target: to.node, shared };
+      }
+      if (ambiguous) break;
+    }
+    if (!pair || ambiguous) continue;
+    const { source: sourceNode, target: targetNode, shared } = pair;
     edges.push({
       id: generateId("ge"),
       type,
@@ -508,7 +500,7 @@ function parseGraphXml(
     });
   }
 
-  return { nodes, edges, rejected: records > nodes.length + edges.length };
+  return { nodes, edges, malformed };
 }
 
 const HEURISTIC_EDGE_WEIGHT = 0.4;
@@ -954,6 +946,7 @@ export function registerGraphFunction(
     prompt: string,
     obsIds: string[],
     heuristicNodes: readonly GraphNode[],
+    aliases: readonly GraphNode[],
     hardDeadline?: number,
   ) {
     const call = () => provider.compress(GRAPH_EXTRACTION_SYSTEM, prompt);
@@ -962,17 +955,13 @@ export function registerGraphFunction(
       : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline));
     // An empty block is an answer. A refusal, or a block cut off before its first
     // whole entity, is not, and must not mark the batch as done.
-    const parsed = parseGraphXml(response, obsIds, heuristicNodes);
+    const parsed = parseGraphXml(response, obsIds, heuristicNodes, aliases);
     const blocks = answerBlocks(response, "entities", "relationships");
     const last = blocks.filter(({ name }) => name === "entities").at(-1);
     const answered = last
       ? last.complete || parseGraphXml(last.content, obsIds).nodes.length > 0
       : blocks.length === 0 && parsed.nodes.length > 0;
     if (!answered) throw new Error("The response has no <entities> block");
-    // A rejected batch must stay eligible for retry. A genuinely empty answer is complete.
-    if (parsed.rejected && !parsed.nodes.length && !parsed.edges.length) {
-      throw new Error("No graph record has usable type, endpoints and source references");
-    }
     return parsed;
   }
 
@@ -1002,11 +991,11 @@ export function registerGraphFunction(
       try {
         // Keep the numbered positions, even for IDs repeated across batch boundaries.
         const refs = obsIds.map(id => repeated.has(id) ? "" : id);
-        // Prefer an exact persisted spelling when another row also supplies it.
-        const parsed = await llmPass(prompt, refs, [...conceptAliases, ...nodes], hardDeadline);
+        const parsed = await llmPass(prompt, refs, nodes, conceptAliases, hardDeadline);
         nodes = nodes.concat(parsed.nodes);
         edges = edges.concat(parsed.edges);
-        outcome = "llm";
+        outcome = parsed.malformed ? "failed" : "llm";
+        if (parsed.malformed) llmError = "Invalid graph record or source reference";
       } catch (err) {
         llmError = (err instanceof Error ? err.message : String(err)) || "LLM graph extraction failed";
         // An open breaker refused the call before the provider saw this batch.
