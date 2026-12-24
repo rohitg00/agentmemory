@@ -1,4 +1,5 @@
-import { exportGraphSources } from "../state/graph-provenance.js";
+import { collectGraphRows, projectScoped } from "../state/graph-project.js";
+import { allSources, protectedSources, exportGraphSources } from "../state/graph-provenance.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
@@ -221,7 +222,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const partial = collectionLimit !== undefined || selection !== undefined;
       const collections: Partial<ExportData> = {};
       for (const [field, scope] of EXPORT_COLLECTIONS) {
-        const rows = await collectAll<unknown>(kv, scope);
+        const rows = field === "graphNodes" || field === "graphEdges"
+          ? await collectGraphRows<unknown>(kv, scope) : await collectAll<unknown>(kv, scope);
         const items = sliceCollection(field, rows);
         if (field === "graphNodes" || field === "graphEdges") await exportGraphSources(kv, items);
         if (items.length === 0) continue;
@@ -486,6 +488,9 @@ export function createImporter(
         };
       }
       try {
+        if (strategy === "replace" && (projectScoped() || await protectedSources(kv) && !allSources())) {
+          return { success: false, error: "Global replace cannot shrink protected graph provenance" };
+        }
         validateGraphRecords(importData.graphNodes ?? [], importData.graphEdges ?? []);
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };

@@ -4494,7 +4494,10 @@
                 "type": "object",
                 "properties": {
                   "cwd": {},
-                  "path": {}
+                  "path": {},
+                  "project": {
+                    "type": "string"
+                  }
                 },
                 "additionalProperties": true
               }
@@ -4953,8 +4956,10 @@
                   "overview": {
                     "type": "boolean"
                   },
+                  "project": {
+                    "type": "string"
+                  },
                   "query": {},
-                  "request one graph source page": {},
                   "sourceCursor": {
                     "type": "string"
                   },
@@ -5115,6 +5120,16 @@
         "tags": [
           "graph"
         ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -5176,6 +5191,16 @@
         "description": "GET /agentmemory/graph/stats. Handled by the iii function `api::graph-stats`, which calls `mem::graph-stats`. Requires the bearer secret.",
         "tags": [
           "graph"
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {

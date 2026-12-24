@@ -1,5 +1,6 @@
 import type { CompressedObservation, GraphNode, GraphEdge, Memory } from "../types.js";
 import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver, type SearchResultLayer } from "../state/search-layer.js";
+import { projectGraph, projectScoped } from "../state/graph-project.js";
 import { querySourcePage, allSources } from "../state/graph-provenance.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
@@ -46,8 +47,8 @@ export class GraphRetrieval {
     private sessionOf?: (id: string) => string | undefined,
   ) {}
 
-  createQuery(authorize?: GraphObservationAuthorization): GraphQuery {
-    return new GraphQuery(this.kv, this.resolveLayer, this.sessionOf, authorize);
+  createQuery(authorize?: GraphObservationAuthorization, project?: string): GraphQuery {
+    return new GraphQuery(this.kv, this.resolveLayer, this.sessionOf, authorize, project);
   }
 
   searchByEntities(...args: Parameters<GraphQuery["searchByEntities"]>): Promise<GraphRetrievalResult[]> {
@@ -76,12 +77,20 @@ export class GraphQuery {
     private resolveLayer?: SearchLayerResolver,
     private sessionOf?: (id: string) => string | undefined,
     private authorize?: GraphObservationAuthorization,
+    private project?: string,
   ) {}
 
   cancel(): void { this.controller.abort(); this.diagnostic = { ...this.diagnostic, status: "cancelled", truncated: true }; }
   diagnostics(): GraphQueryDiagnostic { return { ...this.diagnostic }; }
 
   private async load(): Promise<GraphIndexReader | null> {
+    if (!this.reader && projectScoped()) {
+      if (!this.project) {
+        this.diagnostic = { status: "missing-project", truncated: true };
+        return null;
+      }
+      this.kv = await projectGraph(this.kv, this.project);
+    }
     this.reader ??= createGraphIndexReader(this.kv, { signal: this.controller.signal }).then(async (reader) => {
       this.controller.signal.throwIfAborted();
       if (!reader) {

@@ -4,6 +4,7 @@ import { KV } from "./schema.js";
 import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { allSources, expandSources, journalLimit, protectedSources, storeSources } from "./graph-provenance.js";
+import { projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
 export interface GraphIngestionOptions {
@@ -14,8 +15,8 @@ export interface GraphIngestionOptions {
 const TOP_N = 500;
 const BATCH_SIZE = 50;
 const MAX_SNAPSHOT_EDGES = 2000;
-const nodeKey = (node: GraphNode) => `${node.type}|${node.name}`;
-const edgeKey = (edge: GraphEdge) => `${edge.sourceNodeId}|${edge.targetNodeId}|${edge.type}`;
+const nodeKey = (node: GraphNode) => projectKey(node.project) + `${node.type}|${node.name}`;
+const edgeKey = (edge: GraphEdge) => projectKey(edge.project) + `${edge.sourceNodeId}|${edge.targetNodeId}|${edge.type}`;
 const membershipKey = (scope: string, key: string) => JSON.stringify([scope, key]);
 
 function emptySnapshot(): GraphSnapshot {
@@ -63,14 +64,14 @@ export async function persistGraphRecords(
   const result = { nodesWritten: 0, edgesWritten: 0, nodesSkipped: 0, edgesSkipped: 0 };
   if (!options.replace && nodes.length === 0 && edges.length === 0) return result;
   const kv = await pinGraphState(state);
-  const run = async (target: StateKV, fresh = false) => {
+  const run = async (target: StateKV, fresh = false, batchNodes = nodes, batchEdges = edges) => {
     // Reading through StateKV first recovers an interrupted prior batch.
     const initial = await target.get<GraphSnapshot>(KV.graphSnapshot, "current");
     if (initial && initial.version !== 1) throw new Error("Unsupported graph snapshot version");
     let snapshot = initial ?? emptySnapshot();
     if (fresh) await target.set(KV.graphSnapshot, "current", snapshot);
     const records: Array<{ row: GraphNode | GraphEdge; edge: boolean }> = [
-      ...nodes.map((row) => ({ row, edge: false })), ...edges.map((row) => ({ row, edge: true })),
+      ...batchNodes.map((row) => ({ row, edge: false })), ...batchEdges.map((row) => ({ row, edge: true })),
     ];
     const batch = async (offset: number, size: number): Promise<void> => {
       const counts = { ...result };
@@ -143,10 +144,10 @@ export async function persistGraphRecords(
             continue;
           }
           let row = bounded(incoming);
-          if (old?.sourceRef && allSources() && mode === "merge") {
+          if (old && allSources() && mode === "merge") {
             const previous = await expandSources(target, old);
             row = { ...row, sourceRef: undefined, sourceObservationIds: [
-              ...previous.sourceObservationIds, ...(row.sourceObservationIds ?? []),
+              ...(previous.sourceObservationIds ?? []), ...(row.sourceObservationIds ?? []),
             ] };
           }
           row = await storeSources(target, row, old);
@@ -241,6 +242,24 @@ export async function persistGraphRecords(
     return result;
   };
   const persist = async () => {
+    if (projectScoped()) {
+      if (options.replace) throw Error("Use a project merge instead of global replace");
+      const groups = new Map<string, { nodes: GraphNode[]; edges: GraphEdge[] }>();
+      const group = (project?: string) => {
+        const key = projectKey(project);
+        if (!groups.has(key)) groups.set(key, { nodes: [], edges: [] });
+        return groups.get(key)!;
+      };
+      for (const node of nodes) group(node.project).nodes.push(node);
+      for (const edge of edges) group(edge.project).edges.push(edge);
+      // Resolve every endpoint before initializing even the first partition.
+      for (const part of groups.values()) await validateProject(kv, part.nodes, part.edges);
+      for (const part of groups.values()) {
+        const target = await writeGraph(kv, part.nodes, part.edges);
+        await run(target, false, part.nodes, part.edges);
+      }
+      return result;
+    }
     if (options.replace && !allSources() && await protectedSources(kv)) throw Error("Protected graph provenance");
     return options.replace
     ? replaceGraphGeneration(kv, (fresh) => run(fresh, true))

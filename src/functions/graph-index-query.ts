@@ -1,14 +1,14 @@
 import type { StateKV } from "../state/kv.js";
-import { createGraphIndexReader, normalizeGraphIndexText, type GraphIndexReader } from "../state/graph-retrieval-index.js";
+import { createGraphIndexReader, getGraphIndexStatus, normalizeGraphIndexText, type GraphIndexReader } from "../state/graph-retrieval-index.js";
 import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { KV } from "../state/schema.js";
 import type { GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../types.js";
 
 import { querySourcePage, type SourceQuery } from "../state/graph-provenance.js";
-import { pinGraphState } from "../state/graph-generation.js";
-import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+import { projectGraph, projectScoped } from "../state/graph-project.js";
 
 export interface IndexedGraphQuery extends SourceQuery {
+  project?: string;
   startNodeId?: string;
   nodeType?: string;
   maxDepth?: number;
@@ -227,8 +227,9 @@ async function liveDegrees(reader: GraphIndexReader, ids: Set<string>) {
 }
 
 export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): Promise<GraphQueryResult> {
+  if (projectScoped()) state = await projectGraph(state, data.project);
   if (data.sourceKind !== undefined || data.sourceCursor !== undefined || data.sourceId !== undefined) {
-    const kv = await pinGraphState(state);
+    const kv = await projectGraph(state, data.project);
     const control = await getGraphIndexStatus(kv);
     const retry = { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: data.sourceCursor ?? "" };
     if (control && (control.status !== "ready" || control.pending || control.batchPending)) return retry;

@@ -107,6 +107,7 @@ function statusFrom(p: GraphCompactBootProgress): GraphCompactBootStatus {
   };
 }
 
+import { projectScoped } from "../state/graph-project.js";
 import { allSources, protectedSources } from "../state/graph-provenance.js";
 
 function isResumable(p: GraphCompactBootProgress | null): p is GraphCompactBootProgress {
@@ -150,7 +151,7 @@ export function runGraphCompactOnBoot(
   kv: StateKV,
   opts: GraphCompactBootOptions = {},
 ): Promise<GraphCompactBootStatus> {
-  if (allSources() || opts.allowLegacyScan !== true) {
+  if (projectScoped() || allSources() || opts.allowLegacyScan !== true) {
     current = { state: "deferred" };
     return Promise.resolve(getGraphCompactBootStatus());
   }

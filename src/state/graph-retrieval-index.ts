@@ -138,7 +138,7 @@ function project(schema: IndexSchema, kind: GraphIndexRecordKind, id: string, in
     ids.push(value);
   }
   if (Array.isArray(source.sourceObservationIds) && source.sourceObservationIds.length > 512) incomplete = true;
-  const common = { id, type: text(source.type, 64), sourceObservationIds: ids, createdAt: text(source.createdAt, 64) };
+  const common = { id, ...(typeof source.project === "string" ? { project: source.project } : {}), type: text(source.type, 64), sourceObservationIds: ids, createdAt: text(source.createdAt, 64) };
   let row: GraphNodeProjection | GraphEdgeProjection;
   if (kind === "node") {
     const properties: Record<string, unknown> = {};
@@ -644,7 +644,9 @@ export class GraphIndexReader {
     this.reads += 2;
     const current = await getGraphIndexStatus(this.state);
     const generation = await this.state.get<string>(KV.graphControl, "generation");
-    if ((generation ?? null) !== this.generation) return false;
+    if (this.generation?.startsWith("project-")) {
+      if (!this.generation.endsWith("-" + (generation ?? "legacy"))) return false;
+    } else if ((generation ?? null) !== this.generation) return false;
     this.readBytes += bytes(generation) + bytes(current);
     if (this.readBytes > this.maxBytes) {
       this.exhausted = true;

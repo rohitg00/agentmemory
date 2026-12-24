@@ -3,6 +3,7 @@ import { getGraphProvenance } from "../config.js";
 import type { GraphNode, GraphEdge, GraphSourceRef, GraphSourcePage, GraphQueryResult } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
+import { getGraphGeneration } from "./graph-generation.js";
 import { payloadByteLength } from "./frame-guard.js";
 
 type Row = GraphNode | GraphEdge;
@@ -13,8 +14,8 @@ export const digest = (value: unknown) => createHash("sha256").update(JSON.strin
 const kind = (row: Row) => "sourceNodeId" in row ? "edge" : "node";
 const address = (row: Row) => digest([row.project ?? "", kind(row), row.id]);
 const keyFor = (ref: GraphSourceRef, index: number) => [ref.address, ref.generation, index].join(":");
-export const pageBytes = (key: string, value: GraphSourcePage) =>
-  payloadByteLength({ scope: KV.graphSources, key, value });
+export const pageBytes = (scope: string, key: string, value: GraphSourcePage) =>
+  payloadByteLength({ scope, key, value });
 
 export async function protectedSources(kv: StateKV): Promise<boolean> {
   return allSources() || (await kv.get(KV.graphSources, "mode")) === "all";
@@ -55,7 +56,7 @@ export async function exportGraphSources<T>(kv: StateKV, rows: T[]) {
   return rows;
 }
 
-export function planSourcePages(row: Row, ids: string[]) {
+export function planSourcePages(row: Row, ids: string[], scope: string) {
   const ref: GraphSourceRef = { address: address(row), generation: digest(ids), total: ids.length, pages: 0, hash: "" };
   const pages: GraphSourcePage[] = [];
   let page: GraphSourcePage = { ids: [], next: "" };
@@ -65,12 +66,12 @@ export function planSourcePages(row: Row, ids: string[]) {
     if (typeof id !== "string" || !id) throw Error("Invalid source id");
     page.next = i < ids.length - 1 ? full : "";
     page.ids.push(id);
-    if (page.ids.length > 128 || pageBytes(keyFor(ref, pages.length), page) > pageLimit) {
+    if (page.ids.length > 128 || pageBytes(scope, keyFor(ref, pages.length), page) > pageLimit) {
       page.ids.pop();
       if (!page.ids.length) throw Error("oversize_id");
       pages.push(page);
       page = { ids: [id], next: page.next };
-      if (pageBytes(keyFor(ref, pages.length), page) > pageLimit) throw Error("oversize_id");
+      if (pageBytes(scope, keyFor(ref, pages.length), page) > pageLimit) throw Error("oversize_id");
     }
   }
   if (page.ids.length) pages.push(page);
@@ -92,7 +93,9 @@ export async function storeSources<T extends Row>(kv: StateKV, row: T, prior?: R
   if (Buffer.byteLength(row.id) > 1024) throw Error("Oversized graph owner id");
   const incoming = row.sourceRef ? await expandSources(kv, row) : row;
   const ids = [...new Set(incoming.sourceObservationIds ?? [])];
-  const { ref, pages } = planSourcePages(row, ids);
+  const generation = await getGraphGeneration(kv);
+  const scope = generation ? KV.graphSources + ":generation:" + generation : KV.graphSources;
+  const { ref, pages } = planSourcePages(row, ids, scope);
   const key = "staging:" + ref.address;
   const intent = { input: digest({ ...incoming, updatedAt: undefined }), before: digest(prior ?? null) };
   const pending = await kv.get<typeof intent>(KV.graphSources, key);

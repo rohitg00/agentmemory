@@ -2421,6 +2421,7 @@ export function registerApiTriggers(
       // Whitelist payload fields explicitly; AGENTS.md security rule:
       // REST endpoints never pass raw req.body through to sdk.trigger.
       const payload = {
+        ...(typeof req.body?.project === "string" ? { project: req.body.project } : {}),
         ...(typeof req.body?.sourceKind === "string" ? { sourceKind: req.body.sourceKind } : {}),
         ...(typeof req.body?.sourceId === "string" ? { sourceId: req.body.sourceId } : {}),
         ...(typeof req.body?.sourceCursor === "string" ? { sourceCursor: req.body.sourceCursor } : {}),
@@ -2433,10 +2434,11 @@ export function registerApiTriggers(
         ...(typeof req.body?.overview === "boolean" ? { overview: req.body.overview } : {}),
       };
       try {
-        const large = checkPayloadFrameSize(req.body, "request one graph source page");
+        const hint = "request one graph source page";
+        const large = checkPayloadFrameSize(req.body, hint);
         if (large) return { status_code: 413, body: large };
         const result = await sdk.trigger({ function_id: "mem::graph-query", payload });
-        const overflow = checkPayloadFrameSize(result, "request one graph source page");
+        const overflow = checkPayloadFrameSize(result, hint);
         if (overflow) return { status_code: 413, body: overflow };
         return { status_code: 200, body: result };
       } catch (err) {
@@ -2455,7 +2457,8 @@ export function registerApiTriggers(
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       try {
-        const result = await sdk.trigger({ function_id: "mem::graph-stats", payload: {} });
+        const project = req.query_params?.["project"];
+        const result = await sdk.trigger({ function_id: "mem::graph-stats", payload: typeof project === "string" ? { project } : {} });
         return { status_code: 200, body: result };
       } catch (err) {
         return graphFailureResponse(err);
@@ -2504,7 +2507,7 @@ export function registerApiTriggers(
       try {
         const result = await sdk.trigger({
           function_id: "mem::graph-snapshot-rebuild",
-          payload: {},
+          payload: typeof req.query_params?.["project"] === "string" ? { project: req.query_params["project"] } : {},
         });
         return { status_code: 200, body: result };
       } catch {
@@ -2643,7 +2646,7 @@ export function registerApiTriggers(
   // memory graph. Deterministic, no LLM call; idempotent via the graph
   // name-index upsert.
   sdk.registerFunction("api::graph-import-graphify",
-    async (req: HttpRequest<{ path?: string; cwd?: string }>): Promise<Response> => {
+    async (req: HttpRequest<{ path?: string; cwd?: string; project?: string }>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const { path, cwd } = req.body ?? {};
@@ -2660,6 +2663,7 @@ export function registerApiTriggers(
         const result = await sdk.trigger({
           function_id: "mem::graph::import-graphify",
           payload: {
+            ...(typeof req.body?.project === "string" ? { project: req.body.project } : {}),
             ...(path !== undefined ? { path } : {}),
             ...(cwd !== undefined ? { cwd } : {}),
           },

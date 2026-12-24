@@ -1,0 +1,95 @@
+import { afterEach, it, expect, vi } from "vitest";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { persistGraphDelta } from "../src/functions/graph.js";
+import { queryGraphIndex } from "../src/functions/graph-index-query.js";
+import { runGraphCompactOnBoot } from "../src/functions/graph-compact-boot.js";
+import { collectGraphRows } from "../src/state/graph-project.js";
+import { KV } from "../src/state/schema.js";
+import type { GraphNode, GraphEdge } from "../src/types.js";
+
+const node = (project?: string, id = "n"): GraphNode => ({
+  id, project, name: id === "n" ? "src/index.ts" : "main", type: "file", properties: {}, createdAt: "2026-01-01",
+  sourceObservationIds: [project ?? "legacy"],
+});
+const edge = (project: string): GraphEdge => ({
+  id: "e", project, sourceObservationIds: [project], createdAt: "2026-01-01", type: "uses",
+  sourceNodeId: "n", targetNodeId: "m", weight: 1,
+});
+const projects = ["a:한", "a:한:1"];
+afterEach(() => { vi.unstubAllEnvs(); });
+
+it.each(["bounded", "all"])("keeps equal ids, names and edge keys apart in %s stores", async mode => {
+  const { kv, store } = createGraphIndexState();
+  await persistGraphRecords(kv, [node()], []);
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  for (let i = 0; i < 2; i++) {
+    for (const project of projects) {
+      await persistGraphRecords(kv, [node(project), node(project, "m")], [edge(project)]);
+      expect(await persistGraphDelta(kv, [{ ...node(project), id: "fresh" }], [])).toMatchObject({ newNodeCount: 0 });
+    }
+  }
+  const restarted = createGraphIndexState(store).kv;
+  await runGraphCompactOnBoot(restarted, { allowLegacyScan: true });
+  for (const project of projects) {
+    for (const sourceKind of ["node", "edge"] as const) {
+      const result = await queryGraphIndex(restarted, {project, sourceKind, sourceId: sourceKind === "node" ? "n" : "e"});
+      expect(result.sourceIds).toEqual([project]);
+    }
+    const page = await queryGraphIndex(restarted, { project, query: "src/index.ts" });
+    expect(page.nodes.map(n => n.sourceObservationIds)).toEqual([[project]]);
+    if (mode === "all") {
+      const reverse = await queryGraphIndex(restarted, { project, sourceKind: "observation", sourceId: project });
+      expect(reverse.sourceOwners).toHaveLength(3);
+    }
+  }
+  const copy = createGraphIndexState().kv;
+  const nodes = await collectGraphRows<GraphNode>(restarted, KV.graphNodes);
+  const edges = await collectGraphRows<GraphEdge>(restarted, KV.graphEdges);
+  expect(nodes).toHaveLength(4);
+  expect(edges).toHaveLength(2);
+  await persistGraphRecords(copy, nodes, edges);
+  for (const project of projects) {
+    expect((await queryGraphIndex(copy, { project, sourceKind: "edge", sourceId: "e" })).sourceIds).toEqual([project]);
+  }
+  expect(await kv.get(KV.graphNodes, "n")).toEqual(node());
+  await expect(queryGraphIndex(restarted, {sourceKind: "node", sourceId:"n"})).rejects.toThrow(/project/);
+});
+
+it("rejects unowned imports and mixed edges before publishing anything", async () => {
+  const { kv, calls } = createGraphIndexState();
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  await expect(persistGraphRecords(kv, [node()], [])).rejects.toThrow(/project/);
+  for (const save of [persistGraphRecords, persistGraphDelta]) {
+    await expect(save(kv, [node("a"), node("b","m")], [edge("a")])).rejects.toThrow(/project/);
+    await expect(save(kv, [node("a")], [edge("a")])).rejects.toThrow(/project/);
+  }
+  expect(calls.filter(call => call.id === "state::set")).toHaveLength(0);
+});
+
+it("counts the physical project namespace against the page limit", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { kv, intercept } = createGraphIndexState();
+  const sizes: number[] = [];
+  intercept(async (id, { scope, key, value }) => {
+    if (id === "state::set" && scope.startsWith(KV.graphSources) && value?.ids) {
+      sizes.push(Buffer.byteLength(JSON.stringify({ scope, key, value })));
+    }
+  });
+  const ids = ["한".repeat(10860), "a".repeat(32700)];
+  await persistGraphRecords(kv, [{...node("test"),sourceObservationIds: ids}], []);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(65536);
+  expect(sizes).toHaveLength(2);
+});
+
+it("preserves inline evidence on the first scoped upgrade to all", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [node("test")], []);
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  await persistGraphRecords(kv, [{...node("test"),sourceObservationIds: ["later"]}], []);
+  const page = await queryGraphIndex(kv, {project: "test",sourceKind: "node",sourceId: "n"});
+  expect(page.sourceIds).toEqual(["test", "later"]);
+});

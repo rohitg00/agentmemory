@@ -409,6 +409,10 @@ export function getFinalizeIdleMs(): number {
   return parseInt(raw.trim(), 10);
 }
 
+export function getGraphScope(): "global" | "project" {
+  return getMergedEnv()["AGENTMEMORY_GRAPH_SCOPE"] === "project" ? "project" : "global";
+}
+
 export function getGraphProvenance(): "bounded" | "all" {
   return getMergedEnv()["AGENTMEMORY_GRAPH_PROVENANCE"] === "all" ? "all" : "bounded";
 }

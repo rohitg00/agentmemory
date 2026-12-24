@@ -1,7 +1,7 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
 import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
-import { pinGraphState } from "../state/graph-generation.js";
+import { projectGraph, projectScoped, writeGraph } from "../state/graph-project.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -164,6 +164,7 @@ export function registerTemporalGraphFunctions(
 ): void {
   sdk.registerFunction("mem::temporal-graph-extract", 
     async (data: {
+      project?: string;
       observations: Array<{
         id: string;
         title: string;
@@ -174,7 +175,7 @@ export function registerTemporalGraphFunctions(
         timestamp: string;
       }>;
     }) => {
-      const kv = await pinGraphState(state);
+      const kv = await projectGraph(state, data.project);
       if (!data.observations || data.observations.length === 0) {
         return { success: false, error: "No observations provided" };
       }
@@ -196,6 +197,10 @@ export function registerTemporalGraphFunctions(
         const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
 
         await withKeyedLock("graph:persist", async () => {
+          if (projectScoped() && nodes.length) {
+            for (const row of [...nodes, ...edges]) row.project = data.project;
+            await writeGraph(kv, nodes, edges);
+          }
           const idRemap = new Map<string, string>();
           for (const node of nodes) {
             const reader = await createGraphIndexReader(kv);
@@ -303,11 +308,12 @@ export function registerTemporalGraphFunctions(
 
   sdk.registerFunction("mem::temporal-query", 
     async (data: {
+      project?: string;
       entityName: string;
       asOf?: string;
       includeHistory?: boolean;
     }): Promise<(TemporalState & { truncated: boolean }) | { error: string }> => {
-      const kv = await pinGraphState(state);
+      const kv = await projectGraph(state, data.project);
       if (data.asOf !== undefined && !Number.isFinite(Date.parse(data.asOf))) return { error: "Invalid asOf timestamp" };
       const indexed = await readIndexedEntity(kv, data.entityName);
       if ("error" in indexed) return indexed;
@@ -360,11 +366,12 @@ export function registerTemporalGraphFunctions(
 
   sdk.registerFunction("mem::differential-state", 
     async (data: {
+      project?: string;
       entityName: string;
       from?: string;
       to?: string;
     }) => {
-      const kv = await pinGraphState(state);
+      const kv = await projectGraph(state, data.project);
       if ((data.from !== undefined && !Number.isFinite(Date.parse(data.from))) ||
           (data.to !== undefined && !Number.isFinite(Date.parse(data.to)))) return { error: "Invalid temporal range" };
       if (data.from && data.to && Date.parse(data.from) > Date.parse(data.to)) return { error: "Temporal range is reversed" };
