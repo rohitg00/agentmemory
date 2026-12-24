@@ -168,25 +168,27 @@ function physicalPath(path) {
 function expandHome(pattern) {
 	return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
 }
-function patternForms(pattern) {
+const LITERAL_STAR = "\0";
+const hideStars = (path) => path.replaceAll("*", LITERAL_STAR);
+function patternForms(pattern, sessionDir) {
 	const named = expandHome(pattern);
-	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(named);
+	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(hideStars(sessionDir), named);
 	const star = expanded.indexOf("*");
 	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
 	if (!fixed) return [expanded];
 	const rest = expanded.slice(fixed.length);
-	const physical = physicalPath(fixed);
+	const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*")));
 	return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
 }
 function folderRegExp(pattern) {
-	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*");
+	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*").replaceAll(LITERAL_STAR, "\\*");
 	return new RegExp(`^${source}(?:/.*)?$`, "s");
 }
 function isPathDenied(path, patterns) {
 	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
 	if (list.length === 0) return false;
 	const forms = [path, physicalPath(path)].map(normalizePath);
-	return list.flatMap(patternForms).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
+	return list.flatMap((pattern) => patternForms(pattern, path)).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
 }
 function isCaptureDeniedHere(data, fallback) {
 	const name = "AGENTMEMORY_CAPTURE_DENY_PATHS";

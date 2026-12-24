@@ -121,12 +121,19 @@ describe("isPathDenied", () => {
     expect(isPathDenied(join(homedir(), "work"), "~/scratch/**")).toBe(false);
   });
 
-  it("resolves relative folders against the working directory", () => {
-    expect(isPathDenied(join(process.cwd(), "src"), ".")).toBe(true);
-    expect(isPathDenied(join(process.cwd(), "src", "hooks"), "./src")).toBe(true);
-    expect(isPathDenied(join(process.cwd(), "src"), "s*")).toBe(true);
-    expect(isPathDenied(join(process.cwd(), "src"), "./test")).toBe(false);
-    expect(isPathDenied(project, ".")).toBe(false);
+  it("resolves relative entries against the session folder", () => {
+    expect(isPathDenied(project, ".")).toBe(true);
+    expect(isPathDenied(project, "..")).toBe(true);
+    expect(isPathDenied(project, "../project")).toBe(true);
+    expect(isPathDenied(project, "../pro*")).toBe(true);
+    expect(isPathDenied(project, "../scratch")).toBe(false);
+    expect(isPathDenied(project, "./src")).toBe(false);
+  });
+
+  it("reads a star in the session folder's own name literally", () => {
+    expect(isPathDenied("/srv/work*/a", "../a")).toBe(true);
+    expect(isPathDenied("/srv/work*/a", "../b")).toBe(false);
+    expect(isPathDenied("/srv/work*/a", "../../work-public")).toBe(false);
   });
 
   it("follows links on either side", () => {
@@ -204,6 +211,19 @@ describe("hooks in a denied folder", () => {
     const missing = join(home, ".cursor", "missing");
     const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: missing };
     expect(await requestsFrom("post-tool-use", missing, env, command, home, { workspace_folder: project })).toBeGreaterThan(0);
+  });
+
+  it("applies a relative entry to the start folder after a later cd", async () => {
+    const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: "../run", CLAUDE_PROJECT_DIR: join(scratch, "run") };
+    expect(await requestsFrom("post-tool-use", project, env)).toBe(0);
+  });
+
+  it("keeps a deleted Cursor folder denied when it was reached through a link", async () => {
+    const command = [join(__dirname, "..", "plugin", "scripts", "cursor", "run-hook.mjs"), "postToolUse"];
+    const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: join(scratch, "deleted") };
+    const reported = join(root, "link", "deleted");
+    const home = join(root, "cursor-link");
+    expect(await requestsFrom("post-tool-use", reported, env, command, home, { workspace_folder: scratch })).toBe(0);
   });
 
   it("reads the list from the env file", async () => {

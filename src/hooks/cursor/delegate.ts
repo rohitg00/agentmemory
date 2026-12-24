@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isCaptureDeniedHere } from "../_capture-paths.js";
+import { isCaptureDeniedHere, physicalPath } from "../_capture-paths.js";
 import { hookCwd } from "../_project.js";
 import { resolveWorkspace } from "./workspace.js";
 
@@ -71,7 +71,7 @@ function isReportedFolderDenied(data: HookPayload, resolvedCwd: unknown): boolea
   const reported = hookCwd(Array.isArray(roots) && roots.length > 0 ? { workspace_roots: roots } : data);
   if (reported === undefined || existsSync(reported)) return false;
   // Only a workspace recovered by climbing from the missing folder contains it. Any other source names the real one.
-  const inside = relative(String(resolvedCwd), reported);
+  const inside = relative(physicalPath(String(resolvedCwd)), physicalPath(reported));
   return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
 }
 

@@ -14,7 +14,7 @@ function normalizePath(path: string): string {
 
 // /tmp is a link to /private/tmp on macOS, and Windows can report 8.3 short names.
 // A run can delete its own folder before the last hooks fire, so a missing path resolves through its nearest existing parent.
-function physicalPath(path: string): string {
+export function physicalPath(path: string): string {
   if (!isAbsolute(path)) return path;
   try {
     return realpathSync.native(path);
@@ -28,15 +28,20 @@ function expandHome(pattern: string): string {
   return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
 }
 
+// Stands for a star that is part of a real folder name, so it is not read as a wildcard.
+const LITERAL_STAR = "\0";
+const hideStars = (path: string): string => path.replaceAll("*", LITERAL_STAR);
+
+// Relative entries start at the session folder, because the hook's own directory can follow the agent's cd.
 // Only the part before the first wildcard is resolved: following links behind one would list folders on every hook.
-function patternForms(pattern: string): string[] {
+function patternForms(pattern: string, sessionDir: string): string[] {
   const named = expandHome(pattern);
-  const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(named);
+  const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(hideStars(sessionDir), named);
   const star = expanded.indexOf("*");
   const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
   if (!fixed) return [expanded];
   const rest = expanded.slice(fixed.length);
-  const physical = physicalPath(fixed);
+  const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*")));
   return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
 }
 
@@ -44,7 +49,8 @@ function folderRegExp(pattern: string): RegExp {
   const folder = normalizePath(pattern).replace(/(\/\*\*)+$/, "");
   const source = folder
     .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*\/|\*+/g, (glob) => (glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*"));
+    .replace(/\*\*\/|\*+/g, (glob) => (glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*"))
+    .replaceAll(LITERAL_STAR, "\\*");
   return new RegExp(`^${source}(?:/.*)?$`, "s");
 }
 
@@ -52,7 +58,7 @@ export function isPathDenied(path: string, patterns: string | undefined): boolea
   const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
   if (list.length === 0) return false;
   const forms = [path, physicalPath(path)].map(normalizePath);
-  return list.flatMap(patternForms).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
+  return list.flatMap((pattern) => patternForms(pattern, path)).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
 }
 
 // The cwd follows the agent's cd, so the folder the session started in decides when the host names it.
