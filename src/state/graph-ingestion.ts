@@ -3,6 +3,7 @@ import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
+import { allSources, expandSources, journalLimit, protectedSources, storeSources } from "./graph-provenance.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
 export interface GraphIngestionOptions {
@@ -40,6 +41,7 @@ export function validateGraphRecords(nodes: unknown, edges: unknown): void {
 
 function bounded<T extends GraphNode | GraphEdge>(record: T): T {
   const ids = Array.isArray(record.sourceObservationIds) ? record.sourceObservationIds : [];
+  if (allSources()) return record;
   return { ...record, sourceObservationIds: [...new Set(ids)].slice(-32) };
 }
 
@@ -70,8 +72,9 @@ export async function persistGraphRecords(
     const records: Array<{ row: GraphNode | GraphEdge; edge: boolean }> = [
       ...nodes.map((row) => ({ row, edge: false })), ...edges.map((row) => ({ row, edge: true })),
     ];
-    for (let offset = 0; offset < records.length; offset += BATCH_SIZE) {
-      snapshot = await withoutGraphRecovery(async () => {
+    const batch = async (offset: number, size: number): Promise<void> => {
+      const counts = { ...result };
+      const committed = await withoutGraphRecovery(async () => {
         const before = structuredClone(snapshot);
         const next = structuredClone(snapshot);
         const writes = new Map<string, GraphMutationWrite>();
@@ -122,7 +125,7 @@ export async function persistGraphRecords(
             set(KV.graphMembership, key, ids.size ? { ids: [...ids] } : null);
           }
         };
-        for (const item of records.slice(offset, offset + BATCH_SIZE)) {
+        for (const item of records.slice(offset, offset + size)) {
           const count = item.edge ? "edges" : "nodes";
           const incoming = item.row;
           const timestamp = item.edge ? incoming?.createdAt : (incoming as GraphNode)?.updatedAt || incoming?.createdAt;
@@ -139,7 +142,14 @@ export async function persistGraphRecords(
             result[`${count}Skipped`] += 1;
             continue;
           }
-          const row = bounded(incoming);
+          let row = bounded(incoming);
+          if (old?.sourceRef && allSources() && mode === "merge") {
+            const previous = await expandSources(target, old);
+            row = { ...row, sourceRef: undefined, sourceObservationIds: [
+              ...previous.sourceObservationIds, ...(row.sourceObservationIds ?? []),
+            ] };
+          }
+          row = await storeSources(target, row, old);
           if (old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
@@ -205,7 +215,8 @@ export async function persistGraphRecords(
         const pending = { ...before, dirty: true, pendingMutation: { writes: [...writes.values()], snapshot: next } };
         // Absolute writes make replay idempotent even if the engine committed a
         // write whose response was lost. The final snapshot clears the journal.
-        if (Buffer.byteLength(JSON.stringify(pending), "utf8") > 8 * 1024 * 1024) {
+        if (Buffer.byteLength(JSON.stringify(pending), "utf8") > journalLimit) {
+          if (size > 1) return null;
           throw new Error("Graph reconciliation batch exceeds the 8 MiB state payload budget; reduce graph record size");
         }
         await target.set(KV.graphSnapshot, "current", pending);
@@ -216,11 +227,24 @@ export async function persistGraphRecords(
         await target.set(KV.graphSnapshot, "current", next);
         return next;
       });
+      if (committed) { snapshot = committed; return; }
+      // Planning has not published a header. Retry the two smaller batches
+      // against the last acknowledged snapshot and count each input once.
+      Object.assign(result, counts);
+      const first = Math.ceil(size / 2);
+      await batch(offset, first);
+      await batch(offset + first, size - first);
+    };
+    for (let offset = 0; offset < records.length; offset += BATCH_SIZE) {
+      await batch(offset, Math.min(BATCH_SIZE, records.length - offset));
     }
     return result;
   };
-  const persist = () => options.replace
+  const persist = async () => {
+    if (options.replace && !allSources() && await protectedSources(kv)) throw Error("Protected graph provenance");
+    return options.replace
     ? replaceGraphGeneration(kv, (fresh) => run(fresh, true))
     : run(kv);
+  };
   return isKeyedLockHeld("graph:persist") ? persist() : withKeyedLock("graph:persist", persist);
 }

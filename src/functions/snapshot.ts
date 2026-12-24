@@ -25,6 +25,7 @@ import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
+import { exportGraphSources } from "../state/graph-provenance.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
@@ -285,8 +286,8 @@ export function registerSnapshotFunction(
         const progress = await readKeyedScopes(kv, PROGRESS_SCOPES);
         const sessions = await kv.list<Session>(KV.sessions);
         const memories = await collectAll<Memory>(kv, KV.memories);
-        const graphNodes = await collectAll<GraphNode>(kv, KV.graphNodes);
-        const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
+        const graphNodes = await exportGraphSources(kv, await collectAll<GraphNode>(kv, KV.graphNodes));
+        const graphEdges = await exportGraphSources(kv, await collectAll<GraphEdge>(kv, KV.graphEdges));
         const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
         const observations: Record<string, CompressedObservation[]> = {};

@@ -1,4 +1,5 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+import { allSources, expandSources, protectedSources, storeSources } from "../state/graph-provenance.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -260,12 +261,12 @@ export function boundSources(existing: string[], incoming: string[]): string[] {
     merged.delete(id);
     merged.add(id);
   }
-  return [...merged].slice(-MAX_GRAPH_SOURCE_OBSERVATIONS);
+  return allSources() ? [...merged] : [...merged].slice(-MAX_GRAPH_SOURCE_OBSERVATIONS);
 }
 
 export function boundRecordSources<R extends object>(record: R): R {
   const sources = (record as { sourceObservationIds?: unknown } | null)?.sourceObservationIds;
-  if (!Array.isArray(sources) || sources.length <= MAX_GRAPH_SOURCE_OBSERVATIONS) return record;
+  if (allSources() || !Array.isArray(sources) || sources.length <= MAX_GRAPH_SOURCE_OBSERVATIONS) return record;
   return { ...record, sourceObservationIds: boundSources([], sources as string[]) };
 }
 
@@ -519,8 +520,10 @@ export async function persistGraphDelta(
 
       if (existing) {
         idRemap.set(node.id, existing.id);
-        if (addsNothing(existing, node)) continue;
-        const merged = mergeNode(existing, node, capturedAt);
+        if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+        const prior = await expandSources(kv, existing);
+        if (addsNothing(prior, node)) continue;
+        const merged = await storeSources(kv, mergeNode(prior, node, capturedAt), existing);
         await kv.set(KV.graphNodes, existing.id, merged);
         // Update topNodes entry if present so a stale clone isn't
         // returned from the snapshot fast path.
@@ -531,6 +534,7 @@ export async function persistGraphDelta(
         }
       } else {
         node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
+        Object.assign(node, await storeSources(kv, node));
         await kv.set(KV.graphNodes, node.id, node);
         await kv.set(KV.graphNameIndex, indexKey, node.id);
         await kv.set(KV.graphNodeDegree, node.id, 0);
@@ -576,8 +580,10 @@ export async function persistGraphDelta(
       }
 
       if (existing) {
-        if (addsNothing(existing, edge)) continue;
-        const merged = mergeEdge(existing, edge);
+        if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+        const prior = await expandSources(kv, existing);
+        if (addsNothing(prior, edge)) continue;
+        const merged = await storeSources(kv, mergeEdge(prior, edge), existing);
         await kv.set(KV.graphEdges, existing.id, merged);
         // Replace cached topEdges entry too if present.
         const topIdx = snap.topEdges.findIndex((e) => e.id === existing!.id);
@@ -587,6 +593,7 @@ export async function persistGraphDelta(
         }
       } else {
         edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
+        Object.assign(edge, await storeSources(kv, edge));
         await kv.set(KV.graphEdges, edge.id, edge);
         await kv.set(KV.graphEdgeKey, eKey, edge.id);
         snap.stats.totalEdges += 1;
@@ -679,6 +686,8 @@ export async function compactGraphProvenance(
     snapshotTrimmed: false,
     nextOffset: null,
   };
+
+  if (await protectedSources(kv)) return result;
 
   const trimScope = async <R extends { sourceObservationIds: string[] }>(
     listIds: () => Promise<unknown[]>,

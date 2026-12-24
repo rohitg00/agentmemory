@@ -503,7 +503,11 @@ export type GraphNodeType =
   | "organization"
   | "event";
 
+export interface GraphSourcePage { ids: string[]; next: string }
+export interface GraphSourceRef { address: string; generation: string; total: number; pages: number; hash: string }
 export interface GraphNode {
+  sourceRef?: GraphSourceRef;
+  project?: string;
   id: string;
   type: GraphNodeType;
   name: string;
@@ -534,6 +538,8 @@ export type GraphEdgeType =
   | "succeeded_by";
 
 export interface GraphEdge {
+  sourceRef?: GraphSourceRef;
+  project?: string;
   id: string;
   type: GraphEdgeType;
   sourceNodeId: string;

@@ -1,0 +1,124 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { persistGraphDelta, compactGraphProvenance } from "../src/functions/graph.js";
+import { runGraphCompactOnBoot } from "../src/functions/graph-compact-boot.js";
+import { checkPayloadFrameSize, SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
+import type { GraphNode, GraphEdge } from "../src/types.js";
+import { KV } from "../src/state/schema.js";
+
+const ids = (n: number) => Array.from({ length: n }, (_, i) => "출처\n\"-" + i);
+const node = (n: number, id = "n"): GraphNode => ({
+  id, name: id, type: "file", properties: {}, createdAt: "2026-01-01", sourceObservationIds: ids(n),
+});
+const edge = (n: number): GraphEdge => ({
+  id: "e", type: "uses", sourceNodeId: "n", targetNodeId: "m", weight: 1,
+  createdAt: "2026-01-01", sourceObservationIds: ids(n),
+});
+const all = () => vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+afterEach(() => { vi.unstubAllEnvs(); });
+
+it("keeps the default tail and publishes only fixed references in all mode", async () => {
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [node(33)], []);
+  expect((await kv.get<GraphNode>(KV.graphNodes, "n"))?.sourceObservationIds).toEqual(ids(33).slice(1));
+  all();
+  await persistGraphRecords(kv, [node(1025), node(1, "m")], [edge(513)]);
+  expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 1025 }, sourceObservationIds: [] });
+  expect(await kv.get(KV.graphEdges, "e")).toMatchObject({ sourceRef: { total: 513 } });
+  await persistGraphDelta(kv, [{ ...node(0), sourceObservationIds: ["extra"] }], []);
+  expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 1026 } });
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  expect((await runGraphCompactOnBoot(kv, { allowLegacyScan: true })).state).toBe("deferred");
+  expect((await compactGraphProvenance(kv)).idsRemoved).toBe(0);
+  await expect(persistGraphRecords(kv, [node(1)], [])).rejects.toThrow(/provenance/);
+  expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 1026 } });
+});
+
+it("resumes interrupted immutable pages and rejects a different retry", async () => {
+  all();
+  const { kv, intercept } = createGraphIndexState();
+  await persistGraphRecords(kv, [node(31)], []);
+  let count = 0;
+  intercept(async (id, p) => {
+    if (id === "state::set" && p.scope === KV.graphSources && p.value?.ids && ++count === 2) throw Error("interrupted");
+  });
+  await expect(persistGraphRecords(kv, [node(513)], [])).rejects.toThrow("interrupted");
+  expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 31 } });
+  await expect(persistGraphRecords(kv, [node(514)], [])).rejects.toThrow(/pending/);
+  await persistGraphRecords(kv, [node(513)], []);
+  expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 513 } });
+});
+
+it("splits pending writes at the byte budget and at row 51", async () => {
+  const { kv, intercept } = createGraphIndexState();
+  const batches: number[] = [];
+  intercept(async (id, p) => {
+    if (id === "state::set" && p.value?.pendingMutation) {
+      expect(Buffer.byteLength(JSON.stringify(p.value))).toBeLessThanOrEqual(8388608);
+      batches.push(p.value.pendingMutation.writes.filter((w: {scope: string}) => w.scope === KV.graphNodes).length);
+    }
+  });
+  await persistGraphRecords(kv, Array.from({length: 51}, (_, i) => node(0, String(i))), []);
+  expect(batches).toEqual([50, 1]);
+  batches.length = 0;
+  const rows = Array.from({length: 3}, (_, i) => ({ ...node(0, "large"+i), stale: true, properties: { text: "가".repeat(1000000) } }));
+  expect((await persistGraphRecords(kv, rows, [])).nodesWritten).toBe(3);
+  expect(batches).toHaveLength(2);
+});
+
+it("rejects an oversize source before replacing the committed record", async () => {
+  all();
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [node(1)], []);
+  await expect(persistGraphRecords(kv, [{ ...node(0), sourceObservationIds: ["가".repeat(23000)] }], [])).rejects.toThrow("oversize_id");
+  expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 1 } });
+});
+
+it("guards the complete frame including JSON escapes", () => {
+  for (const delta of [-1, 0, 1]) {
+    const value = { ids: ["가\"\n"] };
+    value.ids[0] += "a".repeat(SAFE_PAYLOAD_BYTES + delta - Buffer.byteLength(JSON.stringify(value)));
+    expect(checkPayloadFrameSize(value, "page")?.bytes ?? null).toBe(delta > 0 ? SAFE_PAYLOAD_BYTES + delta : null);
+  }
+});
+it("counts escaped keys and UTF-8 bytes at the exact page boundary", async () => {
+  all();
+  let overhead = 0;
+  for (const delta of [null, -1, 0, 1]) {
+    const { kv, intercept } = createGraphIndexState();
+    let bytes = 0;
+    intercept(async (id, { scope, key, value }) => {
+      if (id === "state::set" && scope === KV.graphSources && value?.ids) {
+        bytes = Buffer.byteLength(JSON.stringify({ scope, key, value }));
+      }
+    });
+    const tail = delta === null ? "" : "a".repeat(65536 + delta - overhead);
+    const save = persistGraphRecords(kv, [{ ...node(1), sourceObservationIds: [ids(1)[0] + tail] }], []);
+    if (delta === 1) await expect(save).rejects.toThrow("oversize_id");
+    else {
+      await save;
+      if (delta === null) { expect(bytes).toBeGreaterThan(0); overhead = bytes; }
+      else expect(bytes).toBe(65536 + delta);
+    }
+  }
+});
+
+it("checks the actual serialized pending snapshot at 8 MiB", async () => {
+  let overhead = 0;
+  for (const delta of [null, -1, 0, 1]) {
+    const { kv, intercept } = createGraphIndexState();
+    let bytes = 0;
+    intercept(async (id, { value }) => {
+      if (id === "state::set" && value?.pendingMutation) bytes = Buffer.byteLength(JSON.stringify(value));
+    });
+    const tail = delta === null ? "" : "a".repeat(8388608 + delta - overhead);
+    const save = persistGraphRecords(kv, [{ ...node(1), stale: true, properties: { tail } }], []);
+    if (delta === 1) await expect(save).rejects.toThrow(/8 MiB/);
+    else {
+      await save;
+      if (delta === null) overhead = bytes;
+      else expect(bytes).toBe(8388608 + delta);
+    }
+  }
+});

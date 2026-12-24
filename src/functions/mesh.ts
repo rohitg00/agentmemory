@@ -1,4 +1,5 @@
 import { pinGraphState } from "../state/graph-generation.js";
+import { exportGraphSources } from "../state/graph-provenance.js";
 import { persistGraphRecords } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
@@ -452,14 +453,14 @@ async function collectSyncData(
   }
 
   if (scopes.includes("graph:nodes") && !projectScoped) {
-    const all = await collectAll<GraphNode>(kv, KV.graphNodes);
+    const all = await exportGraphSources(kv, await collectAll<GraphNode>(kv, KV.graphNodes));
     result.graphNodes = all.filter(
       (n) => new Date(graphNodeTs(n)).getTime() > sinceTime,
     );
   }
 
   if (scopes.includes("graph:edges") && !projectScoped) {
-    const all = await collectAll<GraphEdge>(kv, KV.graphEdges);
+    const all = await exportGraphSources(kv, await collectAll<GraphEdge>(kv, KV.graphEdges));
     result.graphEdges = deltaFilter(all, sinceTime, "createdAt");
   }
 

@@ -16,6 +16,7 @@ export const KV = {
   relations: "mem:relations",
   profiles: "mem:profiles",
   claudeBridge: "mem:claude-bridge",
+  graphSources: "mem:graph:sources",
   graphNodes: "mem:graph:nodes",
   graphControl: "mem:graph:control",
   graphEdges: "mem:graph:edges",

@@ -1,3 +1,4 @@
+import { exportGraphSources } from "../state/graph-provenance.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
@@ -222,6 +223,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       for (const [field, scope] of EXPORT_COLLECTIONS) {
         const rows = await collectAll<unknown>(kv, scope);
         const items = sliceCollection(field, rows);
+        if (field === "graphNodes" || field === "graphEdges") await exportGraphSources(kv, items);
         if (items.length === 0) continue;
         if (!budget.fits(items, field)) return refuse(field);
         (collections as Record<string, unknown>)[field] = items;

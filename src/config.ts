@@ -409,6 +409,10 @@ export function getFinalizeIdleMs(): number {
   return parseInt(raw.trim(), 10);
 }
 
+export function getGraphProvenance(): "bounded" | "all" {
+  return getMergedEnv()["AGENTMEMORY_GRAPH_PROVENANCE"] === "all" ? "all" : "bounded";
+}
+
 export const GRAPH_IMPORT_MAX_NODES_DEFAULT = 5000;
 export const GRAPH_IMPORT_MAX_EDGES_DEFAULT = 20000;
 
