@@ -3912,7 +3912,7 @@ async function runImport(): Promise<void> {
   }
   const url = process.env["AGENTMEMORY_URL"];
   const base = url && !hasExplicitLocalPortOverride ? url.replace(/\/+$/, "") : getBaseUrl();
-  const secret = !args.includes("--dry-run") && isLoopbackUrl(base)
+  const secret = !args.includes("--dry-run") && !args.includes("--reconcile-turns") && isLoopbackUrl(base)
     ? resolveClientSecret(base, cliClientEnv(base, shellEnv))
     : undefined;
   const options = { base, args: args.slice(2), secret, shellEnv };

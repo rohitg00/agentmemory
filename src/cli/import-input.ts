@@ -1,3 +1,4 @@
+import * as zlib from "node:zlib";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { stripImportData } from "../functions/privacy.js";
@@ -32,7 +33,7 @@ export function filterImportText(text: string): string {
   return result.replace(/\[REDACTED(?:_SECRET)?\]/g, "").trim() ? result : "";
 }
 
-export async function readImportFile(path: string): Promise<string> {
+export async function readImportFile(path: string, zstd = false): Promise<string> {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch(() => null);
   if (!file) throw new Error("Cannot open the import file. Check the path and permissions.");
   try {
@@ -48,9 +49,11 @@ export async function readImportFile(path: string): Promise<string> {
       offset += bytesRead;
     }
     if (offset !== size) throw new Error("The file changed during the read. Retry with a stable export.");
-    if (!size || bytes.subarray(0, size).includes(0)) throw new Error("Expected a nonempty UTF-8 text file.");
+    if (zstd && !zlib.zstdDecompressSync) throw new Error("Use a Node runtime with Zstandard support");
+    const content = zstd ? zlib.zstdDecompressSync(bytes.subarray(0, size), { maxOutputLength: maxBytes }) : bytes.subarray(0, size);
+    if (!content.length || content.includes(0)) throw new Error("Expected a nonempty UTF-8 text file.");
     try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size));
+      return new TextDecoder("utf-8", { fatal: true }).decode(content);
     } catch {
       throw new Error("Expected a UTF-8 file. Extract archives before importing.");
     }

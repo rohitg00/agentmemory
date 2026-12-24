@@ -98,3 +98,8 @@ export function codexEvent(project: string, sessionId: string, event: string, ho
   const eventId = "evc_" + digest([JSON.stringify([project, sessionId, turnId, role, event])]);
   return { eventId, turn: { turnId, role, event } };
 }
+
+export function captureKey(project: string, sessionId: string, eventId: string): string {
+  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
+  return `cap_${hash.slice(0, 40)}`;
+}

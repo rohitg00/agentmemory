@@ -1,5 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
+
+// Scope a historical write to its event inside the in-process exclusion guard.
+// No serialized API flag can recreate the authorization after an interruption.
+export const guardedRecovery = new AsyncLocalStorage<string>();
 
 export const EVENT_SHARD_CHARS = 2;
 export const EVENT_SHARDS = 16 ** EVENT_SHARD_CHARS;
