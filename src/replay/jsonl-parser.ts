@@ -138,6 +138,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   }
 
   let sessionId = "";
+  let sessionIdMalformed = false;
   let cwd = "";
   let firstTs = "";
   let lastTs = "";
@@ -151,12 +152,15 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
       if (typeof entry.uuid === "string" && hasLoneSurrogate(entry.uuid)) {
         return fingerprintId("obs_utf16", `${JSON.stringify(entry.uuid)}:${seq}`);
       }
-      if (entry.uuid == null && sessionId.startsWith("sess_utf16_")) {
+      if (entry.uuid == null && sessionIdMalformed) {
         return fingerprintId("obs_utf16", `${sessionId}:${index}:${seq}`);
       }
       return fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${seq}`);
     };
-    if (entry.sessionId && !sessionId) sessionId = safeSessionId(entry.sessionId);
+    if (entry.sessionId && !sessionId) {
+      sessionIdMalformed = hasLoneSurrogate(entry.sessionId);
+      sessionId = safeSessionId(entry.sessionId);
+    }
     if (typeof entry.cwd === "string" && entry.cwd.trim() && !cwd) cwd = entry.cwd;
     if (entry.timestamp) {
       if (!firstTs) firstTs = entry.timestamp;

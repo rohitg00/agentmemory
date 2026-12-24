@@ -403,6 +403,7 @@ describe("replay, observe, and timeline surrogate safety", () => {
     const transcriptMalformed = join(folder, "uuidless-malformed.jsonl");
     const transcriptReplacement = join(folder, "uuidless-replacement.jsonl");
     const transcriptClean = join(folder, "uuidless-clean.jsonl");
+    const transcriptPrefixed = join(folder, "uuidless-prefixed.jsonl");
     writeFileSync(
       transcriptMalformed,
       '{"type":"user","sessionId":"run\\ud800","timestamp":"2026-12-23T10:00:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"uniqueone prompt"}}\n',
@@ -416,6 +417,11 @@ describe("replay, observe, and timeline surrogate safety", () => {
     writeFileSync(
       transcriptClean,
       '{"type":"user","sessionId":"clean-session","timestamp":"2026-12-23T10:02:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"clean prompt"}}\n',
+      "utf8",
+    );
+    writeFileSync(
+      transcriptPrefixed,
+      '{"type":"user","sessionId":"sess_utf16_custom","timestamp":"2026-12-23T10:03:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"prefixed prompt"}}\n',
       "utf8",
     );
 
@@ -446,6 +452,7 @@ describe("replay, observe, and timeline surrogate safety", () => {
     const resMalformed = await importJsonl({ path: transcriptMalformed });
     const resReplacement = await importJsonl({ path: transcriptReplacement });
     const resClean = await importJsonl({ path: transcriptClean });
+    const resPrefixed = await importJsonl({ path: transcriptPrefixed });
 
     expect(resMalformed.sessionIds[0]).not.toBe(resReplacement.sessionIds[0]);
 
@@ -458,12 +465,18 @@ describe("replay, observe, and timeline surrogate safety", () => {
     const obsClean = Array.from(
       store.get(KV.observations(resClean.sessionIds[0]))?.values() ?? [],
     ) as CompressedObservation[];
+    const obsPrefixed = Array.from(
+      store.get(KV.observations(resPrefixed.sessionIds[0]))?.values() ?? [],
+    ) as CompressedObservation[];
 
     expect(obsMalformed).toHaveLength(1);
     expect(obsReplacement).toHaveLength(1);
     expect(obsClean).toHaveLength(1);
+    expect(obsPrefixed).toHaveLength(1);
     expect(obsMalformed[0].id).not.toBe(obsReplacement[0].id);
+    expect(obsMalformed[0].id.startsWith("obs_utf16_")).toBe(true);
     expect(obsClean[0].id).toBe(fingerprintId("obs", "clean-session:0:0"));
+    expect(obsPrefixed[0].id).toBe(fingerprintId("obs", "sess_utf16_custom:0:0"));
 
     const searchIndex = new SearchIndex();
     searchIndex.add(obsMalformed[0]);
