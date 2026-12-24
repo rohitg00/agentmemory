@@ -11,7 +11,7 @@ export const projectScoped = () => getGraphScope() === "project";
 
 export function projectKey(project?: string): string {
   if (!projectScoped()) return "";
-  if (typeof project !== "string" || !project.trim()) throw Error("Graph project is required");
+  if (typeof project !== "string" || !project.trim() || project !== project.trim()) throw Error("Graph project is required");
   return Buffer.byteLength(project) + ":" + project + ":";
 }
 
@@ -51,8 +51,10 @@ export async function writeGraph(state: StateKV, nodes: GraphNode[], edges: Grap
   const project = (nodes[0]?.project ?? edges[0]?.project)!;
   const root = (await getGraphGeneration(kv))!.slice(("project-" + digest(projectKey(project)) + "-").length);
   const key = "partition:" + root + ":" + digest(projectKey(project));
+  const registered = await kv.get<string>(KV.graphControl, key);
+  if (registered == null) await kv.set(KV.graphControl, key, project);
+  else if (registered !== project) throw Error("Invalid graph project directory");
   if (!await getGraphIndexStatus(kv)) {
-    await kv.set(KV.graphControl, key, project);
     await initializeGraphIndex(kv, { status: "ready" });
   }
   return kv;

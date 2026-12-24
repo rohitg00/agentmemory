@@ -526,7 +526,7 @@ export async function persistGraphDelta(
         if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
         const prior = await expandSources(kv, existing);
         if (addsNothing(prior, node)) continue;
-        const merged = await storeSources(kv, mergeNode(prior, node, capturedAt), existing);
+        const merged = await storeSources(kv, mergeNode(prior, node, capturedAt), existing, prior.sourceObservationIds);
         await kv.set(KV.graphNodes, existing.id, merged);
         // Update topNodes entry if present so a stale clone isn't
         // returned from the snapshot fast path.
@@ -586,7 +586,7 @@ export async function persistGraphDelta(
         if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
         const prior = await expandSources(kv, existing);
         if (addsNothing(prior, edge)) continue;
-        const merged = await storeSources(kv, mergeEdge(prior, edge), existing);
+        const merged = await storeSources(kv, mergeEdge(prior, edge), existing, prior.sourceObservationIds);
         await kv.set(KV.graphEdges, existing.id, merged);
         // Replace cached topEdges entry too if present.
         const topIdx = snap.topEdges.findIndex((e) => e.id === existing!.id);
@@ -651,6 +651,7 @@ export interface GraphCompactResult {
 export type GraphCompactScope = "nodes" | "edges" | "history" | "snapshot";
 
 export interface GraphCompactOptions {
+  project?: string;
   scope?: GraphCompactScope;
   offset?: number;
   limit?: number;
@@ -663,7 +664,7 @@ export async function compactGraphProvenance(
   kv: StateKV,
   opts: GraphCompactOptions = {},
 ): Promise<GraphCompactResult> {
-  kv = await pinGraphState(kv);
+  kv = await projectGraph(kv, opts.project);
   const { scope } = opts;
   if (scope !== undefined && !COMPACT_SCOPES.includes(scope)) {
     throw new Error(`unknown compact scope: ${String(scope)}`);
@@ -690,7 +691,7 @@ export async function compactGraphProvenance(
     nextOffset: null,
   };
 
-  if (projectScoped() || await protectedSources(kv)) return result;
+  if (await protectedSources(kv)) return result;
 
   const trimScope = async <R extends { sourceObservationIds: string[] }>(
     listIds: () => Promise<unknown[]>,
@@ -1228,6 +1229,7 @@ export function registerGraphFunction(
   });
 
   sdk.registerFunction("mem::graph-reset", async () => {
+    if (projectScoped()) return { success: false, error: "Global graph reset is disabled in project mode" };
     const started = Date.now();
     // Publish a fresh namespace without enumerating or deleting the old graph.
     const resetSnapshot: GraphSnapshot = {

@@ -1,0 +1,249 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { digest, expandSources, querySourcePage, storeSources } from "../src/state/graph-provenance.js";
+import { collectGraphRows, projectGraph, projectKey } from "../src/state/graph-project.js";
+import { GraphRetrieval } from "../src/functions/graph-retrieval.js";
+import { compactGraphProvenance, registerGraphFunction } from "../src/functions/graph.js";
+import { KV } from "../src/state/schema.js";
+import type { GraphNode } from "../src/types.js";
+
+const node = (ids: string[], id = "n", project?: string): GraphNode => ({
+  type: "file", name: id, id, properties: {}, createdAt: "2026-01-01", sourceObservationIds: ids, project,
+});
+const seq = (n: number) => Array.from({ length: n }, (_, i) => "obs_" + (i + 1));
+const setup = () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  return createGraphIndexState();
+};
+type Store = ReturnType<typeof setup>["kv"];
+const owners = (kv: Store, id: string) => querySourcePage(kv, { sourceKind: "observation", sourceId: id }, "test");
+const lookup = (kv: Store, id: string, sourceCursor?: string) =>
+  querySourcePage(kv, { sourceKind: "node", sourceId: id, sourceCursor }, "test");
+function handlers(kv: Store) {
+  const functions = new Map<string, () => Promise<unknown>>();
+  registerGraphFunction({ registerFunction: (name: string, fn: () => Promise<unknown>) => functions.set(name, fn) } as never,
+    kv, { name: "noop" } as never);
+  return (name: string) => functions.get("mem::graph-" + name)!();
+}
+afterEach(() => { vi.unstubAllEnvs(); });
+
+it("keeps the first posting live after 135 generations without rewriting it", async () => {
+  const { kv, calls } = setup();
+  for (const id of seq(135)) await persistGraphRecords(kv, [node([id])], []);
+  const first = await owners(kv, "obs_1");
+  expect(first.sourceOwners).toEqual([{ kind: "node", id: "n" }]);
+  expect(first.sourceCursor).toBeUndefined();
+  expect(calls.filter(c => c.id === "state::set" && c.key === "owners:" + digest("obs_1"))).toHaveLength(1);
+  expect((await expandSources(kv, (await kv.get<GraphNode>(KV.graphNodes, "n"))!)).sourceObservationIds).toEqual(seq(135));
+}, 30000);
+
+it("checks live membership even for a posted owner with the right id and generation", async () => {
+  const { kv, store } = setup();
+  await persistGraphRecords(kv, [node(["a"])], []);
+  const entries = store.get(KV.graphSources)!;
+  for (const [key,value] of [...entries]) if (key.startsWith("owners:" + digest("a"))) {
+    entries.set(key.replace(digest("a"), digest("b")), value);
+  }
+  expect((await owners(kv, "b")).sourceOwners).toEqual([]);
+  const row = await kv.get<GraphNode>(KV.graphNodes, "n");
+  await kv.set(KV.graphNodes, "n", { ...row, stale: true });
+  expect((await owners(kv, "a")).sourceOwners).toEqual([]);
+});
+
+it("does not publish source pages twice when an 8 MiB batch splits", async () => {
+  const { kv, intercept } = setup();
+  const pages: string[] = [];
+  intercept(async (id, p) => {
+    if (id === "state::set" && p.scope === KV.graphSources && p.value?.ids) pages.push(p.key);
+  });
+  const rows = seq(3).map(id => ({ ...node([id], id), stale: true, properties: { text: "가".repeat(1000000) } }));
+  await persistGraphRecords(kv, rows, []);
+  expect(pages).toHaveLength(3);
+  expect(new Set(pages).size).toBe(3);
+});
+
+it("does not emit orphan pages or postings for a rejected single header", async () => {
+  const { kv, calls } = setup();
+  await expect(persistGraphRecords(kv, [{ ...node(["a"]), stale: true,
+    properties: { text: "a".repeat(8388608) } }], [])).rejects.toThrow(/8 MiB/);
+  expect(calls.filter(c => c.id === "state::set" && c.scope === KV.graphSources)).toEqual([]);
+});
+
+it("merges incoming references with prior evidence in stable order", async () => {
+  const { kv } = setup();
+  await persistGraphRecords(kv, [node(["x","a"])], []);
+  const incoming = await storeSources(kv, node(["b","a","c"]));
+  await persistGraphRecords(kv, [incoming, node(["d"])], []);
+  expect((await lookup(kv, "n")).sourceIds).toEqual(["x","a","b","c","d"]);
+  expect((await owners(kv, "c")).sourceOwners).toHaveLength(1);
+});
+
+it.each([false, true])("resumes a multi-observation source cursor, partial=%s", async busy => {
+  const { kv, intercept } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  const ids = ["obs_1", "obs_2"];
+  for (const id of ids) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
+  const edges = seq(129).map(id => ({ id, type: "uses" as const, weight: 1, createdAt: "2026-01-01",
+    sourceNodeId: "x", targetNodeId: "y", sourceObservationIds: ["obs_1"] }));
+  await persistGraphRecords(kv, [node([], "x"), node([], "y"), node(["obs_2"], "other")], edges);
+  const read: string[] = [];
+  intercept(async (fn, p) => {
+    if (fn !== "state::get") return;
+    if (p.scope === KV.graphNodes || p.scope === KV.graphEdges) read.push(p.key);
+    if (busy && p.key === "owners:" + digest("obs_1")) throw Error("busy");
+  });
+  const graph = new GraphRetrieval(kv, undefined, () => "s");
+  const page = async (cursor?: string) => {
+    const query = graph.createQuery();
+    await query.expandFromChunks(ids, 1, 10, "all", cursor);
+    return query.diagnostics();
+  };
+  const first = await page();
+  expect(first.sourceCursor).toBeTruthy();
+  if (busy) {
+    expect(first.partial).toBe(true);
+    busy = false;
+  }
+  let cursor = first.sourceCursor;
+  for (let i = 0; i < 3 && cursor; i++) cursor = (await page(cursor)).sourceCursor;
+  expect(cursor).toBeUndefined();
+  expect(read).toContain("obs_129");
+  expect(read.filter(id => id === "other")).toHaveLength(1);
+}, 30000);
+
+it.each(["absent", "stale", "unowned"])("returns a terminal empty page for %s", async reason => {
+  const { kv } = setup();
+  if (reason === "stale") await kv.set(KV.graphNodes, "n", { ...node(["a"]), stale: true });
+  const result = reason === "unowned" ? await owners(kv, "a") : await lookup(kv, "n");
+  expect(result.partial).not.toBe(true);
+  expect(result.sourceCursor).toBeUndefined();
+  expect(result.sourceOwners ?? result.sourceIds).toEqual([]);
+});
+
+it("rejects a forged out-of-range source page instead of retrying", async () => {
+  const { kv } = setup();
+  await persistGraphRecords(kv, [node(seq(129))], []);
+  const cursor = (await lookup(kv, "n")).sourceCursor!;
+  await expect(lookup(kv, "n", cursor.replace(".1.", ".9."))).rejects.toThrow(/cursor|page/);
+});
+
+it("rejects whitespace at the project boundary", () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  expect(() => projectKey(" projA ")).toThrow(/project/);
+});
+
+it("refuses global reset in project mode", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = setup();
+  await persistGraphRecords(kv, [node(["a"], "n", "A")], []);
+  expect(await handlers(kv)("reset")).toMatchObject({ success: false });
+  expect(await collectGraphRows(kv, KV.graphNodes)).toHaveLength(1);
+});
+
+it("compacts a single named bounded project without crossing into another", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = createGraphIndexState();
+  const a = await projectGraph(kv, "A"), b = await projectGraph(kv, "B");
+  for (const project of ["A", "B"]) {
+    await persistGraphRecords(kv, [node(["first"], "n", project)], []);
+    await (await projectGraph(kv, project)).set(KV.graphNodes, "n", node(seq(33), "n", project));
+  }
+  const opts = { scope: "nodes" as const, project: "A" };
+  expect((await compactGraphProvenance(kv, opts)).idsRemoved).toBe(1);
+  expect((await lookup(a, "n")).sourceIds).toEqual(seq(33).slice(1));
+  expect((await lookup(b, "n")).sourceIds).toEqual(seq(33));
+  await expect(compactGraphProvenance(kv)).rejects.toThrow(/project/);
+});
+
+it("repairs the partition directory even when the index is ready", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = setup();
+  await initializeGraphIndex(await projectGraph(kv, "A"), { status: "ready" });
+  await persistGraphRecords(kv, [node(["a"], "n", "A")], []);
+  expect(await collectGraphRows(kv, KV.graphNodes)).toHaveLength(1);
+});
+
+it("supersedes abandoned staging on unchanged prior without exposing abandoned owners", async () => {
+  const { kv, intercept } = setup();
+  await persistGraphRecords(kv, [node(["base"])], []);
+  intercept(async (id, p) => {
+    if (id === "state::delete" && p.key.startsWith("staging:")) throw Error("crash");
+  });
+  await expect(persistGraphRecords(kv, [node(["lost"])], [])).rejects.toThrow("crash");
+  intercept();
+  await persistGraphRecords(kv, [node(["new"])], []);
+  expect((await lookup(kv, "n")).sourceIds).toEqual(["base","new"]);
+  expect((await owners(kv, "lost")).sourceOwners).toEqual([]);
+  expect((await owners(kv, "new")).sourceOwners).toHaveLength(1);
+});
+
+it("reports incomplete statistics for 1025 distinct sources", async () => {
+  const { kv } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await persistGraphRecords(kv, [node(seq(1025))], []);
+  expect(await handlers(kv)("stats")).toMatchObject({ coverage: "partial" });
+});
+
+it("rejects a source reference belonging to another node", async () => {
+  const { kv } = setup();
+  await persistGraphRecords(kv, [node(["private"])], []);
+  const row = await kv.get<GraphNode>(KV.graphNodes, "n");
+  await kv.set(KV.graphNodes, "m", { ...row, id: "m" });
+  await expect(lookup(kv, "m")).rejects.toThrow(/owner/);
+});
+
+it("rejects a nonzero page on a now-inline record", async () => {
+  const { kv } = setup();
+  await persistGraphRecords(kv, [node(seq(129))], []);
+  const cursor = (await lookup(kv, "n")).sourceCursor!;
+  await kv.set(KV.graphNodes, "n", node(["inline"]));
+  await expect(lookup(kv, "n", cursor)).rejects.toThrow(/cursor|page/);
+});
+
+it("rejects corrupt contents and allows a missing immutable page to be retried", async () => {
+  const { kv, store } = setup();
+  await persistGraphRecords(kv, [node(["private"])], []);
+  const ref = (await kv.get<GraphNode>(KV.graphNodes, "n"))!.sourceRef!;
+  const key = [ref.address, ref.generation, 0].join(":");
+  const pages = store.get(KV.graphSources)!;
+  const saved = pages.get(key);
+  pages.delete(key);
+  const result = await lookup(kv, "n");
+  expect(result.partial).toBe(true);
+  pages.set(key, saved);
+  expect((await lookup(kv, "n", result.sourceCursor)).sourceIds).toEqual(["private"]);
+  pages.set(key, { ids: ["another"], next: "" });
+  await expect(lookup(kv, "n")).rejects.toThrow(/source page/);
+});
+
+it("recovers a reused overflow slot after an interrupted append", async () => {
+  const { kv, intercept } = setup();
+  const shared = "shared";
+  const rows = seq(128).map(id => node([shared], id));
+  await persistGraphRecords(kv, rows, []);
+  intercept(async (id, p) => {
+    if (id === "state::set" && p.key === "owners:" + digest(shared)) throw Error("cut");
+  });
+  await expect(persistGraphRecords(kv, [node([shared], "a")], [])).rejects.toThrow("cut");
+  intercept();
+  await persistGraphRecords(kv, [node([shared], "b"), node([shared], "a")], []);
+  const first = await owners(kv, shared);
+  const next = await querySourcePage(kv, { sourceKind: "observation", sourceId: shared, sourceCursor: first.sourceCursor }, "test");
+  expect(next.sourceOwners?.map(r => r.id)).toEqual(["b", "a"]);
+});
+
+it("validates edge ownership and ignores non-latest edges in both directions", async () => {
+  const { kv } = setup();
+  const edge = { id: "e", type: "uses" as const, weight: 1, createdAt: "2026-01-01",
+    sourceNodeId: "x", targetNodeId: "y", sourceObservationIds: ["origin"] };
+  await persistGraphRecords(kv, [node([], "x"), node([], "y")], [edge]);
+  const stored = await kv.get<typeof edge>(KV.graphEdges, "e");
+  const query = (id: string) => querySourcePage(kv, { sourceKind: "edge", sourceId: id }, "test");
+  await kv.set(KV.graphEdges, "copied", { ...stored, id: "copied" });
+  await expect(query("copied")).rejects.toThrow(/owner/);
+  await kv.set(KV.graphEdges, "e", { ...stored, isLatest: false });
+  expect((await owners(kv, "origin")).sourceOwners).toEqual([]);
+  expect(await query("e")).toEqual({ nodes: [], edges: [], depth: 0, sourceIds: [] });
+});

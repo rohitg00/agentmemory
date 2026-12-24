@@ -2530,6 +2530,7 @@ export function registerApiTriggers(
           function_id: "mem::graph-reset",
           payload: {},
         });
+        if ((result as { success?: boolean })?.success === false) return { status_code: 409, body: result };
         return { status_code: 200, body: result };
       } catch {
         return graphDisabledResponse();
@@ -2560,7 +2561,7 @@ export function registerApiTriggers(
       try {
         const result = await sdk.trigger({
           function_id: "mem::graph-compact",
-          payload: { scope, offset, limit },
+          payload: { scope, offset, limit, ...(body.project !== undefined ? { project: body.project } : {}) },
         });
         if ((result as { success?: boolean } | null)?.success === false) {
           return { status_code: 500, body: { error: "Graph compaction failed" } };

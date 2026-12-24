@@ -235,9 +235,9 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   const key = recordKey(control, kind, id);
   const before = await read<GraphRetrievalIndexRecord>(key);
   if (before) validateRecord(before, control.schema);
-  // Keep the fast projection bounded, including during replay and rebuild.
+  // One lookahead ID signals overflow without extending the 512-ID scan.
   const row = input as GraphNode | GraphEdge | null;
-  const projection = row?.sourceRef ? await expandSources(kv, row, 512) : input;
+  const projection = row?.sourceRef ? await expandSources(kv, row, 513) : input;
   const after = project(control.schema, kind, id, projection);
   const stored = storedRecord(control, after);
   if (stored) validateRecord(stored, control.schema);

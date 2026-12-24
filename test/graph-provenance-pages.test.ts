@@ -35,7 +35,7 @@ it("keeps the default tail and publishes only fixed references in all mode", asy
   expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 1026 } });
 });
 
-it("resumes interrupted immutable pages and rejects a different retry", async () => {
+it("resumes interrupted immutable pages and rejects a changed predecessor", async () => {
   all();
   const { kv, intercept } = createGraphIndexState();
   await persistGraphRecords(kv, [node(31)], []);
@@ -45,7 +45,10 @@ it("resumes interrupted immutable pages and rejects a different retry", async ()
   });
   await expect(persistGraphRecords(kv, [node(513)], [])).rejects.toThrow("interrupted");
   expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 31 } });
+  const prior = (await kv.get<GraphNode>(KV.graphNodes, "n"))!;
+  await kv.set(KV.graphNodes, "n", { ...prior, updatedAt: "2026-04-01" });
   await expect(persistGraphRecords(kv, [node(514)], [])).rejects.toThrow(/pending/);
+  await kv.set(KV.graphNodes, "n", prior);
   await persistGraphRecords(kv, [node(513)], []);
   expect(await kv.get(KV.graphNodes, "n")).toMatchObject({ sourceRef: { total: 513 } });
 });

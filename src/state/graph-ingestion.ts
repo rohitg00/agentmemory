@@ -3,7 +3,7 @@ import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
-import { allSources, expandSources, journalLimit, protectedSources, storeSources } from "./graph-provenance.js";
+import { allSources, expandSources, journalLimit, protectedSources, planSources } from "./graph-provenance.js";
 import { projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
@@ -79,6 +79,7 @@ export async function persistGraphRecords(
         const before = structuredClone(snapshot);
         const next = structuredClone(snapshot);
         const writes = new Map<string, GraphMutationWrite>();
+        const publications: Array<() => Promise<void>> = [];
         const get = async <T>(scope: string, key: string): Promise<T | null> => {
           const staged = writes.get(JSON.stringify([scope, key]));
           return staged ? staged.value as T | null : target.get<T>(scope, key);
@@ -137,6 +138,8 @@ export async function persistGraphRecords(
           const scope = item.edge ? KV.graphEdges : KV.graphNodes;
           const indexScope = item.edge ? KV.graphEdgeKey : KV.graphNameIndex;
           const keyFor = item.edge ? (r: GraphNode | GraphEdge) => edgeKey(r as GraphEdge) : (r: GraphNode | GraphEdge) => nodeKey(r as GraphNode);
+          // A later occurrence must read the first one's published reference.
+          if (allSources() && writes.has(JSON.stringify([scope, incoming.id]))) return null;
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
           const oldTs = item.edge ? old?.createdAt : (old as GraphNode)?.updatedAt || old?.createdAt;
           if ((mode === "skip" && old) || (mode === "lww" && old && Date.parse(oldTs ?? "") >= Date.parse(timestamp))) {
@@ -144,13 +147,15 @@ export async function persistGraphRecords(
             continue;
           }
           let row = bounded(incoming);
+          let previousIds: string[] | undefined;
           if (old && allSources() && mode === "merge") {
-            const previous = await expandSources(target, old);
-            row = { ...row, sourceRef: undefined, sourceObservationIds: [
-              ...(previous.sourceObservationIds ?? []), ...(row.sourceObservationIds ?? []),
-            ] };
+            previousIds = (await expandSources(target, old)).sourceObservationIds ?? [];
+            const expanded = await expandSources(target, incoming);
+            row = { ...expanded, sourceObservationIds: [...previousIds, ...(expanded.sourceObservationIds ?? [])] };
           }
-          row = await storeSources(target, row, old);
+          const plan = await planSources(target, row, old, previousIds);
+          row = plan.row;
+          if (plan.publish) publications.push(plan.publish);
           if (old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
@@ -220,6 +225,7 @@ export async function persistGraphRecords(
           if (size > 1) return null;
           throw new Error("Graph reconciliation batch exceeds the 8 MiB state payload budget; reduce graph record size");
         }
+        for (const publish of publications) await publish();
         await target.set(KV.graphSnapshot, "current", pending);
         for (const write of writes.values()) {
           if (write.value === null) await target.delete(write.scope, write.key);

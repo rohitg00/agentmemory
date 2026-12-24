@@ -1,7 +1,7 @@
 import type { CompressedObservation, GraphNode, GraphEdge, Memory } from "../types.js";
 import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver, type SearchResultLayer } from "../state/search-layer.js";
 import { projectGraph, projectScoped } from "../state/graph-project.js";
-import { querySourcePage, allSources } from "../state/graph-provenance.js";
+import { querySourcePage, allSources, digest } from "../state/graph-provenance.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { lookupObservationSession } from "../state/obs-index.js";
@@ -267,16 +267,29 @@ export class GraphQuery {
       const reader = await this.load();
       if (!reader) return [];
       const nodes = new Map<string, GraphNode>();
-      for (const id of ids) {
+      const paged = allSources();
+      const build = reader.status.buildId + ":" + reader.status.revision;
+      const stamp = paged ? digest([build, ids]) : "";
+      // null means complete, "" starts an observation, otherwise resume its page.
+      let positions: (string | null)[] = ids.map(() => "");
+      if (sourceCursor) {
+        const [prefix, ...parts] = sourceCursor.split(":");
+        if (!paged || stamp !== prefix || parts.length !== ids.length) throw Error("Invalid chunk source cursor");
+        positions = parts.map(part => part === "-" ? null : part);
+      }
+      let partial = false;
+      for (const [i, id] of ids.entries()) {
+        const cursor = positions[i];
+        if (cursor === null) continue;
+        positions[i] = null;
         if (!await this.source(reader, id)) continue;
         const page = await reader.posting("observation", id, { limit: MAX_START_NODES });
         if (page.cursor) this.truncated();
         let owners = page.ids;
-        if (allSources()) {
-          const extra = await querySourcePage(this.kv, { sourceKind: "observation", sourceId: id, sourceCursor },
-            reader.status.buildId + ":" + reader.status.revision);
-          this.diagnostic.sourceCursor = extra.sourceCursor;
-          this.diagnostic.partial = extra.partial;
+        if (paged) {
+          const extra = await querySourcePage(this.kv, { sourceKind: "observation", sourceId: id, sourceCursor: cursor }, build);
+          positions[i] = extra.sourceCursor ?? null;
+          partial ||= !!extra.partial;
           if (extra.partial || extra.sourceCursor) this.truncated();
           const related = extra.sourceOwners?.filter(owner => owner.kind === "node").map(owner => owner.id) ?? [];
           owners = [...new Set([...related, ...owners])];
@@ -287,6 +300,11 @@ export class GraphQuery {
           if (nodes.size >= MAX_START_NODES) { this.truncated(); break; }
         }
         if (nodes.size >= MAX_START_NODES) break;
+      }
+      if (paged) {
+        this.diagnostic.sourceCursor = positions.some(value => value !== null)
+          ? [stamp, ...positions.map(value => value ?? "-")].join(":") : undefined;
+        this.diagnostic.partial = partial;
       }
       const results = new Map<string, GraphRetrievalResult>();
       const excluded = new Set(ids);

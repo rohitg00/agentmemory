@@ -4295,6 +4295,7 @@
                 "properties": {
                   "limit": {},
                   "offset": {},
+                  "project": {},
                   "scope": {}
                 },
                 "additionalProperties": true
@@ -5081,6 +5082,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
