@@ -6,9 +6,9 @@ import type { CompressedObservation, HookPayload, Session } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { getEnvVar, getStateBackend } from "../config.js";
+import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
+import { codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
 import {
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
@@ -327,7 +327,7 @@ export function registerCaptureFunctions(
     }
     const permanent = !failure;
     const message = failure ?? (result && typeof result.error === "string" ? result.error : "mem::observe returned no observation");
-    if (permanent || rec.attempts >= policy.maxAttempts) {
+    if (result?.code !== "session_capacity" && (permanent || rec.attempts >= policy.maxAttempts)) {
       const dead: InboxRecord = { ...rec, status: "dead", updatedAt: now.toISOString(), deadAt: now.toISOString(), lastError: message };
       delete dead.nextAttemptAt;
       await kv.set(KV.captureInbox, rec.key, dead);
@@ -344,8 +344,16 @@ export function registerCaptureFunctions(
   }
 
   async function capture(input: { payload: HookPayload; eventId?: string }): Promise<CaptureResult> {
-    const payload = input.payload;
-    const clientEventId = isValidEventId(input.eventId) ? input.eventId : undefined;
+    const { codexTurn: _untrusted, ...payload } = input.payload;
+    const enabled = codexTurnsEnabled();
+    const turn = enabled && payload.data && typeof payload.data === "object"
+      ? codexEvent(payload.project, payload.sessionId, payload.hookType, payload.data as Record<string, unknown>)
+      : undefined;
+    if (!turn && enabled && (payload.hookType === "prompt_submit" || payload.hookType === "stop")
+      && payload.data && typeof payload.data === "object" && ("turn_id" in payload.data || "turnId" in payload.data)) {
+      return { status: "rejected", eventId: input.eventId ?? "", error: "Not a final Codex event", retryable: false };
+    }
+    const clientEventId = turn?.eventId ?? (isValidEventId(input.eventId) ? input.eventId : undefined);
     const eventId = clientEventId ?? generateId("evs");
     const key = captureKey(payload.project, payload.sessionId, eventId);
     function duplicate(state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>): Promise<CaptureResult> {
@@ -395,12 +403,12 @@ export function registerCaptureFunctions(
         sessionId: payload.sessionId,
         project: payload.project,
         hookType: payload.hookType,
-        observationId: storedObservationId ?? observationIdFor(key, payload.timestamp, acceptedAt),
+        observationId: storedObservationId ?? (turn ? "obs_turn_" + key.slice(4) : observationIdFor(key, payload.timestamp, acceptedAt)),
         status: "pending",
         attempts: 0,
         acceptedAt: new Date(acceptedAt).toISOString(),
         updatedAt: new Date(acceptedAt).toISOString(),
-        payload: { ...cleanPayload, data: scrubRecord(cleanPayload.data) },
+        payload: { ...cleanPayload, ...(turn ? { codexTurn: turn.turn } : {}), data: scrubRecord(cleanPayload.data) },
       };
       await kv.set(KV.captureInbox, key, rec);
       if (inboxSize !== null) inboxSize++;

@@ -224,6 +224,19 @@ describe("packaged Stop hook reply capture", () => {
     rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   });
 
+
+  it("filters non-final Codex events and binds the final hook once", async () => {
+    const daemon = await startDaemon();
+    const env = { AGENTMEMORY_CODEX_TURNS: "true" };
+    const data = { turn_id: "turn-a", last_assistant_message: "answer" };
+    for (const extra of [{ phase: "commentary" }, { cancelled: true }, { internal: true }, { turn_id: "" }]) {
+      await runHook(daemon.port, stop({ ...data, ...extra }), env);
+    }
+    for (let i = 0; i < 2; i++) await runHook(daemon.port, stop(data), env);
+    expect(observes(daemon)).toHaveLength(2);
+    expect(new Set(observes(daemon).map(r => r.body.eventId)).size).toBe(1);
+    expect(storedReplies(daemon)).toHaveLength(1);
+  }, 20000);
   it("stores a delayed reply before an immediate finalization summarizes the session", async () => {
     vi.stubEnv("AGENTMEMORY_FINALIZE_IDLE_MS", "0");
     const llm = provider();

@@ -93,6 +93,7 @@ export interface RawObservation {
   origin?: Origin;
   eventId?: string;
   captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
 }
 
 export interface ObservationSource {
@@ -139,6 +140,7 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
   compressedAt?: string;
   compression?: ObservationCompression;
 }
@@ -236,6 +238,7 @@ export interface HookPayload {
   eventId?: string;
   observationId?: string;
   captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
 }
 
 export interface ProviderConfig {

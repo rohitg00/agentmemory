@@ -81,3 +81,20 @@ export function deriveEventId(
   const hostTime = hostScalar(source, HOST_TIME_FIELDS) ?? "";
   return `evc_${digest(["content", sessionId, hookType, hostTime, stableStringify(content)])}`;
 }
+
+/** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
+export function codexEvent(project: string, sessionId: string, event: string, host: Record<string, unknown>) {
+  const turnId = hostScalar(host, ["turn_id", "turnId"]);
+  if (!turnId || !project || !sessionId || sessionId === "unknown" ||
+      host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent ||
+      host.parent_thread_id || host.parentThreadId || host.cancelled || host.canceled ||
+      host.is_subagent || host.aborted || host.interrupted ||
+      (host.status && !["completed", "final", "success"].includes(String(host.status))) ||
+      (host.phase && !["final_answer", "final"].includes(String(host.phase)))) return;
+  if (event !== "prompt_submit" && event !== "stop") return;
+  const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
+  if (typeof content !== "string" || !content.trim()) return;
+  const role = event === "stop" ? "assistant" : "user";
+  const eventId = "evc_" + digest([JSON.stringify([project, sessionId, turnId, role, event])]);
+  return { eventId, turn: { turnId, role, event } };
+}

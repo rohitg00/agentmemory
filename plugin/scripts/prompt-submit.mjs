@@ -1,8 +1,99 @@
 #!/usr/bin/env node
+import { readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
 import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.mjs";
+//#region src/secret-store.ts
+function unquote(value) {
+	const quote = value[0];
+	if ((quote === "\"" || quote === "'") && value.length > 1) {
+		const close = value.indexOf(quote, 1);
+		if (close !== -1) return value.slice(1, close);
+	}
+	const hash = value.indexOf(" #");
+	return hash === -1 ? value : value.slice(0, hash).trim();
+}
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]) {
+	try {
+		const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		return typeof content === "string" ? content : "";
+	} catch {
+		return "";
+	}
+}
+function readEnvFileValue(name, content = readEnvFile()) {
+	let found = "";
+	for (const line of content.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith("#")) continue;
+		const eq = trimmed.indexOf("=");
+		if (eq === -1) continue;
+		if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== name) continue;
+		found = unquote(trimmed.slice(eq + 1).trim());
+	}
+	return found;
+}
+//#endregion
+//#region src/hooks/_endpoint.ts
+function codexHookEnabled(name) {
+	return (process.env[name] ?? readEnvFileValue(name)) === "true";
+}
+//#endregion
+//#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+[
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+].filter((field) => !PROMPT_ID_FIELDS.includes(field));
+function hostScalar(host, fields) {
+	for (const field of fields) {
+		const v = host[field];
+		if (typeof v === "string" && v.trim()) return v.trim();
+		if (typeof v === "number" && Number.isFinite(v)) return String(v);
+	}
+}
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+/** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
+function codexEvent(project, sessionId, event, host) {
+	const turnId = hostScalar(host, ["turn_id", "turnId"]);
+	if (!turnId || !project || !sessionId || sessionId === "unknown" || host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.parent_thread_id || host.parentThreadId || host.cancelled || host.canceled || host.is_subagent || host.aborted || host.interrupted || host.status && ![
+		"completed",
+		"final",
+		"success"
+	].includes(String(host.status)) || host.phase && !["final_answer", "final"].includes(String(host.phase))) return;
+	if (event !== "prompt_submit" && event !== "stop") return;
+	const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
+	if (typeof content !== "string" || !content.trim()) return;
+	const role = event === "stop" ? "assistant" : "user";
+	return {
+		eventId: "evc_" + digest([JSON.stringify([
+			project,
+			sessionId,
+			turnId,
+			role,
+			event
+		])]),
+		turn: {
+			turnId,
+			role,
+			event
+		}
+	};
+}
+//#endregion
 //#region src/hooks/_project.ts
 function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
@@ -66,16 +157,27 @@ async function main() {
 	}
 	if (!data || typeof data !== "object") return;
 	if (isSdkChildContext(data)) return;
-	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
+	const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+	const sessionId = data.session_id || data.sessionId || data.conversation_id || enabled && data.thread_id || "unknown";
 	const cwd = hookCwd(data) || process.cwd();
-	captureObservation(withEventId({
+	const project = resolveProject(cwd);
+	const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : void 0;
+	if (enabled && !bound) return;
+	const body = {
 		hookType: "prompt_submit",
 		sessionId,
-		project: resolveProject(cwd),
+		project,
 		cwd,
 		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-		data: { prompt: data.prompt ?? data.userPrompt }
-	}, data), OBSERVE_TIMEOUT_MS);
+		data: {
+			...bound ? { turn_id: bound.turn.turnId } : {},
+			prompt: data.prompt ?? data.userPrompt
+		}
+	};
+	captureObservation(bound ? {
+		...body,
+		eventId: bound.eventId
+	} : withEventId(body, data), OBSERVE_TIMEOUT_MS);
 	setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 }
 main().catch(() => process.exit(0));

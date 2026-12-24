@@ -10,7 +10,7 @@ import { indexObservationSession } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
-import { getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
+import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
@@ -153,6 +153,19 @@ export async function restoreIndexEntries(obs: CompressedObservation): Promise<v
   const vectors = getVectorIndex();
   if (vectors && !vectors.has(obs.id)) {
     await indexCapture(obs);
+  }
+}
+
+/** Fail closed before capture registration. Never infer row counts from cached session headers. */
+export async function checkTurnCapacity(kv: Pick<StateKV, "listKeys" | "count">, cap?: number) {
+  if (!codexTurnsEnabled()) return;
+  if (cap !== MAX_IMPORT_OBS_PER_SESSION || getEnvVar("MAX_OBS_PER_SESSION") !== String(cap)) {
+    throw new Error("Codex turns require MAX_OBS_PER_SESSION=5000");
+  }
+  const sessions = await kv.listKeys(KV.sessions);
+  for (let i = 0; i < sessions.length; i += 8) {
+    const counts = await Promise.all(sessions.slice(i, i + 8).map(id => kv.count(KV.observations(id))));
+    if (counts.some(n => !Number.isSafeInteger(n) || n < 0 || n > cap)) throw new Error("Unsafe Codex session size");
   }
 }
 
@@ -319,6 +332,9 @@ export function registerObserveFunction(
           await restoreIndexEntries(stored);
           return { observationId: obsId, deduplicated: true, existing: true };
         }
+        if (codexTurnsEnabled() && existing.length >= MAX_IMPORT_OBS_PER_SESSION) {
+          return { success: false, code: "session_capacity", error: "Session full. Capture is pending." };
+        }
         if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
@@ -362,6 +378,7 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
+        if (payload.codexTurn) synthetic.codexTurn = payload.codexTurn;
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
         try {
