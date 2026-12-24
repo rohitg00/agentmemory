@@ -8,7 +8,7 @@ import { registerReplayFunctions } from "../src/functions/replay.js";
 import { projectTimeline } from "../src/replay/timeline.js";
 import { KV, fingerprintId } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
-import { hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+import { hasLoneSurrogate, normalizeAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
 
 vi.mock("iii-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("iii-sdk")>();
@@ -152,6 +152,13 @@ describe("utf16 helpers", () => {
     expect(sanitized["\uFFFD\uFFFD_2"]).toBe(-2);
     expect(sanitized["\uFFFD\uFFFD_3"]).toBe(0);
     expect(sanitized[`\uFFFD\uFFFD_${collidingCount + 2}`]).toBe(collidingCount - 1);
+  });
+
+  it("normalizes agent IDs consistently at the 128-unit boundary", () => {
+    expect(normalizeAgentId("a".repeat(127) + "🤖")).toBe("a".repeat(127));
+    expect(normalizeAgentId("  ")).toBeUndefined();
+    expect(normalizeAgentId(undefined)).toBeUndefined();
+    expect(normalizeAgentId("  agent-\uD800  ")).toBe("agent-\uFFFD");
   });
 });
 
@@ -537,6 +544,121 @@ describe("replay, observe, and timeline surrogate safety", () => {
     const completed = store.get(KV.sessions)?.get(expectedSessionId) as Session | undefined;
     expect(completed?.status).toBe("completed");
     expect(completed?.endedAt).toBeDefined();
+  });
+
+  it("keeps malformed UUID observations disjoint from literal utf16-prefixed UUIDs on replay", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "agentmemory-utf16-uuid-ns-"));
+    tempDirs.push(folder);
+    process.env.AGENTMEMORY_IMPORT_ROOT = folder;
+
+    const transcriptPath = join(folder, "uuid-namespace.jsonl");
+    const literalUuid = 'utf16:"\\ud800"';
+    writeFileSync(
+      transcriptPath,
+      [
+        '{"type":"user","uuid":"\\ud800","sessionId":"sess-uuid-ns","timestamp":"2026-12-24T00:00:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"first prompt"}}',
+        JSON.stringify({
+          type: "user",
+          uuid: literalUuid,
+          sessionId: "sess-uuid-ns",
+          timestamp: "2026-12-24T00:01:00.000Z",
+          cwd: "/tmp/proj",
+          message: { role: "user", content: "second prompt" },
+        }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async () => ({}),
+    };
+    let importJsonl: (data: { path: string }) => Promise<{ observations: number; sessionIds: string[] }> = async () => ({
+      observations: 0,
+      sessionIds: [],
+    });
+    const sdk = {
+      registerFunction: (id: string, handler: unknown) => {
+        if (id === "mem::replay::import-jsonl") importJsonl = handler as typeof importJsonl;
+      },
+    };
+    registerReplayFunctions(sdk as never, kv as never);
+
+    const first = await importJsonl({ path: transcriptPath });
+    expect(first.observations).toBe(2);
+
+    const rows = Array.from(
+      store.get(KV.observations("sess-uuid-ns"))?.values() ?? [],
+    ) as CompressedObservation[];
+    expect(rows).toHaveLength(2);
+    const ids = rows.map((row) => row.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids.some((id) => id.startsWith("obs_utf16_"))).toBe(true);
+    expect(ids).toContain(fingerprintId("obs", `${literalUuid}:0`));
+
+    const second = await importJsonl({ path: transcriptPath });
+    expect(second.observations).toBe(0);
+    expect(store.get(KV.observations("sess-uuid-ns"))?.size).toBe(2);
+  });
+
+  it("matches sessions by raw boundary-emoji agentId across write and list filters", async () => {
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async () => ({}),
+      delete: vi.fn(),
+    };
+    const functions = new Map<string, Function>();
+    const sdk = {
+      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
+      registerTrigger: vi.fn(),
+      trigger: vi.fn(async () => ({ context: "" })),
+    };
+    registerApiTriggers(sdk as never, kv as never);
+
+    const rawAgentId = "a".repeat(127) + "🤖";
+    const expectedAgentId = "a".repeat(127);
+
+    const startHandler = functions.get("api::session::start")!;
+    const startResponse = (await startHandler({
+      body: {
+        sessionId: "sess-agent-boundary",
+        project: "proj",
+        cwd: "/tmp/proj",
+        agentId: rawAgentId,
+      },
+    })) as { status_code: number; body: { session: Session } };
+
+    expect(startResponse.status_code).toBe(200);
+    expect(startResponse.body.session.agentId).toBe(expectedAgentId);
+
+    const listHandler = functions.get("api::sessions")!;
+    const byCaller = (await listHandler({
+      query_params: { callerAgentId: rawAgentId },
+    })) as { status_code: number; body: { sessions: Session[] } };
+    const byExplicit = (await listHandler({
+      query_params: { agentId: rawAgentId },
+    })) as { status_code: number; body: { sessions: Session[] } };
+
+    expect(byCaller.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
+    expect(byExplicit.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
   });
 
   it("truncates timeline prompt labels without splitting emoji surrogate pairs", () => {

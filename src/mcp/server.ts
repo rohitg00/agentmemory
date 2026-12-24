@@ -18,6 +18,7 @@ import { checkAuth, checkRestRequest, handleWorkspace, slotsDisabledResponse } f
 import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
+import { normalizeAgentId } from "../utils/utf16.js";
 import { MCP_HTTP_PATH, createMcpHttpHandler } from "./streamable-http.js";
 type McpResponse = {
   status_code: number;
@@ -129,10 +130,7 @@ export function registerMcpEndpoints(
 
       const { name, arguments: args = {} } = req.body;
 
-      const proxyAgentId =
-        typeof req.body.agentId === "string" && req.body.agentId.trim()
-          ? req.body.agentId.trim().slice(0, 128)
-          : undefined;
+      const proxyAgentId = normalizeAgentId(req.body.agentId);
       const proxyIsolated =
         req.body.agentScope === "isolated" && proxyAgentId !== undefined;
 

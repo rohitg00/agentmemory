@@ -147,13 +147,11 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   for (const [index, entry] of entries.entries()) {
     let produced = 0;
     const nextId = () => {
-      const key =
-        typeof entry.uuid === "string"
-          ? hasLoneSurrogate(entry.uuid)
-            ? `utf16:${JSON.stringify(entry.uuid)}`
-            : entry.uuid
-          : `${entry.uuid ?? `${sessionId}:${index}`}`;
-      return fingerprintId("obs", `${key}:${produced++}`);
+      const seq = produced++;
+      if (typeof entry.uuid === "string" && hasLoneSurrogate(entry.uuid)) {
+        return fingerprintId("obs_utf16", `${JSON.stringify(entry.uuid)}:${seq}`);
+      }
+      return fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${seq}`);
     };
     if (entry.sessionId && !sessionId) sessionId = safeSessionId(entry.sessionId);
     if (typeof entry.cwd === "string" && entry.cwd.trim() && !cwd) cwd = entry.cwd;

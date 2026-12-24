@@ -23,7 +23,7 @@ import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
-import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
+import { normalizeAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import {
   drainSpool,
   endpointSpoolDir,
@@ -631,8 +631,7 @@ function spoolPayload(body: Record<string, unknown>): HookPayload | null {
   const cwd = str(body["cwd"]);
   const timestamp = str(body["timestamp"]);
   if (!hookType || !sessionId || !project || !cwd || !timestamp) return null;
-  const rawAgentId = str(body["agentId"])?.trim();
-  const agentId = rawAgentId ? sliceUtf16Safe(rawAgentId, 128) : undefined;
+  const agentId = normalizeAgentId(str(body["agentId"]));
   return {
     hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"],
     ...(agentId ? { agentId } : {}),

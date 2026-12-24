@@ -1,4 +1,4 @@
-import { fingerprintId } from "../state/schema.js";
+import { createHash } from "node:crypto";
 
 const HAS_LONE_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -24,7 +24,16 @@ export function toWellFormedUtf16(text: string): string {
 
 export function safeSessionId(sessionId: string): string {
   if (!hasLoneSurrogate(sessionId)) return sessionId;
-  return fingerprintId("sess", `utf16:${JSON.stringify(sessionId)}`);
+  const hash = createHash("sha256").update(JSON.stringify(sessionId)).digest("hex");
+  return `sess_utf16_${hash.slice(0, 16)}`;
+}
+
+export function normalizeAgentId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const normalized = sliceUtf16Safe(toWellFormedUtf16(trimmed), 128);
+  return normalized || undefined;
 }
 
 export function sanitizeUtf16Deep<T>(value: T): T {
