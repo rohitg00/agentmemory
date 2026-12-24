@@ -26,6 +26,12 @@ To use [the plugin published by agentmemory](https://clawhub.ai/agentmemory/plug
 openclaw plugins install clawhub:@agentmemory/agentmemory
 ```
 
+The listing moved from the `rohitg00` publisher to `agentmemory`. A copy installed as `clawhub:@rohitg00/agentmemory` cannot update. Replace it with the new package.
+
+```bash
+openclaw plugins install clawhub:@agentmemory/agentmemory --force
+```
+
 If OpenClaw requests capability consent, review the publisher and requested capabilities. Only if you trust the plugin and approve those capabilities, repeat the command with `--accept-capabilities`. Set `plugins.slots.memory` to `"agentmemory"` and `plugins.entries.agentmemory.hooks.allowConversationAccess` to `true` in your OpenClaw configuration.
 
 ### Verify capture and recall
