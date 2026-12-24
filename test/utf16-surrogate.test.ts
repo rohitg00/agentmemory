@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Crystal, HookPayload } from "../src/types.js";
+import type { CompressedObservation, Crystal, HookPayload } from "../src/types.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { projectTimeline } from "../src/replay/timeline.js";
-import { KV } from "../src/state/schema.js";
+import { KV, fingerprintId } from "../src/state/schema.js";
+import { SearchIndex } from "../src/state/search-index.js";
 import { hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
 
 vi.mock("../src/logger.js", () => ({
@@ -347,6 +348,88 @@ describe("replay, observe, and timeline surrogate safety", () => {
     expect(store.get(KV.observations(resA.sessionIds[0]))?.size).toBe(2);
     expect(store.get(KV.observations(resValid.sessionIds[0]))?.size).toBe(1);
     expect(store.get(KV.sessions)?.size).toBe(3);
+  });
+
+  it("keeps UUID-less replay observations distinct in SearchIndex for colliding malformed session IDs", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "agentmemory-utf16-uuidless-"));
+    tempDirs.push(folder);
+    process.env.AGENTMEMORY_IMPORT_ROOT = folder;
+
+    const transcriptMalformed = join(folder, "uuidless-malformed.jsonl");
+    const transcriptReplacement = join(folder, "uuidless-replacement.jsonl");
+    const transcriptClean = join(folder, "uuidless-clean.jsonl");
+    writeFileSync(
+      transcriptMalformed,
+      '{"type":"user","sessionId":"run\\ud800","timestamp":"2026-12-23T10:00:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"uniqueone prompt"}}\n',
+      "utf8",
+    );
+    writeFileSync(
+      transcriptReplacement,
+      '{"type":"user","sessionId":"run\\ufffd","timestamp":"2026-12-23T10:01:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"uniquetwo prompt"}}\n',
+      "utf8",
+    );
+    writeFileSync(
+      transcriptClean,
+      '{"type":"user","sessionId":"clean-session","timestamp":"2026-12-23T10:02:00.000Z","cwd":"/tmp/proj","message":{"role":"user","content":"clean prompt"}}\n',
+      "utf8",
+    );
+
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async () => ({}),
+    };
+    let importJsonl: (data: { path: string }) => Promise<{ sessionIds: string[]; observations: number }> = async () => ({
+      sessionIds: [],
+      observations: 0,
+    });
+    const sdk = {
+      registerFunction: (id: string, handler: unknown) => {
+        if (id === "mem::replay::import-jsonl") importJsonl = handler as typeof importJsonl;
+      },
+    };
+    registerReplayFunctions(sdk as never, kv as never);
+
+    const resMalformed = await importJsonl({ path: transcriptMalformed });
+    const resReplacement = await importJsonl({ path: transcriptReplacement });
+    const resClean = await importJsonl({ path: transcriptClean });
+
+    expect(resMalformed.sessionIds[0]).not.toBe(resReplacement.sessionIds[0]);
+
+    const obsMalformed = Array.from(
+      store.get(KV.observations(resMalformed.sessionIds[0]))?.values() ?? [],
+    ) as CompressedObservation[];
+    const obsReplacement = Array.from(
+      store.get(KV.observations(resReplacement.sessionIds[0]))?.values() ?? [],
+    ) as CompressedObservation[];
+    const obsClean = Array.from(
+      store.get(KV.observations(resClean.sessionIds[0]))?.values() ?? [],
+    ) as CompressedObservation[];
+
+    expect(obsMalformed).toHaveLength(1);
+    expect(obsReplacement).toHaveLength(1);
+    expect(obsClean).toHaveLength(1);
+    expect(obsMalformed[0].id).not.toBe(obsReplacement[0].id);
+    expect(obsClean[0].id).toBe(fingerprintId("obs", "clean-session:0:0"));
+
+    const searchIndex = new SearchIndex();
+    searchIndex.add(obsMalformed[0]);
+    searchIndex.add(obsReplacement[0]);
+
+    expect(searchIndex.search("uniqueone")).toMatchObject([
+      { obsId: obsMalformed[0].id, sessionId: resMalformed.sessionIds[0] },
+    ]);
+    expect(searchIndex.search("uniquetwo")).toMatchObject([
+      { obsId: obsReplacement[0].id, sessionId: resReplacement.sessionIds[0] },
+    ]);
   });
 
   it("truncates timeline prompt labels without splitting emoji surrogate pairs", () => {
