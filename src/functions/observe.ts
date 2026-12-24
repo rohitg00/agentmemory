@@ -12,7 +12,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
+import { clearTurnPages, isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -253,7 +253,8 @@ export function registerObserveFunction(
       if (payload.codexTurn && getEnvVar("AGENTMEMORY_RETAIN_TURN_TEXT") === "true" && sanitizedRaw && typeof sanitizedRaw === "object") {
         const data = sanitizedRaw as Record<string, unknown>;
         const field = payload.hookType === "stop" ? "last_assistant_message" : "prompt";
-        const value = data[field];
+        const value = data[field] ?? (field === "prompt" ? data.userPrompt : undefined);
+        if (field === "prompt") { data.prompt = value; delete data.userPrompt; }
         if (typeof value !== "string" || !value) throw new Error("Missing Codex turn text");
         retained = value;
         if (value.length > 4000) {
@@ -292,7 +293,7 @@ export function registerObserveFunction(
           if (raw.origin && raw.toolName) raw.origin.detail = raw.toolName;
         }
         if (payload.hookType === "prompt_submit") {
-          raw.userPrompt = d["prompt"] as string | undefined;
+          raw.userPrompt = (d["prompt"] ?? d["userPrompt"]) as string | undefined;
         }
         if (payload.hookType === "stop") {
           const response = d["assistant_response"] ?? d["last_assistant_message"] ?? d["response"];
@@ -321,7 +322,7 @@ export function registerObserveFunction(
       const agentTitle = (payload.hookType as string) === "session_updated"
         ? givenTitle((sanitizedRaw as { title?: unknown } | null)?.title)
         : undefined;
-      const backfillPrompt = submittedPrompt && isBackfillPrompt(payload.data) ? submittedPrompt : undefined;
+      const backfillPrompt = submittedPrompt && !payload.codexTurn && isBackfillPrompt(payload.data) ? submittedPrompt : undefined;
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
@@ -346,7 +347,7 @@ export function registerObserveFunction(
           await restoreIndexEntries(stored, kv);
           return { observationId: obsId, deduplicated: true, existing: true };
         }
-        if (codexTurnsEnabled() && existing.length >= MAX_IMPORT_OBS_PER_SESSION) {
+        if (codexTurnsEnabled() && (maxObservationsPerSession !== MAX_IMPORT_OBS_PER_SESSION || existing.length >= MAX_IMPORT_OBS_PER_SESSION)) {
           return { success: false, code: "session_capacity", error: "Session full. Capture is pending." };
         }
         if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
@@ -409,6 +410,10 @@ export function registerObserveFunction(
           );
 
         } catch (error) {
+          // A lost acknowledgement can leave a committed observation. Only discard unowned pages.
+          if (synthetic.turnText && await kv.get(KV.observations(payload.sessionId), obsId) === null) {
+            await clearTurnPages(kv, payload.sessionId, obsId);
+          }
           if (raw.imageData) {
             // Roll back the ref taken above. decrementImageRef deletes the file
             // only when no other observation still references it (deduped images

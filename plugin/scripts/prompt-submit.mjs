@@ -66,10 +66,22 @@ function hostScalar(host, fields) {
 function digest(parts) {
 	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
 }
+function internalCodexHost(host) {
+	return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" || typeof host.source === "object" && host.source && "subagent" in host.source);
+}
+function codexHost(host) {
+	return internalCodexHost(host) || host.source === "codex" || host.client === "codex" || [
+		"turn_id",
+		"turnId",
+		"thread_id",
+		"threadId",
+		"phase"
+	].some((key) => key in host);
+}
 /** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
 function codexEvent(project, sessionId, event, host) {
 	const turnId = hostScalar(host, ["turn_id", "turnId"]);
-	if (!turnId || !project || !sessionId || sessionId === "unknown" || host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.parent_thread_id || host.parentThreadId || host.cancelled || host.canceled || host.is_subagent || host.aborted || host.interrupted || host.status && ![
+	if (!turnId || !project || !sessionId || sessionId === "unknown" || internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted || host.status && ![
 		"completed",
 		"final",
 		"success"
@@ -147,6 +159,7 @@ const OBSERVE_TIMEOUT_MS = 3e3;
 const EXIT_CAP_MS = 3500;
 async function main() {
 	if (isDrainChild()) return runDrainChild();
+	process.stdin.setEncoding("utf8");
 	let input = "";
 	for await (const chunk of process.stdin) input += chunk;
 	let data;
@@ -162,7 +175,7 @@ async function main() {
 	const cwd = hookCwd(data) || process.cwd();
 	const project = resolveProject(cwd);
 	const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : void 0;
-	if (enabled && !bound) return;
+	if (enabled && codexHost(data) && !bound) return;
 	const prompt = data.prompt ?? data.userPrompt;
 	const body = {
 		hookType: "prompt_submit",
@@ -175,11 +188,13 @@ async function main() {
 			prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt
 		}
 	};
+	const large = bound && typeof prompt === "string" && Buffer.byteLength(prompt) > 256 * 1024;
 	captureObservation(bound ? {
 		...body,
 		eventId: bound.eventId
-	} : withEventId(body, data), OBSERVE_TIMEOUT_MS);
-	setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
+	} : withEventId(body, data), large ? 25e3 : OBSERVE_TIMEOUT_MS);
+	if (large) setTimeout(() => process.exit(0), 35e3).unref();
+	else setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 }
 main().catch(() => process.exit(0));
 //#endregion

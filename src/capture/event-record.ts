@@ -34,20 +34,25 @@ export function isCaptureKey(value: unknown): value is string {
   return typeof value === "string" && /^cap_[0-9a-f]{40}$/.test(value);
 }
 
+export async function clearTurnPages(kv: StateKV, sessionId: string, id: string) {
+  const scope = KV.turnText(sessionId, id);
+  for (const page of await kv.listKeys(scope)) await kv.delete(scope, page);
+}
+
 export async function markCaptureEventDeleted(
   kv: StateKV,
-  observation: { id: string; sessionId?: string; captureKey?: unknown } | null | undefined,
+  observation: { id: string; sessionId?: string; captureKey?: unknown; turnText?: unknown } | null | undefined,
 ): Promise<void> {
   const key = observation?.captureKey;
-  if (!observation || !isCaptureKey(key)) return;
+  if (!observation) return;
+  const removePages = async () => {
+    if (observation.sessionId && (observation.turnText || observation.id.startsWith("obs_turn_"))) {
+      await clearTurnPages(kv, observation.sessionId, observation.id);
+    }
+  };
+  if (!isCaptureKey(key)) return removePages();
   const scope = captureEventScope(key);
   const existing = await kv.get<CompletedEvent>(scope, key);
-  // Replace, forget and eviction converge here. A repeated delete also resumes page cleanup.
-  const removePages = async () => {
-    if (!observation.sessionId || !observation.id.startsWith("obs_turn_")) return;
-    const scope = KV.turnText(observation.sessionId, observation.id);
-    for (const page of await kv.listKeys(scope)) await kv.delete(scope, page);
-  };
   if (existing?.state === "deleted") return removePages();
   const now = new Date().toISOString();
   const marker: CompletedEvent = {

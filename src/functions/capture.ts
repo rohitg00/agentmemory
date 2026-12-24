@@ -8,7 +8,7 @@ import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { captureKey, codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
+import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
 import {
   guardedRecovery,
   EVENT_SHARD_CHARS,
@@ -350,7 +350,7 @@ export function registerCaptureFunctions(
       ? codexEvent(payload.project, payload.sessionId, payload.hookType, payload.data as Record<string, unknown>)
       : undefined;
     if (!turn && enabled && (payload.hookType === "prompt_submit" || payload.hookType === "stop")
-      && payload.data && typeof payload.data === "object" && ("turn_id" in payload.data || "turnId" in payload.data)) {
+      && payload.data && typeof payload.data === "object" && codexHost(payload.data as Record<string, unknown>)) {
       return { status: "rejected", eventId: input.eventId ?? "", error: "Not a final Codex event", retryable: false };
     }
     const clientEventId = turn?.eventId ?? (isValidEventId(input.eventId) ? input.eventId : undefined);
@@ -385,6 +385,13 @@ export function registerCaptureFunctions(
         if (done?.state === "deleted") return duplicate("completed", done.observationId);
         if (done) {
           const stored = await storedObservation(done);
+          if (stored?.turnText) {
+            try { await readTurnText(kv, stored); }
+            catch { return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true }; }
+          }
+          if (stored === undefined && done.observationId.startsWith("obs_turn_")) {
+            return { status: "rejected", eventId, error: "Cannot verify Codex observation", retryable: true };
+          }
           if (stored !== null) {
             return duplicate("completed", done.observationId, stored ? () => restoreIndexEntries(stored, kv).catch(() => {}) : undefined);
           }
@@ -397,7 +404,7 @@ export function registerCaptureFunctions(
       }
       const queued = await kv.get<InboxRecord>(KV.captureInbox, key);
       if (queued) return duplicate(queued.status, queued.observationId);
-      if (clientEventId && !storedObservationId) {
+      if (!turn && clientEventId && !storedObservationId) {
         const legacy = await legacyPromptCapture(payload, key);
         if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
       }

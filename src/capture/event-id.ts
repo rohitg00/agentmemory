@@ -82,13 +82,22 @@ export function deriveEventId(
   return `evc_${digest(["content", sessionId, hookType, hostTime, stableStringify(content)])}`;
 }
 
+export function internalCodexHost(host: Record<string, unknown>) {
+  return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent ||
+    host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" ||
+    (typeof host.source === "object" && host.source && "subagent" in host.source));
+}
+
+export function codexHost(host: Record<string, unknown>) {
+  return internalCodexHost(host) || host.source === "codex" || host.client === "codex" ||
+    ["turn_id", "turnId", "thread_id", "threadId", "phase"].some(key => key in host);
+}
+
 /** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
 export function codexEvent(project: string, sessionId: string, event: string, host: Record<string, unknown>) {
   const turnId = hostScalar(host, ["turn_id", "turnId"]);
   if (!turnId || !project || !sessionId || sessionId === "unknown" ||
-      host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent ||
-      host.parent_thread_id || host.parentThreadId || host.cancelled || host.canceled ||
-      host.is_subagent || host.aborted || host.interrupted ||
+      internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted ||
       (host.status && !["completed", "final", "success"].includes(String(host.status))) ||
       (host.phase && !["final_answer", "final"].includes(String(host.phase)))) return;
   if (event !== "prompt_submit" && event !== "stop") return;

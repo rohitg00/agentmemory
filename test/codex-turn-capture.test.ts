@@ -145,3 +145,125 @@ describe("retained turns", () => {
     expect(await kv.list(KV.observations("s"))).toHaveLength(0);
   }, 15000);
 });
+
+import { writeTurnText } from "../src/functions/observation-source.js";
+import { getKeywordRetryStatus, stopKeywordRebuildRetry } from "../src/functions/search.js";
+import { captureStatusCode } from "../src/triggers/api.js";
+import { appendSpool, drainSpool, retainSentOutcome, spoolPolicy } from "../src/capture/spool.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+function retained() {
+  vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");
+  const s = setup();
+  const post = (data: object, sessionId = "s") => s.sdk.trigger("mem::capture", {
+    payload: { project: "p", sessionId, cwd: "/p", hookType: "prompt_submit", timestamp: new Date().toISOString(), data },
+  }) as Promise<any>;
+  return { ...s, post };
+}
+
+it("R1-1 retains userPrompt and makes a valid UTF-16 preview", async () => {
+  const { kv, post } = retained();
+  const userPrompt = "a".repeat(1999) + "😀" + "b".repeat(4000) + "😀" + "c".repeat(1998);
+  expect((await post({ userPrompt, turn_id: "u" })).state).toBe("completed");
+  const [row] = await kv.list<any>(KV.observations("s"));
+  expect(await readTurnText(kv as never, row)).toBe(userPrompt);
+  expect(row.source.userPrompt.length).toBeLessThanOrEqual(4000);
+  expect(row.source.userPrompt).not.toMatch(/[\ud800-\udfff]/u);
+});
+
+it("R1-4 rejects unbound Codex input without blocking legacy prompts", async () => {
+  const { kv, post } = retained();
+  for (const attrs of [{ thread_id: "s" }, { phase: "final_answer" }, { internal: true }, { subagent: true }]) {
+    expect((await post({ ...attrs, prompt: "missing" })).status).toBe("rejected");
+  }
+  expect(await kv.list(KV.observations("s"))).toHaveLength(0);
+  expect((await post({ prompt: "legacy" })).state).toBe("completed");
+});
+
+it("R1-5 reports 413 on a retained input overflow", () => {
+  expect(captureStatusCode({status:"rejected", eventId:"test", error:"turn_text_too_large", retryable:false})).toBe(413);
+});
+
+it("R1-5 drains a large offline record and retains its sent copy", async () => {
+  retained();
+  const dir = mkdtempSync(join(tmpdir(), "large-spool-"));
+  const url = "http://127.0.0.1:31311";
+  const body = { hookType:"stop", data: {turn_id:"t", last_assistant_message:" ".repeat(8388608)+"한글😀"} };
+  const event = "evc_1234567890";
+  try {
+    expect(spoolPolicy({})).toMatchObject({ maxRecordBytes:262144, maxBytes:5242880 });
+    expect(appendSpool(url, event, body, "unreachable", {dir}).spooled).toBe(true);
+    let text = "";
+    const result = await drainSpool(url, async r => {
+      text = (r.body.data as any).last_assistant_message;
+      return "delivered";
+    }, {dir});
+    expect(result.delivered).toBe(1);
+    expect(text === body.data.last_assistant_message).toBe(true);
+    expect(retainSentOutcome(url, event, body, {bootId:"1234567890abcdef", durableAfterMs:60000}, {dir})).toBe("retained");
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+}, 30000);
+
+it.each(["chunk", "row"])("R1-6 rolls back a failed %s write", async kind => {
+  const { kv, send } = retained();
+  const set = kv.set;
+  kv.set = async (scope, key, value) => {
+    if (kind === "row" ? scope === KV.observations("s") : scope.startsWith("mem:turn-text:") && key === "1") throw new Error("interrupted");
+    return set(scope,key,value);
+  };
+  const result = await send("t","stop","a".repeat(33000));
+  expect(result.state).toBe("retrying");
+  expect(await kv.list(KV.turnText("s",result.observationId))).toHaveLength(0);
+});
+
+it("R1-6 removes old tail pages and deletes an unkeyed imported observation", async () => {
+  const { kv } = retained();
+  const row:any = { id:"legacy", sessionId:"s" };
+  await writeTurnText(kv as never,row,"a".repeat(66000));
+  await writeTurnText(kv as never,row,"short");
+  expect.soft(await kv.list(KV.turnText("s",row.id))).toHaveLength(1);
+  await markCaptureEventDeleted(kv as never,row);
+  expect(await kv.list(KV.turnText("s",row.id))).toHaveLength(0);
+});
+
+it("R1-7 refuses a wrong session cap before eviction", async () => {
+  const { kv, sdk, send } = setup();
+  registerObserveFunction(sdk as never,kv as never,undefined,500);
+  for(let i=0;i<500;i++) await kv.set(KV.observations("s"),"old"+i,{id:"old"+i, timestamp:"2020-01-01"});
+  expect((await send("unsafe")).state).toBe("retrying");
+  expect([...kv.store.get(KV.observations("s"))!.keys()].every(id=>id.startsWith("old"))).toBe(true);
+});
+
+it("R1-7 distinct turns survive backfill text dedup", async () => {
+  const { post, kv } = retained();
+  await post({ turn_id:"a", prompt:"repeated same prompt" });
+  await post({ turn_id:"b", prompt:"repeated same prompt", backfill:true });
+  expect(await kv.list(KV.observations("s"))).toHaveLength(2);
+});
+
+it("R1-8 rejects a damaged duplicate", async () => {
+  const { kv, send } = retained();
+  const { observationId } = await send("a");
+  await kv.delete(KV.turnText("s", observationId), "0");
+  expect((await send("a")).status).toBe("rejected");
+});
+
+it("R1-8 isolates corrupt pages from later sessions during retry", async () => {
+  const { kv, post } = retained();
+  for (const id of ["a","b"]) await post({ turn_id:id, prompt:"text "+id },"bad");
+  const ok = await post({ turn_id:"c", prompt:"recovered" },"good");
+  for (const row of await kv.list<any>(KV.observations("bad"))) await kv.delete(KV.turnText("bad",row.id),"0");
+  const scope = KV.turnText("good", ok.observationId);
+  const page = await kv.get(scope, "0");
+  await kv.delete(scope, "0");
+  vi.useFakeTimers();
+  try {
+    await rebuildKeywordIndex(kv as never);
+    await kv.set(scope, "0", page);
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(getSearchIndex().has(ok.observationId)).toBe(true);
+    expect(getKeywordRetryStatus().failedSessions).toBe(1);
+  } finally { stopKeywordRebuildRetry(); vi.useRealTimers(); }
+});

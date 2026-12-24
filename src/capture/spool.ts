@@ -17,6 +17,7 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { readEnvFileValue } from "../secret-store.js";
 import { resolveDataDir } from "../cli-data-dir.js";
 import { scrubRecord } from "../functions/privacy.js";
 
@@ -154,13 +155,17 @@ function positiveInt(raw: string | undefined, fallback: number): number {
 }
 
 export function spoolPolicy(env: NodeJS.ProcessEnv = process.env): SpoolPolicy {
-  const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], DEFAULT_MAX_BYTES));
+  const retained = (env.AGENTMEMORY_RETAIN_TURN_TEXT ??
+    (env === process.env ? readEnvFileValue("AGENTMEMORY_RETAIN_TURN_TEXT") : "")) === "true";
+  // A 24 MiB encoded request also needs the spool envelope and a retained delivery copy.
+  const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"],
+    retained ? 100 * 1024 * 1024 : DEFAULT_MAX_BYTES));
   const maxAgeHours = positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS"], DEFAULT_MAX_AGE_HOURS);
   return {
     enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
     maxBytes,
     maxAgeMs: maxAgeHours * 3600_000,
-    maxRecordBytes: Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4)),
+    maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4)),
   };
 }
 

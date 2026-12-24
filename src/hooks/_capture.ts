@@ -62,12 +62,13 @@ export function withEventId(
 
 async function post(body: Record<string, unknown>, timeoutMs: number): Promise<{ outcome: SendOutcome; mark: SentMark | null; status: number }> {
   if (transportBlocked()) throw new Error("insecure transport");
+  const encoded = JSON.stringify(body);
   const res = await fetch(`${REST_URL}/agentmemory/observe`, {
     redirect: "error",
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+    body: encoded,
+    signal: AbortSignal.timeout((body.data as { turn_id?: string })?.turn_id && Buffer.byteLength(encoded) > 256 * 1024 ? Math.max(timeoutMs, 25000) : timeoutMs),
   });
   const text = await res.text().catch(() => "");
   if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) {

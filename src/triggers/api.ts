@@ -235,6 +235,7 @@ function reflectDisabledResponse(): Response {
 export function captureStatusCode(result: CaptureResult): number {
   if (result.status === "duplicate") return 200;
   if (result.status === "accepted") return result.state === "completed" ? 201 : 202;
+  if (result.error === "turn_text_too_large") return 413;
   return result.retryable ? 503 : 422;
 }
 

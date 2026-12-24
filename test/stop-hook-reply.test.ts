@@ -84,7 +84,7 @@ async function startDaemon(
     return invoke(input, data);
   }) as typeof invoke;
   const llm = options.llm ?? provider();
-  registerObserveFunction(sdk as never, kv as never);
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
   registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
   registerCompressFunction(sdk as never, kv as never, llm);
   registerSummarizeFunction(sdk as never, kv as never, llm);
@@ -224,6 +224,15 @@ describe("packaged Stop hook reply capture", () => {
     rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   });
 
+
+  it("R1-4 ends ordinary stops even when there is no eligible capture", async () => {
+    const daemon = await startDaemon();
+    for (const attrs of [{}, {cancelled:true}, {phase:"commentary"}, {internal:true}, {subagent:true}]) {
+      await runHook(daemon.port,stop({turn_id:"t",...attrs}),{AGENTMEMORY_CODEX_TURNS:"true"});
+    }
+    expect(observes(daemon)).toHaveLength(0);
+    expect(sessionEnds(daemon)).toHaveLength(3);
+  },15000);
 
   it("filters non-final Codex events and binds the final hook once", async () => {
     const daemon = await startDaemon();

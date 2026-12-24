@@ -347,7 +347,7 @@ interface TurnSelection {
 interface RecoveryService {
   // Installed by the deletion/exclusion owner in-process. Never supplied by CLI flags or a transcript.
   withExclusionGuard: (address: { project: string; session: string; turn: string; eventId: string },
-    apply: () => Promise<void>) => Promise<void>;
+    apply: () => Promise<void>) => Promise<void | "allowed" | "excluded">;
   invoke: (name: string, input: unknown) => Promise<unknown>;
   save: (checkpoint: TurnCheckpoint) => Promise<void>;
 }
@@ -419,7 +419,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     if (!binding) continue;
     const known = events.get(binding.eventId);
     if (known) {
-      if ((known.payload.data as Row)[field] !== data[field]) throw new Error("Conflicting Codex turn records");
+      if (String((known.payload.data as Row)[field]).trim() !== data[field]!.trim()) throw new Error("Conflicting Codex turn records");
       continue;
     }
     events.set(binding.eventId, {
@@ -434,12 +434,13 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   if (o.cursor && (!Number.isSafeInteger(offset) || offset < 1 || selected[offset - 1]?.[0] !== o.cursor.eventId ||
       selected[offset - 1]?.[1].prefix !== o.cursor.prefix)) throw new Error("Turn history or selection changed");
   let confirmed = 0;
+  let excluded = 0;
   if (!dryRun && service) {
     for (const [eventId, { payload, turn, prefix }] of selected.slice(offset)) {
       let applied = false;
       const key = captureKey(o.project, o.session, eventId);
       const address = { project: o.project, session: o.session, turn, eventId };
-      await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
+      const decision = await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
         const result = await service.invoke("mem::capture", { payload, eventId, recovery: true });
         if (!object(result) || result.status === "rejected" || result.eventId !== eventId ||
             typeof result.observationId !== "string" || !result.observationId.startsWith("obs_turn_")) {
@@ -448,12 +449,13 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
         if (result.state !== "completed") await service.invoke("mem::capture-retry", { key });
         const drained = await service.invoke("mem::capture-drain", { key });
         if (!object(drained) || drained.observationId !== result.observationId) throw new Error("Capture pending");
-        await service.save({ index: offset + confirmed + 1, eventId, prefix });
-        confirmed++;
         applied = true;
       }));
-      if (!applied) throw new Error("Turn blocked by exclusion policy");
+      if (decision === "excluded" && !applied) excluded++;
+      else if (applied && (decision === undefined || decision === "allowed")) confirmed++;
+      else throw new Error("Turn blocked by exclusion policy");
+      await service.save({ index: offset + confirmed + excluded, eventId, prefix });
     }
   }
-  return { dryRun, fingerprint: hash.digest("hex"), candidates: selected.length - offset, confirmed };
+  return { dryRun, fingerprint: hash.digest("hex"), candidates: selected.length - offset, confirmed, excluded };
 }

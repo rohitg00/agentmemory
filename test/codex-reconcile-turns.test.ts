@@ -152,3 +152,29 @@ it("does not let an unguarded retry finish a historical write after interruption
   expect((await reconcileTurns(o, service)).confirmed).toBe(1);
   expect(await kv.list(KV.observations("s"))).toHaveLength(1);
 });
+
+it("R1-2 advances through explicit exclusions and keeps the checkpoint on undecided input", async () => {
+  const o = { ...options(), dryRun:false };
+  writeFileSync(o.path,line("session_meta",{id:"s"})+user("a")+user("b"));
+  const kv=mockKV(), sdk=mockSdk({looseTrigger:true});
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
+  registerCaptureFunctions(sdk as never,kv as never,{durableAfterMs:0});
+  const service = {
+    invoke:async (id:string, input:unknown)=>sdk.trigger(id,input),
+    save:vi.fn(async (_c:TurnCheckpoint)=>{}),
+    withExclusionGuard:async ({turn}:{turn:string},work:()=>Promise<void>)=>turn==="a" ? "excluded" as const : work(),
+  };
+  await expect(reconcileTurns(o,{...service,withExclusionGuard:async()=>{}})).rejects.toThrow();
+  expect(service.save).not.toHaveBeenCalled();
+  expect(await reconcileTurns(o,service)).toMatchObject({confirmed:1,excluded:1});
+  expect(service.save.mock.calls.map(([c])=>c.index)).toEqual([1,2]);
+  expect(await kv.list(KV.observations("s"))).toHaveLength(1);
+});
+
+it("R1-3 accepts whitespace variations but rejects distinct finals", async () => {
+  const o=options();
+  appendFileSync(o.path,line("event_msg",{type:"task_complete",turn_id:"a",last_agent_message:"done  \n"}));
+  expect((await reconcileTurns(o)).candidates).toBe(2);
+  appendFileSync(o.path,line("event_msg",{type:"task_complete",turn_id:"a",last_agent_message:"different"}));
+  await expect(reconcileTurns(o)).rejects.toThrow(/Conflicting/);
+});

@@ -82,10 +82,22 @@ function hostScalar(host, fields) {
 function digest(parts) {
 	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
 }
+function internalCodexHost(host) {
+	return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" || typeof host.source === "object" && host.source && "subagent" in host.source);
+}
+function codexHost(host) {
+	return internalCodexHost(host) || host.source === "codex" || host.client === "codex" || [
+		"turn_id",
+		"turnId",
+		"thread_id",
+		"threadId",
+		"phase"
+	].some((key) => key in host);
+}
 /** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
 function codexEvent(project, sessionId, event, host) {
 	const turnId = hostScalar(host, ["turn_id", "turnId"]);
-	if (!turnId || !project || !sessionId || sessionId === "unknown" || host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.parent_thread_id || host.parentThreadId || host.cancelled || host.canceled || host.is_subagent || host.aborted || host.interrupted || host.status && ![
+	if (!turnId || !project || !sessionId || sessionId === "unknown" || internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted || host.status && ![
 		"completed",
 		"final",
 		"success"
@@ -177,6 +189,7 @@ function boundReply(reply) {
 }
 async function main() {
 	if (isDrainChild()) return runDrainChild();
+	process.stdin.setEncoding("utf8");
 	let input = "";
 	for await (const chunk of process.stdin) input += chunk;
 	let data;
@@ -192,10 +205,11 @@ async function main() {
 	const cwd = hookCwd(data) || process.cwd();
 	const project = resolveProject(cwd);
 	const bound = enabled ? codexEvent(project, sessionId, "stop", data) : void 0;
-	if (enabled && !bound) return;
+	if (enabled && internalCodexHost(data)) return;
 	const reply = data.last_assistant_message;
-	if (typeof reply === "string" && reply.trim()) {
-		const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
+	if ((!enabled || !codexHost(data) || bound) && typeof reply === "string" && reply.trim()) {
+		const large = bound && Buffer.byteLength(reply) > 256 * 1024;
+		const capture = large ? setTimeout(() => process.exit(0), 35e3).unref() : setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 		const bounded = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT") ? {
 			text: stripPrivateData(reply),
 			bytes: void 0
@@ -215,7 +229,7 @@ async function main() {
 		await captureObservation(bound ? {
 			...body,
 			eventId: bound.eventId
-		} : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
+		} : withEventId(body, {}), large ? 25e3 : OBSERVE_TIMEOUT_MS).catch(() => {});
 		clearTimeout(capture);
 	}
 	setTimeout(() => process.exit(0), END_CAP_MS).unref();

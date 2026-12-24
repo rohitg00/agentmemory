@@ -653,10 +653,10 @@ export function createImporter(
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.
           const obsDeletes = obsBySession.flatMap(({ session, obs }) =>
-            obs.map((o) => ({ sessionId: session.id, obsId: o.id, captureKey: o.captureKey })),
+            obs.map((o) => ({ sessionId: session.id, obsId: o.id, captureKey: o.captureKey, turnText: o.turnText })),
           );
           await runChunked(obsDeletes, async (d) => {
-            await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey });
+            await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey, turnText: d.turnText });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
             await unindexObservationSession(kv, d.obsId).catch(() => {});
             getSearchIndex().remove(d.obsId);

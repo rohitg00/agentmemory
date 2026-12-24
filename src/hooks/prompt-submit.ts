@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { codexHookEnabled } from "./_endpoint.js";
-import { codexEvent } from "../capture/event-id.js";
+import { codexEvent, codexHost } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { stripPrivateData, captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
 
@@ -15,6 +15,7 @@ const EXIT_CAP_MS = 3500;
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) {
     input += chunk;
@@ -36,7 +37,7 @@ async function main() {
   const cwd = hookCwd(data) || process.cwd();
   const project = resolveProject(cwd);
   const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : undefined;
-  if (enabled && !bound) return;
+  if (enabled && codexHost(data) && !bound) return;
 
   const prompt = data.prompt ?? data.userPrompt;
   const body = {
@@ -47,8 +48,10 @@ async function main() {
     timestamp: new Date().toISOString(),
     data: { ...(bound ? { turn_id: bound.turn.turnId } : {}), prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt },
   };
-  void captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, data), OBSERVE_TIMEOUT_MS);
-  setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
+  const large = bound && typeof prompt === "string" && Buffer.byteLength(prompt) > 256 * 1024;
+  void captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, data), large ? 25000 : OBSERVE_TIMEOUT_MS);
+  if (large) setTimeout(() => process.exit(0), 35000).unref();
+  else setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 }
 
 main().catch(() => process.exit(0));

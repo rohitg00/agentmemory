@@ -567,7 +567,7 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
   }
 
   const sessions = await kv.list<Session>(KV.sessions)
-  const failedSessions: string[] = []
+  const failedSessions = new Set<string>()
   // Index each session chunk as it loads instead of accumulating every
   // observation first, so peak memory stays bounded to one chunk.
   let indexed = 0
@@ -578,7 +578,7 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
         try {
           return await kv.list<CompressedObservation>(KV.observations(s.id))
         } catch {
-          failedSessions.push(s.id)
+          failedSessions.add(s.id)
           return [] as CompressedObservation[]
         }
       })
@@ -588,8 +588,8 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
       indexed += await indexRecords(chunkObs, [], kv)
     }
   }
-  if (failedSessions.length > 0) {
-    logger.warn('rebuildIndex: failed to load observations for sessions', { failedSessions })
+  if (failedSessions.size > 0) {
+    logger.warn('rebuildIndex: failed to load observations for sessions', { failedSessions: [...failedSessions] })
   }
 
   indexed += await indexRecords([], memories)
@@ -754,7 +754,7 @@ async function runKeywordRebuild(
     scheduleKeywordRetry(kv)
     return { documents, vectorJobs, fullBackfillPending, historicalVectorGaps }
   }
-  const failedSessions: string[] = []
+  const failedSessions = new Set<string>()
   for (let batch = 0; batch < sessions.length; batch += 10) {
     const chunk = sessions.slice(batch, batch + 10)
     const results = await Promise.all(
@@ -762,7 +762,7 @@ async function runKeywordRebuild(
         try {
           return await kv.list<CompressedObservation>(KV.observations(s.id))
         } catch {
-          failedSessions.push(s.id)
+          failedSessions.add(s.id)
           return [] as CompressedObservation[]
         }
       })
@@ -773,7 +773,7 @@ async function runKeywordRebuild(
         try {
           if (!await indexRetained(idx, kv, obs)) continue
         } catch {
-          failedSessions.push(obs.sessionId)
+          failedSessions.add(obs.sessionId)
           continue
         }
       } else idx.add(obs)
@@ -782,10 +782,10 @@ async function runKeywordRebuild(
       documents++
     }
   }
-  if (failedSessions.length > 0) {
+  if (failedSessions.size > 0) {
     bm25RebuildIncomplete = true
     for (const id of failedSessions) keywordRetry.sessions.add(id)
-    logger.warn('rebuildKeywordIndex: failed to load observations for sessions', { failedSessions })
+    logger.warn('rebuildKeywordIndex: failed to load observations for sessions', { failedSessions: [...failedSessions] })
   }
   if (memoriesLoaded) memoryIndexReady = true
   scheduleKeywordRetry(kv)
@@ -933,14 +933,20 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
       for (let i = 0; i < chunk.length; i++) {
         const observations = results[i]
         if (!observations) continue
+        let failed = false
         for (const obs of observations) {
           if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
           if (obs.turnText) {
-            if (!await indexRetained(idx, kv, obs)) continue
+            try {
+              if (!await indexRetained(idx, kv, obs)) continue
+            } catch {
+              failed = true
+              continue
+            }
           } else idx.add(obs)
           added++
         }
-        keywordRetry.sessions.delete(chunk[i])
+        if (!failed) keywordRetry.sessions.delete(chunk[i])
       }
     }
   } catch (err) {

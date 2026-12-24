@@ -138,6 +138,8 @@ export function rawFromObservationSource(observation: CompressedObservation): Ra
   };
 }
 
+import { clearTurnPages } from "../capture/event-record.js";
+
 const PAGE_BYTES = 32 * 1024;
 export const TURN_TEXT_LIMIT = 16 * 1024 * 1024;
 type TurnRow = Pick<CompressedObservation, "id" | "sessionId" | "turnText">;
@@ -151,15 +153,22 @@ export async function writeTurnText(kv: StateKV, row: TurnRow, text: string) {
   const bytes = Buffer.from(stripPrivateData(text));
   if (!bytes.length || bytes.length > TURN_TEXT_LIMIT) throw new Error("turn_text_too_large_or_empty");
   const scope = KV.turnText(row.sessionId, row.id);
-  let count = 0;
-  for (let start = 0; start < bytes.length;) {
-    let end = Math.min(start + PAGE_BYTES, bytes.length);
-    while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
-    await kv.set(scope, String(count++), { text: bytes.toString("utf8", start, end) });
-    start = end;
+  await clearTurnPages(kv, row.sessionId, row.id);
+  try {
+    let count = 0;
+    for (let start = 0; start < bytes.length;) {
+      let end = Math.min(start + PAGE_BYTES, bytes.length);
+      while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
+      await kv.set(scope, String(count++), { text: bytes.toString("utf8", start, end) });
+      start = end;
+    }
+    row.turnText = { bytes: bytes.length, sha256: checksum(bytes), count };
+    return await readTurnText(kv, row);
+  } catch (error) {
+    delete row.turnText;
+    await clearTurnPages(kv, row.sessionId, row.id);
+    throw error;
   }
-  row.turnText = { bytes: bytes.length, sha256: checksum(bytes), count };
-  return readTurnText(kv, row);
 }
 
 export async function readTurnText(kv: StateKV, row: TurnRow): Promise<string> {

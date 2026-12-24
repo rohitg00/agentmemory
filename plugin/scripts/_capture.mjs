@@ -454,13 +454,14 @@ function positiveInt(raw, fallback) {
 	return n > 0 ? n : fallback;
 }
 function spoolPolicy(env = process.env) {
-	const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], DEFAULT_MAX_BYTES));
+	const retained = (env.AGENTMEMORY_RETAIN_TURN_TEXT ?? (env === process.env ? readEnvFileValue("AGENTMEMORY_RETAIN_TURN_TEXT") : "")) === "true";
+	const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], retained ? 100 * 1024 * 1024 : DEFAULT_MAX_BYTES));
 	const maxAgeHours = positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS"], DEFAULT_MAX_AGE_HOURS);
 	return {
 		enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
 		maxBytes,
 		maxAgeMs: maxAgeHours * 36e5,
-		maxRecordBytes: Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
+		maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
 	};
 }
 function spoolDir(env = process.env) {
@@ -1239,12 +1240,13 @@ function withEventId(body, host, content, options = {}) {
 }
 async function post(body, timeoutMs) {
 	if (transportBlocked()) throw new Error("insecure transport");
+	const encoded = JSON.stringify(body);
 	const res = await fetch(`${REST_URL}/agentmemory/observe`, {
 		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(timeoutMs)
+		body: encoded,
+		signal: AbortSignal.timeout(body.data?.turn_id && Buffer.byteLength(encoded) > 256 * 1024 ? Math.max(timeoutMs, 25e3) : timeoutMs)
 	});
 	const text = await res.text().catch(() => "");
 	if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
