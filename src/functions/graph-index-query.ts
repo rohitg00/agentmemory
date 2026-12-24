@@ -4,7 +4,11 @@ import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { KV } from "../state/schema.js";
 import type { GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../types.js";
 
-export interface IndexedGraphQuery {
+import { querySourcePage, type SourceQuery } from "../state/graph-provenance.js";
+import { pinGraphState } from "../state/graph-generation.js";
+import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+
+export interface IndexedGraphQuery extends SourceQuery {
   startNodeId?: string;
   nodeType?: string;
   maxDepth?: number;
@@ -223,6 +227,18 @@ async function liveDegrees(reader: GraphIndexReader, ids: Set<string>) {
 }
 
 export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): Promise<GraphQueryResult> {
+  if (data.sourceKind !== undefined || data.sourceCursor !== undefined || data.sourceId !== undefined) {
+    const kv = await pinGraphState(state);
+    const control = await getGraphIndexStatus(kv);
+    const retry = { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: data.sourceCursor ?? "" };
+    if (control && (control.status !== "ready" || control.pending || control.batchPending)) return retry;
+    const build = control ? control.buildId + ":" + control.revision : (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.updatedAt ?? "";
+    const result = await querySourcePage(kv, data, build);
+    if (!control && build !== ((await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.updatedAt ?? "")) return retry;
+    const current = await getGraphIndexStatus(kv);
+    if (current?.buildId !== control?.buildId || current?.revision !== control?.revision || current?.pending || current?.batchPending) return retry;
+    return result;
+  }
   const integer = (value: number | undefined, fallback: number) =>
     typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : fallback;
   const limit = Math.max(1, Math.min(integer(data.limit, 500), 500));

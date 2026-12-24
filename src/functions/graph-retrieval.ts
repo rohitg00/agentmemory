@@ -1,5 +1,6 @@
 import type { CompressedObservation, GraphNode, GraphEdge, Memory } from "../types.js";
 import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver, type SearchResultLayer } from "../state/search-layer.js";
+import { querySourcePage, allSources } from "../state/graph-provenance.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { lookupObservationSession } from "../state/obs-index.js";
@@ -20,7 +21,7 @@ export type GraphObservationAuthorization = (
   read: GraphIndexReader["read"],
 ) => boolean | Promise<boolean>;
 
-export type GraphQueryDiagnostic = { status: string; truncated: boolean; reason?: string };
+export type GraphQueryDiagnostic = { sourceCursor?: string; partial?: boolean; status: string; truncated: boolean; reason?: string };
 
 type Evidence = { observation: CompressedObservation; layer: SearchResultLayer };
 type Path = Array<{ node: GraphNode; edge?: GraphEdge }>;
@@ -250,10 +251,10 @@ export class GraphQuery {
     });
   }
 
-  async expandFromChunks(obsIds: string[], maxDepth = 1, maxResults = 10, targetLayer: SearchLayer = "all"): Promise<GraphRetrievalResult[]> {
+  async expandFromChunks(obsIds: string[], maxDepth = 1, maxResults = 10, targetLayer: SearchLayer = "all", sourceCursor?: string): Promise<GraphRetrievalResult[]> {
     if (!obsIds.length || maxResults <= 0) return [];
     const ids = [...new Set(obsIds.slice(0, MAX_START_NODES))];
-    return this.run(JSON.stringify(["chunks", ids, maxDepth, maxResults, targetLayer]), async () => {
+    return this.run(JSON.stringify(["chunks", ids, maxDepth, maxResults, targetLayer, sourceCursor]), async () => {
       const reader = await this.load();
       if (!reader) return [];
       const nodes = new Map<string, GraphNode>();
@@ -261,7 +262,17 @@ export class GraphQuery {
         if (!await this.source(reader, id)) continue;
         const page = await reader.posting("observation", id, { limit: MAX_START_NODES });
         if (page.cursor) this.truncated();
-        for (const nodeId of page.ids) {
+        let owners = page.ids;
+        if (allSources()) {
+          const extra = await querySourcePage(this.kv, { sourceKind: "observation", sourceId: id, sourceCursor },
+            reader.status.buildId + ":" + reader.status.revision);
+          this.diagnostic.sourceCursor = extra.sourceCursor;
+          this.diagnostic.partial = extra.partial;
+          if (extra.partial || extra.sourceCursor) this.truncated();
+          const related = extra.sourceOwners?.filter(owner => owner.kind === "node").map(owner => owner.id) ?? [];
+          owners = [...new Set([...related, ...owners])];
+        }
+        for (const nodeId of owners) {
           const node = await reader.getNode(nodeId);
           if (node && !node.stale && await this.backed(reader, node)) nodes.set(nodeId, node);
           if (nodes.size >= MAX_START_NODES) { this.truncated(); break; }

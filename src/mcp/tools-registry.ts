@@ -428,6 +428,9 @@ export const V040_TOOLS: McpToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
+        sourceKind: { type: "string", enum: ["node", "edge", "observation"], description: "Read a page of sources or observation owners" },
+        sourceId: { type: "string", description: "ID to look up with sourceKind" },
+        sourceCursor: { type: "string", description: "Resume the same source query in this index revision" },
         startNodeId: {
           type: "string",
           description: "Starting node ID for traversal",

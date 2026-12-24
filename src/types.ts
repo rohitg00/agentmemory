@@ -566,6 +566,10 @@ export interface EdgeContext {
 }
 
 export interface GraphQueryResult {
+  sourceIds?: string[];
+  sourceOwners?: Array<{ kind: "node" | "edge"; id: string }>;
+  partial?: boolean;
+  sourceCursor?: string;
   nodes: GraphNode[];
   edges: GraphEdge[];
   depth: number;

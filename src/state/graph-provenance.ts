@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { getGraphProvenance } from "../config.js";
-import type { GraphNode, GraphEdge, GraphSourceRef, GraphSourcePage } from "../types.js";
+import type { GraphNode, GraphEdge, GraphSourceRef, GraphSourcePage, GraphQueryResult } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { payloadByteLength } from "./frame-guard.js";
@@ -89,6 +89,7 @@ export async function storeSources<T extends Row>(kv: StateKV, row: T, prior?: R
     if (prior?.sourceRef || row.sourceRef) throw Error("Protected graph provenance");
     return row;
   }
+  if (Buffer.byteLength(row.id) > 1024) throw Error("Oversized graph owner id");
   const incoming = row.sourceRef ? await expandSources(kv, row) : row;
   const ids = [...new Set(incoming.sourceObservationIds ?? [])];
   const { ref, pages } = planSourcePages(row, ids);
@@ -104,6 +105,89 @@ export async function storeSources<T extends Row>(kv: StateKV, row: T, prior?: R
     await kv.set(KV.graphSources, name, pages[i]);
     if (digest(await kv.get(KV.graphSources, name)) !== digest(pages[i])) throw Error("Unverified graph source page");
   }
+  await addOwners(kv, row, ref, ids);
   await kv.delete(KV.graphSources, key);
   return { ...row, sourceObservationIds: [], sourceRef: ref };
+}
+
+// Append a bounded list of owners for each observation. New owners are
+// invisible until their canonical record points at this generation.
+type Owner = { kind: "node" | "edge"; id: string; generation: string };
+const posting = (id: string) => "owners:" + digest(id);
+
+async function addOwners(kv: StateKV, row: Row, ref: GraphSourceRef, ids: string[]) {
+  const owner: Owner = { kind: kind(row), id: row.id, generation: ref.generation };
+  for (const id of ids) {
+    const root = posting(id);
+    const count = await kv.get<number>(KV.graphSources, root) ?? 0;
+    const cursor = root + ":" + digest(owner);
+    const saved = await kv.get<number>(KV.graphSources, cursor);
+    if (saved != null && saved < count) {
+      const page = await kv.get<Owner[]>(KV.graphSources, root + ":" + Math.floor(saved / 128));
+      if (page?.[saved % 128] && digest(page[saved % 128]) === digest(owner)) continue;
+      throw Error("Missing graph source posting");
+    }
+    const key = root + ":" + Math.floor(count / 128);
+    const page = count % 128 ? await kv.get<Owner[]>(KV.graphSources, key) : [];
+    if (!page || page.length < count % 128) throw Error("Incomplete source posting");
+    const next = [...page.slice(0, count % 128), owner];
+    if (payloadByteLength(next) > journalLimit) throw Error("Oversized graph source posting");
+    await kv.set(KV.graphSources, key, next);
+    await kv.set(KV.graphSources, cursor, count);
+    await kv.set(KV.graphSources, root, count + 1);
+    if (digest(await kv.get(KV.graphSources, key)) !== digest(next)) throw Error("Unverified graph source posting");
+  }
+}
+
+export interface SourceQuery {
+  sourceKind?: "observation" | "node" | "edge";
+  sourceId?: string;
+  sourceCursor?: string;
+}
+
+export async function querySourcePage(kv: StateKV, data: SourceQuery, build: string): Promise<GraphQueryResult> {
+  const { sourceId: id, sourceKind: type, sourceCursor: cursor } = data;
+  if (!id || typeof id !== "string" || !type || !["observation", "node", "edge"].includes(type)) {
+    throw Error("Expected a graph source kind and id");
+  }
+  const empty = { nodes: [], edges: [], depth: 0 };
+  const stamp = digest([type, id, build]);
+  let index = 0, hash = "";
+  if (cursor) {
+    const [generation, position, proof, ...extra] = cursor.split(".");
+    index = Number(position);
+    if (extra.length || generation !== stamp || !Number.isSafeInteger(index) || index < 0 || !/^[a-f0-9]{0,64}$/.test(proof)) {
+      throw Error("Stale or invalid graph source cursor");
+    }
+    hash = proof;
+  }
+  const token = (page: number, proof: string) => [stamp, page, proof].join(".");
+  const retry = { ...empty, partial: true, sourceCursor: cursor || token(0, "") };
+  try {
+    if (type === "observation") {
+      const root = posting(id);
+      const total = await kv.get<number>(KV.graphSources, root);
+      if (!total) return retry;
+      const page = await kv.get<Owner[]>(KV.graphSources, root + ":" + index);
+      const expected = Math.min(128, total - index * 128);
+      if (!page || expected <= 0 || page.length < expected) return retry;
+      const sourceOwners = [];
+      for (const owner of page.slice(0, expected)) {
+        const row = await kv.get<Row>(owner.kind === "node" ? KV.graphNodes : KV.graphEdges, owner.id);
+        if (row?.sourceRef?.generation === owner.generation && !row.stale && !("isLatest" in row && row.isLatest === false)) {
+          sourceOwners.push({ kind: owner.kind, id: owner.id });
+        }
+      }
+      return { ...empty, sourceOwners, ...((index + 1) * 128 < total ? { sourceCursor: token(index + 1, "") } : {}) };
+    }
+    const row = await kv.get<Row>(type === "node" ? KV.graphNodes : KV.graphEdges, id);
+    if (!row || row.stale) return retry;
+    const ref = row.sourceRef;
+    if (!ref) return { ...empty, sourceIds: row.sourceObservationIds };
+    if (!ref.pages) return { ...empty, sourceIds: [] };
+    const page = await readSourcePage(kv, ref, index, index ? hash : ref.hash);
+    return { ...empty, sourceIds: page.ids, ...(page.next ? { sourceCursor: token(index + 1, page.next) } : {}) };
+  } catch {
+    return retry;
+  }
 }

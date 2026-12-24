@@ -546,6 +546,9 @@ export function registerMcpEndpoints(
           case "memory_graph_query": {
             try {
               const payload: {
+                sourceKind?: string;
+                sourceId?: string;
+                sourceCursor?: string;
                 startNodeId?: string;
                 nodeType?: string;
                 maxDepth?: number;
@@ -555,6 +558,9 @@ export function registerMcpEndpoints(
               const nodeType = asNonEmptyString(args.nodeType);
               const query = asNonEmptyString(args.query);
               const maxDepth = asNumber(args.maxDepth);
+              if (typeof args.sourceKind === "string") payload.sourceKind = args.sourceKind;
+              if (typeof args.sourceId === "string") payload.sourceId = args.sourceId;
+              if (typeof args.sourceCursor === "string") payload.sourceCursor = args.sourceCursor;
               if (startNodeId) payload.startNodeId = startNodeId;
               if (nodeType) payload.nodeType = nodeType;
               if (query) payload.query = query;

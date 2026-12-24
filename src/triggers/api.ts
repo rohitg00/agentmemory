@@ -2421,6 +2421,9 @@ export function registerApiTriggers(
       // Whitelist payload fields explicitly; AGENTS.md security rule:
       // REST endpoints never pass raw req.body through to sdk.trigger.
       const payload = {
+        ...(typeof req.body?.sourceKind === "string" ? { sourceKind: req.body.sourceKind } : {}),
+        ...(typeof req.body?.sourceId === "string" ? { sourceId: req.body.sourceId } : {}),
+        ...(typeof req.body?.sourceCursor === "string" ? { sourceCursor: req.body.sourceCursor } : {}),
         startNodeId: req.body?.startNodeId,
         nodeType: req.body?.nodeType,
         maxDepth: req.body?.maxDepth,
@@ -2430,7 +2433,11 @@ export function registerApiTriggers(
         ...(typeof req.body?.overview === "boolean" ? { overview: req.body.overview } : {}),
       };
       try {
+        const large = checkPayloadFrameSize(req.body, "request one graph source page");
+        if (large) return { status_code: 413, body: large };
         const result = await sdk.trigger({ function_id: "mem::graph-query", payload });
+        const overflow = checkPayloadFrameSize(result, "request one graph source page");
+        if (overflow) return { status_code: 413, body: overflow };
         return { status_code: 200, body: result };
       } catch (err) {
         return graphFailureResponse(err);

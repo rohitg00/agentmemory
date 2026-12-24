@@ -4954,6 +4954,16 @@
                     "type": "boolean"
                   },
                   "query": {},
+                  "request one graph source page": {},
+                  "sourceCursor": {
+                    "type": "string"
+                  },
+                  "sourceId": {
+                    "type": "string"
+                  },
+                  "sourceKind": {
+                    "type": "string"
+                  },
                   "startNodeId": {}
                 },
                 "additionalProperties": true
@@ -4984,6 +4994,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
             "content": {
               "application/json": {
                 "schema": {

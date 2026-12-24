@@ -4,13 +4,14 @@ import type { StateKV } from "./kv.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { ensureGraphConsistency, noteGraphSnapshotWrite, withoutGraphRecovery } from "./graph-consistency.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
+import { expandSources, journalLimit } from "./graph-provenance.js";
 import { KV } from "./schema.js";
 
 export const GRAPH_INDEX_MAX_ID_BYTES = 1024;
 export const GRAPH_INDEX_MAX_RECORD_BYTES = 32 * 1024;
 const MAX_CONTROL_BYTES = 8 * 1024;
 const MAX_PROJECTION_BYTES = 16 * 1024;
-const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
+const MAX_JOURNAL_BYTES = journalLimit;
 const MAX_POSTINGS = 192;
 const CONTROL_KEY = "current";
 export type GraphIndexRecordKind = "node" | "edge" | "history";
@@ -234,7 +235,10 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   const key = recordKey(control, kind, id);
   const before = await read<GraphRetrievalIndexRecord>(key);
   if (before) validateRecord(before, control.schema);
-  const after = project(control.schema, kind, id, input);
+  // Keep the fast projection bounded, including during replay and rebuild.
+  const row = input as GraphNode | GraphEdge | null;
+  const projection = row?.sourceRef ? await expandSources(kv, row, 512) : input;
+  const after = project(control.schema, kind, id, projection);
   const stored = storedRecord(control, after);
   if (stored) validateRecord(stored, control.schema);
   const memberId = hash(id, control.schema), digest = digestPattern(control.schema);
