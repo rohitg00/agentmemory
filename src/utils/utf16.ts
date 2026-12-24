@@ -32,7 +32,7 @@ export function normalizeAgentId(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  const normalized = sliceUtf16Safe(toWellFormedUtf16(trimmed), 128);
+  const normalized = sliceUtf16Safe(toWellFormedUtf16(trimmed), 128).trim();
   return normalized || undefined;
 }
 

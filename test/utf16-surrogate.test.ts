@@ -22,6 +22,7 @@ vi.mock("iii-sdk", async (importOriginal) => {
 });
 
 import { registerApiTriggers } from "../src/triggers/api.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -36,6 +37,7 @@ vi.mock("../src/functions/search.js", () => ({
   })),
   getVectorIndex: vi.fn(() => null),
   scheduleIndexSave: vi.fn(),
+  flushIndexSave: vi.fn(),
   vectorIndexAddGuarded: vi.fn(),
   vectorIndexRemove: vi.fn(),
 }));
@@ -156,6 +158,9 @@ describe("utf16 helpers", () => {
 
   it("normalizes agent IDs consistently at the 128-unit boundary", () => {
     expect(normalizeAgentId("a".repeat(127) + "🤖")).toBe("a".repeat(127));
+    const spaced = normalizeAgentId("a".repeat(126) + " 🤖");
+    expect(spaced).toBe("a".repeat(126));
+    expect(normalizeAgentId(spaced)).toBe(spaced);
     expect(normalizeAgentId("  ")).toBeUndefined();
     expect(normalizeAgentId(undefined)).toBeUndefined();
     expect(normalizeAgentId("  agent-\uD800  ")).toBe("agent-\uFFFD");
@@ -654,11 +659,95 @@ describe("replay, observe, and timeline surrogate safety", () => {
       query_params: { callerAgentId: rawAgentId },
     })) as { status_code: number; body: { sessions: Session[] } };
     const byExplicit = (await listHandler({
-      query_params: { agentId: rawAgentId },
+      query_params: { agentId: expectedAgentId },
     })) as { status_code: number; body: { sessions: Session[] } };
 
     expect(byCaller.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
     expect(byExplicit.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
+
+    const restoredAgentId = "b".repeat(129);
+    await kv.set(KV.sessions, "sess-restored-long-agent", {
+      id: "sess-restored-long-agent",
+      project: "proj",
+      cwd: "/tmp/proj",
+      startedAt: "2026-12-24T00:00:00.000Z",
+      status: "completed",
+      observationCount: 0,
+      agentId: restoredAgentId,
+    });
+    const byLongExplicit = (await listHandler({
+      query_params: { agentId: restoredAgentId },
+    })) as { status_code: number; body: { sessions: Session[] } };
+    expect(byLongExplicit.body.sessions.map((s) => s.id)).toEqual(["sess-restored-long-agent"]);
+  });
+
+  it("summarizes and forgets malformed session IDs under their canonical safe key", async () => {
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async () => ({}),
+      delete: async (bucket: string, key: string) => {
+        store.get(bucket)?.delete(key);
+      },
+    };
+    const functions = new Map<string, Function>();
+    const triggerCalls: Array<{ function_id: string; payload: unknown }> = [];
+    const sdk = {
+      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
+      registerTrigger: vi.fn(),
+      trigger: vi.fn(async (req: { function_id: string; payload: unknown }) => {
+        triggerCalls.push(req);
+        if (req.function_id === "mem::forget") {
+          return functions.get("mem::forget")!(req.payload);
+        }
+        return {};
+      }),
+    };
+    registerObserveFunction(sdk as never, kv as never);
+    registerRememberFunction(sdk as never, kv as never);
+    registerApiTriggers(sdk as never, kv as never);
+
+    const rawSessionId = "run\uD800";
+    const expectedSessionId = safeSessionId(rawSessionId);
+
+    await functions.get("mem::observe")!({
+      hookType: "prompt_submit",
+      sessionId: rawSessionId,
+      project: "proj",
+      cwd: "/tmp/proj",
+      timestamp: "2026-12-24T00:00:00.000Z",
+      data: { prompt: "to be summarized and forgotten" },
+    });
+    expect(store.get(KV.sessions)?.has(expectedSessionId)).toBe(true);
+    expect(store.get(KV.observations(expectedSessionId))?.size).toBe(1);
+
+    const summarizeHandler = functions.get("api::summarize")!;
+    const summarizeResponse = (await summarizeHandler({
+      body: { sessionId: rawSessionId },
+    })) as { status_code: number };
+    expect(summarizeResponse.status_code).toBe(200);
+    expect(triggerCalls.find((c) => c.function_id === "mem::summarize")?.payload).toEqual({
+      sessionId: expectedSessionId,
+    });
+
+    const forgetHandler = functions.get("api::forget")!;
+    const forgetResponse = (await forgetHandler({
+      body: { sessionId: rawSessionId },
+    })) as { status_code: number; body: { success: boolean; deleted: number; notFound: string[] } };
+    expect(forgetResponse.status_code).toBe(200);
+    expect(forgetResponse.body.success).toBe(true);
+    expect(forgetResponse.body.deleted).toBeGreaterThanOrEqual(2);
+    expect(forgetResponse.body.notFound).toEqual([]);
+    expect(store.get(KV.sessions)?.size ?? 0).toBe(0);
+    expect(store.get(KV.observations(expectedSessionId))?.size ?? 0).toBe(0);
   });
 
   it("truncates timeline prompt labels without splitting emoji surrogate pairs", () => {

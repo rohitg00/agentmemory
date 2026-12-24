@@ -107,7 +107,10 @@ export function registerSmartSearchFunction(
       }
       const targetLayer = data.targetLayer ?? "all";
       const isolated = isAgentScopeIsolated();
-      const explicitAgentId = normalizeAgentId(data.agentId);
+      const explicitAgentId =
+        typeof data.agentId === "string" && data.agentId.trim().length > 0
+          ? data.agentId.trim()
+          : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
       const callerAgentId = !isolated ? normalizeAgentId(data.callerAgentId) : undefined;

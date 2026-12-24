@@ -967,14 +967,16 @@ export function registerApiTriggers(
       }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const sessionId = asNonEmptyString(body.sessionId);
-      const project = asNonEmptyString(body.project);
-      if (!sessionId || !project) {
+      const rawSessionId = asNonEmptyString(body.sessionId);
+      const rawProject = asNonEmptyString(body.project);
+      if (!rawSessionId || !rawProject) {
         return {
           status_code: 400,
           body: { error: "sessionId and project are required strings" },
         };
       }
+      const sessionId = safeSessionId(rawSessionId);
+      const project = toWellFormedUtf16(rawProject);
       const budget = parseOptionalPositiveInt(body.budget);
       if (budget === null) {
         return {
@@ -1160,10 +1162,11 @@ export function registerApiTriggers(
     async (req: HttpRequest): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const sessionId = asNonEmptyString(req.query_params?.["sessionId"]);
-      if (!sessionId) {
+      const rawSessionId = asNonEmptyString(req.query_params?.["sessionId"]);
+      if (!rawSessionId) {
         return { status_code: 400, body: { error: "sessionId is required" } };
       }
+      const sessionId = safeSessionId(rawSessionId);
       const result = await sdk.trigger({
         function_id: "mem::replay::load",
         payload: { sessionId },
@@ -1425,10 +1428,11 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::summarize", 
     async (req: HttpRequest<{ sessionId: string }>): Promise<Response> => {
-      const sessionId = asNonEmptyString((req.body as Record<string, unknown>)?.sessionId);
-      if (!sessionId) {
+      const rawSessionId = asNonEmptyString((req.body as Record<string, unknown>)?.sessionId);
+      if (!rawSessionId) {
         return { status_code: 400, body: { error: "sessionId is required" } };
       }
+      const sessionId = safeSessionId(rawSessionId);
       const result = await sdk.trigger({
         function_id: "mem::summarize",
         payload: { sessionId },
@@ -1591,7 +1595,7 @@ export function registerApiTriggers(
       );
       const normalizedAgentId =
         typeof req.query_params?.["agentId"] === "string"
-          ? normalizeAgentId(req.query_params["agentId"])
+          ? req.query_params["agentId"].trim()
           : undefined;
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
@@ -1698,7 +1702,7 @@ export function registerApiTriggers(
       );
       const normalizedAgentId =
         typeof req.query_params?.["agentId"] === "string"
-          ? normalizeAgentId(req.query_params["agentId"])
+          ? req.query_params["agentId"].trim()
           : undefined;
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
@@ -1921,7 +1925,8 @@ export function registerApiTriggers(
           body: { error: "sessionId or memoryId is required" },
         };
       }
-      const { sessionId, observationIds, memoryId } = req.body;
+      const { sessionId: rawSessionId, observationIds, memoryId } = req.body;
+      const sessionId = typeof rawSessionId === "string" ? safeSessionId(rawSessionId) : rawSessionId;
       if (observationIds !== undefined && (
         !Array.isArray(observationIds) || observationIds.length === 0 ||
         !observationIds.every((id) => typeof id === "string" && id.trim())

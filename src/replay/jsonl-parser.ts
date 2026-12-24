@@ -151,6 +151,9 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
       if (typeof entry.uuid === "string" && hasLoneSurrogate(entry.uuid)) {
         return fingerprintId("obs_utf16", `${JSON.stringify(entry.uuid)}:${seq}`);
       }
+      if (entry.uuid == null && sessionId.startsWith("sess_utf16_")) {
+        return fingerprintId("obs_utf16", `${sessionId}:${index}:${seq}`);
+      }
       return fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${seq}`);
     };
     if (entry.sessionId && !sessionId) sessionId = safeSessionId(entry.sessionId);

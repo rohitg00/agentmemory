@@ -1068,7 +1068,10 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       const projectFilter = typeof data.project === 'string' && data.project.trim().length > 0 ? data.project.trim() : undefined
       const cwdFilter = typeof data.cwd === 'string' && data.cwd.trim().length > 0 ? data.cwd.trim() : undefined
       const isolated = isAgentScopeIsolated();
-      const explicitAgentId = normalizeAgentId(data.agentId);
+      const explicitAgentId =
+        typeof data.agentId === "string" && data.agentId.trim().length > 0
+          ? data.agentId.trim()
+          : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
       const callerAgentId = !isolated ? normalizeAgentId(data.callerAgentId) : undefined;
