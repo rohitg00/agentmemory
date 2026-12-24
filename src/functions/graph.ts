@@ -374,13 +374,10 @@ function parseGraphXml(
     return [...ids];
   };
 
-  const entitySelfClose = /<entity\b([^>]*?)\/>/g;
-  const entityWithBody = /<entity\b([^>]*[^/])>([\s\S]*?)<\/entity>/g;
 
   const uncitedTypes = new Map<string, Set<string>>();
   const invalidCitations = new Set<string>();
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
-    records++;
     const attrs = parseAttrs(rawAttrs);
     if (!attrs) return;
     const type = attrs["type"] as GraphNode["type"] | undefined;
@@ -414,12 +411,19 @@ function parseGraphXml(
     });
   };
 
-  let match;
-  while ((match = entitySelfClose.exec(xml)) !== null) {
-    addEntity(match[1]);
-  }
-  while ((match = entityWithBody.exec(xml)) !== null) {
-    addEntity(match[1], match[2]);
+  // Count attributed start tags even when the model forgot the closing tag.
+  // A bare tag in prose ("No <entity> found") does not describe a record.
+  const entityBody = /((?:[^<]|<(?!\/?(?:entity|relationship)\b))*)<\/entity\s*>/y;
+  for (const match of xml.matchAll(/<entity\b([^<>]*?)(\/?>)/g)) {
+    if (match[2] === "/>") {
+      records++;
+      addEntity(match[1]);
+      continue;
+    }
+    entityBody.lastIndex = match.index + match[0].length;
+    const body = entityBody.exec(xml);
+    if (body || match[1].trim()) records++;
+    if (body) addEntity(match[1], body[1]);
   }
 
   // Use the same identity as persistence, without changing any node's own citations.
@@ -436,8 +440,15 @@ function parseGraphXml(
     for (const id of node.sourceObservationIds) addSource(key, id);
   }
 
-  const relRegex = /<relationship\b([^>]*?)\/>/g;
-  while ((match = relRegex.exec(xml)) !== null) {
+  const relationshipEnd = /\s*<\/relationship\s*>/y;
+  for (const match of xml.matchAll(/<relationship\b([^<>]*?)(\/?>)/g)) {
+    if (match[2] === ">") {
+      relationshipEnd.lastIndex = match.index + match[0].length;
+      if (!relationshipEnd.test(xml)) {
+        if (match[1].trim()) records++;
+        continue;
+      }
+    }
     records++;
     const attrs = parseAttrs(match[1]);
     if (!attrs) continue;
@@ -505,7 +516,8 @@ const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; conceptAliases: GraphNode[] } {
+  const conceptAliases: GraphNode[] = [];
   const repeated = repeatedIds(observations);
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
@@ -575,7 +587,12 @@ export function extractGraphHeuristics(
     const conceptNodes = (obs.concepts ?? []).map((concept) => {
       const key = concept.trim().toLowerCase();
       if (!aliases.has(key)) aliases.set(key, nodeFor("concept", concept, obs.id));
-      return aliases.get(key)!;
+      const node = aliases.get(key)!;
+      // The alias is evidence for this row only, never another persisted node.
+      if (node && node.name !== concept.trim()) {
+        conceptAliases.push({ ...node, name: concept.trim(), sourceObservationIds: [obs.id] });
+      }
+      return node;
     });
 
     for (const concept of conceptNodes) {
@@ -589,7 +606,7 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges };
+  return { nodes, edges, conceptAliases };
 }
 
 export async function persistGraphDelta(
@@ -970,8 +987,9 @@ export function registerGraphFunction(
     const observations = repeated.size ? batch.filter((row) => !repeated.has(row.id)) : batch;
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
+    let conceptAliases: GraphNode[] = [];
     try {
-      ({ nodes, edges } = extractGraphHeuristics(observations));
+      ({ nodes, edges, conceptAliases } = extractGraphHeuristics(observations));
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -984,7 +1002,8 @@ export function registerGraphFunction(
       try {
         // Keep the numbered positions, even for IDs repeated across batch boundaries.
         const refs = obsIds.map(id => repeated.has(id) ? "" : id);
-        const parsed = await llmPass(prompt, refs, nodes, hardDeadline);
+        // Prefer an exact persisted spelling when another row also supplies it.
+        const parsed = await llmPass(prompt, refs, [...conceptAliases, ...nodes], hardDeadline);
         nodes = nodes.concat(parsed.nodes);
         edges = edges.concat(parsed.edges);
         outcome = "llm";

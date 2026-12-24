@@ -107,6 +107,8 @@ describe("mem::graph-extract", () => {
     ["invalid entity before an empty numbered block", '1. <entities><entity type="file" name="x" source_refs="99"/></entities>\n2. <entities></entities>', true],
     ["invalid relationship", '<entities/><relationships><relationship type="uses" source="x" target="y" source_refs="99"/></relationships>', true],
     ["uncited relationship", '<entities></entities><relationships><relationship type="uses" source="x" target="y"/></relationships>', true],
+    ["unclosed entity", '<entities><entity type="function" name="a" source_refs="1"></entities>', true],
+    ["invalid explicitly closed relationship", '<entities></entities><relationships><relationship type="uses" source="x" target="y" source_refs="99"></relationship></relationships>', true],
     ["empty prose mentioning a tag", "<entities>No <entity> found</entities>", false],
   ] as const)("distinguishes rejected records from an empty answer: %s", async (_, xml, retry) => {
     const { add, call, compress, kv } = await setup();
@@ -115,6 +117,49 @@ describe("mem::graph-extract", () => {
     expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ llm: !retry, failedBatches: Number(retry) });
     expect((await kv.list<GraphEdge>(KV.graphEdges)).some(edge => edge.type === "uses")).toBe(false);
     expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ batches: Number(retry) });
+  });
+
+  it.each([
+    { scenario: "a cited concept in another observation", second: true },
+    { scenario: "a single heuristic concept", second: false },
+  ])("keeps exact local alias evidence with $scenario", async ({ second }) => {
+    const { kv, call, compress } = await setup();
+    const rows = [observation("obs_1", { files: [], concepts: ["JWT", "jwt"] })];
+    if (second) rows.push(observation("obs_2", { files: [], concepts: ["jwt"] }));
+    const refs = second ? "1,2" : "1";
+    const entity = second ? '<entity type="concept" name="jwt" source_refs="2"/>' : "";
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="${refs}"/>${entity}</entities>
+      <relationships><relationship type="uses" source="main" target="jwt" source_refs="${refs}"/></relationships>`);
+    await call("mem::graph-extract", { observations: rows });
+    const concepts = (await kv.list<GraphNode>(KV.graphNodes)).filter(n => n.type === "concept");
+    expect(concepts.map(n => n.name).sort()).toEqual(second ? ["JWT", "jwt"] : ["JWT"]);
+    const target = concepts.find(n => n.name === (second ? "jwt" : "JWT"))!;
+    expect(await kv.list<GraphEdge>(KV.graphEdges)).toEqual([expect.objectContaining({
+      type: "uses", targetNodeId: target.id, sourceObservationIds: rows.map(row => row.id),
+    })]);
+  });
+
+  it("does not infer an alias in an observation that never used that spelling", async () => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1,2"/></entities>
+      <relationships><relationship type="uses" source="main" target="jwt" source_refs="1,2"/></relationships>`);
+    await call("mem::graph-extract", { observations: [
+      observation("a", { files: [], concepts: ["JWT"] }), observation("b", { files: [], concepts: ["JWT", "jwt"] }),
+    ] });
+    expect(await kv.list<GraphEdge>(KV.graphEdges)).toEqual([expect.objectContaining({
+      type: "uses", sourceObservationIds: ["b"],
+    })]);
+  });
+
+  it("accepts an explicitly closed relationship with valid references", async () => {
+    const { kv, call, compress, add } = await setup();
+    await add("s1", [observation("a", { files: ["x"] })]);
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1"/></entities>
+      <relationships><relationship type="uses" source="main" target="x" source_refs="1"></relationship></relationships>`);
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ llm: true, failedBatches: 0 });
+    expect(await kv.list<GraphEdge>(KV.graphEdges)).toEqual([expect.objectContaining({
+      type: "uses", sourceObservationIds: ["a"],
+    })]);
   });
 
   it.each(["explicit", "omitted"])("resolves exact case with an %s file declaration", async mode => {
