@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import convex from "../integrations/convex/package.json";
 import { check, imageVersion, pin, pinnedRef, surfaces } from "../scripts/release/status.mjs";
 
 const ours = "d82d75da76a93c84a9be7044c8b8a4b18aa5168a";
@@ -66,6 +67,23 @@ describe("release status", () => {
     expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind" });
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
     expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
+  });
+
+  it("checks Convex against its own manifest without suggesting a server publish or rollback", async () => {
+    const row = surfaces("1.2.3", "9.8.7").find((entry: { name: string }) => entry.name === convex.name)!;
+    const serve = (version?: string) => vi.stubGlobal("fetch", vi.fn(async () =>
+      version ? Response.json({ version }) : new Response(null, { status: 404 })));
+    serve(convex.version);
+    expect(await check(row, "1.2.3")).toEqual({ name: convex.name, state: "ok", found: convex.version, fix: "" });
+    expect(fetch).toHaveBeenCalledWith(`https://registry.npmjs.org/${convex.name}/latest`, expect.anything());
+    for (const version of ["0.0.0", "999.0.0", undefined]) {
+      serve(version);
+      const result = await check(row, "1.2.3");
+      expect(result).toMatchObject({ state: "behind", found: version ?? "missing" });
+      expect(result.fix).toContain(`${convex.name}@${convex.version}`);
+      expect(result.fix).not.toMatch(/npm publish|npm dist-tag|git checkout/);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("checks the latest Orca plugin version independently of the repository tag", async () => {

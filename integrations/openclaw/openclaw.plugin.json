@@ -7,7 +7,7 @@
     "What decisions have we already made for this project, and why? Flag anything you can’t verify."
   ],
   "description": "Persistent cross-session memory for OpenClaw via agentmemory.",
-  "version": "0.9.39",
+  "version": "0.9.40",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

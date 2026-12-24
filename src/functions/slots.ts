@@ -2,21 +2,13 @@ import type { IIIClient } from "iii-sdk";
 import type { MemorySlot, CompressedObservation } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
 import { escapeXmlText } from "../prompts/xml.js";
 
 type SlotScope = "project" | "global";
-
-type SlotDeleteListener = (scope: string, label: string) => void;
-const slotDeleteListeners = new WeakMap<StateKV, SlotDeleteListener>();
-
-export function observeSlotDeletes(kv: StateKV, listener: SlotDeleteListener): () => void {
-  slotDeleteListeners.set(kv, listener);
-  return () => slotDeleteListeners.delete(kv);
-}
 
 const DEFAULT_SIZE_LIMIT = 2000;
 
@@ -352,16 +344,15 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
     async (data: { label?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required" };
-      return withKeyedLock(`slot:${label}`, async () => {
+      const lock = `slot:${label}`;
+      return withKeyedLock(lock, async () => {
         const { slot, scope } = await readSlot(kv, label);
         if (!slot) return { success: false, error: "slot not found" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
-        const target = scopeKv(scope);
-        await kv.delete(target, label);
-        slotDeleteListeners.get(kv)?.(target, label);
-        await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], {
-          scope,
-          size: slot.content.length,
+        await kv.delete(scopeKv(scope), label);
+        // Snapshot verification only needs the deletion. The caller still awaits the audit.
+        afterKeyedLock(lock, async () => {
+          await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], { scope, size: slot.content.length });
         });
         return { success: true };
       });

@@ -10,6 +10,8 @@ A new observation delivered after session completion schedules summary repair wi
 
 Summary coverage includes the ordered observation contents and session identity. New observations with older or identical timestamps and changes to existing observations invalidate that coverage. Model work runs outside the observation lock; publication checks the source again under the lock. A stale result cannot replace a summary for observations or a session that changed while the model was running. Partial chunk output does not count as complete coverage.
 
+Resuming the same session in another directory keeps summary coverage when the project and agent are unchanged. Session responses show the current directory. Full backups and snapshots retain the original directory when it differs so a restore can validate existing checkpoints.
+
 Older summaries without coverage metadata are rebuilt on their next summarize request. The recovery worker processes recorded repair work; it does not automatically scan all historical sessions.
 
 Recovery runs at most two sessions concurrently per worker. Completed, unchanged work does not make another model call. These limits and locks coordinate one worker; they are not distributed locks for multiple workers sharing a state store. Recovery can use the configured model and incur its normal usage costs.

@@ -237,7 +237,7 @@ describe("packaged Stop hook reply capture", () => {
     const [observe] = observes(daemon);
     const [end] = sessionEnds(daemon);
     expect(observe!.body).toMatchObject({ hookType: "stop", sessionId: SESSION, project: "project", cwd: "/work/project" });
-    expect(end!.body).toEqual({ sessionId: SESSION, final: false });
+    expect(end!.body).toEqual({ sessionId: SESSION, project: "project", final: false });
     expect(end!.at).toBeGreaterThanOrEqual(observe!.answeredAt!);
     expect(await waitFor(() => vi.mocked(llm.summarize).mock.calls.length > 0, 5000)).toBe(true);
     expect(JSON.stringify(vi.mocked(llm.summarize).mock.calls)).toContain("we normalised line endings first");
@@ -253,7 +253,7 @@ describe("packaged Stop hook reply capture", () => {
     expect(run.code).toBe(0);
     expect(run.ms).toBeLessThan(EXIT_CAP_MS);
     const [end] = sessionEnds(daemon);
-    expect(end!.body).toEqual({ sessionId: SESSION, final: false });
+    expect(end!.body).toEqual({ sessionId: SESSION, project: "project", final: false });
     expect(end!.at - run.startedAt).toBeGreaterThanOrEqual(OBSERVE_TIMEOUT_MS - 100);
     expect(((await daemon.kv.get(KV.sessions, SESSION)) as Session).status).toBe("completed");
     const [record] = spooled(daemon.port);
@@ -322,15 +322,14 @@ describe("packaged Stop hook reply capture", () => {
     const daemon = await startDaemon();
 
     for (const extra of [{}, { last_assistant_message: "   \n" }, { last_assistant_message: 42 }]) {
-      expect((await runHook(daemon.port, stop(extra))).code).toBe(0);
+      expect((await runHook(daemon.port, stop(extra), { AGENT_ID: "codex" })).code).toBe(0);
     }
 
     expect(observes(daemon)).toHaveLength(0);
-    expect(sessionEnds(daemon).map((r) => r.body)).toEqual([
-      { sessionId: SESSION, final: false },
-      { sessionId: SESSION, final: false },
-      { sessionId: SESSION, final: false },
-    ]);
+    expect(sessionEnds(daemon)).toHaveLength(3);
+    for (const end of sessionEnds(daemon)) {
+      expect(end.body).toEqual({ sessionId: SESSION, project: "project", agentId: "codex", final: false });
+    }
   });
 
   it("caps a long reply and keeps both its opening and its conclusion searchable", async () => {

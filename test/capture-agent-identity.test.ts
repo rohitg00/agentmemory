@@ -8,9 +8,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 
+import { legacyPromptEventId } from "../src/capture/event-id.js";
+import { sendOutcome } from "../src/capture/spool.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
-import { DedupMap } from "../src/functions/dedup.js";
+import { DedupMap, getDedupSkippedCount } from "../src/functions/dedup.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
+import { getSearchIndex } from "../src/functions/search.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { KV } from "../src/state/schema.js";
 import type { CompressedObservation, Session } from "../src/types.js";
@@ -74,6 +77,90 @@ describe("two agents that send the same tool event without an event ID", () => {
       dedup.stop();
       capture.stop();
     }
+  });
+});
+
+describe("observations after an isolated session conflict", () => {
+  function setup() {
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    vi.stubEnv("AGENT_ID", "");
+    const kv = mockKV();
+    const sdk = mockSdk({ looseTrigger: true });
+    const dedup = new DedupMap();
+    const capture = registerCaptureFunctions(sdk as never, kv as never);
+    registerObserveFunction(sdk as never, kv as never, dedup, 1);
+    registerApiTriggers(sdk as never, kv as never);
+    const send = (over: Record<string, unknown>) =>
+      sdk.trigger("api::observe", { body: body(over), headers: {}, query_params: {} }) as Promise<{ status_code: number; body: unknown }>;
+    return { kv, sdk, dedup, send, stop: () => { dedup.stop(); capture.stop(); } };
+  }
+
+  const rejected = { status_code: 422, body: { status: "rejected", retryable: false, code: "session_conflict" } };
+
+  it.each([{ agentId: "bob" }, { agentId: "alice", project: "other" }])(
+    "preserves the original observation at the cap and lets the owner reuse a refused event ID (%o)",
+    async (conflict) => {
+      const { kv, sdk, dedup, send, stop } = setup();
+      try {
+        expect(await send({ agentId: "alice" })).toMatchObject({ status_code: 201 });
+        const before = structuredClone(kv.store);
+        const skipped = getDedupSkippedCount();
+        expect(await sdk.trigger("api::session::start", { body: body(conflict) })).toMatchObject({ status_code: 409 });
+        const response = await send(conflict);
+        expect(response).toMatchObject(rejected);
+        expect(sendOutcome(response.status_code, JSON.stringify(response.body))).toBe("rejected");
+        const eventId = "live-event";
+        expect(await send({ ...conflict, hookType: "prompt_submit", data: { prompt: "private" }, eventId })).toMatchObject(rejected);
+        expect(await sdk.trigger("mem::observe", body({ project: undefined, agentId: "alice" }))).toMatchObject({ success: false });
+        expect(kv.store).toEqual(before);
+        expect(dedup.size).toBe(1);
+        expect(getDedupSkippedCount()).toBe(skipped);
+        const reads = vi.spyOn(kv, "get");
+        vi.stubEnv("AGENT_ID", "alice");
+        expect(await send({ eventId })).toMatchObject({ status_code: 201 });
+        expect(reads.mock.calls.filter(([scope]) => scope === KV.sessions)).toHaveLength(1);
+      } finally { stop(); }
+    },
+  );
+
+  it("blocks stored observations and prompt backfills before restoring indexes or claiming prompts", async () => {
+    const { kv, sdk, send, stop } = setup();
+    try {
+      const data = { prompt: "owner only", prompt_id: "legacy" };
+      const eventId = legacyPromptEventId("s1", data.prompt_id);
+      const prompt = { hookType: "prompt_submit", eventId, data };
+      await send({ ...prompt, agentId: "alice" });
+      const [stored] = await kv.list<CompressedObservation>(KV.observations("s1"));
+      getSearchIndex().remove(stored!.id);
+      const before = structuredClone(kv.store);
+      expect(await send({ ...prompt, agentId: "bob" })).toMatchObject(rejected);
+      expect(await sdk.trigger("mem::observe", body({ ...prompt, agentId: "bob", observationId: stored!.id })))
+        .toMatchObject({ success: false, code: "session_conflict" });
+      const replay = { ...prompt, eventId: "backfill-event", data: { ...data, backfill: true }, agentId: "bob" };
+      expect(await send(replay)).toMatchObject(rejected);
+      expect(await sdk.trigger("mem::observe", body(replay))).toMatchObject({ success: false });
+      expect(kv.store).toEqual(before);
+      expect(getSearchIndex().has(stored!.id)).toBe(false);
+      expect(await send({ ...prompt, agentId: "alice" })).toMatchObject({ body: { status: "duplicate" } });
+      expect(getSearchIndex().has(stored!.id)).toBe(true);
+    } finally { stop(); }
+  });
+
+  it("keeps a previously queued conflict as a dead letter without reporting a duplicate or recovery", async () => {
+    const { kv, sdk, send, stop } = setup();
+    try {
+      const event = { agentId: "bob", eventId: "queued-event" };
+      const observe = sdk.fns.get("mem::observe")!;
+      sdk.fns.set("mem::observe", async () => { throw new Error("offline"); });
+      expect(await send(event)).toMatchObject({ status_code: 202 });
+      sdk.fns.set("mem::observe", observe);
+      await send({ agentId: "alice" });
+      const before = structuredClone(await kv.list(KV.observations("s1")));
+      expect(await send(event)).toMatchObject(rejected);
+      expect(await sdk.trigger("mem::capture-retry", { eventId: event.eventId })).toMatchObject({ recovered: 0, dead: 1 });
+      expect(await kv.list(KV.captureInbox)).toMatchObject([{ status: "dead", eventId: event.eventId }]);
+      expect(await kv.list(KV.observations("s1"))).toEqual(before);
+    } finally { stop(); }
   });
 });
 

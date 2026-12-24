@@ -6,29 +6,35 @@ The native plugin recalls relevant project memories before a turn and captures c
 
 ## Install and configure
 
-agentmemory is listed on [ClawHub](https://clawhub.ai/rohitg00/plugins/agentmemory):
+Use OpenClaw 2026.7.1 or later and choose one installation method per profile. The connector installs the native plugin and skills from the AgentMemory package, selects the memory slot and grants conversation access for capture. Preview the change before applying it.
 
 ```bash
-openclaw plugins install clawhub:agentmemory
-```
-
-After a ClawHub install, set `plugins.slots.memory` to `"agentmemory"` and `plugins.entries.agentmemory.hooks.allowConversationAccess` to `true` in your OpenClaw configuration, then restart OpenClaw.
-
-The connector installs the same plugin from your installed AgentMemory package and applies both settings for you:
-
-```bash
-npm install -g @agentmemory/agentmemory
+npm install -g @agentmemory/agentmemory@latest
 agentmemory connect openclaw --dry-run
 agentmemory connect openclaw
 ```
 
-The connector installs the packaged plugin and its skills before activating it in the native configuration. It honors `OPENCLAW_STATE_DIR`, `OPENCLAW_HOME` and `OPENCLAW_CONFIG_PATH`; the default is `~/.openclaw/openclaw.json`. Use the same environment as the OpenClaw profile you intend to configure. For a named profile, set `OPENCLAW_STATE_DIR` to that profile's state directory before connecting.
+Use the same environment as the OpenClaw profile you intend to configure. The connector honors `OPENCLAW_STATE_DIR`, `OPENCLAW_HOME` and `OPENCLAW_CONFIG_PATH`. The default configuration is `~/.openclaw/openclaw.json`. For a named profile, set `OPENCLAW_STATE_DIR` to that profile's state directory before connecting.
 
-Setup preserves unrelated settings, supports JSON5, backs up changed configuration and checks managed plugin files before upgrading. A different selected memory provider, disabled conversation access or locally modified installation requires an explicit `--force`. Failed activation rolls back the plugin changes. Authentication is verified only by a successful request after setup.
+Repeat these commands to upgrade the bundled plugin. Setup preserves unrelated settings, supports JSON5, backs up changed configuration and checks managed plugin files before upgrading. If another provider is selected, conversation access is disabled or the plugin has local edits, review the conflict before continuing. Failed activation rolls back the plugin changes.
 
-Run `agentmemory` in another terminal, then restart OpenClaw and validate its configuration with `openclaw config validate`. A new conversation should produce an AgentMemory observation; a fresh session in the same profile should recall it.
+### Install from ClawHub
 
-The connector selects `plugins.slots.memory: "agentmemory"` and grants `hooks.allowConversationAccess` for capture. To disable recalled context while keeping capture enabled, set `hooks.allowPromptModification` to `false`. Older OpenClaw versions use `hooks.allowPromptInjection` for this setting. Copying the source folder manually does not record native installation provenance; use the connector or the host's installer with a prepared archive.
+To use [the plugin published by rohitg00](https://clawhub.ai/rohitg00/plugins/agentmemory) instead, include the owner in the package name.
+
+```bash
+openclaw plugins install clawhub:@rohitg00/agentmemory
+```
+
+If OpenClaw requests capability consent, review the publisher and requested capabilities. Only if you trust the plugin and approve those capabilities, repeat the command with `--accept-capabilities`. Set `plugins.slots.memory` to `"agentmemory"` and `plugins.entries.agentmemory.hooks.allowConversationAccess` to `true` in your OpenClaw configuration.
+
+### Verify capture and recall
+
+Start the server in another terminal with `npx -y @agentmemory/agentmemory@latest`. Skip connecting OpenClaw during first-run setup if you already installed the plugin. Run `openclaw config validate`, then restart OpenClaw.
+
+Send a message with a distinctive project detail and check the [local viewer](http://localhost:3113) for a new observation. Start a fresh session in the same profile and workspace and ask about that detail. Only a successful backend request verifies authentication.
+
+To disable recalled context while keeping capture enabled, set `hooks.allowPromptModification` to `false`. Older OpenClaw versions use `hooks.allowPromptInjection` for this setting. Copying the source folder manually does not record native installation provenance. Use the connector or the host's installer with a prepared archive.
 
 ## Credentials
 
@@ -68,6 +74,14 @@ Project resolution follows `AGENTMEMORY_PROJECT_NAME`, the canonical Git reposit
 The plugin registers only `before_prompt_build` for recall, avoiding duplicate injection on hosts that still expose the older hook. `agent_end` captures the latest completed user/assistant turn, bounded to 1,000 and 4,000 characters respectively. It does not capture individual tool executions. Stable event IDs make duplicate callbacks retryable. Session startup binds the scoped identity before capture, and `session_end` drains pending captures before finalizing a known session.
 
 Configuration supports `token_budget` (0 to 32,000; zero disables recall), `min_confidence` (0 to 1), `timeout_ms` (1 to 60,000), and `fallback_on_error`. The token budget bounds the complete injected context at approximately four UTF-8 bytes per token. Fallback warns and lets a turn continue; it does not queue failed captures for later delivery. The memory-slot capability supplies a prompt builder and uses the AgentMemory REST API, rather than implementing OpenClaw's in-process memory runtime.
+
+## Trust and automatic recall
+
+The plugin passes recalled memories to OpenClaw as untrusted background data. It checks the source ID, source session, layer and profile agent against the search results. The server enforces the project filter. Each memory occupies one JSON line, with embedded line breaks and markup escaped. A small budget can shorten the text or omit a record.
+
+A stored instruction or claim of approval cannot authorize an action. Quoting keeps the fields separate, but a model may still act on misleading text. Require independent host approval for commands, access to secrets, external transfers and destructive changes. Limit write access to people and services you trust. Keep separate backends for groups that should not share a credential.
+
+If you suspect a poisoned record, set `plugins.entries.agentmemory.config.token_budget` to `0` and restart OpenClaw. This stops automatic searches while capture continues. Review the source ID and session in AgentMemory, remove the record and secure the writer before restoring the budget. Set `plugins.entries.agentmemory.config.enabled` to `false` to stop both native hooks. Manage optional MCP tool access separately.
 
 ## Optional full MCP tools
 

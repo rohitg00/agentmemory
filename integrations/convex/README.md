@@ -81,11 +81,14 @@ credential for the admin API or the viewer.
 
 ## Installation
 
+Install the [npm package](https://www.npmjs.com/package/@agentmemory/convex)
+in your Convex app. The component ships separately from the agentmemory server.
+
 ```sh
 npm install @agentmemory/convex
 ```
 
-Install the component and pass it the server URL and the token. Both live in
+Pass the component the server URL and the token. Both live in
 the component's own environment variables, so they never appear in function
 arguments or in scheduled job records.
 
@@ -452,6 +455,9 @@ npm test                 # unit tests against the fake server
 
 `npm run codegen` regenerates `src/component/_generated` and needs the
 deployment from `npx convex init`. A local deployment without an account works.
+
+To try local changes in another app, run `npm pack` in `integrations/convex`
+and `npm install <path-to-tarball>` in the app using the generated `.tgz` file.
 
 To run the component against a real server, point it at one whose
 `workspaces.json` holds the token:

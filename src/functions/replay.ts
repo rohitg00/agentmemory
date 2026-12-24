@@ -11,7 +11,7 @@ import type {
   RawObservation,
   Session,
 } from "../types.js";
-import { importOrigin } from "../types.js";
+import { importOrigin, publicSession } from "../types.js";
 import type { StateKV } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
@@ -328,7 +328,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       const session = await kv.get<Session>(KV.sessions, sessionId);
       const { observations, sourceRetention } = await loadObservations(kv, sessionId);
       const timeline = projectTimeline(observations);
-      const result = { success: true as const, timeline, session, sourceRetention };
+      const result = { success: true as const, timeline, session: session && publicSession(session), sourceRetention };
       return checkPayloadFrameSize(result, "this session is too large to replay in one response") ?? result;
     },
   );
@@ -338,7 +338,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
     async (): Promise<{ success: true; sessions: Session[] }> => {
       const sessions = await kv.list<Session>(KV.sessions);
       sessions.sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
-      return { success: true, sessions };
+      return { success: true, sessions: sessions.map(publicSession) };
     },
   );
 

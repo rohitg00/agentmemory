@@ -398,16 +398,16 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.39
+### What's new in 0.9.40
 
-- **[Skills over MCP](#skills-over-mcp).** Compatible clients can discover all 18 bundled skills over personal stdio or Streamable HTTP without a separate skills install.
-- **[Import project history](#import-history).** Preview notes, memory exports, chat messages and Entire checkpoints with `--dry-run` before saving them.
-- **[Search session replay](#session-replay).** Find a session by prompt, project, agent or ID. The viewer also adds activity charts and tabs for inspecting sessions and memories.
-- **Capture recovery.** Lowering the queue limit no longer blocks replay of previously accepted captures. Hooks keep unconfirmed backups separate from new events.
-- **Embedding setup.** AgentMemory detects unknown vector dimensions for OpenAI-compatible and OpenRouter models. Keyword search stays available if detection fails.
-- **Fewer model calls.** [Procedural consolidation](#consolidation) reuses the last successful extraction when its inputs and saved workflows match. Rerunning it on the same evidence no longer inflates skill scores.
+- **[Explore memories in chat](https://github.com/rohitg00/agentmemory/blob/main/packages/mcp/README.md#explore-results-in-the-conversation).** In clients that support MCP Apps, compare two sources side by side, browse a session timeline or inspect a workspace job.
+- **[Connect more agents](#other-agents).** Run `agentmemory connect` with `t3code`, `muse-code` or `lumo`. The Lumo installer leaves malformed server maps untouched, even with `--force`.
+- **Incremental summaries.** Resume a session or compact its context without sending the whole history back to the model. If earlier observations are unchanged, only new ones need summarizing.
+- **[Restore Git snapshots](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#git-snapshots).** The new `replace` mode preserves slot deletions throughout the restore, including while it saves the undo snapshot.
+- **[Build large knowledge graphs](#knowledge-graph).** The viewer continues the build in batches and skips observations already in the graph. API clients can resume with the returned `cursor`.
+- **Search shared screenshots.** Find the same screenshot across sessions. Forgetting one capture leaves the others searchable.
 
-[Upgrade notes and changes](CHANGELOG.md#0939--2026-12-20).
+[Upgrade notes and changes](CHANGELOG.md#0940--2026-12-23).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
@@ -623,9 +623,17 @@ The command offers to reinstall the engine. It refreshes JavaScript dependencies
 
 ### Claude Code (one block, paste it)
 
-```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Start the [memory server](#install) in a separate terminal. Skip the standalone Claude Code connection during setup because the plugin includes its own MCP bridge. Paste this block into your shell.
+
+```bash
+claude plugin marketplace add rohitg00/agentmemory
+claude plugin install agentmemory@agentmemory
+claude plugin list
 ```
+
+Check that `agentmemory@agentmemory` is enabled, then start a new Claude Code session or run `/reload-plugins`. The plugin registers 12 hooks, 18 skills and a bundled stdio MCP bridge that lists the running daemon's enabled tools. See the [plugin guide](plugin/README.md) for updates and data handling.
+
+For the default local server, leave both plugin settings empty and set `AGENTMEMORY_URL=http://localhost:3111` in the environment that starts Claude Code, or remove any remote URL from `~/.agentmemory/.env`. If only that file supplies a remote HTTPS URL, the MCP bridge rejects it but hooks can send events there without credentials. For remote access, run `/plugin configure agentmemory@agentmemory` and enter the HTTPS URL and secret.
 
 #### Claude Code without the plugin install (MCP-standalone path)
 
@@ -641,7 +649,7 @@ This command configures the MCP server and merges the bundled hooks into Claude 
 
 Hook commands use absolute paths to the installed package’s bundled `plugin/` directory. Re-run the command after upgrading agentmemory to refresh those paths. User entries in the configuration files are preserved; only previous agentmemory entries are replaced. Using `/plugin install` remains the recommended approach.
 
-For a remote server with the plugin, enter its `https://` URL and secret in the plugin settings that Claude Code asks for when you enable the plugin. The hooks and the bundled MCP server read both from there. With the URL setting empty, they use `AGENTMEMORY_URL` from your environment, then `http://localhost:3111`; with the secret setting empty, they send only the local server's own secret, and only to a loopback address. With `agentmemory connect claude-code` there are no plugin settings: set `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` in the environment that starts Claude Code.
+For a remote server with `agentmemory connect claude-code`, set `AGENTMEMORY_URL` and `AGENTMEMORY_SECRET` in the environment that starts Claude Code.
 
 ### Codex CLI (Codex plugin platform)
 
@@ -727,19 +735,15 @@ Guides: [Pi](integrations/pi/), [Oh My Pi](integrations/omp/), [DSH](docs/dsh.md
 
 ### OpenClaw (ClawHub)
 
-agentmemory is listed on ClawHub: [AgentMemory for OpenClaw](https://clawhub.ai/rohitg00/plugins/agentmemory).
+Use OpenClaw 2026.7.1 or later. Start the [memory server](#install) in a separate terminal. The connector installs the bundled plugin and skills, selects AgentMemory as the memory provider and grants conversation access for capture. Preview the change in your active OpenClaw profile before applying it.
 
 ```bash
-# 1. start the memory server in a separate terminal
-npx -y @agentmemory/agentmemory@latest
-
-# 2. install the plugin from ClawHub
-openclaw plugins install clawhub:agentmemory
+agentmemory connect openclaw --dry-run
+agentmemory connect openclaw
+openclaw config validate
 ```
 
-Then select agentmemory as the memory plugin and allow it to read conversations in `~/.openclaw/openclaw.json`: set `plugins.slots.memory` to `"agentmemory"` and `plugins.entries.agentmemory.hooks.allowConversationAccess` to `true`. Without conversation access, capture is blocked. Restart OpenClaw and run `openclaw config validate`.
-
-`agentmemory connect openclaw` does the same from an installed package: it installs the plugin and skills, selects the memory slot and grants conversation access. Add `--with-mcp` for the full MCP tool set. Full guide: [`integrations/openclaw/`](integrations/openclaw/).
+Restart OpenClaw and test recall in a new session. For the [ClawHub plugin](https://clawhub.ai/rohitg00/plugins/agentmemory), use the owner-qualified install command in the [OpenClaw guide](integrations/openclaw/README.md#install-from-clawhub) instead.
 
 ### Hermes Agent (Hermes plugin catalog)
 
@@ -846,7 +850,7 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Gemini CLI (legacy)** | `~/.gemini/settings.json` | `agentmemory connect gemini-cli`. For `agy` use `antigravity-cli`. |
 | **GitHub Copilot CLI (MCP only)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` merges `mcpServers.agentmemory`; Copilot picks it up on next launch or `/mcp`. |
 | **GitHub Copilot CLI (full plugin)** | Copilot plugin install | `copilot plugin install rohitg00/agentmemory:plugin` for the plugin from the GitHub subdir. |
-| **OpenClaw** | `~/.openclaw/openclaw.json` | `openclaw plugins install clawhub:agentmemory` installs the [ClawHub listing](https://clawhub.ai/rohitg00/plugins/agentmemory). Alternatively, `agentmemory connect openclaw` installs the bundled native plugin and skills, selects `plugins.slots.memory` and grants `hooks.allowConversationAccess`, without which capture is blocked. Add `--with-mcp` to the connector for the MCP tool set. See [`integrations/openclaw`](integrations/openclaw/). |
+| **OpenClaw** | `~/.openclaw/openclaw.json` | `agentmemory connect openclaw` installs the bundled plugin and skills, selects the memory slot and grants conversation access for capture. See the [OpenClaw guide](integrations/openclaw/) for ClawHub installation and optional MCP tools. |
 | **Codex CLI (MCP only)** | `~/.codex/config.toml` | TOML shape: `codex mcp add agentmemory -- npx -y @agentmemory/mcp`, or add `[mcp_servers.agentmemory]` manually. |
 | **Codex CLI (skills, official listing)** | [OpenAI plugin directory](https://chatgpt.com/plugins/plugins_6ac50a1b89948191906ff15c72357972) | Skills only. Pair it with `agentmemory connect codex` for the MCP server. |
 | **Codex CLI (full plugin)** | Codex plugin marketplace | `codex plugin marketplace add rohitg00/agentmemory` then `codex plugin add agentmemory@agentmemory`. Registers MCP + 6 lifecycle hooks + 18 skills. Trust hooks and verify capture in your host; see [Codex setup and validation](docs/plugins/codex-local.md). |
