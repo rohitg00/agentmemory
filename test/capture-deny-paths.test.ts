@@ -53,6 +53,7 @@ async function requestsFrom(
   extra: Record<string, string>,
   command = [hookScript(hook)],
   home = join(root, `home${runs}`),
+  fields: Record<string, unknown> = {},
 ): Promise<number> {
   const run = `run${++runs}`;
   mkdirSync(join(home, ".agentmemory"), { recursive: true });
@@ -86,6 +87,7 @@ async function requestsFrom(
     tool_input: { file_path: join(cwd, "a.ts") },
     tool_response: "ok",
     error: "failed",
+    ...fields,
   }));
   await new Promise((resolve) => child.on("close", resolve));
   return requests.get(run) ?? 0;
@@ -117,6 +119,14 @@ describe("isPathDenied", () => {
     expect(isPathDenied("/srv/my notes/x", "/other, /srv/my notes")).toBe(true);
     expect(isPathDenied(join(homedir(), "scratch", "x"), "~/scratch/**")).toBe(true);
     expect(isPathDenied(join(homedir(), "work"), "~/scratch/**")).toBe(false);
+  });
+
+  it("resolves relative folders against the working directory", () => {
+    expect(isPathDenied(join(process.cwd(), "src"), ".")).toBe(true);
+    expect(isPathDenied(join(process.cwd(), "src", "hooks"), "./src")).toBe(true);
+    expect(isPathDenied(join(process.cwd(), "src"), "s*")).toBe(true);
+    expect(isPathDenied(join(process.cwd(), "src"), "./test")).toBe(false);
+    expect(isPathDenied(project, ".")).toBe(false);
   });
 
   it("follows links on either side", () => {
@@ -186,6 +196,14 @@ describe("hooks in a denied folder", () => {
     ]);
     expect(denied).toBe(0);
     expect(allowed).toBeGreaterThan(0);
+  });
+
+  it("keeps recording a Cursor workspace when cwd is a missing folder outside it", async () => {
+    const command = [join(__dirname, "..", "plugin", "scripts", "cursor", "run-hook.mjs"), "postToolUse"];
+    const home = join(root, "cursor-metadata");
+    const missing = join(home, ".cursor", "missing");
+    const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: missing };
+    expect(await requestsFrom("post-tool-use", missing, env, command, home, { workspace_folder: project })).toBeGreaterThan(0);
   });
 
   it("reads the list from the env file", async () => {

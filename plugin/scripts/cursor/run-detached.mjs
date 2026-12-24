@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { execSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
 //#region src/secret-store.ts
 function unquote(value) {
@@ -98,7 +98,8 @@ function expandHome(pattern) {
 	return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
 }
 function patternForms(pattern) {
-	const expanded = expandHome(pattern);
+	const named = expandHome(pattern);
+	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(named);
 	const star = expanded.indexOf("*");
 	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
 	if (!fixed) return [expanded];
@@ -803,7 +804,9 @@ function isReportedFolderDenied(data, resolvedCwd) {
 	if (typeof resolvedCwd === "string" && !isAbsolute(resolvedCwd)) return isCaptureDeniedHere(data);
 	const roots = data["workspace_roots"];
 	const reported = hookCwd(Array.isArray(roots) && roots.length > 0 ? { workspace_roots: roots } : data);
-	return reported !== void 0 && !existsSync(reported) && isCaptureDeniedHere({ cwd: reported });
+	if (reported === void 0 || existsSync(reported)) return false;
+	const inside = relative(String(resolvedCwd), reported);
+	return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
 }
 function delegateHook(hookKey, data, options = {}) {
 	const script = HOOK_MAP[hookKey];

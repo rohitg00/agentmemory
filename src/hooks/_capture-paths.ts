@@ -1,6 +1,6 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readEnvFileValue } from "../secret-store.js";
 import { hookCwd, sessionStartDir } from "./_project.js";
 
@@ -30,7 +30,8 @@ function expandHome(pattern: string): string {
 
 // Only the part before the first wildcard is resolved: following links behind one would list folders on every hook.
 function patternForms(pattern: string): string[] {
-  const expanded = expandHome(pattern);
+  const named = expandHome(pattern);
+  const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(named);
   const star = expanded.indexOf("*");
   const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
   if (!fixed) return [expanded];

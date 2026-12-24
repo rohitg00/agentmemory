@@ -273,7 +273,8 @@ function expandHome(pattern) {
 	return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
 }
 function patternForms(pattern) {
-	const expanded = expandHome(pattern);
+	const named = expandHome(pattern);
+	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(named);
 	const star = expanded.indexOf("*");
 	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
 	if (!fixed) return [expanded];
