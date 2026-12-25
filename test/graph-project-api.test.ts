@@ -458,3 +458,68 @@ it("F5 presents a retry-only evidence response and forwards sourceKind", async (
   const { readFileSync } = await import("node:fs");
   expect(readFileSync("src/mcp/app/explorer.ts", "utf8")).toMatch(/const keys = \[[^\]]*"sourceKind"/);
 });
+
+it.each(["normal", "replay", "matching", "unreadable"])("FIX-4 recovers the correct checkpoint for %s", async scenario => {
+  const { createHash } = await import("node:crypto");
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  const { kv, call, intercept } = fixture();
+  await initializeGraphIndex(kv, { status: "ready" });
+  const key = "cascade:" + hash("m");
+  const ids = ["first", "second"];
+  await kv.set(KV.memories, "m", { id: "m", sourceObservationIds: ids });
+  await persistGraphRecords(kv, [{ ...node(), sourceObservationIds: ["first"] }], []);
+  const current = { schema: 1, generation: null, sourceFingerprint: hash(JSON.stringify(ids)), supersededMemoryId: "m" };
+  const saved = { ...current, offset: 1, generation: scenario === "matching" ? null : "retired" };
+  await kv.set(KV.graphControl, key, saved);
+  let failures = scenario === "unreadable" ? 2 : 1;
+  intercept(async (fn, p) => {
+    if (fn === "state::get" && p.scope === KV.graphControl && p.key === key && failures-- > 0) throw Error("busy");
+  });
+  const invoke = (replay: boolean) => call("mem::cascade-update", { supersededMemoryId: "m", replay });
+  expect.soft(await invoke(scenario === "replay")).toMatchObject({ graphDeferred: true, progressSaved: ["normal", "matching"].includes(scenario) });
+  if (scenario === "normal") {
+    expect.soft(await kv.get(KV.graphControl, key)).toMatchObject({ ...current, offset: 0 });
+    expect(await invoke(true)).toMatchObject({ graphDeferred: false, flagged: { nodes: 1 } });
+  } else expect(await kv.get(KV.graphControl, key)).toEqual(saved);
+});
+
+it.each(["global", "project"].flatMap(scope => [false, true].map(fits => ({ scope, fits }))))
+("FIX-5 sizes $scope source pages for the replacement generation, fits=$fits", async ({ scope, fits }) => {
+  const { createImporter } = await import("../src/functions/export-import.js");
+  const { kv, call } = fixture();
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", scope);
+  const scoped = scope === "project";
+  const data = await call("mem::export", {}) as ExportData;
+  const target = scoped ? KV.graphSources + ":generation:project-" + "0".repeat(64) + "-" : KV.graphSources + ":generation:";
+  const emptySize = Buffer.byteLength(JSON.stringify({ scope: target + "0".repeat(36),
+    key: "0".repeat(64) + ":" + "0".repeat(64) + ":0", value: { ids: [""], next: "" } }));
+  const sourceId = "x".repeat(65536 - emptySize + (fits ? 0 : 1));
+  data.sessions.push({ id: "session", project: "p", cwd: "/", startedAt: "2026-01-01", status: "completed", observationCount: 0 });
+  data.graphNodes = [{ ...node(scoped ? "p" : undefined), sourceObservationIds: [sourceId] }];
+  if (scoped) data.graphScope = "project";
+  const payload = { exportData: data, strategy: "replace" as const };
+  // Project replacement is reserved for the snapshot importer.
+  const result = await (scoped ? createImporter(kv, {})(payload) : call("mem::import", payload))
+    .catch(error => ({ success: false, error: error.message }));
+  if (fits) {
+    expect(result).toMatchObject({ success: true });
+    const dest = await projectGraph(kv, scoped ? "p" : undefined);
+    expect(await dest.get(KV.graphNodes, "same")).toMatchObject({ sourceRef: { total: 1 } });
+  } else {
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/oversize_id/) });
+    expect(await kv.listKeys(KV.sessions)).toEqual([]);
+    expect(await kv.listKeys(KV.memories)).toEqual([]);
+  }
+});
+
+it("FIX-7 requires a project declaration only for non-empty graph deltas", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv, call } = fixture();
+  const actions = [{ id: "a", updatedAt: "2026-01-01" }];
+  await expect(call("mem::mesh-receive", { graphNodes: [node("p")], actions })).rejects.toThrow(/graphScope/);
+  expect(await kv.get(KV.actions, "a")).toBeNull();
+  expect((await kv.listKeys(KV.graphControl)).some(key => key.startsWith("partition:"))).toBe(false);
+  expect(await call("mem::mesh-receive", { graphNodes: [], graphEdges: [], actions })).toMatchObject({ success: true, accepted: 1 });
+  expect(await kv.get(KV.actions, "a")).toMatchObject(actions[0]!);
+});

@@ -211,3 +211,26 @@ it("F1 retains bounded evidence through a subset restore at capacity", async () 
   await persistGraphRecords(kv, [], [{ ...edge("p"), sourceObservationIds: ids.slice(0, 3) }]);
   expect(await kv.get(KV.graphEdges, "e")).toMatchObject({ updatedAt: "2026-02-01", sourceObservationIds: ids });
 });
+
+it.each(["older backup", "newer peer"])("FIX-6 preserves both peers' evidence on LWW from %s", async source => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { expandSources } = await import("../src/state/graph-provenance.js");
+  const a = createGraphIndexState().kv;
+  const b = createGraphIndexState().kv;
+  const older = { ...edge("p"), updatedAt: "2026-02-01", weight: 1 };
+  const newer = { ...edge("p"), updatedAt: "2026-03-01", weight: 2 };
+  const backup = source === "older backup";
+  await persistGraphRecords(a, [], [backup ? { ...older, sourceObservationIds: ["live", "shared"] }
+    : { ...newer, sourceObservationIds: ["peerA"] }]);
+  await persistGraphRecords(b, [], [backup ? { ...newer, sourceObservationIds: ["peer"] }
+    : { ...older, sourceObservationIds: ["peerB"] }]);
+  if (backup) await persistGraphRecords(a, [], [{ ...edge("p"), sourceObservationIds: ["shared", "backup"] }]);
+  const read = async (kv: typeof a) => expandSources(kv, (await kv.get<GraphEdge>(KV.graphEdges, "e"))!);
+  const incoming = await read(a);
+  await persistGraphRecords(b, [], [incoming], { mode: "lww" });
+  const result = await read(b);
+  expect(result).toMatchObject({ weight: 2, updatedAt: "2026-03-01",
+    sourceObservationIds: backup ? ["peer", "live", "shared", "backup"] : ["peerB", "peerA"] });
+  await persistGraphRecords(b, [], [incoming], { mode: "lww" });
+  expect(await read(b)).toEqual(result);
+});

@@ -285,7 +285,10 @@ export function registerTemporalGraphFunctions(
               };
               edge.version = (existingEdge.version || 1) + 1;
               await persistGraphRecords(kv, [], [updatedOld, edge]);
-              await kv.set(KV.graphEdgeHistory, existingEdge.id, updatedOld);
+              // Persistence can migrate and reclaim the predecessor's legacy pages.
+              const persistedOld = await kv.get<GraphEdge>(KV.graphEdges, existingEdge.id);
+              if (!persistedOld) throw new Error("Superseded canonical edge missing after persistence");
+              await kv.set(KV.graphEdgeHistory, existingEdge.id, persistedOld);
             } else {
               await persistGraphRecords(kv, [], [edge]);
             }

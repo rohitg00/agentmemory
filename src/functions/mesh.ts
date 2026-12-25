@@ -480,6 +480,9 @@ async function preflightMeshGraph(kv: StateKV, data: MeshSyncPayload, scopes: st
   const nodes = scopes.includes("graph:nodes") ? data.graphNodes ?? [] : [];
   const edges = scopes.includes("graph:edges") ? data.graphEdges ?? [] : [];
   if (Array.isArray(nodes) && Array.isArray(edges) && !nodes.length && !edges.length) return;
+  if (partitionedGraph() && data.graphScope !== "project") {
+    throw Error('Project graph mesh receiver requires graphScope "project"');
+  }
   // Legacy peers sent unbounded arrays to bounded receivers. New peers
   // mark transfers that require lossless ingestion before the checkpoint.
   await validateGraphImport(kv, nodes, edges, { mode: "lww", graphScope: data.graphScope, preserveHistory: data.graphProvenance === "all" });

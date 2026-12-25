@@ -194,7 +194,13 @@ export async function validateFullSources(kv: StateKV, row: Row, replace: boolea
     }
   }
   const expanded = await expandSources(kv, row);
-  const generation = await getGraphGeneration(kv);
+  let generation = await getGraphGeneration(kv);
+  if (replace) {
+    // The replacement UUID is allocated later. Its encoded length is fixed,
+    // including when the destination upgrades a legacy project partition.
+    const prefix = generation?.startsWith("project-") ? generation.slice(0, "project-".length + 64 + 1) : "";
+    generation = prefix + "00000000-0000-0000-0000-000000000000";
+  }
   const scope = generation ? KV.graphSources + ":generation:" + generation : KV.graphSources;
   planSourcePages(row, expanded.sourceObservationIds ?? [], scope);
 }

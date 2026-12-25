@@ -21,7 +21,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll, observeSlotChanges } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { isKeyedLockHeld, withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
@@ -87,16 +87,28 @@ type SnapshotArchive = Partial<ExportData> & {
 // not live edges and must never be published through persistGraphRecords.
 async function restoreProjectHistory(root: StateKV, archive: SnapshotArchive) {
   for (const edge of archive.projectEdgeHistory ?? []) {
-    const partition = await writeGraph(root, [], [edge]);
-    const previous = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
-    const plan = await planSources(partition, edge, previous, undefined, true);
-    await plan.publish?.();
-    await partition.set(KV.graphEdgeHistory, edge.id, plan.row);
-    const restored = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
-    if (!restored || stableStringify(await expandSources(partition, restored)) !== stableStringify(edge)) {
-      throw Error("Failed to restore project edge history");
-    }
-    await plan.reclaim?.();
+    // The live edge may share pages with this history row. Its writer must
+    // not retire them between publication and the verified history write.
+    const step = async () => {
+      const partition = await writeGraph(root, [], [edge]);
+      const previous = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
+      const plan = await planSources(partition, edge, previous, undefined, true);
+      await plan.publish?.();
+      try {
+        // The index update inside set can also fail after the row commits.
+        await partition.set(KV.graphEdgeHistory, edge.id, plan.row);
+        const restored = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
+        if (!restored || stableStringify(await expandSources(partition, restored)) !== stableStringify(edge)) {
+          throw Error("History readback mismatch");
+        }
+      } catch (cause) {
+        if (previous) await partition.set(KV.graphEdgeHistory, edge.id, previous);
+        else await partition.delete(KV.graphEdgeHistory, edge.id);
+        throw Error("Failed to restore project edge history", { cause });
+      }
+      await plan.reclaim?.();
+    };
+    await (isKeyedLockHeld("graph:persist") ? step() : withKeyedLock("graph:persist", step));
   }
 }
 
@@ -454,7 +466,7 @@ export function registerSnapshotFunction(
         if (!Array.isArray(history) || archive.counts?.projectEdgeHistory !== history.length ||
             history.some(row => !row?.project || "globalGraph" in row || row.sourceRef !== undefined) ||
             new Set(history.map(archiveGraphKey)).size !== history.length) throw Error("Invalid project edge history");
-        await validateGraphImport(await pinGraphState(state), nodes, history, { graphScope: "project", replace });
+        await validateGraphImport(await pinGraphState(state), nodes, history, { graphScope: "project", replace, edgeScope: KV.graphEdgeHistory });
       }
       return { ...archive, schemaVersion: SNAPSHOT_SCHEMA_VERSION, graphNodes: nodes, graphEdges: edges };
     }

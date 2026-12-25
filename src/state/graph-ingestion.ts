@@ -12,6 +12,7 @@ export interface GraphIngestionOptions {
   replace?: boolean;
   graphScope?: "project";
   preserveHistory?: boolean;
+  edgeScope?: typeof KV.graphEdges | typeof KV.graphEdgeHistory;
 }
 
 const TOP_N = 500;
@@ -53,7 +54,7 @@ const needsFullHistory = (row: GraphNode | GraphEdge) =>
 export async function validateGraphImport(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], options: GraphIngestionOptions = {},
 ) {
-  const { graphScope, replace = false, preserveHistory = true, mode } = options;
+  const { graphScope, replace = false, preserveHistory = true, mode, edgeScope = KV.graphEdges } = options;
   validateGraphRecords(nodes, edges);
   const scoped = projectScoped();
   if (graphScope !== undefined && (graphScope !== "project" || !scoped)) {
@@ -77,7 +78,7 @@ export async function validateGraphImport(
   for (const [key, part] of groups) {
     const target = key ? await validateProject(kv, part.nodes, part.edges, replace) : kv;
     if (!boundedMode) {
-      for (const [scope, rows] of [[KV.graphNodes, part.nodes], [KV.graphEdges, part.edges]] as const) {
+      for (const [scope, rows] of [[KV.graphNodes, part.nodes], [edgeScope, part.edges]] as const) {
         for (const row of rows) {
           if (mode === "skip" && !replace && await target.get(scope, row.id)) continue;
           await validateFullSources(target, row, replace);
@@ -85,7 +86,7 @@ export async function validateGraphImport(
       }
     } else {
       const protectExisting = !replace && mode !== "skip" && await protectedSources(target);
-      for (const [scope, rows] of [[KV.graphNodes, part.nodes], [KV.graphEdges, part.edges]] as const) {
+      for (const [scope, rows] of [[KV.graphNodes, part.nodes], [edgeScope, part.edges]] as const) {
         for (const row of rows) {
           const oversized = (preserveHistory || graphScope === "project") && needsFullHistory(row);
           if (!oversized && !protectExisting) continue;
@@ -213,9 +214,11 @@ export async function persistGraphRecords(
           if (allSources() && writes.has(JSON.stringify([scope, incoming.id]))) return null;
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
           const oldTs = old?.updatedAt || old?.createdAt;
-          const evidenceOnly = mode === "lww" && item.edge && old && Date.parse(oldTs ?? "") === Date.parse(timestamp)
-            && !!(incoming as GraphEdge).evidenceUpdatedAt;
-          if ((mode === "skip" && old) || (mode === "lww" && old && !evidenceOnly && Date.parse(oldTs ?? "") >= Date.parse(timestamp))) {
+          const oldParsed = Date.parse(oldTs ?? ""), inParsed = Date.parse(timestamp);
+          const full = allSources();
+          const evidenceOnly = mode === "lww" && item.edge && old && !!(incoming as GraphEdge).evidenceUpdatedAt
+            && (full ? oldParsed >= inParsed : oldParsed === inParsed);
+          if ((mode === "skip" && old) || (mode === "lww" && old && !evidenceOnly && oldParsed >= inParsed)) {
             result[`${count}Skipped`] += 1;
             continue;
           }
@@ -226,11 +229,12 @@ export async function persistGraphRecords(
           }
           let row = bounded(incoming);
           let previousIds: string[] | undefined;
-          if (old && (mode === "merge" || evidenceOnly) && (allSources() || item.edge)) {
-            previousIds = (await expandSources(target, old)).sourceObservationIds ?? [];
+          if (old && (mode === "merge" || evidenceOnly || (mode === "lww" && full)) && (full || item.edge)) {
+            const priorRow = await expandSources(target, old);
+            previousIds = priorRow.sourceObservationIds ?? [];
             const expanded = await expandSources(target, incoming);
             const ids = [...new Set([...previousIds, ...(expanded.sourceObservationIds ?? [])])];
-            const base = evidenceOnly ? await expandSources(target, old) : expanded;
+            const base = evidenceOnly ? priorRow : expanded;
             row = bounded({ ...base, sourceObservationIds: ids });
             if (item.edge) {
               // A backup can add evidence after a mesh checkpoint without
@@ -238,8 +242,9 @@ export async function persistGraphRecords(
               const prior = old as GraphEdge;
               const added = ids.length > new Set(previousIds).size;
               if (evidenceOnly && !added) { result.edgesSkipped++; continue; }
-              const updatedAt = Date.parse(timestamp) > Date.parse(oldTs ?? "") ? timestamp
-                : Date.parse(oldTs ?? "") > Date.parse(timestamp) ? oldTs : incoming.updatedAt ?? prior.updatedAt;
+              // LWW orders revisions by their original timestamps only.
+              const updatedAt = inParsed > oldParsed ? timestamp
+                : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? prior.updatedAt;
               const evidenceUpdatedAt = added ? new Date().toISOString() : prior.evidenceUpdatedAt;
               row = { ...row, ...(updatedAt ? { updatedAt } : {}), ...(evidenceUpdatedAt ? { evidenceUpdatedAt } : {}) };
             }
