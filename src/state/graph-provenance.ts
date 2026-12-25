@@ -109,19 +109,17 @@ export function planSourcePages(row: Row, ids: string[], scope: string) {
   const ref: GraphSourceRef = { address: address(row), generation: digest(ids), total: ids.length, pages: 0, hash: "" };
   const pages: GraphSourcePage[] = [];
   let page: GraphSourcePage = { ids: [], next: "" };
-  const full = "0".repeat(64);
-  const leafKey = ref.address + ":leaf:" + full;
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i];
+  // Budget every page for promotion to a tree. Leaves have a longer key
+  // than a single page and neither format stores a successor hash.
+  const leafKey = ref.address + ":leaf:" + "0".repeat(64);
+  for (const id of ids) {
     if (typeof id !== "string" || !id) throw Error("Invalid source id");
-    page.next = i < ids.length - 1 ? full : "";
     page.ids.push(id);
-    const key = !pages.length && !page.next ? keyFor(ref, 0) : leafKey;
-    if (page.ids.length > 128 || pageBytes(scope, key, page) > pageLimit) {
+    if (page.ids.length > 128 || pageBytes(scope, leafKey, page) > pageLimit) {
       page.ids.pop();
       if (!page.ids.length) throw Error("oversize_id");
       pages.push(page);
-      page = { ids: [id], next: page.next };
+      page = { ids: [id], next: "" };
       if (pageBytes(scope, leafKey, page) > pageLimit) throw Error("oversize_id");
     }
   }
@@ -131,7 +129,6 @@ export function planSourcePages(row: Row, ids: string[], scope: string) {
   if (pages.length > 1) {
     ref.tree = true;
     let level = pages.map(leaf => {
-      leaf.next = "";
       const hash = digest(leaf);
       blocks.set(ref.address + ":leaf:" + hash, leaf);
       return hash;

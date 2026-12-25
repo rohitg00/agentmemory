@@ -12,6 +12,8 @@ export interface GraphIngestionOptions {
   replace?: boolean;
   graphScope?: "project";
   preserveHistory?: boolean;
+  /** Journal these temporal predecessors together with their canonical rows. */
+  archiveEdges?: readonly string[];
   edgeScope?: typeof KV.graphEdges | typeof KV.graphEdgeHistory;
 }
 
@@ -216,8 +218,8 @@ export async function persistGraphRecords(
           const oldTs = old?.updatedAt || old?.createdAt;
           const oldParsed = Date.parse(oldTs ?? ""), inParsed = Date.parse(timestamp);
           const full = allSources();
-          const evidenceOnly = mode === "lww" && item.edge && old && !!(incoming as GraphEdge).evidenceUpdatedAt
-            && (full ? oldParsed >= inParsed : oldParsed === inParsed);
+          const evidenceOnly = mode === "lww" && old && !!incoming.evidenceUpdatedAt
+            && (full ? oldParsed >= inParsed : item.edge && oldParsed === inParsed);
           if ((mode === "skip" && old) || (mode === "lww" && old && !evidenceOnly && oldParsed >= inParsed)) {
             result[`${count}Skipped`] += 1;
             continue;
@@ -236,24 +238,23 @@ export async function persistGraphRecords(
             const ids = [...new Set([...previousIds, ...(expanded.sourceObservationIds ?? [])])];
             const base = evidenceOnly ? priorRow : expanded;
             row = bounded({ ...base, sourceObservationIds: ids });
-            if (item.edge) {
-              // A backup can add evidence after a mesh checkpoint without
-              // making its edge newer than a peer's independently edited edge.
-              const prior = old as GraphEdge;
-              const added = ids.length > new Set(previousIds).size;
-              if (evidenceOnly && !added) { result.edgesSkipped++; continue; }
-              // LWW orders revisions by their original timestamps only.
-              const updatedAt = inParsed > oldParsed ? timestamp
-                : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? prior.updatedAt;
-              const evidenceUpdatedAt = added ? new Date().toISOString() : prior.evidenceUpdatedAt;
-              row = { ...row, ...(updatedAt ? { updatedAt } : {}), ...(evidenceUpdatedAt ? { evidenceUpdatedAt } : {}) };
-            }
+            // A backup can add evidence after a mesh checkpoint without
+            // superseding the receiving peer's newer metadata.
+            const added = ids.length > new Set(previousIds).size;
+            if (evidenceOnly && !added) { result[`${count}Skipped`]++; continue; }
+            const updatedAt = inParsed > oldParsed ? timestamp
+              : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? old.updatedAt;
+            const evidenceUpdatedAt = added ? new Date().toISOString() : old.evidenceUpdatedAt;
+            if (updatedAt) row.updatedAt = updatedAt;
+            if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
+            else delete row.evidenceUpdatedAt;
           }
           const plan = await planSources(target, row, old, previousIds);
           row = plan.row;
           if (plan.publish) publications.push(plan.publish);
           if (plan.reclaim) retirements.push(plan.reclaim);
-          if (old && JSON.stringify(old) === JSON.stringify(row)) {
+          const archive = item.edge && options.archiveEdges?.includes(row.id);
+          if (!archive && old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
             if (members?.ids.includes(row.id)) { result[`${count}Written`] += 1; continue; }
@@ -270,6 +271,7 @@ export async function persistGraphRecords(
           if (old) await updateIndex(indexScope, keyFor(old), old.id, false);
           if (newLive) await updateIndex(indexScope, keyFor(row), row.id, true);
           set(scope, row.id, row);
+          if (archive) set(KV.graphEdgeHistory, row.id, row);
           if (item.edge) {
             topEdges.delete(row.id);
             if (old) await updateAdjacency(old as GraphEdge, false);

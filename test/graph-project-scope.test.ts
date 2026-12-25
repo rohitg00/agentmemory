@@ -234,3 +234,30 @@ it.each(["older backup", "newer peer"])("FIX-6 preserves both peers' evidence on
   await persistGraphRecords(b, [], [incoming], { mode: "lww" });
   expect(await read(b)).toEqual(result);
 });
+
+it.each(["2026-02-01", "2026-03-01"])("R5-4 syncs node evidence without replacing a peer revision from %s", async updatedAt => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { meshGraphDelta } = await import("../src/state/graph-project.js");
+  const { expandSources } = await import("../src/state/graph-provenance.js");
+  const a = createGraphIndexState().kv;
+  const b = createGraphIndexState().kv;
+  await persistGraphRecords(a, [{ ...node(), updatedAt: "2026-02-01", sourceObservationIds: ["live"] }], []);
+  await persistGraphRecords(b, [{ ...node(), updatedAt, properties: { v: 2 }, sourceObservationIds: ["peer"] }], []);
+  await persistGraphRecords(a, [{ ...node(), sourceObservationIds: ["backup"] }], []);
+  const { graphNodes } = await meshGraphDelta(a, Date.parse("2026-02-15"), true, true);
+  expect(graphNodes).toMatchObject([{ updatedAt: "2026-02-01", sourceObservationIds: ["live", "backup"] }]);
+  const sync = () => persistGraphRecords(b, graphNodes, [], { mode: "lww" });
+  expect(await sync()).toMatchObject({ nodesWritten: 1 });
+  const result = (await b.get<GraphNode>(KV.graphNodes, "n"))!;
+  expect(await expandSources(b, result)).toMatchObject({ updatedAt, properties: { v: 2 }, sourceObservationIds: ["peer", "live", "backup"] });
+  expect(await sync()).toMatchObject({ nodesSkipped: 1, nodesWritten: 0 });
+  expect(await b.get(KV.graphNodes, "n")).toEqual(result);
+});
+
+it("R5-4 leaves bounded nodes on revision-only LWW", async () => {
+  const { kv } = createGraphIndexState();
+  const local = { ...node(), updatedAt: "2026-02-01" };
+  await persistGraphRecords(kv, [local], []);
+  await persistGraphRecords(kv, [{ ...local, evidenceUpdatedAt: "2026-03-01", sourceObservationIds: ["extra"] }], [], { mode: "lww" });
+  expect(await kv.get(KV.graphNodes, local.id)).toEqual(local);
+});

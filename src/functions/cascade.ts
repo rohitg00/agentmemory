@@ -2,7 +2,8 @@ import { expandSources, protectedSources, querySourcePage } from "../state/graph
 import { projectGraph, projectScoped } from "../state/graph-project.js";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { getGraphGeneration, pinGraphState } from "../state/graph-generation.js";
+import { withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { generationMatches, getGraphGeneration, pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
@@ -69,6 +70,22 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
       const sourceFingerprint = createHash("sha256").update(JSON.stringify(sourceIds)).digest("hex");
       const matchesCheckpoint = (cp: GraphCascadeProgress | null) =>
         cp?.schema === 1 && cp.generation === generation && cp.sourceFingerprint === sourceFingerprint;
+      const expired = {
+        success: false, graphDeferred: true, progressSaved: false, retryable: false,
+        graphReason: "Deferred cascade expired or belongs to a different graph generation or memory revision.",
+      };
+      const isCurrentGeneration = async () => generationMatches(generation, await getGraphGeneration(state));
+      // The progress key is shared across generations. Serialize the check
+      // and mutation with graph reset and snapshot generation replacement.
+      const updateProgress = (offset: number, reason?: string) => withReentrantKeyedLock("graph:persist", async () => {
+        if (!await isCurrentGeneration()) return false;
+        if (reason === undefined) await kv.delete(KV.graphControl, progressKey);
+        else await kv.set<GraphCascadeProgress>(KV.graphControl, progressKey, {
+          schema: 1, generation, sourceFingerprint, offset, reason,
+          updatedAt: new Date().toISOString(), supersededMemoryId: data.supersededMemoryId,
+        });
+        return true;
+      });
       let pending: GraphCascadeProgress | null;
       try {
         pending = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
@@ -83,19 +100,13 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
             return null;
           });
           progressSaved = matchesCheckpoint(previous);
-          if (!progressSaved && !data.replay) {
-            await kv.set<GraphCascadeProgress>(KV.graphControl, progressKey, { schema: 1, generation, sourceFingerprint,
-              offset: 0, reason: graphReason, updatedAt: new Date().toISOString(), supersededMemoryId: data.supersededMemoryId });
-            progressSaved = true;
-          }
+          if (!progressSaved && data.replay) return expired;
+          if (!progressSaved) progressSaved = await updateProgress(0, graphReason);
         } catch { progressSaved = false; }
         return { success: false, graphDeferred: true, graphReason, retryable: true, progressSaved };
       }
       const matches = matchesCheckpoint(pending);
-      if (data.replay && !matches) {
-        return { success: false, graphDeferred: true, progressSaved: !!pending, retryable: false,
-          graphReason: "Deferred cascade expired or belongs to a different graph generation or memory revision." };
-      }
+      if (data.replay && !matches) return expired;
       if (obsIds.size > 0) {
         let offset = matches && pending && Number.isSafeInteger(pending.offset) && pending.offset >= 0 &&
           pending.offset < sourceIds.length ? pending.offset : 0;
@@ -185,15 +196,13 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
             graphReason = "Graph cascade stopped after a storage or consistency failure; retry after graph index recovery.";
           }
           try {
-            if (graphDeferred) {
-              await kv.set<GraphCascadeProgress>(KV.graphControl, progressKey, { schema: 1, generation, sourceFingerprint,
-                offset, reason: graphReason!, updatedAt: new Date().toISOString(), supersededMemoryId: data.supersededMemoryId });
-            } else await kv.delete(KV.graphControl, progressKey);
+            progressSaved = await updateProgress(offset, graphDeferred ? graphReason ?? "Graph cascade deferred." : undefined);
+            if (!progressSaved) continueBatches = false;
           } catch { continueBatches = false; progressSaved = false; graphDeferred = true; graphReason = "Graph cascade progress could not be saved; retry after storage recovery."; }
           if (continueBatches) await yieldToEventLoop();
         }
       } else {
-        await kv.delete(KV.graphControl, progressKey).catch(() => {});
+        await updateProgress(0).catch(() => {});
       }
 
       const supersededConcepts = new Set(

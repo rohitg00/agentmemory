@@ -508,6 +508,8 @@ export type GraphNodeType =
 export interface GraphSourcePage { ids: string[]; next: string }
 export interface GraphSourceRef { tree?: true; address: string; generation: string; total: number; pages: number; hash: string }
 export interface GraphNode {
+  /** Discovery time for additional evidence, independent of node revisions. */
+  evidenceUpdatedAt?: string;
   sourceRef?: GraphSourceRef;
   project?: string;
   id: string;

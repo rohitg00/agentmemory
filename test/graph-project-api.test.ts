@@ -493,7 +493,7 @@ it.each(["global", "project"].flatMap(scope => [false, true].map(fits => ({ scop
   const data = await call("mem::export", {}) as ExportData;
   const target = scoped ? KV.graphSources + ":generation:project-" + "0".repeat(64) + "-" : KV.graphSources + ":generation:";
   const emptySize = Buffer.byteLength(JSON.stringify({ scope: target + "0".repeat(36),
-    key: "0".repeat(64) + ":" + "0".repeat(64) + ":0", value: { ids: [""], next: "" } }));
+    key: "0".repeat(64) + ":leaf:" + "0".repeat(64), value: { ids: [""], next: "" } }));
   const sourceId = "x".repeat(65536 - emptySize + (fits ? 0 : 1));
   data.sessions.push({ id: "session", project: "p", cwd: "/", startedAt: "2026-01-01", status: "completed", observationCount: 0 });
   data.graphNodes = [{ ...node(scoped ? "p" : undefined), sourceObservationIds: [sourceId] }];
@@ -522,4 +522,40 @@ it("FIX-7 requires a project declaration only for non-empty graph deltas", async
   expect((await kv.listKeys(KV.graphControl)).some(key => key.startsWith("partition:"))).toBe(false);
   expect(await call("mem::mesh-receive", { graphNodes: [], graphEdges: [], actions })).toMatchObject({ success: true, accepted: 1 });
   expect(await kv.get(KV.actions, "a")).toMatchObject(actions[0]!);
+});
+
+it.each(["missing", "expired", "unavailable"])("R5-2 reports replay recovery for a %s checkpoint", async scenario => {
+  const { kv, call, intercept } = fixture();
+  await kv.set(KV.memories, "m", { id: "m", sourceObservationIds: ["obs"] });
+  let reads = 0;
+  intercept(async (fn, p) => {
+    if (fn !== "state::get" || p.scope !== KV.graphControl || !p.key.startsWith("cascade:")) return;
+    if (++reads === 1) {
+      if (scenario === "expired") await kv.set(KV.graphControl, p.key, { schema: 1, generation: "old" });
+      throw Error("initial read interrupted");
+    }
+    if (scenario === "unavailable") throw Error("still unavailable");
+  });
+  const result = await call("mem::cascade-update", { supersededMemoryId: "m", replay: true });
+  expect(result).toMatchObject({ success: false, graphDeferred: true, progressSaved: false,
+    retryable: scenario === "unavailable", graphReason: expect.stringMatching(scenario === "unavailable" ? /unavailable/i : /expired/i) });
+});
+
+it.each(["deferred", "completed", "empty", "recovery"])("R5-2 keeps the successor checkpoint after a late %s cascade", async scenario => {
+  const { kv, call, intercept } = fixture();
+  if (scenario === "completed") await initializeGraphIndex(kv, { status: "ready" });
+  await kv.set(KV.memories, "m", { id: "m", sourceObservationIds: scenario === "empty" ? [] : ["obs"] });
+  const generation = "11111111-1111-1111-1111-111111111111";
+  const successor = { schema: 1, generation, sourceFingerprint: "new", offset: 42 };
+  let key = "";
+  intercept(async (fn, p) => {
+    if (key || fn !== "state::get" || p.scope !== KV.graphControl || !p.key.startsWith("cascade:")) return;
+    key = p.key;
+    await kv.set(KV.graphControl, "generation", generation);
+    await kv.set(KV.graphControl, key, successor);
+    if (scenario === "recovery") throw Error("interrupted");
+  });
+  const result = await call("mem::cascade-update", { supersededMemoryId: "m" });
+  expect(await kv.get(KV.graphControl, key)).toEqual(successor);
+  if (scenario === "deferred" || scenario === "recovery") expect(result).toMatchObject({ graphDeferred: true, progressSaved: false });
 });

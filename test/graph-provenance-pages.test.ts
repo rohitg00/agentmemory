@@ -5,6 +5,7 @@ import { persistGraphDelta, compactGraphProvenance } from "../src/functions/grap
 import { runGraphCompactOnBoot } from "../src/functions/graph-compact-boot.js";
 import { checkPayloadFrameSize, SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import type { GraphNode, GraphEdge } from "../src/types.js";
+import { expandSources, pageBytes, pageLimit } from "../src/state/graph-provenance.js";
 import { KV } from "../src/state/schema.js";
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => "출처\n\"-" + i);
@@ -93,7 +94,8 @@ it("counts escaped keys and UTF-8 bytes at the exact page boundary", async () =>
     let bytes = 0;
     intercept(async (id, { scope, key, value }) => {
       if (id === "state::set" && scope === KV.graphSources && value?.ids) {
-        bytes = Buffer.byteLength(JSON.stringify({ scope, key, value }));
+        const leafKey = key.split(":")[0] + ":leaf:" + "0".repeat(64);
+        bytes = Buffer.byteLength(JSON.stringify({ scope, key: leafKey, value }));
       }
     });
     const tail = delta === null ? "" : "a".repeat(65536 + delta - overhead);
@@ -124,4 +126,48 @@ it("checks the actual serialized pending snapshot at 8 MiB", async () => {
       else expect(bytes).toBe(8388608 + delta);
     }
   }
+});
+
+it("R5-1 promotes a maximum-size source to two leaves on a newer mesh revision", async () => {
+  all();
+  const { kv } = createGraphIndexState();
+  const key = "0".repeat(64) + ":leaf:" + "0".repeat(64);
+  const maxId = "x".repeat(pageLimit - pageBytes(KV.graphSources, key, { ids: [""], next: "" }));
+  expect(pageBytes(KV.graphSources, key, { ids: [maxId], next: "" })).toBe(pageLimit);
+  await persistGraphRecords(kv, [], [{ ...edge(0), sourceObservationIds: [maxId] }]);
+  await persistGraphRecords(kv, [], [{ ...edge(0), updatedAt: "2026-02-01", sourceObservationIds: ["obs_second"] }], { mode: "lww" });
+  const row = (await kv.get<GraphEdge>(KV.graphEdges, "e"))!;
+  expect(row.sourceRef).toMatchObject({ tree: true, pages: 2 });
+  expect((await expandSources(kv, row)).sourceObservationIds).toEqual([maxId, "obs_second"]);
+});
+
+it("R5-3 replays a failed history write from the same journal as the superseded edge", async () => {
+  all();
+  const { kv, intercept, store } = createGraphIndexState();
+  await persistGraphRecords(kv, [], [edge(129)]);
+  const predecessor = { ...edge(129), isLatest: false, supersededBy: "new" };
+  let interrupted = false;
+  intercept(async (fn, p) => {
+    if (fn === "state::set" && p.scope === KV.graphEdgeHistory && !interrupted) {
+      interrupted = true;
+      throw Error("archive interrupted");
+    }
+  });
+  await expect(persistGraphRecords(kv, [], [predecessor, { ...edge(1), id: "new" }], { archiveEdges: ["e"] }))
+    .rejects.toThrow("archive interrupted");
+  expect(store.get(KV.graphSnapshot)?.get("current")).toMatchObject({ dirty: true, pendingMutation: expect.anything() });
+  const archived = (await kv.get<GraphEdge>(KV.graphEdgeHistory, "e"))!;
+  expect(archived).toMatchObject({ isLatest: false, sourceRef: { tree: true, pages: 2 } });
+  expect(archived).toEqual(await kv.get(KV.graphEdges, "e"));
+  expect((await expandSources(kv, archived)).sourceObservationIds).toEqual(ids(129));
+  expect(await kv.get(KV.graphEdges, "new")).toMatchObject({ id: "new" });
+  expect(await kv.get(KV.graphSnapshot, "current")).not.toHaveProperty("pendingMutation");
+});
+
+it("R5-3 archives even an already indexed unchanged edge", async () => {
+  const { kv } = createGraphIndexState();
+  const row = edge(1);
+  await persistGraphRecords(kv, [], [row]);
+  await persistGraphRecords(kv, [], [row], { archiveEdges: ["e"] });
+  expect(await kv.get(KV.graphEdgeHistory, "e")).toEqual(await kv.get(KV.graphEdges, "e"));
 });

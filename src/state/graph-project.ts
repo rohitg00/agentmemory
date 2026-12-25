@@ -5,7 +5,7 @@ import { getGraphScope } from "../config.js";
 import { KV } from "./schema.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { getGraphIndexStatus, initializeGraphIndex, recoverGraphIndex } from "./graph-retrieval-index.js";
-import { digest, expandSources, exportGraphSources, protectedSources } from "./graph-provenance.js";
+import { allSources, digest, expandSources, exportGraphSources, protectedSources } from "./graph-provenance.js";
 
 export const projectScoped = () => getGraphScope() === "project";
 
@@ -142,7 +142,9 @@ export async function meshGraphDelta(state: StateKV, since: number, nodes: boole
       endpoints.add(archiveGraphKey({ project: edge.project, id: edge.targetNodeId }));
     }
   }
+  const full = allSources();
   const graphNodes = nodes ? await exportGraphSources(kv, await collectGraphRows<GraphNode>(kv, KV.graphNodes,
-    rows => rows.filter(node => Date.parse(node.updatedAt || node.createdAt) > since || endpoints.has(archiveGraphKey(node))))) : [];
+    rows => rows.filter(node => Date.parse(node.updatedAt || node.createdAt) > since ||
+      (full && Date.parse(node.evidenceUpdatedAt ?? "") > since) || endpoints.has(archiveGraphKey(node))))) : [];
   return { graphNodes, graphEdges };
 }
