@@ -1,7 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV, generateId } from "../state/schema.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Action, ActionEdge } from "../types.js";
 import { recordAudit } from "./audit.js";
@@ -113,7 +113,8 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "actionId is required" };
       }
 
-      return withKeyedLock(`mem:action:${data.actionId}`, async () => {
+      const lock = `mem:action:${data.actionId}`;
+      return withKeyedLock(lock, async () => {
         const action = await kv.get<Action>(KV.actions, data.actionId);
         if (!action) {
           return { success: false, error: "action not found" };
@@ -139,7 +140,7 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
         });
 
         if (data.status === "done") {
-          await propagateCompletion(kv, action.id);
+          afterKeyedLock(lock, () => propagateCompletion(kv, action.id));
         }
 
         return { success: true, action };
@@ -269,7 +270,7 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
   );
 }
 
-async function propagateCompletion(
+export async function propagateCompletion(
   kv: StateKV,
   completedActionId: string,
 ): Promise<void> {

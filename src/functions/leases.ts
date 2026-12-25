@@ -1,8 +1,9 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV, generateId } from "../state/schema.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import type { Action, Lease } from "../types.js";
+import { propagateCompletion } from "./actions.js";
 import { recordAudit } from "./audit.js";
 
 const DEFAULT_LEASE_TTL_MS = 10 * 60 * 1000;
@@ -95,7 +96,8 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "actionId and agentId are required" };
       }
 
-      return withKeyedLock(`mem:action:${data.actionId}`, async () => {
+      const lock = `mem:action:${data.actionId}`;
+      return withKeyedLock(lock, async () => {
         const leases = await kv.list<Lease>(KV.leases);
         const activeLease = leases.find(
           (l) =>
@@ -134,6 +136,9 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
             after: action,
             agentId: data.agentId,
           });
+          if (action.status === "done") {
+            afterKeyedLock(lock, () => propagateCompletion(kv, action.id));
+          }
         }
 
         return { success: true, released: true };

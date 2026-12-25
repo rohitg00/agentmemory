@@ -4,6 +4,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { registerActionsFunction } from "../src/functions/actions.js";
 import { registerLeasesFunction } from "../src/functions/leases.js";
 import type { Action, Lease } from "../src/types.js";
 
@@ -235,6 +236,63 @@ describe("Lease Functions", () => {
       const action = await kv.get<Action>("mem:actions", "act_1");
       expect(action!.status).toBe("pending");
       expect(action!.assignedTo).toBeUndefined();
+    });
+
+    it("unblocks a dependent when its last prerequisite is completed by lease release", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const { action: dependent } = await sdk.trigger("mem::action-create", {
+        title: "Dependent action",
+        edges: [
+          { type: "requires", targetActionId: "act_1" },
+          { type: "requires", targetActionId: "act_4" },
+        ],
+      });
+      expect(dependent.status).toBe("blocked");
+
+      for (const actionId of ["act_1", "act_4"]) {
+        await sdk.trigger("mem::lease-acquire", { actionId, agentId: "agent-a" });
+      }
+
+      const complete = (actionId: string) =>
+        sdk.trigger("mem::lease-release", {
+          actionId,
+          agentId: "agent-a",
+          result: "completed",
+        });
+
+      expect(await complete("act_1")).toEqual({ success: true, released: true });
+      expect((await kv.get<Action>("mem:actions", dependent.id))?.status).toBe("blocked");
+
+      expect(await complete("act_4")).toEqual({ success: true, released: true });
+      expect((await kv.get<Action>("mem:actions", "act_4"))?.status).toBe("done");
+      expect((await kv.get<Action>("mem:actions", dependent.id))?.status).toBe("pending");
+    });
+
+    it("can complete a lease and a direct update concurrently across reciprocal edges", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      await sdk.trigger("mem::lease-acquire", {
+        actionId: "act_1",
+        agentId: "agent-a",
+      });
+
+      for (const [sourceActionId, targetActionId] of [["act_1", "act_4"], ["act_4", "act_1"]]) {
+        expect(await sdk.trigger("mem::action-edge-create", {
+          sourceActionId,
+          targetActionId,
+          type: "requires",
+        })).toMatchObject({ success: true });
+      }
+
+      const [release, update] = await Promise.all([
+        sdk.trigger("mem::lease-release", {
+          actionId: "act_1",
+          agentId: "agent-a",
+          result: "completed",
+        }),
+        sdk.trigger("mem::action-update", { actionId: "act_4", status: "done" }),
+      ]);
+      expect(release).toMatchObject({ success: true });
+      expect(update).toMatchObject({ success: true });
     });
 
     it("returns error when no active lease exists for agent", async () => {
