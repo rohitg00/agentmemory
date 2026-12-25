@@ -36,6 +36,19 @@ const KINDS = { nodes: "node", edges: "edge", history: "history" } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_PREVIOUS_BUILDS = 32;
 const CURRENT_SCHEMA = 5;
+const MANIFEST_DELETE_BATCH = 32;
+
+async function removeManifestPages(state: StateKV, jobId: string, pages: Record<Phase, number>): Promise<void> {
+  const keys: string[] = [];
+  for (const phase of PHASES) {
+    for (let page = 0; page < pages[phase]; page++) {
+      keys.push(graphIndexManifestKey(jobId, phase, page));
+    }
+  }
+  for (let start = 0; start < keys.length; start += MANIFEST_DELETE_BATCH) {
+    await Promise.all(keys.slice(start, start + MANIFEST_DELETE_BATCH).map((key) => state.delete(KV.graphIndexManifest, key)));
+  }
+}
 
 export interface GraphIndexMigration {
   schema: 1;
@@ -289,11 +302,13 @@ export class GraphIndexMigrationController {
         const replaced: GraphIndexPreviousBuild[] = control ? [{ buildId: control.buildId, schema: control.schema, swept: false, ...unreachableWrites ? { unreachableWrites: true as const } : {} }] : [];
         const previous = retainedBuilds([...job?.previous ?? [], ...replaced]);
         const now = new Date().toISOString();
+        const replacedJob = job;
         job = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
           phase: "nodes", page: 0, offset: 0, processed: 0, totals: { nodes: 0, edges: 0, history: 0 }, pages: { nodes: 0, edges: 0, history: 0 }, startedAt: now, updatedAt: now,
           ...upgrade || job?.upgrade ? { upgrade: true as const } : {}, ...previous.length ? { previous } : {} };
         await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, job);
         await initializeGraphIndex(state, { buildId: job.buildId, status: "building" });
+        if (replacedJob) await removeManifestPages(state, replacedJob.jobId, replacedJob.pages).catch(() => {});
       } else {
         if (!job.sealed && !options.allowLegacyScan && !job.upgrade) throw new GraphIndexMigrationError("consent-required", "Discovery did not finish. Resume with --allow-legacy-scan to authorize another complete legacy scan.");
         if (!control) {
@@ -432,9 +447,14 @@ export class GraphIndexMigrationController {
               const row = await withoutGraphRecovery(() => state.get<GraphNode | GraphEdge>(SCOPES[phase], id));
               if (row !== null && row.id !== id) throw new GraphIndexMigrationError("invalid-state", "A canonical graph record does not match its manifest ID; repair it before resuming.");
               await reconcileGraphIndexRecord(state, KINDS[phase], id, row, { readCanonical: true });
-              for (const build of job.previous ?? []) await removeGraphIndexRecord(state, build, KINDS[phase], id);
+              for (const build of job.previous ?? []) {
+                // Schema 2/3 (and unreachableWrites) builds are fully wiped by removeGraphIndexLeftovers in removePrevious;
+                // schema 4/5 compact builds skip shard listing so stale row:null tombstones still need per-record cleanup.
+                if (!build.swept || (build.schema >= 4 && !build.unreachableWrites)) {
+                  await removeGraphIndexRecord(state, build, KINDS[phase], id);
+                }
+              }
               job.offset++; job.processed++;
-              await this.save(state, job);
             });
             await yieldToEventLoop();
           }
@@ -448,6 +468,7 @@ export class GraphIndexMigrationController {
         if (job.processed !== PHASES.reduce((sum, phase) => sum + job.totals[phase], 0)) throw new GraphIndexMigrationError("invalid-state", "Graph index migration counts do not match its manifest.");
         await finishGraphIndexBuild(state, job.buildId);
         job.state = "ready"; job.error = undefined; delete job.previous; await this.save(state, job);
+        await removeManifestPages(state, job.jobId, job.pages).catch(() => {});
       });
       await this.onReady?.().catch(() => {});
     } catch (error) {

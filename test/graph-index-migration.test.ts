@@ -166,18 +166,21 @@ describe("explicit graph index migration", () => {
     expect((await controller.status()).error).toBeUndefined();
   });
 
-  it("bounds manifests by entry count and UTF-8 bytes", async () => {
-    const { controller, rows } = setup();
+  it("bounds manifests by entry count and UTF-8 bytes and cleans them up when ready", async () => {
+    const { controller, rows, calls } = setup();
     const ids = Array.from({ length: 300 }, (_, i) => `${i}:` + "界".repeat(300));
     rows.set(KV.graphNodes, new Map(ids.map((id) => [id, node(id)])));
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
-    const pages = [...(rows.get(KV.graphIndexManifest)?.values() ?? [])] as GraphIndexManifestPage[];
+    const pages = calls
+      .filter((call) => call.fn === "state::set" && call.scope === KV.graphIndexManifest)
+      .map((call) => call.value as GraphIndexManifestPage);
     expect(pages.length).toBeGreaterThan(3);
     for (const page of pages) {
       expect(page.ids.length).toBeLessThanOrEqual(GRAPH_INDEX_MANIFEST_MAX_IDS);
       expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(GRAPH_INDEX_MANIFEST_MAX_BYTES);
     }
     expect(await controller.status()).toMatchObject({ ready: true, processed: 300 });
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
   });
 
   it("requires renewed consent after an interrupted discovery and never scans at boot", async () => {
@@ -575,5 +578,40 @@ describe("explicit graph index migration", () => {
     const id = "x".repeat(1025); rows.set(KV.graphNodes, new Map([[id, node(id)]]));
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
     expect(await controller.status()).toMatchObject({ state: "paused", sealed: false, error: expect.stringContaining("oversized ID") });
+  });
+
+  it("checkpoints per page, skips swept builds during build, and purges prior job manifest pages", async () => {
+    const { controller, kv, rows, calls, intercept } = setup();
+    const old = await legacyIndex(kv, rows, 3);
+    const ids = Array.from({ length: 10 }, (_, i) => `extra-${i}`);
+    for (const id of ids) rows.get(KV.graphNodes)!.set(id, node(id));
+    intercept((fn, payload) => {
+      if (fn === "state::get" && payload.scope === KV.graphNodes && payload.key === "extra-5") throw new Error("interrupt");
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    const abandoned = await controller.status();
+    expect(abandoned.state).toBe("paused");
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBeGreaterThan(0);
+
+    intercept();
+    calls.length = 0;
+    rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, status: "paused" });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true });
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+
+    // Checkpoints happen at page/phase/ready transitions, not once per record.
+    const buildingSaves = calls.filter(
+      (call) => call.fn === "state::set" && call.scope === KV.graphIndexMigration && (call.value as GraphIndexMigration).state === "building",
+    );
+    expect(buildingSaves.length).toBeLessThan(8);
+
+    // Swept schema < 4 build is not re-probed inside the per-record reconciliation loop.
+    const firstManifestGet = calls.findIndex((call) => call.fn === "state::get" && call.scope === KV.graphIndexManifest);
+    const oldDataReadsAfterManifest = calls.slice(firstManifestGet).filter(
+      (call) => call.fn === "state::get" && call.scope.startsWith(KV.graphRetrievalData) && String(call.key).startsWith(`${old.buildId}:record:`),
+    );
+    expect(oldDataReadsAfterManifest).toEqual([]);
+    expect(oldKeys(rows, old.buildId)).toEqual([]);
   });
 });
