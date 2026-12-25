@@ -2,7 +2,7 @@ import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
@@ -24,7 +24,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
-import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData, TURN_TEXT_LIMIT, type TurnTextLoader } from "./observation-source.js";
+import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData, validTurnText, TURN_TEXT_LIMIT, type TurnTextLoader } from "./observation-source.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
@@ -70,6 +70,31 @@ async function ensureGitRepo(dir: string): Promise<void> {
     await gitExec(dir, ["config", "user.email", "agentmemory@local"]);
     await gitExec(dir, ["config", "user.name", "agentmemory"]);
   }
+}
+
+const BLOB_ATTRIBUTES = "*.txt -text -filter -diff";
+
+function ensureAttribute(path: string, rule: string) {
+  const existing = existsSync(path) ? readFileSync(path, "utf8") : "";
+  if (existing.trimEnd().split(/\r?\n/).at(-1) === rule) return;
+  const separator = existing && !existing.endsWith("\n") ? "\n" : "";
+  appendFileSync(path, separator + rule + "\n", "utf8");
+}
+
+function protectBlobBytes(dir: string, blobDir: string) {
+  mkdirSync(blobDir, { recursive: true });
+  ensureAttribute(join(blobDir, ".gitattributes"), BLOB_ATTRIBUTES);
+  // Repository-local attributes outrank even a nested .gitattributes file.
+  const git = join(dir, ".git");
+  if (statSync(git, { throwIfNoEntry: false })?.isDirectory()) {
+    mkdirSync(join(git, "info"), { recursive: true });
+    ensureAttribute(join(git, "info", "attributes"), "turn-text/" + BLOB_ATTRIBUTES);
+  }
+}
+
+async function readBlob(dir: string, commit: string, sha: string) {
+  if (typeof sha !== "string" || !/^[a-f0-9]{64}$/i.test(sha)) throw new Error("Invalid turn text hash");
+  return gitExec(dir, ["show", `${commit}:turn-text/${sha}.txt`, "--"], TURN_TEXT_LIMIT + 1024 * 1024, true);
 }
 
 type KeyedRows = Record<string, Record<string, unknown>>;
@@ -340,7 +365,7 @@ export function registerSnapshotFunction(
         const blobDir = join(snapshotDir, "turn-text");
         const stale = existsSync(blobDir) ? readdirSync(blobDir).filter(name =>
           /^[0-9a-f]{64}\.txt$/i.test(name) && !blobs.has(name.slice(0, -4))) : [];
-        if (blobs.size) mkdirSync(blobDir, { recursive: true });
+        if (blobs.size) protectBlobBytes(snapshotDir, blobDir);
         for (const [sha, row] of blobs) {
           writeFileSync(join(blobDir, sha + ".txt"), await readTurnText(kv, row), "utf-8");
         }
@@ -374,6 +399,10 @@ export function registerSnapshotFunction(
         }
 
         const commitHash = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
+        for (const [sha, row] of blobs) {
+          const text = await readBlob(snapshotDir, commitHash, sha);
+          if (!validTurnText(row, text)) throw new Error("Committed turn text blob does not match its manifest");
+        }
 
         const meta: SnapshotMeta = {
           id: generateId("snap"),
@@ -436,10 +465,9 @@ export function registerSnapshotFunction(
 
   async function readArchive(commitHash: string): Promise<SnapshotArchive> {
     const archive = JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
-    archive.loadTurnText = archive.turnTextStorage === "blobs" ? async (_session, _id, ref) => {
-      if (typeof ref.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(ref.sha256)) throw new Error("Invalid turn text hash");
-      return gitExec(snapshotDir, ["show", `${commitHash}:turn-text/${ref.sha256}.txt`, "--"], TURN_TEXT_LIMIT + 1024 * 1024, true);
-    } : undefined;
+    archive.loadTurnText = archive.turnTextStorage === "blobs"
+      ? (_session, _id, ref) => readBlob(snapshotDir, commitHash, ref.sha256)
+      : undefined;
     return archive;
   }
 
@@ -595,11 +623,22 @@ export function registerSnapshotFunction(
             for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
               for (const observation of observations) {
                 await claimImages(kv, KV.observations(sessionId), observation, imageVectors);
-                if (observation.turnText) await restoreObservation(kv, observation, archive.turnTextData, archive.loadTurnText);
-                else await kv.set(KV.observations(sessionId), observation.id, observation);
-                getSearchIndex().remove(observation.id);
-                vectorIndexRemove(observation.id);
-                observationSessions.set(observation.id, sessionId);
+                const reconcile = () => {
+                  getSearchIndex().remove(observation.id);
+                  vectorIndexRemove(observation.id);
+                  observationSessions.set(observation.id, sessionId);
+                };
+                if (observation.turnText) {
+                  try {
+                    await restoreObservation(kv, observation, archive.turnTextData, archive.loadTurnText);
+                  } catch (error) {
+                    // Queue the authoritative row for the post-restore indexing pass even after a lost reply.
+                    const committed = await kv.get<CompressedObservation>(KV.observations(sessionId), observation.id).catch(() => null);
+                    if (committed) reconcile();
+                    throw error;
+                  }
+                } else await kv.set(KV.observations(sessionId), observation.id, observation);
+                reconcile();
               }
             }
           });

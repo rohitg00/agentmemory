@@ -36,6 +36,9 @@ vi.mock("node:fs", () => ({
   writeFileSync: vi.fn(),
   readdirSync: vi.fn(() => []),
   unlinkSync: vi.fn(),
+  statSync: vi.fn(() => ({ isDirectory: () => false })),
+  readFileSync: vi.fn(() => ""),
+  appendFileSync: vi.fn(),
 }));
 
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
@@ -130,6 +133,44 @@ describe("Snapshot Functions", () => {
     await kv.set("mem:memories", "mem_1", mem);
   });
 
+  it("rejects a committed blob that differs from the captured bytes", async () => {
+    const { writeTurnText } = await import("../src/functions/observation-source.js");
+    const row = { id: "obs_turn_mismatch", sessionId: "ses_1" };
+    await writeTurnText(kv as never, row, "a\r\nb");
+    await kv.set(KV.observations("ses_1"), row.id, row);
+    snapshotContent.mockReturnValueOnce("a\nb");
+    try {
+      expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: false, error: expect.stringMatching(/blob/i) });
+    } finally { snapshotContent.mockReset(); }
+  });
+
+  it("reindexes a committed retained snapshot after lost acknowledgement", async () => {
+    const { writeTurnText } = await import("../src/functions/observation-source.js");
+    const { getSearchIndex } = await import("../src/functions/search.js");
+    const scope = KV.observations("ses_1");
+    const row = { id: "obs_turn_index", sessionId: "ses_1", timestamp: "2026-01-01", title: "sample",
+      narrative: "sample", facts: [], concepts: [], files: [] };
+    await writeTurnText(kv as never, row, "oldsnapshotfixture");
+    await kv.set(scope, row.id, row);
+    const idx = getSearchIndex();
+    idx.add(row as never, "observation", undefined, "oldsnapshotfixture");
+    const incoming = { ...row };
+    await writeTurnText(mockKV() as never, incoming, "newsnapshotfixture");
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      observations: { ses_1: [incoming] }, turnTextData: { ses_1: { [row.id]: "newsnapshotfixture" } },
+    }));
+    const set = kv.set;
+    kv.set = async (s, key, value) => {
+      const result = await set(s, key, value);
+      if (s === scope && key === row.id) throw new Error("ack lost");
+      return result;
+    };
+    const result = await sdk.trigger("mem::snapshot-restore", { mode: "merge", commitHash: "abc1234" });
+    expect(result).toMatchObject({ success: false, error: "ack lost" });
+    expect(idx.search("newsnapshotfixture").map(hit => hit.obsId)).toContain(row.id);
+    expect(idx.search("oldsnapshotfixture").map(hit => hit.obsId)).not.toContain(row.id);
+  });
+
   it.each(["merge", "replace"])("archives verified pages and restores them via %s", async mode => {
     const { writeTurnText, readTurnText } = await import("../src/functions/observation-source.js");
     const row = { id: "obs_turn_test", sessionId: "ses_1", title: "test", narrative: "test", timestamp: "2026-01-01", facts: [], files: [], concepts: [] };
@@ -137,6 +178,7 @@ describe("Snapshot Functions", () => {
     await writeTurnText(kv as never, row, text);
     await kv.set(KV.observations(row.sessionId), row.id, row);
     const create = () => sdk.trigger("mem::snapshot-create", { message: "retained" });
+    snapshotContent.mockReturnValueOnce(text);
     expect(await create()).toMatchObject({ success: true });
     const state = () => vi.mocked(writeFileSync).mock.calls.find(([path]) => String(path).endsWith("state.json"))![1] as string;
     const content = state();
@@ -170,6 +212,7 @@ describe("Snapshot Functions", () => {
     await writeTurnText(kv as never, row, "another text");
     snapshotContent.mockReturnValueOnce(content).mockReturnValueOnce(text);
     if (mode === "replace") {
+      snapshotContent.mockReturnValueOnce("another text"); // verify the newly committed undo blob
       snapshotContent.mockImplementationOnce(state).mockReturnValueOnce("another text");
       snapshotContent.mockReturnValueOnce(text);
     }

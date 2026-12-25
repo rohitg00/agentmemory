@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { KV } from "../state/schema.js";
+import { clearTurnPages, deferTurnPageCleanup } from "../capture/event-record.js";
 import type { StateKV } from "../state/kv.js";
 import type { CompressedObservation, HookType, ObservationSource, RawObservation } from "../types.js";
 import { stripPrivateData } from "./privacy.js";
@@ -166,7 +167,7 @@ function* turnPages(bytes: Buffer) {
   }
 }
 
-function validTurnText(row: TurnRow, text: unknown): text is string {
+export function validTurnText(row: TurnRow, text: unknown): text is string {
   const ref = row.turnText;
   if (!ref || !validGeneration(ref) || typeof text !== "string" || !text || !Number.isSafeInteger(ref.count) ||
       ref.count < 1 || ref.count > Math.ceil(TURN_TEXT_LIMIT / (PAGE_BYTES - 3))) return false;
@@ -218,10 +219,18 @@ function freshGeneration(previous?: TurnRef) {
 
 // The observation lock serializes writers. Until publication only the staging prefix is disposable.
 async function reclaimPages(kv: StateKV, row: TurnRow, gen: string, committed: boolean) {
-  const scope = KV.turnText(row.sessionId, row.id);
-  for (const key of await kv.listKeys(scope).catch(() => [])) {
-    if (key.startsWith(gen + ":") !== committed) await kv.delete(scope, key).catch(() => {});
+  try {
+    await clearTurnPages(kv, row.sessionId, row.id, key => key.startsWith(gen + ":") !== committed);
+    // A staging rollback only cleans its own prefix, so it cannot discharge older cleanup requests.
+    if (committed) await kv.delete(KV.turnPageCleanup, row.sessionId + ":" + row.id).catch(() => {});
+  } catch {
+    await deferTurnPageCleanup(kv, row.sessionId, row.id);
   }
+}
+
+export async function reclaimObsoleteTurnPages(kv: StateKV, row: TurnRow) {
+  const ref = row.turnText;
+  if (ref?.gen && validGeneration(ref)) await reclaimPages(kv, row, ref.gen, true);
 }
 
 async function stagePages(kv: StateKV, row: TurnRow, bytes: Buffer, ref: TurnRef & { gen: string }) {
@@ -268,6 +277,7 @@ export async function restoreObservation(
     // The store may have committed before the reply was lost. An unknown result needs both copies.
     const committed = await kv.get<TurnRow>(scope, row.id).catch(() => undefined);
     if (committed !== undefined) await reclaimPages(kv, staged, ref.gen, committed?.turnText?.gen === ref.gen);
+    else await deferTurnPageCleanup(kv, row.sessionId, row.id);
     throw error;
   }
   await reclaimPages(kv, staged, ref.gen, true);

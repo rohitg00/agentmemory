@@ -36,9 +36,19 @@ export function isCaptureKey(value: unknown): value is string {
   return typeof value === "string" && /^cap_[0-9a-f]{40}$/.test(value);
 }
 
-export async function clearTurnPages(kv: StateKV, sessionId: string, id: string) {
+export async function clearTurnPages(
+  kv: StateKV, sessionId: string, id: string, remove: (key: string) => boolean = () => true,
+) {
   const scope = KV.turnText(sessionId, id);
-  for (const page of await kv.listKeys(scope)) await kv.delete(scope, page);
+  for (const page of await kv.listKeys(scope)) {
+    if (remove(page)) await kv.delete(scope, page);
+  }
+}
+
+export async function deferTurnPageCleanup(kv: StateKV, sessionId: string, obsId: string) {
+  await kv.set(KV.turnPageCleanup, `${sessionId}:${obsId}`, {
+    sessionId, obsId, failedAt: new Date().toISOString(),
+  }).catch(() => {});
 }
 
 export async function markCaptureEventDeleted(
@@ -78,9 +88,7 @@ export async function clearDeletedTurnPages(
     await clearTurnPages(kv, sessionId, id);
     await kv.delete(KV.turnPageCleanup, key).catch(() => {});
   } catch (error) {
-    await kv.set(KV.turnPageCleanup, key, {
-      sessionId, obsId: id, failedAt: new Date().toISOString(),
-    }).catch(() => {});
+    await deferTurnPageCleanup(kv, sessionId, id);
     if (options?.rethrow) throw error;
     logger.warn("Could not clear retained pages after deletion", { sessionId, id });
   }
@@ -94,7 +102,17 @@ export async function drainDeletedTurnPages(kv: StateKV, sessionId?: string) {
     const { sessionId: session, obsId } = entry;
     const drain = async () => {
       // An import may have restored this observation since the cleanup failed.
-      if (!await kv.get(KV.observations(session), obsId)) await clearTurnPages(kv, session, obsId);
+      const live = await kv.get<{ turnText?: { gen?: string } }>(KV.observations(session), obsId);
+      if (live === null) {
+        await clearTurnPages(kv, session, obsId);
+      } else if (live?.turnText?.gen) {
+        const gen = live.turnText.gen;
+        if (!/^[0-9a-f]{1,32}$/i.test(gen)) throw new Error("Invalid turn text generation");
+        await clearTurnPages(kv, session, obsId, key => !key.startsWith(gen + ":"));
+      } else if (live?.turnText && live.turnText.gen === undefined) {
+        // Legacy live rows still own their unprefixed numeric pages.
+        await clearTurnPages(kv, session, obsId, key => /^[0-9a-f]{1,32}:\d+$/i.test(key));
+      }
       await kv.delete(KV.turnPageCleanup, `${session}:${obsId}`);
     };
     try {

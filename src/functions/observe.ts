@@ -12,7 +12,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { wasForgotten, clearTurnPages, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
+import { wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -20,7 +20,7 @@ import { safeAudit } from "./audit.js";
 import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { logger } from "../logger.js";
 import { saveImageToDisk } from "../utils/image-store.js";
-import { readTurnText, writeTurnText, withoutObservationSource } from "./observation-source.js";
+import { readTurnText, writeTurnText, withoutObservationSource, reclaimObsoleteTurnPages } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
 import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
@@ -405,6 +405,7 @@ export function registerObserveFunction(
         if (autoCompress) synthetic.compression = pendingCompression();
         try {
           await kv.set(KV.observations(payload.sessionId), obsId, synthetic);
+          if (synthetic.turnText?.gen) await reclaimObsoleteTurnPages(kv, synthetic);
           await indexObservationSession(kv, obsId, payload.sessionId).catch(
             (err) => {
               logger.warn("observation index update failed", {
@@ -418,7 +419,7 @@ export function registerObserveFunction(
         } catch (error) {
           // A lost acknowledgement can leave a committed observation. Only discard unowned pages.
           if (synthetic.turnText && await kv.get(KV.observations(payload.sessionId), obsId) === null) {
-            await clearTurnPages(kv, payload.sessionId, obsId);
+            await clearDeletedTurnPages(kv, payload.sessionId, obsId, synthetic.turnText);
           }
           if (raw.imageData) {
             // Roll back the ref taken above. decrementImageRef deletes the file

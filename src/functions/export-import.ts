@@ -341,6 +341,15 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
   sdk.registerFunction("mem::import", createImporter(state));
 }
 
+// Page generations are assigned by the destination and can change on each publication.
+function canonicalRecoveryRow(record: unknown): unknown {
+  if (!record || typeof record !== "object" || !("turnText" in record)) return record;
+  const ref = record.turnText;
+  if (!ref || typeof ref !== "object" || !("gen" in ref)) return record;
+  const { gen: _generation, ...manifest } = ref;
+  return { ...record, turnText: manifest };
+}
+
 const withOrigin = (rows: CompressedObservation[]) =>
   rows.map((row) => ({ ...row, origin: importOrigin(row.origin, row.timestamp) }));
 
@@ -601,7 +610,7 @@ export function createImporter(
           const pending = existing ? await kv.get<string>(KV.config, key) : null;
           if (existing && !pending) return;
           const receipt = fingerprintId("pair", stableStringify([
-            importData.exportedAt, source, existing ?? row, history,
+            importData.exportedAt, source, canonicalRecoveryRow(existing ?? row), history,
           ]));
           if (existing) {
             if (pending !== receipt) return;
@@ -609,7 +618,8 @@ export function createImporter(
             // Stage recovery before changing the target. Only an identical local
             // row would match the receipt even if its overwrite were rejected.
             const previous = strategy === "skip" ? null : await kv.get(scope, id);
-            const identical = previous != null && stableStringify(previous) === stableStringify(row);
+            const identical = previous != null &&
+              stableStringify(canonicalRecoveryRow(previous)) === stableStringify(canonicalRecoveryRow(row));
             if (identical) await write();
             await kv.set(KV.config, key, receipt);
             if (!identical) await write();
@@ -791,7 +801,19 @@ export function createImporter(
               stats.observations++;
               indexObs.push(published);
             }, importData.observations[sessionId]![index], o.turnText ? async () => {
-              published = await restoreObservation(kv, o, importData.turnTextData, snapshot?.loadTurnText);
+              try {
+                published = await restoreObservation(kv, o, importData.turnTextData, snapshot?.loadTurnText);
+              } catch (error) {
+                // A lost acknowledgement can leave the replacement visible in KV.
+                const committed = await kv.get<CompressedObservation>(KV.observations(sessionId), o.id).catch(() => null);
+                if (committed) {
+                  getSearchIndex().remove(o.id);
+                  vectorIndexRemove(o.id);
+                  indexObs.push(committed);
+                  await indexObservationSession(kv, o.id, sessionId).catch(() => {});
+                }
+                throw error;
+              }
             } : undefined);
           };
           // Keep at most one retained body in flight, including during a snapshot replace.

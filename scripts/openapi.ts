@@ -765,7 +765,13 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
       ...pathParams.map((name) => ({ name, in: "path", required: true, schema: { type: "string" } })),
       ...[...analysis.query]
         .sort(([a], [b]) => a.localeCompare(b))
-        .map(([name, field]) => ({ name, in: "query", required: field.required, schema: { type: queryType(field) } })),
+        .map(([name, field]) => {
+          const paging = route.functionId === "api::export" && (name === "observationLimit" || name === "observationOffset");
+          const schema = paging
+            ? { type: "integer", minimum: name === "observationLimit" ? 1 : 0, maximum: Number.MAX_SAFE_INTEGER }
+            : { type: queryType(field) };
+          return { name, in: "query", required: field.required, schema };
+        }),
     ];
 
     const statuses = new Set([...analysis.statuses].filter((status) => hasBody || status !== 415));
