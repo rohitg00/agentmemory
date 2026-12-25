@@ -537,6 +537,69 @@ describe("Lease Functions", () => {
         entry.operation === "action_update")).toHaveLength(1);
     });
 
+    it.each(["lease audit", "action write", "action audit"])("resumes completion after an interrupted %s", async (failure) => {
+      registerActionsFunction(sdk as never, kv as never);
+      const { action: dependent } = await sdk.trigger("mem::action-create", {
+        title: "Dependent action",
+        edges: [{ type: "requires", targetActionId: "act_1" }],
+      });
+      const payload = { actionId: "act_1", agentId: "agent-a", result: "done" };
+      const { lease } = await sdk.trigger("mem::lease-acquire", payload);
+      const set = kv.set;
+      const spy = vi.spyOn(kv, "set").mockImplementation(async (scope, id, row) => {
+        if ((failure === "lease audit" && (row as AuditEntry).operation === "lease_release") ||
+            (failure === "action audit" && (row as AuditEntry).operation === "action_update") ||
+            (failure === "action write" && scope === KV.actions && id === payload.actionId)) {
+          throw new Error("interrupted write");
+        }
+        return set(scope, id, row);
+      });
+      await expect(sdk.trigger("mem::lease-release", payload)).rejects.toThrow("interrupted write");
+      spy.mockRestore();
+      expect((await kv.get<Action>(KV.actions, payload.actionId))?.status).toBe("active");
+      expect((await kv.get<Lease>(KV.leases, lease.id))?.status).toBe("released");
+
+      expect(await sdk.trigger("mem::lease-release", { ...payload, leaseId: lease.id }))
+        .toEqual({ success: true, released: true });
+      expect((await kv.get<Action>(KV.actions, payload.actionId))).toMatchObject({ status: "done", result: "done" });
+      expect((await kv.get<Action>(KV.actions, dependent.id))?.status).toBe("pending");
+      expect((await kv.get<Lease>(KV.leases, lease.id))?.completionPending).toBeUndefined();
+    });
+
+    it("leaves the dependent blocked until its audit write can succeed", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const { action: dependent } = await sdk.trigger("mem::action-create", {
+        title: "Dependent action",
+        edges: [{ type: "requires", targetActionId: "act_1" }],
+      });
+      const payload = { actionId: "act_1", agentId: "agent-a", result: "done" };
+      await sdk.trigger("mem::lease-acquire", payload);
+      const set = kv.set;
+      const spy = vi.spyOn(kv, "set").mockImplementation(async (scope, id, row) => {
+        if (scope.startsWith("mem:audit:") && (row as AuditEntry).operation === "action_update" &&
+            (row as AuditEntry).targetIds.includes(dependent.id)) {
+          throw new Error("unblock audit unavailable");
+        }
+        return set(scope, id, row);
+      });
+      await expect(sdk.trigger("mem::lease-release", payload)).rejects.toThrow("unblock audit unavailable");
+      spy.mockRestore();
+      expect((await kv.get<Action>(KV.actions, dependent.id))?.status).toBe("blocked");
+      expect(await sdk.trigger("mem::lease-release", payload)).toEqual({ success: true, released: true });
+      expect((await kv.get<Action>(KV.actions, dependent.id))?.status).toBe("pending");
+      const audits = await kv.list<AuditEntry>(KV.auditMonth(auditMonthOf(new Date().toISOString())));
+      expect(audits.filter((entry) => entry.operation === "action_update" &&
+        entry.targetIds.includes(dependent.id))).toHaveLength(1);
+    });
+
+    it("rejects a structured result without consuming the lease", async () => {
+      const payload = { actionId: "act_1", agentId: "agent-a" };
+      const { lease } = await sdk.trigger("mem::lease-acquire", payload);
+      expect(await sdk.trigger("mem::lease-release", { ...payload, result: { status: "done" } }))
+        .toEqual({ success: false, error: "result must be a string" });
+      expect((await kv.get<Lease>(KV.leases, lease.id))?.status).toBe("active");
+    });
+
     it("returns error when no active lease exists for agent", async () => {
       const result = (await sdk.trigger("mem::lease-release", {
         actionId: "act_1",

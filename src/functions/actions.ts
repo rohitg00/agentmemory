@@ -314,23 +314,32 @@ export async function withReadinessLock<T>(
   }
 }
 
+export function actionRequirementMet(
+  edge: ActionEdge,
+  action?: Action | null,
+  checkpoint?: Checkpoint | null,
+  sentinel?: Sentinel | null,
+): boolean {
+  if (edge.type === "gated_by") {
+    if (checkpoint) return checkpoint.status === "passed";
+    if (sentinel) return sentinel.status === "triggered";
+  }
+  return action?.status === "done";
+}
+
 export async function actionRequirementsMet(kv: StateKV, edges: ActionEdge[]): Promise<boolean> {
   for (const edge of edges) {
     const id = edge.targetActionId;
     if (edge.type === "gated_by") {
       const checkpoint = await kv.get<Checkpoint>(KV.checkpoints, id);
-      if (checkpoint) {
-        if (checkpoint.status !== "passed") return false;
-        continue;
-      }
-      const sentinel = await kv.get<Sentinel>(KV.sentinels, id);
-      if (sentinel) {
-        if (sentinel.status !== "triggered") return false;
+      const sentinel = checkpoint ? null : await kv.get<Sentinel>(KV.sentinels, id);
+      if (checkpoint || sentinel) {
+        if (!actionRequirementMet(edge, null, checkpoint, sentinel)) return false;
         continue;
       }
     }
     const prerequisite = await kv.get<Action>(KV.actions, id);
-    if (prerequisite?.status !== "done") return false;
+    if (!actionRequirementMet(edge, prerequisite)) return false;
   }
   return true;
 }
@@ -351,15 +360,20 @@ export function unblockAction(
     }
     if (!(await actionRequirementsMet(kv, edges))) return false;
 
-    action.status = "pending";
-    action.updatedAt = new Date().toISOString();
-    await kv.set(KV.actions, action.id, action);
-    await recordAudit(kv, "action_update", functionId, [action.id], {
-      action: "unblock",
-      previousStatus: "blocked",
-      newStatus: "pending",
-      ...details,
+    await kv.set<Action>(KV.actions, action.id, {
+      ...action, status: "pending", updatedAt: new Date().toISOString(),
     });
+    try {
+      await recordAudit(kv, "action_update", functionId, [action.id], {
+        action: "unblock",
+        previousStatus: "blocked",
+        newStatus: "pending",
+        ...details,
+      });
+    } catch (error) {
+      await kv.set(KV.actions, action.id, action);
+      throw error;
+    }
     return true;
   }, completedActionId);
 }

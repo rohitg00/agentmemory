@@ -21,6 +21,28 @@ function scheduleLeaseCompletion(kv: StateKV, lock: string, lease: Lease): void 
   });
 }
 
+async function saveReleasedAction(kv: StateKV, action: Action, lease: Lease, result?: string): Promise<void> {
+  const { agentId, actionId } = lease;
+  const after: Action = {
+    ...action,
+    status: result ? "done" : "pending",
+    ...(result ? { result } : {}),
+    assignedTo: undefined,
+    updatedAt: new Date().toISOString(),
+  };
+  await kv.set(KV.actions, action.id, after);
+  try {
+    await recordAudit(kv, "action_update", "mem::lease-release", [actionId], {
+      before: action,
+      after,
+      agentId,
+    });
+  } catch (error) {
+    if (lease.completionPending) await kv.set(KV.actions, action.id, action);
+    throw error;
+  }
+}
+
 export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::lease-acquire", 
     async (data: { actionId: string; agentId: string; ttlMs?: number }) => {
@@ -114,12 +136,17 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
       if (data.leaseId !== undefined && (typeof data.leaseId !== "string" || !data.leaseId)) {
         return { success: false, error: "leaseId must be a non-empty string" };
       }
+      if (data.result !== undefined && typeof data.result !== "string") {
+        return { success: false, error: "result must be a string" };
+      }
 
       const lock = `mem:action:${data.actionId}`;
       return withKeyedLock(lock, async () => {
-        const leases = (await kv.list<Lease>(KV.leases)).filter((lease) =>
-          lease.actionId === data.actionId && lease.agentId === data.agentId &&
-          (data.leaseId === undefined || lease.id === data.leaseId),
+        const actionLeases = (await kv.list<Lease>(KV.leases)).filter((lease) =>
+          lease.actionId === data.actionId,
+        );
+        const leases = actionLeases.filter((lease) =>
+          lease.agentId === data.agentId && (data.leaseId === undefined || lease.id === data.leaseId),
         );
         const activeLease = leases.find(
           (l) =>
@@ -135,7 +162,14 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
         }
         const action = await kv.get<Action>(KV.actions, data.actionId);
         if (!activeLease) {
-          if (pendingLease && action?.status === "done") {
+          if (pendingLease && action) {
+            if (action.status === "active" && action.assignedTo === pendingLease.agentId &&
+                !actionLeases.some((lease) => lease.id !== pendingLease.id &&
+                  (lease.status === "active" || lease.acquiredAt >= pendingLease.acquiredAt))) {
+              await saveReleasedAction(kv, action, pendingLease, data.result);
+            } else if (action.status !== "done") {
+              return { success: false, error: "no active lease found for this agent" };
+            }
             scheduleLeaseCompletion(kv, lock, pendingLease);
             return { success: true, released: true };
           }
@@ -153,21 +187,7 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
         });
 
         if (assigned) {
-          const before = { ...action };
-          if (data.result) {
-            action.status = "done";
-            action.result = data.result;
-          } else {
-            action.status = "pending";
-          }
-          action.assignedTo = undefined;
-          action.updatedAt = new Date().toISOString();
-          await kv.set(KV.actions, action.id, action);
-          await recordAudit(kv, "action_update", "mem::lease-release", [action.id], {
-            before,
-            after: action,
-            agentId: data.agentId,
-          });
+          await saveReleasedAction(kv, action, activeLease, data.result);
           if (activeLease.completionPending) {
             scheduleLeaseCompletion(kv, lock, activeLease);
           }

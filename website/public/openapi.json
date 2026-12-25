@@ -5636,8 +5636,13 @@
                 "properties": {
                   "actionId": {},
                   "agentId": {},
-                  "leaseId": {},
-                  "result": {}
+                  "leaseId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "result": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "actionId",
