@@ -385,3 +385,36 @@ it("R1 requires a full-history peer before exporting long global evidence", asyn
   vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
   await expect(fixture().call("mem::mesh-receive", result.body)).rejects.toThrow(/provenance/i);
 });
+
+it.each(["global", "project"])("R2 skips protected %s duplicates while importing a new bounded row", async scope => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", scope);
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { kv, call } = fixture();
+  const project = scope === "project" ? "p" : undefined;
+  const ids = Array.from({ length: 129 }, (_, i) => String(i));
+  await persistGraphRecords(kv, [{ ...node(project), sourceObservationIds: ids }], []);
+  const part = await projectGraph(kv, project);
+  const original = await part.get(KV.graphNodes, "same");
+  const exportData = await call("mem::export", {}) as ExportData;
+  exportData.graphNodes!.push({ ...node(project), id: "fresh", name: "fresh" });
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  expect(await call("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: true });
+  expect(await part.get(KV.graphNodes, "same")).toEqual(original);
+  expect(await part.get(KV.graphNodes, "fresh")).toMatchObject({ name: "fresh" });
+  exportData.graphNodes!.push({ ...node(project), id: "long", sourceObservationIds: ids });
+  expect(await call("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: false });
+  expect(await part.get(KV.graphNodes, "long")).toBeNull();
+});
+
+it("R2 accepts an inline duplicate on skip without overwriting its full history", async () => {
+  const { kv, call } = fixture();
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  await persistGraphRecords(kv, [{ ...node(), sourceObservationIds: ["old"] }], []);
+  const original = await kv.get(KV.graphNodes, "same");
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  const exportData = await call("mem::export", {}) as ExportData;
+  exportData.graphNodes = [node(), { ...node(), id: "fresh", name: "fresh" }];
+  expect(await call("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: true });
+  expect(await kv.get(KV.graphNodes, "same")).toEqual(original);
+  expect(await kv.get(KV.graphNodes, "fresh")).toMatchObject({ name: "fresh" });
+});

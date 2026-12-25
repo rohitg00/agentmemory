@@ -482,7 +482,7 @@ async function preflightMeshGraph(kv: StateKV, data: MeshSyncPayload, scopes: st
   if (Array.isArray(nodes) && Array.isArray(edges) && !nodes.length && !edges.length) return;
   // Legacy peers sent unbounded arrays to bounded receivers. New peers
   // mark transfers that require lossless ingestion before the checkpoint.
-  await validateGraphImport(kv, nodes, edges, data.graphScope, false, data.graphProvenance === "all");
+  await validateGraphImport(kv, nodes, edges, { mode: "lww", graphScope: data.graphScope, preserveHistory: data.graphProvenance === "all" });
   if (partitionedGraph() && nodes.some(n => !Number.isFinite(Date.parse(n.updatedAt || n.createdAt)))) {
     throw Error("Invalid project endpoint timestamp");
   }

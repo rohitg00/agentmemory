@@ -550,8 +550,9 @@ export function registerSnapshotFunction(
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
         // Schema-less snapshots predate full provenance and used bounded ingestion.
-        await validateGraphImport(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], archive.graphScope,
-          false, archive.schemaVersion !== undefined);
+        await validateGraphImport(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], {
+          graphScope: archive.graphScope, preserveHistory: archive.schemaVersion !== undefined,
+        });
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};

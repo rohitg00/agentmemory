@@ -511,12 +511,17 @@ export function createImporter(
           error: `Too many total observations (max ${MAX_TOTAL_OBSERVATIONS})`,
         };
       }
+      const graphOptions = {
+        mode: strategy === "skip" ? "skip" : "merge",
+        graphScope: importData.graphScope,
+        replace: strategy === "replace",
+        preserveHistory: !!snapshot || importData.graphProvenance === "all",
+      } as const;
       try {
         if (strategy === "replace" && ((projectScoped() && (!snapshot || importData.graphScope !== "project")) || await protectedSources(kv) && !allSources())) {
           return { success: false, error: "Global replace cannot shrink protected graph provenance" };
         }
-        await validateGraphImport(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], importData.graphScope,
-          strategy === "replace", !!snapshot || importData.graphProvenance === "all");
+        await validateGraphImport(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], graphOptions);
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
@@ -827,11 +832,7 @@ export function createImporter(
         );
 
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
-          const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
-            mode: strategy === "skip" ? "skip" : "merge",
-            graphScope: importData.graphScope,
-            replace: strategy === "replace",
-          });
+          const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], graphOptions);
           stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
         }
         if (importData.semanticMemories) {

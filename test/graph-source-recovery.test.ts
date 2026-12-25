@@ -441,3 +441,36 @@ it("returns inline evidence after paging through a full posting of edges", async
   const next = await graph.createQuery().expandFromChunks(["obs_1"], 1, 10, "all", cursor);
   expect(next.map(hit => hit.obsId)).toContain("obs_2");
 });
+
+it("R2 publishes a complete tree when a legacy chain has the same source IDs", async () => {
+  const { kv } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  const ids = seq(129);
+  const address = digest(["", "node", "n"]);
+  const generation = digest(ids);
+  const last = { ids: ids.slice(128), next: "" };
+  const first = { ids: ids.slice(0, 128), next: digest(last) };
+  await kv.set(KV.graphSources, [address, generation, 0].join(":"), first);
+  await kv.set(KV.graphSources, [address, generation, 1].join(":"), last);
+  const legacy = { ...node([]), sourceRef: { address, generation, total: ids.length, pages: 2, hash: digest(first) } };
+  await kv.set(KV.graphNodes, "n", legacy);
+  await persistGraphRecords(kv, [node(ids)], []);
+  const restored = (await kv.get<GraphNode>(KV.graphNodes, "n"))!;
+  expect(restored.sourceRef?.tree).toBe(true);
+  expect((await expandSources(kv, restored)).sourceObservationIds).toEqual(ids);
+  expect((await expandSources(kv, legacy)).sourceObservationIds).toEqual(ids);
+});
+
+it("R2 re-observing older IDs does not rewrite sealed provenance leaves", async () => {
+  const { persistGraphDelta } = await import("../src/functions/graph.js");
+  const { kv, store } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await persistGraphRecords(kv, [node(seq(1025))], []);
+  for (let i = 1; i <= 5; i++) {
+    await persistGraphDelta(kv, [node(["obs_" + i, "new_" + i])], []);
+  }
+  const leaves = [...store.get(KV.graphSources)!.keys()].filter(key => key.startsWith("leaf:"));
+  expect(leaves.length).toBe(8 + 1 + 5);
+  const row = (await kv.get<GraphNode>(KV.graphNodes, "n"))!;
+  expect((await expandSources(kv, row)).sourceObservationIds).toHaveLength(1030);
+});

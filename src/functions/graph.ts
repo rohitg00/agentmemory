@@ -259,11 +259,16 @@ export const MAX_GRAPH_SOURCE_OBSERVATIONS = 32;
 
 export function boundSources(existing: string[], incoming: string[]): string[] {
   const merged = new Set(existing);
+  // Full history is append-only. Reordering old IDs shifts every sealed page.
+  if (allSources()) {
+    for (const id of incoming) merged.add(id);
+    return [...merged];
+  }
   for (const id of incoming) {
     merged.delete(id);
     merged.add(id);
   }
-  return allSources() ? [...merged] : [...merged].slice(-MAX_GRAPH_SOURCE_OBSERVATIONS);
+  return [...merged].slice(-MAX_GRAPH_SOURCE_OBSERVATIONS);
 }
 
 export function boundRecordSources<R extends object>(record: R): R {

@@ -178,7 +178,11 @@ export async function planSources<T extends Row>(
     // attempt can be replaced only against that same predecessor.
     await kv.set(KV.graphSources, "mode", "all");
     if (pending?.input !== intent.input) await kv.set(KV.graphSources, key, intent);
-    if (prior?.sourceRef?.generation !== ref.generation || prior.sourceRef.address !== ref.address) {
+    // The logical generation identifies the IDs, not their physical layout.
+    // Converting an unchanged legacy chain must still publish the tree.
+    const priorRef = prior?.sourceRef;
+    if (!priorRef || priorRef.generation !== ref.generation || priorRef.address !== ref.address ||
+        priorRef.tree !== ref.tree || priorRef.hash !== ref.hash || priorRef.pages !== ref.pages) {
       for (const [name, page] of blocks) {
         if ((ref.tree || pending) && digest(await kv.get(KV.graphSources, name)) === digest(page)) continue;
         await kv.set(KV.graphSources, name, page);

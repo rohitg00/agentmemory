@@ -162,3 +162,26 @@ it("R1 emits changes only from the current project generation", async () => {
     expect(listener).toHaveBeenCalledTimes(1);
   } finally { setGraphGenerationListener(null); }
 });
+
+it.each(["delta", "merge", "delayed merge"])("R2 replicates reinforced project edge evidence after %s", async source => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { meshGraphDelta } = await import("../src/state/graph-project.js");
+  const { kv } = createGraphIndexState();
+  const peer = createGraphIndexState().kv;
+  for (const target of [kv, peer]) await persistGraphRecords(target, [node("p"), node("p", "m")], [edge("p")]);
+  const reinforcement = { ...edge("p"), sourceObservationIds: ["new"],
+    ...(source === "delayed merge" ? { updatedAt: "2026-01-02" } : {}) };
+  if (source === "delta") await persistGraphDelta(kv, [], [reinforcement]);
+  else await persistGraphRecords(kv, [], [reinforcement], { mode: "merge" });
+  const delta = await meshGraphDelta(kv, Date.parse("2026-02-01"), true, true);
+  expect(delta.graphEdges).toHaveLength(1);
+  if (source !== "delta") {
+    await persistGraphRecords(kv, [], [reinforcement], { mode: "merge" });
+    const repeated = await meshGraphDelta(kv, Date.parse(delta.graphEdges[0]!.updatedAt!), true, true);
+    expect(repeated.graphEdges).toEqual([]);
+  }
+  await persistGraphRecords(peer, delta.graphNodes, delta.graphEdges, { mode: "lww", graphScope: "project" });
+  const page = await queryGraphIndex(peer, { project: "p", sourceKind: "edge", sourceId: "e" });
+  expect(page.sourceIds).toEqual(["p", "new"]);
+});
