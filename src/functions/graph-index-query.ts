@@ -310,6 +310,10 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
           const indexed = await boundedOwners(reader, data.sourceId, cursor, full);
           if (indexed.partial && !indexed.sourceOwners) return retry;
           result = { ...indexed, sourceOwners: [...(paged?.sourceOwners ?? []), ...(indexed.sourceOwners ?? [])] };
+          if (reader.status.incompleteRecords > 0) {
+            result.partial = true;
+            result.warning = "Graph index coverage is partial. Inline source owners may be missing.";
+          }
           if (full && indexed.sourceCursor) result.sourceCursor = "inline:" + indexed.sourceCursor;
         } catch (error) {
           if (error instanceof Error && /cursor/i.test(error.message)) throw error;
@@ -336,6 +340,9 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
   });
   try {
     const budget = { maxReads: 2048, maxBytes: 4 * 1024 * 1024 };
+    if (projectScoped() && !await isRegisteredPartition(state, data.project!)) {
+      return { nodes: [], edges: [], depth: 0, totalNodes: 0, totalEdges: 0, limit, offset };
+    }
     let reader = await createGraphIndexReader(state, budget);
     if (!reader) return empty("Graph index is unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.");
     const query = data.query ? normalizeGraphIndexText(data.query) : "";

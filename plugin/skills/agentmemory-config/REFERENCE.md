@@ -206,6 +206,7 @@ Commands:
                      --session <id> or --project <name> selects the scope.
                      --agent-id <id> narrows it; --limit <N> bounds the batch.
                      --retry explicitly retries compression; --json for machine output.
+  --project <name>  Select the graph partition for status and doctor.
   graph-index       Inspect bounded graph index status. --json for machine output.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.

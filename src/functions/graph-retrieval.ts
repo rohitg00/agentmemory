@@ -70,6 +70,7 @@ export class GraphQuery {
   private states = 0;
   private edges = 0;
   private examinedEvidence = 0;
+  private failedEvidence = new Set<string>();
   private diagnostic: GraphQueryDiagnostic = { status: "idle", truncated: false };
 
   constructor(
@@ -157,7 +158,10 @@ export class GraphQuery {
       const observation = memoryToObservation(memory);
       if (this.authorize && !await this.authorize(memory, observation.sessionId, read)) return null;
       return { observation, layer: "memory" as const };
-    })().catch(() => null);
+    })().catch(() => {
+      this.failedEvidence.add(id);
+      return null;
+    });
     this.evidence.set(id, pending);
     return pending;
   }
@@ -281,8 +285,12 @@ export class GraphQuery {
       for (const [i, id] of ids.entries()) {
         const cursor = positions[i];
         if (cursor === null) continue;
+        if (!await this.source(reader, id)) {
+          if (this.failedEvidence.has(id) || reader.exhausted) { partial = true; this.truncated(); }
+          else positions[i] = null;
+          continue;
+        }
         positions[i] = null;
-        if (!await this.source(reader, id)) continue;
         const page = await reader.posting("observation", id, { limit: MAX_START_NODES });
         if (page.cursor) this.truncated();
         let owners = page.ids;
@@ -302,7 +310,19 @@ export class GraphQuery {
           if (extra.partial || extra.sourceCursor) this.truncated();
           const related = extra.sourceOwners?.filter(owner => owner.kind === "node").map(owner => owner.id) ?? [];
           for (const nodeId of related) verified.add(nodeId);
-          owners = cursor || extra.sourceCursor ? related : [...new Set([...related, ...owners])];
+          // Include pre-cutover inline nodes once the last immutable page
+          // has been read, including when all paged owners are edges.
+          if (extra.sourceCursor) owners = related;
+          else if (!cursor) owners = [...new Set([...related, ...owners])];
+          else {
+            const inline: string[] = [];
+            for (const candidate of owners) {
+              if (verified.has(candidate)) continue;
+              const raw = await reader.read<GraphNode>(KV.graphNodes, candidate);
+              if (raw && !raw.sourceRef && raw.sourceObservationIds.includes(id)) inline.push(candidate);
+            }
+            owners = [...related, ...inline];
+          }
         }
         for (const nodeId of owners) {
           const node = await reader.getNode(nodeId);

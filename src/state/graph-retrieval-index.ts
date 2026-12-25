@@ -11,7 +11,6 @@ export const GRAPH_INDEX_MAX_ID_BYTES = 1024;
 export const GRAPH_INDEX_MAX_RECORD_BYTES = 32 * 1024;
 const MAX_CONTROL_BYTES = 8 * 1024;
 const MAX_PROJECTION_BYTES = 16 * 1024;
-const MAX_JOURNAL_BYTES = journalLimit;
 const MAX_POSTINGS = 192;
 const CONTROL_KEY = "current";
 export type GraphIndexRecordKind = "node" | "edge" | "history";
@@ -237,7 +236,7 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   if (before) validateRecord(before, control.schema);
   // One lookahead ID signals overflow without extending the 512-ID scan.
   const row = input as GraphNode | GraphEdge | null;
-  const projection = row?.sourceRef ? await expandSources(kv, row, 513) : input;
+  const projection = row?.sourceRef ? await expandSources(kv, row, 513, true) : input;
   const after = project(control.schema, kind, id, projection);
   const stored = storedRecord(control, after);
   if (stored) validateRecord(stored, control.schema);
@@ -312,13 +311,13 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   }
   validateControl(next);
   const journal: IndexJournal = { schema: 1, buildId: control.buildId, revision: control.revision, writes: [...writes].map(([key, value]) => ({ key, value })), next };
-  if (bytes(journal) > MAX_JOURNAL_BYTES) throw new GraphIndexError("Graph retrieval index journal exceeds payload budget");
+  if (bytes(journal) > journalLimit) throw new GraphIndexError("Graph retrieval index journal exceeds payload budget");
   return journal;
 }
 
 async function applyJournal(kv: StateKV, control: GraphRetrievalIndexControl, journal: IndexJournal): Promise<void> {
   if (journal.schema !== 1 || journal.buildId !== control.buildId || journal.revision !== control.revision ||
-      !Array.isArray(journal.writes) || journal.writes.length > 2048 || bytes(journal) > MAX_JOURNAL_BYTES || journal.next.buildId !== control.buildId ||
+      !Array.isArray(journal.writes) || journal.writes.length > 2048 || bytes(journal) > journalLimit || journal.next.buildId !== control.buildId ||
       journal.next.revision !== control.revision + 1 || journal.next.pending) throw new GraphIndexError("Invalid graph retrieval recovery journal");
   validateControl(journal.next);
   for (const write of journal.writes) {

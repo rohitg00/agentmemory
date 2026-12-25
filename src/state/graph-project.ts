@@ -4,7 +4,7 @@ import type { StateKV } from "./kv.js";
 import { getGraphScope } from "../config.js";
 import { KV } from "./schema.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
-import { getGraphIndexStatus, initializeGraphIndex } from "./graph-retrieval-index.js";
+import { getGraphIndexStatus, initializeGraphIndex, recoverGraphIndex } from "./graph-retrieval-index.js";
 import { digest, expandSources, exportGraphSources, protectedSources } from "./graph-provenance.js";
 
 export const projectScoped = () => getGraphScope() === "project";
@@ -25,7 +25,10 @@ export async function projectGraph(state: StateKV, project?: string): Promise<St
     if (!current.startsWith("project-" + digest(prefix) + "-")) throw Error("Mixed graph projects");
     return state;
   }
-  return pinGraphStateGeneration(state, "project-" + digest(prefix) + "-" + (current ?? "legacy"));
+  const partition = pinGraphStateGeneration(state, "project-" + digest(prefix) + "-" + (current ?? "legacy"));
+  const status = await getGraphIndexStatus(partition);
+  if (status?.pending || status?.batchPending) await recoverGraphIndex(partition, { allowSnapshotRecovery: true });
+  return partition;
 }
 
 export async function validateProject(state: StateKV, nodes: GraphNode[], edges: GraphEdge[], replace = false): Promise<StateKV> {
@@ -130,7 +133,7 @@ export async function collectGraphRows<T>(
 export async function meshGraphDelta(state: StateKV, since: number, nodes: boolean, edges: boolean) {
   const kv = await pinGraphState(state);
   const graphEdges = edges ? await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
-    rows => rows.filter(edge => Date.parse(edge.createdAt) > since))) : [];
+    rows => rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since))) : [];
   const endpoints = new Set<string>();
   if (projectScoped() && nodes) {
     for (const edge of graphEdges) {

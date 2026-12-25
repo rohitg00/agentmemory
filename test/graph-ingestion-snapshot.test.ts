@@ -102,6 +102,19 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("R1 encodes partitioned graphs so a flat merge reader refuses before writing", async () => {
+    const r = await setup();
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("same"), project: "p" }, { ...node("same"), project: "q" }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const raw = JSON.parse(r.git("show", snapshot.commitHash + ":state.json"));
+      const { validateGraphRecords } = await import("../src/state/graph-ingestion.js");
+      expect(() => validateGraphRecords(raw.graphNodes ?? [], raw.graphEdges ?? [])).toThrow(/arrays/);
+      expect((await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).success).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("merges a pre-cutover snapshot into global scope alongside the same project id", async () => {
     const r = await setup();
     try {

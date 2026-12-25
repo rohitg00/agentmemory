@@ -50,7 +50,10 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
         return { success: false, error: "superseded memory not found" };
       }
 
-      if (projectScoped() && superseded.project) kv = await projectGraph(kv, superseded.project);
+      if (projectScoped() && !superseded.project) {
+        return { success: false, graphDeferred: true, retryable: false, graphReason: "Graph project is required" };
+      }
+      if (projectScoped()) kv = await projectGraph(kv, superseded.project);
       let flaggedNodes = 0;
       let flaggedEdges = 0;
       let flaggedMemories = 0;
@@ -115,20 +118,15 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                 }
                 const samePosting = resume?.observation === i && resume.build === reader.status.buildId;
                 if (full && (!samePosting || resume?.cursor)) {
-                  let cursor: string | undefined = samePosting ? resume?.cursor : undefined;
-                  do {
-                    const owners = await querySourcePage(kv, {
-                      sourceKind: "observation", sourceId: observationId, sourceCursor: cursor,
-                    }, reader.status.buildId, Infinity, 64 - candidates.size);
-                    for (const owner of owners.sourceOwners ?? []) {
-                      candidates.set(owner.kind + ":" + owner.id, owner);
-                      if (candidates.size >= 64) break;
-                    }
-                    if (owners.partial) { graphDeferred = true; graphReason = "Retry incomplete source discovery."; break; }
-                    cursor = owners.sourceCursor;
-                  } while (cursor && candidates.size < 64);
+                  // Bound visits independently of the number of live owners.
+                  const owners = await querySourcePage(kv, {
+                    sourceKind: "observation", sourceId: observationId, sourceCursor: samePosting ? resume?.cursor : undefined,
+                  }, reader.status.buildId, Infinity, 64 - candidates.size);
+                  for (const owner of owners.sourceOwners ?? []) candidates.set(owner.kind + ":" + owner.id, owner);
+                  if (owners.partial) { graphDeferred = true; graphReason = "Retry incomplete source discovery."; break; }
+                  const cursor = owners.sourceCursor;
                   nextResume = { observation: i, build: reader.status.buildId, cursor };
-                  if (graphDeferred || candidates.size >= 64) { graphTruncated = true; nextOffset = i; break; }
+                  if (cursor || candidates.size >= 64) { graphTruncated = true; nextOffset = i; break; }
                 }
                 if (full) nextResume = { observation: i, build: reader.status.buildId };
                 const limit = Math.max(1, Math.floor((64 - candidates.size) / 2));
@@ -162,10 +160,11 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                   });
                 }
                 offset = nextOffset;
+                const advanced = !!nextResume?.cursor && nextResume.cursor !== resume?.cursor;
                 resume = nextResume;
                 const incomplete = reader.status.incompleteRecords > 0;
                 continueBatches = graphTruncated && !graphReason &&
-                  (offset > previousOffset || flaggedNodes + flaggedEdges > priorCount);
+                  (advanced || offset > previousOffset || flaggedNodes + flaggedEdges > priorCount);
                 graphDeferred ||= graphTruncated || offset < sourceIds.length || incomplete;
                 if (incomplete) graphReason = "Graph index coverage is partial. Repair oversized records and retry cascade-update.";
                 else if (graphDeferred && !graphReason) graphReason = "Bounded cascade batch completed; retry cascade-update to continue saved progress.";

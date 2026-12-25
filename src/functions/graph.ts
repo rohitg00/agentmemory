@@ -291,6 +291,7 @@ function mergeNode(
 function mergeEdge(existing: GraphEdge, incoming: GraphEdge): GraphEdge {
   return {
     ...existing,
+    updatedAt: new Date().toISOString(),
     sourceObservationIds: boundSources(
       existing.sourceObservationIds ?? [],
       incoming.sourceObservationIds ?? [],

@@ -7476,6 +7476,14 @@
             }
           },
           {
+            "name": "provenance",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "since",
             "in": "query",
             "required": false,
@@ -7725,6 +7733,7 @@
                     "type": "array",
                     "items": {}
                   },
+                  "graphProvenance": {},
                   "graphScope": {},
                   "memories": {},
                   "procedural": {},

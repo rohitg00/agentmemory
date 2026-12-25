@@ -254,6 +254,7 @@ Commands:
                      --session <id> or --project <name> selects the scope.
                      --agent-id <id> narrows it; --limit <N> bounds the batch.
                      --retry explicitly retries compression; --json for machine output.
+  --project <name>  Select the graph partition for status and doctor.
   graph-index       Inspect bounded graph index status. --json for machine output.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
@@ -1965,6 +1966,12 @@ function exitWithComposeFailure(state: ComposeEngineState, failure: string, unav
   process.exit(1);
 }
 
+function graphStatsPath(): string {
+  const flag = args.indexOf("--project");
+  const project = flag >= 0 ? args[flag + 1] : undefined;
+  return project ? "graph/stats?project=" + encodeURIComponent(project) : "graph/stats";
+}
+
 async function runStatus() {
   const base = getBaseUrl();
   p.intro("agentmemory status");
@@ -2005,7 +2012,7 @@ async function runStatus() {
     const [healthRes, sessionsRes, graphRes, memoriesRes, flagsRes, followupRes] = await Promise.all([
       apiFetch<any>(base, "health"),
       apiFetch<any>(base, "sessions"),
-      apiFetch<any>(base, "graph/stats"),
+      apiFetch<any>(base, graphStatsPath()),
       apiFetch<any>(base, "memories?count=true"),
       apiFetch<any>(base, "config/flags"),
       apiFetch<any>(base, "diagnostics/followup"),
@@ -2404,7 +2411,7 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
   const [health, flags, graph] = await Promise.all([
     apiFetch<any>(base, "health", 3000),
     apiFetch<any>(base, "config/flags", 3000),
-    apiFetch<any>(base, "graph/stats", 3000),
+    apiFetch<any>(base, graphStatsPath(), 3000),
   ]);
 
   const healthy = health?.status === "healthy";

@@ -1,4 +1,5 @@
 import { pinGraphState } from "../state/graph-generation.js";
+import { allSources } from "../state/graph-provenance.js";
 import { meshGraphDelta, projectScoped as partitionedGraph } from "../state/graph-project.js";
 import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
@@ -78,6 +79,7 @@ interface MeshSyncPayload {
   procedural?: ProceduralMemory[];
   relations?: MemoryRelation[];
   graphScope?: "project";
+  graphProvenance?: "all";
   graphNodes?: GraphNode[];
   graphEdges?: GraphEdge[];
 }
@@ -243,12 +245,15 @@ export function registerMeshFunction(
           if (direction === "push" || direction === "both") {
             const pushData = await collectSyncData(kv, scopes, peer.lastSyncAt, peer.syncFilter);
             try {
-              if (pushData.graphScope === "project") {
+              const needsFull = pushData.graphProvenance === "all";
+              if (pushData.graphScope === "project" || needsFull) {
                 const probe = await fetch(`${peer.url}/agentmemory/mesh/export?capabilities=1&limit=1`, {
                   headers: { Authorization: `Bearer ${meshAuthToken}` },
                   signal: AbortSignal.timeout(30000), redirect: "error",
                 });
-                if (!probe.ok || (await probe.json() as { graphProtocol?: string }).graphProtocol !== "project-v1") {
+                const capabilities = probe.ok ? await probe.json() as { graphProtocol?: string; provenance?: string } : {};
+                if (needsFull && capabilities.provenance !== "all") throw Error("Peer cannot retain full graph provenance");
+                if (pushData.graphScope === "project" && capabilities.graphProtocol !== "project-v1") {
                   throw Error("Peer does not support project graph sync. Upgrade and enable project scope before retrying.");
                 }
               }
@@ -281,7 +286,7 @@ export function registerMeshFunction(
               let pages = 0;
               for (;;) {
                 const response = await fetch(
-                  `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}${partitionedGraph() ? "&graphProtocol=project-v1" : ""}&limit=${MESH_PULL_PAGE_LIMIT}&collections=${encodeURIComponent(scopes.join(","))}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+                  `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}${partitionedGraph() ? "&graphProtocol=project-v1" : ""}${allSources() ? "&provenance=all" : ""}&limit=${MESH_PULL_PAGE_LIMIT}&collections=${encodeURIComponent(scopes.join(","))}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
                   {
                     headers: {
                       Authorization: `Bearer ${meshAuthToken}`,
@@ -462,6 +467,7 @@ async function collectSyncData(
   const nodes = scopes.includes("graph:nodes"), edges = scopes.includes("graph:edges");
   if (!projectScoped && (nodes || edges)) {
     const delta = await meshGraphDelta(kv, sinceTime, nodes, edges);
+    if ([...delta.graphNodes, ...delta.graphEdges].some(row => row.sourceObservationIds?.length > 32)) result.graphProvenance = "all";
     if (nodes) result.graphNodes = delta.graphNodes;
     if (edges) result.graphEdges = delta.graphEdges;
     if (partitionedGraph() && (delta.graphNodes.length || delta.graphEdges.length)) result.graphScope = "project";
@@ -473,9 +479,12 @@ async function collectSyncData(
 async function preflightMeshGraph(kv: StateKV, data: MeshSyncPayload, scopes: string[]) {
   const nodes = scopes.includes("graph:nodes") ? data.graphNodes ?? [] : [];
   const edges = scopes.includes("graph:edges") ? data.graphEdges ?? [] : [];
-  if (!nodes.length && !edges.length) return;
-  if (data.graphScope || partitionedGraph()) {
-    await validateGraphImport(kv, nodes, edges, data.graphScope);
+  if (Array.isArray(nodes) && Array.isArray(edges) && !nodes.length && !edges.length) return;
+  // Legacy peers sent unbounded arrays to bounded receivers. New peers
+  // mark transfers that require lossless ingestion before the checkpoint.
+  await validateGraphImport(kv, nodes, edges, data.graphScope, false, data.graphProvenance === "all");
+  if (partitionedGraph() && nodes.some(n => !Number.isFinite(Date.parse(n.updatedAt || n.createdAt)))) {
+    throw Error("Invalid project endpoint timestamp");
   }
 }
 

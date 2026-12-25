@@ -55,7 +55,7 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
-import { graphInputError } from "../state/graph-provenance.js";
+import { allSources, graphInputError } from "../state/graph-provenance.js";
 import { archiveGraphKey, meshGraphDelta, projectScoped } from "../state/graph-project.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
@@ -2423,7 +2423,7 @@ export function registerApiTriggers(
     async (req: HttpRequest<IndexedGraphQuery>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const inputError = graphInputError({ ...req.body });
+      const inputError = graphInputError({ ...req.body }) ?? (projectScoped() && !req.body?.project ? "Graph project is required" : undefined);
       if (inputError) return { status_code: 400, body: { error: inputError } };
       // Whitelist payload fields explicitly; AGENTS.md security rule:
       // REST endpoints never pass raw req.body through to sdk.trigger.
@@ -2465,6 +2465,9 @@ export function registerApiTriggers(
       if (authErr) return authErr;
       try {
         const project = req.query_params?.["project"];
+        if (Array.isArray(project) || graphInputError({ project }) || (projectScoped() && !project)) {
+          return { status_code: 400, body: { error: "Invalid or missing graph project" } };
+        }
         const result = await sdk.trigger({ function_id: "mem::graph-stats", payload: typeof project === "string" ? { project } : {} });
         return { status_code: 200, body: result };
       } catch (err) {
@@ -2559,7 +2562,7 @@ export function registerApiTriggers(
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const inputError = graphInputError({ project: body.project });
+      const inputError = graphInputError({ project: body.project }) ?? (projectScoped() && !body.project ? "Graph project is required" : undefined);
       if (inputError) return { status_code: 400, body: { error: inputError } };
       const { scope, offset, limit } = body;
       if (scope !== undefined && !COMPACT_SCOPES.includes(scope as GraphCompactScope)) {
@@ -3917,9 +3920,10 @@ export function registerApiTriggers(
       const selected = requested?.split(",");
       const include = (name: string) => !selected || selected.includes(name);
       if (req.query_params?.["capabilities"] === "1") {
-        return { status_code: 200, body: { graphProtocol: projectScoped() ? "project-v1" : "global" } };
+        return { status_code: 200, body: { graphProtocol: projectScoped() ? "project-v1" : "global", provenance: allSources() ? "all" : "bounded" } };
       }
       let scopedGraph = false;
+      let needsFull = false;
       const sinceTime = since ? new Date(since).getTime() : 0;
       const df = <T>(items: T[], field: "updatedAt" | "createdAt") =>
         items.filter((i) => new Date((i as Record<string, unknown>)[field] as string).getTime() > sinceTime);
@@ -3940,6 +3944,7 @@ export function registerApiTriggers(
         const relations = await collectAll<import("../types.js").MemoryRelation>(kv, KV.relations);
         const { graphNodes, graphEdges } = await meshGraphDelta(graphState, sinceTime, include("graph:nodes"), include("graph:edges"));
         scopedGraph = projectScoped() && graphNodes.length + graphEdges.length > 0;
+        needsFull = [...graphNodes, ...graphEdges].some(row => row.sourceObservationIds?.length > 32);
         collections.push(
           ["semantic", df(semantic, "updatedAt")],
           ["procedural", df(procedural, "updatedAt")],
@@ -3947,6 +3952,9 @@ export function registerApiTriggers(
           ["graphNodes", graphNodes],
           ["graphEdges", graphEdges],
         );
+      }
+      if (needsFull && req.query_params?.["provenance"] !== "all") {
+        return { status_code: 409, body: { error: "Full graph provenance requires an all-mode receiver." } };
       }
       if (scopedGraph && req.query_params?.["graphProtocol"] !== "project-v1") {
         return { status_code: 409, body: { error: "Project graph sync requires a project-v1 receiver." } };
@@ -3991,6 +3999,7 @@ export function registerApiTriggers(
       if (!paged) {
         const full: Record<string, unknown> = Object.fromEntries(collections);
         if (scopedGraph) full.graphScope = "project";
+        if (needsFull) full.graphProvenance = "all";
         const oversized = checkPayloadFrameSize(
           full,
           "use ?limit and ?cursor to page, ?since to fetch only changes after a timestamp, or ?project to scope the export",
@@ -4004,6 +4013,7 @@ export function registerApiTriggers(
       for (;;) {
         body = Object.fromEntries(collections.map(([name]) => [name, []]));
         if (scopedGraph) body.graphScope = "project";
+        if (needsFull) body.graphProvenance = "all";
         nextCursor = undefined;
         let remaining = limit;
         let ci = cursorPos ? cursorPos.c : 0;

@@ -27,6 +27,8 @@ function emptySnapshot(): GraphSnapshot {
 function valid(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
   if (!row || typeof row !== "object") return false;
   const value = row as Record<string, unknown>;
+  const ids = value.sourceObservationIds;
+  if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id))) return false;
   return typeof value.id === "string" && value.id.length > 0 && typeof value.type === "string" && value.type.length > 0 &&
     (edge ? typeof value.sourceNodeId === "string" && value.sourceNodeId.length > 0 && typeof value.targetNodeId === "string" && value.targetNodeId.length > 0
       : typeof value.name === "string" && typeof value.properties === "object" && value.properties !== null && !Array.isArray(value.properties));
@@ -44,17 +46,17 @@ type Partition = { nodes: GraphNode[]; edges: GraphEdge[] };
 // Preflight is shared by check-only, live import and snapshot restore. Never
 // infer global ownership from a missing project in an unmarked archive.
 export async function validateGraphImport(
-  kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], graphScope?: "project", replace = false,
+  kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], graphScope?: "project", replace = false, preserveHistory = true,
 ) {
   validateGraphRecords(nodes, edges);
   const scoped = projectScoped();
   if (graphScope !== undefined && (graphScope !== "project" || !scoped)) {
     throw Error("Project graph archive requires project scope");
   }
-  if (scoped && !allSources()) {
+  if (!allSources()) {
     const oversized = (row: GraphNode | GraphEdge) => !!row.sourceRef || row.sourceObservationIds?.length > 32;
-    if ((replace && (await protectedSources(kv) || await hasProtectedPartition(kv))) ||
-        (graphScope === "project" && (nodes.some(oversized) || edges.some(oversized)))) {
+    if ((replace && (await protectedSources(kv) || (scoped && await hasProtectedPartition(kv)))) ||
+        ((preserveHistory || graphScope === "project") && (nodes.some(oversized) || edges.some(oversized)))) {
       throw Error("Protected graph provenance requires AGENTMEMORY_GRAPH_PROVENANCE=all");
     }
   }
@@ -70,8 +72,15 @@ export async function validateGraphImport(
   for (const node of nodes) group(node).nodes.push(node);
   for (const edge of edges) group(edge).edges.push(edge);
   for (const [key, part] of groups) {
-    if (key) await validateProject(kv, part.nodes, part.edges, replace);
-    else for (const rows of [part.nodes, part.edges]) {
+    const target = key ? await validateProject(kv, part.nodes, part.edges, replace) : kv;
+    if (!replace && !allSources() && await protectedSources(target)) {
+      for (const [scope, rows] of [[KV.graphNodes, part.nodes], [KV.graphEdges, part.edges]] as const) {
+        for (const row of rows) {
+          if ((await target.get<GraphNode | GraphEdge>(scope, row.id))?.sourceRef) throw Error("Protected graph provenance requires AGENTMEMORY_GRAPH_PROVENANCE=all");
+        }
+      }
+    }
+    if (!key) for (const rows of [part.nodes, part.edges]) {
       const projects = new Map<string, string | undefined>();
       for (const row of rows) {
         if (projects.has(row.id) && projects.get(row.id) !== row.project) {
@@ -174,7 +183,7 @@ export async function persistGraphRecords(
         for (const item of records.slice(offset, offset + size)) {
           const count = item.edge ? "edges" : "nodes";
           const incoming = item.row;
-          const timestamp = item.edge ? incoming?.createdAt : (incoming as GraphNode)?.updatedAt || incoming?.createdAt;
+          const timestamp = incoming?.updatedAt || incoming?.createdAt;
           if (!valid(incoming, item.edge) || (mode === "lww" && (typeof timestamp !== "string" || !Number.isFinite(Date.parse(timestamp))))) {
             result[`${count}Skipped`] += 1;
             continue;
@@ -187,7 +196,7 @@ export async function persistGraphRecords(
           // A later occurrence must read the first one's published reference.
           if (allSources() && writes.has(JSON.stringify([scope, incoming.id]))) return null;
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
-          const oldTs = item.edge ? old?.createdAt : (old as GraphNode)?.updatedAt || old?.createdAt;
+          const oldTs = old?.updatedAt || old?.createdAt;
           if ((mode === "skip" && old) || (mode === "lww" && old && Date.parse(oldTs ?? "") >= Date.parse(timestamp))) {
             result[`${count}Skipped`] += 1;
             continue;
@@ -296,7 +305,7 @@ export async function persistGraphRecords(
   const persist = async () => {
     if (projectScoped()) {
       if (options.replace && options.graphScope !== "project") throw Error("Use a project merge instead of global replace");
-      const groups = await validateGraphImport(kv, nodes, edges, options.graphScope, options.replace);
+      const groups = await validateGraphImport(kv, nodes, edges, options.graphScope, options.replace, false);
       const publish = async (root: StateKV) => {
         for (const [prefix, part] of groups) {
           if (!prefix) {
@@ -312,7 +321,7 @@ export async function persistGraphRecords(
       return options.replace ? replaceGraphGeneration(kv, publish) : publish(kv);
     }
     if (options.graphScope) throw Error("Project graph archive requires project scope");
-    if (mode !== "lww") await validateGraphImport(kv, nodes, edges, options.graphScope);
+    if (mode !== "lww") await validateGraphImport(kv, nodes, edges, options.graphScope, options.replace, false);
     if (options.replace && !allSources() && await protectedSources(kv)) throw Error("Protected graph provenance");
     return options.replace
     ? replaceGraphGeneration(kv, (fresh) => run(fresh, true))

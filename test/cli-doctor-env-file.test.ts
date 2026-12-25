@@ -87,3 +87,21 @@ it("calls a feature off only when the server says so", async () => {
     server.close();
   }
 });
+
+it("passes the selected graph project to the diagnostic endpoint", async () => {
+  const paths: string[] = [];
+  const server = createServer((request, response) => {
+    paths.push(request.url!);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ status: "healthy", totalNodes: 1, flags: [] }));
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    await doctorDryRun({ AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
+      ["--dry-run", "--project", "a & b"]);
+    expect(paths).toContain("/agentmemory/graph/stats?project=a%20%26%20b");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

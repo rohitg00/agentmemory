@@ -25,7 +25,7 @@ import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
-import { collectGraphRows, projectScoped } from "../state/graph-project.js";
+import { archiveGraphKey, collectGraphRows, projectScoped } from "../state/graph-project.js";
 import { exportGraphSources } from "../state/graph-provenance.js";
 import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
@@ -39,6 +39,7 @@ import { logger } from "../logger.js";
 // memories, access logs and the graph. Version 2 adds the other exported
 // collections and KEYED_SCOPES.
 const SNAPSHOT_SCHEMA_VERSION = 2;
+const PARTITIONED_SNAPSHOT_VERSION = 3;
 // Stores that exports do not carry, kept by key. PROGRESS_SCOPES say what the model
 // has already read. A snapshot reads them before the graph and insights they stand
 // for: a record that is too old only repeats work, one that is too new would claim
@@ -330,7 +331,12 @@ export function registerSnapshotFunction(
 
         writeFileSync(
           join(snapshotDir, "state.json"),
-          JSON.stringify(archive, null, 2),
+          // Older merge readers ignore the version but require flat arrays.
+          // A tagged envelope prevents them from flattening scoped IDs.
+          JSON.stringify(archive.graphScope === "project" ? {
+            ...archive, schemaVersion: PARTITIONED_SNAPSHOT_VERSION,
+            graphNodes: { partitions: graphNodes }, graphEdges: { partitions: graphEdges },
+          } : archive, null, 2),
           "utf-8",
         );
 
@@ -412,6 +418,14 @@ export function registerSnapshotFunction(
 
   async function readArchive(commitHash: string): Promise<SnapshotArchive> {
     const archive = JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+    if (archive.schemaVersion === PARTITIONED_SNAPSHOT_VERSION) {
+      const nodes = (archive.graphNodes as unknown as { partitions?: GraphNode[] })?.partitions;
+      const edges = (archive.graphEdges as unknown as { partitions?: GraphEdge[] })?.partitions;
+      if (archive.graphScope !== "project" || !Array.isArray(nodes) || !Array.isArray(edges)) {
+        throw Error("Invalid partitioned snapshot");
+      }
+      return { ...archive, schemaVersion: SNAPSHOT_SCHEMA_VERSION, graphNodes: nodes, graphEdges: edges };
+    }
     // Both restore modes must keep pre-cutover rows in the global namespace.
     if (!projectScoped() || archive.graphScope !== undefined) return archive;
     return { ...archive, graphScope: "project",
@@ -446,7 +460,8 @@ export function registerSnapshotFunction(
       if (expected) {
         if (!await hasExpectedKeys(live, scope, expected)) missing.push(name);
       } else if (projectScoped() && (name === "graphNodes" || name === "graphEdges")) {
-        if ((await collectGraphRows(live, scope)).length !== (counts[name] ?? 0)) missing.push(name);
+        const keys = new Set((await collectGraphRows<GraphNode | GraphEdge>(live, scope)).map(archiveGraphKey));
+        if (archive[name]?.some(row => !keys.has(archiveGraphKey(row)))) missing.push(name);
       } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
     }
     return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
@@ -534,7 +549,9 @@ export function registerSnapshotFunction(
         if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
-        await validateGraphImport(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], archive.graphScope);
+        // Schema-less snapshots predate full provenance and used bounded ingestion.
+        await validateGraphImport(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], archive.graphScope,
+          false, archive.schemaVersion !== undefined);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};

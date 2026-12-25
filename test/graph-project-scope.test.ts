@@ -4,7 +4,7 @@ import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import { persistGraphDelta } from "../src/functions/graph.js";
 import { queryGraphIndex } from "../src/functions/graph-index-query.js";
 import { runGraphCompactOnBoot } from "../src/functions/graph-compact-boot.js";
-import { collectGraphRows } from "../src/state/graph-project.js";
+import { collectGraphRows, projectGraph } from "../src/state/graph-project.js";
 import { KV } from "../src/state/schema.js";
 import type { GraphNode, GraphEdge } from "../src/types.js";
 
@@ -118,4 +118,47 @@ it.each(["bounded", "all"])("rejects bad owner cursors for empty %s partitions",
   const { kv } = createGraphIndexState();
   await expect(queryGraphIndex(kv, { project: "empty", sourceKind: "observation",
     sourceId: "x", sourceCursor: "inline:invalid" })).rejects.toThrow(/cursor/i);
+});
+
+it("R1 previews a never-written project as empty", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = createGraphIndexState();
+  const page = await queryGraphIndex(kv, { project: "empty" });
+  expect(page.warning).toBeUndefined();
+  expect(page.totalNodes).toBe(0);
+});
+
+it("R1 recovers an interrupted project journal on access", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [node("p")], []);
+  const part = await projectGraph(kv, "p");
+  const key = "current";
+  const control = await part.get<object>(KV.graphRetrievalControl, key!);
+  await part.set(KV.graphRetrievalControl, key!, { ...control, pending: { kind: "node", id: "n" } });
+  expect((await queryGraphIndex(kv, { project: "p" })).nodes).toHaveLength(1);
+});
+
+it("R1 includes reinforced edges in incremental mesh deltas and applies them by update time", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = createGraphIndexState();
+  const { meshGraphDelta } = await import("../src/state/graph-project.js");
+  await persistGraphRecords(kv, [node("p"), node("p", "m")], [edge("p")]);
+  await persistGraphRecords(kv, [], [{ ...edge("p"), sourceObservationIds: ["new"], updatedAt: "2026-03-01" }], { mode: "lww" });
+  const delta = await meshGraphDelta(kv, Date.parse("2026-02-01"), true, true);
+  expect(delta.graphEdges[0]?.sourceObservationIds).toEqual(["new"]);
+});
+
+it("R1 emits changes only from the current project generation", async () => {
+  const { kv } = createGraphIndexState();
+  const { notifyGraphGenerationChange, setGraphGenerationListener } = await import("../src/state/graph-generation.js");
+  const current = "11111111-1111-1111-1111-111111111111";
+  await kv.set(KV.graphControl, "generation", current);
+  const listener = vi.fn();
+  setGraphGenerationListener(listener);
+  try {
+    for (const root of ["legacy", current]) await notifyGraphGenerationChange(kv,
+      KV.graphNodes + ":generation:project-" + "a".repeat(64) + "-" + root, "x");
+    expect(listener).toHaveBeenCalledTimes(1);
+  } finally { setGraphGenerationListener(null); }
 });

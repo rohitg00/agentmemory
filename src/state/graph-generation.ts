@@ -38,7 +38,7 @@ export async function notifyGraphGenerationChange(kv: StateKV, scope: string, ke
   if (afterKeyedLock("graph:viewer-events", () => notifyGraphGenerationChange(kv, scope, key), scope)) return;
   try {
     const current = await generation(kv);
-    if (kind !== "reset" && !scope.endsWith(`:generation:${current}`)) return;
+    if (kind !== "reset" && !generationMatches(scope.slice(scope.lastIndexOf(":generation:") + 12), current)) return;
     await pinned.exit(() => onGraphChange!(kind));
   } catch {
     // Viewer delivery must not turn a committed state write into a failed mutation.

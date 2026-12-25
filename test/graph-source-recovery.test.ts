@@ -367,3 +367,77 @@ it("returns verified full and inline owners across the byte budget", async () =>
   } while (sourceCursor && ids.length <= 65);
   expect(ids.sort()).toEqual([...seq(64), "full"].sort());
 });
+
+it("R1 shares immutable leaf pages as the tail grows", async () => {
+  const { kv, store } = setup();
+  for (let n = 1025; n <= 1028; n++) await persistGraphRecords(kv, [node(seq(n))], []);
+  const leaves = [...store.get(KV.graphSources)!.values()].filter(v => (v as { ids?: string[] }).ids?.length === 128);
+  expect(leaves).toHaveLength(8);
+  expect((await expandSources(kv, (await kv.get<GraphNode>(KV.graphNodes, "n"))!)).sourceObservationIds).toEqual(seq(1028));
+});
+
+it("R1 resumes inside one large owner under a strict read budget", async () => {
+  const { kv } = setup();
+  await persistGraphRecords(kv, [node(seq(2050))], []);
+  let cursor: string | undefined;
+  for (let i = 0; i < 12; i++) {
+    let reads = 0;
+    const page = await querySourcePage({ get: async <T>(scope: string, key: string) => {
+      if (++reads > 9) throw Error("budget");
+      return kv.get<T>(scope, key);
+    } }, { sourceKind: "observation", sourceId: "obs_2050", sourceCursor: cursor }, "build");
+    if (page.sourceOwners?.length) return;
+    expect(page.sourceCursor).toBeTruthy();
+    expect(page.sourceCursor).not.toBe(cursor);
+    cursor = page.sourceCursor;
+  }
+  throw Error("did not reach the final source");
+});
+
+it("R1 projects the newest evidence for details", async () => {
+  const { kv } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await persistGraphRecords(kv, [node(seq(600))], []);
+  const { createGraphIndexReader } = await import("../src/state/graph-retrieval-index.js");
+  const reader = await createGraphIndexReader(kv);
+  expect((await reader!.getNode("n"))!.sourceObservationIds.slice(0, 40)).toContain("obs_600");
+});
+
+it("R1 reports incomplete projected inline coverage", async () => {
+  const { kv } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await kv.set(KV.graphNodes, "n", node(seq(129)));
+  expect(await queryGraphIndex(kv, { sourceKind: "observation", sourceId: "obs_129" })).toMatchObject({ partial: true });
+});
+
+it("R1 keeps a failed observation in the chunk cursor", async () => {
+  const { kv, intercept } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await kv.set(KV.observations("s"), "obs_1", { id: "obs_1", sessionId: "s", title: "x" });
+  intercept(async (fn, p) => { if (fn === "state::get" && p.key === "obs_1") throw Error("busy"); });
+  const query = new GraphRetrieval(kv, undefined, () => "s").createQuery();
+  await query.expandFromChunks(["obs_1"]);
+  expect(query.diagnostics().sourceCursor).toBeTruthy();
+});
+
+it("returns inline evidence after paging through a full posting of edges", async () => {
+  const { kv } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  for (const id of ["obs_1", "obs_2"]) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
+  await persistGraphRecords(kv, [node(["obs_1"], "a"), node(["obs_2"], "b")], [{
+    id: "ab", sourceNodeId: "a", targetNodeId: "b", type: "uses", weight: 1,
+    sourceObservationIds: ["obs_2"], createdAt: "2026-01-01",
+  }]);
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  await persistGraphRecords(kv, [node([], "x"), node([], "y")], seq(129).map(id => ({
+    id, type: "uses" as const, weight: 1, createdAt: "2026-01-01",
+    sourceNodeId: "x", targetNodeId: "y", sourceObservationIds: ["obs_1"],
+  })));
+  const graph = new GraphRetrieval(kv, undefined, () => "s");
+  const first = graph.createQuery();
+  await first.expandFromChunks(["obs_1"]);
+  const cursor = first.diagnostics().sourceCursor;
+  expect(cursor).toBeTruthy();
+  const next = await graph.createQuery().expandFromChunks(["obs_1"], 1, 10, "all", cursor);
+  expect(next.map(hit => hit.obsId)).toContain("obs_2");
+});

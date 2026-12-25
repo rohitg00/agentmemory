@@ -295,3 +295,93 @@ it("never posts scoped rows or advances sync when a legacy receiver lacks projec
     expect(request).toHaveBeenLastCalledWith(expect.stringContaining("mesh/receive"), expect.objectContaining({ method: "POST" }));
   } finally { vi.unstubAllGlobals(); }
 });
+
+it("R1 never cascades unscoped memories into dormant global rows", async () => {
+  const { kv, call } = fixture();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await persistGraphRecords(kv, [{ ...node(), sourceObservationIds: ["x"] }], []);
+  await kv.set(KV.memories, "old", { id: "old", sourceObservationIds: ["x"] });
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  await call("mem::cascade-update", { supersededMemoryId: "old" });
+  expect(await kv.get(KV.graphNodes, "same")).not.toMatchObject({ stale: true });
+});
+
+it.each(["query", "compact", "stats"])("R1 rejects missing project before %s dispatch", async route => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { call, trigger } = fixture();
+  expect(await call("api::graph-" + route, { headers: {}, body: {}, query_params: {} })).toMatchObject({ status_code: 400 });
+  expect(trigger).not.toHaveBeenCalled();
+});
+
+it("R1 surfaces invalid posting cursors via MCP", async () => {
+  const { call, trigger } = fixture();
+  trigger.mockRejectedValueOnce(Error("Invalid or expired graph posting cursor"));
+  const result = await call("mcp::tools::call", { headers: {}, body: {
+    name: "memory_graph_query", arguments: { sourceKind: "observation", sourceId: "x", sourceCursor: "bad" },
+  } });
+  expect(JSON.stringify(result)).toContain("posting cursor");
+});
+
+it("R1 presents source results with continuation in the graph panel", async () => {
+  const { connections } = await import("../src/mcp/app/connections.js");
+  const page = connections.memory_graph_query({ sourceIds: ["x"], sourceOwners: [{ kind: "node", id: "n" }], sourceCursor: "abc" }, {});
+  expect(page.entries).toHaveLength(2);
+  expect(page.notice).toContain("abc");
+});
+
+it.each(["invalid", "oversized", "protected"])("R1 rejects %s provenance before importing sessions", async variant => {
+  const { kv, call } = fixture();
+  const exportData = await call("mem::export", {}) as ExportData;
+  exportData.sessions.push({ id: "new", project: "p", cwd: "/", startedAt: "2026-01-01", status: "completed", observationCount: 0 });
+  exportData.graphNodes = [node()];
+  if (variant === "protected") {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+    await persistGraphRecords(kv, [{ ...node(), sourceObservationIds: ["x"] }], []);
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  } else if (variant === "invalid") {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+    Object.assign(exportData.graphNodes[0]!, { sourceObservationIds: "obs_1" });
+  } else {
+    const source = fixture();
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+    await persistGraphRecords(source.kv, [{ ...node(), sourceObservationIds: Array.from({ length: 33 }, (_, i) => String(i)) }], []);
+    const backup = await source.call("mem::export", {}) as ExportData;
+    expect(backup.graphProvenance).toBe("all");
+    Object.assign(exportData, backup, { sessions: exportData.sessions });
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  }
+  const result = await call("mem::import", { exportData, strategy: "merge" });
+  expect(await kv.get(KV.sessions, "new")).toBeNull();
+  expect(result).toMatchObject({ success: false });
+});
+
+it("R1 refuses project edges whose incoming endpoint cannot pass LWW", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { call } = fixture();
+  await expect(call("mem::mesh-receive", { graphScope: "project", graphNodes: [{ ...node("p"), createdAt: "bad" }],
+    graphEdges: [{ id: "e", project: "p", type: "uses", sourceNodeId: "same", targetNodeId: "same", createdAt: "2026-01-02" }],
+  })).rejects.toThrow(/endpoint|timestamp/i);
+});
+
+it("R1 exports a restorable edge page with its older sibling endpoint", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv, call } = fixture();
+  await persistGraphRecords(kv, [node("p"), { ...node("p"), id: "b" }], [{
+    id: "edge", project: "p", sourceNodeId: "same", targetNodeId: "b", weight: 1,
+    type: "uses", sourceObservationIds: [], createdAt: "2026-03-01",
+  }]);
+  const exportData = await call("mem::export", { collectionLimit: 1 }) as ExportData;
+  expect(await fixture().call("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+});
+
+it("R1 requires a full-history peer before exporting long global evidence", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { kv, call } = fixture("peer");
+  await persistGraphRecords(kv, [{ ...node(), sourceObservationIds: Array.from({ length: 33 }, (_, i) => String(i)) }], []);
+  const pull = (query_params: object) => call("api::mesh-export", { headers: { authorization: "Bearer peer" }, query_params });
+  expect(await pull({})).toMatchObject({ status_code: 409 });
+  const result = await pull({ provenance: "all" }) as { body: unknown };
+  expect(result).toMatchObject({ status_code: 200, body: { graphProvenance: "all" } });
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  await expect(fixture().call("mem::mesh-receive", result.body)).rejects.toThrow(/provenance/i);
+});

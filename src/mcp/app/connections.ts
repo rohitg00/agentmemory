@@ -1,6 +1,17 @@
 import { entry, fields, page, rows, strings, text, time, type Fields, type Page, type Presenter } from "./results.js";
 
 function graph(data: Fields, input: Fields): Page {
+  if (input.sourceKind || Array.isArray(data.sourceIds) || Array.isArray(data.sourceOwners)) {
+    const entries = [
+      ...strings(data.sourceIds).map(id => entry(id, "Observation")),
+      ...rows(data.sourceOwners).map(owner => entry(text(owner.id), text(owner.kind))),
+    ];
+    return page("Graph evidence", entries, {
+      initial: "list",
+      notice: [text(data.warning) || (data.partial ? "Incomplete source lookup." : ""),
+        data.sourceCursor ? "Continue with sourceCursor " + text(data.sourceCursor) : ""].filter(Boolean).join(" "),
+    });
+  }
   const ids = new Map<string, number>();
   const entries = rows(data.nodes).flatMap(node => {
     const id = text(node.id);

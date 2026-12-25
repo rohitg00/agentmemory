@@ -24,8 +24,39 @@ export async function protectedSources(kv: StateKV): Promise<boolean> {
 
 type SourceReader = Pick<StateKV, "get">;
 
-export async function readSourcePage(kv: SourceReader, ref: GraphSourceRef, index: number, hash: string) {
-  if (!Number.isSafeInteger(index) || index < 0 || index >= ref.pages) throw new InvalidSource("Invalid source page");
+// Multi-page generations share immutable content-addressed leaves and
+// directories. Appending changes only the tail and its path to the root.
+const FANOUT = 128;
+type DirectoryCache = Map<string, string[]>;
+async function readLeaf(kv: SourceReader, ref: GraphSourceRef, index: number, cache: DirectoryCache) {
+  let hash = ref.hash;
+  let stride = 1;
+  while (stride * FANOUT < ref.pages) stride *= FANOUT;
+  while (stride >= 1) {
+    let children = cache.get(hash);
+    if (!children) {
+      const directory = await kv.get<string[]>(KV.graphSources, "directory:" + hash);
+      if (!directory) throw Error("Missing source directory");
+      if (!Array.isArray(directory) || directory.length > FANOUT || digest(directory) !== hash) throw new InvalidSource("Invalid source directory");
+      children = directory;
+      cache.set(hash, children);
+    }
+    hash = children[Math.floor(index / stride) % FANOUT]!;
+    if (!hash) throw new InvalidSource("Missing source leaf hash");
+    stride /= FANOUT;
+  }
+  const leaf = await kv.get<GraphSourcePage>(KV.graphSources, "leaf:" + hash);
+  if (!leaf) throw Error("Missing graph source page");
+  if (!Array.isArray(leaf.ids) || !leaf.ids.length || leaf.ids.length > 128 || digest(leaf) !== hash) throw new InvalidSource("Invalid source leaf");
+  return { ids: leaf.ids, next: index + 1 < ref.pages ? digest([ref.hash, index + 1]) : "" };
+}
+
+export async function readSourcePage(kv: SourceReader, ref: GraphSourceRef, index: number, hash: string, cache: DirectoryCache = new Map()) {
+  if (!Number.isSafeInteger(ref.pages) || !Number.isSafeInteger(index) || index < 0 || index >= ref.pages) throw new InvalidSource("Invalid source page");
+  if (ref.tree) {
+    if (hash !== (index ? digest([ref.hash, index]) : ref.hash)) throw new InvalidSource("Invalid graph source cursor");
+    return readLeaf(kv, ref, index, cache);
+  }
   const page = await kv.get<GraphSourcePage>(KV.graphSources, keyFor(ref, index));
   if (!page) throw Error("Missing graph source page");
   if (!Array.isArray(page.ids) || !page.ids.length || page.ids.length > 128 ||
@@ -35,16 +66,28 @@ export async function readSourcePage(kv: SourceReader, ref: GraphSourceRef, inde
 
 // Readers never follow a staging pointer. Each published reference names an
 // immutable chain, including a digest of the next page in the current page.
-export async function expandSources<T extends Row>(kv: SourceReader, row: T, limit = Infinity): Promise<T> {
+export async function expandSources<T extends Row>(kv: SourceReader, row: T, limit = Infinity, newest = false): Promise<T> {
   const { sourceRef: ref, ...rest } = row;
   if (!ref) return row;
   if (address(row) !== ref.address) throw new InvalidSource("Graph source owner mismatch");
+  if (!Number.isSafeInteger(ref.pages) || ref.pages < 0 || !Number.isSafeInteger(ref.total) || ref.total < ref.pages) {
+    throw new InvalidSource("Invalid graph source page count");
+  }
   const ids: string[] = [];
   let hash = ref.hash;
-  for (let i = 0; i < ref.pages && ids.length < limit; i++) {
-    const page = await readSourcePage(kv, ref, i, hash);
-    ids.push(...page.ids);
-    hash = page.next;
+  const cache: DirectoryCache = new Map();
+  if (newest && ref.tree) {
+    for (let i = ref.pages - 1; i >= 0 && ids.length < limit; i--) {
+      const page = await readLeaf(kv, ref, i, cache);
+      ids.push(...[...page.ids].reverse());
+    }
+  } else {
+    for (let i = 0; i < ref.pages && (newest || ids.length < limit); i++) {
+      const page = await readSourcePage(kv, ref, i, hash, cache);
+      ids.push(...page.ids);
+      hash = page.next;
+    }
+    if (newest) ids.reverse();
   }
   if (limit === Infinity && (ids.length !== ref.total || digest(ids) !== ref.generation)) {
     throw new InvalidSource("Invalid graph source generation");
@@ -80,11 +123,31 @@ export function planSourcePages(row: Row, ids: string[], scope: string) {
   }
   if (page.ids.length) pages.push(page);
   ref.pages = pages.length;
-  for (let i = pages.length - 1; i >= 0; i--) {
-    pages[i].next = ref.hash;
-    ref.hash = digest(pages[i]);
+  const blocks = new Map<string, GraphSourcePage | string[]>();
+  if (pages.length > 1) {
+    ref.tree = true;
+    let level = pages.map(leaf => {
+      leaf.next = "";
+      const hash = digest(leaf);
+      blocks.set("leaf:" + hash, leaf);
+      return hash;
+    });
+    while (level.length > 1) {
+      const parents: string[] = [];
+      for (let i = 0; i < level.length; i += FANOUT) {
+        const children = level.slice(i, i + FANOUT);
+        const hash = digest(children);
+        blocks.set("directory:" + hash, children);
+        parents.push(hash);
+      }
+      level = parents;
+    }
+    ref.hash = level[0]!;
+  } else if (pages[0]) {
+    ref.hash = digest(pages[0]);
+    blocks.set(keyFor(ref, 0), pages[0]);
   }
-  return { ref, pages };
+  return { ref, pages, blocks };
 }
 
 // Plan the fixed-size reference before checking the enclosing snapshot budget.
@@ -101,7 +164,7 @@ export async function planSources<T extends Row>(
   const ids = [...new Set(incoming.sourceObservationIds ?? [])];
   const generation = await getGraphGeneration(kv);
   const scope = generation ? KV.graphSources + ":generation:" + generation : KV.graphSources;
-  const { ref, pages } = planSourcePages(row, ids, scope);
+  const { ref, blocks } = planSourcePages(row, ids, scope);
   const key = "staging:" + ref.address;
   const intent = { input: digest({ ...incoming, updatedAt: undefined }), before: digest(prior ?? null) };
   const published = prior?.sourceRef
@@ -116,9 +179,8 @@ export async function planSources<T extends Row>(
     await kv.set(KV.graphSources, "mode", "all");
     if (pending?.input !== intent.input) await kv.set(KV.graphSources, key, intent);
     if (prior?.sourceRef?.generation !== ref.generation || prior.sourceRef.address !== ref.address) {
-      for (const [i, page] of pages.entries()) {
-        const name = keyFor(ref, i);
-        if (pending && digest(await kv.get(KV.graphSources, name)) === digest(page)) continue;
+      for (const [name, page] of blocks) {
+        if ((ref.tree || pending) && digest(await kv.get(KV.graphSources, name)) === digest(page)) continue;
         await kv.set(KV.graphSources, name, page);
         if (digest(await kv.get(KV.graphSources, name)) !== digest(page)) throw Error("Unverified graph source page");
       }
@@ -201,12 +263,17 @@ export async function querySourcePage(kv: SourceReader, data: SourceQuery, build
   }
   const empty = { nodes: [], edges: [], depth: 0 };
   const stamp = digest([type, id, build]);
-  let index = 0, hash = "";
+  let index = 0, hash = "", sourcePage = 0;
   if (cursor) {
-    const [generation, position, proof, ...extra] = cursor.split(".");
+    const [generation, position, proof, resume, ...extra] = cursor.split(".");
+    if (resume !== undefined) {
+      sourcePage = Number(resume);
+      if (type !== "observation" || !Number.isSafeInteger(sourcePage) || sourcePage <= 0 ||
+          String(sourcePage) !== resume || !proof) throw Error("Invalid owner cursor");
+    }
     index = Number(position);
     if (extra.length || generation !== stamp || !Number.isSafeInteger(index) || index < 0 || !/^([a-f0-9]{64})?$/.test(proof) || position !== String(index) ||
-        (!!proof !== (type !== "observation" && index > 0))) {
+        (!!proof !== (type === "observation" ? sourcePage > 0 : index > 0))) {
       throw Error("Stale or invalid graph source cursor");
     }
     hash = proof;
@@ -236,15 +303,30 @@ export async function querySourcePage(kv: SourceReader, data: SourceQuery, build
         if (!owner?.id || (owner.kind !== "node" && owner.kind !== "edge")) throw new InvalidSource("Invalid owner");
         try {
           const row = await kv.get<Row>(owner.kind === "node" ? KV.graphNodes : KV.graphEdges, owner.id);
-          if (!row || row.stale || ("isLatest" in row && row.isLatest === false)) continue;
+          if (!row || row.stale || ("isLatest" in row && row.isLatest === false)) { sourcePage = 0; continue; }
           if (row.id !== owner.id || kind(row) !== owner.kind) throw new InvalidSource("Graph source owner mismatch");
-          if ((await expandSources(kv, row)).sourceObservationIds.includes(id)) {
+          const ref = row.sourceRef;
+          let member = !ref && row.sourceObservationIds.includes(id);
+          if (ref) {
+            if (ref.address !== address(row) || !Number.isSafeInteger(ref.pages) || ref.pages < 0 ||
+                (sourcePage && sourcePage >= ref.pages)) throw new InvalidSource("Invalid graph source owner");
+            const cache: DirectoryCache = new Map();
+            if (!sourcePage) hash = ref.hash;
+            for (; sourcePage < ref.pages; sourcePage++) {
+              const leaf = await readSourcePage(kv, ref, sourcePage, hash, cache);
+              hash = leaf.next;
+              if (leaf.ids.includes(id)) { member = true; break; }
+            }
+          }
+          sourcePage = 0;
+          if (member) {
             sourceOwners.push(owner);
             if (owner.kind === "node") nodes++;
           }
         } catch (error) {
           if (error instanceof InvalidSource) throw error;
-          return { ...empty, sourceOwners, partial: true, sourceCursor: token(index, "") };
+          const sourceCursor = sourcePage ? token(index, hash) + "." + sourcePage : token(index, "");
+          return { ...empty, sourceOwners, partial: true, sourceCursor };
         }
       }
       return { ...empty, sourceOwners, ...(index < count ? { sourceCursor: token(index, "") } : {}) };

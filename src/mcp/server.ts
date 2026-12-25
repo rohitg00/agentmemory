@@ -586,7 +586,7 @@ export function registerMcpEndpoints(
                 },
               };
             } catch (err) {
-              const validation = String(err).match(/(?:Stale or invalid graph source cursor|Invalid graph source cursor|Invalid owner cursor|Graph project is required)/i);
+              const validation = String(err).match(/(?:Stale or invalid graph source cursor|Invalid graph source cursor|Invalid owner cursor|Invalid or expired graph posting cursor|Graph project is required)/i);
               return {
                 status_code: 200,
                 body: {

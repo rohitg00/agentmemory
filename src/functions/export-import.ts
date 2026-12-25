@@ -7,6 +7,8 @@ import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
   Session,
+  GraphNode,
+  GraphEdge,
   CompressedObservation,
   Memory,
   SessionSummary,
@@ -221,9 +223,28 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
       const partial = collectionLimit !== undefined || selection !== undefined;
       const collections: Partial<ExportData> = {};
+      const endpoints = new Set<string>();
+      const scopedPage = projectScoped() && collectionLimit !== undefined && isSelected("graphNodes") && isSelected("graphEdges");
+      if (scopedPage) {
+        const edges = await collectGraphRows<GraphEdge>(kv, KV.graphEdges, rows => sliceCollection("graphEdges", rows));
+        for (const edge of edges) {
+          if ("globalGraph" in edge && edge.globalGraph) continue;
+          endpoints.add(archiveGraphKey({ project: edge.project, id: edge.sourceNodeId }));
+          endpoints.add(archiveGraphKey({ project: edge.project, id: edge.targetNodeId }));
+        }
+        if (!budget.fits(edges, "graphEdges")) return refuse("graphEdges");
+        if (edges.length) collections.graphEdges = edges;
+      }
       for (const [field, scope] of EXPORT_COLLECTIONS) {
+        if (scopedPage && field === "graphEdges") continue;
         const items = field === "graphNodes" || field === "graphEdges"
-          ? await collectGraphRows<unknown>(kv, scope, rows => sliceCollection(field, rows))
+          ? await collectGraphRows<GraphNode | GraphEdge>(kv, scope, rows => {
+            const selected = sliceCollection(field, rows);
+            if (!endpoints.size || field !== "graphNodes") return selected;
+            const page = new Set(selected);
+            for (const row of rows) if (endpoints.has(archiveGraphKey(row))) page.add(row);
+            return [...page];
+          })
           : sliceCollection(field, await collectAll<unknown>(kv, scope));
         if (field === "graphNodes" || field === "graphEdges") await exportGraphSources(kv, items);
         if (items.length === 0) continue;
@@ -258,6 +279,8 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         memories,
         summaries,
         profiles: profiles.length > 0 ? profiles : undefined,
+        ...([...(collections.graphNodes ?? []), ...(collections.graphEdges ?? [])].some(row => row.sourceObservationIds?.length > 32)
+          ? { graphProvenance: "all" as const } : {}),
         ...(projectScoped() && (collections.graphNodes || collections.graphEdges) ? { graphScope: "project" as const } : {}),
         ...collections,
       };
@@ -492,7 +515,8 @@ export function createImporter(
         if (strategy === "replace" && ((projectScoped() && (!snapshot || importData.graphScope !== "project")) || await protectedSources(kv) && !allSources())) {
           return { success: false, error: "Global replace cannot shrink protected graph provenance" };
         }
-        await validateGraphImport(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], importData.graphScope, strategy === "replace");
+        await validateGraphImport(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], importData.graphScope,
+          strategy === "replace", !!snapshot || importData.graphProvenance === "all");
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
