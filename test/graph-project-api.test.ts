@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { registerMeshFunction } from "../src/functions/mesh.js";
 import { registerCascadeFunction } from "../src/functions/cascade.js";
 import { getGraphIndexMigrationStatus } from "../src/state/graph-index-migration.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
@@ -30,6 +31,7 @@ function fixture(secret?: string) {
   };
   registerApiTriggers(sdk as never, kv, secret);
   registerCascadeFunction(sdk as never, kv);
+  registerMeshFunction(sdk as never, kv);
   registerMcpEndpoints(sdk as never, kv);
   registerExportImportFunction(sdk as never, kv);
   return { kv, call, intercept, trigger: sdk.trigger };
@@ -161,4 +163,45 @@ it("rejects a non-string cursor on both transports", async () => {
     headers: {}, body: { name: "memory_graph_query", arguments: args },
   })).toMatchObject({ body: { isError: true } });
   expect(trigger).not.toHaveBeenCalled();
+});
+
+it("discovers superseded observations beyond the projection", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { kv, call } = fixture();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await kv.set(KV.memories, "old", { id: "old", sourceObservationIds: ["128"] });
+  await persistGraphRecords(kv, [{ ...node(), sourceObservationIds: Array.from({ length: 129 }, (_, i) => String(i)) }], []);
+  expect(await call("mem::cascade-update", { supersededMemoryId: "old" })).toMatchObject({ flagged: { nodes: 1 } });
+  expect(await kv.get(KV.graphNodes, "same")).toMatchObject({ stale: true });
+});
+
+it("does not replay a deferred cascade in a replacement namespace", async () => {
+  const { kv, call } = fixture();
+  const run = () => call("mem::cascade-update", { supersededMemoryId: "old" });
+  await kv.set(KV.memories, "old", { id: "old", project: "p", sourceObservationIds: ["before"] });
+  expect(await run()).toMatchObject({ graphDeferred: true });
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  await kv.set(KV.memories, "old", { id: "old", project: "p", sourceObservationIds: ["new"] });
+  await persistGraphRecords(kv, [{ ...node("p"), sourceObservationIds: ["new"] }], []);
+  expect(await run()).toMatchObject({ graphDeferred: true });
+  expect(await (await projectGraph(kv, "p")).get(KV.graphNodes, "same")).not.toMatchObject({ stale: true });
+});
+
+it("rejects a mesh scope mismatch before accepting unrelated rows", async () => {
+  const { kv, call } = fixture();
+  const payload = { graphScope: "project", graphNodes: [node("a")], actions: [{ id: "action", updatedAt: "2026-01-01" }] };
+  await expect(call("mem::mesh-receive", payload)).rejects.toThrow(/project/i);
+  expect(await kv.get(KV.actions, "action")).toBeNull();
+});
+
+it("does not expand unchanged sources or excluded graph scopes on mesh pull", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { kv, call, intercept } = fixture("mesh-test-secret");
+  await persistGraphRecords(kv, [{ ...node(), sourceObservationIds: ["x"] }], []);
+  let reads = 0;
+  intercept(async (fn, p) => { if (fn === "state::get" && p.scope === KV.graphSources) reads++; });
+  for (const query_params of [{ since: "2026-02-01" }, { collections: "memories" }]) {
+    await call("api::mesh-export", { headers: { authorization: "Bearer mesh-test-secret" }, query_params });
+    expect(reads).toBe(0);
+  }
 });

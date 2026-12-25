@@ -3910,6 +3910,13 @@ export function registerApiTriggers(
       const pageLimit = Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.min(Math.floor(rawLimit), 5000) : 500;
       const cursorRaw = req.query_params?.["cursor"] as string | undefined;
       const paged = req.query_params?.["limit"] !== undefined || cursorRaw !== undefined;
+      const requested = req.query_params?.["collections"];
+      if (requested !== undefined && typeof requested !== "string") {
+        return { status_code: 400, body: { error: "collections must be a comma-separated string" } };
+      }
+      const selected = requested?.split(",");
+      const include = (name: string) => !selected || selected.includes(name);
+      const scopedGraph = !project && projectScoped() && (include("graph:nodes") || include("graph:edges"));
       const sinceTime = since ? new Date(since).getTime() : 0;
       const df = <T>(items: T[], field: "updatedAt" | "createdAt") =>
         items.filter((i) => new Date((i as Record<string, unknown>)[field] as string).getTime() > sinceTime);
@@ -3928,17 +3935,22 @@ export function registerApiTriggers(
         const semantic = await collectAll<import("../types.js").SemanticMemory>(kv, KV.semantic);
         const procedural = await collectAll<import("../types.js").ProceduralMemory>(kv, KV.procedural);
         const relations = await collectAll<import("../types.js").MemoryRelation>(kv, KV.relations);
-        const graphNodes = await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphNode>(graphState, KV.graphNodes));
-        const graphEdges = await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphEdge>(graphState, KV.graphEdges));
+        const graphNodes = include("graph:nodes")
+          ? await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphNode>(graphState, KV.graphNodes,
+            rows => rows.filter(n => new Date(n.updatedAt || n.createdAt).getTime() > sinceTime))) : [];
+        const graphEdges = include("graph:edges")
+          ? await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphEdge>(graphState, KV.graphEdges,
+            rows => df(rows, "createdAt"))) : [];
         collections.push(
           ["semantic", df(semantic, "updatedAt")],
           ["procedural", df(procedural, "updatedAt")],
           ["relations", df(relations, "createdAt")],
-          ["graphNodes", graphNodes.filter(
-            (n) => new Date(n.updatedAt || n.createdAt).getTime() > sinceTime,
-          )],
-          ["graphEdges", df(graphEdges, "createdAt")],
+          ["graphNodes", graphNodes],
+          ["graphEdges", graphEdges],
         );
+      }
+      for (const entry of collections) {
+        if (entry[0] !== "graphNodes" && entry[0] !== "graphEdges" && !include(entry[0])) entry[1] = [];
       }
       const rowId = (row: unknown) => {
         const r = row as { id?: unknown; sourceId?: unknown; targetId?: unknown; type?: unknown };
@@ -3976,7 +3988,7 @@ export function registerApiTriggers(
       }
       if (!paged) {
         const full: Record<string, unknown> = Object.fromEntries(collections);
-        if (!project && projectScoped()) full.graphScope = "project";
+        if (scopedGraph) full.graphScope = "project";
         const oversized = checkPayloadFrameSize(
           full,
           "use ?limit and ?cursor to page, ?since to fetch only changes after a timestamp, or ?project to scope the export",
@@ -3989,7 +4001,7 @@ export function registerApiTriggers(
       let nextCursor: string | undefined;
       for (;;) {
         body = Object.fromEntries(collections.map(([name]) => [name, []]));
-        if (!project && projectScoped()) body.graphScope = "project";
+        if (scopedGraph) body.graphScope = "project";
         nextCursor = undefined;
         let remaining = limit;
         let ci = cursorPos ? cursorPos.c : 0;

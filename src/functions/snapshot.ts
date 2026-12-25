@@ -416,6 +416,14 @@ export function registerSnapshotFunction(
 
   // Returns what went wrong, or null.
   async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive, slots: SlotChanges): Promise<string | null> {
+    // Git snapshots predating partition support contain only global rows.
+    // Upgrade the trusted restore input, leaving the commit and merge API intact.
+    if (projectScoped() && archive.graphScope === undefined) {
+      archive = { ...archive, graphScope: "project",
+        graphNodes: archive.graphNodes?.map(row => ({ ...row, globalGraph: true })),
+        graphEdges: archive.graphEdges?.map(row => ({ ...row, globalGraph: true })),
+      };
+    }
     const removed: Array<Memory | CompressedObservation> = [];
     const images = archive.keyed?.[KV.imageRefs] ?? {};
     await claimImageCounts(state, images, 1);

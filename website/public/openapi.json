@@ -4973,7 +4973,8 @@
                     "type": "string"
                   },
                   "sourceId": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1
                   },
                   "sourceKind": {
                     "type": "string",
@@ -4984,6 +4985,18 @@
                     ]
                   },
                   "startNodeId": {}
+                },
+                "dependentRequired": {
+                  "sourceKind": [
+                    "sourceId"
+                  ],
+                  "sourceId": [
+                    "sourceKind"
+                  ],
+                  "sourceCursor": [
+                    "sourceKind",
+                    "sourceId"
+                  ]
                 },
                 "additionalProperties": true
               }
@@ -7414,6 +7427,14 @@
           "mesh"
         ],
         "parameters": [
+          {
+            "name": "collections",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "cursor",
             "in": "query",

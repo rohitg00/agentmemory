@@ -39,6 +39,14 @@ describe("website OpenAPI description", () => {
     expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
+  it("describes dependent graph source fields", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    expect(spec.paths["/agentmemory/graph/query"].post.requestBody?.content["application/json"].schema).toMatchObject({
+      properties: { sourceId: { minLength: 1 } },
+      dependentRequired: { sourceKind: ["sourceId"], sourceId: ["sourceKind"], sourceCursor: ["sourceKind", "sourceId"] },
+    });
+  });
+
   it("has one operation for every registered HTTP route", () => {
     const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));

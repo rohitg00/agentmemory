@@ -853,8 +853,13 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
               properties: sortedObject([...analysis.body].map(([name, field]): [string, unknown] => [
                 name, route.path === "/agentmemory/graph/query" && name === "sourceKind"
                   ? { type: "string", enum: ["node", "edge", "observation"] }
-                  : fieldSchema(field),
+                  : route.path === "/agentmemory/graph/query" && name === "sourceId"
+                    ? { type: "string", minLength: 1 }
+                    : fieldSchema(field),
               ])),
+              ...(route.path === "/agentmemory/graph/query" ? {
+                dependentRequired: { sourceKind: ["sourceId"], sourceId: ["sourceKind"], sourceCursor: ["sourceKind", "sourceId"] },
+              } : {}),
               ...(required.length > 0 ? { required } : {}),
               ...choiceSchema(choices),
               additionalProperties: true,

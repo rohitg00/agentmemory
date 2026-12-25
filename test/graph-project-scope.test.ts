@@ -94,3 +94,20 @@ it("preserves inline evidence on the first scoped upgrade to all", async () => {
   const page = await queryGraphIndex(kv, {project: "test",sourceKind: "node",sourceId: "n"});
   expect(page.sourceIds).toEqual(["test", "later"]);
 });
+
+it("terminates bounded reverse lookup in an untouched partition", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv, calls } = createGraphIndexState();
+  const page = await queryGraphIndex(kv, { sourceKind: "observation", sourceId: "missing", project: "empty" });
+  expect(page.sourceOwners).toEqual([]);
+  expect(page.sourceCursor).toBeUndefined();
+  expect(calls.some(c => c.id === "state::set")).toBe(false);
+});
+
+it("rejects an oversized project archive before bounded ingestion", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv, calls } = createGraphIndexState();
+  const row = { ...node("p"), sourceObservationIds: Array.from({ length: 33 }, (_, i) => String(i)) };
+  await expect(persistGraphRecords(kv, [row], [], { graphScope: "project" })).rejects.toThrow(/provenance/);
+  expect(calls.some(c => c.id === "state::set")).toBe(false);
+});

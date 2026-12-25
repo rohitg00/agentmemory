@@ -3980,7 +3980,10 @@
         renderGraphView();
         return;
       }
+      var projectStats = graphProject ? await api(graphProjectPath('graph/stats')) : null;
+      if (seq !== g.requestSeq) return;
       setGraphData(result);
+      if (graphProject) g.stats = projectStats && projectStats.available !== false ? projectStats : null;
       g.loaded = true;
       g.fetches++;
       syncGraphSim(!opts.quiet);
@@ -4030,8 +4033,8 @@
       var g = state.graph;
       if (!data) return;
       // A shared event cannot establish ownership of the rows in its delta.
-      if (graphProject) { scheduleGraphReload(); return; }
       noteGraphGeneration(data);
+      if (graphProject) { scheduleGraphReload(); return; }
       if (data.source === 'snapshot') {
         if (data.delta && applyGraphDelta(data.delta)) {
           if (graphSim.canvas && state.activeTab === 'graph') {
@@ -4996,7 +4999,7 @@
           why: (store.counts && store.counts.sessions ? 'Nodes are added when a session ends: its observations are scanned for files and concepts. None of the ' + fmtNum(store.counts.sessions) + ' sessions has produced any yet. ' : 'No session has ended yet, and nothing was imported. ') + esc(graphLlmNote()),
           steps: [
             { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on). While the answer has truncated: true, send the command again with its cursor:', cmd: curlPost('graph/build', {}) },
-            { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo' }) },
+            { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo', project: graphProject || undefined }) },
             { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn btn-primary" data-action="rebuild-graph">Build from observations</button></div>';
@@ -5073,7 +5076,7 @@
       html += '<button type="button" class="btn" data-action="graph-center" data-node-id="' + esc(id) + '">Center</button>';
       html += copyBtn(id, 'node id').replace('>copy<', '>copy id<');
       html += copyBtn(node.name, 'node name').replace('>copy<', '>copy name<');
-      html += copyBtn('memory_graph_query { "startNodeId": ' + JSON.stringify(id) + ', "maxDepth": 1 }', 'MCP call').replace('>copy<', '>copy MCP call<');
+      html += copyBtn('memory_graph_query ' + JSON.stringify({ startNodeId: id, maxDepth: 1, project: graphProject || undefined }), 'MCP call').replace('>copy<', '>copy MCP call<');
       html += copyBtn(curlGet(graphProjectPath('graph/node?id=' + encodeURIComponent(id))), 'curl command').replace('>copy<', '>copy curl<');
       html += '</div>';
       if (d && d.stale) html += '<div class="mem-note">This node changed on the SSE feed. <button type="button" class="linkish" data-action="graph-refresh-detail" data-node-id="' + esc(id) + '">Reload sources</button></div>';
@@ -5211,8 +5214,8 @@
       html += '</div>';
 
       html += '<div class="mem-section"><div class="mem-section-title">Add to the graph</div>';
-      html += '<div class="empty-step-label">Import a structural code graph made by graphify:</div>' + cmdBlock(curlPost('graph/import-graphify', { cwd: '/path/to/repo' }));
-      html += '<div class="empty-step-label" style="margin-top:8px;">Query it from an agent:</div>' + cmdBlock('memory_graph_query { "query": "checkout" }');
+      html += '<div class="empty-step-label">Import a structural code graph made by graphify:</div>' + cmdBlock(curlPost('graph/import-graphify', { cwd: '/path/to/repo', project: graphProject || undefined }));
+      html += '<div class="empty-step-label" style="margin-top:8px;">Query it from an agent:</div>' + cmdBlock('memory_graph_query ' + JSON.stringify({ query: "checkout", project: graphProject || undefined }));
       html += '</div>';
       if (g.rebuildResult) html += '<div class="mem-note">' + esc(g.rebuildResult) + '</div>';
       html += '<div class="go-live">' + (g.patches ? 'Patched ' + fmtNum(g.patches) + ' time' + (g.patches === 1 ? '' : 's') + ' from the SSE feed, last ' + relTime(new Date(g.lastPatchAt).toISOString()) + '.' : 'Updates arrive on the SSE feed; nothing refreshes on a timer.') + ' ' + help('live') + '</div>';

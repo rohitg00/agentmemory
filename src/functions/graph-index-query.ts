@@ -6,7 +6,7 @@ import type { GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../t
 
 import { generationMatches, getGraphGeneration } from "../state/graph-generation.js";
 import { digest, allSources, protectedSources, querySourcePage, type SourceQuery } from "../state/graph-provenance.js";
-import { projectGraph, projectScoped } from "../state/graph-project.js";
+import { isRegisteredPartition, projectGraph, projectScoped } from "../state/graph-project.js";
 
 export interface IndexedGraphQuery extends SourceQuery {
   project?: string;
@@ -227,7 +227,7 @@ async function liveDegrees(reader: GraphIndexReader, ids: Set<string>) {
   return degrees;
 }
 
-async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: string): Promise<GraphQueryResult> {
+async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: string, inlineOnly = false): Promise<GraphQueryResult> {
   const stamp = digest([id, reader.status.buildId, reader.status.revision]);
   let kind: "node" | "edge" = "node";
   let after: string | undefined;
@@ -235,7 +235,8 @@ async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: stri
     const parts = cursor.split(".");
     if (parts[0] !== stamp || (parts[1] !== "node" && parts[1] !== "edge")) throw Error("Invalid owner cursor");
     kind = parts[1];
-    after = parts.slice(2).join(".") || undefined;
+    after = parts.slice(2).join(".");
+    if (!after) throw Error("Invalid owner cursor");
   }
   const sourceOwners: NonNullable<GraphQueryResult["sourceOwners"]> = [];
   let sourceCursor: string | undefined;
@@ -244,6 +245,10 @@ async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: stri
     for (const owner of page.ids) {
       const row = kind === "node" ? await reader.getNode(owner) : await reader.getEdge(owner);
       if (row && !row.stale && !("isLatest" in row && row.isLatest === false) && row.sourceObservationIds.includes(id)) {
+        if (inlineOnly) {
+          const raw = await reader.read<GraphNode | GraphEdge>(kind === "node" ? KV.graphNodes : KV.graphEdges, owner);
+          if (!raw || raw.sourceRef || !raw.sourceObservationIds.includes(id)) continue;
+        }
         sourceOwners.push({ kind, id: owner });
       }
     }
@@ -264,11 +269,32 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     const retry = { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: data.sourceCursor ?? "" };
     if (control && (control.status !== "ready" || control.pending || control.batchPending)) return retry;
     const build = control ? control.buildId + ":" + control.revision : (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.updatedAt ?? "";
-    if (data.sourceKind === "observation" && data.sourceId && !allSources() && !await protectedSources(kv)) {
-      const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 8 * 1024 * 1024 });
-      return reader ? boundedOwners(reader, data.sourceId, data.sourceCursor) : retry;
-    }
-    const result = await querySourcePage(kv, data, build);
+    let result: GraphQueryResult;
+    if (data.sourceKind === "observation" && data.sourceId) {
+      // Full stores may still have inline rows from before the mode switch.
+      // Finish the immutable posting first, then visit only inline owners.
+      const full = allSources() || await protectedSources(kv);
+      const inline = full && data.sourceCursor?.startsWith("inline:");
+      if (inline && data.sourceCursor === "inline:") throw Error("Invalid owner cursor");
+      const paged = full && !inline ? await querySourcePage(kv, data, build) : undefined;
+      if (paged && (paged.partial || paged.sourceCursor || !control)) result = paged;
+      else if (!control && projectScoped() && !await isRegisteredPartition(kv, data.project!)) {
+        result = { nodes: [], edges: [], depth: 0, sourceOwners: [] };
+      } else {
+        try {
+          const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 8 * 1024 * 1024 });
+          if (!reader) return retry;
+          const cursor = inline ? data.sourceCursor!.slice(7) : full ? undefined : data.sourceCursor;
+          const indexed = await boundedOwners(reader, data.sourceId, cursor, full);
+          if (indexed.partial) return retry;
+          result = { ...indexed, sourceOwners: [...(paged?.sourceOwners ?? []), ...(indexed.sourceOwners ?? [])] };
+          if (full && indexed.sourceCursor) result.sourceCursor = "inline:" + indexed.sourceCursor;
+        } catch (error) {
+          if (error instanceof Error && /cursor/i.test(error.message)) throw error;
+          return retry;
+        }
+      }
+    } else result = await querySourcePage(kv, data, build);
     if (!generationMatches(await getGraphGeneration(kv), await kv.get<string>(KV.graphControl, "generation") ?? null)) {
       return { ...retry, sourceCursor: "" };
     }

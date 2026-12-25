@@ -5,7 +5,7 @@ import { getGraphScope } from "../config.js";
 import { KV } from "./schema.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { getGraphIndexStatus, initializeGraphIndex } from "./graph-retrieval-index.js";
-import { digest, expandSources } from "./graph-provenance.js";
+import { digest, expandSources, protectedSources } from "./graph-provenance.js";
 
 export const projectScoped = () => getGraphScope() === "project";
 
@@ -61,6 +61,35 @@ export async function writeGraph(state: StateKV, nodes: GraphNode[], edges: Grap
   return kv;
 }
 
+function directoryPrefix(generation: string | null) {
+  return "partition:" + (generation ?? "legacy") + ":";
+}
+
+export async function isRegisteredPartition(kv: StateKV, project: string): Promise<boolean> {
+  const generation = await getGraphGeneration(kv);
+  const hash = digest(projectKey(project));
+  const prefix = "project-" + hash + "-";
+  if (!generation?.startsWith(prefix)) throw Error("Unexpected project generation");
+  return await kv.get(KV.graphControl, "partition:" + generation.slice(prefix.length) + ":" + hash) != null;
+}
+
+async function* partitionsOf(root: StateKV) {
+  const prefix = directoryPrefix(await getGraphGeneration(root));
+  for (const key of await root.listKeys(KV.graphControl)) {
+    if (!key.startsWith(prefix)) continue;
+    const project = await root.get<string>(KV.graphControl, key);
+    if (!project || key !== prefix + digest(projectKey(project))) throw Error("Invalid graph project directory");
+    yield { project, part: await projectGraph(root, project) };
+  }
+}
+
+export async function hasProtectedPartition(root: StateKV) {
+  for await (const { part } of partitionsOf(root)) {
+    if (await protectedSources(part)) return true;
+  }
+  return false;
+}
+
 export function archiveGraphKey(row: { id: string; project?: string; globalGraph?: true }): string {
   return projectScoped() ? JSON.stringify([row.globalGraph ? null : row.project, row.id]) : row.id;
 }
@@ -70,7 +99,6 @@ export async function collectGraphRows<T>(
 ): Promise<T[]> {
   if (!projectScoped()) return select(await collectAll<T>(state, scope));
   const root = await pinGraphState(state);
-  const prefix = "partition:" + (await getGraphGeneration(root) ?? "legacy") + ":";
   // Global rows remain dormant in project mode, but are part of a full backup.
   // The archive marker is independent of a legacy row's project metadata.
   const rows: T[] = [];
@@ -78,11 +106,7 @@ export async function collectGraphRows<T>(
   for (const row of await collectAll<GraphNode | GraphEdge>(root, scope)) {
     rows.push({ ...row, globalGraph: true } as T);
   }
-  for (const key of await root.listKeys(KV.graphControl)) {
-    if (!key.startsWith(prefix)) continue;
-    const project = await root.get<string>(KV.graphControl, key);
-    if (!project || key !== prefix + digest(projectKey(project))) throw Error("Invalid graph project directory");
-    const part = await projectGraph(root, project);
+  for await (const { project, part } of partitionsOf(root)) {
     partitions.set(project, part);
     const records = await collectAll<GraphNode | GraphEdge>(part, scope);
     for (const row of records) {

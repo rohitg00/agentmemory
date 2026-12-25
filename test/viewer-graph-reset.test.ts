@@ -58,9 +58,25 @@ describe("viewer graph reset boundaries", () => {
     expect(r.apiPost).toHaveBeenCalledWith("graph/query", expect.objectContaining({ project: "a & b" }));
     expect(r.api.mock.calls[0][0]).toBe("graph/stats?project=a%20%26%20b");
     expect(r.graphProjectPath("graph/node?id=x")).toBe("graph/node?id=x&project=a%20%26%20b");
-    reset(r);
+    r.handleGraphChange({ source: "snapshot", delta: fullEmpty });
     expect(r.graph.nodeMap.old).toEqual(oldNode);
     expect(r.graph.dirty).toBe(true);
+  });
+
+  it("loads scoped totals and drops stale details on a project reset", async () => {
+    const r = rig();
+    r.context.graphProject = "a";
+    r.apiPost.mockResolvedValue({ nodes: [oldNode], totalNodes: 600, truncated: true });
+    r.api.mockResolvedValue({ nodesByType: { concept: 600 } });
+    await r.loadGraph();
+    expect(r.graph.stats).toMatchObject({ nodesByType: { concept: 600 } });
+    reset(r);
+    expect(r.graph.selectedId).toBeNull();
+    expect(r.graph.nodeMap.old).toBeUndefined();
+  });
+
+  it("scopes graphify instructions in the project viewer", () => {
+    expect(viewer.match(/curlPost\('graph\/import-graphify', \{[^}]*project: graphProject/g)).toHaveLength(2);
   });
 
   it("clears a selected node, details, degrees and route on an empty full reset", () => {

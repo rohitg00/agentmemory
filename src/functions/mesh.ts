@@ -1,7 +1,7 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import { collectGraphRows, projectScoped as partitionedGraph } from "../state/graph-project.js";
 import { exportGraphSources } from "../state/graph-provenance.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
@@ -277,7 +277,7 @@ export function registerMeshFunction(
               let pages = 0;
               for (;;) {
                 const response = await fetch(
-                  `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}&limit=${MESH_PULL_PAGE_LIMIT}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+                  `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}&limit=${MESH_PULL_PAGE_LIMIT}&collections=${encodeURIComponent(scopes.join(","))}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
                   {
                     headers: {
                       Authorization: `Bearer ${meshAuthToken}`,
@@ -348,6 +348,7 @@ export function registerMeshFunction(
       if (!data || typeof data !== "object") {
         return { success: false, error: "payload required" };
       }
+      await preflightMeshGraph(kv, data, DEFAULT_SHARED_SCOPES);
       let accepted = 0;
 
       accepted += await lwwMergeList(kv, KV.memories, data.memories, "mem:memory", "updatedAt", (memory) => indexMemory(kv, memory));
@@ -458,18 +459,24 @@ async function collectSyncData(
   }
 
   if (scopes.includes("graph:nodes") && !projectScoped) {
-    const all = await exportGraphSources(kv, await collectGraphRows<GraphNode>(kv, KV.graphNodes));
-    result.graphNodes = all.filter(
-      (n) => new Date(graphNodeTs(n)).getTime() > sinceTime,
-    );
+    result.graphNodes = await exportGraphSources(kv, await collectGraphRows<GraphNode>(kv, KV.graphNodes,
+      rows => rows.filter(n => new Date(graphNodeTs(n)).getTime() > sinceTime)));
   }
 
   if (scopes.includes("graph:edges") && !projectScoped) {
-    const all = await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges));
-    result.graphEdges = deltaFilter(all, sinceTime, "createdAt");
+    result.graphEdges = await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
+      rows => deltaFilter(rows, sinceTime, "createdAt")));
   }
 
   return result;
+}
+
+async function preflightMeshGraph(kv: StateKV, data: MeshSyncPayload, scopes: string[]) {
+  const nodes = scopes.includes("graph:nodes") ? data.graphNodes ?? [] : [];
+  const edges = scopes.includes("graph:edges") ? data.graphEdges ?? [] : [];
+  if (data.graphScope || (partitionedGraph() && (nodes.length || edges.length))) {
+    await validateGraphImport(kv, nodes, edges, data.graphScope);
+  }
 }
 
 async function applySyncData(
@@ -477,6 +484,7 @@ async function applySyncData(
   data: MeshSyncPayload,
   scopes: string[],
 ): Promise<number> {
+  await preflightMeshGraph(kv, data, scopes);
   let applied = 0;
 
   if (scopes.includes("memories")) {

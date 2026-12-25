@@ -309,3 +309,36 @@ it("stops loading source owners when retrieval is cancelled", async () => {
   await expect(query.expandFromChunks(["obs_1"])).rejects.toMatchObject({ name: "AbortError" });
   expect(reads).toBe(1);
 });
+
+it("discovers an untouched inline owner after enabling full provenance", async () => {
+  const { kv } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await persistGraphRecords(kv, [node(["x"])], []);
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  await persistGraphRecords(kv, [node(["x"], "new")], []);
+  const page = await queryGraphIndex(kv, { sourceKind: "observation", sourceId: "x" });
+  expect(page.sourceOwners?.map(o => o.id).sort()).toEqual(["n", "new"]);
+});
+
+it("validates owner positions and retains the bounded cursor on read failure", async () => {
+  const { kv, intercept } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await persistGraphRecords(kv, seq(65).map(id => node(["x"], id)), []);
+  const args = { sourceKind: "observation" as const, sourceId: "x" };
+  const { sourceCursor } = await queryGraphIndex(kv, args);
+  expect(sourceCursor).toBeTruthy();
+  await expect(queryGraphIndex(kv, { ...args, sourceCursor: sourceCursor!.split(".").slice(0, 2).join(".") })).rejects.toThrow(/cursor/);
+  intercept(async (id, p) => { if (id === "state::get" && p.scope.startsWith(KV.graphRetrievalData)) throw Error("busy"); });
+  expect(await queryGraphIndex(kv, { ...args, sourceCursor })).toMatchObject({ partial: true, sourceCursor });
+});
+
+it("uses the authorized owner beyond the projection to seed traversal", async () => {
+  const { kv } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  for (const id of ["obs_129", "linked"]) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
+  await persistGraphRecords(kv, [node(seq(129), "a"), node(["linked"], "b")], [
+    { id: "e", type: "uses", sourceNodeId: "a", targetNodeId: "b", createdAt: "2026-01-01", weight: 1, sourceObservationIds: ["linked"] },
+  ]);
+  const result = await new GraphRetrieval(kv, undefined, () => "s").expandFromChunks(["obs_129"]);
+  expect(result.map(hit => hit.obsId)).toContain("linked");
+});

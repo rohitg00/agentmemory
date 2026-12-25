@@ -4,7 +4,7 @@ import { KV } from "./schema.js";
 import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { allSources, expandSources, journalLimit, protectedSources, planSources } from "./graph-provenance.js";
-import { projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
+import { hasProtectedPartition, projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
 export interface GraphIngestionOptions {
@@ -50,6 +50,13 @@ export async function validateGraphImport(
   const scoped = projectScoped();
   if (graphScope !== undefined && (graphScope !== "project" || !scoped)) {
     throw Error("Project graph archive requires project scope");
+  }
+  if (scoped && !allSources()) {
+    const oversized = (row: GraphNode | GraphEdge) => !!row.sourceRef || row.sourceObservationIds?.length > 32;
+    if ((replace && (await protectedSources(kv) || await hasProtectedPartition(kv))) ||
+        (graphScope === "project" && (nodes.some(oversized) || edges.some(oversized)))) {
+      throw Error("Protected graph provenance requires AGENTMEMORY_GRAPH_PROVENANCE=all");
+    }
   }
   const groups = new Map<string, Partition>();
   const group = (row: { project?: string; globalGraph?: true }) => {

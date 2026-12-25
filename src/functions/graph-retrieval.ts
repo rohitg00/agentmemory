@@ -286,6 +286,7 @@ export class GraphQuery {
         const page = await reader.posting("observation", id, { limit: MAX_START_NODES });
         if (page.cursor) this.truncated();
         let owners = page.ids;
+        const verified = new Set<string>();
         if (paged) {
           const extra = await querySourcePage({
             get: async <T>(scope: string, key: string) => {
@@ -300,11 +301,12 @@ export class GraphQuery {
           partial ||= !!extra.partial;
           if (extra.partial || extra.sourceCursor) this.truncated();
           const related = extra.sourceOwners?.filter(owner => owner.kind === "node").map(owner => owner.id) ?? [];
+          for (const nodeId of related) verified.add(nodeId);
           owners = cursor || extra.sourceCursor ? related : [...new Set([...related, ...owners])];
         }
         for (const nodeId of owners) {
           const node = await reader.getNode(nodeId);
-          if (node && !node.stale && await this.backed(reader, node)) nodes.set(nodeId, node);
+          if (node && !node.stale && (verified.has(nodeId) || await this.backed(reader, node))) nodes.set(nodeId, node);
           if (nodes.size >= MAX_START_NODES) { this.truncated(); break; }
         }
         if (nodes.size >= MAX_START_NODES) break;

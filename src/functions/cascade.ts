@@ -1,4 +1,4 @@
-import { expandSources } from "../state/graph-provenance.js";
+import { expandSources, protectedSources, querySourcePage } from "../state/graph-provenance.js";
 import { projectGraph, projectScoped } from "../state/graph-project.js";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
@@ -62,9 +62,14 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
       let graphTruncated = false;
       let progressSaved = true;
       const progressKey = cascadeProgressKey(data.supersededMemoryId);
+      const generation = await getGraphGeneration(kv);
+      const sourceFingerprint = createHash("sha256").update(JSON.stringify(sourceIds)).digest("hex");
+      const pending = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
+      if (pending && (pending.generation !== generation || pending.sourceFingerprint !== sourceFingerprint)) {
+        return { success: false, graphDeferred: true, progressSaved: true, retryable: false,
+          graphReason: "Deferred cascade belongs to a different graph generation or memory revision." };
+      }
       if (obsIds.size > 0) {
-        const generation = await getGraphGeneration(kv);
-        const sourceFingerprint = createHash("sha256").update(JSON.stringify(sourceIds)).digest("hex");
         let offset = 0;
         let continueBatches = true;
         while (continueBatches) {
@@ -81,6 +86,7 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
               graphReason = "Graph index is unavailable. Complete graph-index migration or recovery, then retry cascade-update.";
             } else {
               const previousOffset = offset;
+              const full = await protectedSources(kv);
               const candidates = new Map<string, { kind: "node" | "edge"; id: string }>();
               let nextOffset = offset;
               for (let i = offset; i < sourceIds.length; i++) {
@@ -88,6 +94,21 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                 const observationId = sourceIds[i]!;
                 if (typeof observationId !== "string" || Buffer.byteLength(observationId) > 1024) {
                   graphDeferred = true; graphReason = "A source observation ID exceeds the graph index limit."; break;
+                }
+                if (full) {
+                  let cursor: string | undefined;
+                  do {
+                    const owners = await querySourcePage(kv, {
+                      sourceKind: "observation", sourceId: observationId, sourceCursor: cursor,
+                    }, reader.status.buildId + ":" + reader.status.revision);
+                    for (const owner of owners.sourceOwners ?? []) {
+                      candidates.set(owner.kind + ":" + owner.id, owner);
+                      if (candidates.size >= 64) break;
+                    }
+                    if (owners.partial) { graphDeferred = true; graphReason = "Retry incomplete source discovery."; break; }
+                    cursor = owners.sourceCursor;
+                  } while (cursor && candidates.size < 64);
+                  if (graphDeferred || candidates.size >= 64) { graphTruncated = true; nextOffset = i; break; }
                 }
                 const limit = Math.max(1, Math.floor((64 - candidates.size) / 2));
                 const [nodes, edges] = await Promise.all([
@@ -106,7 +127,9 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                 const now = new Date().toISOString();
                 for (const { kind, id } of candidates.values()) {
                   const changed = await mutateIndexedGraphRecord(kv, kind, id, async (latest) => {
-                    if (!latest || latest.stale ||  !((await expandSources(kv, latest)).sourceObservationIds ?? []).some((sourceId) => obsIds.has(sourceId))) return undefined;
+                    if (!latest || latest.stale) return undefined;
+                    const sources = (await expandSources(kv, latest)).sourceObservationIds ?? [];
+                    if (!sources.some(sourceId => obsIds.has(sourceId))) return undefined;
                     return { ...latest, stale: true, ...(kind === "node" ? { updatedAt: now } : {}) };
                   });
                   if (!changed) continue;
@@ -117,10 +140,11 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                   });
                 }
                 offset = nextOffset;
-                continueBatches = graphTruncated && !graphReason && reader.status.incompleteRecords === 0 &&
+                const incomplete = !full && reader.status.incompleteRecords > 0;
+                continueBatches = graphTruncated && !graphReason && !incomplete &&
                   (offset > previousOffset || flaggedNodes + flaggedEdges > priorCount);
-                graphDeferred ||= graphTruncated || offset < sourceIds.length || reader.status.incompleteRecords > 0;
-                if (reader.status.incompleteRecords > 0) graphReason = "Graph index coverage is partial. Repair oversized records and retry cascade-update.";
+                graphDeferred ||= graphTruncated || offset < sourceIds.length || incomplete;
+                if (incomplete) graphReason = "Graph index coverage is partial. Repair oversized records and retry cascade-update.";
                 else if (graphDeferred && !graphReason) graphReason = "Bounded cascade batch completed; retry cascade-update to continue saved progress.";
                 if (offset >= sourceIds.length && graphDeferred) offset = 0;
               }

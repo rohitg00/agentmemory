@@ -102,6 +102,38 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("can restore a pre-cutover global snapshot and undo the replacement", async () => {
+    const r = await setup();
+    try {
+      await persistGraphRecords(r.kv, [node("root")], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("named"), project: "p" }], []);
+      const restore = (commitHash: string) => r.call("mem::snapshot-restore", { commitHash, mode: "replace" });
+      const result = await restore(snapshot.commitHash);
+      expect(result.success).toBe(true);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toEqual([expect.objectContaining({ id: "root", globalGraph: true })]);
+      expect((await restore(result.previousCommit)).success).toBe(true);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("refuses replacement in bounded mode when a protected partition exists outside the target snapshot", async () => {
+    const r = await setup();
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("old"), project: "a" }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      const ids = Array.from({ length: 48 }, (_, i) => "obs_" + i);
+      await persistGraphRecords(r.kv, [{ ...node("new"), project: "b", sourceObservationIds: ids }], []);
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+      const result = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(result.success).toBe(false);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toContainEqual(expect.objectContaining({ sourceObservationIds: ids }));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("replaces and undoes a scoped graph without losing the global namespace", async () => {
     const r = await setup();
     try {
