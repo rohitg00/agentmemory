@@ -1,9 +1,9 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV, generateId } from "../state/schema.js";
-import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
-import type { Action, ActionEdge } from "../types.js";
+import type { Action, ActionEdge, Checkpoint, Sentinel } from "../types.js";
 import { recordAudit } from "./audit.js";
 
 export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
@@ -275,33 +275,41 @@ export async function propagateCompletion(
   completedActionId: string,
 ): Promise<void> {
   const allEdges = await kv.list<ActionEdge>(KV.actionEdges);
-  const unlockEdges = allEdges.filter(
-    (e) =>
-      e.targetActionId === completedActionId &&
-      (e.type === "requires" || e.type === "unlocks"),
-  );
+  const candidateIds = new Set(allEdges
+    .filter((e) => e.targetActionId === completedActionId &&
+      (e.type === "requires" || e.type === "unlocks"))
+    .map((e) => e.sourceActionId));
 
-  const allActions = await kv.list<Action>(KV.actions);
-  const actionMap = new Map(allActions.map((a) => [a.id, a]));
-
-  for (const edge of unlockEdges) {
-    const candidateId = edge.sourceActionId;
-    await withKeyedLock(`mem:action:${candidateId}`, async () => {
+  for (const candidateId of candidateIds) {
+    const prerequisites = new Set([completedActionId]);
+    const gates: string[] = [];
+    for (const edge of allEdges) {
+      if (edge.sourceActionId !== candidateId) continue;
+      if (edge.type === "requires") prerequisites.add(edge.targetActionId);
+      if (edge.type === "gated_by") gates.push(edge.targetActionId);
+    }
+    const locks = [candidateId, ...prerequisites].map((id) => `mem:action:${id}`);
+    await withKeyedLocks(locks, async () => {
       const action = await kv.get<Action>(KV.actions, candidateId);
-      if (action && action.status === "blocked") {
-        const deps = allEdges.filter(
-          (e) => e.sourceActionId === action.id && e.type === "requires",
-        );
-        const allDone = deps.every((d) => {
-          const target = actionMap.get(d.targetActionId);
-          return target && target.status === "done";
-        });
-        if (allDone) {
-          action.status = "pending";
-          action.updatedAt = new Date().toISOString();
-          await kv.set(KV.actions, action.id, action);
+      if (!action || action.status !== "blocked") return;
+
+      for (const prerequisiteId of prerequisites) {
+        const prerequisite = await kv.get<Action>(KV.actions, prerequisiteId);
+        if (prerequisite?.status !== "done") return;
+      }
+      for (const gateId of gates) {
+        const checkpoint = await kv.get<Checkpoint>(KV.checkpoints, gateId);
+        if (checkpoint) {
+          if (checkpoint.status !== "passed") return;
+        } else {
+          const sentinel = await kv.get<Sentinel>(KV.sentinels, gateId);
+          if (sentinel?.status !== "triggered") return;
         }
       }
+
+      action.status = "pending";
+      action.updatedAt = new Date().toISOString();
+      await kv.set(KV.actions, action.id, action);
     });
   }
 }

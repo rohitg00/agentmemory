@@ -5,7 +5,9 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerActionsFunction } from "../src/functions/actions.js";
+import { registerCheckpointsFunction } from "../src/functions/checkpoints.js";
 import { registerLeasesFunction } from "../src/functions/leases.js";
+import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import type { Action, Lease } from "../src/types.js";
 
 function mockKV() {
@@ -293,6 +295,90 @@ describe("Lease Functions", () => {
       ]);
       expect(release).toMatchObject({ success: true });
       expect(update).toMatchObject({ success: true });
+    });
+
+    it("leaves a dependent blocked while its checkpoint is pending", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      registerCheckpointsFunction(sdk as never, kv as never);
+      const { action: dependent } = await sdk.trigger("mem::action-create", {
+        title: "Gated dependent",
+        edges: [{ type: "requires", targetActionId: "act_1" }],
+      });
+      const { checkpoint } = await sdk.trigger("mem::checkpoint-create", {
+        name: "Approval",
+        linkedActionIds: [dependent.id],
+      });
+
+      await sdk.trigger("mem::lease-acquire", { actionId: "act_1", agentId: "agent-a" });
+      await sdk.trigger("mem::lease-release", { actionId: "act_1", agentId: "agent-a", result: "done" });
+      expect((await kv.get<Action>("mem:actions", dependent.id))?.status).toBe("blocked");
+      expect(await sdk.trigger("mem::lease-acquire", {
+        actionId: dependent.id,
+        agentId: "agent-a",
+      })).toEqual({ success: false, error: "action is blocked" });
+
+      await sdk.trigger("mem::checkpoint-resolve", { checkpointId: checkpoint.id, status: "passed" });
+      expect((await kv.get<Action>("mem:actions", dependent.id))?.status).toBe("pending");
+    });
+
+    it("leaves a dependent blocked if its prerequisite reopens while waiting for its lock", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      await kv.set("mem:actions", "act_1", makeAction("act_1", "blocked"));
+      await sdk.trigger("mem::action-edge-create", {
+        sourceActionId: "act_1",
+        targetActionId: "act_4",
+        type: "requires",
+      });
+      await sdk.trigger("mem::lease-acquire", { actionId: "act_4", agentId: "agent-a" });
+
+      let markEdgesRead!: () => void;
+      const edgesRead = new Promise<void>((resolve) => { markEdgesRead = resolve; });
+      const list = kv.list;
+      vi.spyOn(kv, "list").mockImplementation(async (scope) => {
+        const rows = structuredClone(await list(scope));
+        if (scope === "mem:action-edges") markEdgesRead();
+        return rows;
+      });
+
+      let release!: Promise<unknown>;
+      await withKeyedLock("mem:action:act_1", async () => {
+        release = sdk.trigger("mem::lease-release", {
+          actionId: "act_4",
+          agentId: "agent-a",
+          result: "done",
+        });
+        await edgesRead;
+        await sdk.trigger("mem::action-update", { actionId: "act_4", status: "pending" });
+      });
+      await release;
+      expect((await kv.get<Action>("mem:actions", "act_1"))?.status).toBe("blocked");
+    });
+
+    it("resumes failed completion propagation only for the same release", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const { action: dependent } = await sdk.trigger("mem::action-create", {
+        title: "Dependent action",
+        edges: [{ type: "requires", targetActionId: "act_1" }],
+      });
+      await sdk.trigger("mem::lease-acquire", { actionId: "act_1", agentId: "agent-a" });
+
+      const list = kv.list;
+      const spy = vi.spyOn(kv, "list").mockImplementation(async (scope) => {
+        if (scope === "mem:action-edges") throw new Error("edge storage unavailable");
+        return list(scope);
+      });
+      const payload = { actionId: "act_1", agentId: "agent-a", result: "done" };
+      await expect(sdk.trigger("mem::lease-release", payload)).rejects.toThrow("edge storage unavailable");
+      spy.mockRestore();
+      expect((await kv.get<Action>("mem:actions", "act_1"))?.status).toBe("done");
+      expect((await kv.get<Action>("mem:actions", dependent.id))?.status).toBe("blocked");
+
+      const noActiveLease = { success: false, error: "no active lease found for this agent" };
+      expect(await sdk.trigger("mem::lease-release", { ...payload, result: "other" })).toEqual(noActiveLease);
+      expect(await sdk.trigger("mem::lease-release", { ...payload, agentId: "agent-b" })).toEqual(noActiveLease);
+      expect(await sdk.trigger("mem::lease-release", payload)).toEqual({ success: true, released: true });
+      expect((await kv.get<Action>("mem:actions", dependent.id))?.status).toBe("pending");
+      expect(await sdk.trigger("mem::lease-release", payload)).toEqual(noActiveLease);
     });
 
     it("returns error when no active lease exists for agent", async () => {
