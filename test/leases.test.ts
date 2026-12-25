@@ -527,7 +527,9 @@ describe("Lease Functions", () => {
       await expect(sdk.trigger("mem::lease-release", payload)).rejects.toThrow("marker cleanup unavailable");
       spy.mockRestore();
       expect((await kv.get<Action>(KV.actions, dependent.id))?.status).toBe("pending");
-      expect((await kv.get<Lease>(KV.leases, lease.id))?.completionPending).toEqual({ result: "done" });
+      expect((await kv.get<Lease>(KV.leases, lease.id))?.completionPending).toEqual({
+        result: "done", actionAuditAt: expect.any(String),
+      });
 
       expect(await sdk.trigger("mem::lease-release", { ...payload, leaseId: lease.id }))
         .toEqual({ success: true, released: true });
@@ -537,7 +539,7 @@ describe("Lease Functions", () => {
         entry.operation === "action_update")).toHaveLength(1);
     });
 
-    it.each(["lease audit", "lease audit marker", "action write", "action audit"])("resumes completion after an interrupted %s", async (failure) => {
+    it.each(["lease audit", "lease audit marker", "action write", "action audit", "committed action audit"])("resumes completion after an interrupted %s", async (failure) => {
       registerActionsFunction(sdk as never, kv as never);
       const { action: dependent } = await sdk.trigger("mem::action-create", {
         title: "Dependent action",
@@ -547,6 +549,10 @@ describe("Lease Functions", () => {
       const { lease } = await sdk.trigger("mem::lease-acquire", payload);
       const set = kv.set;
       const spy = vi.spyOn(kv, "set").mockImplementation(async (scope, id, row) => {
+        if (failure === "committed action audit" && (row as AuditEntry).operation === "action_update") {
+          await set(scope, id, row);
+          throw new Error("interrupted write");
+        }
         if ((failure === "lease audit" && (row as AuditEntry).operation === "lease_release") ||
             (failure === "lease audit marker" && scope === KV.leases &&
               (row as Lease).status === "released" && !(row as Lease).completionPending?.releaseAuditAt) ||
@@ -569,6 +575,8 @@ describe("Lease Functions", () => {
       const audits = await kv.list<AuditEntry>(KV.auditMonth(auditMonthOf(new Date().toISOString())));
       expect(audits.filter((entry) => entry.operation === "lease_release" &&
         entry.targetIds.includes(lease.id))).toHaveLength(1);
+      expect(audits.filter((entry) => entry.operation === "action_update" &&
+        entry.functionId === "mem::lease-release" && entry.targetIds.includes(payload.actionId))).toHaveLength(1);
     });
 
     it("leaves the dependent blocked until its audit write can succeed", async () => {
@@ -597,34 +605,61 @@ describe("Lease Functions", () => {
         entry.targetIds.includes(dependent.id))).toHaveLength(1);
     });
 
-    it.each(["checkpoint", "sentinel", "sentinel check"])("resumes %s unblocking after an audit failure", async (kind) => {
+    it.each([
+      ["checkpoint", "unblock"],
+      ["checkpoint", "index"],
+      ["checkpoint", "gate"],
+      ["sentinel", "unblock"],
+      ["sentinel", "gate"],
+      ["sentinel check", "unblock"],
+      ["sentinel check", "gate"],
+    ])("resumes %s unblocking after a %s audit failure", async (kind, failure) => {
       registerActionsFunction(sdk as never, kv as never);
       registerCheckpointsFunction(sdk as never, kv as never);
       registerSentinelsFunction(sdk as never, kv as never);
       const { action } = await sdk.trigger("mem::action-create", { title: "Gated action" });
       let finish: () => Promise<unknown>;
+      let gateId: string;
+      let gateFunction: string;
       if (kind === "checkpoint") {
         const { checkpoint } = await sdk.trigger("mem::checkpoint-create", {
           name: "Approval", linkedActionIds: [action.id],
         });
-        finish = () => sdk.trigger("mem::checkpoint-resolve", { checkpointId: checkpoint.id, status: "passed" });
+        gateId = checkpoint.id;
+        gateFunction = "mem::checkpoint-resolve";
+        finish = () => sdk.trigger(gateFunction, { checkpointId: gateId, status: "passed", result: "approved" });
       } else {
         const { sentinel } = await sdk.trigger("mem::sentinel-create", {
           name: "Approval", type: "approval", linkedActionIds: [action.id],
         });
-        finish = () => sdk.trigger("mem::sentinel-trigger", { sentinelId: sentinel.id });
+        gateId = sentinel.id;
+        gateFunction = "mem::sentinel-trigger";
+        finish = () => sdk.trigger(gateFunction, { sentinelId: gateId, result: "approved" });
         await kv.set(KV.actions, action.id, { ...action, status: "blocked" });
       }
       const set = kv.set;
+      const get = kv.get;
+      let auditIndexReads = 0;
+      const getSpy = vi.spyOn(kv, "get").mockImplementation(async (scope, id) => {
+        if (failure === "index" && scope === KV.auditMonths && ++auditIndexReads === 2) {
+          throw new Error("unblock audit unavailable");
+        }
+        return get(scope, id);
+      });
       const spy = vi.spyOn(kv, "set").mockImplementation(async (scope, id, row) => {
-        if (scope.startsWith("mem:audit:") && (row as AuditEntry).operation === "action_update" &&
-            (row as AuditEntry).targetIds.includes(action.id)) {
+        const audit = row as AuditEntry;
+        if (failure === "gate" && audit.functionId === gateFunction && audit.targetIds?.includes(gateId)) {
+          await set(scope, id, row);
+          throw new Error("unblock audit unavailable");
+        }
+        if (failure === "unblock" && audit.operation === "action_update" && audit.targetIds.includes(action.id)) {
           throw new Error("unblock audit unavailable");
         }
         return set(scope, id, row);
       });
       await expect(finish()).rejects.toThrow("unblock audit unavailable");
       spy.mockRestore();
+      getSpy.mockRestore();
       expect((await kv.get<Action>(KV.actions, action.id))?.status).toBe("blocked");
       if (kind === "sentinel check") {
         expect(await sdk.trigger("mem::sentinel-check", {})).toMatchObject({ success: true, checkedCount: 0 });
@@ -636,6 +671,9 @@ describe("Lease Functions", () => {
       const audits = await kv.list<AuditEntry>(KV.auditMonth(auditMonthOf(new Date().toISOString())));
       expect(audits.filter((entry) => entry.operation === "action_update" &&
         entry.targetIds.includes(action.id) && entry.details.newStatus === "pending")).toHaveLength(1);
+      const gateAudits = audits.filter((entry) => entry.functionId === gateFunction && entry.targetIds.includes(gateId));
+      expect(gateAudits).toHaveLength(1);
+      expect(gateAudits[0]?.details.result).toBe("approved");
     });
 
     it("rejects a structured result without consuming the lease", async () => {

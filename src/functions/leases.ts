@@ -23,12 +23,13 @@ function scheduleLeaseCompletion(kv: StateKV, lock: string, lease: Lease): void 
 
 async function saveReleasedAction(kv: StateKV, action: Action, lease: Lease, result?: string): Promise<void> {
   const { agentId, actionId } = lease;
+  const timestamp = lease.completionPending?.actionAuditAt;
   const after: Action = {
     ...action,
     status: result ? "done" : "pending",
     ...(result ? { result } : {}),
     assignedTo: undefined,
-    updatedAt: new Date().toISOString(),
+    updatedAt: timestamp ?? new Date().toISOString(),
   };
   await kv.set(KV.actions, action.id, after);
   try {
@@ -36,7 +37,7 @@ async function saveReleasedAction(kv: StateKV, action: Action, lease: Lease, res
       before: action,
       after,
       agentId,
-    });
+    }, undefined, undefined, timestamp ? { id: `aud_action_release_${lease.id}`, timestamp } : undefined);
   } catch (error) {
     if (lease.completionPending) await kv.set(KV.actions, action.id, action);
     throw error;
@@ -51,7 +52,7 @@ async function auditLeaseRelease(kv: StateKV, lease: Lease): Promise<void> {
     status: "released",
   }, undefined, undefined, timestamp ? { id: `aud_release_${lease.id}`, timestamp } : undefined);
   if (timestamp && lease.completionPending) {
-    const completionPending = { result: lease.completionPending.result };
+    const { releaseAuditAt, ...completionPending } = lease.completionPending;
     await kv.set(KV.leases, lease.id, { ...lease, completionPending });
     lease.completionPending = completionPending;
   }
@@ -194,11 +195,12 @@ export function registerLeasesFunction(sdk: IIIClient, kv: StateKV): void {
         }
 
         const assigned = action?.status === "active" && action.assignedTo === data.agentId;
+        const timestamp = new Date().toISOString();
         const releasedLease: Lease = {
           ...activeLease,
           status: "released",
           ...(assigned && data.result
-            ? { completionPending: { result: data.result, releaseAuditAt: new Date().toISOString() } }
+            ? { completionPending: { result: data.result, releaseAuditAt: timestamp, actionAuditAt: timestamp } }
             : {}),
         };
         await kv.set(KV.leases, releasedLease.id, releasedLease);

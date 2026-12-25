@@ -110,6 +110,7 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
             return { success: false, error: "checkpoint not found" };
           }
           if (checkpoint.status === "passed" && data.status === "passed" && checkpoint.unblockingPending) {
+            if (checkpoint.resolutionAuditPending) await auditCheckpointResolution(kv, checkpoint);
             const unblockedCount = await finishCheckpointUnblocking(kv, checkpoint);
             return { success: true, checkpoint, unblockedCount };
           }
@@ -126,15 +127,11 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
           checkpoint.result = data.result;
           if (checkpoint.status === "passed" && checkpoint.linkedActionIds.length > 0) {
             checkpoint.unblockingPending = true;
+            checkpoint.resolutionAuditPending = true;
           }
 
           await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
-          await recordAudit(kv, "checkpoint_resolve", "mem::checkpoint-resolve", [checkpoint.id], {
-            action: "resolve",
-            resolvedBy: data.resolvedBy,
-            result: data.result,
-            newStatus: checkpoint.status,
-          });
+          await auditCheckpointResolution(kv, checkpoint);
 
           const unblockedCount = checkpoint.unblockingPending ? await finishCheckpointUnblocking(kv, checkpoint) : 0;
 
@@ -199,6 +196,21 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       return { success: true, expired };
     },
   );
+}
+
+async function auditCheckpointResolution(kv: StateKV, checkpoint: Checkpoint): Promise<void> {
+  const { id, resolvedAt, resolvedBy, result, status, resolutionAuditPending } = checkpoint;
+  await recordAudit(kv, "checkpoint_resolve", "mem::checkpoint-resolve", [id], {
+    action: "resolve",
+    resolvedBy,
+    result,
+    newStatus: status,
+  }, undefined, undefined, resolutionAuditPending && resolvedAt ? { id: `aud_resolve_${id}`, timestamp: resolvedAt } : undefined);
+  if (resolutionAuditPending) {
+    const { resolutionAuditPending, ...audited } = checkpoint;
+    await kv.set(KV.checkpoints, id, audited);
+    delete checkpoint.resolutionAuditPending;
+  }
 }
 
 async function finishCheckpointUnblocking(kv: StateKV, checkpoint: Checkpoint): Promise<number> {

@@ -145,8 +145,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
               fresh.status = "triggered";
               fresh.triggeredAt = new Date().toISOString();
               fresh.result = { reason: "timer_elapsed", durationMs };
-              await saveTriggeredSentinel(kv, fresh);
-              await recordAudit(kv, "sentinel_trigger", "mem::sentinel-create", [fresh.id], {
+              await saveTriggeredSentinel(kv, fresh, "mem::sentinel-create", {
                 action: "sentinel.timer_trigger",
                 reason: "timer_elapsed",
                 durationMs,
@@ -180,6 +179,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
             return { success: false, error: "sentinel not found" };
           }
           if (sentinel.status === "triggered" && sentinel.unblockingPending) {
+            await finishSentinelTriggerAudit(kv, sentinel);
             const unblockedCount = await unblockLinkedActions(kv, sentinel);
             return { success: true, sentinel, unblockedCount };
           }
@@ -194,8 +194,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
           sentinel.triggeredAt = new Date().toISOString();
           sentinel.result = data.result;
 
-          await saveTriggeredSentinel(kv, sentinel);
-          await recordAudit(kv, "sentinel_trigger", "mem::sentinel-trigger", [sentinel.id], {
+          await saveTriggeredSentinel(kv, sentinel, "mem::sentinel-trigger", {
             action: "sentinel.trigger",
             result: data.result,
           });
@@ -221,7 +220,10 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
         if (sentinel.status !== "triggered" || !sentinel.unblockingPending) continue;
         await withKeyedLock(`mem:sentinel:${sentinel.id}`, async () => {
           const fresh = await kv.get<Sentinel>(KV.sentinels, sentinel.id);
-          if (fresh?.status === "triggered" && fresh.unblockingPending) await unblockLinkedActions(kv, fresh);
+          if (fresh?.status === "triggered" && fresh.unblockingPending) {
+            await finishSentinelTriggerAudit(kv, fresh);
+            await unblockLinkedActions(kv, fresh);
+          }
         });
       }
 
@@ -262,8 +264,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   threshold: cfg.value,
                   operator: cfg.operator,
                 };
-                await saveTriggeredSentinel(kv, fresh);
-                await recordAudit(kv, "sentinel_trigger", "mem::sentinel-check", [fresh.id], {
+                await saveTriggeredSentinel(kv, fresh, "mem::sentinel-check", {
                   action: "sentinel.threshold_trigger",
                   result: fresh.result,
                 });
@@ -314,8 +315,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   matchedObservationId: matchedObs!.id,
                   matchedTitle: matchedObs!.title,
                 };
-                await saveTriggeredSentinel(kv, fresh);
-                await recordAudit(kv, "sentinel_trigger", "mem::sentinel-check", [fresh.id], {
+                await saveTriggeredSentinel(kv, fresh, "mem::sentinel-check", {
                   action: "sentinel.pattern_trigger",
                   result: fresh.result,
                 });
@@ -426,9 +426,28 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
   );
 }
 
-async function saveTriggeredSentinel(kv: StateKV, sentinel: Sentinel): Promise<void> {
-  if (sentinel.linkedActionIds.length > 0) sentinel.unblockingPending = true;
+async function saveTriggeredSentinel(
+  kv: StateKV,
+  sentinel: Sentinel,
+  functionId: string,
+  details: Record<string, unknown>,
+): Promise<void> {
+  if (sentinel.linkedActionIds.length > 0) {
+    sentinel.unblockingPending = true;
+    sentinel.triggerAuditPending = { functionId, details };
+  }
   await kv.set(KV.sentinels, sentinel.id, sentinel);
+  if (sentinel.triggerAuditPending) await finishSentinelTriggerAudit(kv, sentinel);
+  else await recordAudit(kv, "sentinel_trigger", functionId, [sentinel.id], details);
+}
+
+async function finishSentinelTriggerAudit(kv: StateKV, sentinel: Sentinel): Promise<void> {
+  const { triggerAuditPending, triggeredAt, id, ...audited } = sentinel;
+  if (!triggerAuditPending || !triggeredAt) return;
+  await recordAudit(kv, "sentinel_trigger", triggerAuditPending.functionId, [id], triggerAuditPending.details,
+    undefined, undefined, { id: `aud_trigger_${id}`, timestamp: triggeredAt });
+  await kv.set(KV.sentinels, id, { ...audited, id, triggeredAt });
+  delete sentinel.triggerAuditPending;
 }
 
 async function unblockLinkedActions(
