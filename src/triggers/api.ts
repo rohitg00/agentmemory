@@ -55,8 +55,8 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
-import { exportGraphSources, graphInputError } from "../state/graph-provenance.js";
-import { archiveGraphKey, collectGraphRows, projectScoped } from "../state/graph-project.js";
+import { graphInputError } from "../state/graph-provenance.js";
+import { archiveGraphKey, meshGraphDelta, projectScoped } from "../state/graph-project.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -3916,7 +3916,10 @@ export function registerApiTriggers(
       }
       const selected = requested?.split(",");
       const include = (name: string) => !selected || selected.includes(name);
-      const scopedGraph = !project && projectScoped() && (include("graph:nodes") || include("graph:edges"));
+      if (req.query_params?.["capabilities"] === "1") {
+        return { status_code: 200, body: { graphProtocol: projectScoped() ? "project-v1" : "global" } };
+      }
+      let scopedGraph = false;
       const sinceTime = since ? new Date(since).getTime() : 0;
       const df = <T>(items: T[], field: "updatedAt" | "createdAt") =>
         items.filter((i) => new Date((i as Record<string, unknown>)[field] as string).getTime() > sinceTime);
@@ -3935,12 +3938,8 @@ export function registerApiTriggers(
         const semantic = await collectAll<import("../types.js").SemanticMemory>(kv, KV.semantic);
         const procedural = await collectAll<import("../types.js").ProceduralMemory>(kv, KV.procedural);
         const relations = await collectAll<import("../types.js").MemoryRelation>(kv, KV.relations);
-        const graphNodes = include("graph:nodes")
-          ? await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphNode>(graphState, KV.graphNodes,
-            rows => rows.filter(n => new Date(n.updatedAt || n.createdAt).getTime() > sinceTime))) : [];
-        const graphEdges = include("graph:edges")
-          ? await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphEdge>(graphState, KV.graphEdges,
-            rows => df(rows, "createdAt"))) : [];
+        const { graphNodes, graphEdges } = await meshGraphDelta(graphState, sinceTime, include("graph:nodes"), include("graph:edges"));
+        scopedGraph = projectScoped() && graphNodes.length + graphEdges.length > 0;
         collections.push(
           ["semantic", df(semantic, "updatedAt")],
           ["procedural", df(procedural, "updatedAt")],
@@ -3948,6 +3947,9 @@ export function registerApiTriggers(
           ["graphNodes", graphNodes],
           ["graphEdges", graphEdges],
         );
+      }
+      if (scopedGraph && req.query_params?.["graphProtocol"] !== "project-v1") {
+        return { status_code: 409, body: { error: "Project graph sync requires a project-v1 receiver." } };
       }
       for (const entry of collections) {
         if (entry[0] !== "graphNodes" && entry[0] !== "graphEdges" && !include(entry[0])) entry[1] = [];

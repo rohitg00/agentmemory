@@ -131,6 +131,22 @@ describe("viewer graph reset boundaries", () => {
     expect(r.context.selectGraphNode).not.toHaveBeenCalled();
   });
 
+  it.each([null, fullEmpty])("keeps initial loading active during project stats for %j", async result => {
+    const r = rig();
+    r.context.graphProject = "p";
+    r.graph.loaded = false;
+    const stats = deferred();
+    const entered = deferred();
+    r.apiPost.mockResolvedValueOnce(result);
+    r.api.mockImplementationOnce(() => { entered.resolve(undefined); return stats.promise; });
+    const pending = r.loadGraph();
+    await entered.promise;
+    expect(r.graph.loading).toBe(true);
+    stats.resolve(null);
+    await pending;
+    expect(r.graph.loading).toBe(false);
+  });
+
   it("ignores the stats fallback of a failed query when reset occurs during that second request", async () => {
     const r = rig();
     const stats = deferred();

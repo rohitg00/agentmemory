@@ -39,6 +39,15 @@ describe("website OpenAPI description", () => {
     expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
+  it("keeps project optional for mesh capability and delta requests", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    const mesh = spec.paths["/agentmemory/mesh/export"].get;
+    for (const name of ["capabilities", "graphProtocol", "project"]) {
+      expect(mesh.parameters).toContainEqual(expect.objectContaining({ name, required: false }));
+    }
+    expect(mesh.responses).toHaveProperty("409");
+  });
+
   it("describes dependent graph source fields", () => {
     const spec = JSON.parse(rendered) as Spec;
     expect(spec.paths["/agentmemory/graph/query"].post.requestBody?.content["application/json"].schema).toMatchObject({

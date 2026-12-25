@@ -7428,6 +7428,14 @@
         ],
         "parameters": [
           {
+            "name": "capabilities",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "collections",
             "in": "query",
             "required": false,
@@ -7437,6 +7445,14 @@
           },
           {
             "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "graphProtocol",
             "in": "query",
             "required": false,
             "schema": {
@@ -7501,6 +7517,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {

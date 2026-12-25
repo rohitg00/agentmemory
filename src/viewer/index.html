@@ -3954,11 +3954,11 @@
       var seq = ++g.requestSeq;
       var result = await apiPost('graph/query', { limit: GRAPH_LIMIT, overview: true, project: graphProject || undefined });
       if (seq !== g.requestSeq) return;
-      g.loading = false;
       g.warning = '';
       if (result === null) {
         var stats = await api(graphProjectPath('graph/stats'), { readErrorBody: true });
         if (seq !== g.requestSeq) return;
+        g.loading = false;
         if (stats && stats.error && stats.flag) {
           g.disabledInfo = stats;
           g.queryError = null;
@@ -3975,6 +3975,7 @@
       g.warning = result.warning || '';
       // A failed index read returns HTTP 200 with no rows. Only a complete empty result clears the graph.
       if (g.warning && !(result.nodes || []).length) {
+        g.loading = false;
         g.queryError = g.warning;
         g.loaded = true;
         renderGraphView();
@@ -3982,6 +3983,7 @@
       }
       var projectStats = graphProject ? await api(graphProjectPath('graph/stats')) : null;
       if (seq !== g.requestSeq) return;
+      g.loading = false;
       setGraphData(result);
       if (graphProject) g.stats = projectStats && projectStats.available !== false ? projectStats : null;
       g.loaded = true;

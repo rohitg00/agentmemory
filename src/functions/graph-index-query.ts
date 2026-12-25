@@ -237,11 +237,16 @@ async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: stri
     kind = parts[1];
     after = parts.slice(2).join(".");
     if (!after) throw Error("Invalid owner cursor");
+    if (inlineOnly && after === "start") after = undefined;
   }
   const sourceOwners: NonNullable<GraphQueryResult["sourceOwners"]> = [];
   let sourceCursor: string | undefined;
+  let visited = 0;
   for (;;) {
-    const page = await reader.posting(kind === "node" ? "observation" : "edgeObservation", id, { cursor: after, limit: 64 });
+    // Raw inline rows vary in size. Keep the position before each read so
+    // crossing the byte budget never discards the verified prefix.
+    const page = await reader.posting(kind === "node" ? "observation" : "edgeObservation", id,
+      { cursor: after, limit: inlineOnly ? 1 : 64 });
     for (const owner of page.ids) {
       const row = kind === "node" ? await reader.getNode(owner) : await reader.getEdge(owner);
       if (row && !row.stale && !("isLatest" in row && row.isLatest === false) && row.sourceObservationIds.includes(id)) {
@@ -252,12 +257,24 @@ async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: stri
         sourceOwners.push({ kind, id: owner });
       }
     }
-    if (page.cursor) { sourceCursor = [stamp, kind, page.cursor].join("."); break; }
+    if (reader.exhausted) {
+      if (inlineOnly) sourceCursor = [stamp, kind, after ?? "start"].join(".");
+      break;
+    }
+    visited += page.ids.length;
+    if (page.cursor) {
+      if (!inlineOnly || visited >= 64) { sourceCursor = [stamp, kind, page.cursor].join("."); break; }
+      after = page.cursor;
+      continue;
+    }
     if (kind === "edge") break;
     kind = "edge";
     after = undefined;
   }
-  if (reader.exhausted || !await reader.finish()) return { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: cursor ?? "" };
+  if (!await reader.finish({ allowPartial: inlineOnly }) || (reader.exhausted && !inlineOnly)) {
+    return { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: cursor ?? "" };
+  }
+  if (reader.exhausted && sourceCursor && !visited) return { nodes: [], edges: [], depth: 0, partial: true, sourceCursor };
   return { nodes: [], edges: [], depth: 0, sourceOwners, ...(sourceCursor ? { sourceCursor } : {}) };
 }
 
@@ -274,19 +291,24 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
       // Full stores may still have inline rows from before the mode switch.
       // Finish the immutable posting first, then visit only inline owners.
       const full = allSources() || await protectedSources(kv);
+      const emptyPartition = !control && projectScoped() && !await isRegisteredPartition(kv, data.project!);
+      if (emptyPartition && data.sourceCursor) throw Error("Invalid owner cursor");
       const inline = full && data.sourceCursor?.startsWith("inline:");
+      if (!control && inline) return retry;
       if (inline && data.sourceCursor === "inline:") throw Error("Invalid owner cursor");
       const paged = full && !inline ? await querySourcePage(kv, data, build) : undefined;
-      if (paged && (paged.partial || paged.sourceCursor || !control)) result = paged;
-      else if (!control && projectScoped() && !await isRegisteredPartition(kv, data.project!)) {
+      if (paged && (paged.partial || paged.sourceCursor)) result = paged;
+      else if (emptyPartition) {
         result = { nodes: [], edges: [], depth: 0, sourceOwners: [] };
+      } else if (!control && paged) {
+        result = { ...paged, partial: true, warning: "Build the graph index to verify inline source coverage." };
       } else {
         try {
           const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 8 * 1024 * 1024 });
           if (!reader) return retry;
           const cursor = inline ? data.sourceCursor!.slice(7) : full ? undefined : data.sourceCursor;
           const indexed = await boundedOwners(reader, data.sourceId, cursor, full);
-          if (indexed.partial) return retry;
+          if (indexed.partial && !indexed.sourceOwners) return retry;
           result = { ...indexed, sourceOwners: [...(paged?.sourceOwners ?? []), ...(indexed.sourceOwners ?? [])] };
           if (full && indexed.sourceCursor) result.sourceCursor = "inline:" + indexed.sourceCursor;
         } catch (error) {

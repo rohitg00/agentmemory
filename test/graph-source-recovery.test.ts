@@ -342,3 +342,28 @@ it("uses the authorized owner beyond the projection to seed traversal", async ()
   const result = await new GraphRetrieval(kv, undefined, () => "s").expandFromChunks(["obs_129"]);
   expect(result.map(hit => hit.obsId)).toContain("linked");
 });
+
+it("does not claim complete coverage of legacy rows without an index", async () => {
+  const { kv } = setup();
+  await kv.set(KV.graphNodes, "n", node(["x"]));
+  expect(await queryGraphIndex(kv, { sourceKind: "observation", sourceId: "x" })).toMatchObject({ partial: true });
+});
+
+it("returns verified full and inline owners across the byte budget", async () => {
+  const { kv } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  const rows = seq(64).map(id => node(["x"], id));
+  await persistGraphRecords(kv, rows, []);
+  for (const row of rows) await kv.set(KV.graphNodes, row.id, { ...row, properties: { text: "x".repeat(160000) } });
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  await persistGraphRecords(kv, [node(["x"], "full")], []);
+  let sourceCursor: string | undefined;
+  const ids: string[] = [];
+  do {
+    const page = await queryGraphIndex(kv, { sourceKind: "observation", sourceId: "x", sourceCursor });
+    ids.push(...(page.sourceOwners ?? []).map(o => o.id));
+    expect(page.sourceCursor || undefined).not.toBe(sourceCursor ?? "first");
+    sourceCursor = page.sourceCursor;
+  } while (sourceCursor && ids.length <= 65);
+  expect(ids.sort()).toEqual([...seq(64), "full"].sort());
+});

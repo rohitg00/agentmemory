@@ -102,6 +102,18 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("merges a pre-cutover snapshot into global scope alongside the same project id", async () => {
+    const r = await setup();
+    try {
+      await persistGraphRecords(r.kv, [node("root")], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("root"), project: "p" }], []);
+      expect((await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).success).toBe(true);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("can restore a pre-cutover global snapshot and undo the replacement", async () => {
     const r = await setup();
     try {

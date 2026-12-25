@@ -111,3 +111,11 @@ it("rejects an oversized project archive before bounded ingestion", async () => 
   await expect(persistGraphRecords(kv, [row], [], { graphScope: "project" })).rejects.toThrow(/provenance/);
   expect(calls.some(c => c.id === "state::set")).toBe(false);
 });
+
+it.each(["bounded", "all"])("rejects bad owner cursors for empty %s partitions", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  await expect(queryGraphIndex(kv, { project: "empty", sourceKind: "observation",
+    sourceId: "x", sourceCursor: "inline:invalid" })).rejects.toThrow(/cursor/i);
+});

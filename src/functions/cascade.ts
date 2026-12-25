@@ -27,7 +27,7 @@ export async function replayDeferredCascades(sdk: IIIClient, state: StateKV): Pr
     else unnamed.add(key);
   }
   const replay = async (ids: Iterable<string>) => {
-    for (const memoryId of ids) await sdk.trigger({ function_id: "mem::cascade-update", payload: { supersededMemoryId: memoryId } });
+    for (const memoryId of ids) await sdk.trigger({ function_id: "mem::cascade-update", payload: { supersededMemoryId: memoryId, replay: true } });
   };
   await replay(memoryIds.values());
   if (!unnamed.size) return memoryIds.size;
@@ -39,7 +39,7 @@ export async function replayDeferredCascades(sdk: IIIClient, state: StateKV): Pr
 
 export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
   sdk.registerFunction("mem::cascade-update", 
-    async (data: { supersededMemoryId: string }) => {
+    async (data: { supersededMemoryId: string; replay?: boolean }) => {
       if (!data || !data.supersededMemoryId || typeof data.supersededMemoryId !== "string") {
         return { success: false, error: "supersededMemoryId is required" };
       }
@@ -64,22 +64,39 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
       const progressKey = cascadeProgressKey(data.supersededMemoryId);
       const generation = await getGraphGeneration(kv);
       const sourceFingerprint = createHash("sha256").update(JSON.stringify(sourceIds)).digest("hex");
-      const pending = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
-      if (pending && (pending.generation !== generation || pending.sourceFingerprint !== sourceFingerprint)) {
-        return { success: false, graphDeferred: true, progressSaved: true, retryable: false,
-          graphReason: "Deferred cascade belongs to a different graph generation or memory revision." };
+      let pending: GraphCascadeProgress | null;
+      try {
+        pending = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
+      } catch {
+        // Never overwrite a checkpoint whose offset or generation is unknown.
+        const graphReason = "Cascade progress unavailable. Retry after storage recovery.";
+        try {
+          const previous = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
+          if (!previous && !data.replay) {
+            await kv.set<GraphCascadeProgress>(KV.graphControl, progressKey, { schema: 1, generation, sourceFingerprint,
+              offset: 0, reason: graphReason, updatedAt: new Date().toISOString(), supersededMemoryId: data.supersededMemoryId });
+          }
+          progressSaved = !!previous || !data.replay;
+        } catch { progressSaved = false; }
+        return { success: false, graphDeferred: true, graphReason, retryable: true, progressSaved };
+      }
+      const matches = pending?.schema === 1 && pending.generation === generation && pending.sourceFingerprint === sourceFingerprint;
+      if (data.replay && !matches) {
+        return { success: false, graphDeferred: true, progressSaved: !!pending, retryable: false,
+          graphReason: "Deferred cascade expired or belongs to a different graph generation or memory revision." };
       }
       if (obsIds.size > 0) {
-        let offset = 0;
+        let offset = matches && pending && Number.isSafeInteger(pending.offset) && pending.offset >= 0 &&
+          pending.offset < sourceIds.length ? pending.offset : 0;
+        // The immutable posting position survives our own stale writes. A
+        // restarted invocation revalidates the observation from its beginning.
+        let resume: { observation: number; build: string; cursor?: string } | undefined;
         let continueBatches = true;
         while (continueBatches) {
           continueBatches = false;
           graphDeferred = false; graphTruncated = false; graphReason = undefined;
           const priorCount = flaggedNodes + flaggedEdges;
           try {
-            const saved = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
-            if (saved?.schema === 1 && saved.generation === generation && saved.sourceFingerprint === sourceFingerprint &&
-                Number.isSafeInteger(saved.offset) && saved.offset >= 0 && saved.offset < sourceIds.length) offset = saved.offset;
             const reader = await createGraphIndexReader(kv, { maxReads: 512 });
             if (!reader) {
               graphDeferred = true;
@@ -89,18 +106,20 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
               const full = await protectedSources(kv);
               const candidates = new Map<string, { kind: "node" | "edge"; id: string }>();
               let nextOffset = offset;
+              let nextResume: typeof resume = undefined;
               for (let i = offset; i < sourceIds.length; i++) {
                 if (i - offset >= 64 || candidates.size >= 64 || reader.remainingReads < 4) { graphTruncated = true; break; }
                 const observationId = sourceIds[i]!;
                 if (typeof observationId !== "string" || Buffer.byteLength(observationId) > 1024) {
                   graphDeferred = true; graphReason = "A source observation ID exceeds the graph index limit."; break;
                 }
-                if (full) {
-                  let cursor: string | undefined;
+                const samePosting = resume?.observation === i && resume.build === reader.status.buildId;
+                if (full && (!samePosting || resume?.cursor)) {
+                  let cursor: string | undefined = samePosting ? resume?.cursor : undefined;
                   do {
                     const owners = await querySourcePage(kv, {
                       sourceKind: "observation", sourceId: observationId, sourceCursor: cursor,
-                    }, reader.status.buildId + ":" + reader.status.revision);
+                    }, reader.status.buildId, Infinity, 64 - candidates.size);
                     for (const owner of owners.sourceOwners ?? []) {
                       candidates.set(owner.kind + ":" + owner.id, owner);
                       if (candidates.size >= 64) break;
@@ -108,8 +127,10 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                     if (owners.partial) { graphDeferred = true; graphReason = "Retry incomplete source discovery."; break; }
                     cursor = owners.sourceCursor;
                   } while (cursor && candidates.size < 64);
+                  nextResume = { observation: i, build: reader.status.buildId, cursor };
                   if (graphDeferred || candidates.size >= 64) { graphTruncated = true; nextOffset = i; break; }
                 }
+                if (full) nextResume = { observation: i, build: reader.status.buildId };
                 const limit = Math.max(1, Math.floor((64 - candidates.size) / 2));
                 const [nodes, edges] = await Promise.all([
                   reader.posting("observation", observationId, { limit }),
@@ -118,6 +139,7 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                 for (const id of nodes.ids) candidates.set(`node:${id}`, { kind: "node", id });
                 for (const id of edges.ids) candidates.set(`edge:${id}`, { kind: "edge", id });
                 if (nodes.cursor || edges.cursor || reader.exhausted) { graphTruncated = true; nextOffset = i; break; }
+                nextResume = undefined;
                 nextOffset = i + 1;
               }
               if (!await reader.finish()) {
@@ -140,8 +162,9 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
                   });
                 }
                 offset = nextOffset;
-                const incomplete = !full && reader.status.incompleteRecords > 0;
-                continueBatches = graphTruncated && !graphReason && !incomplete &&
+                resume = nextResume;
+                const incomplete = reader.status.incompleteRecords > 0;
+                continueBatches = graphTruncated && !graphReason &&
                   (offset > previousOffset || flaggedNodes + flaggedEdges > priorCount);
                 graphDeferred ||= graphTruncated || offset < sourceIds.length || incomplete;
                 if (incomplete) graphReason = "Graph index coverage is partial. Repair oversized records and retry cascade-update.";

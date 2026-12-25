@@ -194,7 +194,7 @@ export interface SourceQuery {
   sourceCursor?: string;
 }
 
-export async function querySourcePage(kv: SourceReader, data: SourceQuery, build: string, nodeLimit = Infinity): Promise<GraphQueryResult> {
+export async function querySourcePage(kv: SourceReader, data: SourceQuery, build: string, nodeLimit = Infinity, ownerLimit = Infinity): Promise<GraphQueryResult> {
   const { sourceId: id, sourceKind: type, sourceCursor: cursor } = data;
   if (!id || typeof id !== "string" || !type || !["observation", "node", "edge"].includes(type)) {
     throw Error("Expected a graph source kind and id");
@@ -231,7 +231,7 @@ export async function querySourcePage(kv: SourceReader, data: SourceQuery, build
       }
       const sourceOwners: Owner[] = [];
       let nodes = 0;
-      for (; index < number * 128 + expected && nodes < nodeLimit; index++) {
+      for (; index < number * 128 + expected && nodes < nodeLimit && sourceOwners.length < ownerLimit; index++) {
         const owner = page[index % 128];
         if (!owner?.id || (owner.kind !== "node" && owner.kind !== "edge")) throw new InvalidSource("Invalid owner");
         try {

@@ -5,7 +5,7 @@ import { getGraphScope } from "../config.js";
 import { KV } from "./schema.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { getGraphIndexStatus, initializeGraphIndex } from "./graph-retrieval-index.js";
-import { digest, expandSources, protectedSources } from "./graph-provenance.js";
+import { digest, expandSources, exportGraphSources, protectedSources } from "./graph-provenance.js";
 
 export const projectScoped = () => getGraphScope() === "project";
 
@@ -39,7 +39,7 @@ export async function validateProject(state: StateKV, nodes: GraphNode[], edges:
       if (local.has(id)) continue;
       if (replace) throw Error("Missing project endpoint in snapshot");
       const node = await kv.get<GraphNode>(KV.graphNodes, id);
-      if (!node || node.project !== project) throw Error("Missing or cross-project endpoint");
+      if (!node || node.project !== project) throw Error("Missing or cross-project endpoint. Seed both nodes or include graph:nodes when syncing edges.");
       local.add(id);
     }
   }
@@ -123,4 +123,23 @@ export async function collectGraphRows<T>(
     selected[i] = await expandSources(source, row) as T;
   }
   return selected;
+}
+
+// A new edge can reference nodes older than the peer's checkpoint. Send
+// those dependencies in the node collection, respecting explicit scope filters.
+export async function meshGraphDelta(state: StateKV, since: number, nodes: boolean, edges: boolean) {
+  const kv = await pinGraphState(state);
+  const graphEdges = edges ? await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
+    rows => rows.filter(edge => Date.parse(edge.createdAt) > since))) : [];
+  const endpoints = new Set<string>();
+  if (projectScoped() && nodes) {
+    for (const edge of graphEdges) {
+      if ("globalGraph" in edge && edge.globalGraph) continue;
+      endpoints.add(archiveGraphKey({ project: edge.project, id: edge.sourceNodeId }));
+      endpoints.add(archiveGraphKey({ project: edge.project, id: edge.targetNodeId }));
+    }
+  }
+  const graphNodes = nodes ? await exportGraphSources(kv, await collectGraphRows<GraphNode>(kv, KV.graphNodes,
+    rows => rows.filter(node => Date.parse(node.updatedAt || node.createdAt) > since || endpoints.has(archiveGraphKey(node))))) : [];
+  return { graphNodes, graphEdges };
 }
