@@ -669,6 +669,23 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         );
       }
 
+      if (!data.categories || data.categories.length === 0) {
+        const [memories, sessions, summaries] = await Promise.all([
+          kv.list<Memory>(KV.memories),
+          kv.list<Session>(KV.sessions),
+          kv.list<SessionSummary>(KV.summaries),
+        ]);
+        if (memories.length === 0 && sessions.length === 0 && summaries.length === 0) {
+          checks.push({
+            name: "store-empty",
+            category: "store",
+            status: "warn",
+            message: "The store has no memories, sessions, or summaries; consistency checks cannot verify persisted data",
+            fixable: false,
+          });
+        }
+      }
+
       const summary = {
         pass: checks.filter((c) => c.status === "pass").length,
         warn: checks.filter((c) => c.status === "warn").length,

@@ -188,7 +188,7 @@ describe("Diagnostics Functions", () => {
   });
 
   describe("mem::diagnose", () => {
-    it("empty system passes all checks", async () => {
+    it("warns when the store is completely empty", async () => {
       const result = (await sdk.trigger("mem::diagnose", {})) as {
         success: boolean;
         checks: DiagnosticCheck[];
@@ -202,10 +202,14 @@ describe("Diagnostics Functions", () => {
       // 1 added in #memory-project-scope (memory-project-coverage) +
       // facets-ok.
       expect(result.summary.pass).toBe(16);
-      expect(result.summary.warn).toBe(0);
+      expect(result.summary.warn).toBe(1);
       expect(result.summary.fail).toBe(0);
       expect(result.summary.fixable).toBe(0);
-      expect(result.checks.every((c) => c.status === "pass")).toBe(true);
+      expect(result.checks.find((c) => c.name === "store-empty")).toMatchObject({
+        category: "store",
+        status: "warn",
+        fixable: false,
+      });
     });
 
     it("active action with no lease produces warn", async () => {
