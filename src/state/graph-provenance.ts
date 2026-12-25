@@ -179,7 +179,12 @@ async function retiredBlocks(kv: StateKV, ref: GraphSourceRef, retained: Set<str
   return keys;
 }
 
-export async function validateFullSources(kv: StateKV, row: Row, replace: boolean) {
+// A legacy single-page key can fit IDs three bytes larger than a tree leaf.
+function isReusableSinglePage(ref: GraphSourceRef | undefined, row: Row, ids: string[]): ref is GraphSourceRef {
+  return !!ref && !ref.tree && ref.pages === 1 && ref.address === address(row) && ref.generation === digest(ids);
+}
+
+export async function validateFullSources(kv: StateKV, row: Row, replace: boolean, existing?: Row | null) {
   if (Buffer.byteLength(row.id) > 1024) throw Error("Oversized graph owner id");
   const ref = row.sourceRef;
   if (ref !== undefined) {
@@ -191,6 +196,14 @@ export async function validateFullSources(kv: StateKV, row: Row, replace: boolea
     }
   }
   const expanded = await expandSources(kv, row);
+  const ids = [...new Set(expanded.sourceObservationIds ?? [])];
+  if (!replace) {
+    if (isReusableSinglePage(ref, row, ids)) return;
+    if (existing && isReusableSinglePage(existing.sourceRef, row, ids)) {
+      await expandSources(kv, existing);
+      return;
+    }
+  }
   let generation = await getGraphGeneration(kv);
   if (replace) {
     // The replacement UUID is allocated later. Its encoded length is fixed,
@@ -199,7 +212,7 @@ export async function validateFullSources(kv: StateKV, row: Row, replace: boolea
     generation = prefix + "00000000-0000-0000-0000-000000000000";
   }
   const scope = generation ? KV.graphSources + ":generation:" + generation : KV.graphSources;
-  planSourcePages(row, expanded.sourceObservationIds ?? [], scope);
+  planSourcePages(row, ids, scope);
 }
 
 // Plan the fixed-size reference before checking the enclosing snapshot budget.
@@ -216,13 +229,19 @@ export async function planSources<T extends Row>(
   const ids = [...new Set(incoming.sourceObservationIds ?? [])];
   const generation = await getGraphGeneration(kv);
   const scope = generation ? KV.graphSources + ":generation:" + generation : KV.graphSources;
-  const { ref, blocks } = planSourcePages(row, ids, scope);
+  const previous = prior?.sourceRef;
+  const reuse = isReusableSinglePage(previous, row, ids);
+  if (reuse && prior && previous !== row.sourceRef) await expandSources(kv, prior);
+  const { ref, blocks } = reuse
+    ? { ref: previous, blocks: new Map<string, GraphSourcePage | string[]>() }
+    : planSourcePages(row, ids, scope);
   const key = (history ? "staging:history:" : "staging:") + ref.address;
   const intent = { input: digest({ ...incoming, updatedAt: undefined }), before: digest(prior ?? null) };
-  const published = prior?.sourceRef
-    ? new Set(previousIds ?? (await expandSources(kv, prior)).sourceObservationIds)
-    : new Set<string>();
-  const delta = ids.filter(id => !published.has(id));
+  let delta = reuse ? [] : ids;
+  if (!reuse && prior?.sourceRef) {
+    const published = new Set(previousIds ?? (await expandSources(kv, prior)).sourceObservationIds);
+    delta = ids.filter(id => !published.has(id));
+  }
   const publish = async () => {
     const pending = await kv.get<typeof intent>(KV.graphSources, key);
     if (pending && pending.before !== intent.before) throw Error("Graph source owner changed while pending");
@@ -244,7 +263,6 @@ export async function planSources<T extends Row>(
     if (!history) await addOwners(kv, row, delta);
     await kv.delete(KV.graphSources, key);
   };
-  const previous = prior?.sourceRef;
   const reclaim = async () => {
     if (!previous || previous.address !== ref.address || previous.hash === ref.hash && previous.tree === ref.tree) return;
     const retained = new Set(blocks.keys());

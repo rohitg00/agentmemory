@@ -82,8 +82,10 @@ export async function validateGraphImport(
     if (!boundedMode) {
       for (const [scope, rows] of [[KV.graphNodes, part.nodes], [edgeScope, part.edges]] as const) {
         for (const row of rows) {
-          if (mode === "skip" && !replace && await target.get(scope, row.id)) continue;
-          await validateFullSources(target, row, replace);
+          const existing = !replace && (mode === "skip" || (!row.sourceRef && row.sourceObservationIds?.length))
+            ? await target.get<GraphNode | GraphEdge>(scope, row.id) : null;
+          if (mode === "skip" && existing) continue;
+          await validateFullSources(target, row, replace, existing);
         }
       }
     } else {
@@ -236,7 +238,7 @@ export async function persistGraphRecords(
             previousIds = priorRow.sourceObservationIds ?? [];
             const expanded = await expandSources(target, incoming);
             const ids = [...new Set([...previousIds, ...(expanded.sourceObservationIds ?? [])])];
-            const base = evidenceOnly ? priorRow : expanded;
+            const base = evidenceOnly || (mode === "merge" && oldParsed > inParsed) ? priorRow : expanded;
             row = bounded({ ...base, sourceObservationIds: ids });
             // A backup can add evidence after a mesh checkpoint without
             // superseding the receiving peer's newer metadata.

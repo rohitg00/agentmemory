@@ -1,11 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
-import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { persistGraphRecords, validateGraphImport } from "../src/state/graph-ingestion.js";
+import { meshGraphDelta } from "../src/state/graph-project.js";
 import { persistGraphDelta, compactGraphProvenance } from "../src/functions/graph.js";
 import { runGraphCompactOnBoot } from "../src/functions/graph-compact-boot.js";
 import { checkPayloadFrameSize, SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import type { GraphNode, GraphEdge } from "../src/types.js";
-import { expandSources, pageBytes, pageLimit } from "../src/state/graph-provenance.js";
+import { digest, expandSources, pageBytes, pageLimit, planSources } from "../src/state/graph-provenance.js";
 import { KV } from "../src/state/schema.js";
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => "출처\n\"-" + i);
@@ -18,6 +19,76 @@ const edge = (n: number): GraphEdge => ({
 });
 const all = () => vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
 afterEach(() => { vi.unstubAllEnvs(); });
+
+it.each(["node", "edge"])("R6-1 keeps newer %s metadata when an older backup adds evidence", async kind => {
+  all();
+  const local = createGraphIndexState().kv;
+  const peer = createGraphIndexState().kv;
+  const put = (kv: typeof local, v: number, source: string) => {
+    const revision = { updatedAt: `2026-0${v}-01`, sourceObservationIds: [source] };
+    return kind === "node"
+      ? persistGraphRecords(kv, [{ ...node(0), ...revision, name: "v" + v, properties: { v } }], [])
+      : persistGraphRecords(kv, [], [{ ...edge(0), ...revision, weight: v }]);
+  };
+  const read = async (kv: typeof local) => expandSources(kv, kind === "node"
+    ? (await kv.get<GraphNode>(KV.graphNodes, "n"))!
+    : (await kv.get<GraphEdge>(KV.graphEdges, "e"))!);
+  await put(local, 3, "live");
+  await put(peer, 2, "peer");
+  await put(local, 1, "backup");
+  const latest = kind === "node" ? { name: "v3", properties: { v: 3 } } : { weight: 3 };
+  expect(await read(local)).toMatchObject({ ...latest, updatedAt: "2026-03-01", sourceObservationIds: ["live", "backup"] });
+  const delta = await meshGraphDelta(local, Date.parse("2026-02-15"), true, true);
+  await persistGraphRecords(peer, delta.graphNodes, delta.graphEdges, { mode: "lww" });
+  expect(await read(peer)).toMatchObject({ ...latest, updatedAt: "2026-03-01", sourceObservationIds: ["peer", "live", "backup"] });
+});
+
+async function legacySinglePage() {
+  all();
+  const { kv, intercept } = createGraphIndexState();
+  const id = "x".repeat(65_336);
+  const page = { ids: [id], next: "" };
+  const address = digest(["", "node", "n"]);
+  const generation = digest(page.ids);
+  const key = [address, generation, 0].join(":");
+  const legacy = { ...node(0), sourceRef: { address, generation, total: 1, pages: 1, hash: digest(page) } };
+  expect(pageBytes(KV.graphSources, key, page)).toBe(pageLimit);
+  await kv.set(KV.graphSources, key, page);
+  await kv.set(KV.graphNodes, "n", legacy);
+  return { kv, intercept, id, key, legacy };
+}
+
+it.each(["reference", "inline"])("R6-2 reuses a verified legacy page for an unchanged %s", async form => {
+  const { kv, intercept, id, key, legacy } = await legacySinglePage();
+  const input = form === "reference" ? legacy : { ...node(0), sourceObservationIds: [id, id] };
+  const update = { ...input, properties: { v: 2 } };
+  intercept(async (fn, p) => {
+    if (p.scope === KV.graphSources && p.key === key && (fn === "state::set" || fn === "state::delete")) {
+      throw Error("unexpected page mutation");
+    }
+  });
+  await validateGraphImport(kv, [update], []);
+  await persistGraphRecords(kv, [update], []);
+  const result = (await kv.get<GraphNode>(KV.graphNodes, "n"))!;
+  expect(result).toMatchObject({ sourceRef: legacy.sourceRef, properties: { v: 2 } });
+  expect((await expandSources(kv, result)).sourceObservationIds).toEqual([id]);
+});
+
+it("R6-2 reserves leaf space for changes, replacements and new owners", async () => {
+  const { kv, id } = await legacySinglePage();
+  const inline = { ...node(0), sourceObservationIds: [id] };
+  await expect(validateGraphImport(kv, [{ ...inline, sourceObservationIds: [id, "extra"] }], [])).rejects.toThrow("oversize_id");
+  await expect(validateGraphImport(kv, [inline], [], { replace: true })).rejects.toThrow("oversize_id");
+  await expect(validateGraphImport(kv, [{ ...inline, id: "other" }], [])).rejects.toThrow("oversize_id");
+});
+
+it("R6-2 refuses to reuse an unreadable single page", async () => {
+  const { kv, id, key, legacy } = await legacySinglePage();
+  await kv.delete(KV.graphSources, key);
+  const inline = { ...node(0), sourceObservationIds: [id] };
+  await expect(validateGraphImport(kv, [inline], [])).rejects.toThrow("Missing graph source page");
+  await expect(planSources(kv, inline, legacy)).rejects.toThrow("Missing graph source page");
+});
 
 it("keeps the default tail and publishes only fixed references in all mode", async () => {
   const { kv } = createGraphIndexState();
