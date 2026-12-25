@@ -175,8 +175,21 @@ function buildSnapshotFromArrays(
 
 const REBUILD_SAFE_NODE_CEILING = 25000;
 
-function nameIndexKey(type: string, name: string): string {
+function normalizeEntityKeyName(name: string): string {
+  return name
+    .normalize("NFKC")
+    .replace(/[\u2010-\u2015\u2212\u00ad]/g, "-")
+    .replace(/[\u200b-\u200d\ufeff]/g, "")
+    .trim()
+    .toLowerCase();
+}
+
+function legacyNameIndexKey(type: string, name: string): string {
   return `${type}|${name}`;
+}
+
+function nameIndexKey(type: string, name: string): string {
+  return `${type}|${normalizeEntityKeyName(name)}`;
 }
 
 function edgeIndexKey(
@@ -362,7 +375,7 @@ function parseGraphXml(
     addEntity(match[1], match[2]);
   }
 
-  const relRegex = /<relationship\b([^>]*?)\/>/g;
+  const relRegex = /<relationship\b([^>]*?)(?:\/>|>[\s\S]*?<\/relationship>)/g;
   while ((match = relRegex.exec(xml)) !== null) {
     const attrs = parseAttrs(match[1]);
     const type = attrs["type"] as GraphEdge["type"] | undefined;
@@ -374,7 +387,7 @@ function parseGraphXml(
 
     const sourceNode = nodes.find((n) => n.name === sourceName);
     const targetNode = nodes.find((n) => n.name === targetName);
-    if (!sourceNode || !targetNode) continue;
+    if (!sourceNode || !targetNode || sourceNode.id === targetNode.id) continue;
     edges.push({
       id: generateId("ge"),
       type,
@@ -408,7 +421,7 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const key = `${type}\u0000${trimmed.toLowerCase()}`;
+    const key = `${type}\u0000${normalizeEntityKeyName(trimmed)}`;
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -502,7 +515,13 @@ export async function persistGraphDelta(
 
     for (const node of nodes) {
       const indexKey = nameIndexKey(node.type, node.name);
-      const existingId = await kv.get<string>(KV.graphNameIndex, indexKey);
+      const legacyKey = legacyNameIndexKey(node.type, node.name);
+      let existingId = await kv.get<string>(KV.graphNameIndex, indexKey);
+      let matchedLegacyKey = false;
+      if (!existingId && legacyKey !== indexKey) {
+        existingId = await kv.get<string>(KV.graphNameIndex, legacyKey);
+        if (existingId) matchedLegacyKey = true;
+      }
 
       let existing: GraphNode | null = null;
       if (existingId) {
@@ -519,6 +538,9 @@ export async function persistGraphDelta(
 
       if (existing) {
         idRemap.set(node.id, existing.id);
+        if (matchedLegacyKey) {
+          await kv.set(KV.graphNameIndex, indexKey, existing.id);
+        }
         if (addsNothing(existing, node)) continue;
         const merged = mergeNode(existing, node, capturedAt);
         await kv.set(KV.graphNodes, existing.id, merged);
@@ -554,6 +576,7 @@ export async function persistGraphDelta(
         sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
         targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
       };
+      if (edge.sourceNodeId === edge.targetNodeId) continue;
       const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
       // "related_to" has no direction: a batch that names the pair in the other
       // order means the same link.

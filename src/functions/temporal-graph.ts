@@ -116,7 +116,7 @@ function parseTemporalGraphXml(
         (n.aliases && n.aliases.includes(targetName)),
     );
 
-    if (sourceNode && targetNode) {
+    if (sourceNode && targetNode && sourceNode.id !== targetNode.id) {
       const reasoning =
         metaBlock.match(/<reasoning>([^<]*)<\/reasoning>/)?.[1] || undefined;
       const sentiment =
@@ -195,7 +195,7 @@ export function registerTemporalGraphFunctions(
         const obsIds = data.observations.map((o) => o.id);
         const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
 
-        await withKeyedLock("graph:persist", async () => {
+        const persistedEdgeCount = await withKeyedLock("graph:persist", async () => {
           const idRemap = new Map<string, string>();
           for (const node of nodes) {
             const reader = await createGraphIndexReader(kv);
@@ -236,6 +236,7 @@ export function registerTemporalGraphFunctions(
             }
           }
 
+          let persistedEdges = 0;
           for (const edge of edges) {
             if (idRemap.has(edge.sourceNodeId)) {
               edge.sourceNodeId = idRemap.get(edge.sourceNodeId)!;
@@ -243,6 +244,7 @@ export function registerTemporalGraphFunctions(
             if (idRemap.has(edge.targetNodeId)) {
               edge.targetNodeId = idRemap.get(edge.targetNodeId)!;
             }
+            if (edge.sourceNodeId === edge.targetNodeId) continue;
             const reader = await createGraphIndexReader(kv);
             if (!reader) throw new Error("Graph index unavailable during temporal reconciliation");
             let cursor: string | undefined;
@@ -281,17 +283,19 @@ export function registerTemporalGraphFunctions(
             } else {
               await persistGraphRecords(kv, [], [edge]);
             }
+            persistedEdges += 1;
           }
+          return persistedEdges;
         });
 
         logger.info("Temporal graph extraction complete", {
           nodes: nodes.length,
-          edges: edges.length,
+          edges: persistedEdgeCount,
         });
         return {
           success: true,
           nodesAdded: nodes.length,
-          edgesAdded: edges.length,
+          edgesAdded: persistedEdgeCount,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
