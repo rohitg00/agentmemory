@@ -954,6 +954,53 @@ function canonicalJson(value: unknown): string {
     .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
 }
 
+// OpenCode's compaction path lowers system/message entries through
+// `entry.content.map(...)` (#1927), so an entry whose content is a string,
+// missing, or otherwise not an array crashes compaction for the whole
+// session. Normalize defensively in place: every object entry leaves these
+// hooks with a content array, and injected system text carries both the
+// documented SystemPart shape ({ type, text }) and a content array.
+// Entries that cannot be mutated (frozen host objects) are left untouched;
+// a hook must never be the thing that breaks the request.
+function normalizeContentParts(parts: unknown): void {
+  if (!Array.isArray(parts)) return;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    try {
+      if (typeof part === "string") {
+        parts[i] = { type: "text", text: part, content: [{ type: "text", text: part }] };
+        continue;
+      }
+      if (!part || typeof part !== "object") continue;
+      const entry = part as Record<string, unknown>;
+      if (Array.isArray(entry.content)) {
+        entry.content = entry.content.map((item: unknown) =>
+          typeof item === "string" ? { type: "text", text: item } : item,
+        );
+      } else if (typeof entry.content === "string") {
+        entry.content = [{ type: "text", text: entry.content }];
+      } else if (typeof entry.text === "string") {
+        entry.content = [{ type: "text", text: entry.text }];
+      } else {
+        entry.content = [];
+      }
+    } catch {
+      // Frozen or otherwise immutable entry: leave it as the host made it.
+    }
+  }
+}
+
+function pushSystemText(system: unknown, text: string): boolean {
+  if (!Array.isArray(system) || !text) return false;
+  normalizeContentParts(system);
+  try {
+    system.push({ type: "text", text, content: [{ type: "text", text }] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function v2Setup(ctx: any) {
   if (typeof ctx?.tool?.hook !== "function" || typeof ctx?.session?.hook !== "function" || typeof ctx?.event?.subscribe !== "function") {
     return;
@@ -1119,17 +1166,23 @@ async function v2Setup(ctx: any) {
   await ctx.session.hook("context", async (event: any) => {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
+    // Guard before anything else: a malformed entry must not reach the
+    // model-request lowering that maps over entry.content (#1927), even
+    // when this hook ends up injecting nothing.
+    normalizeContentParts(event?.system);
+    normalizeContentParts(event?.messages);
     if (!Array.isArray(event.system)) return;
 
     if (!contextInjectedSessions.has(sid)) {
-      event.system.push({ type: "text", text: AGENTMEMORY_INSTRUCTIONS });
-      contextInjectedSessions.add(sid);
+      if (pushSystemText(event.system, AGENTMEMORY_INSTRUCTIONS)) {
+        contextInjectedSessions.add(sid);
+      }
     }
 
     const cached = startContextCache.get(sid);
     startContextCache.delete(sid);
     const ctxText = currentContext(await turnContext(sid, cached));
-    if (ctxText) event.system.push({ type: "text", text: ctxText });
+    if (ctxText) pushSystemText(event.system, ctxText);
 
     const stash = stashFor(sid);
     if (stash.size === 0) return;
@@ -1137,17 +1190,20 @@ async function v2Setup(ctx: any) {
     const enrichResult = await fileContext(sid, files);
     const enrichCtx = currentContext(enrichResult);
     if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
-      event.system.push({ type: "text", text: enrichCtx });
-      for (const f of files) stash.delete(f);
+      if (pushSystemText(event.system, enrichCtx)) {
+        for (const f of files) stash.delete(f);
+      }
     }
   });
 
   await ctx.session.hook("compaction", async (event: any) => {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
+    normalizeContentParts(event?.system);
+    normalizeContentParts(event?.messages);
     if (!Array.isArray(event?.system)) return;
     const ctxText = currentContext(await turnContext(sid));
-    if (ctxText) event.system.push({ type: "text", text: ctxText });
+    if (ctxText) pushSystemText(event.system, ctxText);
   });
 
   const controller = new AbortController();
