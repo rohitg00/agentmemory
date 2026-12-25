@@ -209,7 +209,7 @@ This kit is not a standalone `docker run` image. For that, use the [self-hosting
 
 Browse [agent and client setup guides](https://www.agent-memory.dev/agents) or use the [JSON catalog](https://www.agent-memory.dev/agents.json) to find the right command and where to run it. The [connector reference](plugin/skills/agentmemory-agents/REFERENCE.md) lists the names accepted by `agentmemory connect`. Other clients can use [MCP](#mcp-server) or [REST](#api) directly.
 
-For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [Kimi Code CLI](docs/plugins/terminal.md#kimi-code-cli), [Qwen Code](docs/plugins/terminal.md#qwen-code) or [legacy Gemini CLI](docs/plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
+For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [Kimi Code CLI](docs/plugins/terminal.md#kimi-code-cli), [MiniMax Code](docs/plugins/terminal.md#minimax-code), [Qwen Code](docs/plugins/terminal.md#qwen-code) or [legacy Gemini CLI](docs/plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](#real-time-viewer).
 
@@ -847,6 +847,7 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Devin (cloud)** | Settings → Connections → MCP servers | Run `npx -y @agentmemory/mcp@latest` with `AGENTMEMORY_URL` pointing at a reachable HTTPS [deployment](deploy/). For scoped access set `AGENTMEMORY_WORKSPACE_TOKEN` via Devin Secrets and verify `workspace_search`. A trusted client with full personal access can instead use `AGENTMEMORY_SECRET` and `AGENTMEMORY_FORCE_PROXY=1` to require a live daemon. |
 | **Grok Build TUI** | [Terminal plugin](docs/plugins/terminal.md#grok-build-tui) | Review the plugin before running `grok plugin install rohitg00/agentmemory#integrations/grok --trust`. For MCP alone, use `grok mcp add agentmemory -- npx -y @agentmemory/mcp`. |
 | **Kimi Code CLI** | [Kimi plugin](docs/plugins/terminal.md#kimi-code-cli) | Run `/plugins install https://github.com/rohitg00/agentmemory/tree/main` inside Kimi, then `/reload`. |
+| **MiniMax Code** | [MiniMax plugin](docs/plugins/terminal.md#minimax-code) | Copy `plugin/` into the `plugins` directory under the MiniMax Code data directory (`~/.minimax` by default). |
 | **Gemini CLI (legacy)** | `~/.gemini/settings.json` | `agentmemory connect gemini-cli`. For `agy` use `antigravity-cli`. |
 | **GitHub Copilot CLI (MCP only)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` merges `mcpServers.agentmemory`; Copilot picks it up on next launch or `/mcp`. |
 | **GitHub Copilot CLI (full plugin)** | Copilot plugin install | `copilot plugin install rohitg00/agentmemory:plugin` for the plugin from the GitHub subdir. |
