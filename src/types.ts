@@ -945,7 +945,7 @@ export interface Lease {
   expiresAt: string;
   renewedAt?: string;
   status: "active" | "expired" | "released";
-  completionPending?: true;
+  completionPending?: { result: string };
 }
 
 export interface Routine {

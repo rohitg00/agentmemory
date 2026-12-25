@@ -894,6 +894,7 @@ export function registerMcpEndpoints(
                 actionId: args.actionId,
                 agentId: args.agentId,
                 result: args.result,
+                leaseId: args.leaseId,
               } });
             } else if (op === "renew") {
               leaseResult = await sdk.trigger({ function_id: "mem::lease-renew", payload: {
