@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 
-const snapshotContent = vi.hoisted(() => vi.fn(() => '{"version":"0.4.0","sessions":[],"memories":[]}'));
+const snapshotContent = vi.hoisted(() => vi.fn((): string | Buffer => '{"version":"0.4.0","sessions":[],"memories":[]}'));
 const gitCalls = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/logger.js", () => ({
@@ -23,9 +23,10 @@ vi.mock("node:util", async () => {
   >;
   return {
     ...actual,
-    promisify: () => async (_file: string, args: string[]) => {
+    promisify: () => async (_file: string, args: string[], opts: { encoding?: string }) => {
       gitCalls(args);
-      return { stdout: args[0] === "show" ? snapshotContent() : "abc1234\n", stderr: "" };
+      const bytes = Buffer.from(args[0] === "show" ? snapshotContent() : "abc1234\n");
+      return { stdout: opts.encoding === "buffer" ? bytes : bytes.toString("utf8"), stderr: "" };
     },
   };
 });
@@ -133,12 +134,15 @@ describe("Snapshot Functions", () => {
     await kv.set("mem:memories", "mem_1", mem);
   });
 
-  it("rejects a committed blob that differs from the captured bytes", async () => {
+  it.each([
+    { reason: "normalized line endings", original: "a\r\nb", committed: "a\nb" },
+    { reason: "invalid UTF-8", original: "\ufffd", committed: Buffer.from([0xff]) },
+  ])("rejects a committed blob with $reason", async ({ original, committed }) => {
     const { writeTurnText } = await import("../src/functions/observation-source.js");
     const row = { id: "obs_turn_mismatch", sessionId: "ses_1" };
-    await writeTurnText(kv as never, row, "a\r\nb");
+    await writeTurnText(kv as never, row, original);
     await kv.set(KV.observations("ses_1"), row.id, row);
-    snapshotContent.mockReturnValueOnce("a\nb");
+    snapshotContent.mockReturnValueOnce(committed);
     try {
       expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: false, error: expect.stringMatching(/blob/i) });
     } finally { snapshotContent.mockReset(); }

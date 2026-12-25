@@ -1,5 +1,6 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
+import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
@@ -56,9 +57,9 @@ const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
 const execFileAsync = promisify(execFile);
 
-async function gitExec(dir: string, args: string[], maxBuffer?: number, verbatim = false): Promise<string> {
+async function gitExec(dir: string, args: string[], maxBuffer?: number): Promise<string> {
   const { stdout } = await execFileAsync("git", args, { cwd: dir, maxBuffer });
-  return verbatim ? stdout : stdout.trim();
+  return stdout.trim();
 }
 
 async function ensureGitRepo(dir: string): Promise<void> {
@@ -94,7 +95,12 @@ function protectBlobBytes(dir: string, blobDir: string) {
 
 async function readBlob(dir: string, commit: string, sha: string) {
   if (typeof sha !== "string" || !/^[a-f0-9]{64}$/i.test(sha)) throw new Error("Invalid turn text hash");
-  return gitExec(dir, ["show", `${commit}:turn-text/${sha}.txt`, "--"], TURN_TEXT_LIMIT + 1024 * 1024, true);
+  // Decoding malformed bytes as U+FFFD can mask a mismatch against the original text.
+  const { stdout } = await execFileAsync("git", ["show", `${commit}:turn-text/${sha}.txt`, "--"], {
+    cwd: dir, encoding: "buffer", maxBuffer: TURN_TEXT_LIMIT + 1024 * 1024,
+  });
+  if (!isUtf8(stdout)) throw new Error("Invalid UTF-8 in turn text blob");
+  return stdout.toString("utf8");
 }
 
 type KeyedRows = Record<string, Record<string, unknown>>;
