@@ -52,6 +52,7 @@ import {
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
 import { nameSession } from "./session-title.js";
 import { logger } from "../logger.js";
+import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 
 // Bounded-concurrency chunk size for the import delete/write loops. A
@@ -197,11 +198,18 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       );
       if (!budget.fits(summaries)) return refuse("summaries");
 
-      const observations: Record<string, CompressedObservation[]> = {};
+      const turnTextData: NonNullable<ExportData["turnTextData"]> = Object.create(null);
+      const observations: Record<string, CompressedObservation[]> = Object.create(null);
       for (const session of paginatedSessions) {
         const obs = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
         if (obs.length === 0) continue;
         if (!budget.fits(obs, session.id)) return refuse("observations");
+        for (const row of obs) {
+          if (!row.turnText) continue;
+          const text = await readTurnText(kv, row);
+          if (!budget.fits([text], session.id + ":" + row.id)) return refuse("turnTextData");
+          (turnTextData[session.id] ??= Object.create(null))[row.id] = text;
+        }
         observations[session.id] = obs;
       }
 
@@ -251,6 +259,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         exportedAt: new Date().toISOString(),
         sessions: paginatedSessions,
         observations,
+        ...(Object.keys(turnTextData).length ? { turnTextData } : {}),
         memories,
         summaries,
         profiles: profiles.length > 0 ? profiles : undefined,
@@ -346,19 +355,6 @@ function findUnsaved(
     if (graph[name].some((id) => !held.has(id))) return name;
   }
   return null;
-}
-
-export async function retainedRestoreBlocked(
-  kv: StateKV, observations: ExportData["observations"] | undefined, replace: boolean,
-): Promise<boolean> {
-  if (Object.values(observations ?? {}).some(rows => rows.some(row => row.turnText))) return true;
-  if (replace) {
-    for (const session of await kv.list<Session>(KV.sessions)) {
-      const rows = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
-      if (rows.some(row => row.turnText)) return true;
-    }
-  }
-  return false;
 }
 
 // Snapshot restore calls this directly because archives can exceed one engine message.
@@ -529,8 +525,10 @@ export function createImporter(
           error: `Too many access logs (max ${MAX_ACCESS_LOGS})`,
         };
       }
-      if (await retainedRestoreBlocked(kv, importData.observations, !!snapshot?.checkOnly && strategy === "replace")) {
-        return { success: false, error: "Cannot restore retained turn text without its pages." };
+      const invalid = validateTurnTextData(importData.observations, importData.turnTextData);
+      if (invalid) return { success: false, error: invalid };
+      if (snapshot?.checkOnly && strategy === "merge" && await conflictsWithRetained(kv, importData.observations)) {
+        return { success: false, error: RETAINED_CONFLICT };
       }
       if (snapshot?.checkOnly) {
         for (const rows of Object.values(importData.observations)) {
@@ -557,12 +555,14 @@ export function createImporter(
         row: Memory | CompressedObservation | Lesson,
         onWrite?: () => void | Promise<void>,
         source: unknown = row,
+        publish?: () => Promise<unknown>,
       ) => {
         const { id } = row;
         const existing = strategy === "skip" ? await kv.get(scope, id) : null;
         if (existing) stats.skipped++;
         const write = async () => {
-          await kv.set(scope, id, row);
+          if (publish) await publish();
+          else await kv.set(scope, id, row);
           await onWrite?.();
         };
         // A missing log alone cannot distinguish a partial import from local data.
@@ -611,6 +611,9 @@ export function createImporter(
       // A memory that is forgotten between the read and the delete would give up its image twice.
       const storeKeys = strategy === "replace" ? ["mem:remember", ...sessionKeys] : sessionKeys;
       const writeSessions = () => withKeyedLocks(storeKeys, async () => {
+        if (strategy === "merge" && await conflictsWithRetained(kv, importData.observations)) {
+          return { success: false as const, error: RETAINED_CONFLICT };
+        }
         const plannedObservations = new Map<string, CompressedObservation[]>();
         for (const [sessionId, observations] of Object.entries(importData.observations)) {
           const existing = strategy === "replace" ? [] : await kv.list<CompressedObservation>(KV.observations(sessionId));
@@ -631,9 +634,7 @@ export function createImporter(
               obs: await collectAll<CompressedObservation>(kv, KV.observations(session.id)),
             })))));
           }
-          if (obsBySession.some(({ obs }) => obs.some(row => row.turnText))) {
-            return { success: false as const, error: "Cannot replace retained turn text." };
-          }
+
           const memories = await collectAll<Memory>(kv, KV.memories);
           const summaries = await collectAll<SessionSummary>(kv, KV.summaries);
           const actions = await kv.list<Action>(KV.actions);
@@ -767,7 +768,8 @@ export function createImporter(
               await indexObservationSession(kv, o.id, sessionId).catch(() => {});
               stats.observations++;
               indexObs.push(o);
-            }, importData.observations[sessionId]![index]),
+            }, importData.observations[sessionId]![index],
+            o.turnText ? () => restoreObservation(kv, o, importData.turnTextData) : undefined),
           );
         }
 

@@ -1311,9 +1311,10 @@ async function captureObservation(body, timeoutMs) {
 	};
 	const encoded = JSON.stringify(payload);
 	if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
-		const queued = queue("large-turn");
-		if (queued === "spooled") startDrainChild();
-		return queued;
+		if (appendSpool(REST_URL, eventId, payload, "large-turn").spooled) {
+			startDrainChild();
+			return "spooled";
+		}
 	}
 	const deadline = Date.now() + timeoutMs;
 	let result;

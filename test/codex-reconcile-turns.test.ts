@@ -125,7 +125,7 @@ it("uses only explicit context and excludes metadata, discarded turns and non-fi
   expect((await reconcileTurns({ ...o, from: "2026-10-01T00:10:00Z" })).candidates).toBe(0);
 });
 
-it("does not let an unguarded retry finish a historical write after interruption", async () => {
+it.each([false, true])("does not let an unguarded retry finish a historical write after interruption, excluded=%s", async excluded => {
   const o = { ...options(), dryRun: false };
   writeFileSync(o.path, line("session_meta", { id: "s" }) + user("a"));
   const sdk = mockSdk({ looseTrigger: true });
@@ -150,8 +150,14 @@ it("does not let an unguarded retry finish a historical write after interruption
   await sdk.trigger("mem::capture-retry", { all: true });
   expect(await kv.list(KV.observations("s"))).toHaveLength(0);
   expect(service.save).not.toHaveBeenCalled();
-  expect((await reconcileTurns(o, service)).confirmed).toBe(1);
-  expect(await kv.list(KV.observations("s"))).toHaveLength(1);
+  if (excluded) {
+    expect((await reconcileTurns(o, { ...service, withExclusionGuard: async () => "excluded" as const })).excluded).toBe(1);
+    expect(await kv.list(KV.captureRecoveryInbox)).toHaveLength(0);
+    expect(service.save).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
+  } else {
+    expect((await reconcileTurns(o, service)).confirmed).toBe(1);
+    expect(await kv.list(KV.observations("s"))).toHaveLength(1);
+  }
 });
 
 it("R1-2 advances through explicit exclusions and keeps the checkpoint on undecided input", async () => {
@@ -180,13 +186,36 @@ it("R1-3 accepts whitespace variations but rejects distinct finals", async () =>
   await expect(reconcileTurns(o)).rejects.toThrow(/Conflicting/);
 });
 
-it.skipIf(!zlib.zstdCompressSync)("bounds all frames and rejects trailing junk", async () => {
+it("detects conflicting finals before redaction without exposing either value", async () => {
+  const answer = (message: string) => line("event_msg", { type: "task_complete", turn_id: "a", last_agent_message: message });
+  writeFileSync(options().path, line("session_meta", { id: "s" }) +
+    line("event_msg", { type: "agent_message", turn_id: "a", phase: "final_answer", message: "Use password=canary" }) +
+    answer("Use password=canary  \n"));
+  expect((await reconcileTurns(options())).candidates).toBe(1);
+  appendFileSync(options().path, answer("Use password=finch"));
+  await expect(reconcileTurns(options())).rejects.toThrow(/^Conflicting Codex turn records$/);
+});
+
+it.skipIf(!zlib.zstdCompressSync)("counts skippable and data frames together", async () => {
   const o = { ...options(), path: options().path + ".zst" };
-  const frame = zlib.zstdCompressSync(log);
-  for (const tail of [Buffer.from("junk"), zlib.zstdCompressSync(" ".repeat(32 * 1024 * 1024))]) {
-    writeFileSync(o.path, Buffer.concat([frame, tail]));
-    await expect(reconcileTurns(o)).rejects.toThrow();
-  }
+  const skip = Buffer.from([80, 42, 77, 24, 0, 0, 0, 0]);
+  const frames = [zlib.zstdCompressSync(log), ...Array<Buffer>(49).fill(zlib.zstdCompressSync("\n"))];
+  writeFileSync(o.path, Buffer.concat(frames));
+  expect((await reconcileTurns(o)).candidates).toBe(2);
+  writeFileSync(o.path, Buffer.concat([...frames, ...Array<Buffer>(9951).fill(skip)]));
+  await expect(reconcileTurns(o)).rejects.toThrow(/Too many Zstandard frames/);
+});
+
+it.skipIf(!zlib.zstdCompressSync)("rejects trailing junk after a valid frame", async () => {
+  const o = { ...options(), path: options().path + ".zst" };
+  writeFileSync(o.path, Buffer.concat([zlib.zstdCompressSync(log), Buffer.from("junk")]));
+  await expect(reconcileTurns(o)).rejects.toThrow(/Invalid Zstandard frame/);
+});
+
+it.skipIf(!zlib.zstdCompressSync)("bounds decoded bytes across valid frames", async () => {
+  const o = { ...options(), path: options().path + ".zst" };
+  writeFileSync(o.path, Buffer.concat([zlib.zstdCompressSync(log), zlib.zstdCompressSync("\n".repeat(32 * 1024 * 1024))]));
+  await expect(reconcileTurns(o)).rejects.toThrow(/Cannot create a Buffer larger|exceeds 32 MiB|ERR_BUFFER_TOO_LARGE/);
 });
 
 it("uses only filtered text in guarded recovery", async () => {

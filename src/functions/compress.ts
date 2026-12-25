@@ -112,6 +112,19 @@ export function registerCompressFunction(
         buildSyntheticCompression(scrubRecord(stored)),
         await kv.list<CompressedObservation>(KV.observations(sessionId)),
       );
+      let retained: string | undefined;
+      if ("title" in stored && stored.turnText) {
+        try {
+          retained = await readTurnText(kv, stored);
+        } catch {
+          const compression: ObservationCompression = {
+            ...pendingCompression((stored.compression?.attempts ?? 0) + 1),
+            lastAttemptAt: new Date().toISOString(), status: "failed", error: "source_unavailable",
+          };
+          await kv.set(KV.observations(sessionId), observationId, { ...stored, compression });
+          return { unavailable: true as const };
+        }
+      }
       const raw = compressionRaw(fallback);
       if (!raw && !("title" in stored)) return { unavailable: true as const };
       const compression: ObservationCompression = {
@@ -122,7 +135,7 @@ export function registerCompressFunction(
       await kv.set(KV.observations(sessionId), observationId, claimed);
       attempt.revisions.add(observationRevision(stored));
       attempt.revisions.add(observationRevision(claimed));
-      if ("title" in claimed) publishObservation(claimed, claimed.turnText ? await readTurnText(kv, claimed) : undefined);
+      if ("title" in claimed) publishObservation(claimed, retained);
       return { raw, claimed, fallback, revision: observationRevision(claimed) };
     });
     if (!prepared) return { success: false, error: "observation_not_found", skipped: true, retryable: false };

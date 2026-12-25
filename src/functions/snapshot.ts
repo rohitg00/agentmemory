@@ -21,10 +21,11 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll, observeSlotChanges } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
-import { createImporter, EXPORT_COLLECTIONS, retainedRestoreBlocked } from "./export-import.js";
+import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData } from "./observation-source.js";
+import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
@@ -271,7 +272,7 @@ export function registerSnapshotFunction(
   let restoring = false;
 
   const createSnapshot =
-    async (data?: { message?: string }, forUndo = false) => {
+    async (data?: { message?: string }) => {
       if (snapshotInFlight) {
         return { success: true, message: SNAPSHOT_BUSY };
       }
@@ -288,11 +289,13 @@ export function registerSnapshotFunction(
         const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
         const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
-        const observations: Record<string, CompressedObservation[]> = {};
+        const turnTextData: NonNullable<ExportData["turnTextData"]> = Object.create(null);
+        const observations: Record<string, CompressedObservation[]> = Object.create(null);
         for (const session of sessions) {
           const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
-          if (forUndo && obs.some(row => row.turnText)) {
-            return { success: false, error: "Cannot replace retained turn text without its pages." };
+          for (const row of obs) {
+            if (!row.turnText) continue;
+            (turnTextData[session.id] ??= Object.create(null))[row.id] = await readTurnText(kv, row);
           }
           if (obs.length > 0) {
             observations[session.id] = obs;
@@ -322,6 +325,7 @@ export function registerSnapshotFunction(
           graphNodes,
           graphEdges,
           observations,
+          ...(Object.keys(turnTextData).length ? { turnTextData } : {}),
           accessLogs,
           keyed: { ...progress, ...records, [KV.imageRefs]: imageRefs },
         } as SnapshotArchive;
@@ -463,9 +467,8 @@ export function registerSnapshotFunction(
       // The restore is already exclusive while Git reads the target archive.
       const kv = await pinGraphState(state);
       const archive = await readArchive(commitHash);
-      if (await retainedRestoreBlocked(kv, archive.observations, false)) {
-        return { success: false, error: "Cannot replace retained turn text without its pages." };
-      }
+      const invalid = validateTurnTextData(archive.observations, archive.turnTextData);
+      if (invalid) return { success: false, error: invalid };
       const refusal = replaceRefusal(archive);
       if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
       const counts = archiveCounts(archive);
@@ -481,7 +484,7 @@ export function registerSnapshotFunction(
           };
         }
       }
-      const saved = await createSnapshot({ message: `Before restoring ${commitHash}` }, true);
+      const saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
       if (!saved.success || saved.message === SNAPSHOT_BUSY) {
         return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
       }
@@ -529,20 +532,19 @@ export function registerSnapshotFunction(
         if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
-        if (await retainedRestoreBlocked(kv, archive.observations, false)) {
-          return { success: false, error: "Cannot restore retained turn text without its pages." };
-        }
+        const invalid = validateTurnTextData(archive.observations, archive.turnTextData);
+        if (invalid) return { success: false, error: invalid };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};
         let restoreError: unknown;
         try {
-          if (archive.sessions) {
-            for (const session of archive.sessions) {
-              await withKeyedLock(`obs:${session.id}`, () =>
-                kv.set(KV.sessions, session.id, session),
-              );
+          const sessions = [...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(s => s.id)];
+          await withKeyedLocks(sessions.map(id => `obs:${id}`), async () => {
+            if (await conflictsWithRetained(kv, archive.observations)) throw new Error(RETAINED_CONFLICT);
+            for (const session of archive.sessions ?? []) {
+              await kv.set(KV.sessions, session.id, session);
               const project = session.project;
               const startedAt = session.startedAt;
               if (typeof project === "string" && typeof startedAt === "string") {
@@ -554,25 +556,24 @@ export function registerSnapshotFunction(
                 }).catch(() => {});
               }
             }
-          }
-          for (const memory of archive.memories ?? []) {
-            await claimImages(kv, KV.memories, memory, imageVectors);
-            await kv.set(KV.memories, memory.id, memory);
-            getSearchIndex().remove(memory.id);
-            vectorIndexRemove(memory.id);
-            memoryIds.add(memory.id);
-          }
-          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
-            await withKeyedLock(`obs:${sessionId}`, async () => {
+            for (const memory of archive.memories ?? []) {
+              await claimImages(kv, KV.memories, memory, imageVectors);
+              await kv.set(KV.memories, memory.id, memory);
+              getSearchIndex().remove(memory.id);
+              vectorIndexRemove(memory.id);
+              memoryIds.add(memory.id);
+            }
+            for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
               for (const observation of observations) {
                 await claimImages(kv, KV.observations(sessionId), observation, imageVectors);
-                await kv.set(KV.observations(sessionId), observation.id, observation);
+                if (observation.turnText) await restoreObservation(kv, observation, archive.turnTextData);
+                else await kv.set(KV.observations(sessionId), observation.id, observation);
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);
                 observationSessions.set(observation.id, sessionId);
               }
-            });
-          }
+            }
+          });
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
           }

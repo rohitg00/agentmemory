@@ -254,6 +254,7 @@ describe("Worker Compose project", () => {
       MINIMAX_BASE_URL: "https://example.test/anthropic",
       AGENTMEMORY_LLM_TIMEOUT_MS: "45000",
       AGENTMEMORY_CAPTURE_INBOX_MAX: "1234",
+      AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES: "43210",
       AGENTMEMORY_EXPORT_ROOT: "/tmp/exports",
       AGENTMEMORY_IMPORT_ROOT: "/tmp/imports",
       AGENTMEMORY_TOOLS: "core",

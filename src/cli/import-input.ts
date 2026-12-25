@@ -36,6 +36,8 @@ export function filterImportText(text: string): string {
 // Node 22 may stop after one frame and accept a truncated tail. Walk the
 // frame boundaries (RFC 8878 section 3.1) and let zlib validate each frame.
 function decompressFrames(input: Buffer): Buffer {
+  const MAX_ZSTD_FRAMES = 10_000;
+  let frames = 0;
   let offset = 0;
   let total = 0;
   const chunks: Buffer[] = [];
@@ -46,6 +48,7 @@ function decompressFrames(input: Buffer): Buffer {
     return start;
   }
   while (offset < input.length) {
+    if (++frames > MAX_ZSTD_FRAMES) throw new Error("Too many Zstandard frames");
     const start = take(4);
     const magic = input.readUInt32LE(start);
     if ((magic >>> 4) === 0x184d2a5) {
@@ -71,7 +74,7 @@ function decompressFrames(input: Buffer): Buffer {
     });
     total += decoded.length;
     if (total > maxBytes) throw new Error("Decoded import exceeds 32 MiB");
-    if (decoded.length) chunks.push(decoded);
+    if (decoded.length) chunks.push(Buffer.from(decoded));
   }
   return Buffer.concat(chunks, total);
 }

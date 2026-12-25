@@ -372,7 +372,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const hash = createHash("sha256").update(JSON.stringify([file, o.project, o.session, start, end]));
   const entries = rows(parseJsonLines(input));
   const lines = input.match(/[^\n]*\n/g) ?? [];
-  const events = new Map<string, { turn: string; prefix: string; payload: HookPayload }>();
+  const events = new Map<string, { turn: string; digest: string; prefix: string; payload: HookPayload }>();
   const cancelled = new Set<string>();
   let current: string | undefined;
   let sessionSeen = false;
@@ -409,6 +409,9 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     if (!user && !final && !(p.type === "agent_message" && p.phase === "final_answer")) continue;
     const content = final ? p.last_agent_message : p.message;
     if (typeof content !== "string" || !content.trim() || (user && !text(content))) continue;
+    // Compare before redaction, but never put this digest or the original in the payload.
+    const digest = createHash("sha256").update(content.replace(/\r\n?/g, "\n")
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC").trim()).digest("hex");
     const filtered = filterImportText(content);
     if (!filtered) continue;
     const at = instant(row.timestamp);
@@ -420,11 +423,13 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     if (!binding) continue;
     const known = events.get(binding.eventId);
     if (known) {
-      if (String((known.payload.data as Row)[field]).trim() !== data[field]!.trim()) throw new Error("Conflicting Codex turn records");
+      if (known.digest !== digest || String((known.payload.data as Row)[field]).trim() !== filtered.trim()) {
+        throw new Error("Conflicting Codex turn records");
+      }
       continue;
     }
     events.set(binding.eventId, {
-      turn, prefix: hash.copy().digest("hex"),
+      turn, digest, prefix: hash.copy().digest("hex"),
       payload: { hookType, project: o.project, sessionId: o.session, cwd: dirname(file),
         timestamp: new Date(at).toISOString(), data },
     });
@@ -452,8 +457,10 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
         if (!object(drained) || drained.observationId !== result.observationId) throw new Error("Capture pending");
         applied = true;
       }));
-      if (decision === "excluded" && !applied) excluded++;
-      else if (applied && (decision === undefined || decision === "allowed")) confirmed++;
+      if (decision === "excluded" && !applied) {
+        await guardedRecovery.run(key, () => service.invoke("mem::capture-drain", { key, discard: true }));
+        excluded++;
+      } else if (applied && (decision === undefined || decision === "allowed")) confirmed++;
       else throw new Error("Turn blocked by exclusion policy");
       await service.save({ index: offset + confirmed + excluded, eventId, prefix });
     }

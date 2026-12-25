@@ -46,6 +46,7 @@ import type { Session, Memory, SnapshotMeta } from "../src/types.js";
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
   return {
+    count: async (scope: string) => store.get(scope)?.size ?? 0,
     listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
     getMany: async (scope: string, keys: string[]) => keys.map(key => store.get(scope)?.get(key) ?? null),
     get: async <T>(scope: string, key: string): Promise<T | null> => {
@@ -127,23 +128,46 @@ describe("Snapshot Functions", () => {
     await kv.set("mem:memories", "mem_1", mem);
   });
 
-  it("rejects retained snapshot replace before writing an undo or deleting pages", async () => {
-    const row = { id: "obs_turn_test", sessionId: "ses_1", turnText: { count: 1, bytes: 4, sha256: "fixture" } };
+  it.each(["merge", "replace"])("archives verified pages and restores them via %s", async mode => {
+    const { writeTurnText, readTurnText } = await import("../src/functions/observation-source.js");
+    const row = { id: "obs_turn_test", sessionId: "ses_1", title: "test", narrative: "test", timestamp: "2026-01-01", facts: [], files: [], concepts: [] };
+    const text = "界".repeat(9000) + " restorefixture " + "界".repeat(7000);
+    await writeTurnText(kv as never, row, text);
     await kv.set(KV.observations(row.sessionId), row.id, row);
-    const pages = KV.turnText(row.sessionId, row.id);
-    await kv.set(pages, "0", { text: "keep" });
-    expect(await sdk.trigger("mem::snapshot-create", { message: "retained" })).toMatchObject({ success: true });
+    const create = () => sdk.trigger("mem::snapshot-create", { message: "retained" });
+    expect(await create()).toMatchObject({ success: true });
     const content = vi.mocked(writeFileSync).mock.calls[0][1] as string;
-    snapshotContent.mockReturnValueOnce(content);
+    const archive = JSON.parse(content);
+    expect(archive.turnTextData.ses_1[row.id]).toBe(text);
+    const restore = () => sdk.trigger("mem::snapshot-restore", { mode, commitHash: "abc1234", force: true });
     vi.mocked(writeFileSync).mockClear();
     const set = vi.spyOn(kv, "set");
     const del = vi.spyOn(kv, "delete");
-    expect(await sdk.trigger("mem::snapshot-restore", { mode: "replace", commitHash: "abc1234", force: true }))
-      .toMatchObject({ success: false, error: expect.stringMatching(/retained/i) });
+    delete archive.turnTextData;
+    snapshotContent.mockReturnValueOnce(JSON.stringify(archive));
+    expect(await restore()).toMatchObject({ success: false });
+    if (mode === "merge") {
+      delete archive.observations.ses_1[0].turnText;
+      snapshotContent.mockReturnValueOnce(JSON.stringify(archive));
+      expect(await restore()).toMatchObject({ success: false, error: expect.stringContaining("manifest-free") });
+    }
     expect(set).not.toHaveBeenCalled();
     expect(del).not.toHaveBeenCalled();
     expect(writeFileSync).not.toHaveBeenCalled();
-    expect(await kv.get(pages, "0")).toEqual({ text: "keep" });
+    const pages = KV.turnText(row.sessionId, row.id);
+    await kv.delete(pages, "0");
+    expect(await create()).toMatchObject({ success: false });
+    expect(writeFileSync).not.toHaveBeenCalled();
+    await writeTurnText(kv as never, row, "another text");
+    snapshotContent.mockReturnValueOnce(content);
+    if (mode === "replace") snapshotContent.mockImplementationOnce(() => vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    const result = await restore();
+    expect(result, JSON.stringify(result)).toMatchObject({ success: true });
+    if (mode === "replace") expect(JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string).turnTextData.ses_1[row.id]).toBe("another text");
+    const restored = await kv.get<typeof row>(KV.observations(row.sessionId), row.id);
+    expect(await readTurnText(kv as never, restored!)).toBe(text);
+    const { getSearchIndex } = await import("../src/functions/search.js");
+    expect(getSearchIndex().search("restorefixture").map(hit => hit.obsId)).toContain(row.id);
   });
 
   it("snapshot-create serializes state and returns meta", async () => {

@@ -124,7 +124,7 @@ describe("live compression", () => {
   });
 });
 
-it("does not report an already committed compression as skipped on a missing page", async () => {
+it.each([false, true])("handles missing pages, missing before claim=%s", async missing => {
   const kv = mockKV();
   const sdk = mockSdk();
   registerCompressFunction(sdk as never, kv as never, { name: "test", compress: async () => { await kv.delete(KV.turnText("s", "id"), "0"); return xml; }, summarize: vi.fn() } as never);
@@ -136,7 +136,12 @@ it("does not report an already committed compression as skipped on a missing pag
   const { writeTurnText } = await import("../src/functions/observation-source.js");
   await writeTurnText(kv as never, row, "source text");
   await kv.set(scope, "id", row);
+  if (missing) await kv.delete(KV.turnText("s", "id"), "0");
   const result = await sdk.trigger("mem::compress", { sessionId: "s", observationId: "id" }) as CompressResult;
+  if (missing) {
+    expect(result).toMatchObject({ success: false, error: "source_unavailable" });
+    expect(await kv.get(scope, "id")).toMatchObject({ compression: { status: "failed", error: "source_unavailable" } });
+  }
   expect(result).not.toMatchObject({ error: "observation_changed", skipped: true });
   expect(await kv.get(scope, "id")).not.toMatchObject({ compression: { status: "complete" } });
 });

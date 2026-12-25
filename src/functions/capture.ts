@@ -10,7 +10,7 @@ import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
 import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
 import {
-  guardedRecovery,
+  guardedRecovery, cancelCapture, drainDeletedTurnPages, inboxScopes, wasForgotten, type ForgetFence,
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
   captureEventScope as eventScope,
@@ -46,6 +46,8 @@ export type InboxState = "pending" | "retrying" | "dead";
 
 export interface InboxRecord {
   recovery?: true;
+  codexTurn?: true;
+  payloadBytes?: number;
   capacityBlocked?: boolean;
   key: string;
   eventId: string;
@@ -78,6 +80,7 @@ export interface CapturePolicy {
   retryIntervalMs: number;
   dedupRetentionHours: number;
   inboxMax: number;
+  inboxMaxBytes: number;
   deadMax: number;
   eventsMax: number;
 }
@@ -125,6 +128,7 @@ export function capturePolicy(): CapturePolicy {
     retryIntervalMs: positiveInt("AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS", 10_000),
     dedupRetentionHours: positiveInt("AGENTMEMORY_CAPTURE_DEDUP_HOURS", 168),
     inboxMax: positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX", 10_000),
+    inboxMaxBytes: positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", 256 * 1024 * 1024),
     deadMax: positiveInt("AGENTMEMORY_CAPTURE_DEAD_MAX", 1000),
     eventsMax: positiveInt("AGENTMEMORY_CAPTURE_EVENTS_MAX", 100_000),
   };
@@ -231,14 +235,28 @@ export function registerCaptureFunctions(
   const timers: Array<ReturnType<typeof setInterval>> = [];
   const spoolTargets = options.restPort ? serverSpoolTargets(options.restPort) : () => [];
 
-  const inboxScope = (rec: { recovery?: true }) => rec.recovery ? KV.captureRecoveryInbox : KV.captureInbox;
+  type InboxKey = Pick<InboxRecord, "key" | "recovery" | "codexTurn">;
+  const inboxByteSizes = new Map<string, number>();
+  const inboxScope = (rec: InboxKey) => rec.recovery ? KV.captureRecoveryInbox
+    : rec.codexTurn ? KV.captureCodexInbox : KV.captureInbox;
   const queuedRecord = async (key: string) =>
-    await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ?? await kv.get<InboxRecord>(KV.captureInbox, key);
+    await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ??
+    await kv.get<InboxRecord>(KV.captureCodexInbox, key) ??
+    await kv.get<InboxRecord>(KV.captureInbox, key);
+
+  const payloadSize = (rec: InboxRecord) => rec.payloadBytes ?? Buffer.byteLength(JSON.stringify(rec.payload ?? {}));
+
+  async function saveInbox(rec: InboxRecord) {
+    const scope = inboxScope(rec);
+    rec.payloadBytes = payloadSize(rec);
+    await kv.set(scope, rec.key, rec);
+    inboxByteSizes.set(scope + ":" + rec.key, rec.payloadBytes);
+  }
 
   // Each transport response carries at most one capture. Never accumulate bodies in a sweep.
   async function inboxHeaders(previews = false) {
     const headers: Array<Omit<InboxRecord, "payload"> & { preview?: string }> = [];
-    for (const scope of [KV.captureInbox, KV.captureRecoveryInbox]) {
+    for (const scope of inboxScopes) {
       for (const key of await kv.listKeys(scope)) {
         const record = await kv.get<InboxRecord>(scope, key);
         if (!record) continue;
@@ -250,10 +268,27 @@ export function registerCaptureFunctions(
     return headers;
   }
 
-  async function inboxFull(sessionId: string) {
-    const ordinary = await kv.listKeys(KV.captureInbox);
-    const guarded = await kv.listKeys(KV.captureRecoveryInbox);
-    if (ordinary.length + guarded.length < policy.inboxMax) return false;
+  async function inboxFull(sessionId: string, incomingBytes: number) {
+    // Reconcile keys too: a forget may remove a record outside this controller.
+    const present = new Set<string>();
+    let bytes = incomingBytes;
+    for (const scope of inboxScopes) {
+      for (const key of await kv.listKeys(scope)) {
+        const id = scope + ":" + key;
+        let size = inboxByteSizes.get(id);
+        if (size === undefined) {
+          const rec = await kv.get<InboxRecord>(scope, key);
+          if (!rec) continue;
+          size = payloadSize(rec);
+          inboxByteSizes.set(id, size);
+        }
+        present.add(id);
+        bytes += size;
+      }
+    }
+    for (const id of inboxByteSizes.keys()) if (!present.has(id)) inboxByteSizes.delete(id);
+    if (bytes > policy.inboxMaxBytes) return true;
+    if (present.size < policy.inboxMax) return false;
     const rows = await inboxHeaders();
     // A session waiting for room has its own bounded backlog.
     const blocked = rows.filter(row => row.capacityBlocked && row.status === "retrying");
@@ -261,8 +296,16 @@ export function registerCaptureFunctions(
       blocked.filter(row => row.sessionId === sessionId).length >= policy.inboxMax;
   }
 
-  async function removeInbox(rec: Pick<InboxRecord, "key" | "recovery">): Promise<void> {
-    await kv.delete(inboxScope(rec), rec.key);
+  async function removeInbox(rec: InboxKey): Promise<void> {
+    const scope = inboxScope(rec);
+    await kv.delete(scope, rec.key);
+    inboxByteSizes.delete(scope + ":" + rec.key);
+  }
+
+  async function cancelIfForgotten(rec: InboxRecord) {
+    if (!await wasForgotten(kv, rec.sessionId, rec.acceptedAt)) return false;
+    await cancelCapture(kv, rec, () => removeInbox(rec));
+    return true;
   }
 
   function rejectConflict(eventId: string): CaptureResult {
@@ -281,7 +324,11 @@ export function registerCaptureFunctions(
       completedAt: new Date().toISOString(),
       attempts: rec.attempts,
     };
-    if (rec.eventSource === "client") await kv.set(eventScope(rec.key), rec.key, done);
+    if (rec.eventSource === "client") {
+      await withKeyedLock(`obs:${rec.sessionId}`, async () => {
+        if (!await wasForgotten(kv, rec.sessionId, rec.acceptedAt)) await kv.set(eventScope(rec.key), rec.key, done);
+      });
+    }
     await removeInbox(rec);
     counters.completed++;
   }
@@ -316,6 +363,8 @@ export function registerCaptureFunctions(
   }
 
   async function attempt(rec: InboxRecord, fresh = false): Promise<CaptureResult> {
+    const gone = { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true } as const;
+    if (await cancelIfForgotten(rec)) return gone;
     rec.attempts++;
     type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string; code?: string };
     let result = null as ObserveResult | null;
@@ -327,11 +376,13 @@ export function registerCaptureFunctions(
           ...rec.payload,
           ...(rec.eventSource === "client" ? { eventId: rec.eventId, captureKey: rec.key } : {}),
           observationId: rec.observationId,
+          captureAcceptedAt: rec.acceptedAt,
         },
       })) as ObserveResult | null;
     } catch (err) {
       failure = errorText(err);
     }
+    if (result?.code === "session_forgotten" && await cancelIfForgotten(rec)) return gone;
     // A refused new event must leave its ID available to the owner. Retain older retries as dead letters.
     if (fresh && result?.code === "session_conflict") {
       await removeInbox(rec);
@@ -354,7 +405,7 @@ export function registerCaptureFunctions(
     if (result?.code !== "session_capacity" && (permanent || rec.attempts >= policy.maxAttempts)) {
       const dead: InboxRecord = { ...rec, status: "dead", updatedAt: now.toISOString(), deadAt: now.toISOString(), lastError: message };
       delete dead.nextAttemptAt;
-      await kv.set(inboxScope(rec), rec.key, dead);
+      await saveInbox(dead);
       counters.deadLettered++;
       logger.warn("capture moved to dead letters", { eventId: rec.eventId, attempts: rec.attempts, error: message });
       return { status: "rejected", eventId: rec.eventId, error: message, retryable: false, observationId: rec.observationId };
@@ -364,7 +415,7 @@ export function registerCaptureFunctions(
       ...rec, capacityBlocked: result?.code === "session_capacity",
       status: "retrying", updatedAt: now.toISOString(), nextAttemptAt, lastError: message,
     };
-    await kv.set(inboxScope(rec), rec.key, retrying);
+    await saveInbox(retrying);
     counters.retried++;
     logger.warn("capture processing failed, will retry", { eventId: rec.eventId, attempts: rec.attempts, nextAttemptAt, error: message });
     return { status: "accepted", state: "retrying", eventId: rec.eventId, observationId: rec.observationId, attempts: rec.attempts, nextAttemptAt, error: message };
@@ -435,14 +486,12 @@ export function registerCaptureFunctions(
         const legacy = await legacyPromptCapture(payload, key);
         if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
       }
-      if (await inboxFull(payload.sessionId)) {
-        counters.rejected++;
-        return { status: "rejected", eventId, error: `capture inbox is full (${policy.inboxMax} unprocessed events)`, retryable: true };
-      }
-      const acceptedAt = Date.now();
+      const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, payload.sessionId);
+      const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
       const rec: InboxRecord = {
         ...(input.recovery ? { recovery: true } : {}),
+        ...(turn ? { codexTurn: true } : {}),
         key,
         eventId,
         eventSource: clientEventId ? "client" : "server",
@@ -456,7 +505,16 @@ export function registerCaptureFunctions(
         updatedAt: new Date(acceptedAt).toISOString(),
         payload: { ...cleanPayload, ...(turn ? { codexTurn: turn.turn } : {}), data: scrubRecord(cleanPayload.data) },
       };
-      await kv.set(inboxScope(rec), key, rec);
+      rec.payloadBytes = payloadSize(rec);
+      const admitted = await withKeyedLock("capture:admission", async () => {
+        if (await inboxFull(rec.sessionId, rec.payloadBytes!)) return false;
+        await saveInbox(rec);
+        return true;
+      });
+      if (!admitted) {
+        counters.rejected++;
+        return { status: "rejected", eventId, error: "capture inbox is full (event or byte limit)", retryable: true };
+      }
       counters.accepted++;
       return attempt(rec, true);
     });
@@ -465,7 +523,7 @@ export function registerCaptureFunctions(
   async function retryOne(key: string, force: boolean): Promise<"recovered" | "dead" | "waiting" | "gone"> {
     return withKeyedLock(`capture:${key}`, async () => {
       const rec = await queuedRecord(key);
-      if (!rec) return "gone";
+      if (!rec || await cancelIfForgotten(rec)) return "gone";
       if (rec.recovery && guardedRecovery.getStore() !== key) return "waiting";
       if (rec.payload?.codexTurn && !codexTurnsEnabled()) return "waiting";
       if (rec.status === "dead" && !force) return "waiting";
@@ -530,7 +588,16 @@ export function registerCaptureFunctions(
         }
       }
     }
-    const inbox = await inboxHeaders().catch(() => []);
+    await drainDeletedTurnPages(kv).catch(() => []);
+    const inbox = await inboxHeaders();
+    const pending = new Set(inbox.map(row => row.sessionId));
+    for (const fence of await kv.list<ForgetFence>(KV.captureSessionForgotten)) {
+      if (fence.forgottenAtMs >= cutoff || pending.has(fence.sessionId)) continue;
+      await withKeyedLock(`obs:${fence.sessionId}`, async () => {
+        const current = await kv.get<ForgetFence>(KV.captureSessionForgotten, fence.sessionId);
+        if (current?.forgottenAtMs === fence.forgottenAtMs) await kv.delete(KV.captureSessionForgotten, fence.sessionId);
+      });
+    }
     const dead = inbox.filter((r) => r && r.status === "dead").sort((a, b) => (b.deadAt ?? "").localeCompare(a.deadAt ?? ""));
     for (let j = 0; j < dead.length; j++) {
       const rec = dead[j]!;
@@ -653,12 +720,19 @@ export function registerCaptureFunctions(
     };
   });
 
-  sdk.registerFunction("mem::capture-drain", async (input?: { key?: string }) => {
+  sdk.registerFunction("mem::capture-drain", async (input?: { key?: string; discard?: boolean }) => {
     // A scoped drain must never replay an unrelated local spool during reconciliation.
     if (input?.key !== undefined) {
       const key = input.key;
       if (!/^cap_[0-9a-f]{40}$/.test(key)) throw new Error("Invalid capture key");
       if (guardedRecovery.getStore() !== key) throw new Error("Missing exclusion guard");
+      if (input.discard === true) {
+        return withKeyedLock(`capture:${key}`, async () => {
+          const rec = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key);
+          if (rec?.recovery && rec.key === key) await removeInbox(rec);
+          return { discarded: true };
+        });
+      }
       await retryOne(key, false);
       const done = await kv.get<CompletedEvent>(eventScope(key), key);
       if (!done || done.state === "deleted") return {};

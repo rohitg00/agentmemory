@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { logger } from "../logger.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
 
 // Scope a historical write to its event inside the in-process exclusion guard.
 // No serialized API flag can recreate the authorization after an interruption.
@@ -66,11 +67,79 @@ export async function markCaptureEventDeleted(
   await kv.set(scope, key, marker);
 }
 
-export async function clearDeletedTurnPages(kv: StateKV, sessionId: string, id: string, manifest?: unknown) {
+type CleanupEntry = { sessionId: string; obsId: string; failedAt: string };
+
+export async function clearDeletedTurnPages(
+  kv: StateKV, sessionId: string, id: string, manifest?: unknown, options?: { rethrow?: boolean },
+) {
   if (!manifest && !id.startsWith("obs_turn_")) return;
+  const key = `${sessionId}:${id}`;
   try {
     await clearTurnPages(kv, sessionId, id);
-  } catch {
+    await kv.delete(KV.turnPageCleanup, key).catch(() => {});
+  } catch (error) {
+    await kv.set(KV.turnPageCleanup, key, {
+      sessionId, obsId: id, failedAt: new Date().toISOString(),
+    }).catch(() => {});
+    if (options?.rethrow) throw error;
     logger.warn("Could not clear retained pages after deletion", { sessionId, id });
+  }
+}
+
+// A caller filtering by session already holds its observation lock.
+export async function drainDeletedTurnPages(kv: StateKV, sessionId?: string) {
+  const failures: Array<{ sessionId: string; obsId: string; error: unknown }> = [];
+  for (const entry of await kv.list<CleanupEntry>(KV.turnPageCleanup)) {
+    if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
+    const { sessionId: session, obsId } = entry;
+    const drain = async () => {
+      // An import may have restored this observation since the cleanup failed.
+      if (!await kv.get(KV.observations(session), obsId)) await clearTurnPages(kv, session, obsId);
+      await kv.delete(KV.turnPageCleanup, `${session}:${obsId}`);
+    };
+    try {
+      if (sessionId !== undefined) await drain();
+      else await withKeyedLock(`obs:${session}`, drain);
+    } catch (error) {
+      failures.push({ sessionId: session, obsId, error });
+    }
+  }
+  return failures;
+}
+
+export const inboxScopes = [KV.captureInbox, KV.captureCodexInbox, KV.captureRecoveryInbox] as const;
+type QueuedCapture = {
+  key: string; sessionId: string; observationId: string; acceptedAt: string; eventSource: "client" | "server";
+};
+export type ForgetFence = { sessionId: string; forgottenAtMs: number; forgottenAt: string };
+
+export async function wasForgotten(kv: StateKV, sessionId: string, acceptedAt: string) {
+  const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
+  return !!fence && Date.parse(acceptedAt) <= fence.forgottenAtMs;
+}
+
+// The capture lock must be taken first. Never enter this path under an observation lock.
+export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () => Promise<void>) {
+  await withKeyedLock(`obs:${rec.sessionId}`, async () => {
+    if (rec.eventSource === "client") {
+      await markCaptureEventDeleted(kv, { id: rec.observationId, sessionId: rec.sessionId, captureKey: rec.key });
+    }
+    await remove();
+    if (!await kv.get(KV.observations(rec.sessionId), rec.observationId)) {
+      await clearDeletedTurnPages(kv, rec.sessionId, rec.observationId);
+    }
+  });
+}
+
+export async function cancelForgottenCaptures(kv: StateKV, sessionId: string, through: number) {
+  const matches = (row: QueuedCapture | null) => row?.sessionId === sessionId && Date.parse(row.acceptedAt) <= through;
+  for (const scope of inboxScopes) {
+    for (const key of await kv.listKeys(scope)) {
+      if (!matches(await kv.get<QueuedCapture>(scope, key))) continue;
+      await withKeyedLock(`capture:${key}`, async () => {
+        const rec = await kv.get<QueuedCapture>(scope, key);
+        if (rec && matches(rec)) await cancelCapture(kv, rec, async () => { await kv.delete(scope, key); });
+      });
+    }
   }
 }

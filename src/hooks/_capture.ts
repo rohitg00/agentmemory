@@ -129,9 +129,11 @@ export async function captureObservation(body: ObserveBody, timeoutMs: number): 
   };
   const encoded = JSON.stringify(payload);
   if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
-    const queued = queue("large-turn");
-    if (queued === "spooled") startDrainChild();
-    return queued;
+    if (appendSpool(REST_URL, eventId, payload, "large-turn").spooled) {
+      startDrainChild();
+      return "spooled";
+    }
+    // A full spool (or its smaller non-retained limit) need not mean the daemon is down.
   }
   const deadline = Date.now() + timeoutMs;
   let result: Awaited<ReturnType<typeof post>>;

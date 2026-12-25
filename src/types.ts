@@ -239,6 +239,7 @@ export interface HookPayload {
   eventId?: string;
   observationId?: string;
   captureKey?: string;
+  captureAcceptedAt?: string;
   codexTurn?: { turnId: string; role: string; event: string };
 }
 
@@ -439,6 +440,7 @@ export interface ExportData {
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
+  turnTextData?: Record<string, Record<string, string>>;
   memories: Memory[];
   summaries: SessionSummary[];
   profiles?: ProjectProfile[];

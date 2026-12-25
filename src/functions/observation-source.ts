@@ -148,25 +148,97 @@ function checksum(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function* turnPages(bytes: Buffer) {
+  for (let start = 0; start < bytes.length;) {
+    let end = Math.min(start + PAGE_BYTES, bytes.length);
+    while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
+    yield bytes.subarray(start, end);
+    start = end;
+  }
+}
+
+function validTurnText(row: TurnRow, text: unknown): text is string {
+  const ref = row.turnText;
+  if (!ref || typeof text !== "string" || !text || !Number.isSafeInteger(ref.count) ||
+      ref.count < 1 || ref.count > Math.ceil(TURN_TEXT_LIMIT / (PAGE_BYTES - 3))) return false;
+  const size = Buffer.byteLength(text);
+  if (size > TURN_TEXT_LIMIT || size !== ref.bytes) return false;
+  const bytes = Buffer.from(text);
+  return checksum(bytes) === ref.sha256 && [...turnPages(bytes)].length === ref.count;
+}
+
+type TurnTextData = Record<string, Record<string, string>>;
+
+export function validateTurnTextData(observations?: Record<string, TurnRow[]>, data?: TurnTextData): string | null {
+  for (const [session, rows] of Object.entries(observations ?? {})) {
+    const seen = new Set<string>();
+    for (const row of rows) {
+      if (seen.has(row.id)) return "Duplicate observation in archive.";
+      seen.add(row.id);
+      if (row.turnText === undefined) continue;
+      if (row.sessionId !== session || !validTurnText(row, data?.[session]?.[row.id])) {
+        return "Missing or invalid retained turn text in archive.";
+      }
+    }
+  }
+  return null;
+}
+
+export const RETAINED_CONFLICT = "Cannot overwrite retained turn text observation with a manifest-free row.";
+
+export async function conflictsWithRetained(kv: StateKV, observations?: Record<string, TurnRow[]>) {
+  for (const [session, rows] of Object.entries(observations ?? {})) {
+    for (const row of rows) {
+      if (!row.turnText && (await kv.get<TurnRow>(KV.observations(session), row.id))?.turnText) return true;
+    }
+  }
+  return false;
+}
+
 // Each observation has a private scope. Never expose a manifest before all pages round-trip.
-export async function writeTurnText(kv: StateKV, row: TurnRow, text: string) {
-  const bytes = Buffer.from(stripPrivateData(text));
-  if (!bytes.length || bytes.length > TURN_TEXT_LIMIT) throw new Error("turn_text_too_large_or_empty");
+async function storePages(kv: StateKV, row: TurnRow, bytes: Buffer) {
   const scope = KV.turnText(row.sessionId, row.id);
   await clearTurnPages(kv, row.sessionId, row.id);
   try {
     let count = 0;
-    for (let start = 0; start < bytes.length;) {
-      let end = Math.min(start + PAGE_BYTES, bytes.length);
-      while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
-      await kv.set(scope, String(count++), { text: bytes.toString("utf8", start, end) });
-      start = end;
-    }
-    row.turnText = { bytes: bytes.length, sha256: checksum(bytes), count };
+    for (const page of turnPages(bytes)) await kv.set(scope, String(count++), { text: page.toString("utf8") });
     return await readTurnText(kv, row);
   } catch (error) {
-    delete row.turnText;
     await clearTurnPages(kv, row.sessionId, row.id);
+    throw error;
+  }
+}
+
+export async function writeTurnText(kv: StateKV, row: TurnRow, text: string) {
+  const bytes = Buffer.from(stripPrivateData(text));
+  if (!bytes.length || bytes.length > TURN_TEXT_LIMIT) throw new Error("turn_text_too_large_or_empty");
+  row.turnText = { bytes: bytes.length, sha256: checksum(bytes), count: [...turnPages(bytes)].length };
+  try {
+    return await storePages(kv, row, bytes);
+  } catch (error) {
+    delete row.turnText;
+    throw error;
+  }
+}
+
+export async function restoreTurnText(kv: StateKV, row: TurnRow, text: string) {
+  if (!validTurnText(row, text)) throw new Error("Invalid retained turn text");
+  await storePages(kv, row, Buffer.from(text));
+}
+
+// Called under the session observation lock. Keep a merge target recoverable if publication fails.
+export async function restoreObservation(kv: StateKV, row: CompressedObservation, data?: TurnTextData) {
+  const scope = KV.observations(row.sessionId);
+  const previous = await kv.get<TurnRow>(scope, row.id);
+  const original = previous?.turnText ? await readTurnText(kv, previous) : undefined;
+  const text = data?.[row.sessionId]?.[row.id];
+  if (!text) throw new Error("Missing retained turn text");
+  try {
+    await restoreTurnText(kv, row, text);
+    await kv.set(scope, row.id, row);
+  } catch (error) {
+    if (previous && original) await restoreTurnText(kv, previous, original);
+    else await clearTurnPages(kv, row.sessionId, row.id);
     throw error;
   }
 }
@@ -190,7 +262,6 @@ export async function readTurnText(kv: StateKV, row: TurnRow): Promise<string> {
     }
   }
   const text = parts.join("");
-  const bytes = Buffer.from(text);
-  if (bytes.length !== ref.bytes || checksum(bytes) !== ref.sha256) throw new Error("Incomplete turn text");
+  if (!validTurnText(row, text)) throw new Error("Incomplete turn text");
   return text;
 }

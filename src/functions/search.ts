@@ -769,7 +769,7 @@ async function runKeywordRebuild(
       })
     )
     for (const obs of results.flat()) {
-      if (!obs.title || !obs.narrative) continue
+      if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
       if (obs.turnText) {
         try {
           if (!await indexRetained(idx, kv, obs)) continue
@@ -778,7 +778,6 @@ async function runKeywordRebuild(
           continue
         }
       } else {
-        if (idx.has(obs.id)) continue
         idx.add(obs)
       }
       if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
