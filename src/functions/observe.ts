@@ -348,6 +348,7 @@ export function registerObserveFunction(
         const existing = keyed ? [] : await kv.list<CompressedObservation>(KV.observations(payload.sessionId));
         const stored = keyed ?? (durable ? existing.find((o) => o?.id === obsId) : undefined);
         if (stored) {
+          if (stored.turnText) await readTurnText(kv, stored);
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
           await restoreIndexEntries(stored, kv);
           return { observationId: obsId, deduplicated: true, existing: true };

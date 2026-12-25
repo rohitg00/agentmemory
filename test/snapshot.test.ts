@@ -34,6 +34,8 @@ vi.mock("node:fs", () => ({
   existsSync: vi.fn().mockReturnValue(true),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
+  readdirSync: vi.fn(() => []),
+  unlinkSync: vi.fn(),
 }));
 
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
@@ -131,21 +133,28 @@ describe("Snapshot Functions", () => {
   it.each(["merge", "replace"])("archives verified pages and restores them via %s", async mode => {
     const { writeTurnText, readTurnText } = await import("../src/functions/observation-source.js");
     const row = { id: "obs_turn_test", sessionId: "ses_1", title: "test", narrative: "test", timestamp: "2026-01-01", facts: [], files: [], concepts: [] };
-    const text = "界".repeat(9000) + " restorefixture " + "界".repeat(7000);
+    const text = "  " + "界".repeat(9000) + " restorefixture " + "界".repeat(7000) + "\n";
     await writeTurnText(kv as never, row, text);
     await kv.set(KV.observations(row.sessionId), row.id, row);
     const create = () => sdk.trigger("mem::snapshot-create", { message: "retained" });
     expect(await create()).toMatchObject({ success: true });
-    const content = vi.mocked(writeFileSync).mock.calls[0][1] as string;
+    const state = () => vi.mocked(writeFileSync).mock.calls.find(([path]) => String(path).endsWith("state.json"))![1] as string;
+    const content = state();
     const archive = JSON.parse(content);
-    expect(archive.turnTextData.ses_1[row.id]).toBe(text);
+    const sha = archive.observations.ses_1[0].turnText.sha256;
+    expect(archive.turnTextStorage).toBe("blobs");
+    expect(archive.turnTextData).toBeUndefined();
+    expect(content).not.toContain("restorefixture");
+    expect(writeFileSync).toHaveBeenCalledWith(expect.stringContaining(sha + ".txt"), text, "utf-8");
+    expect(gitCalls).toHaveBeenCalledWith(expect.arrayContaining(["commit", "--only", "state.json", "turn-text"]));
     const restore = () => sdk.trigger("mem::snapshot-restore", { mode, commitHash: "abc1234", force: true });
     vi.mocked(writeFileSync).mockClear();
     const set = vi.spyOn(kv, "set");
     const del = vi.spyOn(kv, "delete");
-    delete archive.turnTextData;
-    snapshotContent.mockReturnValueOnce(JSON.stringify(archive));
-    expect(await restore()).toMatchObject({ success: false });
+    for (const blob of ["", "tampered"]) {
+      snapshotContent.mockReturnValueOnce(content).mockReturnValueOnce(blob);
+      expect(await restore()).toMatchObject({ success: false });
+    }
     if (mode === "merge") {
       delete archive.observations.ses_1[0].turnText;
       snapshotContent.mockReturnValueOnce(JSON.stringify(archive));
@@ -155,15 +164,23 @@ describe("Snapshot Functions", () => {
     expect(del).not.toHaveBeenCalled();
     expect(writeFileSync).not.toHaveBeenCalled();
     const pages = KV.turnText(row.sessionId, row.id);
-    await kv.delete(pages, "0");
+    await kv.delete(pages, (await kv.listKeys(pages))[0]!);
     expect(await create()).toMatchObject({ success: false });
     expect(writeFileSync).not.toHaveBeenCalled();
     await writeTurnText(kv as never, row, "another text");
-    snapshotContent.mockReturnValueOnce(content);
-    if (mode === "replace") snapshotContent.mockImplementationOnce(() => vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    snapshotContent.mockReturnValueOnce(content).mockReturnValueOnce(text);
+    if (mode === "replace") {
+      snapshotContent.mockImplementationOnce(state).mockReturnValueOnce("another text");
+      snapshotContent.mockReturnValueOnce(text);
+    }
+    snapshotContent.mockReturnValueOnce(text);
     const result = await restore();
     expect(result, JSON.stringify(result)).toMatchObject({ success: true });
-    if (mode === "replace") expect(JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string).turnTextData.ses_1[row.id]).toBe("another text");
+    expect(gitCalls).toHaveBeenCalledWith(["show", "abc1234:turn-text/" + sha + ".txt", "--"]);
+    if (mode === "replace") {
+      expect(JSON.parse(state()).turnTextStorage).toBe("blobs");
+      expect(writeFileSync).toHaveBeenCalledWith(expect.stringMatching(/\.txt$/), "another text", "utf-8");
+    }
     const restored = await kv.get<typeof row>(KV.observations(row.sessionId), row.id);
     expect(await readTurnText(kv as never, restored!)).toBe(text);
     const { getSearchIndex } = await import("../src/functions/search.js");

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import type { CompressedObservation, HookType, ObservationSource, RawObservation } from "../types.js";
@@ -138,11 +138,20 @@ export function rawFromObservationSource(observation: CompressedObservation): Ra
   };
 }
 
-import { clearTurnPages } from "../capture/event-record.js";
 
 const PAGE_BYTES = 32 * 1024;
 export const TURN_TEXT_LIMIT = 16 * 1024 * 1024;
 type TurnRow = Pick<CompressedObservation, "id" | "sessionId" | "turnText">;
+type TurnRef = NonNullable<TurnRow["turnText"]>;
+export type TurnTextLoader = (session: string, id: string, ref: TurnRef) => Promise<string | undefined>;
+
+function validGeneration(ref: TurnRef) {
+  return ref.gen === undefined || (typeof ref.gen === "string" && /^[0-9a-f]{1,32}$/i.test(ref.gen));
+}
+
+function pageKey(ref: TurnRef, index: number) {
+  return ref.gen ? `${ref.gen}:${index}` : String(index);
+}
 
 function checksum(bytes: Buffer) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -159,7 +168,7 @@ function* turnPages(bytes: Buffer) {
 
 function validTurnText(row: TurnRow, text: unknown): text is string {
   const ref = row.turnText;
-  if (!ref || typeof text !== "string" || !text || !Number.isSafeInteger(ref.count) ||
+  if (!ref || !validGeneration(ref) || typeof text !== "string" || !text || !Number.isSafeInteger(ref.count) ||
       ref.count < 1 || ref.count > Math.ceil(TURN_TEXT_LIMIT / (PAGE_BYTES - 3))) return false;
   const size = Buffer.byteLength(text);
   if (size > TURN_TEXT_LIMIT || size !== ref.bytes) return false;
@@ -169,14 +178,20 @@ function validTurnText(row: TurnRow, text: unknown): text is string {
 
 type TurnTextData = Record<string, Record<string, string>>;
 
-export function validateTurnTextData(observations?: Record<string, TurnRow[]>, data?: TurnTextData): string | null {
+async function archivedText(row: TurnRow, data?: TurnTextData, load?: TurnTextLoader) {
+  return data?.[row.sessionId]?.[row.id] ?? (row.turnText && await load?.(row.sessionId, row.id, row.turnText));
+}
+
+export async function validateTurnTextData(
+  observations?: Record<string, TurnRow[]>, data?: TurnTextData, load?: TurnTextLoader,
+): Promise<string | null> {
   for (const [session, rows] of Object.entries(observations ?? {})) {
     const seen = new Set<string>();
     for (const row of rows) {
       if (seen.has(row.id)) return "Duplicate observation in archive.";
       seen.add(row.id);
       if (row.turnText === undefined) continue;
-      if (row.sessionId !== session || !validTurnText(row, data?.[session]?.[row.id])) {
+      if (row.sessionId !== session || !validTurnText(row, await archivedText(row, data, load))) {
         return "Missing or invalid retained turn text in archive.";
       }
     }
@@ -195,16 +210,30 @@ export async function conflictsWithRetained(kv: StateKV, observations?: Record<s
   return false;
 }
 
-// Each observation has a private scope. Never expose a manifest before all pages round-trip.
-async function storePages(kv: StateKV, row: TurnRow, bytes: Buffer) {
+function freshGeneration(previous?: TurnRef) {
+  let gen: string;
+  do { gen = randomBytes(6).toString("hex"); } while (gen === previous?.gen);
+  return gen;
+}
+
+// The observation lock serializes writers. Until publication only the staging prefix is disposable.
+async function reclaimPages(kv: StateKV, row: TurnRow, gen: string, committed: boolean) {
   const scope = KV.turnText(row.sessionId, row.id);
-  await clearTurnPages(kv, row.sessionId, row.id);
+  for (const key of await kv.listKeys(scope).catch(() => [])) {
+    if (key.startsWith(gen + ":") !== committed) await kv.delete(scope, key).catch(() => {});
+  }
+}
+
+async function stagePages(kv: StateKV, row: TurnRow, bytes: Buffer, ref: TurnRef & { gen: string }) {
+  const scope = KV.turnText(row.sessionId, row.id);
   try {
     let count = 0;
-    for (const page of turnPages(bytes)) await kv.set(scope, String(count++), { text: page.toString("utf8") });
-    return await readTurnText(kv, row);
+    for (const page of turnPages(bytes)) {
+      await kv.set(scope, pageKey(ref, count++), { text: page.toString("utf8") });
+    }
+    return await readTurnText(kv, { ...row, turnText: ref });
   } catch (error) {
-    await clearTurnPages(kv, row.sessionId, row.id);
+    await reclaimPages(kv, row, ref.gen, false);
     throw error;
   }
 }
@@ -212,48 +241,50 @@ async function storePages(kv: StateKV, row: TurnRow, bytes: Buffer) {
 export async function writeTurnText(kv: StateKV, row: TurnRow, text: string) {
   const bytes = Buffer.from(stripPrivateData(text));
   if (!bytes.length || bytes.length > TURN_TEXT_LIMIT) throw new Error("turn_text_too_large_or_empty");
-  row.turnText = { bytes: bytes.length, sha256: checksum(bytes), count: [...turnPages(bytes)].length };
-  try {
-    return await storePages(kv, row, bytes);
-  } catch (error) {
-    delete row.turnText;
-    throw error;
+  const ref = { bytes: bytes.length, sha256: checksum(bytes), count: [...turnPages(bytes)].length,
+    gen: freshGeneration(row.turnText) };
+  const verified = await stagePages(kv, row, bytes, ref);
+  // A caller may be replacing its own unpublished draft.
+  if (row.turnText && await kv.get(KV.observations(row.sessionId), row.id) === null) {
+    await reclaimPages(kv, row, ref.gen, true);
   }
+  row.turnText = ref;
+  return verified;
 }
 
-export async function restoreTurnText(kv: StateKV, row: TurnRow, text: string) {
-  if (!validTurnText(row, text)) throw new Error("Invalid retained turn text");
-  await storePages(kv, row, Buffer.from(text));
-}
-
-// Called under the session observation lock. Keep a merge target recoverable if publication fails.
-export async function restoreObservation(kv: StateKV, row: CompressedObservation, data?: TurnTextData) {
+export async function restoreObservation(
+  kv: StateKV, row: CompressedObservation, data?: TurnTextData, load?: TurnTextLoader,
+) {
+  const text = await archivedText(row, data, load);
+  if (!row.turnText || !validTurnText(row, text)) throw new Error("Invalid retained turn text");
   const scope = KV.observations(row.sessionId);
   const previous = await kv.get<TurnRow>(scope, row.id);
-  const original = previous?.turnText ? await readTurnText(kv, previous) : undefined;
-  const text = data?.[row.sessionId]?.[row.id];
-  if (!text) throw new Error("Missing retained turn text");
+  const ref = { ...row.turnText, gen: freshGeneration(previous?.turnText) };
+  const staged = { ...row, turnText: ref };
+  await stagePages(kv, staged, Buffer.from(text), ref);
   try {
-    await restoreTurnText(kv, row, text);
-    await kv.set(scope, row.id, row);
+    await kv.set(scope, row.id, staged);
   } catch (error) {
-    if (previous && original) await restoreTurnText(kv, previous, original);
-    else await clearTurnPages(kv, row.sessionId, row.id);
+    // The store may have committed before the reply was lost. An unknown result needs both copies.
+    const committed = await kv.get<TurnRow>(scope, row.id).catch(() => undefined);
+    if (committed !== undefined) await reclaimPages(kv, staged, ref.gen, committed?.turnText?.gen === ref.gen);
     throw error;
   }
+  await reclaimPages(kv, staged, ref.gen, true);
+  return staged;
 }
 
 export async function readTurnText(kv: StateKV, row: TurnRow): Promise<string> {
   const ref = row.turnText;
   if (!ref) return "";
-  if (!Number.isSafeInteger(ref.count) || ref.count < 1 || ref.count > Math.ceil(TURN_TEXT_LIMIT / (PAGE_BYTES - 3))) {
+  if (!validGeneration(ref) || !Number.isSafeInteger(ref.count) || ref.count < 1 || ref.count > Math.ceil(TURN_TEXT_LIMIT / (PAGE_BYTES - 3))) {
     throw new Error("Invalid turn text manifest");
   }
   const scope = KV.turnText(row.sessionId, row.id);
   const parts: string[] = [];
   for (let i = 0; i < ref.count; i += 8) {
     const pages = await Promise.all(Array.from({ length: Math.min(8, ref.count - i) },
-      (_, j) => kv.get<{ text: string }>(scope, String(i + j))));
+      (_, j) => kv.get<{ text: string }>(scope, pageKey(ref, i + j))));
     for (const page of pages) {
       if (!page || typeof page.text !== "string" || Buffer.byteLength(page.text) > PAGE_BYTES) {
         throw new Error("Missing or invalid turn text page");

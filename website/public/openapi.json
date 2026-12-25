@@ -3224,6 +3224,22 @@
             }
           },
           {
+            "name": "observationLimit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
+            "name": "observationOffset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number"
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -3239,6 +3255,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }

@@ -2216,6 +2216,8 @@ export function registerApiTriggers(
         offset?: number;
         collectionLimit?: number;
         collectionOffset?: number;
+        observationLimit?: number;
+        observationOffset?: number;
         collections?: string;
       } = {};
       const rawMax = req.query_params?.["maxSessions"];
@@ -2223,6 +2225,18 @@ export function registerApiTriggers(
       const rawCollectionLimit = req.query_params?.["collectionLimit"];
       const rawCollectionOffset = req.query_params?.["collectionOffset"];
       const rawCollections = req.query_params?.["collections"];
+      const rawObservationLimit = req.query_params?.["observationLimit"];
+      const rawObservationOffset = req.query_params?.["observationOffset"];
+      if (rawObservationLimit !== undefined) {
+        const n = Number(rawObservationLimit);
+        if (!Number.isSafeInteger(n) || n <= 0) return { status_code: 400, body: { error: "Invalid observationLimit" } };
+        payload.observationLimit = n;
+      }
+      if (rawObservationOffset !== undefined) {
+        const n = Number(rawObservationOffset);
+        if (!Number.isSafeInteger(n) || n < 0) return { status_code: 400, body: { error: "Invalid observationOffset" } };
+        payload.observationOffset = n;
+      }
       if (typeof rawMax === "string") {
         const n = Number(rawMax);
         if (Number.isInteger(n) && n > 0) payload.maxSessions = n;

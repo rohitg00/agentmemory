@@ -133,7 +133,7 @@ export interface CompressedObservation {
   importance: number;
   confidence?: number;
   source?: ObservationSource;
-  turnText?: { bytes: number; sha256: string; count: number };
+  turnText?: { bytes: number; sha256: string; count: number; gen?: string };
   imageRef?: string;
   imageData?: string;
   imageDescription?: string;
@@ -441,6 +441,9 @@ export interface ExportData {
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
   turnTextData?: Record<string, Record<string, string>>;
+  observationPagination?: Record<string, {
+    offset: number; limit: number | null; returned: number; total: number; hasMore: boolean; nextOffset: number | null;
+  }>;
   memories: Memory[];
   summaries: SessionSummary[];
   profiles?: ProjectProfile[];

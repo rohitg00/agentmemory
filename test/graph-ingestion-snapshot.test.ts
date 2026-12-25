@@ -100,6 +100,31 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("reads committed turn blobs verbatim and retires stale blobs without changing history", async () => {
+    const r = await setup();
+    const { writeTurnText, readTurnText } = await import("../src/functions/observation-source.js");
+    await r.kv.set(KV.sessions, "s", { id: "s", project: "p", startedAt: "2026-01-01" });
+    const row = { id: "obs_turn_blob", sessionId: "s", title: "Blob", narrative: "Test", concepts: [], facts: [], files: [], timestamp: "2026-01-01" };
+    const text = "  one\r\ntwo\n  ";
+    await writeTurnText(r.kv, row, text);
+    await r.kv.set(KV.observations("s"), row.id, row);
+    const first = await r.call("mem::snapshot-create");
+    expect(first.success).toBe(true);
+    const hash = first.snapshot.commitHash;
+    const state = JSON.parse(r.git("show", hash + ":state.json"));
+    expect(state.turnTextStorage).toBe("blobs");
+    expect(state.turnTextData).toBeUndefined();
+    const file = "turn-text/" + state.observations.s[0].turnText.sha256 + ".txt";
+    expect(r.git("ls-tree", "-r", "--name-only", hash)).toContain(file);
+    await r.kv.delete(KV.observations("s"), row.id);
+    const next = await r.call("mem::snapshot-create");
+    expect(next.success, next.error).toBe(true);
+    expect(r.git("ls-tree", "-r", "--name-only", next.snapshot.commitHash)).toBe("state.json");
+    const result = await r.call("mem::snapshot-restore", { commitHash: hash, mode: "merge" });
+    expect(result.success, result.error).toBe(true);
+    const restored = await r.kv.get<typeof row>(KV.observations("s"), row.id);
+    expect(await readTurnText(r.kv, restored!)).toBe(text);
+  });
   it("commits only state.json and preserves unrelated staged changes beside capture receipts", async () => {
     const r = await setup();
     r.archive({});

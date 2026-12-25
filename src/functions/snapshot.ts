@@ -2,7 +2,7 @@ import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
@@ -24,7 +24,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
-import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData } from "./observation-source.js";
+import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData, TURN_TEXT_LIMIT, type TurnTextLoader } from "./observation-source.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
@@ -56,9 +56,9 @@ const COMMIT_HASH_RE = /^[0-9a-f]{7,40}$/i;
 
 const execFileAsync = promisify(execFile);
 
-async function gitExec(dir: string, args: string[], maxBuffer?: number): Promise<string> {
+async function gitExec(dir: string, args: string[], maxBuffer?: number, verbatim = false): Promise<string> {
   const { stdout } = await execFileAsync("git", args, { cwd: dir, maxBuffer });
-  return stdout.trim();
+  return verbatim ? stdout : stdout.trim();
 }
 
 async function ensureGitRepo(dir: string): Promise<void> {
@@ -75,6 +75,8 @@ async function ensureGitRepo(dir: string): Promise<void> {
 type KeyedRows = Record<string, Record<string, unknown>>;
 
 type SnapshotArchive = Partial<ExportData> & {
+  turnTextStorage?: "blobs";
+  loadTurnText?: TurnTextLoader;
   schemaVersion?: number;
   counts?: Record<string, number>;
   keyed?: KeyedRows;
@@ -242,7 +244,8 @@ function replaceRefusal(archive: SnapshotArchive): string | null {
 }
 
 function exportPart(archive: SnapshotArchive): ExportData {
-  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, ...exportData } = archive;
+  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, turnTextStorage: _storage,
+    loadTurnText: _loader, ...exportData } = archive;
   return exportData as ExportData;
 }
 
@@ -289,13 +292,15 @@ export function registerSnapshotFunction(
         const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
         const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
-        const turnTextData: NonNullable<ExportData["turnTextData"]> = Object.create(null);
+        const blobs = new Map<string, CompressedObservation>();
         const observations: Record<string, CompressedObservation[]> = Object.create(null);
         for (const session of sessions) {
           const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
           for (const row of obs) {
             if (!row.turnText) continue;
-            (turnTextData[session.id] ??= Object.create(null))[row.id] = await readTurnText(kv, row);
+            // Verify every live copy before modifying the snapshot working tree.
+            await readTurnText(kv, row);
+            blobs.set(row.turnText.sha256, row);
           }
           if (obs.length > 0) {
             observations[session.id] = obs;
@@ -325,13 +330,21 @@ export function registerSnapshotFunction(
           graphNodes,
           graphEdges,
           observations,
-          ...(Object.keys(turnTextData).length ? { turnTextData } : {}),
+          ...(blobs.size ? { turnTextStorage: "blobs" } : {}),
           accessLogs,
           keyed: { ...progress, ...records, [KV.imageRefs]: imageRefs },
         } as SnapshotArchive;
         archive.counts = archiveCounts(archive);
 
         await ensureGitRepo(snapshotDir);
+        const blobDir = join(snapshotDir, "turn-text");
+        const stale = existsSync(blobDir) ? readdirSync(blobDir).filter(name =>
+          /^[0-9a-f]{64}\.txt$/i.test(name) && !blobs.has(name.slice(0, -4))) : [];
+        if (blobs.size) mkdirSync(blobDir, { recursive: true });
+        for (const [sha, row] of blobs) {
+          writeFileSync(join(blobDir, sha + ".txt"), await readTurnText(kv, row), "utf-8");
+        }
+        for (const name of stale) unlinkSync(join(blobDir, name));
         writeFileSync(
           join(snapshotDir, "state.json"),
           JSON.stringify(archive, null, 2),
@@ -339,11 +352,18 @@ export function registerSnapshotFunction(
         );
 
         // The snapshot repo can overlap the data directory and have unrelated staged files.
-        await gitExec(snapshotDir, ["add", "--", "state.json"]);
+        const paths = ["state.json"];
+        // Preserve the exact bytes covered by the manifest, including CRLF on Windows.
+        const config: string[] = [];
+        if (blobs.size || stale.length) {
+          paths.push("turn-text");
+          config.push("-c", "core.autocrlf=false");
+        }
+        await gitExec(snapshotDir, [...config, "add", "-A", "--", ...paths]);
 
         const message = data?.message || `Snapshot ${ts}`;
         try {
-          await gitExec(snapshotDir, ["commit", "--only", "-m", message, "--", "state.json"]);
+          await gitExec(snapshotDir, [...config, "commit", "--only", "-m", message, "--", ...paths]);
         } catch (commitErr) {
           const errMsg =
             commitErr instanceof Error ? commitErr.message : String(commitErr);
@@ -415,7 +435,12 @@ export function registerSnapshotFunction(
   });
 
   async function readArchive(commitHash: string): Promise<SnapshotArchive> {
-    return JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+    const archive = JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+    archive.loadTurnText = archive.turnTextStorage === "blobs" ? async (_session, _id, ref) => {
+      if (typeof ref.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(ref.sha256)) throw new Error("Invalid turn text hash");
+      return gitExec(snapshotDir, ["show", `${commitHash}:turn-text/${ref.sha256}.txt`, "--"], TURN_TEXT_LIMIT + 1024 * 1024, true);
+    } : undefined;
+    return archive;
   }
 
   // Returns what went wrong, or null.
@@ -423,7 +448,9 @@ export function registerSnapshotFunction(
     const removed: Array<Memory | CompressedObservation> = [];
     const images = archive.keyed?.[KV.imageRefs] ?? {};
     await claimImageCounts(state, images, 1);
-    const imported = await createImporter(state, { undo: exportPart(undo), removed })({ exportData: exportPart(archive), strategy: "replace" });
+    const imported = await createImporter(state, {
+      undo: exportPart(undo), removed, loadTurnText: archive.loadTurnText,
+    })({ exportData: exportPart(archive), strategy: "replace" });
     if (!imported.success) {
       // Refused before anything was changed.
       await claimImageCounts(state, images, -1);
@@ -467,7 +494,7 @@ export function registerSnapshotFunction(
       // The restore is already exclusive while Git reads the target archive.
       const kv = await pinGraphState(state);
       const archive = await readArchive(commitHash);
-      const invalid = validateTurnTextData(archive.observations, archive.turnTextData);
+      const invalid = await validateTurnTextData(archive.observations, archive.turnTextData, archive.loadTurnText);
       if (invalid) return { success: false, error: invalid };
       const refusal = replaceRefusal(archive);
       if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
@@ -490,7 +517,9 @@ export function registerSnapshotFunction(
       }
       const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
       const undo = await readArchive(previousCommit);
-      const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
+      const check = await createImporter(state, { checkOnly: true, loadTurnText: undo.loadTurnText })({
+        exportData: exportPart(undo), strategy: "replace",
+      });
       const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
       if (undoRefusal) {
         return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
@@ -532,7 +561,7 @@ export function registerSnapshotFunction(
         if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
-        const invalid = validateTurnTextData(archive.observations, archive.turnTextData);
+        const invalid = await validateTurnTextData(archive.observations, archive.turnTextData, archive.loadTurnText);
         if (invalid) return { success: false, error: invalid };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();
@@ -566,7 +595,7 @@ export function registerSnapshotFunction(
             for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
               for (const observation of observations) {
                 await claimImages(kv, KV.observations(sessionId), observation, imageVectors);
-                if (observation.turnText) await restoreObservation(kv, observation, archive.turnTextData);
+                if (observation.turnText) await restoreObservation(kv, observation, archive.turnTextData, archive.loadTurnText);
                 else await kv.set(KV.observations(sessionId), observation.id, observation);
                 getSearchIndex().remove(observation.id);
                 vectorIndexRemove(observation.id);

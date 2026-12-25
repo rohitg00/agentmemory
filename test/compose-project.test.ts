@@ -255,6 +255,8 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_LLM_TIMEOUT_MS: "45000",
       AGENTMEMORY_CAPTURE_INBOX_MAX: "1234",
       AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES: "43210",
+      AGENTMEMORY_CODEX_TURNS: "true",
+      AGENTMEMORY_RETAIN_TURN_TEXT: "true",
       AGENTMEMORY_EXPORT_ROOT: "/tmp/exports",
       AGENTMEMORY_IMPORT_ROOT: "/tmp/imports",
       AGENTMEMORY_TOOLS: "core",

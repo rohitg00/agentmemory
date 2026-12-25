@@ -123,7 +123,7 @@ describe("retained turns", () => {
     const set = kv.set;
     let fail = true;
     kv.set = async (scope, key, value) => {
-      if (scope.startsWith("mem:turn-text:") && key === "1" && fail) {
+      if (scope.startsWith("mem:turn-text:") && key.endsWith(":1") && fail) {
         fail = false;
         throw new Error("interrupted");
       }
@@ -137,7 +137,7 @@ describe("retained turns", () => {
     const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
     expect(await readTurnText(kv as never, row)).toBe(body.replace("<private>secretfixture</private>", "[REDACTED]"));
     const scope = KV.turnText("s", row.id);
-    await kv.set(scope, "1", "bad");
+    await kv.set(scope, row.turnText!.gen + ":1", "bad");
     await expect(readTurnText(kv as never, row)).rejects.toThrow();
   });
 
@@ -214,7 +214,7 @@ it.each(["chunk", "row"])("R1-6 rolls back a failed %s write", async kind => {
   const { kv, send } = retained();
   const set = kv.set;
   kv.set = async (scope, key, value) => {
-    if (kind === "row" ? scope === KV.observations("s") : scope.startsWith("mem:turn-text:") && key === "1") throw new Error("interrupted");
+    if (kind === "row" ? scope === KV.observations("s") : scope.startsWith("mem:turn-text:") && key.endsWith(":1")) throw new Error("interrupted");
     return set(scope,key,value);
   };
   const result = await send("t","stop","a".repeat(33000));
@@ -251,7 +251,8 @@ it("R1-7 distinct turns survive backfill text dedup", async () => {
 it("R1-8 rejects a damaged duplicate", async () => {
   const { kv, send } = retained();
   const { observationId } = await send("a");
-  await kv.delete(KV.turnText("s", observationId!), "0");
+  const pages = KV.turnText("s", observationId!);
+  await kv.delete(pages, (await kv.listKeys(pages))[0]!);
   expect((await send("a")).status).toBe("rejected");
 });
 
@@ -259,14 +260,17 @@ it("R1-8 isolates corrupt pages from later sessions during retry", async () => {
   const { kv, post } = retained();
   for (const id of ["a","b"]) await post({ turn_id:id, prompt:"text "+id },"bad");
   const ok = await post({ turn_id:"c", prompt:"recovered" },"good");
-  for (const row of await kv.list<CompressedObservation>(KV.observations("bad"))) await kv.delete(KV.turnText("bad", row.id), "0");
+  for (const row of await kv.list<CompressedObservation>(KV.observations("bad"))) {
+    await kv.delete(KV.turnText("bad", row.id), row.turnText!.gen + ":0");
+  }
   const scope = KV.turnText("good", ok.observationId!);
-  const page = await kv.get(scope, "0");
-  await kv.delete(scope, "0");
+  const [key] = await kv.listKeys(scope);
+  const page = await kv.get(scope, key);
+  await kv.delete(scope, key);
   vi.useFakeTimers();
   try {
     await rebuildKeywordIndex(kv as never);
-    await kv.set(scope, "0", page);
+    await kv.set(scope, key, page);
     await vi.advanceTimersByTimeAsync(31000);
     expect(getSearchIndex().has(ok.observationId!)).toBe(true);
     expect(getKeywordRetryStatus().failedSessions).toBe(1);
@@ -306,10 +310,11 @@ it.each(["replace", "merge", "skip"] as const)("round trips retained text throug
   expect(del).not.toHaveBeenCalled();
   if (strategy !== "replace") {
     await kv.delete(KV.observations("s"), id);
-    await kv.delete(KV.turnText("s", id), "0");
+    await kv.delete(KV.turnText("s", id), row.turnText!.gen + ":0");
   }
   expect(await restore(archive)).toMatchObject({ success: true });
-  expect(await readTurnText(kv as never, row)).toBe(text);
+  const current = (await kv.get<CompressedObservation>(KV.observations("s"), id))!;
+  expect(await readTurnText(kv as never, current)).toBe(text);
   expect(getSearchIndex().search("archivefixture").map(hit => hit.obsId)).toContain(id);
 });
 
@@ -542,4 +547,159 @@ it("accounts for legacy and recovery payloads on cold admission and releases the
   expect(await post(data)).toMatchObject({ status: "rejected", retryable: true });
   await kv.delete(KV.captureRecoveryInbox, "fixture");
   expect(await post(data)).toMatchObject({ state: "completed" });
+});
+
+it.each(["damaged", "staging", "before", "lost", "unknown"])("isolates page generations on restore: %s", async failure => {
+  const { kv, send } = retained();
+  const id = (await send("repair", "stop", "original")).observationId!;
+  const scope = KV.observations("s");
+  const pages = KV.turnText("s", id);
+  const old = (await kv.get<CompressedObservation>(scope, id))!;
+  const originalKeys = await kv.listKeys(pages);
+  const backup = { ...old };
+  const text = "replacement ".repeat(4000);
+  await writeTurnText(mockKV() as never, backup, text);
+  if (failure === "damaged") await kv.delete(pages, originalKeys[0]!);
+  const set = kv.set, get = kv.get;
+  let published = false;
+  kv.set = async (s, key, value) => {
+    if (s === pages && key.endsWith("1") && failure === "staging") throw new Error("interrupt");
+    if (s === scope) {
+      if (failure !== "damaged") expect(await readTurnText(kv as never, old)).toBe("original");
+      if (failure === "before") throw new Error("interrupt");
+    }
+    const result = await set(s, key, value);
+    if (s === scope && (failure === "lost" || failure === "unknown")) {
+      published = true;
+      throw new Error("interrupt");
+    }
+    return result;
+  };
+  kv.get = async <T>(s: string, key: string) => {
+    if (s === scope && published && failure === "unknown") throw new Error("read unavailable");
+    return get<T>(s, key);
+  };
+  const { restoreObservation } = await import("../src/functions/observation-source.js");
+  const action = restoreObservation(kv as never, backup, { s: { [id]: text } });
+  if (failure === "damaged") await action;
+  else await expect(action).rejects.toThrow("interrupt");
+  const current = (await get<CompressedObservation>(scope, id))!;
+  const committed = failure !== "before" && failure !== "staging";
+  expect(await readTurnText(kv as never, current)).toBe(committed ? text : "original");
+  if (committed) expect(current.turnText!.gen).not.toBe(old.turnText!.gen);
+  if (failure === "unknown") expect(await readTurnText(kv as never, old)).toBe("original");
+  else expect(await kv.listKeys(pages)).toHaveLength(current.turnText!.count);
+});
+
+it("reads unprefixed legacy pages and rejects malformed generation tokens", async () => {
+  const { kv, send } = retained();
+  const id = (await send("legacy")).observationId!;
+  const row = (await kv.get<CompressedObservation>(KV.observations("s"), id))!;
+  const pages = KV.turnText("s", id);
+  expect(await kv.listKeys(pages)).toEqual([expect.stringMatching(/^[a-f0-9]+:0$/)]);
+  await kv.set(pages, "0", { text: "same sentence" });
+  delete row.turnText!.gen;
+  expect(await readTurnText(kv as never, row)).toBe("same sentence");
+  row.turnText!.gen = "../bad";
+  await expect(readTurnText(kv as never, row)).rejects.toThrow(/manifest/);
+});
+
+it("paginates retained turns within one session, including logs and full text", async () => {
+  const { sdk, kv, send } = retained();
+  registerExportImportFunction(sdk as never, kv as never);
+  await kv.set(KV.sessions, "s", { id: "s", project: "p", startedAt: new Date().toISOString() });
+  const texts = new Map<string, string>();
+  for (const term of ["firstpageterm", "secondpageterm"]) {
+    const value = "a ".repeat(6000) + term + " b".repeat(6000);
+    const id = (await send(term, "stop", value)).observationId!;
+    await kv.set(KV.accessLog, id, { memoryId: id, count: 2 });
+    texts.set(id, value);
+  }
+  const target = mockKV();
+  getSearchIndex().clear();
+  const ids = [...texts.keys()].sort();
+  for (const [offset, id] of ids.entries()) {
+    const page = await sdk.trigger("mem::export", { observationLimit: 1, observationOffset: offset }) as ExportData;
+    expect(page.observationPagination?.s).toEqual({ offset, limit: 1, returned: 1, total: 2, hasMore: !offset, nextOffset: offset ? null : 1 });
+    expect(page.observations.s!.map(row => row.id)).toEqual([id]);
+    expect(page.turnTextData?.s).toEqual({ [id]: texts.get(id) });
+    expect(page.accessLogs?.map(log => log.memoryId)).toEqual([id]);
+    const restore = createImporter(target as never);
+    expect(await restore({ exportData: page, strategy: "replace" })).toMatchObject({ success: false });
+    expect(await restore({ exportData: page, strategy: "merge" })).toMatchObject({ success: true });
+  }
+  for (const id of ids) {
+    const row = (await target.get<CompressedObservation>(KV.observations("s"), id))!;
+    expect(await readTurnText(target as never, row)).toBe(texts.get(id));
+  }
+  for (const term of ["firstpageterm", "secondpageterm"]) expect(getSearchIndex().search(term)).toHaveLength(1);
+});
+
+it("suggests observation pagination when retained data alone exceeds the response budget", async () => {
+  const { sdk, kv } = retained();
+  registerExportImportFunction(sdk as never, kv as never);
+  await kv.set(KV.sessions, "s", { id: "s", project: "p" });
+  const value = '"'.repeat(8 * 1024 * 1024);
+  for (const id of ["d", "c", "b", "a"]) {
+    const row = { id, sessionId: "s" };
+    await writeTurnText(kv as never, row, value);
+    await kv.set(KV.observations("s"), id, row);
+  }
+  expect(await sdk.trigger("mem::export", { maxSessions: 1 })).toMatchObject({
+    oversized: true, error: expect.stringMatching(/observationLimit.*observationOffset/),
+  });
+  const page = await sdk.trigger("mem::export", { observationLimit: 1 }) as ExportData;
+  expect(page.observations.s?.[0]?.id).toBe("a");
+  expect(page.turnTextData?.s?.a?.length).toBe(value.length);
+}, 30000);
+
+it("keeps queued text if an indexed existing row has lost a page", async () => {
+  const { sdk, kv, send } = retained();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", async payload => {
+    await observe(payload);
+    throw new Error("lost acknowledgement");
+  });
+  expect(await send("retry")).toMatchObject({ state: "retrying" });
+  sdk.fns.set("mem::observe", observe);
+  const [rec] = await kv.list<InboxRecord>(KV.captureCodexInbox);
+  expect(getSearchIndex().has(rec.observationId)).toBe(true);
+  const pages = KV.turnText("s", rec.observationId);
+  await kv.delete(pages, (await kv.listKeys(pages))[0]!);
+  await sdk.trigger("mem::capture-retry", { key: rec.key });
+  expect(await kv.get(KV.captureCodexInbox, rec.key)).toMatchObject({ status: "retrying", payload: rec.payload });
+  const { captureEventScope } = await import("../src/capture/event-record.js");
+  expect(await kv.get(captureEventScope(rec.key), rec.key)).toBeNull();
+});
+
+it("does not let a stale keyword retry clear the newer session backlog", async () => {
+  const { kv, send } = retained();
+  await kv.set(KV.sessions, "s", { id: "s", project: "p" });
+  const id = (await send("paused")).observationId!;
+  const pages = KV.turnText("s", id);
+  const get = kv.get;
+  let step = 0;
+  let resume!: () => void;
+  const paused = new Promise<void>(resolve => { resume = resolve; });
+  kv.get = async <T>(scope: string, key: string) => {
+    if (scope === pages) {
+      step++;
+      if (step === 1 || step === 3) throw new Error("unavailable");
+      if (step === 2) await paused;
+    }
+    return get<T>(scope, key);
+  };
+  vi.useFakeTimers();
+  try {
+    await rebuildKeywordIndex(kv as never);
+    await vi.advanceTimersByTimeAsync(30001);
+    expect(step).toBe(2);
+    await rebuildKeywordIndex(kv as never);
+    expect(getKeywordRetryStatus().failedSessions).toBe(1);
+    resume();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getKeywordRetryStatus().failedSessions).toBe(1);
+    await vi.advanceTimersByTimeAsync(30001);
+    expect(getSearchIndex().has(id)).toBe(true);
+  } finally { resume(); stopKeywordRebuildRetry(); vi.useRealTimers(); }
 });

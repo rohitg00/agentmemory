@@ -941,14 +941,18 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
           if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
           if (obs.turnText) {
             try {
-              if (!await indexRetained(idx, kv, obs)) continue
+              const indexed = await indexRetained(idx, kv, obs)
+              if (!current()) return
+              if (!indexed) continue
             } catch {
+              if (!current()) return
               failed = true
               continue
             }
           } else idx.add(obs)
           added++
         }
+        if (!current()) return
         if (!failed) keywordRetry.sessions.delete(chunk[i])
       }
     }
