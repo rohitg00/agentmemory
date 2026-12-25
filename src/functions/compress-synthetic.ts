@@ -39,10 +39,39 @@ function inferType(
 }
 
 const SEARCH_TOOL_PATTERN = /grep|glob|search|find|^ls$|list/i;
+const PATCH_TOOL_PATTERN = /(?<!dis)patch$/i;
+const PATCH_FILE_HEADER = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm;
+const LEADING_FIELD = /[{,]"([^"\\]*)":(?:"((?:[^"\\\n]|\\.)*)("?)|[^"{[,}]+)/gy;
+const ESCAPED_WHITESPACE: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
+// Oh My Pi puts more than file names into its path fields: lines ("src/auth.ts:50-200"), web pages,
+// MCP tools ("xd://mcp__linear_create_issue") and globs.
+const LINE_SELECTOR = /(?::(?:raw|conflicts|img|[-L]?\d[\dL.,+-]*))+$/i;
+const URI_OR_GLOB = /^(?!file:)[a-z][\w+.-]+:\/\/|\*/i;
+
+function inputFields(input: unknown): Record<string, unknown> {
+  if (typeof input !== "string") {
+    return input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  }
+  if (!input.startsWith("{")) return { input };
+  try {
+    return JSON.parse(input) as Record<string, unknown>;
+  } catch {
+    // OpenCode, Pi and the failure hook cut the JSON text at a length limit. Read the fields up
+    // to the cut or the first nested value. The value at the cut keeps only its complete lines,
+    // so half a path is dropped and a patch still names its first files. The slice keeps a huge
+    // value from overflowing the regex stack.
+    const fields: Record<string, unknown> = {};
+    for (const [, key, text, closed] of input.slice(0, 100_000).matchAll(LEADING_FIELD)) {
+      if (text === undefined) continue;
+      const value = text.replace(/\\(.)/g, (_, char: string) => ESCAPED_WHITESPACE[char] ?? char);
+      fields[key] = closed ? value : value.slice(0, value.lastIndexOf("\n") + 1);
+    }
+    return fields;
+  }
+}
 
 function extractFiles(toolName: string | undefined, input: unknown): string[] {
-  if (!input || typeof input !== "object") return [];
-  const o = input as Record<string, unknown>;
+  const o = inputFields(input);
   const isSearch =
     (toolName !== undefined && SEARCH_TOOL_PATTERN.test(toolName)) ||
     typeof o["pattern"] === "string" ||
@@ -53,7 +82,18 @@ function extractFiles(toolName: string | undefined, input: unknown): string[] {
   const out = new Set<string>();
   for (const key of keys) {
     const v = o[key];
-    if (typeof v === "string" && v.length > 0 && v.length < 512) out.add(v);
+    if (typeof v !== "string" || v.length >= 512 || URI_OR_GLOB.test(v)) continue;
+    const file = v.replace(LINE_SELECTOR, "");
+    if (file) out.add(file);
+  }
+  if (toolName !== undefined && PATCH_TOOL_PATTERN.test(toolName)) {
+    for (const v of Object.values(o)) {
+      if (typeof v !== "string") continue;
+      for (const match of v.matchAll(PATCH_FILE_HEADER)) {
+        const file = match[1].trim();
+        if (file.length > 0 && file.length < 512) out.add(file);
+      }
+    }
   }
   return [...out];
 }
