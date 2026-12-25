@@ -69,6 +69,9 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       const checks: DiagnosticCheck[] = [];
       const now = Date.now();
+      let sessionCount = 0;
+      let memoryCount = 0;
+      let summaryCount = 0;
 
       if (categories.includes("actions")) {
         const actions = await kv.list<Action>(KV.actions);
@@ -306,6 +309,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("sessions")) {
         const sessions = await kv.list<Session>(KV.sessions);
+        sessionCount = sessions.length;
         let sessionIssues = 0;
 
         for (const session of sessions) {
@@ -337,6 +341,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("memories")) {
         const memories = await collectAll<Memory>(kv, KV.memories);
+        memoryCount = memories.length;
         const memoryIds = new Set(memories.map((m) => m.id));
         const supersededBy = new Map<string, string>();
         let memoryIssues = 0;
@@ -467,6 +472,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("summaries")) {
         const summaries = await kv.list<SessionSummary>(KV.summaries);
+        summaryCount = summaries.length;
         let summaryIssues = 0;
         for (const s of summaries) {
           // typeof guard before .trim() — a corrupted row with title=null
@@ -670,12 +676,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (!data.categories || data.categories.length === 0) {
-        const [memories, sessions, summaries] = await Promise.all([
-          kv.list<Memory>(KV.memories),
-          kv.list<Session>(KV.sessions),
-          kv.list<SessionSummary>(KV.summaries),
-        ]);
-        if (memories.length === 0 && sessions.length === 0 && summaries.length === 0) {
+        if (memoryCount === 0 && sessionCount === 0 && summaryCount === 0) {
           checks.push({
             name: "store-empty",
             category: "store",

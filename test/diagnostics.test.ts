@@ -212,6 +212,38 @@ describe("Diagnostics Functions", () => {
       });
     });
 
+    it("does not call unbounded kv.list on memories during default diagnose", async () => {
+      const mem = makeMemory({ project: "proj-a" });
+      const pagedKv = {
+        ...kv,
+        list: async <T>(scope: string): Promise<T[]> => {
+          if (scope === KV.memories) {
+            throw new Error("state::list frame exceeded 64 MiB");
+          }
+          return kv.list<T>(scope);
+        },
+        iterate: async function* <T>(scope: string): AsyncGenerator<T[]> {
+          if (scope === KV.memories) {
+            yield [mem as unknown as T];
+            return;
+          }
+          const items = await kv.list<T>(scope);
+          if (items.length > 0) yield items;
+        },
+      };
+      const pagedSdk = mockSdk();
+      registerDiagnosticsFunction(pagedSdk as never, pagedKv as never);
+
+      const result = (await pagedSdk.trigger("mem::diagnose", {})) as {
+        success: boolean;
+        checks: DiagnosticCheck[];
+      };
+
+      expect(result.success).toBe(true);
+      expect(result.checks.find((c) => c.name === "store-empty")).toBeUndefined();
+      expect(result.checks.find((c) => c.name === "memories-ok")?.status).toBe("pass");
+    });
+
     it("active action with no lease produces warn", async () => {
       const action = makeAction({ status: "active" });
       await kv.set(KV.actions, action.id, action);
