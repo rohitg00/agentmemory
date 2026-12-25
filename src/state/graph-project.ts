@@ -133,7 +133,7 @@ export async function collectGraphRows<T>(
 export async function meshGraphDelta(state: StateKV, since: number, nodes: boolean, edges: boolean) {
   const kv = await pinGraphState(state);
   const graphEdges = edges ? await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
-    rows => rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since))) : [];
+    rows => rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since || Date.parse(edge.evidenceUpdatedAt ?? "") > since))) : [];
   const endpoints = new Set<string>();
   if (projectScoped() && nodes) {
     for (const edge of graphEdges) {

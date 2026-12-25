@@ -332,7 +332,7 @@ app.addEventListener("hostcontextchanged", hostChanged);
 app.addEventListener("toolinput", params => {
   reset("Loading result…");
   const args = params.arguments ?? {};
-  const keys = ["project", "agentId", "targetLayer", "cwd", "view", "query", "queryText", "anchor", "startNodeId", "label", "actionId", "sketchId", "dryRun"];
+  const keys = ["sourceKind", "project", "agentId", "targetLayer", "cwd", "view", "query", "queryText", "anchor", "startNodeId", "label", "actionId", "sketchId", "dryRun"];
   input = workspace ? {} : Object.fromEntries(keys.filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
   if (typeof args.project === "string") get("scope").textContent = args.project;
 });

@@ -1,7 +1,7 @@
 import { entry, fields, page, rows, strings, text, time, type Fields, type Page, type Presenter } from "./results.js";
 
 function graph(data: Fields, input: Fields): Page {
-  if (input.sourceKind || Array.isArray(data.sourceIds) || Array.isArray(data.sourceOwners)) {
+  if (input.sourceKind || (data.partial === true && data.sourceCursor !== undefined) || Array.isArray(data.sourceIds) || Array.isArray(data.sourceOwners)) {
     const entries = [
       ...strings(data.sourceIds).map(id => entry(id, "Observation")),
       ...rows(data.sourceOwners).map(owner => entry(text(owner.id), text(owner.kind))),

@@ -1,6 +1,6 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { projectGraph, projectKey, projectScoped, writeGraph } from "../state/graph-project.js";
-import { allSources, expandSources, protectedSources, storeSources } from "../state/graph-provenance.js";
+import { allSources, expandSources, protectedSources, storeSources, planSources } from "../state/graph-provenance.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -503,6 +503,7 @@ export async function persistGraphDelta(
     // Merge-only batches mutate cached topNodes/topEdges entries without
     // changing the counts; track that separately so the snapshot still persists.
     let snapMutated = false;
+    const retirements: Array<() => Promise<void>> = [];
     const newEdgesForTopCheck: GraphEdge[] = [];
     const known = new Set(snap.topNodes.map(n => n.id));
     // When a freshly-minted node merges into an existing row via the name
@@ -533,8 +534,10 @@ export async function persistGraphDelta(
         if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
         const prior = await expandSources(kv, existing);
         if (addsNothing(prior, node)) continue;
-        const merged = await storeSources(kv, mergeNode(prior, node, capturedAt), existing, prior.sourceObservationIds);
+        const { row: merged, publish, reclaim } = await planSources(kv, mergeNode(prior, node, capturedAt), existing, prior.sourceObservationIds);
+        await publish?.();
         await kv.set(KV.graphNodes, existing.id, merged);
+        if (reclaim) retirements.push(reclaim);
         // Update topNodes entry if present so a stale clone isn't
         // returned from the snapshot fast path.
         const topIdx = snap.topNodes.findIndex((n) => n.id === existing!.id);
@@ -593,8 +596,10 @@ export async function persistGraphDelta(
         if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
         const prior = await expandSources(kv, existing);
         if (addsNothing(prior, edge)) continue;
-        const merged = await storeSources(kv, mergeEdge(prior, edge), existing, prior.sourceObservationIds);
+        const { row: merged, publish, reclaim } = await planSources(kv, mergeEdge(prior, edge), existing, prior.sourceObservationIds);
+        await publish?.();
         await kv.set(KV.graphEdges, existing.id, merged);
+        if (reclaim) retirements.push(reclaim);
         // Replace cached topEdges entry too if present.
         const topIdx = snap.topEdges.findIndex((e) => e.id === existing!.id);
         if (topIdx !== -1) {
@@ -638,6 +643,7 @@ export async function persistGraphDelta(
       await kv.set(KV.graphSnapshot, SNAPSHOT_KEY, snap);
     }
 
+    for (const reclaim of retirements) await reclaim();
     return { newNodeCount, newEdgeCount };
   });
 }

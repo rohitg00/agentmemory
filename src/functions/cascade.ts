@@ -74,7 +74,12 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
         // Never overwrite a checkpoint whose offset or generation is unknown.
         const graphReason = "Cascade progress unavailable. Retry after storage recovery.";
         try {
-          const previous = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
+          const previous = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey).catch(async error => {
+            // A key-specific read outage need not lose a fresh request. A
+            // listing can prove absence without resetting an unread offset.
+            if (data.replay || (await kv.listKeys(KV.graphControl)).includes(progressKey)) throw error;
+            return null;
+          });
           if (!previous && !data.replay) {
             await kv.set<GraphCascadeProgress>(KV.graphControl, progressKey, { schema: 1, generation, sourceFingerprint,
               offset: 0, reason: graphReason, updatedAt: new Date().toISOString(), supersededMemoryId: data.supersededMemoryId });

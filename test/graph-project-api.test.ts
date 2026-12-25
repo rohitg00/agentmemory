@@ -207,13 +207,11 @@ it("does not expand unchanged sources or excluded graph scopes on mesh pull", as
   }
 });
 
-it("defers a failed checkpoint read without throwing or losing the retry", async () => {
+it.each([1, 2])("F7 defers %i failed checkpoint reads without losing the retry", async failures => {
   const { kv, call, intercept } = fixture();
   await kv.set(KV.memories, "old", { id: "old", sourceObservationIds: ["x"] });
-  let failed = false;
   intercept(async (fn, p) => {
-    if (!failed && fn === "state::get" && p.scope === KV.graphControl && String(p.key).startsWith("cascade:")) {
-      failed = true;
+    if (fn === "state::get" && p.scope === KV.graphControl && String(p.key).startsWith("cascade:") && failures-- > 0) {
       throw Error("temporary read failure");
     }
   });
@@ -417,4 +415,46 @@ it("R2 accepts an inline duplicate on skip without overwriting its full history"
   expect(await call("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: true });
   expect(await kv.get(KV.graphNodes, "same")).toEqual(original);
   expect(await kv.get(KV.graphNodes, "fresh")).toMatchObject({ name: "fresh" });
+});
+
+it.each(["owner", "reference", "source"].flatMap(variant =>
+  ["node", "edge"].flatMap(kind => ["check", "import", "receive", "pull"].map(route => ({ variant, kind, route })))
+))("F3 refuses malformed $kind $variant before $route writes", async ({ variant, kind, route }) => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  const { createImporter } = await import("../src/functions/export-import.js");
+  const { kv, call } = fixture("peer");
+  const exportData = await call("mem::export", {}) as ExportData;
+  exportData.sessions.push({ id: "new", project: "p", cwd: "/", startedAt: "2026-01-01", status: "completed", observationCount: 0 });
+  const invalid = variant === "owner" ? { id: "한".repeat(342) } :
+    variant === "reference" ? { sourceRef: {} } : { sourceObservationIds: ["x".repeat(65536)] };
+  if (kind === "node") exportData.graphNodes = [Object.assign(node(), invalid)];
+  else exportData.graphEdges = [Object.assign({ id: "e", type: "uses" as const, sourceNodeId: "a", targetNodeId: "b",
+    weight: 1, createdAt: "2026-01-01", sourceObservationIds: [] }, invalid)];
+  const payload = { ...exportData, actions: [{ id: "a", updatedAt: "2026-01-01" }], memories: [{ id: "m", updatedAt: "2026-01-01", content: "hi" }] };
+  if (route === "check" || route === "import") {
+    const result = route === "check" ? await createImporter(kv, { checkOnly: true })({ exportData, strategy: "merge" })
+      : await call("mem::import", { exportData, strategy: "merge" });
+    expect.soft(result, kind + route).toMatchObject({ success: false });
+  } else if (route === "receive") {
+    await expect(call("mem::mesh-receive", payload)).rejects.toThrow(/owner|source|oversize/i);
+  } else {
+    await kv.set(KV.mesh, "peer", { id: "peer", url: "https://8.8.8.8", sharedScopes: ["graph:nodes", "graph:edges", "actions", "memories"] });
+    vi.stubGlobal("fetch", async () => Response.json(payload));
+    try {
+      expect(await call("mem::mesh-sync", { peerId: "peer", direction: "pull" })).toMatchObject({
+        results: [{ errors: [expect.stringMatching(/owner|source|oversize/i)] }],
+      });
+      expect(await kv.get(KV.mesh, "peer")).not.toHaveProperty("lastSyncAt");
+    } finally { vi.unstubAllGlobals(); }
+  }
+  for (const scope of [KV.sessions, KV.memories, KV.actions]) expect.soft(await kv.listKeys(scope), kind + route).toEqual([]);
+});
+
+it("F5 presents a retry-only evidence response and forwards sourceKind", async () => {
+  const { connections } = await import("../src/mcp/app/connections.js");
+  const page = connections.memory_graph_query({ partial: true, sourceCursor: "again" }, {});
+  expect.soft(page.notice).toContain("Incomplete source lookup");
+  expect.soft(page.notice).toContain("again");
+  const { readFileSync } = await import("node:fs");
+  expect(readFileSync("src/mcp/app/explorer.ts", "utf8")).toMatch(/const keys = \[[^\]]*"sourceKind"/);
 });

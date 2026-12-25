@@ -178,10 +178,36 @@ it.each(["delta", "merge", "delayed merge"])("R2 replicates reinforced project e
   expect(delta.graphEdges).toHaveLength(1);
   if (source !== "delta") {
     await persistGraphRecords(kv, [], [reinforcement], { mode: "merge" });
-    const repeated = await meshGraphDelta(kv, Date.parse(delta.graphEdges[0]!.updatedAt!), true, true);
+    const repeated = await meshGraphDelta(kv, Date.parse(delta.graphEdges[0]!.evidenceUpdatedAt!), true, true);
     expect(repeated.graphEdges).toEqual([]);
   }
   await persistGraphRecords(peer, delta.graphNodes, delta.graphEdges, { mode: "lww", graphScope: "project" });
   const page = await queryGraphIndex(peer, { project: "p", sourceKind: "edge", sourceId: "e" });
   expect(page.sourceIds).toEqual(["p", "new"]);
+});
+
+it.each(["bounded", "all"])("F1 merges old evidence without promoting a backup over a newer peer (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  const peer = createGraphIndexState().kv;
+  const base = { ...edge("p"), updatedAt: "2026-02-01", sourceObservationIds: ["live", "shared"] };
+  await persistGraphRecords(kv, [], [base]);
+  await persistGraphRecords(peer, [], [{ ...base, updatedAt: "2026-03-01", sourceObservationIds: ["peer"] }]);
+  await persistGraphRecords(kv, [], [{ ...edge("p"), sourceObservationIds: ["shared", "backup"] }]);
+  const [current] = await collectGraphRows<GraphEdge>(kv, KV.graphEdges);
+  const { expandSources } = await import("../src/state/graph-provenance.js");
+  const row = await expandSources(kv, current!);
+  await persistGraphRecords(peer, [], [row], { mode: "lww" });
+  const remote = await expandSources(peer, (await peer.get<GraphEdge>(KV.graphEdges, "e"))!);
+  expect.soft(remote.sourceObservationIds).toContain("peer");
+  expect.soft(row.updatedAt).toBe(base.updatedAt);
+  expect(row.sourceObservationIds).toEqual(["live", "shared", "backup"]);
+});
+
+it("F1 retains bounded evidence through a subset restore at capacity", async () => {
+  const { kv } = createGraphIndexState();
+  const ids = Array.from({ length: 32 }, (_, i) => "x" + i);
+  await persistGraphRecords(kv, [], [{ ...edge("p"), updatedAt: "2026-02-01", sourceObservationIds: ids }]);
+  await persistGraphRecords(kv, [], [{ ...edge("p"), sourceObservationIds: ids.slice(0, 3) }]);
+  expect(await kv.get(KV.graphEdges, "e")).toMatchObject({ updatedAt: "2026-02-01", sourceObservationIds: ids });
 });

@@ -1,7 +1,7 @@
 import type { CompressedObservation, GraphNode, GraphEdge, Memory } from "../types.js";
 import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver, type SearchResultLayer } from "../state/search-layer.js";
 import { projectGraph, projectScoped } from "../state/graph-project.js";
-import { querySourcePage, allSources, digest } from "../state/graph-provenance.js";
+import { querySourcePage, protectedSources, digest } from "../state/graph-provenance.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { lookupObservationSession } from "../state/obs-index.js";
@@ -271,7 +271,7 @@ export class GraphQuery {
       const reader = await this.load();
       if (!reader) return [];
       const nodes = new Map<string, GraphNode>();
-      const paged = allSources();
+      const paged = await protectedSources(this.kv);
       const build = reader.status.buildId + ":" + reader.status.revision;
       const stamp = paged ? digest([build, ids]) : "";
       // null means complete, "" starts an observation, otherwise resume its page.

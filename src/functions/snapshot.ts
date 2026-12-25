@@ -25,8 +25,8 @@ import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
-import { archiveGraphKey, collectGraphRows, projectScoped } from "../state/graph-project.js";
-import { exportGraphSources } from "../state/graph-provenance.js";
+import { archiveGraphKey, collectGraphRows, projectScoped, writeGraph } from "../state/graph-project.js";
+import { expandSources, exportGraphSources, planSources } from "../state/graph-provenance.js";
 import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
@@ -80,7 +80,25 @@ type SnapshotArchive = Partial<ExportData> & {
   schemaVersion?: number;
   counts?: Record<string, number>;
   keyed?: KeyedRows;
+  projectEdgeHistory?: GraphEdge[];
 };
+
+// Global history remains in the keyed archive. Historical project edges are
+// not live edges and must never be published through persistGraphRecords.
+async function restoreProjectHistory(root: StateKV, archive: SnapshotArchive) {
+  for (const edge of archive.projectEdgeHistory ?? []) {
+    const partition = await writeGraph(root, [], [edge]);
+    const previous = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
+    const plan = await planSources(partition, edge, previous, undefined, true);
+    await plan.publish?.();
+    await partition.set(KV.graphEdgeHistory, edge.id, plan.row);
+    const restored = await partition.get<GraphEdge>(KV.graphEdgeHistory, edge.id);
+    if (!restored || stableStringify(await expandSources(partition, restored)) !== stableStringify(edge)) {
+      throw Error("Failed to restore project edge history");
+    }
+    await plan.reclaim?.();
+  }
+}
 
 async function readKeyedScopes(kv: StateKV, scopes: readonly string[]): Promise<KeyedRows> {
   const keyed: KeyedRows = {};
@@ -244,7 +262,7 @@ function replaceRefusal(archive: SnapshotArchive): string | null {
 }
 
 function exportPart(archive: SnapshotArchive): ExportData {
-  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, ...exportData } = archive;
+  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, projectEdgeHistory: _history, ...exportData } = archive;
   return exportData as ExportData;
 }
 
@@ -302,6 +320,13 @@ export function registerSnapshotFunction(
 
         const imageRefs = countImages([...memories, ...Object.values(observations).flat()]);
         const records = await readKeyedScopes(kv, RECORD_SCOPES);
+        // A reference into the live generation cannot survive replacement.
+        for (const [key, value] of Object.entries(records[KV.graphEdgeHistory] ?? {})) {
+          if ((value as GraphEdge)?.sourceRef) records[KV.graphEdgeHistory]![key] = await expandSources(kv, value as GraphEdge);
+        }
+        const projectEdgeHistory = projectScoped()
+          ? (await collectGraphRows<GraphEdge & { globalGraph?: true }>(kv, KV.graphEdgeHistory)).filter(row => !row.globalGraph)
+          : undefined;
         records[KV.imageEmbeddings] = Object.fromEntries(
           Object.entries(records[KV.imageEmbeddings] ?? {}).filter(([ref]) => Object.hasOwn(imageRefs, ref)),
         );
@@ -320,7 +345,7 @@ export function registerSnapshotFunction(
               .filter(([name]) => name !== "graphNodes" && name !== "graphEdges")
               .map(async ([name, scope]) => [name, await collectAll(kv, scope)] as const),
           )),
-          ...(projectScoped() ? { graphScope: "project" } : {}),
+          ...(projectScoped() ? { graphScope: "project", projectEdgeHistory } : {}),
           graphNodes,
           graphEdges,
           observations,
@@ -416,7 +441,7 @@ export function registerSnapshotFunction(
     }
   });
 
-  async function readArchive(commitHash: string): Promise<SnapshotArchive> {
+  async function readArchive(commitHash: string, replace = false): Promise<SnapshotArchive> {
     const archive = JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
     if (archive.schemaVersion === PARTITIONED_SNAPSHOT_VERSION) {
       const nodes = (archive.graphNodes as unknown as { partitions?: GraphNode[] })?.partitions;
@@ -424,7 +449,17 @@ export function registerSnapshotFunction(
       if (archive.graphScope !== "project" || !Array.isArray(nodes) || !Array.isArray(edges)) {
         throw Error("Invalid partitioned snapshot");
       }
+      const history = archive.projectEdgeHistory;
+      if (history !== undefined || archive.counts?.projectEdgeHistory !== undefined) {
+        if (!Array.isArray(history) || archive.counts?.projectEdgeHistory !== history.length ||
+            history.some(row => !row?.project || "globalGraph" in row || row.sourceRef !== undefined) ||
+            new Set(history.map(archiveGraphKey)).size !== history.length) throw Error("Invalid project edge history");
+        await validateGraphImport(await pinGraphState(state), nodes, history, { graphScope: "project", replace });
+      }
       return { ...archive, schemaVersion: SNAPSHOT_SCHEMA_VERSION, graphNodes: nodes, graphEdges: edges };
+    }
+    if (archive.projectEdgeHistory !== undefined || archive.counts?.projectEdgeHistory !== undefined) {
+      throw Error("Project history requires a partitioned snapshot");
     }
     // Both restore modes must keep pre-cutover rows in the global namespace.
     if (!projectScoped() || archive.graphScope !== undefined) return archive;
@@ -447,6 +482,7 @@ export function registerSnapshotFunction(
     }
     // The import published a new graph generation.
     const live = await pinGraphState(state);
+    await restoreProjectHistory(live, archive);
     const expectedKeys = new Map<string, Set<string>>();
     await replaceKeyedScopes(live, archive.keyed ?? {}, {
       ...undo.keyed, [KV.imageRefs]: countImages(removed),
@@ -485,7 +521,7 @@ export function registerSnapshotFunction(
     try {
       // The restore is already exclusive while Git reads the target archive.
       const kv = await pinGraphState(state);
-      const archive = await readArchive(commitHash);
+      const archive = await readArchive(commitHash, true);
       const refusal = replaceRefusal(archive);
       if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
       const counts = archiveCounts(archive);
@@ -506,7 +542,7 @@ export function registerSnapshotFunction(
         return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
       }
       const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
-      const undo = await readArchive(previousCommit);
+      const undo = await readArchive(previousCommit, true);
       const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
       const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
       if (undoRefusal) {
@@ -596,6 +632,7 @@ export function registerSnapshotFunction(
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge", graphScope: archive.graphScope });
           }
+          await restoreProjectHistory(kv, archive);
           for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);
           }

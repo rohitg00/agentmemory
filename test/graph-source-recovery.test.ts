@@ -332,14 +332,15 @@ it("validates owner positions and retains the bounded cursor on read failure", a
   expect(await queryGraphIndex(kv, { ...args, sourceCursor })).toMatchObject({ partial: true, sourceCursor });
 });
 
-it("uses the authorized owner beyond the projection to seed traversal", async () => {
+it.each(["all", "bounded"])("F6 uses the authorized owner beyond the projection after selecting %s", async mode => {
   const { kv } = setup();
   await initializeGraphIndex(kv, { status: "ready" });
-  for (const id of ["obs_129", "linked"]) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
+  for (const id of ["obs_1", "linked"]) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
   await persistGraphRecords(kv, [node(seq(129), "a"), node(["linked"], "b")], [
     { id: "e", type: "uses", sourceNodeId: "a", targetNodeId: "b", createdAt: "2026-01-01", weight: 1, sourceObservationIds: ["linked"] },
   ]);
-  const result = await new GraphRetrieval(kv, undefined, () => "s").expandFromChunks(["obs_129"]);
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const result = await new GraphRetrieval(kv, undefined, () => "s").expandFromChunks(["obs_1"]);
   expect(result.map(hit => hit.obsId)).toContain("linked");
 });
 
@@ -458,7 +459,7 @@ it("R2 publishes a complete tree when a legacy chain has the same source IDs", a
   const restored = (await kv.get<GraphNode>(KV.graphNodes, "n"))!;
   expect(restored.sourceRef?.tree).toBe(true);
   expect((await expandSources(kv, restored)).sourceObservationIds).toEqual(ids);
-  expect((await expandSources(kv, legacy)).sourceObservationIds).toEqual(ids);
+  expect(await kv.get(KV.graphSources, [address, generation, 0].join(":"))).toBeNull();
 });
 
 it("R2 re-observing older IDs does not rewrite sealed provenance leaves", async () => {
@@ -469,8 +470,52 @@ it("R2 re-observing older IDs does not rewrite sealed provenance leaves", async 
   for (let i = 1; i <= 5; i++) {
     await persistGraphDelta(kv, [node(["obs_" + i, "new_" + i])], []);
   }
-  const leaves = [...store.get(KV.graphSources)!.keys()].filter(key => key.startsWith("leaf:"));
-  expect(leaves.length).toBe(8 + 1 + 5);
+  const leaves = [...store.get(KV.graphSources)!.keys()].filter(key => key.includes(":leaf:"));
+  expect(leaves.length).toBe(8 + 1);
   const row = (await kv.get<GraphNode>(KV.graphNodes, "n"))!;
   expect((await expandSources(kv, row)).sourceObservationIds).toHaveLength(1030);
+});
+
+it("F2 retains only active blocks across promotion, shared content and repeated appends", async () => {
+  const { kv, store } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  const { persistGraphDelta } = await import("../src/functions/graph.js");
+  await persistGraphRecords(kv, [node(seq(125)), node(seq(130), "twin")], []);
+  for (let i = 126; i <= 140; i++) {
+    const row = node(["obs_" + i]);
+    if (i % 2) await persistGraphDelta(kv, [row], []);
+    else await persistGraphRecords(kv, [row], []);
+  }
+  for (const [id, count] of [["n", 140], ["twin", 130]] as const) {
+    const current = (await kv.get<GraphNode>(KV.graphNodes, id))!;
+    expect((await expandSources(kv, current)).sourceObservationIds).toEqual(seq(count));
+    const keys = [...store.get(KV.graphSources)!.keys()].filter(k => k.startsWith(current.sourceRef!.address + ":"));
+    expect(keys.filter(k => k.includes(":leaf:"))).toHaveLength(2);
+    expect(keys).toHaveLength(3);
+  }
+});
+
+it("F2 reads legacy shared blocks and leaves them intact when one owner changes", async () => {
+  const { kv, store } = setup();
+  await persistGraphRecords(kv, [node(seq(129)), node(seq(129), "other")], []);
+  const pages = store.get(KV.graphSources)!;
+  for (const [key, value] of [...pages]) {
+    if (!/^[a-f0-9]{64}:(leaf|dir):/.test(key)) continue;
+    pages.set(key.slice(65).replace(/^dir:/, "directory:"), value);
+    pages.delete(key);
+  }
+  await persistGraphRecords(kv, [node(["added"])], []);
+  const other = (await kv.get<GraphNode>(KV.graphNodes, "other"))!;
+  expect((await expandSources(kv, other)).sourceObservationIds).toEqual(seq(129));
+});
+
+it("F2 never reclaims a prior page if publishing the owner fails", async () => {
+  const { kv, store, intercept } = setup();
+  await persistGraphRecords(kv, [node(["old"])], []);
+  const ref = (await kv.get<GraphNode>(KV.graphNodes, "n"))!.sourceRef!;
+  intercept(async (fn, p) => {
+    if (fn === "state::set" && p.scope === KV.graphNodes) throw Error("owner offline");
+  });
+  await expect(persistGraphRecords(kv, [node(["next"])], [])).rejects.toThrow();
+  expect(store.get(KV.graphSources)!.get([ref.address, ref.generation, 0].join(":"))).toMatchObject({ ids: ["old"] });
 });

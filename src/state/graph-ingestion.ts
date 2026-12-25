@@ -3,7 +3,7 @@ import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
-import { allSources, expandSources, journalLimit, protectedSources, planSources } from "./graph-provenance.js";
+import { allSources, expandSources, journalLimit, protectedSources, planSources, validateFullSources } from "./graph-provenance.js";
 import { hasProtectedPartition, projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
@@ -76,7 +76,14 @@ export async function validateGraphImport(
   for (const edge of edges) group(edge).edges.push(edge);
   for (const [key, part] of groups) {
     const target = key ? await validateProject(kv, part.nodes, part.edges, replace) : kv;
-    if (boundedMode) {
+    if (!boundedMode) {
+      for (const [scope, rows] of [[KV.graphNodes, part.nodes], [KV.graphEdges, part.edges]] as const) {
+        for (const row of rows) {
+          if (mode === "skip" && !replace && await target.get(scope, row.id)) continue;
+          await validateFullSources(target, row, replace);
+        }
+      }
+    } else {
       const protectExisting = !replace && mode !== "skip" && await protectedSources(target);
       for (const [scope, rows] of [[KV.graphNodes, part.nodes], [KV.graphEdges, part.edges]] as const) {
         for (const row of rows) {
@@ -141,6 +148,7 @@ export async function persistGraphRecords(
         const next = structuredClone(snapshot);
         const writes = new Map<string, GraphMutationWrite>();
         const publications: Array<() => Promise<void>> = [];
+        const retirements: Array<() => Promise<void>> = [];
         const get = async <T>(scope: string, key: string): Promise<T | null> => {
           const staged = writes.get(JSON.stringify([scope, key]));
           return staged ? staged.value as T | null : target.get<T>(scope, key);
@@ -205,7 +213,9 @@ export async function persistGraphRecords(
           if (allSources() && writes.has(JSON.stringify([scope, incoming.id]))) return null;
           const old = await get<GraphNode | GraphEdge>(scope, incoming.id);
           const oldTs = old?.updatedAt || old?.createdAt;
-          if ((mode === "skip" && old) || (mode === "lww" && old && Date.parse(oldTs ?? "") >= Date.parse(timestamp))) {
+          const evidenceOnly = mode === "lww" && item.edge && old && Date.parse(oldTs ?? "") === Date.parse(timestamp)
+            && !!(incoming as GraphEdge).evidenceUpdatedAt;
+          if ((mode === "skip" && old) || (mode === "lww" && old && !evidenceOnly && Date.parse(oldTs ?? "") >= Date.parse(timestamp))) {
             result[`${count}Skipped`] += 1;
             continue;
           }
@@ -216,27 +226,28 @@ export async function persistGraphRecords(
           }
           let row = bounded(incoming);
           let previousIds: string[] | undefined;
-          if (old && allSources() && mode === "merge") {
+          if (old && (mode === "merge" || evidenceOnly) && (allSources() || item.edge)) {
             previousIds = (await expandSources(target, old)).sourceObservationIds ?? [];
             const expanded = await expandSources(target, incoming);
-            row = { ...expanded, sourceObservationIds: [...previousIds, ...(expanded.sourceObservationIds ?? [])] };
-          }
-          if (item.edge && old && mode === "merge") {
-            // Imported evidence may extend an edge without changing its creation
-            // time. Keep repeated merges idempotent and let peers see new IDs.
-            const seen = new Set(previousIds ?? old.sourceObservationIds);
-            const added = row.sourceObservationIds?.some(id => !seen.has(id));
-            if (added) {
-              // Even a newer backup can predate the last mesh checkpoint.
-              const updated = Math.max(Date.now(), Date.parse(timestamp) || 0, (Date.parse(oldTs ?? "") || 0) + 1);
-              row = { ...row, updatedAt: new Date(updated).toISOString() };
-            } else if (old.updatedAt && !(Date.parse(timestamp) > Date.parse(old.updatedAt))) {
-              row = { ...row, updatedAt: old.updatedAt };
+            const ids = [...new Set([...previousIds, ...(expanded.sourceObservationIds ?? [])])];
+            const base = evidenceOnly ? await expandSources(target, old) : expanded;
+            row = bounded({ ...base, sourceObservationIds: ids });
+            if (item.edge) {
+              // A backup can add evidence after a mesh checkpoint without
+              // making its edge newer than a peer's independently edited edge.
+              const prior = old as GraphEdge;
+              const added = ids.length > new Set(previousIds).size;
+              if (evidenceOnly && !added) { result.edgesSkipped++; continue; }
+              const updatedAt = Date.parse(timestamp) > Date.parse(oldTs ?? "") ? timestamp
+                : Date.parse(oldTs ?? "") > Date.parse(timestamp) ? oldTs : incoming.updatedAt ?? prior.updatedAt;
+              const evidenceUpdatedAt = added ? new Date().toISOString() : prior.evidenceUpdatedAt;
+              row = { ...row, ...(updatedAt ? { updatedAt } : {}), ...(evidenceUpdatedAt ? { evidenceUpdatedAt } : {}) };
             }
           }
           const plan = await planSources(target, row, old, previousIds);
           row = plan.row;
           if (plan.publish) publications.push(plan.publish);
+          if (plan.reclaim) retirements.push(plan.reclaim);
           if (old && JSON.stringify(old) === JSON.stringify(row)) {
             // Still reconcile old imports whose raw row predates the indexes.
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
@@ -313,6 +324,7 @@ export async function persistGraphRecords(
           else await target.set(write.scope, write.key, write.value);
         }
         await target.set(KV.graphSnapshot, "current", next);
+        for (const reclaim of retirements) await reclaim();
         return next;
       });
       if (committed) { snapshot = committed; return; }

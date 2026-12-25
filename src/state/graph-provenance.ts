@@ -35,7 +35,8 @@ async function readLeaf(kv: SourceReader, ref: GraphSourceRef, index: number, ca
   while (stride >= 1) {
     let children = cache.get(hash);
     if (!children) {
-      const directory = await kv.get<string[]>(KV.graphSources, "directory:" + hash);
+      const directory = await kv.get<string[]>(KV.graphSources, ref.address + ":dir:" + hash)
+        ?? await kv.get<string[]>(KV.graphSources, "directory:" + hash);
       if (!directory) throw Error("Missing source directory");
       if (!Array.isArray(directory) || directory.length > FANOUT || digest(directory) !== hash) throw new InvalidSource("Invalid source directory");
       children = directory;
@@ -45,7 +46,8 @@ async function readLeaf(kv: SourceReader, ref: GraphSourceRef, index: number, ca
     if (!hash) throw new InvalidSource("Missing source leaf hash");
     stride /= FANOUT;
   }
-  const leaf = await kv.get<GraphSourcePage>(KV.graphSources, "leaf:" + hash);
+  const leaf = await kv.get<GraphSourcePage>(KV.graphSources, ref.address + ":leaf:" + hash)
+    ?? await kv.get<GraphSourcePage>(KV.graphSources, "leaf:" + hash);
   if (!leaf) throw Error("Missing graph source page");
   if (!Array.isArray(leaf.ids) || !leaf.ids.length || leaf.ids.length > 128 || digest(leaf) !== hash) throw new InvalidSource("Invalid source leaf");
   return { ids: leaf.ids, next: index + 1 < ref.pages ? digest([ref.hash, index + 1]) : "" };
@@ -108,17 +110,19 @@ export function planSourcePages(row: Row, ids: string[], scope: string) {
   const pages: GraphSourcePage[] = [];
   let page: GraphSourcePage = { ids: [], next: "" };
   const full = "0".repeat(64);
+  const leafKey = ref.address + ":leaf:" + full;
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i];
     if (typeof id !== "string" || !id) throw Error("Invalid source id");
     page.next = i < ids.length - 1 ? full : "";
     page.ids.push(id);
-    if (page.ids.length > 128 || pageBytes(scope, keyFor(ref, pages.length), page) > pageLimit) {
+    const key = !pages.length && !page.next ? keyFor(ref, 0) : leafKey;
+    if (page.ids.length > 128 || pageBytes(scope, key, page) > pageLimit) {
       page.ids.pop();
       if (!page.ids.length) throw Error("oversize_id");
       pages.push(page);
       page = { ids: [id], next: page.next };
-      if (pageBytes(scope, keyFor(ref, pages.length), page) > pageLimit) throw Error("oversize_id");
+      if (pageBytes(scope, leafKey, page) > pageLimit) throw Error("oversize_id");
     }
   }
   if (page.ids.length) pages.push(page);
@@ -129,7 +133,7 @@ export function planSourcePages(row: Row, ids: string[], scope: string) {
     let level = pages.map(leaf => {
       leaf.next = "";
       const hash = digest(leaf);
-      blocks.set("leaf:" + hash, leaf);
+      blocks.set(ref.address + ":leaf:" + hash, leaf);
       return hash;
     });
     while (level.length > 1) {
@@ -137,7 +141,7 @@ export function planSourcePages(row: Row, ids: string[], scope: string) {
       for (let i = 0; i < level.length; i += FANOUT) {
         const children = level.slice(i, i + FANOUT);
         const hash = digest(children);
-        blocks.set("directory:" + hash, children);
+        blocks.set(ref.address + ":dir:" + hash, children);
         parents.push(hash);
       }
       level = parents;
@@ -150,10 +154,55 @@ export function planSourcePages(row: Row, ids: string[], scope: string) {
   return { ref, pages, blocks };
 }
 
+// Walk only replaced paths. Legacy unprefixed directories and leaves may
+// belong to other owners, so they are readable but never deleted here.
+async function retiredBlocks(kv: StateKV, ref: GraphSourceRef, retained: Set<string>) {
+  const keys = new Set<string>();
+  if (!ref.tree) {
+    for (let i = 0; i < ref.pages; i++) {
+      const key = keyFor(ref, i);
+      if (!retained.has(key)) keys.add(key);
+    }
+    return keys;
+  }
+  let depth = 1;
+  while (FANOUT ** depth < ref.pages) depth++;
+  async function visit(hash: string, level: number) {
+    const key = ref.address + (level ? ":dir:" : ":leaf:") + hash;
+    if (retained.has(key) || keys.has(key)) return;
+    if (level) {
+      const children = await kv.get<string[]>(KV.graphSources, key);
+      if (!children) return;
+      if (!Array.isArray(children) || children.length > FANOUT || digest(children) !== hash) throw Error("Invalid source directory");
+      for (const child of children) await visit(child, level - 1);
+    }
+    keys.add(key);
+  }
+  await visit(ref.hash, depth);
+  return keys;
+}
+
+export async function validateFullSources(kv: StateKV, row: Row, replace: boolean) {
+  if (Buffer.byteLength(row.id) > 1024) throw Error("Oversized graph owner id");
+  const ref = row.sourceRef;
+  if (ref !== undefined) {
+    const hex = (s: unknown) => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
+    if (replace || !ref || ref.address !== address(row) || !hex(ref.generation) ||
+        (ref.pages === 0 ? ref.hash !== "" || ref.total !== 0 : !hex(ref.hash)) ||
+        (ref.tree !== undefined && (ref.tree !== true || ref.pages < 2)) || row.sourceObservationIds?.length) {
+      throw Error("Invalid graph source reference");
+    }
+  }
+  const expanded = await expandSources(kv, row);
+  const generation = await getGraphGeneration(kv);
+  const scope = generation ? KV.graphSources + ":generation:" + generation : KV.graphSources;
+  planSourcePages(row, expanded.sourceObservationIds ?? [], scope);
+}
+
 // Plan the fixed-size reference before checking the enclosing snapshot budget.
 // Only an admitted batch may publish immutable pages and reverse postings.
 export async function planSources<T extends Row>(
-  kv: StateKV, row: T, prior?: Row | null, previousIds?: string[],
+  kv: StateKV, row: T, prior?: Row | null, previousIds?: string[], history = false,
 ) {
   if (!allSources()) {
     if (prior?.sourceRef || row.sourceRef) throw Error("Protected graph provenance");
@@ -165,7 +214,7 @@ export async function planSources<T extends Row>(
   const generation = await getGraphGeneration(kv);
   const scope = generation ? KV.graphSources + ":generation:" + generation : KV.graphSources;
   const { ref, blocks } = planSourcePages(row, ids, scope);
-  const key = "staging:" + ref.address;
+  const key = (history ? "staging:history:" : "staging:") + ref.address;
   const intent = { input: digest({ ...incoming, updatedAt: undefined }), before: digest(prior ?? null) };
   const published = prior?.sourceRef
     ? new Set(previousIds ?? (await expandSources(kv, prior)).sourceObservationIds)
@@ -189,10 +238,23 @@ export async function planSources<T extends Row>(
         if (digest(await kv.get(KV.graphSources, name)) !== digest(page)) throw Error("Unverified graph source page");
       }
     }
-    await addOwners(kv, row, delta);
+    if (!history) await addOwners(kv, row, delta);
     await kv.delete(KV.graphSources, key);
   };
-  return { row: { ...row, sourceObservationIds: [], sourceRef: ref } as T, publish };
+  const previous = prior?.sourceRef;
+  const reclaim = async () => {
+    if (!previous || previous.address !== ref.address || previous.hash === ref.hash && previous.tree === ref.tree) return;
+    const retained = new Set(blocks.keys());
+    if (kind(row) === "edge") {
+      // A superseded edge can share immutable blocks with its historical copy.
+      const other = await kv.get<GraphEdge>(history ? KV.graphEdges : KV.graphEdgeHistory, row.id);
+      if (other?.sourceRef?.address === previous.address) {
+        for (const key of await retiredBlocks(kv, other.sourceRef, new Set())) retained.add(key);
+      }
+    }
+    for (const name of await retiredBlocks(kv, previous, retained)) await kv.delete(KV.graphSources, name);
+  };
+  return { row: { ...row, sourceObservationIds: [], sourceRef: ref } as T, publish, reclaim };
 }
 
 export async function storeSources<T extends Row>(kv: StateKV, row: T, prior?: Row | null, previousIds?: string[]): Promise<T> {

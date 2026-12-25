@@ -127,6 +127,58 @@ describe("Git snapshot ingestion", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it("F4 preserves independent historical evidence on scoped merge, replace and undo", async () => {
+    const r = await setup();
+    try {
+      const { projectGraph } = await import("../src/state/graph-project.js");
+      const { pinGraphState } = await import("../src/state/graph-generation.js");
+      const ids = Array.from({ length: 140 }, (_, i) => "s" + i);
+      const base: GraphEdge = { id: "same", type: "uses", sourceNodeId: "a", targetNodeId: "b",
+        createdAt: "2026-01-01", weight: 1, sourceObservationIds: ["legacy"] };
+      await r.kv.set(KV.graphEdgeHistory, "same", base);
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      await persistGraphRecords(r.kv, ["a", "b"].map(id => ({ ...node(id), project: "p" })),
+        [{ ...base, project: "p", sourceObservationIds: ids }]);
+      const partition = await projectGraph(r.kv, "p");
+      await partition.set(KV.graphEdgeHistory, "same", await partition.get(KV.graphEdges, "same"));
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const read = async () => {
+        const root = await pinGraphState(r.kv);
+        expect(await root.get(KV.graphEdgeHistory, "same")).toMatchObject(base);
+        const rows = await collectGraphRows<GraphEdge>(root, KV.graphEdgeHistory);
+        return rows.find(row => row.project === "p")?.sourceObservationIds;
+      };
+      await partition.delete(KV.graphEdgeHistory, "same");
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).toMatchObject({ success: true });
+      expect.soft(await read()).toEqual(ids);
+      await partition.set(KV.graphEdgeHistory, "same", { ...base, project: "p", sourceObservationIds: ["later"] });
+      const replace = (commitHash: string) => r.call("mem::snapshot-restore", { commitHash, mode: "replace" });
+      const restored = await replace(snapshot.commitHash);
+      expect(restored.success).toBe(true);
+      expect.soft(await read()).toEqual(ids);
+      expect((await replace(restored.previousCommit)).success).toBe(true);
+      expect(await read()).toEqual(["later"]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("F4 rejects unmarked partition history before applying a legacy overlay", async () => {
+    const r = await setup();
+    const commitHash = r.archive({ projectEdgeHistory: [{ ...edge("h", "a", "b"), project: "p" }] });
+    expect(await r.call("mem::snapshot-restore", { commitHash })).toMatchObject({ success: false });
+    expect(await r.kv.get(KV.graphEdgeHistory, "h")).toBeNull();
+  });
+
+  it("F7 normalizes legacy global rows on default scoped merge", async () => {
+    const r = await setup();
+    try {
+      const commitHash = r.archive({ graphNodes: [node("legacy")] });
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      expect(await r.call("mem::snapshot-restore", { commitHash })).toMatchObject({ success: true });
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toContainEqual(expect.objectContaining({ id: "legacy", globalGraph: true }));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("can restore a pre-cutover global snapshot and undo the replacement", async () => {
     const r = await setup();
     try {
