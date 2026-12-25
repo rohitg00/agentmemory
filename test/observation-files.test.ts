@@ -135,6 +135,7 @@ describe("files of a tool input", () => {
     expect(filesOf("create", create)).toEqual(["docs/仕様.md"]);
     expect(filesOf("create", create.slice(0, create.indexOf("\\ude80") + 3))).toEqual(["docs/仕様.md"]);
     expect(filesOf("create", create.slice(0, create.indexOf("\\u69d8") + 3))).toEqual([]);
+    expect(filesOf("create", String.raw`{"path":"docs/a.md\ndocs/b`)).toEqual([]);
     expect(filesOf("create", '{"path": "src/auth.ts", "content": "a raw\ttab')).toEqual(["src/auth.ts"]);
     expect(filesOf("apply_patch", edit)).toEqual(["docs/仕様.md", "docs/旧.md"]);
     expect(filesOf("apply_patch", edit.slice(0, edit.indexOf("\\u65e7") + 3))).toEqual(["docs/仕様.md"]);
@@ -178,6 +179,8 @@ describe("files of a tool input", () => {
 
     expect(filesOf("write", write)).toEqual(["[REDACTED]/notes.md"]);
     expect(filesOf("write", write.slice(0, -3))).toEqual(["[REDACTED]/notes.md"]);
+    const nested = "[".repeat(20_000) + "]".repeat(20_000);
+    expect(filesOf("write", write.replace('"x"', nested))).toEqual(["[REDACTED]/notes.md"]);
     expect(filesOf("apply_patch", escaped({ input: patch("<private>", "*** Add File: client.ts", "</private>") }))).toEqual([]);
   });
 });

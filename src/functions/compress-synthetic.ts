@@ -5,7 +5,7 @@ import type {
 } from "../types.js";
 import { stableStringify } from "../capture/event-id.js";
 import { createObservationSource } from "./observation-source.js";
-import { scrubRecord } from "./privacy.js";
+import { stripPrivateData } from "./privacy.js";
 
 function inferType(
   toolName: string | undefined,
@@ -73,7 +73,10 @@ function inputFields(input: unknown): Record<string, unknown> {
     }
   }
   // The text was scrubbed as it came, and an escape like \u003cprivate\u003e hides a tag there.
-  return scrubRecord(fields);
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === "string") fields[key] = stripPrivateData(value);
+  }
+  return fields;
 }
 
 function extractFiles(toolName: string | undefined, input: unknown): string[] {
@@ -93,7 +96,7 @@ function extractFiles(toolName: string | undefined, input: unknown): string[] {
   const out = new Set<string>();
   for (const key of keys) {
     const v = o[key];
-    if (typeof v !== "string" || v.length >= 512 || URI_OR_GLOB.test(v)) continue;
+    if (typeof v !== "string" || v.length >= 512 || v.includes("\n") || URI_OR_GLOB.test(v)) continue;
     const file = selectsLines && key === "path" ? v.replace(LINE_SELECTOR, "") : v;
     if (file) out.add(file);
   }
