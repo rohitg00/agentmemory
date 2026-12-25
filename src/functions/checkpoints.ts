@@ -109,6 +109,10 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
           if (!checkpoint) {
             return { success: false, error: "checkpoint not found" };
           }
+          if (checkpoint.status === "passed" && data.status === "passed" && checkpoint.unblockingPending) {
+            const unblockedCount = await finishCheckpointUnblocking(kv, checkpoint);
+            return { success: true, checkpoint, unblockedCount };
+          }
           if (checkpoint.status !== "pending") {
             return {
               success: false,
@@ -120,6 +124,9 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
           checkpoint.resolvedAt = new Date().toISOString();
           checkpoint.resolvedBy = data.resolvedBy;
           checkpoint.result = data.result;
+          if (checkpoint.status === "passed" && checkpoint.linkedActionIds.length > 0) {
+            checkpoint.unblockingPending = true;
+          }
 
           await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
           await recordAudit(kv, "checkpoint_resolve", "mem::checkpoint-resolve", [checkpoint.id], {
@@ -129,14 +136,7 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
             newStatus: checkpoint.status,
           });
 
-          let unblockedCount = 0;
-          if (data.status === "passed" && checkpoint.linkedActionIds.length > 0) {
-            for (const actionId of checkpoint.linkedActionIds) {
-              if (await unblockAction(kv, actionId, "mem::checkpoint-resolve", {
-                checkpointId: checkpoint.id,
-              })) unblockedCount++;
-            }
-          }
+          const unblockedCount = checkpoint.unblockingPending ? await finishCheckpointUnblocking(kv, checkpoint) : 0;
 
           return { success: true, checkpoint, unblockedCount };
         },
@@ -199,4 +199,17 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       return { success: true, expired };
     },
   );
+}
+
+async function finishCheckpointUnblocking(kv: StateKV, checkpoint: Checkpoint): Promise<number> {
+  let unblockedCount = 0;
+  for (const actionId of checkpoint.linkedActionIds) {
+    if (await unblockAction(kv, actionId, "mem::checkpoint-resolve", {
+      checkpointId: checkpoint.id,
+    })) unblockedCount++;
+  }
+  const { unblockingPending, ...finished } = checkpoint;
+  await kv.set(KV.checkpoints, checkpoint.id, finished);
+  delete checkpoint.unblockingPending;
+  return unblockedCount;
 }

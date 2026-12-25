@@ -145,7 +145,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
               fresh.status = "triggered";
               fresh.triggeredAt = new Date().toISOString();
               fresh.result = { reason: "timer_elapsed", durationMs };
-              await kv.set(KV.sentinels, fresh.id, fresh);
+              await saveTriggeredSentinel(kv, fresh);
               await recordAudit(kv, "sentinel_trigger", "mem::sentinel-create", [fresh.id], {
                 action: "sentinel.timer_trigger",
                 reason: "timer_elapsed",
@@ -179,6 +179,10 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
           if (!sentinel) {
             return { success: false, error: "sentinel not found" };
           }
+          if (sentinel.status === "triggered" && sentinel.unblockingPending) {
+            const unblockedCount = await unblockLinkedActions(kv, sentinel);
+            return { success: true, sentinel, unblockedCount };
+          }
           if (sentinel.status !== "watching") {
             return {
               success: false,
@@ -190,7 +194,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
           sentinel.triggeredAt = new Date().toISOString();
           sentinel.result = data.result;
 
-          await kv.set(KV.sentinels, sentinel.id, sentinel);
+          await saveTriggeredSentinel(kv, sentinel);
           await recordAudit(kv, "sentinel_trigger", "mem::sentinel-trigger", [sentinel.id], {
             action: "sentinel.trigger",
             result: data.result,
@@ -212,6 +216,14 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
       const sentinels = await kv.list<Sentinel>(KV.sentinels);
       const active = sentinels.filter((s) => s.status === "watching");
       const triggered: string[] = [];
+
+      for (const sentinel of sentinels) {
+        if (sentinel.status !== "triggered" || !sentinel.unblockingPending) continue;
+        await withKeyedLock(`mem:sentinel:${sentinel.id}`, async () => {
+          const fresh = await kv.get<Sentinel>(KV.sentinels, sentinel.id);
+          if (fresh?.status === "triggered" && fresh.unblockingPending) await unblockLinkedActions(kv, fresh);
+        });
+      }
 
       for (const sentinel of active) {
         if (sentinel.type === "threshold") {
@@ -250,7 +262,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   threshold: cfg.value,
                   operator: cfg.operator,
                 };
-                await kv.set(KV.sentinels, fresh.id, fresh);
+                await saveTriggeredSentinel(kv, fresh);
                 await recordAudit(kv, "sentinel_trigger", "mem::sentinel-check", [fresh.id], {
                   action: "sentinel.threshold_trigger",
                   result: fresh.result,
@@ -302,7 +314,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   matchedObservationId: matchedObs!.id,
                   matchedTitle: matchedObs!.title,
                 };
-                await kv.set(KV.sentinels, fresh.id, fresh);
+                await saveTriggeredSentinel(kv, fresh);
                 await recordAudit(kv, "sentinel_trigger", "mem::sentinel-check", [fresh.id], {
                   action: "sentinel.pattern_trigger",
                   result: fresh.result,
@@ -414,6 +426,11 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
   );
 }
 
+async function saveTriggeredSentinel(kv: StateKV, sentinel: Sentinel): Promise<void> {
+  if (sentinel.linkedActionIds.length > 0) sentinel.unblockingPending = true;
+  await kv.set(KV.sentinels, sentinel.id, sentinel);
+}
+
 async function unblockLinkedActions(
   kv: StateKV,
   sentinel: Sentinel,
@@ -427,5 +444,10 @@ async function unblockLinkedActions(
     })) unblockedCount++;
   }
 
+  if (sentinel.unblockingPending) {
+    const { unblockingPending, ...finished } = sentinel;
+    await kv.set(KV.sentinels, sentinel.id, finished);
+    delete sentinel.unblockingPending;
+  }
   return unblockedCount;
 }

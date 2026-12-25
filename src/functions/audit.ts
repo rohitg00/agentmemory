@@ -200,10 +200,11 @@ export async function recordAudit(
   details: Record<string, unknown> = {},
   qualityScore?: number,
   userId?: string,
+  identity?: Pick<AuditEntry, "id" | "timestamp">,
 ): Promise<AuditEntry> {
   const entry: AuditEntry = {
-    id: generateId("aud"),
-    timestamp: new Date().toISOString(),
+    id: identity?.id ?? generateId("aud"),
+    timestamp: identity?.timestamp ?? new Date().toISOString(),
     operation,
     userId,
     functionId,
