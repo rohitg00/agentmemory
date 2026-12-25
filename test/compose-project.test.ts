@@ -122,6 +122,17 @@ describe("Worker Compose project", () => {
     expect(result.stdout).toBe("value with spaces;$(false)");
   });
 
+  it.each([false, true])("passes shell turn flags to the worker (env file: %s)", override => {
+    const flags = { AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true" };
+    const envFile = join(root, "turn.env");
+    if (override) {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(envFile, Object.keys(flags).map(k => k + "=false").join("\n"));
+    }
+    const spec = renderWorkerCompose(options({ workerEnvironment: flags, ...(override ? { envFile } : {}) }));
+    expect(parse(spec).containers.agentmemory.environment).toMatchObject(flags);
+  });
+
   it("forwards CLI and viewer overrides from the shell ahead of env-file values", () => {
     const text = renderWorkerCompose(options({ workerEnvironment: {
       AGENTMEMORY_TOOLS: "core", AGENTMEMORY_VIEWER_HOST: "127.0.0.1",

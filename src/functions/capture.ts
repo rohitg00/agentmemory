@@ -46,6 +46,7 @@ export type InboxState = "pending" | "retrying" | "dead";
 
 export interface InboxRecord {
   recovery?: true;
+  capacityBlocked?: boolean;
   key: string;
   eventId: string;
   eventSource: "client" | "server";
@@ -227,18 +228,41 @@ export function registerCaptureFunctions(
   let lastPruneAt: string | null = null;
   let lastBootDrain: CaptureStatus["lastBootDrain"] = null;
   let sweeping: Promise<{ processed: number; recovered: number; deadLettered: number }> | null = null;
-  let inboxSize: number | null = null;
   const timers: Array<ReturnType<typeof setInterval>> = [];
   const spoolTargets = options.restPort ? serverSpoolTargets(options.restPort) : () => [];
 
-  async function currentInboxSize(): Promise<number> {
-    if (inboxSize === null) inboxSize = (await kv.list<InboxRecord>(KV.captureInbox)).length;
-    return inboxSize;
+  const inboxScope = (rec: { recovery?: true }) => rec.recovery ? KV.captureRecoveryInbox : KV.captureInbox;
+  const queuedRecord = async (key: string) =>
+    await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ?? await kv.get<InboxRecord>(KV.captureInbox, key);
+
+  // Each transport response carries at most one capture. Never accumulate bodies in a sweep.
+  async function inboxHeaders(previews = false) {
+    const headers: Array<Omit<InboxRecord, "payload"> & { preview?: string }> = [];
+    for (const scope of [KV.captureInbox, KV.captureRecoveryInbox]) {
+      for (const key of await kv.listKeys(scope)) {
+        const record = await kv.get<InboxRecord>(scope, key);
+        if (!record) continue;
+        const { payload, ...header } = record;
+        if (previews) headers.push({ ...header, preview: previewPayload(payload) });
+        else headers.push(header);
+      }
+    }
+    return headers;
   }
 
-  async function removeInbox(key: string): Promise<void> {
-    await kv.delete(KV.captureInbox, key);
-    if (inboxSize !== null) inboxSize = Math.max(0, inboxSize - 1);
+  async function inboxFull(sessionId: string) {
+    const ordinary = await kv.listKeys(KV.captureInbox);
+    const guarded = await kv.listKeys(KV.captureRecoveryInbox);
+    if (ordinary.length + guarded.length < policy.inboxMax) return false;
+    const rows = await inboxHeaders();
+    // A session waiting for room has its own bounded backlog.
+    const blocked = rows.filter(row => row.capacityBlocked && row.status === "retrying");
+    return rows.length - blocked.length >= policy.inboxMax ||
+      blocked.filter(row => row.sessionId === sessionId).length >= policy.inboxMax;
+  }
+
+  async function removeInbox(rec: Pick<InboxRecord, "key" | "recovery">): Promise<void> {
+    await kv.delete(inboxScope(rec), rec.key);
   }
 
   function rejectConflict(eventId: string): CaptureResult {
@@ -258,7 +282,7 @@ export function registerCaptureFunctions(
       attempts: rec.attempts,
     };
     if (rec.eventSource === "client") await kv.set(eventScope(rec.key), rec.key, done);
-    await removeInbox(rec.key);
+    await removeInbox(rec);
     counters.completed++;
   }
 
@@ -310,7 +334,7 @@ export function registerCaptureFunctions(
     }
     // A refused new event must leave its ID available to the owner. Retain older retries as dead letters.
     if (fresh && result?.code === "session_conflict") {
-      await removeInbox(rec.key);
+      await removeInbox(rec);
       counters.accepted--;
       return rejectConflict(rec.eventId);
     }
@@ -330,14 +354,17 @@ export function registerCaptureFunctions(
     if (result?.code !== "session_capacity" && (permanent || rec.attempts >= policy.maxAttempts)) {
       const dead: InboxRecord = { ...rec, status: "dead", updatedAt: now.toISOString(), deadAt: now.toISOString(), lastError: message };
       delete dead.nextAttemptAt;
-      await kv.set(KV.captureInbox, rec.key, dead);
+      await kv.set(inboxScope(rec), rec.key, dead);
       counters.deadLettered++;
       logger.warn("capture moved to dead letters", { eventId: rec.eventId, attempts: rec.attempts, error: message });
       return { status: "rejected", eventId: rec.eventId, error: message, retryable: false, observationId: rec.observationId };
     }
     const nextAttemptAt = new Date(now.getTime() + backoffMs(rec.attempts, policy)).toISOString();
-    const retrying: InboxRecord = { ...rec, status: "retrying", updatedAt: now.toISOString(), nextAttemptAt, lastError: message };
-    await kv.set(KV.captureInbox, rec.key, retrying);
+    const retrying: InboxRecord = {
+      ...rec, capacityBlocked: result?.code === "session_capacity",
+      status: "retrying", updatedAt: now.toISOString(), nextAttemptAt, lastError: message,
+    };
+    await kv.set(inboxScope(rec), rec.key, retrying);
     counters.retried++;
     logger.warn("capture processing failed, will retry", { eventId: rec.eventId, attempts: rec.attempts, nextAttemptAt, error: message });
     return { status: "accepted", state: "retrying", eventId: rec.eventId, observationId: rec.observationId, attempts: rec.attempts, nextAttemptAt, error: message };
@@ -402,13 +429,13 @@ export function registerCaptureFunctions(
           });
         }
       }
-      const queued = await kv.get<InboxRecord>(KV.captureInbox, key);
+      const queued = await queuedRecord(key);
       if (queued) return duplicate(queued.status, queued.observationId);
       if (!turn && clientEventId && !storedObservationId) {
         const legacy = await legacyPromptCapture(payload, key);
         if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
       }
-      if ((await currentInboxSize()) >= policy.inboxMax) {
+      if (await inboxFull(payload.sessionId)) {
         counters.rejected++;
         return { status: "rejected", eventId, error: `capture inbox is full (${policy.inboxMax} unprocessed events)`, retryable: true };
       }
@@ -429,8 +456,7 @@ export function registerCaptureFunctions(
         updatedAt: new Date(acceptedAt).toISOString(),
         payload: { ...cleanPayload, ...(turn ? { codexTurn: turn.turn } : {}), data: scrubRecord(cleanPayload.data) },
       };
-      await kv.set(KV.captureInbox, key, rec);
-      if (inboxSize !== null) inboxSize++;
+      await kv.set(inboxScope(rec), key, rec);
       counters.accepted++;
       return attempt(rec, true);
     });
@@ -438,14 +464,14 @@ export function registerCaptureFunctions(
 
   async function retryOne(key: string, force: boolean): Promise<"recovered" | "dead" | "waiting" | "gone"> {
     return withKeyedLock(`capture:${key}`, async () => {
-      const rec = await kv.get<InboxRecord>(KV.captureInbox, key);
+      const rec = await queuedRecord(key);
       if (!rec) return "gone";
       if (rec.recovery && guardedRecovery.getStore() !== key) return "waiting";
       if (rec.payload?.codexTurn && !codexTurnsEnabled()) return "waiting";
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
       if (rec.eventSource === "client" && (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted") {
-        await removeInbox(key);
+        await removeInbox(rec);
         counters.duplicates++;
         return "gone";
       }
@@ -458,8 +484,7 @@ export function registerCaptureFunctions(
   }
 
   async function runSweep(): Promise<{ processed: number; recovered: number; deadLettered: number }> {
-    const records = await kv.list<InboxRecord>(KV.captureInbox);
-    inboxSize = records.length;
+    const records = await inboxHeaders();
     let processed = 0;
     let recovered = 0;
     let deadLettered = 0;
@@ -505,17 +530,16 @@ export function registerCaptureFunctions(
         }
       }
     }
-    const inbox = await kv.list<InboxRecord>(KV.captureInbox).catch(() => [] as InboxRecord[]);
+    const inbox = await inboxHeaders().catch(() => []);
     const dead = inbox.filter((r) => r && r.status === "dead").sort((a, b) => (b.deadAt ?? "").localeCompare(a.deadAt ?? ""));
     for (let j = 0; j < dead.length; j++) {
       const rec = dead[j]!;
       if (j >= policy.deadMax || Date.parse(rec.deadAt ?? rec.updatedAt) < cutoff) {
-        await kv.delete(KV.captureInbox, rec.key).catch(() => {});
+        await removeInbox(rec).catch(() => {});
         removed++;
       }
     }
     removed += await prunePromptLedgers(kv, cutoff, policy.eventsMax);
-    inboxSize = null;
     counters.pruned += removed;
     lastPruneAt = new Date().toISOString();
     return removed;
@@ -568,8 +592,7 @@ export function registerCaptureFunctions(
   async function status(): Promise<CaptureStatus> {
     let inbox: CaptureStatus["inbox"] = null;
     try {
-      const records = (await kv.list<InboxRecord>(KV.captureInbox)).filter(Boolean);
-      inboxSize = records.length;
+      const records = await inboxHeaders();
       const live = records.filter((r) => r.status !== "dead");
       const next = live
         .map((r) => r.nextAttemptAt)
@@ -602,8 +625,8 @@ export function registerCaptureFunctions(
 
   sdk.registerFunction("mem::capture-retry", async (input: { eventId?: string; key?: string; all?: boolean } = {}) => {
     const records = input.key
-      ? [await kv.get<InboxRecord>(KV.captureInbox, input.key)].filter((r): r is InboxRecord => !!r)
-      : (await kv.list<InboxRecord>(KV.captureInbox)).filter(Boolean);
+      ? [await queuedRecord(input.key)].filter((r): r is InboxRecord => !!r)
+      : await inboxHeaders();
     const targets = records.filter((r) => {
       if (input.key) return r.key === input.key;
       if (input.eventId) return r.eventId === input.eventId;
@@ -621,15 +644,12 @@ export function registerCaptureFunctions(
 
   sdk.registerFunction("mem::capture-list", async (input: { status?: InboxState; limit?: number } = {}) => {
     const limit = Math.min(Math.max(1, Number(input.limit) || 50), 500);
-    const records = (await kv.list<InboxRecord>(KV.captureInbox))
+    const records = (await inboxHeaders(true))
       .filter((r) => r && (!input.status || r.status === input.status))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return {
       total: records.length,
-      items: records.slice(0, limit).map(({ payload, ...rest }) => ({
-        ...rest,
-        preview: previewPayload(payload),
-      })),
+      items: records.slice(0, limit),
     };
   });
 

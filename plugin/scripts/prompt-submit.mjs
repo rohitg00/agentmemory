@@ -188,13 +188,11 @@ async function main() {
 			prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt
 		}
 	};
-	const large = bound && typeof prompt === "string" && Buffer.byteLength(prompt) > 256 * 1024;
 	captureObservation(bound ? {
 		...body,
 		eventId: bound.eventId
-	} : withEventId(body, data), large ? 25e3 : OBSERVE_TIMEOUT_MS);
-	if (large) setTimeout(() => process.exit(0), 35e3).unref();
-	else setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
+	} : withEventId(body, data), OBSERVE_TIMEOUT_MS);
+	setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 }
 main().catch(() => process.exit(0));
 //#endregion

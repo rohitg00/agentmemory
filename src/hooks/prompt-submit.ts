@@ -48,10 +48,8 @@ async function main() {
     timestamp: new Date().toISOString(),
     data: { ...(bound ? { turn_id: bound.turn.turnId } : {}), prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt },
   };
-  const large = bound && typeof prompt === "string" && Buffer.byteLength(prompt) > 256 * 1024;
-  void captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, data), large ? 25000 : OBSERVE_TIMEOUT_MS);
-  if (large) setTimeout(() => process.exit(0), 35000).unref();
-  else setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
+  void captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, data), OBSERVE_TIMEOUT_MS);
+  setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 }
 
 main().catch(() => process.exit(0));

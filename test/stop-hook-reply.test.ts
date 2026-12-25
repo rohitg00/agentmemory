@@ -61,6 +61,7 @@ async function startDaemon(
     port?: number;
     observeDelayMs?: number;
     hangObserve?: boolean;
+    rejectObserve?: boolean;
     hangSessionEnd?: boolean;
     llm?: MemoryProvider;
   } = {},
@@ -102,6 +103,7 @@ async function startDaemon(
       if (entry.path === "/agentmemory/observe") {
         if (options.hangObserve) return;
         if (options.observeDelayMs) await sleep(options.observeDelayMs);
+        if (options.rejectObserve) { res.writeHead(503); res.end(); return; }
       }
       if (entry.path === "/agentmemory/session/end" && options.hangSessionEnd) return;
       const route = ROUTES[entry.path];
@@ -246,6 +248,17 @@ describe("packaged Stop hook reply capture", () => {
     expect(new Set(observes(daemon).map(r => r.body.eventId)).size).toBe(1);
     expect(storedReplies(daemon)).toHaveLength(1);
   }, 20000);
+  it("spools an escaped 223 KiB reply before ending the session despite delayed 503", async () => {
+    const daemon = await startDaemon({ observeDelayMs: 4100, rejectObserve: true });
+    const message = '"\n'.repeat(223 * 512) + "end";
+    const result = await runHook(daemon.port, stop({ turn_id: "escape", last_assistant_message: message }), {
+      AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true",
+    });
+    expect(result.ms).toBeLessThan(3500);
+    expect(sessionEnds(daemon)).toHaveLength(1);
+    expect(await waitFor(() => observes(daemon).length === 1 && spooled(daemon.port).length === 1, 12000)).toBe(true);
+  }, 20000);
+
   it("passes the scrubbed middle through the packaged opt-in hook", async () => {
     vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "true");
     vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");

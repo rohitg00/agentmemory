@@ -574,10 +574,11 @@ function saveRecoveryCopy(
     return withLock(paths.lock, (locked) => {
       if (!locked || (replacement && !replacement.valid())) return "failed";
       // A replay may replace its own admitted line. Fresh writes count every claim.
-      const available = Math.min(policy.maxRecordBytes, policy.maxBytes - heldBytes(paths));
-      const limit = Math.max(available, replacement?.bytes ?? 0);
+      const available = policy.maxBytes - heldBytes(paths);
+      const credit = replacement?.bytes ?? 0;
+      const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
       // The segment name carries the boot ID even when the line cannot fit it.
-      const line = Buffer.byteLength(full) <= available ? full : copy.compact;
+      const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
       if (Buffer.byteLength(line) > limit) return "failed";
       const fd = openSync(file, "a", 0o600);
       try {
@@ -810,7 +811,11 @@ export async function drainSpool(
       if (!ownsDrain() || !valid()) return changedClaim();
       let outcome: DrainOutcome;
       try {
-        const replacement = { bytes: sameFile ? Math.min(bytes, MAX_RECORD_BYTES) : 0, valid: () => ownsDrain() && valid() };
+        // A smaller current budget must still allow replay of an older admitted line.
+        const replacement = {
+          bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
+          valid: () => ownsDrain() && valid(),
+        };
         let limit = policy.maxRecordBytes;
         if (!sameFile) limit = Math.min(limit, policy.maxBytes - heldBytes(target));
         else if (migrating) limit = Math.min(limit, replacement.bytes);

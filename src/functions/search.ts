@@ -468,6 +468,7 @@ export async function indexRecords(
   }
   for (const obs of observations) {
     if (!obs.title || !obs.narrative) continue
+    if (obs.turnText && !kv) continue
     if (obs.turnText && kv) {
       if (!await indexRetained(idx, kv, obs)) continue
     } else idx.add(obs)
@@ -776,7 +777,10 @@ async function runKeywordRebuild(
           failedSessions.add(obs.sessionId)
           continue
         }
-      } else idx.add(obs)
+      } else {
+        if (idx.has(obs.id)) continue
+        idx.add(obs)
+      }
       if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
       consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
       documents++

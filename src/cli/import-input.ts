@@ -33,6 +33,49 @@ export function filterImportText(text: string): string {
   return result.replace(/\[REDACTED(?:_SECRET)?\]/g, "").trim() ? result : "";
 }
 
+// Node 22 may stop after one frame and accept a truncated tail. Walk the
+// frame boundaries (RFC 8878 section 3.1) and let zlib validate each frame.
+function decompressFrames(input: Buffer): Buffer {
+  let offset = 0;
+  let total = 0;
+  const chunks: Buffer[] = [];
+  function take(length: number) {
+    const start = offset;
+    offset += length;
+    if (offset > input.length) throw new Error("Truncated Zstandard frame");
+    return start;
+  }
+  while (offset < input.length) {
+    const start = take(4);
+    const magic = input.readUInt32LE(start);
+    if ((magic >>> 4) === 0x184d2a5) {
+      take(input.readUInt32LE(take(4)));
+      continue;
+    }
+    if (magic !== 0xfd2fb528) throw new Error("Invalid Zstandard frame");
+    const header = input[take(1)]!;
+    const single = (header & 32) !== 0;
+    if (!single) take(1);
+    take([0, 1, 2, 4][header & 3]!);
+    take([single ? 1 : 0, 2, 4, 8][header >>> 6]!);
+    let block: number;
+    do {
+      block = input.readUIntLE(take(3), 3);
+      const type = (block >>> 1) & 3;
+      if (type === 3) throw new Error("Invalid Zstandard block");
+      take(type === 1 ? 1 : block >>> 3);
+    } while (!(block & 1));
+    if (header & 4) take(4);
+    const decoded = zlib.zstdDecompressSync(input.subarray(start, offset), {
+      maxOutputLength: Math.max(1, maxBytes - total),
+    });
+    total += decoded.length;
+    if (total > maxBytes) throw new Error("Decoded import exceeds 32 MiB");
+    if (decoded.length) chunks.push(decoded);
+  }
+  return Buffer.concat(chunks, total);
+}
+
 export async function readImportFile(path: string, zstd = false): Promise<string> {
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK).catch(() => null);
   if (!file) throw new Error("Cannot open the import file. Check the path and permissions.");
@@ -50,7 +93,7 @@ export async function readImportFile(path: string, zstd = false): Promise<string
     }
     if (offset !== size) throw new Error("The file changed during the read. Retry with a stable export.");
     if (zstd && !zlib.zstdDecompressSync) throw new Error("Use a Node runtime with Zstandard support");
-    const content = zstd ? zlib.zstdDecompressSync(bytes.subarray(0, size), { maxOutputLength: maxBytes }) : bytes.subarray(0, size);
+    const content = zstd ? decompressFrames(bytes.subarray(0, size)) : bytes.subarray(0, size);
     if (!content.length || content.includes(0)) throw new Error("Expected a nonempty UTF-8 text file.");
     try {
       return new TextDecoder("utf-8", { fatal: true }).decode(content);

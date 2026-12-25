@@ -46,6 +46,8 @@ import type { Session, Memory, SnapshotMeta } from "../src/types.js";
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
   return {
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
+    getMany: async (scope: string, keys: string[]) => keys.map(key => store.get(scope)?.get(key) ?? null),
     get: async <T>(scope: string, key: string): Promise<T | null> => {
       return (store.get(scope)?.get(key) as T) ?? null;
     },
@@ -123,6 +125,25 @@ describe("Snapshot Functions", () => {
       isLatest: true,
     };
     await kv.set("mem:memories", "mem_1", mem);
+  });
+
+  it("rejects retained snapshot replace before writing an undo or deleting pages", async () => {
+    const row = { id: "obs_turn_test", sessionId: "ses_1", turnText: { count: 1, bytes: 4, sha256: "fixture" } };
+    await kv.set(KV.observations(row.sessionId), row.id, row);
+    const pages = KV.turnText(row.sessionId, row.id);
+    await kv.set(pages, "0", { text: "keep" });
+    expect(await sdk.trigger("mem::snapshot-create", { message: "retained" })).toMatchObject({ success: true });
+    const content = vi.mocked(writeFileSync).mock.calls[0][1] as string;
+    snapshotContent.mockReturnValueOnce(content);
+    vi.mocked(writeFileSync).mockClear();
+    const set = vi.spyOn(kv, "set");
+    const del = vi.spyOn(kv, "delete");
+    expect(await sdk.trigger("mem::snapshot-restore", { mode: "replace", commitHash: "abc1234", force: true }))
+      .toMatchObject({ success: false, error: expect.stringMatching(/retained/i) });
+    expect(set).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
+    expect(writeFileSync).not.toHaveBeenCalled();
+    expect(await kv.get(pages, "0")).toEqual({ text: "keep" });
   });
 
   it("snapshot-create serializes state and returns meta", async () => {

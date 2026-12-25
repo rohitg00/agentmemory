@@ -64,8 +64,7 @@ export function compressionInFlight(kv: StateKV, sessionId: string, observationI
   return activeByStore.get(kv)?.has(JSON.stringify([sessionId, observationId])) ?? false;
 }
 
-async function indexObservation(kv: StateKV, observation: CompressedObservation) {
-  const text = observation.turnText ? await readTurnText(kv, observation) : undefined;
+function publishObservation(observation: CompressedObservation, text?: string) {
   if (text) getSearchIndex().add(observation, "observation", undefined, text);
   else getSearchIndex().add(observation);
   scheduleIndexSave();
@@ -123,7 +122,7 @@ export function registerCompressFunction(
       await kv.set(KV.observations(sessionId), observationId, claimed);
       attempt.revisions.add(observationRevision(stored));
       attempt.revisions.add(observationRevision(claimed));
-      if ("title" in claimed) await indexObservation(kv, claimed);
+      if ("title" in claimed) publishObservation(claimed, claimed.turnText ? await readTurnText(kv, claimed) : undefined);
       return { raw, claimed, fallback, revision: observationRevision(claimed) };
     });
     if (!prepared) return { success: false, error: "observation_not_found", skipped: true, retryable: false };
@@ -212,10 +211,11 @@ export function registerCompressFunction(
         if (!current || observationRevision(current) !== revision || !await matchesScope(data, current)) return null;
         const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
         const bounded = budgetLiveObservationSource(candidate, rows);
+        const retained = bounded.turnText ? await readTurnText(kv, bounded) : undefined;
         await kv.set(KV.observations(sessionId), observationId, bounded);
         attempt.resultRevision = observationRevision(bounded);
         attempt.revisions.add(attempt.resultRevision);
-        await indexObservation(kv, bounded);
+        publishObservation(bounded, retained);
         return bounded;
       });
       if (!compressed) return { success: false, error: "observation_changed", skipped: true, retryable: false };

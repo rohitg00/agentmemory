@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { logger } from "../logger.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 
@@ -45,15 +46,10 @@ export async function markCaptureEventDeleted(
 ): Promise<void> {
   const key = observation?.captureKey;
   if (!observation) return;
-  const removePages = async () => {
-    if (observation.sessionId && (observation.turnText || observation.id.startsWith("obs_turn_"))) {
-      await clearTurnPages(kv, observation.sessionId, observation.id);
-    }
-  };
-  if (!isCaptureKey(key)) return removePages();
+  if (!isCaptureKey(key)) return;
   const scope = captureEventScope(key);
   const existing = await kv.get<CompletedEvent>(scope, key);
-  if (existing?.state === "deleted") return removePages();
+  if (existing?.state === "deleted") return;
   const now = new Date().toISOString();
   const marker: CompletedEvent = {
     key,
@@ -68,5 +64,13 @@ export async function markCaptureEventDeleted(
     deletedAt: now,
   };
   await kv.set(scope, key, marker);
-  await removePages();
+}
+
+export async function clearDeletedTurnPages(kv: StateKV, sessionId: string, id: string, manifest?: unknown) {
+  if (!manifest && !id.startsWith("obs_turn_")) return;
+  try {
+    await clearTurnPages(kv, sessionId, id);
+  } catch {
+    logger.warn("Could not clear retained pages after deletion", { sessionId, id });
+  }
 }

@@ -60,15 +60,18 @@ export function withEventId(
   };
 }
 
-async function post(body: Record<string, unknown>, timeoutMs: number): Promise<{ outcome: SendOutcome; mark: SentMark | null; status: number }> {
+function largeTurn(body: Record<string, unknown>, encoded: string): boolean {
+  return Boolean((body.data as { turn_id?: string })?.turn_id) && Buffer.byteLength(encoded) > 256 * 1024;
+}
+
+async function post(body: Record<string, unknown>, timeoutMs: number, encoded = JSON.stringify(body)): Promise<{ outcome: SendOutcome; mark: SentMark | null; status: number }> {
   if (transportBlocked()) throw new Error("insecure transport");
-  const encoded = JSON.stringify(body);
   const res = await fetch(`${REST_URL}/agentmemory/observe`, {
     redirect: "error",
     method: "POST",
     headers: authHeaders(),
     body: encoded,
-    signal: AbortSignal.timeout((body.data as { turn_id?: string })?.turn_id && Buffer.byteLength(encoded) > 256 * 1024 ? Math.max(timeoutMs, 25000) : timeoutMs),
+    signal: AbortSignal.timeout(isDrainChild() && largeTurn(body, encoded) ? 25_000 : timeoutMs),
   });
   const text = await res.text().catch(() => "");
   if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) {
@@ -124,10 +127,16 @@ export async function captureObservation(body: ObserveBody, timeoutMs: number): 
     if (eventId.startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn was not delivered or spooled.\n");
     return "dropped";
   };
+  const encoded = JSON.stringify(payload);
+  if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
+    const queued = queue("large-turn");
+    if (queued === "spooled") startDrainChild();
+    return queued;
+  }
   const deadline = Date.now() + timeoutMs;
   let result: Awaited<ReturnType<typeof post>>;
   try {
-    result = await post(payload, timeoutMs);
+    result = await post(payload, timeoutMs, encoded);
   } catch (err) {
     const name = err instanceof Error ? err.name : "";
     return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");

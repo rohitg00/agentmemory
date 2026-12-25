@@ -1,5 +1,5 @@
 import { getSearchIndex, rebuildKeywordIndex } from "../src/functions/search.js";
-import { markCaptureEventDeleted } from "../src/capture/event-record.js";
+import { markCaptureEventDeleted, clearDeletedTurnPages } from "../src/capture/event-record.js";
 import { readTurnText } from "../src/functions/observation-source.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
@@ -21,7 +21,7 @@ function setup() {
   const send = (turnId: string, hookType = "stop", text = "same sentence") => sdk.trigger("mem::capture", {
     payload: { sessionId: "s", project: "p", hookType, timestamp: new Date().toISOString(),
       data: { turn_id: turnId, ...(hookType === "stop" ? { last_assistant_message: text } : { prompt: text }) } },
-  }) as Promise<any>;
+  }) as Promise<CaptureResult>;
   return { sdk, kv, send };
 }
 
@@ -33,7 +33,7 @@ it("binds reversed and duplicate hooks by turn and role even after receipt expir
   await send("turn-b");
   for (const [scope, records] of kv.store) if (scope !== KV.observations("s")) records.clear();
   expect((await send("turn-a")).observationId).toBe(first.observationId);
-  const rows = await kv.list<any>(KV.observations("s"));
+  const rows = await kv.list<CompressedObservation>(KV.observations("s"));
   expect(rows.map(o => o.codexTurn)).toEqual([
     { turnId: "turn-a", role: "assistant", event: "stop" },
     { turnId: "turn-a", role: "user", event: "prompt_submit" },
@@ -58,12 +58,13 @@ it("keeps all 4,999 originals and queues the loser at 5,000 across retries", asy
   const scope = KV.observations("s");
   for (let i = 0; i < 4999; i++) await kv.set(scope, "original"+i, { id: "original"+i, timestamp: "2025-01-01", importance: 1 });
   const results = await Promise.all([send("a"), send("b")]);
-  expect(results.map(r => r.state).sort()).toEqual(["completed", "retrying"]);
-  const [pending] = await kv.list<any>(KV.captureInbox);
-  expect(pending.payload.data.last_assistant_message).toBe("same sentence");
-  expect((await send(pending.payload.data.turn_id)).status).toBe("duplicate");
+  expect(results.map(r => "state" in r ? r.state : r.status).sort()).toEqual(["completed", "retrying"]);
+  const [pending] = await kv.list<InboxRecord>(KV.captureInbox);
+  const data = pending.payload.data as { turn_id: string; last_assistant_message: string };
+  expect(data.last_assistant_message).toBe("same sentence");
+  expect((await send(data.turn_id)).status).toBe("duplicate");
   for (let i=0; i<6; i++) await sdk.trigger("mem::capture-retry", { key: pending.key });
-  expect((await kv.list<any>(KV.captureInbox)).map(r => r.status)).toEqual(["retrying"]);
+  expect((await kv.list<InboxRecord>(KV.captureInbox)).map(r => r.status)).toEqual(["retrying"]);
   expect(kv.store.get(scope)?.size).toBe(5000);
   expect([...kv.store.get(scope)!.keys()].filter(id => id.startsWith("original"))).toHaveLength(4999);
 });
@@ -96,8 +97,8 @@ describe("retained turns", () => {
       const body = prefix + mid + " ".repeat(size - Buffer.byteLength(prefix + mid) - 1) + "!";
       expect(Buffer.byteLength(body)).toBe(size);
       const result = await send(String(size), "stop", body);
-      expect(result.state).toBe("completed");
-      const row = await kv.get<any>(KV.observations("s"), result.observationId);
+      expect(result).toMatchObject({ state: "completed" });
+      const row = (await kv.get<CompressedObservation>(KV.observations("s"), result.observationId!))!;
       expect(row.turnText?.bytes).toBe(size);
       expect(await readTurnText(kv as never, row)).toBe(body);
       expect(search.search(word).map(entry => entry.obsId)).toEqual([result.observationId]);
@@ -105,11 +106,14 @@ describe("retained turns", () => {
     search.clear();
     await rebuildKeywordIndex(kv as never);
     expect(search.search("centrewitness8388609")).toHaveLength(1);
-    const target = (await kv.list<any>(KV.observations("s")))[0];
+    const target = (await kv.list<CompressedObservation>(KV.observations("s")))[0];
     const scope = KV.turnText("s", target.id);
     await markCaptureEventDeleted(Object.assign(kv, {
       listKeys: async (name: string) => [...(kv.store.get(name)?.keys() ?? [])],
     }) as never, target);
+    expect((await kv.list(scope)).length).toBeGreaterThan(0);
+    await kv.delete(KV.observations("s"), target.id);
+    await clearDeletedTurnPages(kv as never, "s", target.id, target.turnText);
     expect(await kv.list(scope)).toHaveLength(0);
   }, 60000);
 
@@ -127,10 +131,10 @@ describe("retained turns", () => {
     };
     const body = " ".repeat(32763) + "한글😀 <private>secretfixture</private> recoveryfixture";
     const result = await send("partial", "prompt_submit", body);
-    expect(result.state).toBe("retrying");
+    expect(result).toMatchObject({ state: "retrying" });
     expect(await kv.list(KV.observations("s"))).toHaveLength(0);
     await sdk.trigger("mem::capture-retry", { eventId: result.eventId });
-    const [row] = await kv.list<any>(KV.observations("s"));
+    const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
     expect(await readTurnText(kv as never, row)).toBe(body.replace("<private>secretfixture</private>", "[REDACTED]"));
     const scope = KV.turnText("s", row.id);
     await kv.set(scope, "1", "bad");
@@ -159,18 +163,18 @@ function retained() {
   const s = setup();
   const post = (data: object, sessionId = "s") => s.sdk.trigger("mem::capture", {
     payload: { project: "p", sessionId, cwd: "/p", hookType: "prompt_submit", timestamp: new Date().toISOString(), data },
-  }) as Promise<any>;
+  }) as Promise<CaptureResult>;
   return { ...s, post };
 }
 
 it("R1-1 retains userPrompt and makes a valid UTF-16 preview", async () => {
   const { kv, post } = retained();
   const userPrompt = "a".repeat(1999) + "😀" + "b".repeat(4000) + "😀" + "c".repeat(1998);
-  expect((await post({ userPrompt, turn_id: "u" })).state).toBe("completed");
-  const [row] = await kv.list<any>(KV.observations("s"));
+  expect(await post({ userPrompt, turn_id: "u" })).toMatchObject({ state: "completed" });
+  const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
   expect(await readTurnText(kv as never, row)).toBe(userPrompt);
-  expect(row.source.userPrompt.length).toBeLessThanOrEqual(4000);
-  expect(row.source.userPrompt).not.toMatch(/[\ud800-\udfff]/u);
+  expect(row.source?.userPrompt?.length).toBeLessThanOrEqual(4000);
+  expect(row.source?.userPrompt).not.toMatch(/[\ud800-\udfff]/u);
 });
 
 it("R1-4 rejects unbound Codex input without blocking legacy prompts", async () => {
@@ -179,7 +183,7 @@ it("R1-4 rejects unbound Codex input without blocking legacy prompts", async () 
     expect((await post({ ...attrs, prompt: "missing" })).status).toBe("rejected");
   }
   expect(await kv.list(KV.observations("s"))).toHaveLength(0);
-  expect((await post({ prompt: "legacy" })).state).toBe("completed");
+  expect(await post({ prompt: "legacy" })).toMatchObject({ state: "completed" });
 });
 
 it("R1-5 reports 413 on a retained input overflow", () => {
@@ -197,7 +201,7 @@ it("R1-5 drains a large offline record and retains its sent copy", async () => {
     expect(appendSpool(url, event, body, "unreachable", {dir}).spooled).toBe(true);
     let text = "";
     const result = await drainSpool(url, async r => {
-      text = (r.body.data as any).last_assistant_message;
+      text = (r.body.data as typeof body.data).last_assistant_message;
       return "delivered";
     }, {dir});
     expect(result.delivered).toBe(1);
@@ -214,17 +218,18 @@ it.each(["chunk", "row"])("R1-6 rolls back a failed %s write", async kind => {
     return set(scope,key,value);
   };
   const result = await send("t","stop","a".repeat(33000));
-  expect(result.state).toBe("retrying");
-  expect(await kv.list(KV.turnText("s",result.observationId))).toHaveLength(0);
+  expect(result).toMatchObject({ state: "retrying" });
+  expect(await kv.list(KV.turnText("s", result.observationId!))).toHaveLength(0);
 });
 
 it("R1-6 removes old tail pages and deletes an unkeyed imported observation", async () => {
   const { kv } = retained();
-  const row:any = { id:"legacy", sessionId:"s" };
+  const row: Pick<CompressedObservation, "id" | "sessionId" | "turnText"> = { id: "legacy", sessionId: "s" };
   await writeTurnText(kv as never,row,"a".repeat(66000));
   await writeTurnText(kv as never,row,"short");
   expect.soft(await kv.list(KV.turnText("s",row.id))).toHaveLength(1);
   await markCaptureEventDeleted(kv as never,row);
+  await clearDeletedTurnPages(kv as never, row.sessionId, row.id, row.turnText);
   expect(await kv.list(KV.turnText("s",row.id))).toHaveLength(0);
 });
 
@@ -232,7 +237,7 @@ it("R1-7 refuses a wrong session cap before eviction", async () => {
   const { kv, sdk, send } = setup();
   registerObserveFunction(sdk as never,kv as never,undefined,500);
   for(let i=0;i<500;i++) await kv.set(KV.observations("s"),"old"+i,{id:"old"+i, timestamp:"2020-01-01"});
-  expect((await send("unsafe")).state).toBe("retrying");
+  expect(await send("unsafe")).toMatchObject({ state: "retrying" });
   expect([...kv.store.get(KV.observations("s"))!.keys()].every(id=>id.startsWith("old"))).toBe(true);
 });
 
@@ -246,7 +251,7 @@ it("R1-7 distinct turns survive backfill text dedup", async () => {
 it("R1-8 rejects a damaged duplicate", async () => {
   const { kv, send } = retained();
   const { observationId } = await send("a");
-  await kv.delete(KV.turnText("s", observationId), "0");
+  await kv.delete(KV.turnText("s", observationId!), "0");
   expect((await send("a")).status).toBe("rejected");
 });
 
@@ -254,8 +259,8 @@ it("R1-8 isolates corrupt pages from later sessions during retry", async () => {
   const { kv, post } = retained();
   for (const id of ["a","b"]) await post({ turn_id:id, prompt:"text "+id },"bad");
   const ok = await post({ turn_id:"c", prompt:"recovered" },"good");
-  for (const row of await kv.list<any>(KV.observations("bad"))) await kv.delete(KV.turnText("bad",row.id),"0");
-  const scope = KV.turnText("good", ok.observationId);
+  for (const row of await kv.list<CompressedObservation>(KV.observations("bad"))) await kv.delete(KV.turnText("bad", row.id), "0");
+  const scope = KV.turnText("good", ok.observationId!);
   const page = await kv.get(scope, "0");
   await kv.delete(scope, "0");
   vi.useFakeTimers();
@@ -263,7 +268,135 @@ it("R1-8 isolates corrupt pages from later sessions during retry", async () => {
     await rebuildKeywordIndex(kv as never);
     await kv.set(scope, "0", page);
     await vi.advanceTimersByTimeAsync(31000);
-    expect(getSearchIndex().has(ok.observationId)).toBe(true);
+    expect(getSearchIndex().has(ok.observationId!)).toBe(true);
     expect(getKeywordRetryStatus().failedSessions).toBe(1);
   } finally { stopKeywordRebuildRetry(); vi.useRealTimers(); }
+});
+
+import { VERSION } from "../src/version.js";
+import { createImporter } from "../src/functions/export-import.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
+import { indexRecords } from "../src/functions/search.js";
+import type { CompressedObservation, ExportData } from "../src/types.js";
+import type { InboxRecord, CaptureResult } from "../src/functions/capture.js";
+
+it.each(["incoming", "live"])("refuses %s retained pages before replace or checkOnly writes", async source => {
+  const { kv, send } = retained();
+  await kv.set(KV.sessions, "s", { id: "s", project: "p" });
+  const id = (await send("safe")).observationId!;
+  const row = await kv.get<CompressedObservation>(KV.observations("s"), id);
+  const archive: ExportData = { version: VERSION, exportedAt: new Date().toISOString(), sessions: [], memories: [], summaries: [], observations: source === "live" ? {} : { s: [row!] } };
+  if (source === "incoming") await kv.delete(KV.observations("s"), id);
+  const set = vi.spyOn(kv, "set");
+  const del = vi.spyOn(kv, "delete");
+  for (const checkOnly of [true, false]) {
+    const result = await createImporter(kv as never, { checkOnly })({ exportData: archive, strategy: "replace" });
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/retained/i) });
+  }
+  expect(set).not.toHaveBeenCalled();
+  expect(del).not.toHaveBeenCalled();
+  expect(await readTurnText(kv as never, row!)).toBe("same sentence");
+});
+
+it("keeps the inbox below the transport limit across all readers", async () => {
+  const { kv, sdk } = retained();
+  const controller = registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+  const text = "a".repeat(14 * 1024 * 1024);
+  for (let n = 0; n < 5; n++) {
+    const key = "k" + n;
+    await kv.set(KV.captureInbox, key, {
+      key, status: "pending", payload: { data: { prompt: text } }, eventId: key,
+      sessionId: key, project: "p", attempts: 0, acceptedAt: "2026-01-01", updatedAt: "2026-01-01"
+    });
+  }
+  const list = kv.list;
+  kv.list = async <T>(scope: string) => {
+    const rows = await list<T>(scope);
+    if (scope === KV.captureInbox && rows.length * text.length > 64 * 1024 * 1024) throw new Error("frame too large");
+    return rows;
+  };
+  sdk.fns.set("mem::observe", async () => ({ code: "session_capacity" }));
+  expect((await controller.sweep()).processed).toBe(5);
+  expect((await controller.status()).inbox?.retrying).toBe(5);
+  const listing = await sdk.trigger("mem::capture-list", {});
+  expect(listing).toMatchObject({ total: 5 });
+  expect(Buffer.byteLength(JSON.stringify(listing))).toBeLessThan(8192);
+  expect(await sdk.trigger("mem::capture-retry", { all: true })).toMatchObject({ waiting: 5 });
+  await controller.prune();
+  expect((await controller.status()).inbox?.retrying).toBe(5);
+}, 30000);
+
+it("keeps capacity retries from blocking a different session", async () => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "1");
+  const { sdk, post } = retained();
+  sdk.fns.set("mem::observe", vi.fn().mockResolvedValueOnce({ code: "session_capacity" }).mockResolvedValue({ observationId: "other" }));
+  expect(await post({ turn_id: "a", prompt: "first" })).toMatchObject({ state: "retrying" });
+  expect(await post({ turn_id: "b", prompt: "other" }, "other")).toMatchObject({ state: "completed" });
+});
+
+it("retains pages on a failed delete and clears orphan pages on repeat forget", async () => {
+  const { sdk, kv, send } = retained();
+  registerRememberFunction(sdk as never, kv as never);
+  const id = (await send("forget")).observationId!;
+  const scope = KV.observations("s");
+  const row = await kv.get<CompressedObservation>(scope, id);
+  const del = kv.delete;
+  kv.delete = async (s, k) => { if (s === scope) throw new Error("failed"); return del(s, k); };
+  const forget = () => sdk.trigger("mem::forget", { sessionId: "s", observationIds: [id] });
+  await forget();
+  expect(await readTurnText(kv as never, row!)).toBe("same sentence");
+  await del(scope, id);
+  await forget();
+  expect(await kv.list(KV.turnText("s", id))).toHaveLength(0);
+});
+
+it.each([false, true])("retains an 800 KiB claim in 1 MiB, migrating=%s", async migrating => {
+  retained();
+  vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "1048576");
+  const dir = mkdtempSync(join(tmpdir(), "claim-"));
+  const url = "http://127.0.0.1:31311";
+  try {
+    expect(appendSpool(url, "evc_1234567890", { data: { turn_id: "t", prompt: "a".repeat(800 * 1024) } }, "unreachable", { dir }).spooled).toBe(true);
+    const send = vi.fn(async () => ({ outcome: "delivered" as const, mark: { bootId: "1234567890abcdef", durableAfterMs: 60000 } }));
+    const result = await drainSpool(url, send, { dir, recovery: { url, dir }, replayRetained: migrating });
+    expect(result.delivered).toBe(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await drainSpool(url, send, { dir })).delivered).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it("does not replace a full index with the preview without KV", async () => {
+  const { kv, send } = retained();
+  const id = (await send("idx", "stop", "a ".repeat(4000) + "hiddenfixture" + " b".repeat(4000))).observationId!;
+  const row = (await kv.get<CompressedObservation>(KV.observations("s"), id))!;
+  const idx = getSearchIndex();
+  expect(idx.search("hiddenfixture")).toHaveLength(1);
+  await indexRecords([row], []);
+  expect(idx.search("hiddenfixture")).toHaveLength(1);
+});
+
+it("keeps a concurrent plain update during retained rebuild", async () => {
+  const { kv, send } = retained();
+  await kv.set(KV.sessions, "s", { id: "s", project: "p" });
+  const id = (await send("idx")).observationId!;
+  const row = (await kv.get<CompressedObservation>(KV.observations("s"), id))!;
+  const plain = { ...row, id: "plain", turnText: undefined, title: "oldfixture", narrative: "oldfixture" };
+  await kv.set(KV.observations("s"), plain.id, plain);
+  const idx = getSearchIndex();
+  const get = kv.get;
+  kv.get = async <T>(s: string, k: string) => {
+    if (s === KV.turnText("s", id)) idx.add({ ...plain, title: "newfixture", narrative: "newfixture" });
+    return get<T>(s, k);
+  };
+  await rebuildKeywordIndex(kv as never);
+  expect(idx.search("newfixture").map(h => h.obsId)).toContain("plain");
+});
+
+it("keeps the first live final on a conflicting retry", async () => {
+  const { send, kv } = retained();
+  const first = await send("same", "stop", "first final");
+  const next = await send("same", "stop", "other final");
+  expect(next).toMatchObject({ status: "duplicate", observationId: first.observationId });
+  const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
+  expect(await readTurnText(kv as never, row)).toBe("first final");
 });

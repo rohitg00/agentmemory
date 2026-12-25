@@ -59,10 +59,7 @@ async function main() {
   if (enabled && internalCodexHost(data)) return;
   const reply = data.last_assistant_message;
   if ((!enabled || !codexHost(data) || bound) && typeof reply === "string" && reply.trim()) {
-    const large = bound && Buffer.byteLength(reply) > 256 * 1024;
-    const capture = large
-      ? setTimeout(() => process.exit(0), 35000).unref()
-      : setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
+    const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
     const retain = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT");
     const bounded = retain ? { text: stripPrivateData(reply), bytes: undefined } : boundReply(reply);
     const body = {
@@ -77,7 +74,7 @@ async function main() {
         ...(bounded.bytes === undefined ? {} : { last_assistant_message_bytes: bounded.bytes }),
       },
     };
-    await captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, {}), large ? 25000 : OBSERVE_TIMEOUT_MS).catch(() => {});
+    await captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
     clearTimeout(capture);
   }
 

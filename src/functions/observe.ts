@@ -12,7 +12,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { clearTurnPages, isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
+import { clearTurnPages, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -57,6 +57,7 @@ async function evictForSessionCap(
     try {
       await markCaptureEventDeleted(kv, victim);
       await kv.delete(KV.observations(sessionId), victim.id);
+      await clearDeletedTurnPages(kv, sessionId, victim.id, victim.turnText);
     } catch (err) {
       logger.warn("Session cap eviction delete failed", {
         sessionId,

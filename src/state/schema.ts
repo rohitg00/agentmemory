@@ -73,6 +73,7 @@ export const KV = {
   projectSessionsIndex: "mem:idx:project-sessions",
   obsSessionIndex: (shard: number) => `mem:idx:obs:${shard}`,
   captureInbox: "mem:capture:inbox",
+  captureRecoveryInbox: "mem:capture:recovery-inbox",
   captureEvents: (shard: string) => `mem:capture:events:${shard}`,
   capturePrompts: "mem:capture:prompts",
 } as const;

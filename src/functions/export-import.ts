@@ -2,7 +2,7 @@ import { pinGraphState } from "../state/graph-generation.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
   Session,
   CompressedObservation,
@@ -348,9 +348,21 @@ function findUnsaved(
   return null;
 }
 
-// Snapshot restore calls this directly, because its archives can be larger than
-// one engine message. The record ceilings guard against outside payloads, so they
-// do not apply to a snapshot: a store that could be saved must be restorable.
+export async function retainedRestoreBlocked(
+  kv: StateKV, observations: ExportData["observations"] | undefined, replace: boolean,
+): Promise<boolean> {
+  if (Object.values(observations ?? {}).some(rows => rows.some(row => row.turnText))) return true;
+  if (replace) {
+    for (const session of await kv.list<Session>(KV.sessions)) {
+      const rows = await collectAll<CompressedObservation>(kv, KV.observations(session.id));
+      if (rows.some(row => row.turnText)) return true;
+    }
+  }
+  return false;
+}
+
+// Snapshot restore calls this directly because archives can exceed one engine message.
+// The record ceilings guard outside payloads and do not apply to snapshots.
 // `checkOnly` stops after the validation, before anything is written. With `undo`,
 // the state saved just before, a replace deletes nothing that it does not hold. It
 // adds the memories and observations that it deletes to `removed`.
@@ -517,6 +529,9 @@ export function createImporter(
           error: `Too many access logs (max ${MAX_ACCESS_LOGS})`,
         };
       }
+      if (await retainedRestoreBlocked(kv, importData.observations, !!snapshot?.checkOnly && strategy === "replace")) {
+        return { success: false, error: "Cannot restore retained turn text without its pages." };
+      }
       if (snapshot?.checkOnly) {
         for (const rows of Object.values(importData.observations)) {
           const planned = budgetImportedObservationSources(withOrigin(rows), [], strategy);
@@ -616,6 +631,9 @@ export function createImporter(
               obs: await collectAll<CompressedObservation>(kv, KV.observations(session.id)),
             })))));
           }
+          if (obsBySession.some(({ obs }) => obs.some(row => row.turnText))) {
+            return { success: false as const, error: "Cannot replace retained turn text." };
+          }
           const memories = await collectAll<Memory>(kv, KV.memories);
           const summaries = await collectAll<SessionSummary>(kv, KV.summaries);
           const actions = await kv.list<Action>(KV.actions);
@@ -658,6 +676,7 @@ export function createImporter(
           await runChunked(obsDeletes, async (d) => {
             await markCaptureEventDeleted(kv, { id: d.obsId, sessionId: d.sessionId, captureKey: d.captureKey, turnText: d.turnText });
             await kv.delete(KV.observations(d.sessionId), d.obsId);
+            await clearDeletedTurnPages(kv, d.sessionId, d.obsId, d.turnText);
             await unindexObservationSession(kv, d.obsId).catch(() => {});
             getSearchIndex().remove(d.obsId);
             vectorIndexRemove(d.obsId);
@@ -938,7 +957,7 @@ export function createImporter(
             for (const [memory, revision] of indexMems) {
               if (revision.isCurrent()) current.push(memory);
             }
-            await indexRecords(indexObs, current);
+            await indexRecords(indexObs, current, kv);
           } catch (err) {
             logger.warn("Import indexing failed; restart rebuild will recover", {
               error: err instanceof Error ? err.message : String(err),

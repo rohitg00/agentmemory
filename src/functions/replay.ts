@@ -502,7 +502,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         // BM25 + vector in one path so jsonl-imported observations are
         // reachable by semantic search, not just keyword.
         try {
-          await indexRecords(compressed, []);
+          await indexRecords(compressed, [], kv);
         } catch (err) {
           logger.warn("Import indexing failed; restart rebuild will recover", {
             error: err instanceof Error ? err.message : String(err),

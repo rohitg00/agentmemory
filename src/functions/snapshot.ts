@@ -24,7 +24,7 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
-import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
+import { createImporter, EXPORT_COLLECTIONS, retainedRestoreBlocked } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
@@ -271,7 +271,7 @@ export function registerSnapshotFunction(
   let restoring = false;
 
   const createSnapshot =
-    async (data?: { message?: string }) => {
+    async (data?: { message?: string }, forUndo = false) => {
       if (snapshotInFlight) {
         return { success: true, message: SNAPSHOT_BUSY };
       }
@@ -279,7 +279,6 @@ export function registerSnapshotFunction(
 
       try {
         const kv = await pinGraphState(state);
-        await ensureGitRepo(snapshotDir);
         const ts = new Date().toISOString();
 
         const progress = await readKeyedScopes(kv, PROGRESS_SCOPES);
@@ -292,6 +291,9 @@ export function registerSnapshotFunction(
         const observations: Record<string, CompressedObservation[]> = {};
         for (const session of sessions) {
           const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
+          if (forUndo && obs.some(row => row.turnText)) {
+            return { success: false, error: "Cannot replace retained turn text without its pages." };
+          }
           if (obs.length > 0) {
             observations[session.id] = obs;
           }
@@ -325,6 +327,7 @@ export function registerSnapshotFunction(
         } as SnapshotArchive;
         archive.counts = archiveCounts(archive);
 
+        await ensureGitRepo(snapshotDir);
         writeFileSync(
           join(snapshotDir, "state.json"),
           JSON.stringify(archive, null, 2),
@@ -460,6 +463,9 @@ export function registerSnapshotFunction(
       // The restore is already exclusive while Git reads the target archive.
       const kv = await pinGraphState(state);
       const archive = await readArchive(commitHash);
+      if (await retainedRestoreBlocked(kv, archive.observations, false)) {
+        return { success: false, error: "Cannot replace retained turn text without its pages." };
+      }
       const refusal = replaceRefusal(archive);
       if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
       const counts = archiveCounts(archive);
@@ -475,7 +481,7 @@ export function registerSnapshotFunction(
           };
         }
       }
-      const saved = await createSnapshot({ message: `Before restoring ${commitHash}` });
+      const saved = await createSnapshot({ message: `Before restoring ${commitHash}` }, true);
       if (!saved.success || saved.message === SNAPSHOT_BUSY) {
         return { success: false, error: `The current state could not be saved first, so nothing was changed: ${("error" in saved && saved.error) || saved.message}` };
       }
@@ -523,6 +529,9 @@ export function registerSnapshotFunction(
         if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
+        if (await retainedRestoreBlocked(kv, archive.observations, false)) {
+          return { success: false, error: "Cannot restore retained turn text without its pages." };
+        }
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
@@ -597,6 +606,7 @@ export function registerSnapshotFunction(
             await indexRecords(
               observations.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
               memories.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
+              kv,
             );
           } catch (err) {
             indexError = err;

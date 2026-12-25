@@ -143,7 +143,8 @@ it("does not let an unguarded retry finish a historical write after interruption
     if (id === "mem::capture-retry") throw new Error("interrupted");
     return sdk.trigger(id, payload);
   } })).rejects.toThrow("interrupted");
-  const [queued] = await kv.list<any>(KV.captureInbox);
+  expect(await kv.list(KV.captureInbox)).toHaveLength(0);
+  const [queued] = await kv.list<import("../src/functions/capture.js").InboxRecord>(KV.captureRecoveryInbox);
   queued.nextAttemptAt = new Date(0).toISOString();
   await controller.sweep();
   await sdk.trigger("mem::capture-retry", { all: true });
@@ -177,4 +178,29 @@ it("R1-3 accepts whitespace variations but rejects distinct finals", async () =>
   expect((await reconcileTurns(o)).candidates).toBe(2);
   appendFileSync(o.path,line("event_msg",{type:"task_complete",turn_id:"a",last_agent_message:"different"}));
   await expect(reconcileTurns(o)).rejects.toThrow(/Conflicting/);
+});
+
+it.skipIf(!zlib.zstdCompressSync)("bounds all frames and rejects trailing junk", async () => {
+  const o = { ...options(), path: options().path + ".zst" };
+  const frame = zlib.zstdCompressSync(log);
+  for (const tail of [Buffer.from("junk"), zlib.zstdCompressSync(" ".repeat(32 * 1024 * 1024))]) {
+    writeFileSync(o.path, Buffer.concat([frame, tail]));
+    await expect(reconcileTurns(o)).rejects.toThrow();
+  }
+});
+
+it("uses only filtered text in guarded recovery", async () => {
+  writeFileSync(options().path, log.replace("same question", "Use password=canary"));
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV();
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
+  registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+  const seen: unknown[] = [];
+  await reconcileTurns({ ...options(), dryRun: false }, {
+    withExclusionGuard: async (_, work) => work(),
+    save: async () => { },
+    invoke: async (id, payload) => { seen.push(payload); return sdk.trigger(id, payload); },
+  });
+  expect(JSON.stringify(seen)).toContain("Use [REDACTED_SECRET]");
+  expect(JSON.stringify(seen)).not.toContain("canary");
 });

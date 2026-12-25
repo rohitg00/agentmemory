@@ -845,9 +845,10 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 		}) + "\n";
 		return withLock(paths.lock, (locked) => {
 			if (!locked || replacement && !replacement.valid()) return "failed";
-			const available = Math.min(policy.maxRecordBytes, policy.maxBytes - heldBytes(paths));
-			const limit = Math.max(available, replacement?.bytes ?? 0);
-			const line = Buffer.byteLength(full) <= available ? full : copy.compact;
+			const available = policy.maxBytes - heldBytes(paths);
+			const credit = replacement?.bytes ?? 0;
+			const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
+			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
 			if (Buffer.byteLength(line) > limit) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
@@ -1066,7 +1067,7 @@ async function drainSpool(url, send, options = {}) {
 			let outcome;
 			try {
 				const replacement = {
-					bytes: sameFile ? Math.min(bytes, MAX_RECORD_BYTES) : 0,
+					bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
 					valid: () => ownsDrain() && valid()
 				};
 				let limit = policy.maxRecordBytes;
@@ -1238,15 +1239,17 @@ function withEventId(body, host, content, options = {}) {
 		eventId: deriveEventId(body.hookType, body.sessionId, source, content ?? body.data)
 	};
 }
-async function post(body, timeoutMs) {
+function largeTurn(body, encoded) {
+	return Boolean(body.data?.turn_id) && Buffer.byteLength(encoded) > 256 * 1024;
+}
+async function post(body, timeoutMs, encoded = JSON.stringify(body)) {
 	if (transportBlocked()) throw new Error("insecure transport");
-	const encoded = JSON.stringify(body);
 	const res = await fetch(`${REST_URL}/agentmemory/observe`, {
 		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		body: encoded,
-		signal: AbortSignal.timeout(body.data?.turn_id && Buffer.byteLength(encoded) > 256 * 1024 ? Math.max(timeoutMs, 25e3) : timeoutMs)
+		signal: AbortSignal.timeout(isDrainChild() && largeTurn(body, encoded) ? 25e3 : timeoutMs)
 	});
 	const text = await res.text().catch(() => "");
 	if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
@@ -1306,10 +1309,16 @@ async function captureObservation(body, timeoutMs) {
 		if (eventId.startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn was not delivered or spooled.\n");
 		return "dropped";
 	};
+	const encoded = JSON.stringify(payload);
+	if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
+		const queued = queue("large-turn");
+		if (queued === "spooled") startDrainChild();
+		return queued;
+	}
 	const deadline = Date.now() + timeoutMs;
 	let result;
 	try {
-		result = await post(payload, timeoutMs);
+		result = await post(payload, timeoutMs, encoded);
 	} catch (err) {
 		const name = err instanceof Error ? err.name : "";
 		return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");
