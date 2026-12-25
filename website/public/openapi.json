@@ -5623,7 +5623,7 @@
       "post": {
         "operationId": "postLeasesRelease",
         "summary": "POST /agentmemory/leases/release",
-        "description": "POST /agentmemory/leases/release. Handled by the iii function `api::lease-release`, which calls `mem::lease-release`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/leases/release. Handled by the iii function `api::lease-release`, which calls `mem::lease-release`. Requires the bearer secret.",
         "tags": [
           "leases"
         ],
@@ -5636,7 +5636,13 @@
                 "properties": {
                   "actionId": {},
                   "agentId": {},
-                  "result": {}
+                  "leaseId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "result": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "actionId",

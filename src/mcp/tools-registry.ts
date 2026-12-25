@@ -623,6 +623,10 @@ export const V050_TOOLS: McpToolDef[] = [
           type: "string",
           description: "Result when releasing (marks action done)",
         },
+        leaseId: {
+          type: "string",
+          description: "ID returned by acquire; use when releasing or retrying a release",
+        },
         ttlMs: {
           type: "number",
           description: "Lease duration in ms (default 10min, max 1hr)",

@@ -1,9 +1,9 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV, generateId } from "../state/schema.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
-import type { Action, ActionEdge } from "../types.js";
+import type { Action, ActionEdge, Checkpoint, Sentinel } from "../types.js";
 import { recordAudit } from "./audit.js";
 
 export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
@@ -82,18 +82,20 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
           action.status = "blocked";
         }
 
-        await kv.set(KV.actions, action.id, action);
-        await recordAudit(kv, "action_create", "mem::action-create", [action.id], {
-          actor: data.createdBy || "unknown",
-          action,
-          edges: pendingEdges,
+        return withKeyedLock(`mem:action:${action.id}`, async () => {
+          await kv.set(KV.actions, action.id, action);
+          await recordAudit(kv, "action_create", "mem::action-create", [action.id], {
+            actor: data.createdBy || "unknown",
+            action,
+            edges: pendingEdges,
+          });
+
+          for (const edge of pendingEdges) {
+            await kv.set(KV.actionEdges, edge.id, edge);
+          }
+
+          return { success: true, action, edges: pendingEdges };
         });
-
-        for (const edge of pendingEdges) {
-          await kv.set(KV.actionEdges, edge.id, edge);
-        }
-
-        return { success: true, action, edges: pendingEdges };
       });
     },
   );
@@ -113,7 +115,8 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "actionId is required" };
       }
 
-      return withKeyedLock(`mem:action:${data.actionId}`, async () => {
+      const lock = `mem:action:${data.actionId}`;
+      return withKeyedLock(lock, async () => {
         const action = await kv.get<Action>(KV.actions, data.actionId);
         if (!action) {
           return { success: false, error: "action not found" };
@@ -139,7 +142,7 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
         });
 
         if (data.status === "done") {
-          await propagateCompletion(kv, action.id);
+          afterKeyedLock(lock, () => propagateCompletion(kv, action.id, "mem::action-update"));
         }
 
         return { success: true, action };
@@ -193,7 +196,9 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
         metadata: data.metadata,
       };
 
-      await kv.set(KV.actionEdges, edge.id, edge);
+      await withKeyedLock(`mem:action:${edge.sourceActionId}`, () =>
+        kv.set(KV.actionEdges, edge.id, edge),
+      );
       await recordAudit(kv, "action_create", "mem::action-edge-create", [edge.id], {
         actor: "unknown",
         edge,
@@ -269,38 +274,106 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
   );
 }
 
-async function propagateCompletion(
+export async function propagateCompletion(
   kv: StateKV,
   completedActionId: string,
+  functionId: string,
 ): Promise<void> {
   const allEdges = await kv.list<ActionEdge>(KV.actionEdges);
-  const unlockEdges = allEdges.filter(
-    (e) =>
-      e.targetActionId === completedActionId &&
-      (e.type === "requires" || e.type === "unlocks"),
-  );
+  const candidateIds = new Set(allEdges
+    .filter((e) => e.targetActionId === completedActionId &&
+      (e.type === "requires" || e.type === "unlocks" || e.type === "gated_by"))
+    .map((e) => e.sourceActionId));
 
-  const allActions = await kv.list<Action>(KV.actions);
-  const actionMap = new Map(allActions.map((a) => [a.id, a]));
-
-  for (const edge of unlockEdges) {
-    const candidateId = edge.sourceActionId;
-    await withKeyedLock(`mem:action:${candidateId}`, async () => {
-      const action = await kv.get<Action>(KV.actions, candidateId);
-      if (action && action.status === "blocked") {
-        const deps = allEdges.filter(
-          (e) => e.sourceActionId === action.id && e.type === "requires",
-        );
-        const allDone = deps.every((d) => {
-          const target = actionMap.get(d.targetActionId);
-          return target && target.status === "done";
-        });
-        if (allDone) {
-          action.status = "pending";
-          action.updatedAt = new Date().toISOString();
-          await kv.set(KV.actions, action.id, action);
-        }
-      }
-    });
+  for (const candidateId of candidateIds) {
+    await unblockAction(kv, candidateId, functionId, { completedActionId }, completedActionId);
   }
+}
+
+export async function withReadinessLock<T>(
+  kv: StateKV,
+  actionId: string,
+  run: (edges: ActionEdge[]) => Promise<T>,
+  completedActionId?: string,
+): Promise<T> {
+  const readEdges = async () => (await kv.list<ActionEdge>(KV.actionEdges)).filter(
+    (edge) => edge.sourceActionId === actionId &&
+      (edge.type === "requires" || edge.type === "gated_by"),
+  );
+  const retry = Symbol();
+  let edges = await readEdges();
+  for (;;) {
+    const ids = new Set([actionId, ...edges.map((edge) => edge.targetActionId)]);
+    if (completedActionId) ids.add(completedActionId);
+    const result = await withKeyedLocks([...ids].map((id) => `mem:action:${id}`), async () => {
+      edges = await readEdges();
+      if (edges.some((edge) => !ids.has(edge.targetActionId))) return retry;
+      return run(edges);
+    });
+    if (result !== retry) return result;
+  }
+}
+
+export function actionRequirementMet(
+  edge: ActionEdge,
+  action?: Action | null,
+  checkpoint?: Checkpoint | null,
+  sentinel?: Sentinel | null,
+): boolean {
+  if (edge.type === "gated_by") {
+    if (checkpoint) return checkpoint.status === "passed";
+    if (sentinel) return sentinel.status === "triggered";
+  }
+  return action?.status === "done";
+}
+
+export async function actionRequirementsMet(kv: StateKV, edges: ActionEdge[]): Promise<boolean> {
+  for (const edge of edges) {
+    const id = edge.targetActionId;
+    if (edge.type === "gated_by") {
+      const checkpoint = await kv.get<Checkpoint>(KV.checkpoints, id);
+      const sentinel = checkpoint ? null : await kv.get<Sentinel>(KV.sentinels, id);
+      if (checkpoint || sentinel) {
+        if (!actionRequirementMet(edge, null, checkpoint, sentinel)) return false;
+        continue;
+      }
+    }
+    const prerequisite = await kv.get<Action>(KV.actions, id);
+    if (!actionRequirementMet(edge, prerequisite)) return false;
+  }
+  return true;
+}
+
+export function unblockAction(
+  kv: StateKV,
+  actionId: string,
+  functionId: string,
+  details: Record<string, unknown>,
+  completedActionId?: string,
+): Promise<boolean> {
+  return withReadinessLock(kv, actionId, async (edges) => {
+    const action = await kv.get<Action>(KV.actions, actionId);
+    if (action?.status !== "blocked") return false;
+    if (completedActionId) {
+      const completed = await kv.get<Action>(KV.actions, completedActionId);
+      if (completed?.status !== "done") return false;
+    }
+    if (!(await actionRequirementsMet(kv, edges))) return false;
+
+    await kv.set<Action>(KV.actions, action.id, {
+      ...action, status: "pending", updatedAt: new Date().toISOString(),
+    });
+    try {
+      await recordAudit(kv, "action_update", functionId, [action.id], {
+        action: "unblock",
+        previousStatus: "blocked",
+        newStatus: "pending",
+        ...details,
+      });
+    } catch (error) {
+      await kv.set(KV.actions, action.id, action);
+      throw error;
+    }
+    return true;
+  }, completedActionId);
 }

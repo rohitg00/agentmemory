@@ -352,6 +352,35 @@ describe("Frontier Functions", () => {
   });
 
   describe("mem::next", () => {
+    it.each(["sentinel", "action"])("skips a higher-priority action with an unmet %s gate", async (kind) => {
+      const gated = makeAction({ id: "gated", priority: 10, project: "test" });
+      const available = makeAction({ id: "available", priority: 5, project: "test" });
+      const gateId = "gate";
+      await kv.set("mem:actions", gated.id, gated);
+      await kv.set("mem:actions", available.id, available);
+      if (kind === "sentinel") {
+        await kv.set("mem:sentinels", gateId, { id: gateId, status: "watching" });
+      } else {
+        await kv.set("mem:actions", gateId, makeAction({ id: gateId, status: "active", project: "other" }));
+      }
+      await kv.set("mem:action-edges", "edge", {
+        type: "gated_by", sourceActionId: gated.id, targetActionId: gateId,
+      });
+      expect(await sdk.trigger("mem::next", { project: "test" })).toMatchObject({
+        success: true,
+        suggestion: { actionId: available.id },
+      });
+      if (kind === "sentinel") {
+        await kv.set("mem:sentinels", gateId, { id: gateId, status: "triggered" });
+      } else {
+        await kv.set("mem:actions", gateId, makeAction({ id: gateId, status: "done", project: "other" }));
+      }
+      expect(await sdk.trigger("mem::next", { project: "test" })).toMatchObject({
+        success: true,
+        suggestion: { actionId: gated.id },
+      });
+    });
+
     it("returns top suggestion when actions exist", async () => {
       const action = makeAction({
         id: "act_1",
