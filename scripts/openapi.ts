@@ -12,6 +12,7 @@ interface Field {
   used: Set<JsonType>;
   required: boolean;
   items?: Record<string, unknown>;
+  description?: string;
 }
 
 interface Analysis {
@@ -42,6 +43,12 @@ const INTEGER_PARSERS = new Set(["parseInt", "parseOptionalInt", "parseOptionalP
 const NUMBER_PARSERS = new Set(["Number", "parseFloat", "parseOptionalFiniteNumber"]);
 const NONBLANK_PARSERS = new Set(["asNonEmptyString"]);
 const NONBLANK_ARRAY_PARSERS = new Set(["parseExcludeObservationIds"]);
+const FIELD_DESCRIPTIONS = new Map<string, string>([
+  [
+    "parseCreatedBefore",
+    "Exclusive ISO 8601 upper bound (matches records created strictly before this instant). Accepts YYYY-MM-DD or date and HH:MM[:SS[.fraction]] separated by T, t, or space, with optional timezone Z, z, ±HH:MM, ±HHMM, or space-separated HH:MM/HHMM (interpreted as +); leading/trailing whitespace is trimmed, invalid calendar dates are rejected, and zone-less values default to UTC.",
+  ],
+]);
 const AUTH_CHECKS = new Set(["checkAuth"]);
 const MAX_DEPTH = 4;
 
@@ -167,12 +174,14 @@ function addField(
   types: JsonType[] = [],
   guarded = false,
   items?: Record<string, unknown>,
+  description?: string,
 ): Field | undefined {
   if (!name || name === "length") return undefined;
   const fields = analysis[role === "either" ? analysis.fallback : role];
   const field = fields.get(name) ?? { guarded: new Set<JsonType>(), used: new Set<JsonType>(), required: false };
   for (const type of types) (guarded ? field.guarded : field.used).add(type);
   if (items) field.items = items;
+  if (description) field.description = description;
   fields.set(name, field);
   return field;
 }
@@ -242,16 +251,23 @@ function inferType(index: SourceIndex, access: ts.Node, role: Role): JsonType[] 
   return [];
 }
 
-function inferItems(access: ts.Node): Record<string, unknown> | undefined {
+function parserCallName(access: ts.Node): string {
   let node: ts.Node = access;
   while (ts.isParenthesizedExpression(node.parent) || ts.isNonNullExpression(node.parent) || ts.isAsExpression(node.parent)) node = node.parent;
   const parent = node.parent;
   if (ts.isCallExpression(parent) && parent.arguments[0] === node) {
     const callee = parent.expression;
-    const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
-    if (NONBLANK_ARRAY_PARSERS.has(name)) return { type: "string", pattern: "\\S" };
+    return ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
   }
-  return undefined;
+  return "";
+}
+
+function inferItems(access: ts.Node): Record<string, unknown> | undefined {
+  return NONBLANK_ARRAY_PARSERS.has(parserCallName(access)) ? { type: "string", pattern: "\\S" } : undefined;
+}
+
+function inferDescription(access: ts.Node): string | undefined {
+  return FIELD_DESCRIPTIONS.get(parserCallName(access));
 }
 
 function orTerms(node: ts.Expression): ts.Expression[] {
@@ -340,7 +356,7 @@ function analyze(
   };
 
   const recordField = (node: ts.Node, role: Role, name: string): void => {
-    addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node), inferItems(node));
+    addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node), inferItems(node), inferDescription(node));
   };
 
   const missingField = (term: ts.Expression): { role: Role; name: string; schema: Record<string, unknown> } | undefined => {
@@ -633,9 +649,15 @@ function fieldTypes(field: Field): Set<JsonType> {
 
 function fieldSchema(field: Field): Record<string, unknown> {
   const types = [...fieldTypes(field)].sort();
-  if (types.length === 0) return {};
-  if (types.length === 1) return types[0] === "array" ? { type: "array", items: field.items ?? {} } : { type: types[0] };
-  return { type: types };
+  const base: Record<string, unknown> =
+    types.length === 0
+      ? {}
+      : types.length === 1
+        ? types[0] === "array"
+          ? { type: "array", items: field.items ?? {} }
+          : { type: types[0] }
+        : { type: types };
+  return field.description ? { ...base, description: field.description } : base;
 }
 
 function queryType(field: Field): JsonType {

@@ -304,6 +304,7 @@ describe("same-turn prompt_submit self-recall prevention", () => {
     const priorId = prior.body.observationId as string;
     const currentId = current.body.observationId as string;
     const read = async () => null;
+    const decisions = new Map<string, boolean>();
 
     setHybridRanker(async (_query, _limit, _layer, authorizeGraph) => {
       const priorObs: CompressedObservation = {
@@ -326,7 +327,9 @@ describe("same-turn prompt_submit self-recall prevention", () => {
       };
       const out = [];
       for (const observation of [currentObs, priorObs]) {
-        if (await authorizeGraph?.(observation, sessionId, read as never)) {
+        const allowed = Boolean(await authorizeGraph?.(observation, sessionId, read as never));
+        decisions.set(observation.id, allowed);
+        if (allowed) {
           out.push({ observation, sessionId, combinedScore: observation.id === currentId ? 2 : 1, layer: "observation" as const });
         }
       }
@@ -338,12 +341,21 @@ describe("same-turn prompt_submit self-recall prevention", () => {
       limit: 5,
       excludeObservationIds: [currentId],
     });
+    expect(Object.fromEntries(decisions)).toEqual({
+      [currentId]: false,
+      [priorId]: true,
+    });
     expect(resultIds(byId.body)).toEqual([priorId]);
 
+    decisions.clear();
     const byTime = await post("api::search", {
       query: "graph auth",
       limit: 5,
       createdBefore: "2026-12-23T10:05:00.000Z",
+    });
+    expect(Object.fromEntries(decisions)).toEqual({
+      [currentId]: false,
+      [priorId]: true,
     });
     expect(resultIds(byTime.body)).toEqual([priorId]);
   });
@@ -427,6 +439,7 @@ describe("same-turn prompt_submit self-recall prevention", () => {
 
     // 2. Graph authorization path
     const read = async () => null;
+    const decisions = new Map<string, boolean>();
     setHybridRanker(async (_query, _limit, _layer, authorizeGraph) => {
       const base: CompressedObservation = {
         id: priorId,
@@ -448,7 +461,9 @@ describe("same-turn prompt_submit self-recall prevention", () => {
       ];
       const out = [];
       for (const observation of candidates) {
-        if (await authorizeGraph?.(observation, sessionId, read as never)) {
+        const allowed = Boolean(await authorizeGraph?.(observation, sessionId, read as never));
+        decisions.set(observation.id, allowed);
+        if (allowed) {
           out.push({ observation, sessionId, combinedScore: observation.id === priorId ? 1 : 2, layer: "observation" as const });
         }
       }
@@ -461,6 +476,12 @@ describe("same-turn prompt_submit self-recall prevention", () => {
       createdBefore: "2026-12-23T10:05:00",
     });
     expect(graphRes.status_code).toBe(200);
+    expect(Object.fromEntries(decisions)).toEqual({
+      [laterId]: false,
+      [offsetBoundaryId]: false,
+      [atBoundaryId]: false,
+      [priorId]: true,
+    });
     expect(resultIds(graphRes.body)).toEqual([priorId]);
     setHybridRanker(null);
 

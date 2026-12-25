@@ -121,16 +121,28 @@ describe("time range filters", () => {
     expect(inTimeRange("2026-10-08T23:59:59Z", after, before)).toBe(false);
     expect(inTimeRange(undefined, after)).toBe(false);
     expect(inTimeRange(undefined)).toBe(true);
+    for (const nonString of [1798020300000, {}, true, null]) {
+      expect(inTimeRange(nonString as unknown as string, undefined, before)).toBe(false);
+    }
+    expect(inTimeRange(1798020300000 as unknown as string)).toBe(true);
   });
 
   it("matches parseIso UTC rules for zone-less ISO values and preserves legacy non-ISO parsing across timezones", () => {
     const cutoff = parseIso("2026-12-23T10:05:00");
+    expect(parseIso("2026-12-23t10:05:00")).toBe(cutoff);
+    expect(parseIso("2026-12-23t10:05:00z")).toBe(cutoff);
+    expect(parseIso("2026-12-23T10:05:00z")).toBe(cutoff);
     expect(inTimeRange("2026-12-23T10:05:00", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("2026-12-23t10:05:00", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("2026-12-23t10:05:00z", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("2026-12-23T10:05:00z", undefined, cutoff)).toBe(false);
     expect(inTimeRange("2026-12-23 10:05:00", undefined, cutoff)).toBe(false);
     expect(inTimeRange("2026-12-23T19:05:00+09:00", undefined, cutoff)).toBe(false);
     expect(inTimeRange("2026-12-23T10:04:59", undefined, cutoff)).toBe(true);
+    expect(inTimeRange("2026-12-23t10:04:59", undefined, cutoff)).toBe(true);
     expect(inTimeRange("2026-12-23T05:04:59-05:00", undefined, cutoff)).toBe(true);
     expect(inTimeRange("2026-02-30T10:05:00", undefined, cutoff)).toBe(false);
+    expect(inTimeRange("2026-02-30t10:05:00", undefined, cutoff)).toBe(false);
     expect(inTimeRange("Wed, 23 Dec 2026 10:04:00 GMT", undefined, cutoff)).toBe(true);
     expect(inTimeRange("Wed, 23 Dec 2026 10:05:00 GMT", undefined, cutoff)).toBe(false);
 
@@ -141,10 +153,15 @@ describe("time range filters", () => {
         console.log(JSON.stringify({
           tz: process.env.TZ,
           equalZoneless: inTimeRange("2026-12-23T10:05:00", undefined, cutoff),
+          equalLowerT: inTimeRange("2026-12-23t10:05:00", undefined, cutoff),
+          equalLowerTZ: inTimeRange("2026-12-23t10:05:00z", undefined, cutoff),
+          equalUpperTLowerZ: inTimeRange("2026-12-23T10:05:00z", undefined, cutoff),
           equalSpace: inTimeRange("2026-12-23 10:05:00", undefined, cutoff),
           equalOffset: inTimeRange("2026-12-23T15:35:00+05:30", undefined, cutoff),
           earlierZoneless: inTimeRange("2026-12-23T10:04:59.999", undefined, cutoff),
+          earlierLowerT: inTimeRange("2026-12-23t10:04:59.999", undefined, cutoff),
           laterZoneless: inTimeRange("2026-12-23T10:05:00.001", undefined, cutoff),
+          laterLowerTZ: inTimeRange("2026-12-23t10:05:00.001z", undefined, cutoff),
           legacyGmtEarlier: inTimeRange("Wed, 23 Dec 2026 10:04:59 GMT", undefined, cutoff),
           legacyGmtEqual: inTimeRange("Wed, 23 Dec 2026 10:05:00 GMT", undefined, cutoff),
         }));
@@ -157,10 +174,15 @@ describe("time range filters", () => {
       expect(JSON.parse(out)).toEqual({
         tz,
         equalZoneless: false,
+        equalLowerT: false,
+        equalLowerTZ: false,
+        equalUpperTLowerZ: false,
         equalSpace: false,
         equalOffset: false,
         earlierZoneless: true,
+        earlierLowerT: true,
         laterZoneless: false,
+        laterLowerTZ: false,
         legacyGmtEarlier: true,
         legacyGmtEqual: false,
       });
