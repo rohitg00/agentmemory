@@ -55,6 +55,8 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
+import { exportGraphSources, graphInputError } from "../state/graph-provenance.js";
+import { archiveGraphKey, collectGraphRows, projectScoped } from "../state/graph-project.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -183,6 +185,9 @@ function errorText(err: unknown): string {
 
 function graphFailureResponse(err: unknown): Response {
   const message = errorText(err);
+  if (/invalid (?:or expired )?(?:graph (?:source |posting )?|owner )cursor/i.test(message)) {
+    return { status_code: 400, body: { error: "Invalid graph source cursor" } };
+  }
   if (/mem::graph-(?:query|stats)\W+not found|function_not_found\W+mem::graph-(?:query|stats)/i.test(message)) {
     return graphDisabledResponse();
   }
@@ -2418,6 +2423,8 @@ export function registerApiTriggers(
     async (req: HttpRequest<IndexedGraphQuery>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
+      const inputError = graphInputError({ ...req.body });
+      if (inputError) return { status_code: 400, body: { error: inputError } };
       // Whitelist payload fields explicitly; AGENTS.md security rule:
       // REST endpoints never pass raw req.body through to sdk.trigger.
       const payload = {
@@ -2482,7 +2489,11 @@ export function registerApiTriggers(
       if (cursor !== undefined && typeof cursor !== "string") return { status_code: 400, body: { error: "cursor must be a string" } };
       if (limit === null || (limit !== undefined && limit > 200)) return { status_code: 400, body: { error: "limit must be an integer between 1 and 200" } };
       try {
-        const detail = await describeGraphNode(kv, id, { cursor: cursor || undefined, limit });
+        const project = req.query_params?.["project"];
+        if (Array.isArray(project) || graphInputError({ project }) || (projectScoped() && !project)) {
+          return { status_code: 400, body: { error: "Invalid or missing graph project" } };
+        }
+        const detail = await describeGraphNode(kv, id, { project, cursor: cursor || undefined, limit });
         if (!detail) return { status_code: 404, body: { error: "graph node not found", id } };
         if ("error" in detail) return { status_code: 503, body: detail };
         return { status_code: 200, body: detail };
@@ -2548,6 +2559,8 @@ export function registerApiTriggers(
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const body = (req.body ?? {}) as Record<string, unknown>;
+      const inputError = graphInputError({ project: body.project });
+      if (inputError) return { status_code: 400, body: { error: inputError } };
       const { scope, offset, limit } = body;
       if (scope !== undefined && !COMPACT_SCOPES.includes(scope as GraphCompactScope)) {
         return { status_code: 400, body: { error: "scope must be nodes, edges, history or snapshot" } };
@@ -3915,8 +3928,8 @@ export function registerApiTriggers(
         const semantic = await collectAll<import("../types.js").SemanticMemory>(kv, KV.semantic);
         const procedural = await collectAll<import("../types.js").ProceduralMemory>(kv, KV.procedural);
         const relations = await collectAll<import("../types.js").MemoryRelation>(kv, KV.relations);
-        const graphNodes = await collectAll<import("../types.js").GraphNode>(graphState, KV.graphNodes);
-        const graphEdges = await collectAll<import("../types.js").GraphEdge>(graphState, KV.graphEdges);
+        const graphNodes = await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphNode>(graphState, KV.graphNodes));
+        const graphEdges = await exportGraphSources(graphState, await collectGraphRows<import("../types.js").GraphEdge>(graphState, KV.graphEdges));
         collections.push(
           ["semantic", df(semantic, "updatedAt")],
           ["procedural", df(procedural, "updatedAt")],
@@ -3929,7 +3942,12 @@ export function registerApiTriggers(
       }
       const rowId = (row: unknown) => {
         const r = row as { id?: unknown; sourceId?: unknown; targetId?: unknown; type?: unknown };
-        if (r.id !== undefined && r.id !== null) return String(r.id);
+        if (r.id !== undefined && r.id !== null) {
+          if (projectScoped() && "sourceObservationIds" in r && ("properties" in r || "sourceNodeId" in r)) {
+            return archiveGraphKey(row as { id: string });
+          }
+          return String(r.id);
+        }
         if (r.sourceId !== undefined) return `${String(r.sourceId)}:${String(r.targetId)}:${String(r.type)}`;
         return "";
       };
@@ -3957,7 +3975,8 @@ export function registerApiTriggers(
         }
       }
       if (!paged) {
-        const full = Object.fromEntries(collections);
+        const full: Record<string, unknown> = Object.fromEntries(collections);
+        if (!project && projectScoped()) full.graphScope = "project";
         const oversized = checkPayloadFrameSize(
           full,
           "use ?limit and ?cursor to page, ?since to fetch only changes after a timestamp, or ?project to scope the export",
@@ -3970,6 +3989,7 @@ export function registerApiTriggers(
       let nextCursor: string | undefined;
       for (;;) {
         body = Object.fromEntries(collections.map(([name]) => [name, []]));
+        if (!project && projectScoped()) body.graphScope = "project";
         nextCursor = undefined;
         let remaining = limit;
         let ci = cursorPos ? cursorPos.c : 0;

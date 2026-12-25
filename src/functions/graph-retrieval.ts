@@ -287,12 +287,20 @@ export class GraphQuery {
         if (page.cursor) this.truncated();
         let owners = page.ids;
         if (paged) {
-          const extra = await querySourcePage(this.kv, { sourceKind: "observation", sourceId: id, sourceCursor: cursor }, build);
+          const extra = await querySourcePage({
+            get: async <T>(scope: string, key: string) => {
+              if (reader.remainingReads <= FINAL_EVIDENCE_READS) throw Error("Source read budget reached");
+              const row = await reader.read<T>(scope, key);
+              if (reader.exhausted) throw Error("Source read interrupted");
+              return row;
+            },
+          }, { sourceKind: "observation", sourceId: id, sourceCursor: cursor }, build, MAX_START_NODES - nodes.size);
+          this.controller.signal.throwIfAborted();
           positions[i] = extra.sourceCursor ?? null;
           partial ||= !!extra.partial;
           if (extra.partial || extra.sourceCursor) this.truncated();
           const related = extra.sourceOwners?.filter(owner => owner.kind === "node").map(owner => owner.id) ?? [];
-          owners = [...new Set([...related, ...owners])];
+          owners = cursor || extra.sourceCursor ? related : [...new Set([...related, ...owners])];
         }
         for (const nodeId of owners) {
           const node = await reader.getNode(nodeId);

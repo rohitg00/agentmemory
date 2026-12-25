@@ -1,3 +1,5 @@
+import { expandSources } from "../state/graph-provenance.js";
+import { projectGraph, projectScoped } from "../state/graph-project.js";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { getGraphGeneration, pinGraphState } from "../state/graph-generation.js";
@@ -14,7 +16,7 @@ const cascadeProgressKey = (memoryId: string) => `${CASCADE_PROGRESS_PREFIX}${cr
 export async function replayDeferredCascades(sdk: IIIClient, state: StateKV): Promise<number> {
   const kv = await pinGraphState(state);
   const status = await getGraphIndexStatus(kv).catch(() => null);
-  if (!status || status.status !== "ready" || status.pending || status.batchPending) return 0;
+  if (!projectScoped() && (!status || status.status !== "ready" || status.pending || status.batchPending)) return 0;
   const memoryIds = new Map<string, string>();
   const unnamed = new Set<string>();
   for (const key of await kv.listKeys(KV.graphControl)) {
@@ -42,12 +44,13 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
         return { success: false, error: "supersededMemoryId is required" };
       }
 
-      const kv = await pinGraphState(state);
+      let kv = await pinGraphState(state);
       const superseded = await kv.get<Memory>(KV.memories, data.supersededMemoryId);
       if (!superseded) {
         return { success: false, error: "superseded memory not found" };
       }
 
+      if (projectScoped() && superseded.project) kv = await projectGraph(kv, superseded.project);
       let flaggedNodes = 0;
       let flaggedEdges = 0;
       let flaggedMemories = 0;
@@ -102,8 +105,8 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
               } else {
                 const now = new Date().toISOString();
                 for (const { kind, id } of candidates.values()) {
-                  const changed = await mutateIndexedGraphRecord(kv, kind, id, (latest) => {
-                    if (!latest || latest.stale || !(latest.sourceObservationIds ?? []).some((sourceId) => obsIds.has(sourceId))) return undefined;
+                  const changed = await mutateIndexedGraphRecord(kv, kind, id, async (latest) => {
+                    if (!latest || latest.stale ||  !((await expandSources(kv, latest)).sourceObservationIds ?? []).some((sourceId) => obsIds.has(sourceId))) return undefined;
                     return { ...latest, stale: true, ...(kind === "node" ? { updatedAt: now } : {}) };
                   });
                   if (!changed) continue;

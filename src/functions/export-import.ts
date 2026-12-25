@@ -1,7 +1,7 @@
-import { collectGraphRows, projectScoped } from "../state/graph-project.js";
+import { archiveGraphKey, collectGraphRows, projectScoped } from "../state/graph-project.js";
 import { allSources, protectedSources, exportGraphSources } from "../state/graph-provenance.js";
 import { pinGraphState } from "../state/graph-generation.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { markCaptureEventDeleted } from "../capture/event-record.js";
@@ -222,9 +222,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const partial = collectionLimit !== undefined || selection !== undefined;
       const collections: Partial<ExportData> = {};
       for (const [field, scope] of EXPORT_COLLECTIONS) {
-        const rows = field === "graphNodes" || field === "graphEdges"
-          ? await collectGraphRows<unknown>(kv, scope) : await collectAll<unknown>(kv, scope);
-        const items = sliceCollection(field, rows);
+        const items = field === "graphNodes" || field === "graphEdges"
+          ? await collectGraphRows<unknown>(kv, scope, rows => sliceCollection(field, rows))
+          : sliceCollection(field, await collectAll<unknown>(kv, scope));
         if (field === "graphNodes" || field === "graphEdges") await exportGraphSources(kv, items);
         if (items.length === 0) continue;
         if (!budget.fits(items, field)) return refuse(field);
@@ -258,6 +258,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         memories,
         summaries,
         profiles: profiles.length > 0 ? profiles : undefined,
+        ...(projectScoped() && (collections.graphNodes || collections.graphEdges) ? { graphScope: "project" as const } : {}),
         ...collections,
       };
 
@@ -346,7 +347,7 @@ function findUnsaved(
   if (!observations.every(({ session, obs }) => holdsAll(saved.observations[session.id] ?? [], obs))) return "observations";
   // A graph row changes whenever something mentions it again, so only new ones count.
   for (const name of ["graphNodes", "graphEdges"] as const) {
-    const held = new Set(saved[name]?.map(({ id }) => id));
+    const held = new Set(saved[name]?.map(archiveGraphKey));
     if (graph[name].some((id) => !held.has(id))) return name;
   }
   return null;
@@ -488,10 +489,10 @@ export function createImporter(
         };
       }
       try {
-        if (strategy === "replace" && (projectScoped() || await protectedSources(kv) && !allSources())) {
+        if (strategy === "replace" && ((projectScoped() && (!snapshot || importData.graphScope !== "project")) || await protectedSources(kv) && !allSources())) {
           return { success: false, error: "Global replace cannot shrink protected graph provenance" };
         }
-        validateGraphRecords(importData.graphNodes ?? [], importData.graphEdges ?? []);
+        await validateGraphImport(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], importData.graphScope, strategy === "replace");
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
@@ -645,7 +646,8 @@ export function createImporter(
             sentinels, sketches, crystals, facets, lessons, insights,
             semanticMemories: semanticRows, proceduralMemories: proceduralRows, profiles,
           }, obsBySession, {
-            graphNodes: await kv.listKeys(KV.graphNodes), graphEdges: await kv.listKeys(KV.graphEdges),
+            graphNodes: projectScoped() ? (await collectGraphRows<{ id: string }>(kv, KV.graphNodes)).map(archiveGraphKey) : await kv.listKeys(KV.graphNodes),
+            graphEdges: projectScoped() ? (await collectGraphRows<{ id: string }>(kv, KV.graphEdges)).map(archiveGraphKey) : await kv.listKeys(KV.graphEdges),
           });
           if (unsaved) {
             return {
@@ -803,6 +805,7 @@ export function createImporter(
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
           const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
             mode: strategy === "skip" ? "skip" : "merge",
+            graphScope: importData.graphScope,
             replace: strategy === "replace",
           });
           stats.skipped += graph.nodesSkipped + graph.edgesSkipped;

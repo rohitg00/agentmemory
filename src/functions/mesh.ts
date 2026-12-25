@@ -1,5 +1,5 @@
 import { pinGraphState } from "../state/graph-generation.js";
-import { collectGraphRows } from "../state/graph-project.js";
+import { collectGraphRows, projectScoped as partitionedGraph } from "../state/graph-project.js";
 import { exportGraphSources } from "../state/graph-provenance.js";
 import { persistGraphRecords } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
@@ -78,6 +78,7 @@ interface MeshSyncPayload {
   semantic?: SemanticMemory[];
   procedural?: ProceduralMemory[];
   relations?: MemoryRelation[];
+  graphScope?: "project";
   graphNodes?: GraphNode[];
   graphEdges?: GraphEdge[];
 }
@@ -374,7 +375,7 @@ export function registerMeshFunction(
         kv,
         Array.isArray(data.graphNodes) ? data.graphNodes : [],
         Array.isArray(data.graphEdges) ? data.graphEdges : [],
-        { mode: "lww" },
+        { mode: "lww", graphScope: data.graphScope },
       );
       accepted += graph.nodesWritten + graph.edgesWritten;
       await recordAudit(kv, "mesh_sync", "mem::mesh-receive", [], {
@@ -437,6 +438,9 @@ async function collectSyncData(
   }
 
   const projectScoped = !!syncFilter?.project;
+  if (!projectScoped && partitionedGraph() && (scopes.includes("graph:nodes") || scopes.includes("graph:edges"))) {
+    result.graphScope = "project";
+  }
 
   if (scopes.includes("semantic") && !projectScoped) {
     const all = await collectAll<SemanticMemory>(kv, KV.semantic);
@@ -506,7 +510,7 @@ async function applySyncData(
     kv,
     scopes.includes("graph:nodes") && Array.isArray(data.graphNodes) ? data.graphNodes : [],
     scopes.includes("graph:edges") && Array.isArray(data.graphEdges) ? data.graphEdges : [],
-    { mode: "lww" },
+    { mode: "lww", graphScope: data.graphScope },
   );
   applied += graph.nodesWritten + graph.edgesWritten;
 

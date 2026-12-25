@@ -4869,6 +4869,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -4968,7 +4976,12 @@
                     "type": "string"
                   },
                   "sourceKind": {
-                    "type": "string"
+                    "type": "string",
+                    "enum": [
+                      "node",
+                      "edge",
+                      "observation"
+                    ]
                   },
                   "startNodeId": {}
                 },
@@ -4984,6 +4997,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5220,6 +5243,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -7645,6 +7678,7 @@
                     "type": "array",
                     "items": {}
                   },
+                  "graphScope": {},
                   "memories": {},
                   "procedural": {},
                   "relations": {

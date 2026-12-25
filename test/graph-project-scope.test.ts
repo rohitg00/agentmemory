@@ -47,9 +47,10 @@ it.each(["bounded", "all"])("keeps equal ids, names and edge keys apart in %s st
   const copy = createGraphIndexState().kv;
   const nodes = await collectGraphRows<GraphNode>(restarted, KV.graphNodes);
   const edges = await collectGraphRows<GraphEdge>(restarted, KV.graphEdges);
-  expect(nodes).toHaveLength(4);
+  expect(nodes).toHaveLength(5);
   expect(edges).toHaveLength(2);
-  await persistGraphRecords(copy, nodes, edges);
+  await persistGraphRecords(copy, nodes, edges, { graphScope: "project" });
+  expect((await collectGraphRows<GraphNode>(copy, KV.graphNodes)).find(row => !row.project)).toMatchObject(node());
   for (const project of projects) {
     expect((await queryGraphIndex(copy, { project, sourceKind: "edge", sourceId: "e" })).sourceIds).toEqual([project]);
   }

@@ -1,3 +1,5 @@
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { collectGraphRows } from "../src/state/graph-project.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -100,6 +102,24 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("replaces and undoes a scoped graph without losing the global namespace", async () => {
+    const r = await setup();
+    try {
+      await persistGraphRecords(r.kv, [node("same")], []);
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("same"), project: "a" }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await persistGraphRecords(r.kv, [{ ...node("same"), project: "b" }], []);
+      const restore = (commitHash: string) => r.call("mem::snapshot-restore", { commitHash, mode: "replace" });
+      const saved = await restore(snapshot.commitHash);
+      expect(saved).toMatchObject({ success: true });
+      const projects = async () => (await collectGraphRows<GraphNode>(r.kv, KV.graphNodes)).map(n => n.project ?? "_").sort();
+      expect(await projects()).toEqual(["_", "a"]);
+      expect(await restore(saved.previousCommit)).toMatchObject({ success: true });
+      expect(await projects()).toEqual(["_", "a", "b"]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("commits only state.json and preserves unrelated staged changes beside capture receipts", async () => {
     const r = await setup();
     r.archive({});

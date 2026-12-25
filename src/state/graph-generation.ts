@@ -56,6 +56,10 @@ export async function getGraphGeneration(kv: StateKV): Promise<string | null> {
   return context?.kv === kv ? context.generation : generation(kv);
 }
 
+export function generationMatches(pinned: string | null, root: string | null): boolean {
+  return pinned?.startsWith("project-") ? pinned.endsWith("-" + (root ?? "legacy")) : pinned === root;
+}
+
 export function pinGraphStateGeneration(kv: StateKV, id: string | null): StateKV {
   return graphView(views.get(kv)?.target ?? kv, id);
 }

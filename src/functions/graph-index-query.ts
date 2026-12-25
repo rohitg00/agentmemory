@@ -4,7 +4,8 @@ import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { KV } from "../state/schema.js";
 import type { GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../types.js";
 
-import { querySourcePage, type SourceQuery } from "../state/graph-provenance.js";
+import { generationMatches, getGraphGeneration } from "../state/graph-generation.js";
+import { digest, allSources, protectedSources, querySourcePage, type SourceQuery } from "../state/graph-provenance.js";
 import { projectGraph, projectScoped } from "../state/graph-project.js";
 
 export interface IndexedGraphQuery extends SourceQuery {
@@ -226,6 +227,35 @@ async function liveDegrees(reader: GraphIndexReader, ids: Set<string>) {
   return degrees;
 }
 
+async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: string): Promise<GraphQueryResult> {
+  const stamp = digest([id, reader.status.buildId, reader.status.revision]);
+  let kind: "node" | "edge" = "node";
+  let after: string | undefined;
+  if (cursor) {
+    const parts = cursor.split(".");
+    if (parts[0] !== stamp || (parts[1] !== "node" && parts[1] !== "edge")) throw Error("Invalid owner cursor");
+    kind = parts[1];
+    after = parts.slice(2).join(".") || undefined;
+  }
+  const sourceOwners: NonNullable<GraphQueryResult["sourceOwners"]> = [];
+  let sourceCursor: string | undefined;
+  for (;;) {
+    const page = await reader.posting(kind === "node" ? "observation" : "edgeObservation", id, { cursor: after, limit: 64 });
+    for (const owner of page.ids) {
+      const row = kind === "node" ? await reader.getNode(owner) : await reader.getEdge(owner);
+      if (row && !row.stale && !("isLatest" in row && row.isLatest === false) && row.sourceObservationIds.includes(id)) {
+        sourceOwners.push({ kind, id: owner });
+      }
+    }
+    if (page.cursor) { sourceCursor = [stamp, kind, page.cursor].join("."); break; }
+    if (kind === "edge") break;
+    kind = "edge";
+    after = undefined;
+  }
+  if (reader.exhausted || !await reader.finish()) return { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: cursor ?? "" };
+  return { nodes: [], edges: [], depth: 0, sourceOwners, ...(sourceCursor ? { sourceCursor } : {}) };
+}
+
 export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): Promise<GraphQueryResult> {
   if (projectScoped()) state = await projectGraph(state, data.project);
   if (data.sourceKind !== undefined || data.sourceCursor !== undefined || data.sourceId !== undefined) {
@@ -234,7 +264,14 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     const retry = { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: data.sourceCursor ?? "" };
     if (control && (control.status !== "ready" || control.pending || control.batchPending)) return retry;
     const build = control ? control.buildId + ":" + control.revision : (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.updatedAt ?? "";
+    if (data.sourceKind === "observation" && data.sourceId && !allSources() && !await protectedSources(kv)) {
+      const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 8 * 1024 * 1024 });
+      return reader ? boundedOwners(reader, data.sourceId, data.sourceCursor) : retry;
+    }
     const result = await querySourcePage(kv, data, build);
+    if (!generationMatches(await getGraphGeneration(kv), await kv.get<string>(KV.graphControl, "generation") ?? null)) {
+      return { ...retry, sourceCursor: "" };
+    }
     if (!control && build !== ((await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.updatedAt ?? "")) return retry;
     const current = await getGraphIndexStatus(kv);
     if (current?.buildId !== control?.buildId || current?.revision !== control?.revision || current?.pending || current?.batchPending) return retry;

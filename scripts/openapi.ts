@@ -850,7 +850,11 @@ export function buildOpenApi({ srcDir, readme, version }: OpenApiSource): Record
           "application/json": {
             schema: {
               type: "object",
-              properties: sortedObject([...analysis.body].map(([name, field]): [string, unknown] => [name, fieldSchema(field)])),
+              properties: sortedObject([...analysis.body].map(([name, field]): [string, unknown] => [
+                name, route.path === "/agentmemory/graph/query" && name === "sourceKind"
+                  ? { type: "string", enum: ["node", "edge", "observation"] }
+                  : fieldSchema(field),
+              ])),
               ...(required.length > 0 ? { required } : {}),
               ...choiceSchema(choices),
               additionalProperties: true,

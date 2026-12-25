@@ -4,6 +4,7 @@ import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { digest, expandSources, querySourcePage, storeSources } from "../src/state/graph-provenance.js";
 import { collectGraphRows, projectGraph, projectKey } from "../src/state/graph-project.js";
+import { queryGraphIndex } from "../src/functions/graph-index-query.js";
 import { GraphRetrieval } from "../src/functions/graph-retrieval.js";
 import { compactGraphProvenance, registerGraphFunction } from "../src/functions/graph.js";
 import { KV } from "../src/state/schema.js";
@@ -246,4 +247,65 @@ it("validates edge ownership and ignores non-latest edges in both directions", a
   await kv.set(KV.graphEdges, "e", { ...stored, isLatest: false });
   expect((await owners(kv, "origin")).sourceOwners).toEqual([]);
   expect(await query("e")).toEqual({ nodes: [], edges: [], depth: 0, sourceIds: [] });
+});
+
+it("does not return old sources after a reset during a page read", async () => {
+  const { kv, intercept } = setup();
+  await persistGraphRecords(kv, [node(["x"])], []);
+  intercept(async (fn, p) => {
+    if (fn === "state::get" && p.scope === KV.graphSources) {
+      await kv.set(KV.graphControl, "generation", "11111111-1111-1111-1111-111111111111");
+    }
+  });
+  expect(await queryGraphIndex(kv, { sourceKind: "node", sourceId: "n" })).toMatchObject({ partial: true });
+});
+
+it("resolves bounded reverse hits from the retrieval index", async () => {
+  const { kv } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await persistGraphRecords(kv, [node(["x"])], []);
+  expect((await queryGraphIndex(kv, { sourceKind: "observation", sourceId: "x" })).sourceOwners)
+    .toEqual([{ kind: "node", id: "n" }]);
+});
+
+it("preserves a verified owner when a later owner is unavailable", async () => {
+  const { kv, intercept } = setup();
+  await persistGraphRecords(kv, [node(["x"], "a"), node(["x"], "b")], []);
+  intercept(async (fn, p) => {
+    if (fn === "state::get" && p.scope === KV.graphNodes && p.key === "b") throw Error("busy");
+  });
+  const page = await owners(kv, "x");
+  expect(page).toMatchObject({ partial: true, sourceOwners: [{ kind: "node", id: "a" }] });
+  intercept();
+  expect((await querySourcePage(kv, { sourceKind: "observation", sourceId: "x", sourceCursor: page.sourceCursor }, "test"))
+    .sourceOwners).toEqual([{ kind: "node", id: "b" }]);
+});
+
+it("resumes a source cursor inside a posting page at the first unconsumed node", async () => {
+  const { kv } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await kv.set(KV.observations("s"), "obs_1", { id: "obs_1", sessionId: "s", title: "x" });
+  await persistGraphRecords(kv, seq(26).map(id => node(["obs_1"], id)), []);
+  const graph = new GraphRetrieval(kv, undefined, () => "s");
+  const query = graph.createQuery();
+  await query.expandFromChunks(["obs_1"]);
+  const cursor = query.diagnostics().sourceCursor;
+  expect(cursor).toBeTruthy();
+  const next = graph.createQuery();
+  await next.expandFromChunks(["obs_1"], 1, 10, "all", cursor);
+  expect(next.diagnostics().sourceCursor).toBeUndefined();
+});
+
+it("stops loading source owners when retrieval is cancelled", async () => {
+  const { kv, intercept } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  await kv.set(KV.observations("s"), "obs_1", { id: "obs_1", sessionId: "s", title: "x" });
+  await persistGraphRecords(kv, seq(3).map(id => node(["obs_1"], id)), []);
+  const query = new GraphRetrieval(kv, undefined, () => "s").createQuery();
+  let reads = 0;
+  intercept(async (fn, p) => {
+    if (fn === "state::get" && p.scope === KV.graphNodes) { reads++; query.cancel(); }
+  });
+  await expect(query.expandFromChunks(["obs_1"])).rejects.toMatchObject({ name: "AbortError" });
+  expect(reads).toBe(1);
 });

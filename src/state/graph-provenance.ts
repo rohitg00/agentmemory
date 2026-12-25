@@ -22,7 +22,9 @@ export async function protectedSources(kv: StateKV): Promise<boolean> {
   return allSources() || (await kv.get(KV.graphSources, "mode")) === "all";
 }
 
-export async function readSourcePage(kv: StateKV, ref: GraphSourceRef, index: number, hash: string) {
+type SourceReader = Pick<StateKV, "get">;
+
+export async function readSourcePage(kv: SourceReader, ref: GraphSourceRef, index: number, hash: string) {
   if (!Number.isSafeInteger(index) || index < 0 || index >= ref.pages) throw new InvalidSource("Invalid source page");
   const page = await kv.get<GraphSourcePage>(KV.graphSources, keyFor(ref, index));
   if (!page) throw Error("Missing graph source page");
@@ -33,7 +35,7 @@ export async function readSourcePage(kv: StateKV, ref: GraphSourceRef, index: nu
 
 // Readers never follow a staging pointer. Each published reference names an
 // immutable chain, including a digest of the next page in the current page.
-export async function expandSources<T extends Row>(kv: StateKV, row: T, limit = Infinity): Promise<T> {
+export async function expandSources<T extends Row>(kv: SourceReader, row: T, limit = Infinity): Promise<T> {
   const { sourceRef: ref, ...rest } = row;
   if (!ref) return row;
   if (address(row) !== ref.address) throw new InvalidSource("Graph source owner mismatch");
@@ -172,13 +174,27 @@ async function addOwners(kv: StateKV, row: Row, delta: string[]) {
   }
 }
 
+export function graphInputError(input: Record<string, unknown>): string | undefined {
+  const { project, sourceKind, sourceId, sourceCursor } = input;
+  if (project !== undefined && (typeof project !== "string" || !project || project !== project.trim())) {
+    return "project must be a non-empty string without surrounding whitespace";
+  }
+  if (sourceKind !== undefined || sourceId !== undefined || sourceCursor !== undefined) {
+    if (sourceKind !== "node" && sourceKind !== "edge" && sourceKind !== "observation") {
+      return "sourceKind must be node, edge or observation";
+    }
+    if (typeof sourceId !== "string" || !sourceId) return "sourceId is required";
+    if (sourceCursor !== undefined && typeof sourceCursor !== "string") return "sourceCursor must be a string";
+  }
+}
+
 export interface SourceQuery {
   sourceKind?: "observation" | "node" | "edge";
   sourceId?: string;
   sourceCursor?: string;
 }
 
-export async function querySourcePage(kv: StateKV, data: SourceQuery, build: string): Promise<GraphQueryResult> {
+export async function querySourcePage(kv: SourceReader, data: SourceQuery, build: string, nodeLimit = Infinity): Promise<GraphQueryResult> {
   const { sourceId: id, sourceKind: type, sourceCursor: cursor } = data;
   if (!id || typeof id !== "string" || !type || !["observation", "node", "edge"].includes(type)) {
     throw Error("Expected a graph source kind and id");
@@ -203,22 +219,35 @@ export async function querySourcePage(kv: StateKV, data: SourceQuery, build: str
       const entry = await kv.get<Posting>(KV.graphSources, root);
       if (!entry || entry.count === 0) return { ...empty, sourceOwners: [] };
       const { count, first } = entry;
-      if (!Number.isSafeInteger(count) || index * 128 >= count) throw new InvalidSource("Invalid owner cursor");
-      const page = index ? await kv.get<Owner[]>(KV.graphSources, root + ":" + index) : first;
-      const expected = Math.min(128, count - index * 128);
+      if (!Number.isSafeInteger(count) || index >= count) throw new InvalidSource("Invalid owner cursor");
+      // An owner cursor is an absolute offset, so a short consumer or a
+      // transient fault can resume in the middle of a physical posting page.
+      const number = Math.floor(index / 128);
+      const page = number ? await kv.get<Owner[]>(KV.graphSources, root + ":" + number) : first;
+      const expected = Math.min(128, count - number * 128);
       if (!page) return retry;
       if (!Array.isArray(page) || page.length < expected || page.length > 128) {
         throw new InvalidSource("Invalid graph source posting");
       }
       const sourceOwners: Owner[] = [];
-      for (const owner of page.slice(0, expected)) {
+      let nodes = 0;
+      for (; index < number * 128 + expected && nodes < nodeLimit; index++) {
+        const owner = page[index % 128];
         if (!owner?.id || (owner.kind !== "node" && owner.kind !== "edge")) throw new InvalidSource("Invalid owner");
-        const row = await kv.get<Row>(owner.kind === "node" ? KV.graphNodes : KV.graphEdges, owner.id);
-        if (!row || row.stale || ("isLatest" in row && row.isLatest === false)) continue;
-        if (row.id !== owner.id || kind(row) !== owner.kind) throw new InvalidSource("Graph source owner mismatch");
-        if ((await expandSources(kv, row)).sourceObservationIds.includes(id)) sourceOwners.push(owner);
+        try {
+          const row = await kv.get<Row>(owner.kind === "node" ? KV.graphNodes : KV.graphEdges, owner.id);
+          if (!row || row.stale || ("isLatest" in row && row.isLatest === false)) continue;
+          if (row.id !== owner.id || kind(row) !== owner.kind) throw new InvalidSource("Graph source owner mismatch");
+          if ((await expandSources(kv, row)).sourceObservationIds.includes(id)) {
+            sourceOwners.push(owner);
+            if (owner.kind === "node") nodes++;
+          }
+        } catch (error) {
+          if (error instanceof InvalidSource) throw error;
+          return { ...empty, sourceOwners, partial: true, sourceCursor: token(index, "") };
+        }
       }
-      return { ...empty, sourceOwners, ...((index + 1) * 128 < count ? { sourceCursor: token(index + 1, "") } : {}) };
+      return { ...empty, sourceOwners, ...(index < count ? { sourceCursor: token(index, "") } : {}) };
     }
     const row = await kv.get<Row>(type === "node" ? KV.graphNodes : KV.graphEdges, id);
     if (!row || row.stale || ("isLatest" in row && row.isLatest === false)) return { ...empty, sourceIds: [] };

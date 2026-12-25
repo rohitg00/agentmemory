@@ -25,9 +25,9 @@ import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
-import { collectGraphRows } from "../state/graph-project.js";
+import { collectGraphRows, projectScoped } from "../state/graph-project.js";
 import { exportGraphSources } from "../state/graph-provenance.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
 import { flushIndexSave, getSearchIndex, indexRecords, vectorIndexRemove } from "./search.js";
 import { nameSession } from "./session-title.js";
@@ -319,6 +319,7 @@ export function registerSnapshotFunction(
               .filter(([name]) => name !== "graphNodes" && name !== "graphEdges")
               .map(async ([name, scope]) => [name, await collectAll(kv, scope)] as const),
           )),
+          ...(projectScoped() ? { graphScope: "project" } : {}),
           graphNodes,
           graphEdges,
           observations,
@@ -438,6 +439,8 @@ export function registerSnapshotFunction(
       const expected = expectedKeys.get(scope);
       if (expected) {
         if (!await hasExpectedKeys(live, scope, expected)) missing.push(name);
+      } else if (projectScoped() && (name === "graphNodes" || name === "graphEdges")) {
+        if ((await collectGraphRows(live, scope)).length !== (counts[name] ?? 0)) missing.push(name);
       } else if (await live.count(scope) < (counts[name] ?? 0)) missing.push(name);
     }
     return missing.length > 0 ? `the store is missing snapshot records: ${missing.join(", ")}` : null;
@@ -525,7 +528,7 @@ export function registerSnapshotFunction(
         if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
-        validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
+        await validateGraphImport(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], archive.graphScope);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};
@@ -567,7 +570,7 @@ export function registerSnapshotFunction(
             });
           }
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
-            await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
+            await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge", graphScope: archive.graphScope });
           }
           for (const log of archive.accessLogs ?? []) {
             await kv.set(KV.accessLog, log.memoryId, log);

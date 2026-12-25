@@ -1,6 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import type { StateKV } from "../state/kv.js";
+import { graphInputError } from "../state/graph-provenance.js";
 import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
@@ -544,6 +545,11 @@ export function registerMcpEndpoints(
           }
 
           case "memory_graph_query": {
+            const error = graphInputError(args);
+            if (error) return {
+              status_code: 200,
+              body: { content: [{ type: "text", text: error }], isError: true },
+            };
             try {
               const payload: {
                 project?: string;
@@ -579,14 +585,15 @@ export function registerMcpEndpoints(
                   ],
                 },
               };
-            } catch {
+            } catch (err) {
+              const validation = String(err).match(/(?:Stale or invalid graph source cursor|Invalid graph source cursor|Invalid owner cursor|Graph project is required)/i);
               return {
                 status_code: 200,
                 body: {
                   content: [
                     {
                       type: "text",
-                      text: "Knowledge graph not enabled. Set GRAPH_EXTRACTION_ENABLED=true",
+                      text: validation?.[0] ?? "Knowledge graph not enabled. Set GRAPH_EXTRACTION_ENABLED=true",
                     },
                   ],
                   isError: true,

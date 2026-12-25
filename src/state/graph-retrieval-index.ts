@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { GraphEdge, GraphNode, GraphSnapshot, GraphRetrievalIndexControl, GraphRetrievalIndexRecord } from "../types.js";
 import type { StateKV } from "./kv.js";
-import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
+import { generationMatches, getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { ensureGraphConsistency, noteGraphSnapshotWrite, withoutGraphRecovery } from "./graph-consistency.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { expandSources, journalLimit } from "./graph-provenance.js";
@@ -381,14 +381,14 @@ export async function reconcileGraphIndexRecord(state: StateKV, kind: GraphIndex
   });
 }
 
-export async function mutateIndexedGraphRecord(state: StateKV, kind: GraphIndexRecordKind, id: string, transform: (row: GraphNode | GraphEdge | null) => GraphNode | GraphEdge | null | undefined): Promise<boolean> {
+export async function mutateIndexedGraphRecord(state: StateKV, kind: GraphIndexRecordKind, id: string, transform: (row: GraphNode | GraphEdge | null) => GraphNode | GraphEdge | null | undefined | Promise<GraphNode | GraphEdge | null | undefined>): Promise<boolean> {
   const kv = await pinGraphState(state);
   return graphLock(() => lock(kv, async () => {
     const control = await getGraphIndexStatus(kv);
     if (!control || control.status !== "ready" || control.pending || control.batchPending) throw new GraphIndexError("Graph index is unavailable; retry the graph mutation after recovery");
     const scope = kind === "node" ? KV.graphNodes : kind === "edge" ? KV.graphEdges : KV.graphEdgeHistory;
     const current = await withoutGraphRecovery(() => kv.get<GraphNode | GraphEdge>(scope, id));
-    const next = transform(current);
+    const next = await transform(current);
     if (next === undefined) return false;
     if (next === null) await withoutGraphRecovery(() => kv.delete(scope, id));
     else await withoutGraphRecovery(() => kv.set(scope, id, next));
@@ -644,9 +644,7 @@ export class GraphIndexReader {
     this.reads += 2;
     const current = await getGraphIndexStatus(this.state);
     const generation = await this.state.get<string>(KV.graphControl, "generation");
-    if (this.generation?.startsWith("project-")) {
-      if (!this.generation.endsWith("-" + (generation ?? "legacy"))) return false;
-    } else if ((generation ?? null) !== this.generation) return false;
+    if (!generationMatches(this.generation, generation ?? null)) return false;
     this.readBytes += bytes(generation) + bytes(current);
     if (this.readBytes > this.maxBytes) {
       this.exhausted = true;

@@ -28,7 +28,7 @@ export async function projectGraph(state: StateKV, project?: string): Promise<St
   return pinGraphStateGeneration(state, "project-" + digest(prefix) + "-" + (current ?? "legacy"));
 }
 
-export async function validateProject(state: StateKV, nodes: GraphNode[], edges: GraphEdge[]): Promise<StateKV> {
+export async function validateProject(state: StateKV, nodes: GraphNode[], edges: GraphEdge[], replace = false): Promise<StateKV> {
   if (!projectScoped()) return pinGraphState(state);
   const project = nodes[0]?.project ?? edges[0]?.project;
   const kv = await projectGraph(state, project);
@@ -37,6 +37,7 @@ export async function validateProject(state: StateKV, nodes: GraphNode[], edges:
   for (const edge of edges) {
     for (const id of [edge.sourceNodeId, edge.targetNodeId]) {
       if (local.has(id)) continue;
+      if (replace) throw Error("Missing project endpoint in snapshot");
       const node = await kv.get<GraphNode>(KV.graphNodes, id);
       if (!node || node.project !== project) throw Error("Missing or cross-project endpoint");
       local.add(id);
@@ -60,21 +61,42 @@ export async function writeGraph(state: StateKV, nodes: GraphNode[], edges: Grap
   return kv;
 }
 
-export async function collectGraphRows<T>(state: StateKV, scope: string): Promise<T[]> {
-  if (!projectScoped()) return collectAll<T>(state, scope);
+export function archiveGraphKey(row: { id: string; project?: string; globalGraph?: true }): string {
+  return projectScoped() ? JSON.stringify([row.globalGraph ? null : row.project, row.id]) : row.id;
+}
+
+export async function collectGraphRows<T>(
+  state: StateKV, scope: string, select: (rows: T[]) => T[] = rows => rows,
+): Promise<T[]> {
+  if (!projectScoped()) return select(await collectAll<T>(state, scope));
   const root = await pinGraphState(state);
   const prefix = "partition:" + (await getGraphGeneration(root) ?? "legacy") + ":";
+  // Global rows remain dormant in project mode, but are part of a full backup.
+  // The archive marker is independent of a legacy row's project metadata.
   const rows: T[] = [];
+  const partitions = new Map<string, StateKV>();
+  for (const row of await collectAll<GraphNode | GraphEdge>(root, scope)) {
+    rows.push({ ...row, globalGraph: true } as T);
+  }
   for (const key of await root.listKeys(KV.graphControl)) {
     if (!key.startsWith(prefix)) continue;
     const project = await root.get<string>(KV.graphControl, key);
     if (!project || key !== prefix + digest(projectKey(project))) throw Error("Invalid graph project directory");
     const part = await projectGraph(root, project);
+    partitions.set(project, part);
     const records = await collectAll<GraphNode | GraphEdge>(part, scope);
     for (const row of records) {
       if (row.project !== project) throw Error("Mixed graph projects");
-      rows.push(await expandSources(part, row) as T);
+      rows.push(row as T);
     }
   }
-  return rows;
+  const selected = select(rows);
+  for (let i = 0; i < selected.length; i++) {
+    const row = selected[i] as (GraphNode | GraphEdge) & { globalGraph?: true };
+    if (!row.sourceRef) continue;
+    const source = row.globalGraph ? root : partitions.get(row.project!);
+    if (!source) throw Error("Missing graph partition");
+    selected[i] = await expandSources(source, row) as T;
+  }
+  return selected;
 }

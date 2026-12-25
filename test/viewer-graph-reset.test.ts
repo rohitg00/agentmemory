@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const viewer = readFileSync("src/viewer/index.html", "utf8");
 const script = viewer.match(/<script[^>]*>([\s\S]*?)<\/script>/)![1];
 const parsed = ts.createSourceFile("viewer.js", script, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-const names = ["clearGraphView", "noteGraphGeneration", "setGraphData", "mergeGraphRows", "loadGraph", "applyGraphDelta", "handleGraphChange", "scheduleGraphReload", "fetchGraphDetail", "searchGraphRemote", "loadSnapshot", "applySnapshot"];
+const names = ["graphProjectPath", "clearGraphView", "noteGraphGeneration", "setGraphData", "mergeGraphRows", "loadGraph", "applyGraphDelta", "handleGraphChange", "scheduleGraphReload", "fetchGraphDetail", "searchGraphRemote", "loadSnapshot", "applySnapshot"];
 const functions = parsed.statements.filter((s) => ts.isFunctionDeclaration(s) && names.includes(s.name!.text)).map((s) => s.getText(parsed)).join("\n");
 const oldNode = { id: "old", type: "concept", name: "Old graph evidence" };
 const fullEmpty = { full: true, nodes: [], edges: [], degrees: {} };
@@ -30,7 +30,7 @@ function rig() {
   const context = {
     state: { graph, activeTab: "graph" }, api, apiGet: api, apiPost, setRouteEntity: route,
     store: { graph: { stats: { totalNodes: 1, totalEdges: 0 } } },
-    GRAPH_LIMIT: 500, graphReloadTimer: null, graphSim: { canvas: null, hoverId: "old", drag: {} },
+    graphProject: "", GRAPH_LIMIT: 500, graphReloadTimer: null, graphSim: { canvas: null, hoverId: "old", drag: {} },
     setTimeout, clearTimeout, document: { getElementById: () => null },
     renderGraphView: vi.fn(), renderGraphDetail: vi.fn(), renderGraphOverview: vi.fn(),
     syncGraphSim: vi.fn(), requestGraphDraw: vi.fn(), centerGraphOn: vi.fn(), selectGraphNode: vi.fn(),
@@ -50,6 +50,19 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("viewer graph reset boundaries", () => {
+  it("scopes viewer requests and refetches instead of applying unscoped deltas", async () => {
+    const r = rig();
+    r.context.graphProject = "a & b";
+    r.apiPost.mockResolvedValue(null);
+    await r.loadGraph();
+    expect(r.apiPost).toHaveBeenCalledWith("graph/query", expect.objectContaining({ project: "a & b" }));
+    expect(r.api.mock.calls[0][0]).toBe("graph/stats?project=a%20%26%20b");
+    expect(r.graphProjectPath("graph/node?id=x")).toBe("graph/node?id=x&project=a%20%26%20b");
+    reset(r);
+    expect(r.graph.nodeMap.old).toEqual(oldNode);
+    expect(r.graph.dirty).toBe(true);
+  });
+
   it("clears a selected node, details, degrees and route on an empty full reset", () => {
     const r = rig();
     reset(r);

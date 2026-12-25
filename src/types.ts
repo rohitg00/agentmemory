@@ -438,8 +438,9 @@ export interface ExportData {
   memories: Memory[];
   summaries: SessionSummary[];
   profiles?: ProjectProfile[];
-  graphNodes?: GraphNode[];
-  graphEdges?: GraphEdge[];
+  graphScope?: "project";
+  graphNodes?: (GraphNode & { globalGraph?: true })[];
+  graphEdges?: (GraphEdge & { globalGraph?: true })[];
   semanticMemories?: SemanticMemory[];
   proceduralMemories?: ProceduralMemory[];
   actions?: Action[];
