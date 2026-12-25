@@ -321,6 +321,26 @@ describe("Lease Functions", () => {
       expect((await kv.get<Action>("mem:actions", dependent.id))?.status).toBe("pending");
     });
 
+    it("unblocks a dependent when its action gate is completed by lease release", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const { action: dependent } = await sdk.trigger("mem::action-create", {
+        title: "Action-gated dependent",
+        edges: [
+          { type: "requires", targetActionId: "act_1" },
+          { type: "gated_by", targetActionId: "act_4" },
+        ],
+      });
+
+      for (const actionId of ["act_1", "act_4"]) {
+        expect(await sdk.trigger("mem::lease-acquire", { actionId, agentId: "agent-a" }))
+          .toMatchObject({ success: true });
+        expect(await sdk.trigger("mem::lease-release", { actionId, agentId: "agent-a", result: "done" }))
+          .toMatchObject({ success: true });
+        expect((await kv.get<Action>("mem:actions", dependent.id))?.status)
+          .toBe(actionId === "act_1" ? "blocked" : "pending");
+      }
+    });
+
     it("leaves a dependent blocked if its prerequisite reopens while waiting for its lock", async () => {
       registerActionsFunction(sdk as never, kv as never);
       await kv.set("mem:actions", "act_1", makeAction("act_1", "blocked"));

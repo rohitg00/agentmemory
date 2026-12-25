@@ -277,7 +277,7 @@ export async function propagateCompletion(
   const allEdges = await kv.list<ActionEdge>(KV.actionEdges);
   const candidateIds = new Set(allEdges
     .filter((e) => e.targetActionId === completedActionId &&
-      (e.type === "requires" || e.type === "unlocks"))
+      (e.type === "requires" || e.type === "unlocks" || e.type === "gated_by"))
     .map((e) => e.sourceActionId));
 
   for (const candidateId of candidateIds) {
@@ -288,7 +288,7 @@ export async function propagateCompletion(
       if (edge.type === "requires") prerequisites.add(edge.targetActionId);
       if (edge.type === "gated_by") gates.push(edge.targetActionId);
     }
-    const locks = [candidateId, ...prerequisites].map((id) => `mem:action:${id}`);
+    const locks = [candidateId, ...prerequisites, ...gates].map((id) => `mem:action:${id}`);
     await withKeyedLocks(locks, async () => {
       const action = await kv.get<Action>(KV.actions, candidateId);
       if (!action || action.status !== "blocked") return;
@@ -301,10 +301,15 @@ export async function propagateCompletion(
         const checkpoint = await kv.get<Checkpoint>(KV.checkpoints, gateId);
         if (checkpoint) {
           if (checkpoint.status !== "passed") return;
-        } else {
-          const sentinel = await kv.get<Sentinel>(KV.sentinels, gateId);
-          if (sentinel?.status !== "triggered") return;
+          continue;
         }
+        const sentinel = await kv.get<Sentinel>(KV.sentinels, gateId);
+        if (sentinel) {
+          if (sentinel.status !== "triggered") return;
+          continue;
+        }
+        const gateAction = await kv.get<Action>(KV.actions, gateId);
+        if (gateAction?.status !== "done") return;
       }
 
       action.status = "pending";
