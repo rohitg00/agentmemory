@@ -92,7 +92,7 @@ describe("files of a tool input", () => {
     expect(filesOf("lookup", JSON.stringify({ query: "token", path: "/home/me/app/src" }))).toEqual([]);
   });
 
-  it("drops the line selector of an Oh My Pi path", () => {
+  it("drops a line selector only from a path that Oh My Pi reads", () => {
     const selectors = [
       ":50", ":50-", ":50+150", ":-60", ":5-16,960-973", ":L5-L16", ":5..16",
       ":raw", ":2-4:raw", ":raw:2-4", ":conflicts", ":img",
@@ -102,8 +102,13 @@ describe("files of a tool input", () => {
       expect(filesOf("read", JSON.stringify({ path: `src/auth.ts${selector}` })), selector).toEqual(["src/auth.ts"]);
     }
     for (const path of ["C:\\app\\new.ts", "logs/2026-12-25T10:00:00.log", "file:///home/me/app/src/auth.ts"]) {
-      expect(filesOf("read", { path })).toEqual([path]);
+      expect(filesOf("read", JSON.stringify({ path }))).toEqual([path]);
     }
+    const file = "docs/release:12";
+    expect(filesOf("write", JSON.stringify({ path: file, content: "x" }))).toEqual([file]);
+    expect(filesOf("read", JSON.stringify({ filePath: file }))).toEqual([file]);
+    expect(filesOf("read", { path: file })).toEqual([file]);
+    expect(filesOf("Write", { file_path: file, content: "x" })).toEqual([file]);
   });
 
   it("keeps a path before the cut of long JSON text and drops one that was cut", () => {
@@ -118,31 +123,61 @@ describe("files of a tool input", () => {
     expect(filesOf("write", huge.slice(0, -1))).toEqual([filePath]);
   });
 
-  it("does not mistake a nested field of cut text for the input's own path", () => {
-    const input = JSON.stringify({ request: { path: "/v1/users", body: "x".repeat(4000) } });
+  it("reads JSON text with spaces and escapes, also when it was cut", () => {
+    const create = String.raw`
+{
+  "overwrite" : true ,
+  "path": "docs/\u4ed5\u69d8.md",
+  "content": "\ud83d\ude80"
+}`;
+    const edit = String.raw`{ "input": "*** Begin Patch\n*** Add File: docs/\u4ed5\u69d8.md\n+x\n*** Delete File: docs/\u65e7.md\n*** End Patch" }`;
 
-    expect(filesOf("call_api", input)).toEqual([]);
-    expect(filesOf("call_api", input.slice(0, 4000))).toEqual([]);
+    expect(filesOf("create", create)).toEqual(["docs/仕様.md"]);
+    expect(filesOf("create", create.slice(0, create.indexOf("\\ude80") + 3))).toEqual(["docs/仕様.md"]);
+    expect(filesOf("create", create.slice(0, create.indexOf("\\u69d8") + 3))).toEqual([]);
+    expect(filesOf("create", '{"path": "src/auth.ts", "content": "a raw\ttab')).toEqual(["src/auth.ts"]);
+    expect(filesOf("apply_patch", edit)).toEqual(["docs/仕様.md", "docs/旧.md"]);
+    expect(filesOf("apply_patch", edit.slice(0, edit.indexOf("\\u65e7") + 3))).toEqual(["docs/仕様.md"]);
+  });
+
+  it("does not mistake a nested field of cut text for the input's own path", () => {
+    for (const indent of [0, 2]) {
+      const input = JSON.stringify({ request: { path: "/v1/users", body: "x".repeat(4000) } }, null, indent);
+
+      expect(filesOf("call_api", input)).toEqual([]);
+      expect(filesOf("call_api", input.slice(0, 4000))).toEqual([]);
+    }
   });
 
   it("lists the files of a cut patch up to the last complete line", () => {
     const lines = patch("*** Add File: src\\new.ts", "+export {};", "*** Update File: src/auth.ts", "@@", "-old", "+new");
 
     for (const patchText of [lines, lines.replaceAll("\n", "\r\n")]) {
-      const input = JSON.stringify({ patchText });
-      const cut = input.slice(0, input.indexOf("auth.ts") + 2);
+      for (const input of [JSON.stringify({ patchText }), patchText]) {
+        const cut = input.slice(0, input.indexOf("auth.ts") + 2);
 
-      expect(filesOf("apply_patch", input)).toEqual(["src\\new.ts", "src/auth.ts"]);
-      expect(filesOf("apply_patch", cut)).toEqual(["src\\new.ts"]);
-      expect(filesOf("apply_patch", `${cut}\n[...truncated]`)).toEqual(["src\\new.ts"]);
+        expect(filesOf("apply_patch", input)).toEqual(["src\\new.ts", "src/auth.ts"]);
+        expect(filesOf("apply_patch", cut)).toEqual(["src\\new.ts"]);
+        expect(filesOf("apply_patch", `${cut}\n[...truncated]`)).toEqual(["src\\new.ts"]);
+      }
     }
   });
 
-  it("has no files for plain text, a URI or a glob", () => {
+  it("has no files for a prompt, plain text, a URI or a glob", () => {
+    expect(filesOf("conversation", JSON.stringify({ path: "src/auth.ts", mode: "validate" }))).toEqual([]);
     expect(filesOf("Bash", "cat src/auth.ts")).toEqual([]);
     expect(filesOf("Bash", "{ cat src/auth.ts; }")).toEqual([]);
     expect(filesOf("read", JSON.stringify({ path: "https://example.com/docs/page.html" }))).toEqual([]);
     expect(filesOf("write", JSON.stringify({ path: "xd://mcp__linear_create_issue", content: "{}" }))).toEqual([]);
     expect(filesOf("lsp", JSON.stringify({ action: "diagnostics", file: "src/**/*.ts" }))).toEqual([]);
+  });
+
+  it("redacts private text that JSON escapes hid in the input", () => {
+    const escaped = (input: unknown) => JSON.stringify(input).replaceAll("<", "\\u003c");
+    const write = escaped({ path: "<private>client</private>/notes.md", content: "x" });
+
+    expect(filesOf("write", write)).toEqual(["[REDACTED]/notes.md"]);
+    expect(filesOf("write", write.slice(0, -3))).toEqual(["[REDACTED]/notes.md"]);
+    expect(filesOf("apply_patch", escaped({ input: patch("<private>", "*** Add File: client.ts", "</private>") }))).toEqual([]);
   });
 });

@@ -5,6 +5,7 @@ import type {
 } from "../types.js";
 import { stableStringify } from "../capture/event-id.js";
 import { createObservationSource } from "./observation-source.js";
+import { scrubRecord } from "./privacy.js";
 
 function inferType(
   toolName: string | undefined,
@@ -40,9 +41,13 @@ function inferType(
 
 const SEARCH_TOOL_PATTERN = /grep|glob|search|find|^ls$|list/i;
 const PATCH_TOOL_PATTERN = /(?<!dis)patch$/i;
-const PATCH_FILE_HEADER = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm;
-const LEADING_FIELD = /[{,]"([^"\\]*)":(?:"((?:[^"\\\n]|\\.)*)("?)|[^"{[,}]+)/gy;
-const ESCAPED_WHITESPACE: Record<string, string> = { n: "\n", r: "\r", t: "\t" };
+// A patch can be cut inside a header, so a header only counts with its line end. The truncation
+// marker brings a line end of its own.
+const PATCH_FILE_HEADER =
+  /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)\r?\n(?!\[\.\.\.truncated\]$)/gm;
+// The string part only matches what JSON allows, so JSON.parse takes it once its quote is closed.
+const LEADING_FIELD =
+  /\s*[{,]\s*"([^"\\]*)"\s*:\s*(?:("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)("?)|[^\s"{[,}][^"{[,}]*)/gy;
 // Oh My Pi puts more than file names into its path fields: lines ("src/auth.ts:50-200"), web pages,
 // MCP tools ("xd://mcp__linear_create_issue") and globs.
 const LINE_SELECTOR = /(?::(?:raw|conflicts|img|[-L]?\d[\dL.,+-]*))+$/i;
@@ -52,25 +57,28 @@ function inputFields(input: unknown): Record<string, unknown> {
   if (typeof input !== "string") {
     return input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   }
-  if (!input.startsWith("{")) return { input };
+  if (!/^\s*\{/.test(input)) return { input };
+  let fields: Record<string, unknown> = {};
   try {
-    return JSON.parse(input) as Record<string, unknown>;
+    fields = JSON.parse(input) as Record<string, unknown>;
   } catch {
     // OpenCode, Pi and the failure hook cut the JSON text at a length limit. Read the fields up
     // to the cut or the first nested value. The value at the cut keeps only its complete lines,
     // so half a path is dropped and a patch still names its first files. The slice keeps a huge
     // value from overflowing the regex stack.
-    const fields: Record<string, unknown> = {};
     for (const [, key, text, closed] of input.slice(0, 100_000).matchAll(LEADING_FIELD)) {
       if (text === undefined) continue;
-      const value = text.replace(/\\(.)/g, (_, char: string) => ESCAPED_WHITESPACE[char] ?? char);
+      const value = JSON.parse(`${text}"`) as string;
       fields[key] = closed ? value : value.slice(0, value.lastIndexOf("\n") + 1);
     }
-    return fields;
   }
+  // The text was scrubbed as it came, and an escape like \u003cprivate\u003e hides a tag there.
+  return scrubRecord(fields);
 }
 
 function extractFiles(toolName: string | undefined, input: unknown): string[] {
+  // Hermes, OpenClaw, Pi and Oh My Pi send a finished turn as this tool, with the prompt as input.
+  if (toolName === "conversation") return [];
   const o = inputFields(input);
   const isSearch =
     (toolName !== undefined && SEARCH_TOOL_PATTERN.test(toolName)) ||
@@ -79,11 +87,14 @@ function extractFiles(toolName: string | undefined, input: unknown): string[] {
   const keys = isSearch
     ? ["file_path", "filepath", "filePath", "notebook_path"]
     : ["file_path", "filepath", "path", "filePath", "file", "notebook_path"];
+  // Oh My Pi's extension sends JSON text, and only its read tool selects lines. Its write tool
+  // creates a file that is named "release:12".
+  const selectsLines = toolName === "read" && typeof input === "string";
   const out = new Set<string>();
   for (const key of keys) {
     const v = o[key];
     if (typeof v !== "string" || v.length >= 512 || URI_OR_GLOB.test(v)) continue;
-    const file = v.replace(LINE_SELECTOR, "");
+    const file = selectsLines && key === "path" ? v.replace(LINE_SELECTOR, "") : v;
     if (file) out.add(file);
   }
   if (toolName !== undefined && PATCH_TOOL_PATTERN.test(toolName)) {
