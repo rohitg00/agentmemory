@@ -42,6 +42,67 @@ describe("a title from a prompt", () => {
     expect(title(selection.slice(0, 90))).toBeUndefined();
   });
 
+  it("skips the browser instructions that an editor puts in front", () => {
+    const browser = "<browser_instruction>Browser tools are available.\n\nOpen a tab before you read a page.</browser_instruction>";
+    const file = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
+    for (const note of [browser, `${browser}\n${file}`, `${file}\n${browser}`]) {
+      expect(title(`${note}\nfix the login redirect`), note).toBe("fix the login redirect");
+      expect(nextFirstPrompt({}, `${note}\nfix the login redirect`, "2026-12-19T10:00:00.000Z")?.firstPrompt, note).toBe("fix the login redirect");
+      expect(promptPreview(note), note).toBe("");
+    }
+    for (const prompt of [`[Image #1] ${browser}\n${file}\nfix the login redirect`, `<user_query>\n${browser}\nfix the login redirect\n</user_query>`]) {
+      expect(title(prompt), prompt).toBe("fix the login redirect");
+      expect(nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z")?.firstPrompt, prompt).toBe("fix the login redirect");
+    }
+    expect(title(browser.slice(0, 60))).toBeUndefined();
+    const mention = "why is browser_instruction part of my prompt?";
+    expect(title(mention)).toBe(mention);
+    expect(promptPreview(mention)).toBe(mention);
+  });
+
+  it("keeps the words of a prompt that is about the tags of an editor", () => {
+    for (const tag of ["browser_instruction", "ide_selection"]) {
+      const question = `What does <${tag}> do in Claude Code?`;
+      const note = `<${tag}>A note of the editor.</${tag}>`;
+      const log = `<pasted_content id="a1">\nline 1: <${tag}>\n</pasted_content id="a1">`;
+      const opening = `<${tag}> shows up in my requests, why?`;
+      for (const [prompt, own] of [
+        [question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"],
+        [opening, opening], [`${note}\n${opening}`, opening], [`${log}\n${opening}`, opening],
+      ]) {
+        expect(title(prompt), prompt).toBe(own);
+        expect(promptPreview(prompt), prompt).toBe(own);
+        const kept = nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z");
+        expect(kept?.firstPrompt, prompt).toBe(own);
+        // A later prompt does not take its place.
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), prompt).toBeNull();
+      }
+    }
+  });
+
+  it("keeps a paste behind a long note of an editor as the first prompt", () => {
+    const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
+    for (const tag of ["browser_instruction", "ide_selection"]) {
+      const note = `<${tag}>${"Browser tools are available. ".repeat(160)}</${tag}>`;
+      const kept = nextFirstPrompt({}, `${note}\n${paste}`, "2026-12-19T10:00:00.000Z");
+      expect(kept?.firstPrompt, tag).toBe('<pasted_content id="a1"> stack trace line </pasted_content id="a1">');
+      // A later prompt does not take its place.
+      expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), tag).toBeNull();
+      // A note with nothing behind it stays until there is a prompt.
+      expect(nextFirstPrompt({}, note, "2026-12-19T10:00:00.000Z")?.firstPrompt, tag).toMatch(new RegExp(`^<${tag}>`));
+      for (const lines of [1, 30]) {
+        const kept = nextFirstPrompt({}, `<${tag}>\n${"A note on its own line.\n".repeat(lines)}</${tag}>`, "2026-12-19T10:00:00.000Z");
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
+      }
+      // Also when what is kept of it ends right behind the tag of a second one.
+      const first = "<ide_opened_file></ide_opened_file> ";
+      const filled = first.replace("><", `>${"x".repeat(200 - first.length - `<${tag}>`.length)}<`);
+      const cut = nextFirstPrompt({}, `${filled}<${tag}>one more note</${tag}>`, "2026-12-19T10:00:00.000Z");
+      expect(cut?.firstPrompt.endsWith(`<${tag}>`), tag).toBe(true);
+      expect(nextFirstPrompt(cut ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
+    }
+  });
+
   it("is never made from text nobody typed", () => {
     for (const text of [
       "<task-notification>\n<task-id>b9pu</task-id>",
@@ -244,7 +305,7 @@ describe("a title from a prompt", () => {
   });
 
   it("takes no time to speak of, whatever is pasted", async () => {
-    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<browser_instruction>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
       "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
@@ -648,9 +709,23 @@ describe("a session after one of its observations is forgotten", () => {
 
   it("shows nothing of a first prompt that was kept with other tags than its observation", async () => {
     const note = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
-    const kv = await store({ s1: [prompt(`[Image #1] ${note}\ncall Ada on 555-0100`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${note} call Ada on 555-0100` });
-    await forget(kv, at(0));
-    expect(JSON.stringify(await read(kv))).not.toContain("Ada");
+    for (const text of ["call Ada on 555-0100", '<pasted_content id="a1">call Ada on 555-0100</pasted_content id="a1">']) {
+      const kv = await store({ s1: [prompt(`[Image #1] ${note}\n${text}`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${note} ${text}` });
+      await forget(kv, at(0));
+      expect(JSON.stringify(await read(kv)), text).not.toContain("Ada");
+    }
+    // What is left of the prompt behind the note can be too short to tell on its own.
+    for (const tag of ["ide_selection", "browser_instruction"]) {
+      const long = `<${tag}>${"Browser tools are available. ".repeat(4)}</${tag}>`;
+      const text = `call Ada on 555-0100 ${"and check the cart ".repeat(8)}`;
+      const kv = await store({ s1: [prompt(`[Image #1] ${long}\n${text}`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${long} ${text}`.slice(0, 200) });
+      await forget(kv, at(0));
+      expect(JSON.stringify(await read(kv)), tag).not.toContain("Ada");
+      // The same note in front does not make another prompt the first one.
+      const other = await store({ s1: [prompt(`[Image #1] ${long}\nadd a cart page`, at(2))] }, { firstPrompt: `${long} ${text}`.slice(0, 200) });
+      await forget(other, at(2));
+      expect((await read(other))?.firstPrompt, tag).toContain("call Ada");
+    }
   });
 
   it("loses a title that an earlier version made from the forgotten first prompt in another way", async () => {

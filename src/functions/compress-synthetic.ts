@@ -3,6 +3,7 @@ import type {
   CompressedObservation,
   ObservationType,
 } from "../types.js";
+import { ownWordsFirst } from "../capture/editor-notes.js";
 import { stableStringify } from "../capture/event-id.js";
 import { createObservationSource } from "./observation-source.js";
 
@@ -90,7 +91,7 @@ export function buildSyntheticCompression(
   const toolName = raw.toolName ?? raw.hookType;
   const inputStr = stringifyForNarrative(raw.toolInput);
   const outputStr = stringifyForNarrative(raw.toolOutput);
-  const promptStr = raw.userPrompt ?? "";
+  const promptStr = ownWordsFirst(raw.userPrompt ?? "");
   const responseStr = keepEnds(raw.assistantResponse ?? "", 400);
   const source = createObservationSource(raw);
 

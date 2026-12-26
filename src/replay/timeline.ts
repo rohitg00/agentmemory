@@ -1,3 +1,4 @@
+import { ownWordsFirst } from "../capture/editor-notes.js";
 import type { RawObservation } from "../types.js";
 
 export type TimelineEventKind =
@@ -63,7 +64,7 @@ function kindFromHook(obs: RawObservation): TimelineEventKind {
 function labelFor(obs: RawObservation, kind: TimelineEventKind): string {
   switch (kind) {
     case "prompt":
-      return truncate(obs.userPrompt || "User prompt", 80);
+      return truncate(ownWordsFirst(obs.userPrompt || "User prompt"), 80);
     case "response":
       return truncate(obs.assistantResponse || "Assistant response", 80);
     case "tool_call":

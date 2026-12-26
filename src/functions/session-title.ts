@@ -1,3 +1,4 @@
+import { ATTACHMENT, NOTE_START, WRAPPER, withoutEditorNotes } from "../capture/editor-notes.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { logger } from "../logger.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -12,8 +13,6 @@ const MAX_PREVIEW = 200;
 const MIN_WORDS = 3;
 const MAX_READ = 2000;
 
-// The VS Code extension of Claude Code puts the open file and the selected text in front of a prompt.
-const EDITOR_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
 // T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
 // Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
 // its words.
@@ -27,9 +26,6 @@ const HOST_REQUEST = /^([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$/;
 const HOST_NOTE_START = "<runtime_info>In case you're asked: you are running in T3 Code";
 const HOST_NOTE_END = "</runtime_info>";
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
-// "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
-const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
-const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 const CODE_BLOCK = /```[\s\S]*?(?:```|$)/g;
 const LINE_MARK = /^[\s#>*-]+/;
 const LINK = /\bhttps?:\/\/[^\s<>"'`]+/g;
@@ -113,7 +109,7 @@ function withoutHost(prompt: string): string {
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
   if (typeof prompt !== "string") return null;
   // A typed command only counts at the start, so what a tool put around it goes first.
-  const text = withoutHost(prompt).replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
+  const text = withoutEditorNotes(withoutHost(prompt)).replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text
@@ -218,7 +214,9 @@ function isEarlier(at: string, stored: string | undefined): boolean {
 // Null when it stays as it is.
 // A prompt that is only a paste keeps its tags. Without them the paste would pass for the person's own words and name the session.
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
-  const text = excerpt(readPrompt(prompt)?.own || withoutHost(prompt));
+  const sent = withoutHost(prompt);
+  // A long note that an editor puts in front must not push the paste out of what is kept.
+  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || excerpt(sent.replace(NOTE_START, "$1"));
   const isTyped = Boolean(promptPreview(prompt));
   const wasTyped = Boolean(promptPreview(firstPrompt));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
@@ -299,7 +297,8 @@ function agentTitle(observation: StoredObservation): string | undefined {
 // Every text that a session can have taken from an observation. Older versions kept the first prompt with its tags.
 function wordsOf(observation: StoredObservation): (string | undefined)[] {
   const prompt = storedPrompt(observation);
-  return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? "")];
+  const withoutMarks = prompt?.replace(ATTACHMENT, " ").replace(WRAPPER, " ");
+  return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? ""), excerpt(withoutMarks ?? "")];
 }
 
 // How a prompt starts, with its tags and without them.

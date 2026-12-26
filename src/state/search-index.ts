@@ -1,3 +1,4 @@
+import { ownWordsFirst } from "../capture/editor-notes.js";
 import type { CompressedObservation } from "../types.js";
 import { getSearchResultLayer, isSearchResultLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "./search-layer.js";
 import { stem } from "./stemmer.js";
@@ -539,7 +540,7 @@ export class SearchIndex {
     ];
     if (this.options.indexType !== false) parts.push(obs.type);
     if (obs.source?.userPrompt) {
-      parts.push(obs.source.userPrompt.slice(0, USER_PROMPT_TERM_CAP));
+      parts.push(ownWordsFirst(obs.source.userPrompt).slice(0, USER_PROMPT_TERM_CAP));
     }
     if (obs.source?.assistantResponse) {
       parts.push(
