@@ -1,12 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HybridSearch } from "../src/state/hybrid-search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import type { CompressedObservation, HybridSearchResult } from "../src/types.js";
 
 const { rerank } = vi.hoisted(() => ({ rerank: vi.fn() }));
-vi.mock("../src/state/reranker.js", () => ({ rerank }));
+vi.mock("../src/state/reranker.js", () => ({ rerank, rerankSearchBudgetMs: () => 40_000 }));
 
-function setup(enabled = true) {
+function setup(enabled = true, options: { beforeRerank?: () => void } = {}) {
   const index = new SearchIndex();
   const observations = new Map<string, CompressedObservation>();
   for (let i = 0; i < 25; i++) {
@@ -16,7 +16,10 @@ function setup(enabled = true) {
     index.add(observation);
     observations.set(observation.id, observation);
   }
-  const kv = { get: async (_scope: string, id: string) => observations.get(id) ?? null };
+  const kv = {
+    get: async (_scope: string, id: string) => observations.get(id) ?? null,
+    ...(options.beforeRerank && { beforeRerank: options.beforeRerank }),
+  };
   return new HybridSearch(index, null, null, kv as never, 0.4, 0.6, 0, enabled);
 }
 const expansion = { original: "query", reformulations: ["query variation"], temporalConcretizations: [], entityExtractions: [] };
@@ -26,6 +29,10 @@ beforeEach(() => {
   rerank.mockImplementation(async (_query: string, results: HybridSearchResult[], topK: number) =>
     results.slice(0, topK).reverse().map((r, i) => ({ ...r, rerankScore: -i, rerankPosition: i + 1 })).concat(results.slice(topK)),
   );
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe("hybrid cross-encoder ordering", () => {
@@ -64,6 +71,44 @@ describe("hybrid cross-encoder ordering", () => {
     expect(output).toHaveLength(1);
     expect(output[0].observation.id).toBe(baseline[19].observation.id);
   });
+
+  it("does not perform remote-only authorization when provider is unset", async () => {
+    const hybrid = await setup();
+    const authorize = vi.fn(async () => false);
+    await hybrid.search("query", 2, "all", authorize);
+    expect(authorize).not.toHaveBeenCalled();
+    expect(rerank).toHaveBeenCalledOnce();
+  });
+
+  it("authorizes the exact saved-memory snapshot that was enriched", async () => {
+    const index = new SearchIndex();
+    const snapshot = {
+      id: "mem_snapshot", title: "old title", narrative: "old private body", sessionId: "session",
+      timestamp: "2026-01-01T00:00:00Z", type: "decision" as const, facts: [], concepts: [], files: [], importance: 5,
+    };
+    index.add(snapshot, "memory", "project-a");
+    const restored = { ...snapshot, title: "new title", narrative: "new body" };
+    let reads = 0;
+    const kv = { get: async () => { reads++; return reads > 1 ? { id: restored.id, title: restored.title, content: restored.narrative, agentId: undefined, project: "project-a" } : null; } };
+    const hybrid = new HybridSearch(index, null, null, kv as never, 0.4, 0.6, 0, true);
+    vi.stubEnv("RERANK_BASE_URL", "https://reranker.test");
+    const externalAuthorization = vi.fn(async () => false);
+    await hybrid.search("old", 20, "all", async () => true, { authorizeExternalRerank: externalAuthorization });
+    expect(externalAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("shares a rerank deadline across repeated searches in one request", async () => {
+    const hybrid = await setup();
+    const request = { rerankDeadline: Date.now() + 60_000 };
+
+    await hybrid.search("query", 20, "all", undefined, request);
+    const deadline = rerank.mock.calls[0][3];
+    await hybrid.search("query", 20, "all", undefined, request);
+
+    expect(deadline).toBeTypeOf("number");
+    expect(rerank.mock.calls[1][3]).toBe(deadline);
+  });
+
 
   it("preserves merged hybrid ranking when reranking fails", async () => {
     const baseline = await setup(false).searchWithExpansion("query", 25, expansion);

@@ -30,6 +30,10 @@ describe("OpenCode plugin auto-context injection", () => {
     expect(plugin).toMatch(/startContextCache\.delete\(sid\)/);
   });
 
+  it("does not clear stashed files after partial enrichment", () => {
+    expect(plugin).toContain("if (enrichResult?.complete !== false) for (const f of files) stash.delete(f)");
+  });
+
   it("session.deleted clears the cache to avoid stale entries", () => {
     const deletedBlock = plugin.slice(plugin.indexOf("session.deleted"));
     expect(deletedBlock).toMatch(/startContextCache\.delete\(sid\)/);

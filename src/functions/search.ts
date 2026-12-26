@@ -1044,6 +1044,9 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       targetLayer?: SearchLayer
       agentId?: string
       callerAgentId?: string
+      rerankDeadline?: number
+      rerankDeadlineIsHard?: boolean
+      suppressAccessTracking?: boolean
     }) => {
       const idx = getSearchIndex()
 
@@ -1181,7 +1184,12 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         observation: CompressedObservation
         layer: SearchResultLayer
       } | null>>()
-      const hybridRequest: HybridSearchRequest = { accepts }
+      const hybridRequest: HybridSearchRequest = {
+        accepts,
+        ...(typeof data.rerankDeadline === "number" && Number.isFinite(data.rerankDeadline)
+          ? { rerankDeadline: data.rerankDeadline, rerankDeadlineIsHard: data.rerankDeadlineIsHard === true }
+          : {}),
+      }
       if (window > hybridLimit) hybridRequest.candidateWindow = window
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null
@@ -1291,11 +1299,11 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       if (question) enriched = rankLinkedMemories(question, enriched).slice(0, effectiveLimit)
       if (format === "evidence") {
         const packet = await buildEvidenceResponse(enriched, query, tokenBudget, hybridRequest.graphSkipped, undefined, data.limit)
-        void recordAccessBatch(kv, packet.evidence.map(([source]) => typeof source === "string" ? source : source.obsId))
+        if (!data.suppressAccessTracking) void recordAccessBatch(kv, packet.evidence.map(([source]) => typeof source === "string" ? source : source.obsId))
         return packet
       }
       const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query, data.limit)
-      void recordAccessBatch(
+      if (!data.suppressAccessTracking) void recordAccessBatch(
         kv,
         enriched.slice(0, response.results.length).map((result) => result.observation.id),
       )

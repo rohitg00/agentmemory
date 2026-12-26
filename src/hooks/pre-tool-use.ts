@@ -130,6 +130,7 @@ async function main() {
         terms,
         toolName,
         project,
+        enrichTimeoutMs: enrichTimeoutMs(),
       }),
       signal: AbortSignal.timeout(enrichTimeoutMs()),
     });

@@ -1493,6 +1493,16 @@ EMBEDDING_PROVIDER=local
 # Show only the essential MCP tools
 # AGENTMEMORY_TOOLS=core
 
+# Search tuning
+# BM25_WEIGHT=0.4
+# VECTOR_WEIGHT=0.6
+# RERANK_ENABLED=false
+# RERANK_BASE_URL=http://localhost:4000
+# Optional rerank bearer credential. Leave commented out when unauthenticated.
+# RERANK_API_KEY="your-reranker-key"  # sent only over HTTPS or loopback HTTP
+# RERANK_MODEL=bge-reranker-v2-m3
+# RERANK_TIMEOUT_MS=30000  # max 170000 ms; invalid or higher values use default
+
 # Disable scheduled auto-forget and lesson/insight decay
 # AUTO_FORGET_ENABLED=false
 # AUTO_FORGET_INTERVAL_MS=3600000 (60000–2147483647 ms; invalid values use 3600000)

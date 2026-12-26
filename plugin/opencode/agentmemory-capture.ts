@@ -167,7 +167,7 @@ async function post(
   }
 }
 
-type DaemonContext = { url: string; context: string };
+ type DaemonContext = { url: string; context: string; complete?: boolean };
 
 async function postJson(path: string, body: Record<string, unknown> & { sessionId: string }): Promise<DaemonContext | null> {
   const registering = path === "/session/start";
@@ -176,11 +176,15 @@ async function postJson(path: string, body: Record<string, unknown> & { sessionI
   try {
     const res = await post(path, body, target);
     if (!res?.ok) return null;
-    const data = await res.json() as { context?: unknown } | null;
+    const data = await res.json() as { context?: unknown; complete?: unknown } | null;
     if (!data) return null;
     // A successful registration still owns its first event even if its context is stale.
     if (target.url !== endpoint()?.url) return registering ? { url: target.url, context: "" } : null;
-    return { url: target.url, context: typeof data.context === "string" ? data.context : "" };
+    return {
+      url: target.url,
+      context: typeof data.context === "string" ? data.context : "",
+      ...(typeof data.complete === "boolean" && { complete: data.complete }),
+    };
   } catch (e) {
     if (DEBUG) console.error(`[agentmemory] POST ${path} failed:`, (e as Error).message);
     return null;
@@ -898,7 +902,7 @@ const v1Hooks: Plugin = async (ctx) => {
         if (Array.isArray(output.system)) {
           output.system.push(enrichCtx);
         }
-        for (const f of files) stash.delete(f);
+        if (enrichResult?.complete !== false) for (const f of files) stash.delete(f);
       }
     },
 
@@ -1138,7 +1142,7 @@ async function v2Setup(ctx: any) {
     const enrichCtx = currentContext(enrichResult);
     if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
       event.system.push({ type: "text", text: enrichCtx });
-      for (const f of files) stash.delete(f);
+      if (enrichResult?.complete !== false) for (const f of files) stash.delete(f);
     }
   });
 
