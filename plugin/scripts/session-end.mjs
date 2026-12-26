@@ -143,6 +143,10 @@ function normalizeAgentId(raw) {
 	const bounded = sliceUtf16Safe(id, AGENT_ID_LIMIT);
 	return bounded.length === AGENT_ID_LIMIT ? bounded : bounded.trimEnd() || void 0;
 }
+function captureAgentId(raw) {
+	const id = normalizeAgentId(raw)?.trimEnd();
+	return id && id !== "*" ? id : void 0;
+}
 function sliceUtf16Safe(text, maxUnits) {
 	if (maxUnits <= 0) return "";
 	if (text.length <= maxUnits) return text;
@@ -165,7 +169,7 @@ function hookSetting(name, env = process.env) {
 	return filled(env[name]);
 }
 function hookAgentId() {
-	return normalizeAgentId(hookSetting("AGENT_ID"))?.trimEnd();
+	return captureAgentId(hookSetting("AGENT_ID"));
 }
 //#endregion
 //#region src/hooks/session-end.ts

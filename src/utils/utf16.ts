@@ -45,6 +45,13 @@ export function normalizeAgentId(raw: unknown): string | undefined {
   return bounded.length === AGENT_ID_LIMIT ? bounded : bounded.trimEnd() || undefined;
 }
 
+// Older capture clients sent a capped key that the daemon trimmed again.
+// Never turn a configured identity into an explicit wildcard read.
+export function captureAgentId(raw: unknown): string | undefined {
+  const id = normalizeAgentId(raw)?.trimEnd();
+  return id && id !== "*" ? id : undefined;
+}
+
 export function sanitizeUtf16Deep<T>(value: T): T {
   if (typeof value === "string") return toWellFormedUtf16(value) as T;
   if (Array.isArray(value)) {

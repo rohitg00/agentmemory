@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import agentmemoryExtension from "../integrations/omp/index.ts";
+import { hookAgentId } from "../src/hooks/_endpoint.js";
 import { appendSpool, spoolSummary } from "../src/capture/spool.js";
 import { resolveSecret } from "../integrations/omp/security.ts";
 
@@ -90,6 +91,29 @@ describe("omp extension", () => {
     const recalls = [...bodies("smart-search"), ...bodies("context")];
     expect(recalls).toHaveLength(3);
     for (const body of recalls) expect(body).toMatchObject({ agentId: "developer", contextScope: "default" });
+  });
+
+  it.each([
+    ["space", "a".repeat(127) + " suffix", "a".repeat(127)],
+    ["surrogate", "a".repeat(127) + "😀", "a".repeat(127)],
+    ["complete pair", "b".repeat(126) + "😀tail", "b".repeat(126) + "😀"],
+    ["explicit wildcard", " * ", undefined],
+    ["wildcard at the cut", "*" + " ".repeat(127) + "suffix", undefined],
+  ])("uses the same bounded agent on every request for %s", async (_case, configured, expected) => {
+    vi.stubEnv("AGENT_ID", configured);
+    vi.stubEnv("CLAUDE_PLUGIN_OPTION_AGENT_ID", "");
+    expect(hookAgentId()).toBe(expected);
+    const { handlers, tools, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    await tools.get("memory_save").execute("save", { content: "Use pnpm" });
+    await tools.get("memory_search").execute("search", { query: "package manager" });
+    await handlers.get("session_before_compact")!({}, ctx);
+    await handlers.get("session_shutdown")!({});
+    const requests = vi.mocked(fetch).mock.calls.filter(([, options]) => options?.body);
+    expect(requests.length).toBeGreaterThanOrEqual(5);
+    for (const [url, options] of requests) {
+      expect(JSON.parse(options!.body as string).agentId, String(url)).toBe(expected);
+    }
   });
 
   it("never sends a wildcard AGENT_ID as its identity", async () => {

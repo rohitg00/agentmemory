@@ -1,4 +1,5 @@
 import { deriveEventId } from "../../src/capture/event-id.js";
+import { captureAgentId } from "../../src/utils/utf16.js";
 import { generateId } from "../../src/state/schema.js";
 import { scrubRecord } from "../../src/functions/privacy.js";
 import { shouldCaptureTool, captureOutputMax, truncateCaptureOutput, preCompactBudget } from "../../src/hooks/_capture-filter.js";
@@ -163,9 +164,7 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   let lastHealthOk = false;
   let cachedContext: string | undefined;
 
-  const configuredAgent = process.env["AGENT_ID"]?.trim().slice(0, 128);
-  // The server reads "*" as every agent, so it cannot be this agent's identity.
-  const agentId = configuredAgent && configuredAgent !== "*" ? configuredAgent : undefined;
+  const agentId = captureAgentId(process.env["AGENT_ID"]);
   const opening = new Map<string, Promise<void>>();
   const conflicts = new Set<string>();
   const fileStash = new Set<string>();
