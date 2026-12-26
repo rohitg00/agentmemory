@@ -15,6 +15,7 @@ import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
 import { answerBlocks, answerText, blankComments } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
@@ -649,11 +650,33 @@ export interface GraphCompactOptions {
 
 export const COMPACT_SCOPES: readonly GraphCompactScope[] = ["nodes", "edges", "history", "snapshot"];
 
+class PendingGraphImportError extends Error {}
+
 export async function compactGraphProvenance(
   kv: StateKV,
   opts: GraphCompactOptions = {},
 ): Promise<GraphCompactResult> {
+  if (opts.dryRun !== undefined && typeof opts.dryRun !== "boolean") {
+    throw new Error("dryRun must be a boolean");
+  }
   kv = await pinGraphState(kv);
+  if (!opts.dryRun) return scanProvenance(kv, opts);
+
+  // Ordinary reads can apply an unfinished import. Keep recovery off for the entire preview.
+  return withoutGraphRecovery(async () => {
+    const checkSnapshot = () => withKeyedLock("graph:persist", async () => {
+      if ((await readSnapshotStrict(kv))?.pendingMutation) {
+        throw new PendingGraphImportError("Graph import pending. Complete recovery before previewing compaction.");
+      }
+    });
+    await checkSnapshot();
+    const preview = await scanProvenance(kv, opts);
+    await checkSnapshot();
+    return preview;
+  });
+}
+
+async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<GraphCompactResult> {
   const { scope } = opts;
   if (scope !== undefined && !COMPACT_SCOPES.includes(scope)) {
     throw new Error(`unknown compact scope: ${String(scope)}`);
@@ -710,7 +733,7 @@ export async function compactGraphProvenance(
 
   const trimSnapshot = () =>
     withKeyedLock("graph:persist", async () => {
-      const snap = await readSnapshot(kv);
+      const snap = dryRun ? await readSnapshotStrict(kv) : await readSnapshot(kv);
       if (!snap) return;
       const trimList = <R extends { sourceObservationIds: string[] }>(list: R[]) =>
         list.map((r) => {
@@ -1200,6 +1223,9 @@ export function registerGraphFunction(
       return { success: true, ...result, tookMs, ...(dryRun ? { dryRun: true } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (err instanceof PendingGraphImportError) {
+        return { success: false, code: "pending-import", error: msg };
+      }
       logger.error("Graph provenance compaction failed", { error: msg });
       return { success: false, error: msg };
     }

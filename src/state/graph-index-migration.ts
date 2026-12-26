@@ -219,7 +219,7 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
     else if (!ready) result.action = matching?.sealed && control?.status !== "paused" && !matching.error?.includes("new build")
       ? "Run agentmemory graph-index resume to continue the saved migration."
       : "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance; initial discovery reads complete legacy graph scopes.";
-    else if (control.incompleteRecords > 0) result.action = "Some records exceed graph index limits, usually graph records that carry more source-observation ids than the index keeps. Canonical data is retained and graph results report partial coverage. To repair, preview with POST /agentmemory/graph/compact {\"dryRun\":true}, take a snapshot, then run it without dryRun (see the README section on compacting graph provenance).";
+    else if (control.incompleteRecords > 0) result.action = "Some records exceed graph index limits. Canonical data is retained. Check names, properties, aliases and source IDs. Compaction only trims source IDs and permanently drops older references. See the README section on compacting graph provenance before considering it.";
     if (ready && matching?.unlistedScopes) {
       result.action = [result.action, `${matching.unlistedScopes} index data scope(s) of the replaced build could not be listed, so its empty posting roots there were not removed. They hold no records and are not read.`].filter(Boolean).join(" ");
     }

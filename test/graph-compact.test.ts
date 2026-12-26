@@ -11,6 +11,8 @@ import {
   MAX_GRAPH_SOURCE_OBSERVATIONS,
 } from "../src/functions/graph.js";
 import type { GraphEdge, GraphNode } from "../src/types.js";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { KV as scopes } from "../src/state/schema.js";
 
 function mockKV(slowFirstNodeReadMs = 0) {
   const store = new Map<string, Map<string, unknown>>();
@@ -92,6 +94,26 @@ const node = (kv: KV, id: string) => kv.get<GraphNode>("mem:graph:nodes", id);
 const edge = (kv: KV, id: string) => kv.get<GraphEdge>("mem:graph:edges", id);
 
 describe("compactGraphProvenance", () => {
+  it("keeps a pending import intact during preview and permits normal recovery afterwards", async () => {
+    const { kv, store, calls } = createGraphIndexState();
+    const writes = [{ scope: scopes.graphNameIndex, key: "file|a.ts", value: "a" }];
+    const snapshot = { version: 1, topNodes: [], topEdges: [], dirty: false };
+    const journal = { ...snapshot, dirty: true, pendingMutation: { snapshot, writes } };
+    store.set(scopes.graphSnapshot, new Map([["current", journal]]));
+    await expect(compactGraphProvenance(kv, { scope: "nodes", dryRun: true })).rejects.toThrow(/pending/i);
+    expect(calls.filter((c) => ["state::set", "state::delete", "state::update"].includes(c.id))).toEqual([]);
+    expect(store.get(scopes.graphSnapshot)?.get("current")).toEqual(journal);
+    expect(await kv.get(scopes.graphNameIndex, "file|a.ts")).toBe("a");
+    expect(store.get(scopes.graphSnapshot)?.get("current")).toEqual(snapshot);
+  });
+
+  it("rejects non-boolean previews before scanning or trimming records", async () => {
+    const kv = mockKV();
+    await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    await expect(compactGraphProvenance(kv as never, { dryRun: "true" as never })).rejects.toThrow(/boolean/);
+    expect((await node(kv, "gn_1"))?.sourceObservationIds).toHaveLength(50);
+  });
+
   it("trims an oversized node to the newest ids and keeps every other field", async () => {
     const kv = mockKV();
     const many = ids("obs", 500);
@@ -597,8 +619,8 @@ describe("api::graph-compact responses", () => {
       trigger,
     };
     registerApiTriggers(sdk as never, mockKV() as never);
-    return (body: unknown) =>
-      fns.get("api::graph-compact")!({ headers: {}, body }) as Promise<{
+    return (body: unknown, query_params = {}) =>
+      fns.get("api::graph-compact")!({ headers: {}, body, query_params }) as Promise<{
         status_code: number;
         body: Record<string, unknown>;
       }>;
@@ -626,6 +648,31 @@ describe("api::graph-compact responses", () => {
       expect(r.status_code, JSON.stringify(body)).toBe(400);
     }
     expect(calls).toBe(0);
+  });
+
+  it("rejects ambiguous requests instead of silently running a full write", async () => {
+    const trigger = vi.fn(ok);
+    const post = await route(trigger);
+    for (const body of [null, [], "dryRun=true", { dry_run: true }, { dryRun: null }]) {
+      expect((await post(body)).status_code).toBe(400);
+    }
+    expect((await post({}, { dryRun: "true" })).status_code).toBe(400);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("reports a pending import as a conflict without applying it or exposing records", async () => {
+    const kv = mockKV();
+    const journal = { version: 1, pendingMutation: { writes: [{ key: "private" }] } };
+    await kv.set(scopes.graphSnapshot, "current", journal);
+    const compact = registerCompact(kv);
+    const post = await route(async ({ payload }) => compact(payload));
+    kv.calls.set.length = 0;
+    const result = await post({ dryRun: true, scope: "nodes" });
+    expect(result.status_code).toBe(409);
+    expect(result.body.error).toMatch(/import.*recovery/i);
+    expect(JSON.stringify(result.body)).not.toContain("private");
+    expect(kv.calls.set).toEqual([]);
+    expect(await kv.get(scopes.graphSnapshot, "current")).toEqual(journal);
   });
 
   it("passes valid parameters through and returns 200", async () => {
