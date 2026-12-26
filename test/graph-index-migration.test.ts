@@ -12,7 +12,7 @@ import {
 } from "../src/state/graph-index-migration.js";
 import { createGraphIndexReader, getGraphIndexStatus, initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import type { GraphNode } from "../src/types.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const now = "2026-10-14T00:00:00.000Z";
 const node = (id: string): GraphNode => ({ id, name: id, type: "concept", properties: {}, sourceObservationIds: ["observation"], createdAt: now });
@@ -676,5 +676,27 @@ describe("explicit graph index migration", () => {
     expect(rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).not.toHaveProperty("cleanupManifests");
     expect(calls.some((call) => call.fn.startsWith("state::list"))).toBe(false);
     expect(calls.some((call) => call.fn === "state::set" && call.scope.startsWith(KV.graphRetrievalData))).toBe(false);
+  });
+
+  it("rejects new migration work rather than dropping pending manifest cleanups when the queue is full", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    rows.set(KV.graphNodes, new Map([["a", node("a")]]));
+    intercept((fn, payload) => {
+      if (fn === "state::delete" && payload.scope === KV.graphIndexManifest) throw new Error("manifest delete failed");
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+
+    const saved = rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
+    const queued = Array.from({ length: 32 }, () => ({ jobId: randomUUID(), pages: { nodes: 1, edges: 0, history: 0 } }));
+    rows.get(KV.graphIndexMigration)!.set(GRAPH_INDEX_MIGRATION_KEY, { ...saved, cleanupManifests: queued });
+    rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, status: "paused" });
+
+    await expect(controller.start({ allowLegacyScan: true })).rejects.toThrow("Too many replaced migration manifests");
+    expect((rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).cleanupManifests).toEqual(queued);
+
+    intercept();
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true });
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
   });
 });

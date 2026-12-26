@@ -164,7 +164,10 @@ function upsertManifestCleanup(
       history: Math.max(existing?.history ?? 0, pages.history),
     });
   }
-  return Array.from(merged, ([id, p]) => ({ jobId: id, pages: p })).slice(-MAX_PREVIOUS_BUILDS);
+  if (merged.size > MAX_PREVIOUS_BUILDS) {
+    throw new GraphIndexMigrationError("invalid-state", "Too many replaced migration manifests still await cleanup. Retry when storage is available so the saved job can remove them first.");
+  }
+  return Array.from(merged, ([id, p]) => ({ jobId: id, pages: p }));
 }
 
 function retainedBuilds(builds: GraphIndexPreviousBuild[]): GraphIndexPreviousBuild[] {
@@ -350,13 +353,24 @@ export class GraphIndexMigrationController {
         const previous = retainedBuilds([...job?.previous ?? [], ...replaced]);
         const now = new Date().toISOString();
         const replacedJob = job;
+        if (replacedJob?.cleanupManifests?.length) {
+          await this.drainManifestCleanups(
+            state,
+            replacedJob,
+            replacedJob.state === "ready" || replacedJob.state === "superseded" ? undefined : replacedJob.jobId,
+          );
+        }
         const cleanups = replacedJob
           ? upsertManifestCleanup(replacedJob.cleanupManifests, replacedJob.jobId, replacedJob.pages)
           : [];
-        job = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
+        const candidate: GraphIndexMigration = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
           phase: "nodes", page: 0, offset: 0, processed: 0, totals: { nodes: 0, edges: 0, history: 0 }, pages: { nodes: 0, edges: 0, history: 0 }, startedAt: now, updatedAt: now,
           ...upgrade || job?.upgrade ? { upgrade: true as const } : {}, ...previous.length ? { previous } : {},
           ...cleanups.length ? { cleanupManifests: cleanups } : {} };
+        if (Buffer.byteLength(JSON.stringify(candidate)) > 8192) {
+          throw new GraphIndexMigrationError("invalid-state", "Too much pending migration metadata awaits cleanup. Retry when storage is available so the saved job can clear it first.");
+        }
+        job = candidate;
         await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, job);
         await initializeGraphIndex(state, { buildId: job.buildId, status: "building" });
         await this.drainManifestCleanups(state, job, job.jobId);
