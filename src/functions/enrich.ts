@@ -22,9 +22,16 @@ function truncateBlocks(blocks: string[], limit: number): string {
     const closing = CLOSING_TAG.exec(block)?.[0] ?? "";
     const opening = closing ? block.indexOf("\n") + 1 : 0;
     // A block with no room for any body is dropped rather than emitted empty or half open.
-    if (room > opening + closing.length) {
-      context = prefix + block.slice(0, room - closing.length) + closing;
+    let end = room - closing.length;
+    if (end <= opening) break;
+    if (/[\uD800-\uDBFF]/.test(block[end - 1]) && /[\uDC00-\uDFFF]/.test(block[end])) end--;
+    // escapeXml emits five named entities, each at most six characters long.
+    const amp = block.lastIndexOf("&", end - 1);
+    if (amp >= opening && end - amp < 6) {
+      const entity = /^&(?:amp|lt|gt|quot|apos);/.exec(block.slice(amp, amp + 6));
+      if (entity && amp + entity[0].length > end) end = amp;
     }
+    if (end > opening) context = prefix + block.slice(0, end) + closing;
     break;
   }
   return context;
