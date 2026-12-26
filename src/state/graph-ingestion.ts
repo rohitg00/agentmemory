@@ -268,9 +268,15 @@ export async function persistGraphRecords(
               const incEdge = expanded as GraphEdge;
               const edge = row as GraphEdge;
               edge.isLatest = false;
-              const supersededBy = priorEdge.supersededBy || incEdge.supersededBy;
+              const preferIncoming = incomingClosed && !keepMetadata && (!priorClosed || inParsed > oldParsed);
+              const supersededBy = preferIncoming
+                ? incEdge.supersededBy || priorEdge.supersededBy
+                : priorEdge.supersededBy || incEdge.supersededBy;
               if (supersededBy) edge.supersededBy = supersededBy;
-              const end = priorEdge.tvalidEnd || incEdge.tvalidEnd;
+              // A first closure can already have a locally recorded validity end.
+              const end = priorClosed && preferIncoming
+                ? incEdge.tvalidEnd || priorEdge.tvalidEnd
+                : priorEdge.tvalidEnd || incEdge.tvalidEnd;
               if (end) edge.tvalidEnd = end;
             }
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;

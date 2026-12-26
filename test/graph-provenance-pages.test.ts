@@ -212,6 +212,22 @@ it.each(["bounded", "all"])("R10-3 includes global successor endpoints only when
   expect((await meshGraphDelta(kv, since, false, true)).graphNodes).toEqual([]);
 });
 
+for (const strategy of ["merge", "lww"] as const) {
+  it.each(["bounded", "all"])(`R11 follows the newer closed revision's successor via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    const { kv } = createGraphIndexState();
+    const prior = { ...closure, updatedAt: "2026-03-01" };
+    const newer = { ...closure, updatedAt: "2026-03-10", supersededBy: "e3", tvalidEnd: "2026-03-08" };
+    await persistGraphRecords(kv, [], [prior, successor, { ...successor, id: "e3", createdAt: "2026-03-08" }]);
+    await persistGraphRecords(kv, [], [newer], { mode: strategy });
+    expect.soft(await kv.get(KV.graphEdges, "e1")).toMatchObject({
+      isLatest: false, updatedAt: newer.updatedAt, supersededBy: "e3", tvalidEnd: "2026-03-08",
+    });
+    const delta = await meshGraphDelta(kv, Date.parse("2026-03-09"), true, true);
+    expect(delta.graphEdges.map(e => e.id).sort()).toEqual(["e1", "e3"]);
+  });
+}
+
 async function legacySinglePage() {
   all();
   const { kv, intercept } = createGraphIndexState();
