@@ -2491,13 +2491,16 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::graph-snapshot-rebuild",
-    async (req: HttpRequest): Promise<Response> => {
+    async (req: HttpRequest<{ force?: boolean; repairIndexes?: boolean }>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       try {
         const result = await sdk.trigger({
           function_id: "mem::graph-snapshot-rebuild",
-          payload: {},
+          payload: {
+            ...(req.body?.force === true ? { force: true } : {}),
+            ...(req.body?.repairIndexes === true ? { repairIndexes: true } : {}),
+          },
         });
         return { status_code: 200, body: result };
       } catch {

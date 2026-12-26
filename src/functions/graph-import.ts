@@ -26,6 +26,8 @@ import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js"
 // graphs (graphify caps graph.json at 512MiB; a 100k-node import would blow
 // the invocation window). Truncation is reported loudly in the result.
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
+// Leave time for the last journal and the response within the 180 s invocation.
+const IMPORT_BUDGET_MS = 90_000;
 
 // graphify file_type enum: code|document|paper|image|rationale|concept.
 // Mapped to the closest memory-graph node type; code symbols carrying a file
@@ -89,6 +91,7 @@ type RawGraph = {
 
 export type GraphifyImportResult = {
   success: boolean;
+  paused?: boolean;
   error?: string;
   path?: string;
   nodesRead?: number;
@@ -216,6 +219,7 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
   sdk.registerFunction(
     "mem::graph::import-graphify",
     async (data?: { path?: string; cwd?: string }): Promise<GraphifyImportResult> => {
+      const deadline = Date.now() + IMPORT_BUDGET_MS;
       const kv = await pinGraphState(state);
       const explicitPath = typeof data?.path === "string" ? data.path : undefined;
       const cwd = typeof data?.cwd === "string" ? data.cwd : process.cwd();
@@ -253,17 +257,19 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
           maxNodes: limits.nodes,
           maxEdges: limits.edges,
         });
-        const { newNodeCount, newEdgeCount } = await persistGraphDelta(
-          kv,
-          parsed.nodes,
-          parsed.edges,
+        const { newNodeCount, newEdgeCount, pausedAt } = await persistGraphDelta(
+          kv, parsed.nodes, parsed.edges, { deadline },
         );
+        const paused = pausedAt !== undefined;
+        const processed = pausedAt ?? parsed.nodes.length + parsed.edges.length;
+        const nodesImported = Math.min(processed, parsed.nodes.length);
+        const edgesImported = processed - nodesImported;
         const truncated = parsed.droppedNodes > 0 || parsed.droppedEdges > 0;
 
         await recordAudit(kv, "import", "mem::graph::import-graphify", [], {
           path,
-          nodesImported: parsed.nodes.length,
-          edgesImported: parsed.edges.length,
+          nodesImported,
+          edgesImported,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
           droppedNodes: parsed.droppedNodes,
@@ -300,25 +306,29 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
           });
         }
 
-        logger.info("graphify graph imported", {
+        logger.info(paused ? "graphify import paused" : "graphify graph imported", {
           path,
-          nodes: parsed.nodes.length,
-          edges: parsed.edges.length,
+          nodes: nodesImported,
+          edges: edgesImported,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
         });
 
         return {
-          success: true,
+          success: !paused,
+          ...(paused ? {
+            paused,
+            error: "Graph import reached its time budget. Import the same file again to resume from committed records.",
+          } : {}),
           path,
           nodesRead: parsed.nodesRead,
           edgesRead: parsed.edgesRead,
-          nodesImported: parsed.nodes.length,
-          edgesImported: parsed.edges.length,
+          nodesImported,
+          edgesImported,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
-          mergedNodes: parsed.nodes.length - newNodeCount,
-          mergedEdges: parsed.edges.length - newEdgeCount,
+          mergedNodes: nodesImported - newNodeCount,
+          mergedEdges: edgesImported - newEdgeCount,
           skippedEdges: parsed.skippedEdges,
           truncated,
           limits,

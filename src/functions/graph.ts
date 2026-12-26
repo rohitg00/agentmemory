@@ -1,6 +1,8 @@
-import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
-import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { getGraphIndexStatus, graphSnapshotReaderOverhead, withGraphSnapshotRebuild } from "../state/graph-retrieval-index.js";
+import { readUnrankedAdjacency, queryGraphIndex, GRAPH_OVERVIEW_BYTES, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
+import { GraphJournalSizeError, graphWriteBatch } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -12,6 +14,7 @@ import type {
   Session,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
+import { payloadByteLength } from "../state/frame-guard.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -35,31 +38,32 @@ const DEFAULT_GRAPH_QUERY_LIMIT = 500;
 const SNAPSHOT_TOP_NODES = DEFAULT_GRAPH_QUERY_LIMIT;
 const SNAPSHOT_KEY = "current";
 
-// This deadline applies only to explicitly requested snapshot rebuilds. It leaves
-// room for the writes that follow inside the 180 s invocation timeout.
 const LIVE_ENUMERATION_BUDGET_MS = 60_000;
+// Optional repair interleaves writes with the reads. Leave headroom within
+// the 180 s invocation timeout for the last batch and snapshot publication.
+const REBUILD_WITH_REPAIR_BUDGET_MS = 150_000;
+const REBUILD_BATCH_SIZE = 64;
+// Each record in an indexed graph can require many engine round trips.
+// Commit regularly enough to check a caller's deadline between journals.
+const MAX_DELTA_RECORDS = 512;
 
 export const GRAPH_BUILD_BUDGET_MS = 90_000;
 // A batch started within the budget may run this long past it.
 const GRAPH_BATCH_GRACE_MS = 60_000;
 
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(
-      () => reject(new Error(`${label}: exceeded ${ms}ms budget`)),
-      ms,
-    );
-    p.then(
-      (v) => {
-        clearTimeout(t);
-        resolve(v);
-      },
-      (err) => {
-        clearTimeout(t);
-        reject(err);
-      },
-    );
-  });
+async function readBefore<T>(deadline: number, read: () => Promise<T>): Promise<T> {
+  const remaining = deadline - Date.now();
+  const timeout = () => new Error("graph-snapshot-rebuild enumeration exceeded its time budget");
+  if (remaining <= 0) throw timeout();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(timeout()), remaining); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function emptySnapshot(): GraphSnapshot {
@@ -116,64 +120,94 @@ async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
   );
 }
 
-// Links from a node to itself are never shown, so they do not help a node into the
-// top list.
-function degreesOf(liveEdges: GraphEdge[]): Map<string, number> {
+// Time out individual reads, never the loop or a write. A late response cannot
+// schedule another batch or publish a snapshot after the graph lock is released.
+async function* snapshotPages<T>(kv: StateKV, scope: string, deadline: number) {
+  const keys = await readBefore(deadline, () => kv.listKeys(scope));
+  for (let i = 0; i < keys.length; i += REBUILD_BATCH_SIZE) {
+    if (i && i % 1024 === 0) await yieldToEventLoop();
+    const batch = keys.slice(i, i + REBUILD_BATCH_SIZE);
+    const rows = await readBefore(deadline, () =>
+      kv.getMany<T>(scope, batch, { concurrency: REBUILD_BATCH_SIZE }),
+    );
+    yield rows.filter((row): row is T => row != null);
+  }
+}
+
+async function finishRepairs(writes: Promise<unknown>[]) {
+  // Do not release the lock on the first failure while sibling writes are in flight.
+  const results = await Promise.allSettled(writes);
+  for (const result of results) if (result.status === "rejected") throw result.reason;
+}
+
+async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean): Promise<GraphSnapshot> {
+  const deadline = Date.now() + (repairIndexes ? REBUILD_WITH_REPAIR_BUDGET_MS : LIVE_ENUMERATION_BUDGET_MS);
+  const snap = emptySnapshot();
+  const { stats } = snap;
   const degree = new Map<string, number>();
-  for (const e of liveEdges) {
-    if (e.sourceNodeId === e.targetNodeId) continue;
-    degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);
-    degree.set(e.targetNodeId, (degree.get(e.targetNodeId) ?? 0) + 1);
-  }
-  return degree;
-}
+  const live = (edge: GraphEdge) => !edge.stale && edge.isLatest !== false;
 
-function buildSnapshotFromArrays(
-  nodes: GraphNode[],
-  edges: GraphEdge[],
-): GraphSnapshot {
-  const liveNodes = nodes.filter((n) => !n.stale);
-  const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
-  // topDegrees keeps the per-top-node values for a synchronous re-sort after
-  // incremental edge writes.
-  const degree = degreesOf(liveEdges);
-  const ranked = [...liveNodes]
-    .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0))
-    .slice(0, SNAPSHOT_TOP_NODES);
-  const rankedIds = new Set(ranked.map((n) => n.id));
-  const topEdges = liveEdges.filter(
-    (e) => rankedIds.has(e.sourceNodeId) && rankedIds.has(e.targetNodeId),
-  );
-  const topDegrees: Record<string, number> = {};
-  for (const n of ranked) {
-    topDegrees[n.id] = degree.get(n.id) ?? 0;
+  // The degree index can itself be stale. Keep counters, not edge payloads,
+  // then revisit the edges once the final top 500 are known.
+  for await (const edges of snapshotPages<GraphEdge>(kv, KV.graphEdges, deadline)) {
+    for (const edge of edges) {
+      if (!live(edge)) continue;
+      stats.totalEdges++;
+      stats.edgesByType[edge.type] = (stats.edgesByType[edge.type] ?? 0) + 1;
+      if (edge.sourceNodeId === edge.targetNodeId) continue;
+      for (const id of [edge.sourceNodeId, edge.targetNodeId]) degree.set(id, (degree.get(id) ?? 0) + 1);
+    }
   }
-  const nodesByType: Record<string, number> = {};
-  for (const n of liveNodes) {
-    nodesByType[n.type] = (nodesByType[n.type] || 0) + 1;
-  }
-  const edgesByType: Record<string, number> = {};
-  for (const e of liveEdges) {
-    edgesByType[e.type] = (edgesByType[e.type] || 0) + 1;
-  }
-  return {
-    version: 1,
-    topNodes: ranked,
-    topEdges,
-    topDegrees,
-    selfLinksExcluded: true,
-    stats: {
-      totalNodes: liveNodes.length,
-      totalEdges: liveEdges.length,
-      nodesByType,
-      edgesByType,
-    },
-    updatedAt: new Date().toISOString(),
-    dirty: false,
-  };
-}
 
-const REBUILD_SAFE_NODE_CEILING = 25000;
+  const count = (node: GraphNode) => degree.get(node.id) ?? 0;
+  for await (const page of snapshotPages<GraphNode>(kv, KV.graphNodes, deadline)) {
+    const nodes = page.filter(node => !node.stale);
+    stats.totalNodes += nodes.length;
+    for (const node of nodes) stats.nodesByType[node.type] = (stats.nodesByType[node.type] ?? 0) + 1;
+    snap.topNodes.push(...nodes);
+    snap.topNodes.sort((a, b) => count(b) - count(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    if (snap.topNodes.length > SNAPSHOT_TOP_NODES) snap.topNodes.length = SNAPSHOT_TOP_NODES;
+    if (repairIndexes) {
+      await finishRepairs(nodes.flatMap(node => [
+        kv.set(KV.graphNameIndex, nameIndexKey(node.type, node.name), node.id),
+        kv.set(KV.graphNodeDegree, node.id, count(node)),
+      ]));
+    }
+  }
+  snap.topDegrees = Object.fromEntries(snap.topNodes.map(node => [node.id, count(node)]));
+  snap.countsFromCanonicalRows = true;
+  const ids = new Set(snap.topNodes.map(node => node.id));
+  // A dense induced subgraph can be larger than the viewer's entire read
+  // budget. Never silently publish a truncated set of edges as a complete one.
+  snap.dirty = false;
+  const overhead = await readBefore(deadline, () => graphSnapshotReaderOverhead(kv));
+  let remaining = GRAPH_OVERVIEW_BYTES - overhead - payloadByteLength(snap);
+  if (remaining < 0) throw new Error("Ranked nodes exceed the graph overview byte budget. Inspect large records before rebuilding.");
+  for await (const page of snapshotPages<GraphEdge>(kv, KV.graphEdges, deadline)) {
+    const edges = page.filter(live);
+    for (const edge of edges) {
+      if (snap.sampleIncomplete) break;
+      if (!ids.has(edge.sourceNodeId) || !ids.has(edge.targetNodeId)) continue;
+      remaining -= payloadByteLength(edge) + (snap.topEdges.length ? 1 : 0);
+      if (remaining < 0) {
+        snap.sampleIncomplete = true;
+        // An unusable partial sample would consume the indexed fallback's read budget.
+        snap.topEdges = [];
+        break;
+      }
+      snap.topEdges.push(edge);
+    }
+    if (snap.sampleIncomplete && !repairIndexes) break;
+    if (repairIndexes) {
+      await finishRepairs(edges.map(edge =>
+        kv.set(KV.graphEdgeKey, edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type), edge.id),
+      ));
+    }
+  }
+  snap.updatedAt = new Date().toISOString();
+  await kv.set(KV.graphSnapshot, SNAPSHOT_KEY, snap);
+  return snap;
+}
 
 function nameIndexKey(type: string, name: string): string {
   return `${type}|${name}`;
@@ -187,69 +221,64 @@ function edgeIndexKey(
   return `${sourceNodeId}|${targetNodeId}|${type}`;
 }
 
-// Mutates `snap` to apply a +1 (or -1) degree delta for nodeId,
-// maintaining the top-N ranking. Returns the new degree. Reads /
-// writes the per-node degree counter via targeted kv.get/set so we
-// never enumerate. Top-N membership flips when:
-//   - node's new degree > current min in topNodes AND it's not in
-//     topNodes (promote, evict tail if topNodes is full)
-//   - node IS in topNodes and its position needs resorting (re-sort
-//     topNodes in place)
-async function applyDegreeDelta(
+async function applyDegreeDeltas(
   kv: StateKV,
+  batch: ReturnType<typeof graphWriteBatch>,
   snap: GraphSnapshot,
-  nodeId: string,
-  delta: number,
-): Promise<number> {
-  const prev = (await kv.get<number>(KV.graphNodeDegree, nodeId)) ?? 0;
-  const next = Math.max(0, prev + delta);
-  await kv.set(KV.graphNodeDegree, nodeId, next);
-
-  const inTop = snap.topNodes.findIndex((n) => n.id === nodeId);
-  if (inTop !== -1) {
-    // Cache the new degree in topDegrees so the comparator runs
-    // synchronously over numbers, not async kv.get calls. Re-sort
-    // descending by degree.
-    snap.topDegrees[nodeId] = next;
-    snap.topNodes.sort(
-      (a, b) =>
-        (snap.topDegrees[b.id] ?? 0) - (snap.topDegrees[a.id] ?? 0),
-    );
-    return next;
-  }
-
-  if (snap.topNodes.length < SNAPSHOT_TOP_NODES) {
-    // Capacity available — fetch + promote.
-    const node = await kv.get<GraphNode>(KV.graphNodes, nodeId);
-    if (node && !node.stale) {
-      snap.topNodes.push(node);
-      snap.topDegrees[node.id] = next;
-      snap.topNodes.sort(
-        (a, b) =>
-          (snap.topDegrees[b.id] ?? 0) - (snap.topDegrees[a.id] ?? 0),
-      );
-    }
-    return next;
-  }
-
-  // topNodes is full; the cutoff is the tail's cached degree.
-  const tailEntry = snap.topNodes[snap.topNodes.length - 1];
-  if (!tailEntry) return next;
-  const tailDegree = snap.topDegrees[tailEntry.id] ?? 0;
-  if (next > tailDegree) {
-    const node = await kv.get<GraphNode>(KV.graphNodes, nodeId);
-    if (node && !node.stale) {
-      const evicted = snap.topNodes.pop();
-      if (evicted) delete snap.topDegrees[evicted.id];
-      snap.topNodes.push(node);
-      snap.topDegrees[node.id] = next;
-      snap.topNodes.sort(
-        (a, b) =>
-          (snap.topDegrees[b.id] ?? 0) - (snap.topDegrees[a.id] ?? 0),
-      );
+  known: Set<string>,
+  added: GraphEdge[],
+) {
+  // A rebuild corrects the ranking without rewriting auxiliary counters.
+  // Keep the starting degrees until every endpoint in this batch is counted.
+  const degrees = new Map<string, number>();
+  const unranked = new Set<string>();
+  for (const edge of added) {
+    if (snap.selfLinksExcluded && edge.sourceNodeId === edge.targetNodeId) continue;
+    for (const id of [edge.sourceNodeId, edge.targetNodeId]) {
+      if (!known.has(id)) unranked.add(id);
+      const previous = Object.hasOwn(snap.topDegrees, id) ? snap.topDegrees[id]! : 0;
+      degrees.set(id, (degrees.get(id) ?? previous) + 1);
     }
   }
-  return next;
+
+  // The staged links are not in the index yet. Count all prior neighbors before
+  // deciding promotions, then reuse the same bounded read to restore old links.
+  const edges = new Map(snap.topEdges.map(edge => [edge.id, edge]));
+  if (unranked.size) {
+    const adjacent = await readUnrankedAdjacency(kv, unranked).catch(() => null);
+    if (!adjacent) {
+      snap.sampleIncomplete = true;
+      // The sample is uncertified, but later imports still rely on the counters.
+      for (const id of unranked) {
+        const prior = await batch.get<number>(KV.graphNodeDegree, id) ?? 0;
+        batch.set(KV.graphNodeDegree, id, prior + degrees.get(id)!);
+        degrees.delete(id);
+      }
+    }
+    for (const edge of adjacent?.values() ?? []) {
+      edges.set(edge.id, batch.staged<GraphEdge>(KV.graphEdges, edge.id) ?? edge);
+      if (snap.selfLinksExcluded && edge.sourceNodeId === edge.targetNodeId) continue;
+      for (const id of [edge.sourceNodeId, edge.targetNodeId]) {
+        if (unranked.has(id)) degrees.set(id, (degrees.get(id) ?? 0) + 1);
+      }
+    }
+  }
+
+  const tail = snap.topNodes[SNAPSHOT_TOP_NODES - 1];
+  const cutoff = tail ? snap.topDegrees[tail.id]! : -1;
+  for (const [id, degree] of degrees) {
+    batch.set(KV.graphNodeDegree, id, degree);
+    if (Object.hasOwn(snap.topDegrees, id) || degree <= cutoff) continue;
+    const node = await batch.get<GraphNode>(KV.graphNodes, id);
+    if (node && !node.stale) snap.topNodes.push(node);
+  }
+  const count = (node: GraphNode) => degrees.get(node.id) ?? snap.topDegrees[node.id] ?? 0;
+  snap.topNodes.sort((a, b) => count(b) - count(a));
+  snap.topNodes = snap.topNodes.slice(0, SNAPSHOT_TOP_NODES);
+  snap.topDegrees = Object.fromEntries(snap.topNodes.map(node => [node.id, count(node)]));
+  const ids = new Set(snap.topNodes.map(node => node.id));
+  for (const edge of added) edges.set(edge.id, batch.staged<GraphEdge>(KV.graphEdges, edge.id) ?? edge);
+  snap.topEdges = [...edges.values()].filter(edge => ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId));
 }
 
 export const MAX_GRAPH_SOURCE_OBSERVATIONS = 32;
@@ -479,150 +508,167 @@ export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
-): Promise<{ newNodeCount: number; newEdgeCount: number }> {
+  options: { deadline?: number } = {},
+): Promise<{ newNodeCount: number; newEdgeCount: number; pausedAt?: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
-    const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
-    const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     const capturedAt = new Date().toISOString();
+    const idRemap = new Map<string, string>();
     let newNodeCount = 0;
     let newEdgeCount = 0;
-    // Merge-only batches mutate cached topNodes/topEdges entries without
-    // changing the counts; track that separately so the snapshot still persists.
-    let snapMutated = false;
-    const newEdgesForTopCheck: GraphEdge[] = [];
-    const known = new Set(snap.topNodes.map(n => n.id));
-    // When a freshly-minted node merges into an existing row via the name
-    // index, edges in the same batch still reference the fresh id. Remap edge
-    // endpoints to the persisted ids so edges never dangle and re-runs hit the
-    // same edge-index key instead of duplicating.
-    const idRemap = new Map<string, string>();
-
-    for (const node of nodes) {
-      const indexKey = nameIndexKey(node.type, node.name);
-      const existingId = await kv.get<string>(KV.graphNameIndex, indexKey);
-
-      let existing: GraphNode | null = null;
-      if (existingId) {
-        existing = await kv.get<GraphNode>(KV.graphNodes, existingId);
-        if (
-          existing &&
-          legacyResetAt &&
-          typeof existing.createdAt === "string" &&
-          existing.createdAt < legacyResetAt
-        ) {
-          existing = null;
-        }
+    // Treat nodes followed by links as a single ordered sequence: all names
+    // and endpoint remaps have been resolved by the time a link is persisted.
+    const total = nodes.length + edges.length;
+    let completed = 0;
+    const apply = async (start: number, end: number): Promise<void> => {
+      if (options.deadline !== undefined && Date.now() >= options.deadline) return;
+      const chunkNodes = nodes.slice(start, end);
+      const chunkEdges = edges.slice(Math.max(0, start - nodes.length), Math.max(0, end - nodes.length));
+      try {
+        const result = await persistGraphChunk(kv, chunkNodes, chunkEdges, idRemap, capturedAt);
+        newNodeCount += result.newNodeCount;
+        newEdgeCount += result.newEdgeCount;
+        completed = end;
+      } catch (error) {
+        // Only the pre-write size check is safe to retry. A failed write must
+        // leave its journal intact for recovery.
+        if (!(error instanceof GraphJournalSizeError) || end - start < 2) throw error;
+        const mid = Math.floor((start + end) / 2);
+        await apply(start, mid);
+        if (completed === mid) await apply(mid, end);
       }
-
-      if (existing) {
-        idRemap.set(node.id, existing.id);
-        if (addsNothing(existing, node)) continue;
-        const merged = mergeNode(existing, node, capturedAt);
-        await kv.set(KV.graphNodes, existing.id, merged);
-        // Update topNodes entry if present so a stale clone isn't
-        // returned from the snapshot fast path.
-        const topIdx = snap.topNodes.findIndex((n) => n.id === existing!.id);
-        if (topIdx !== -1) {
-          snap.topNodes[topIdx] = merged;
-          snapMutated = true;
-        }
-      } else {
-        node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
-        await kv.set(KV.graphNodes, node.id, node);
-        await kv.set(KV.graphNameIndex, indexKey, node.id);
-        await kv.set(KV.graphNodeDegree, node.id, 0);
-        snap.stats.totalNodes += 1;
-        snap.stats.nodesByType[node.type] =
-          (snap.stats.nodesByType[node.type] ?? 0) + 1;
-        newNodeCount += 1;
-        known.add(node.id);
-        if (snap.topNodes.length < SNAPSHOT_TOP_NODES) {
-          // Degree 0 still beats an empty slot — sit at the tail
-          // until edges arrive and promote.
-          snap.topNodes.push(node);
-          snap.topDegrees[node.id] = 0;
-        }
-      }
+    };
+    while (completed < total) {
+      const end = Math.min(total, completed + MAX_DELTA_RECORDS);
+      await apply(completed, end);
+      if (completed < end) return { newNodeCount, newEdgeCount, pausedAt: completed };
     }
-
-    for (const rawEdge of edges) {
-      const edge: GraphEdge = {
-        ...rawEdge,
-        sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
-        targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
-      };
-      const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
-      // "related_to" has no direction: a batch that names the pair in the other
-      // order means the same link.
-      const existingId = await kv.get<string>(KV.graphEdgeKey, eKey) ??
-        (edge.type === "related_to"
-          ? await kv.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type))
-          : null);
-
-      let existing: GraphEdge | null = null;
-      if (existingId) {
-        existing = await kv.get<GraphEdge>(KV.graphEdges, existingId);
-        if (
-          existing &&
-          legacyResetAt &&
-          typeof existing.createdAt === "string" &&
-          existing.createdAt < legacyResetAt
-        ) {
-          existing = null;
-        }
-      }
-
-      if (existing) {
-        if (addsNothing(existing, edge)) continue;
-        const merged = mergeEdge(existing, edge);
-        await kv.set(KV.graphEdges, existing.id, merged);
-        // Replace cached topEdges entry too if present.
-        const topIdx = snap.topEdges.findIndex((e) => e.id === existing!.id);
-        if (topIdx !== -1) {
-          snap.topEdges[topIdx] = merged;
-          snapMutated = true;
-        }
-      } else {
-        edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
-        await kv.set(KV.graphEdges, edge.id, edge);
-        await kv.set(KV.graphEdgeKey, eKey, edge.id);
-        snap.stats.totalEdges += 1;
-        snap.stats.edgesByType[edge.type] =
-          (snap.stats.edgesByType[edge.type] ?? 0) + 1;
-        newEdgeCount += 1;
-        if (!snap.selfLinksExcluded || edge.sourceNodeId !== edge.targetNodeId) {
-          await applyDegreeDelta(kv, snap, edge.sourceNodeId, +1);
-          await applyDegreeDelta(kv, snap, edge.targetNodeId, +1);
-        }
-        newEdgesForTopCheck.push(edge);
-      }
-    }
-
-    if (newEdgesForTopCheck.length) {
-      const ids = new Set(snap.topNodes.map(n => n.id));
-      const topEdges = new Map<string, GraphEdge>();
-      for (const edge of [...snap.topEdges, ...newEdgesForTopCheck]) {
-        if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) topEdges.set(edge.id, edge);
-      }
-      // Existing nodes entering the ranking can have links predating this batch.
-      const promoted = [...ids].filter(id => !known.has(id));
-      if (promoted.length && !await backfillPromotedEdges(kv, ids, promoted, topEdges).catch(() => false)) {
-        snap.sampleIncomplete = true;
-      }
-      snap.topEdges = [...topEdges.values()];
-    }
-
-    if (newNodeCount > 0 || newEdgeCount > 0 || snapMutated) {
-      snap.updatedAt = capturedAt;
-      snap.dirty = false;
-      await kv.set(KV.graphSnapshot, SNAPSHOT_KEY, snap);
-    }
-
     return { newNodeCount, newEdgeCount };
   });
+}
+
+async function persistGraphChunk(
+  kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], idRemap: Map<string, string>, capturedAt: string,
+) {
+  const snap = structuredClone(await readSnapshotStrict(kv)) ?? emptySnapshot();
+  const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
+  let newNodeCount = 0;
+  let newEdgeCount = 0;
+  const batch = graphWriteBatch(kv);
+  const addedEdges: GraphEdge[] = [];
+  const known = new Set(snap.topNodes.map(n => n.id));
+  for (const node of nodes) {
+    const indexKey = nameIndexKey(node.type, node.name);
+    const existingId = await batch.get<string>(KV.graphNameIndex, indexKey);
+
+    let existing: GraphNode | null = null;
+    if (existingId) {
+      existing = await batch.get<GraphNode>(KV.graphNodes, existingId);
+      if (
+        existing &&
+        legacyResetAt &&
+        typeof existing.createdAt === "string" &&
+        existing.createdAt < legacyResetAt
+      ) {
+        existing = null;
+      }
+    }
+
+    if (existing) {
+      idRemap.set(node.id, existing.id);
+      if (addsNothing(existing, node)) continue;
+      const merged = mergeNode(existing, node, capturedAt);
+      batch.set(KV.graphNodes, existing.id, merged);
+      // Update topNodes entry if present so a stale clone isn't
+      // returned from the snapshot fast path.
+      const topIdx = snap.topNodes.findIndex((n) => n.id === existing!.id);
+      if (topIdx !== -1) snap.topNodes[topIdx] = merged;
+    } else {
+      node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
+      batch.set(KV.graphNodes, node.id, node);
+      batch.set(KV.graphNameIndex, indexKey, node.id);
+      batch.set(KV.graphNodeDegree, node.id, 0);
+      snap.stats.totalNodes += 1;
+      snap.stats.nodesByType[node.type] =
+        (snap.stats.nodesByType[node.type] ?? 0) + 1;
+      newNodeCount += 1;
+      known.add(node.id);
+      if (snap.topNodes.length < SNAPSHOT_TOP_NODES) {
+        // Degree 0 still beats an empty slot — sit at the tail
+        // until edges arrive and promote.
+        snap.topNodes.push(node);
+        snap.topDegrees[node.id] = 0;
+      }
+    }
+  }
+
+  for (const rawEdge of edges) {
+    const edge: GraphEdge = {
+      ...rawEdge,
+      sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
+      targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
+    };
+    const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
+    // "related_to" has no direction: a batch that names the pair in the other
+    // order means the same link.
+    const existingId = await batch.get<string>(KV.graphEdgeKey, eKey) ??
+      (edge.type === "related_to"
+        ? await batch.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type))
+        : null);
+
+    let existing: GraphEdge | null = null;
+    if (existingId) {
+      existing = await batch.get<GraphEdge>(KV.graphEdges, existingId);
+      if (
+        existing &&
+        legacyResetAt &&
+        typeof existing.createdAt === "string" &&
+        existing.createdAt < legacyResetAt
+      ) {
+        existing = null;
+      }
+    }
+
+    if (existing) {
+      if (addsNothing(existing, edge)) continue;
+      const merged = mergeEdge(existing, edge);
+      batch.set(KV.graphEdges, existing.id, merged);
+      // Replace cached topEdges entry too if present.
+      const topIdx = snap.topEdges.findIndex((e) => e.id === existing!.id);
+      if (topIdx !== -1) snap.topEdges[topIdx] = merged;
+    } else {
+      edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
+      batch.set(KV.graphEdges, edge.id, edge);
+      batch.set(KV.graphEdgeKey, eKey, edge.id);
+      snap.stats.totalEdges += 1;
+      snap.stats.edgesByType[edge.type] =
+        (snap.stats.edgesByType[edge.type] ?? 0) + 1;
+      newEdgeCount += 1;
+      addedEdges.push(edge);
+    }
+  }
+
+  if (addedEdges.length) await applyDegreeDeltas(kv, batch, snap, known, addedEdges);
+
+  if (batch.size) {
+    snap.updatedAt = capturedAt;
+    snap.dirty = false;
+    if (payloadByteLength(snap) > GRAPH_OVERVIEW_BYTES) {
+      snap.sampleIncomplete = true;
+      snap.topEdges = [];
+      if (payloadByteLength(snap) > GRAPH_OVERVIEW_BYTES) {
+        snap.topNodes = [];
+        snap.topDegrees = {};
+      }
+    }
+    // Recovery needs only the staged writes and final snapshot. Avoid storing
+    // the previous 4 MiB sample a second time in the journal.
+    await batch.commit(emptySnapshot(), snap);
+  }
+
+  return { newNodeCount, newEdgeCount };
 }
 
 export interface GraphCompactResult {
@@ -1053,128 +1099,46 @@ export function registerGraphFunction(
 
   sdk.registerFunction(
     "mem::graph-snapshot-rebuild",
-    async (data?: { force?: boolean }) => {
-      const kv = await pinGraphState(state);
+    async (data?: { force?: boolean; repairIndexes?: boolean }) => {
       const started = Date.now();
-      const forceRebuild = data?.force === true;
       try {
-        const existing = await readSnapshot(kv);
-        if (!existing && !forceRebuild) {
-          logger.warn("Graph snapshot rebuild refused: no prior snapshot", {
-            hint: "legacy corpus or empty store",
-          });
+        const kv = await pinGraphState(state);
+        const snap = await withGraphSnapshotRebuild(kv, async () => {
+          const existing = await readSnapshotStrict(kv);
+          if (!existing && data?.force !== true) return null;
+          return rebuildSnapshot(kv, data?.repairIndexes === true);
+        });
+        if (!snap) {
           return {
             success: false,
             legacyCorpus: true,
-            error:
-              "No prior snapshot found. Rebuild would call kv.list on " +
-              "KV.graphNodes/Edges, which heartbeat-crashes the worker " +
-              "on corpora past the iii state response budget (~25K nodes). " +
-              "Either (a) call POST /agentmemory/graph/reset to drop into " +
-              "incremental-only mode and rebuild from new extracts, or " +
-              "(b) re-send with `force: true` if you're certain the " +
-              "corpus is small.",
+            error: "No prior snapshot found. Re-send with `force: true` to build one from the existing graph.",
           };
         }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.warn("Graph snapshot pre-flight read failed", { error: msg });
-        // Fall through; the user passed force=true or the snapshot
-        // read itself failed (separate problem).
-      }
-
-      try {
-        const outcome = await withKeyedLock("graph:persist", async () => {
-          // Counting keys first keeps an oversized corpus from being read at all.
-          if (typeof kv.listKeys === "function") {
-            const nodeCount = (await kv.listKeys(KV.graphNodes).catch(() => [])).length;
-            if (nodeCount > REBUILD_SAFE_NODE_CEILING) return { tooLargeNodeCount: nodeCount };
-          }
-          const [nodes, edges] = await withTimeout(
-            Promise.all([
-              collectAll<GraphNode>(kv, KV.graphNodes),
-              collectAll<GraphEdge>(kv, KV.graphEdges),
-            ]),
-            LIVE_ENUMERATION_BUDGET_MS,
-            "graph-snapshot-rebuild enumeration",
-          );
-
-          if (nodes.length > REBUILD_SAFE_NODE_CEILING) {
-            return { tooLargeNodeCount: nodes.length };
-          }
-
-          const liveNodes = nodes.filter((n) => !n.stale);
-          const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
-          const degree = degreesOf(liveEdges);
-          const BATCH_SIZE = 100;
-          for (let i = 0; i < liveNodes.length; i += BATCH_SIZE) {
-            const batch = liveNodes.slice(i, i + BATCH_SIZE);
-            await Promise.all(
-              batch.flatMap((n) => [
-                kv.set(KV.graphNameIndex, nameIndexKey(n.type, n.name), n.id),
-                kv.set(KV.graphNodeDegree, n.id, degree.get(n.id) ?? 0),
-              ]),
-            );
-          }
-          for (let i = 0; i < liveEdges.length; i += BATCH_SIZE) {
-            const batch = liveEdges.slice(i, i + BATCH_SIZE);
-            await Promise.all(
-              batch.map((e) =>
-                kv.set(
-                  KV.graphEdgeKey,
-                  edgeIndexKey(e.sourceNodeId, e.targetNodeId, e.type),
-                  e.id,
-                ),
-              ),
-            );
-          }
-
-          const rebuilt = buildSnapshotFromArrays(nodes, edges);
-          await kv.set(KV.graphSnapshot, SNAPSHOT_KEY, rebuilt);
-          return { snap: rebuilt };
-        });
-
-      if ("tooLargeNodeCount" in outcome) {
-        const totalNodes = outcome.tooLargeNodeCount;
-        logger.warn("Graph snapshot rebuild aborted: corpus too large", {
-          totalNodes,
-          ceiling: REBUILD_SAFE_NODE_CEILING,
+        const tookMs = Date.now() - started;
+        logger.info("Graph snapshot rebuilt", {
+          totalNodes: snap.stats.totalNodes,
+          totalEdges: snap.stats.totalEdges,
+          topNodes: snap.topNodes.length,
+          topEdges: snap.topEdges.length,
+          tookMs,
         });
         return {
-          success: false,
-          tooLarge: true,
-          totalNodes,
-          ceiling: REBUILD_SAFE_NODE_CEILING,
-          error:
-            `Corpus has ${totalNodes} graph nodes; safe-rebuild ceiling ` +
-            `is ${REBUILD_SAFE_NODE_CEILING}. Run POST /agentmemory/graph/reset ` +
-            `to wipe and let future extracts rebuild incrementally.`,
+          success: true,
+          ...snap.stats,
+          topNodes: snap.topNodes.length,
+          topEdges: snap.topEdges.length,
+          updatedAt: snap.updatedAt,
+          ...(snap.sampleIncomplete ? { sampleIncomplete: true } : {}),
+          tookMs,
         };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logger.error("Graph snapshot rebuild failed", { error: msg });
+        return { success: false, error: msg };
       }
-
-      const { snap } = outcome;
-      const tookMs = Date.now() - started;
-      logger.info("Graph snapshot rebuilt", {
-        totalNodes: snap.stats.totalNodes,
-        totalEdges: snap.stats.totalEdges,
-        topNodes: snap.topNodes.length,
-        topEdges: snap.topEdges.length,
-        tookMs,
-      });
-      return {
-        success: true,
-        ...snap.stats,
-        topNodes: snap.topNodes.length,
-        topEdges: snap.topEdges.length,
-        updatedAt: snap.updatedAt,
-        tookMs,
-      };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      logger.error("Graph snapshot rebuild failed", { error: msg });
-      return { success: false, error: msg };
-    }
-  });
+    },
+  );
 
   sdk.registerFunction("mem::graph-compact", async (data?: GraphCompactOptions) => {
     const kv = await pinGraphState(state);

@@ -204,6 +204,96 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     })) as GraphifyImportResult;
   }
 
+  it("imports and replays the default Graphify limits in bounded journals", async () => {
+    const graph = {
+      nodes: Array.from({ length: 5000 }, (_, id) => ({ id, label: id + ".ts", file_type: "code" })),
+      links: Array.from({ length: 20000 }, (_, i) => ({
+        source: i % 5000, target: (i + 1 + Math.floor(i / 5000)) % 5000, relation: "imports",
+      })),
+    };
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify(graph));
+    const kv = mockKV();
+    const sizes: number[] = [];
+    const set = kv.set;
+    kv.set = async (scope, key, value) => {
+      if (scope === KV.graphSnapshot && (value as { pendingMutation?: unknown }).pendingMutation) {
+        sizes.push(Buffer.byteLength(JSON.stringify(value)));
+      }
+      return set(scope, key, value);
+    };
+    const first = await runImport(kv, { cwd: tmp });
+    expect(first, first.error).toMatchObject({ success: true, newNodes: 5000, newEdges: 20000, truncated: false });
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 0 });
+    expect(await kv.list(KV.graphNodes)).toHaveLength(5000);
+    expect(await kv.list(KV.graphEdges)).toHaveLength(20000);
+    expect(new Set(await kv.list(KV.graphNodeDegree))).toEqual(new Set([8]));
+  }, 30_000);
+
+  it("retries a partially committed import without dangling endpoints or duplicate counts", async () => {
+    const input = {
+      nodes: Array.from({ length: 4200 }, (_, id) => ({ id, label: id + ".ts", file_type: "code" })),
+      links: [{ source: 0, target: 4199, relation: "imports" }],
+    };
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify(input));
+    const kv = mockKV();
+    const set = kv.set;
+    let journals = 0;
+    kv.set = async (scope, key, value) => {
+      if (scope === KV.graphSnapshot && (value as { pendingMutation?: unknown }).pendingMutation && ++journals === 2) {
+        throw new Error("second journal unavailable");
+      }
+      return set(scope, key, value);
+    };
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: false });
+    const before = await kv.list(KV.graphNodes);
+    expect(before.length).toBeGreaterThan(0);
+    const resumed = await runImport(kv, { cwd: tmp });
+    expect(resumed).toMatchObject({ success: true, newNodes: 4200 - before.length, newEdges: 1 });
+    const [edge] = await kv.list<GraphEdge>(KV.graphEdges);
+    expect(await kv.get(KV.graphNodes, edge.sourceNodeId)).toMatchObject({ name: "0.ts" });
+    expect(await kv.get(KV.graphNodes, edge.targetNodeId)).toMatchObject({ name: "4199.ts" });
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalNodes: 4200, totalEdges: 1 } });
+  }, 15_000);
+
+  it("reports only committed work at the time limit and completes on replay", async () => {
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes: Array.from({ length: 1100 }, (_, id) => ({ id, label: id + ".ts", file_type: "code" })),
+      links: [{ source: 0, target: 1099, relation: "imports" }],
+    }));
+    const kv = mockKV();
+    const start = Date.now();
+    const time = vi.spyOn(Date, "now").mockReturnValue(start);
+    const set = kv.set;
+    kv.set = async (scope, key, value) => {
+      await set(scope, key, value);
+      if (scope === KV.graphSnapshot && (value as { dirty: boolean }).dirty === false) {
+        time.mockReturnValue(start + 180_000);
+      }
+    };
+    let first: GraphifyImportResult;
+    try {
+      first = await runImport(kv, { cwd: tmp });
+    } finally {
+      time.mockRestore();
+      kv.set = set;
+    }
+    const done = (await kv.list(KV.graphNodes)).length;
+    expect(done).toBeGreaterThan(0);
+    expect(done).toBeLessThan(1100);
+    expect(first).toMatchObject({
+      success: false, paused: true, error: expect.stringContaining("same file"),
+      nodesRead: 1100, nodesImported: done, newNodes: done, edgesImported: 0, newEdges: 0,
+    });
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ dirty: false, stats: { totalNodes: done } });
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({
+      success: true, nodesImported: 1100, edgesImported: 1, newNodes: 1100 - done, newEdges: 1,
+    });
+    expect(await kv.list(KV.graphNodes)).toHaveLength(1100);
+    expect(await kv.list(KV.graphEdges)).toHaveLength(1);
+  });
+
   it("reports truncation with limits, dropped counts and a logged warning", async () => {
     process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES = "2";
     process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_EDGES = "100";
