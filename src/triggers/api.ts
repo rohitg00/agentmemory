@@ -648,6 +648,7 @@ export function registerApiTriggers(
 ): void {
   registerGraphIndexApi(sdk, secret, checkAuth);
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-status", config: { api_path: "/agentmemory/graph/index", http_method: "GET" } });
+  sdk.registerTrigger({ type: "http", function_id: "api::graph-index-incomplete", config: { api_path: "/agentmemory/graph/index/incomplete", http_method: "GET" } });
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-migrate", config: { api_path: "/agentmemory/graph/index/migrate", http_method: "POST" } });
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-resume", config: { api_path: "/agentmemory/graph/index/resume", http_method: "POST" } });
   sdk.registerFunction(

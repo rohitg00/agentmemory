@@ -118,8 +118,8 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 
 - The personal registry contains 54 MCP tools. The daemon advertises 48 tools by default. Set `AGENTMEMORY_SLOTS=true` to include slots. `AGENTMEMORY_TOOLS=core` selects 9 essentials.
 - The separate workspace connection has 14 workspace tools for private and team records and scheduled jobs. See [workspaces](docs/workspaces.md).
-- 149 REST endpoints
+- 150 REST endpoints
 - 6 MCP resources, 3 MCP prompts
 - 12 hooks, 18 skills
-- 329 iii functions
+- 331 iii functions
 - 7,600+ tests

@@ -6,15 +6,29 @@ function setup(result: unknown = { success: true, state: "building", jobId: "job
   const handlers = new Map<string, (data: any) => Promise<any>>();
   const sdk = { registerFunction: (id: string, fn: (data: any) => Promise<any>) => handlers.set(id, fn), registerTrigger: vi.fn(), trigger: vi.fn(async () => result) };
   registerGraphIndexApi(sdk as never, "profile-secret", checkAuth);
-  const request = (command: string, body?: unknown, authorization = "Bearer profile-secret", method = command === "status" ? "GET" : "POST") =>
-    handlers.get(`api::graph-index-${command}`)!({ method, body, headers: { authorization } });
+  const request = (command: string, body?: unknown, authorization = "Bearer profile-secret", method = command === "status" ? "GET" : "POST", query_params?: unknown) =>
+    handlers.get(`api::graph-index-${command}`)!({ method, body, query_params, headers: { authorization } });
   return { sdk, request };
 }
 
 describe("graph index API", () => {
-  it.each(["status", "migrate", "resume"])("authenticates %s before reading or writing graph state", async (command) => {
+  it.each(["status", "incomplete", "migrate", "resume"])("authenticates %s before reading or writing graph state", async (command) => {
     const { sdk, request } = setup();
     expect((await request(command, { allowLegacyScan: true }, "Bearer another-profile")).status_code).toBe(401);
+    expect(sdk.trigger).not.toHaveBeenCalled();
+  });
+
+  it("allows only the page limit and cursor through the read-only diagnostic", async () => {
+    const { request, sdk } = setup({ success: true, records: [] });
+    expect(await request("incomplete", undefined, undefined, "GET", { limit: "5", cursor: "page", scope: "foreign" })).toMatchObject({
+      status_code: 200, headers: { "Cache-Control": "no-store" }, body: { records: [] },
+    });
+    expect(sdk.trigger).toHaveBeenCalledWith({ function_id: "mem::graph-index-incomplete", payload: { limit: 5, cursor: "page" } });
+  });
+
+  it.each(["", "1e2", "7x", "-1", "101", "0", null, ["4"]])("rejects invalid page size %j", async limit => {
+    const { request, sdk } = setup();
+    expect((await request("incomplete", undefined, undefined, "GET", { limit })).status_code).toBe(400);
     expect(sdk.trigger).not.toHaveBeenCalled();
   });
 
