@@ -44,7 +44,6 @@ export function createObservationSource(
   const retained = sanitize({
     ...(typeof raw.executionAgentId === "string" && raw.executionAgentId ? { executionAgentId: raw.executionAgentId } : {}),
     ...(typeof raw.executionAgentType === "string" && raw.executionAgentType ? { executionAgentType: raw.executionAgentType } : {}),
-    ...(typeof raw.fileCwd === "string" && raw.fileCwd ? { fileCwd: raw.fileCwd } : {}),
     ...fields,
   }) as Record<string, unknown>;
   const hookType = prefixWithinBytes(stripPrivateData(raw.hookType), 128) as HookType;
@@ -64,7 +63,7 @@ export function createObservationSource(
       continue;
     }
     // A prefix would falsely attribute the event to a different identity.
-    if (key === "fileCwd" || key === "executionAgentId" || key === "executionAgentType") continue;
+    if (key === "executionAgentId" || key === "executionAgentType") continue;
     const budget = maxBytes - bytes({ ...bounded, [key]: "" }) + 2;
     if (budget >= 2) {
       const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -95,7 +94,6 @@ export function normalizeObservationSource(value: unknown, maxBytes = OBSERVATIO
     hookType: source.hookType as HookType,
     executionAgentId: typeof source.executionAgentId === "string" ? source.executionAgentId : undefined,
     executionAgentType: typeof source.executionAgentType === "string" ? source.executionAgentType : undefined,
-    fileCwd: typeof source.fileCwd === "string" ? source.fileCwd : undefined,
     toolName: typeof source.toolName === "string" ? source.toolName : undefined,
     toolInput: source.toolInput,
     toolOutput: source.toolOutput,
@@ -109,8 +107,13 @@ export function normalizeObservationSource(value: unknown, maxBytes = OBSERVATIO
   }, maxBytes);
 }
 
-export function withoutObservationSource<T extends CompressedObservation>(observation: T): Omit<T, "source"> {
-  const { source: _source, ...summary } = observation;
+export function normalizeFileCwd(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 4096 || value.includes("\0")) return null;
+  return stripPrivateData(value) === value ? value : null;
+}
+
+export function withoutObservationSource<T extends CompressedObservation>(observation: T): Omit<T, "source" | "fileCwd"> {
+  const { source: _source, fileCwd: _fileCwd, ...summary } = observation;
   return summary;
 }
 

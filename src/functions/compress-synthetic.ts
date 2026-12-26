@@ -4,7 +4,7 @@ import type {
   ObservationType,
 } from "../types.js";
 import { stableStringify } from "../capture/event-id.js";
-import { createObservationSource } from "./observation-source.js";
+import { createObservationSource, normalizeFileCwd } from "./observation-source.js";
 import { stripPrivateData } from "./privacy.js";
 
 function inferType(
@@ -148,9 +148,7 @@ export function buildSyntheticCompression(
   const promptStr = raw.userPrompt ?? "";
   const responseStr = keepEnds(raw.assistantResponse ?? "", 400);
   const files = extractFiles(raw.toolName, raw.toolInput);
-  // A session can move between checkouts. Keep the directory with the private
-  // source while the displayed filenames stay as the tool reported them.
-  const source = createObservationSource(files.length > 0 && cwd ? { ...raw, fileCwd: cwd } : raw);
+  const source = createObservationSource(raw);
 
   const narrativeParts = [promptStr, inputStr, outputStr, responseStr].filter(
     (s) => s.length > 0,
@@ -177,6 +175,8 @@ export function buildSyntheticCompression(
     confidence: 0.3,
     source,
   };
+  // Model compression may discover files later, even for shell commands.
+  if (cwd !== undefined) result.fileCwd = normalizeFileCwd(cwd);
   if (raw.modality) result.modality = raw.modality;
   if (raw.imageData) result.imageData = raw.imageData;
   if (raw.agentId) result.agentId = raw.agentId;

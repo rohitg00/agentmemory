@@ -148,7 +148,7 @@ export function registerFileIndexFunction(sdk: IIIClient, kv: StateKV): void {
             if (!Array.isArray(obs.files) || !obs.title) continue;
             // Older observations predate fileCwd. A resumed session with two
             // different directories cannot identify an absolute file on its own.
-            const cwd = obs.source?.fileCwd ?? (obs.source?.truncated ? undefined : stableCwd);
+            const { fileCwd: cwd = obs.source?.fileCwd ?? stableCwd } = obs;
             const matches = obs.files.some((f) => {
               if (typeof f !== "string" || !f) return false;
               if (absolute) return absoluteFile(f, typeof cwd === "string" ? cwd : undefined) === absolute;

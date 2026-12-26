@@ -138,6 +138,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
 
   let sessionId = "";
   let cwd = "";
+  let multipleDirectories = false;
   let firstTs = "";
   let lastTs = "";
 
@@ -148,7 +149,9 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     const nextId = () =>
       fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${produced++}`);
     if (entry.sessionId && !sessionId) sessionId = entry.sessionId;
-    if (typeof entry.cwd === "string" && entry.cwd.trim() && !cwd) cwd = entry.cwd;
+    const fileCwd = typeof entry.cwd === "string" && entry.cwd.trim() ? entry.cwd : undefined;
+    if (fileCwd && cwd && fileCwd !== cwd) multipleDirectories = true;
+    if (fileCwd && !cwd) cwd = fileCwd;
     if (entry.timestamp) {
       if (!firstTs) firstTs = entry.timestamp;
       lastTs = entry.timestamp;
@@ -167,6 +170,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
             sessionId: sessionId || "imported",
             timestamp: ts,
             hookType: (result.isError ? "post_tool_failure" : "post_tool_use") as HookType,
+            fileCwd,
             toolName: undefined,
             toolInput: { toolUseId: result.toolUseId },
             toolOutput: result.output,
@@ -205,6 +209,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
           sessionId: sessionId || "imported",
           timestamp: ts,
           hookType: "pre_tool_use" as HookType,
+          fileCwd,
           toolName: tool.name,
           toolInput: tool.input,
           raw: { toolUseId: tool.id, entry },
@@ -218,6 +223,9 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   const effectiveSessionId = sessionId || fallbackSessionId || generateId("sess");
   for (const obs of observations) {
     if (obs.sessionId === "imported") obs.sessionId = effectiveSessionId;
+    if ("fileCwd" in obs && obs.fileCwd === undefined) {
+      obs.fileCwd = multipleDirectories || !cwd ? null : cwd;
+    }
   }
 
   const nowIso = new Date().toISOString();

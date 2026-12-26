@@ -5,10 +5,12 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
+import { budgetImportedObservationSources } from "../src/functions/observation-source-budget.js";
+import { parseJsonlText } from "../src/replay/jsonl-parser.js";
 import { registerFileIndexFunction } from "../src/functions/file-index.js";
 import type { CompressedObservation } from "../src/types.js";
 import { DedupMap } from "../src/functions/dedup.js";
-import { normalizeObservationSource, withoutObservationSource } from "../src/functions/observation-source.js";
+import { withoutObservationSource } from "../src/functions/observation-source.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -141,10 +143,125 @@ describe("file history across checkouts", () => {
     const [obs] = await f.kv.list<CompressedObservation>("mem:obs:a");
     expect(JSON.stringify(obs)).not.toContain("hidden");
     expect(JSON.stringify(withoutObservationSource(obs))).not.toContain("/work/");
-    const fileCwd = "/work/" + "x".repeat(512);
-    const small = normalizeObservationSource({ ...obs.source, fileCwd }, 192);
-    expect(small?.fileCwd).toBeUndefined();
-    expect(small?.toolName).toBe("apply_patch");
+    expect(obs.fileCwd).toBeNull();
+    const oversized = "/work/" + "x".repeat(4096);
+    const input = { ...obs, fileCwd: oversized, source: { ...obs.source!, fileCwd: "/work/a" } };
+    const plan = budgetImportedObservationSources([input]);
+    if (!plan.success) throw new Error(plan.error);
+    const [row] = plan.observations;
+    expect(row.fileCwd).toBeNull();
+    expect(row.source?.fileCwd).toBeUndefined();
+    expect(row.source?.toolName).toBe("apply_patch");
+    await f.kv.set("mem:sessions", "a", { id: "a", cwd: "/work/a", startedAt: obs.timestamp });
+    await f.kv.set("mem:obs:a", row.id, row);
+    expect(await f.sessions("/work/a/src/auth.ts")).toEqual([]);
+    expect(await f.sessions("src/auth.ts")).toEqual(["a"]);
+  });
+
+  it("uses a stable legacy directory when the tool output alone was truncated", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    for (const [id, firstCwd] of [["stable", "/work/a"], ["moved", "/work/b"]]) {
+      await f.kv.set("mem:sessions", id, { id, cwd: "/work/a", firstCwd, startedAt: "2026-12-25" });
+      await f.kv.set("mem:obs:" + id, "obs", {
+        title: "edit", id: "obs", files: ["src/auth.ts"], importance: 5,
+        source: { hookType: "post_tool_use", originalBytes: 24000, truncated: true, toolName: "Edit" },
+      });
+    }
+    expect(await f.sessions("/work/a/src/auth.ts")).toEqual(["stable"]);
+  });
+
+  it("keeps the tool directory when a compressor discovers files later", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    const initial = buildSyntheticCompression({
+      id: "late", sessionId: "s", timestamp: "2026-12-25", hookType: "post_tool_use",
+      toolName: "Bash", toolInput: { command: "cat src/auth.ts" }, raw: {},
+    }, "/work/b");
+    expect(initial.files).toEqual([]);
+    await f.kv.set("mem:sessions", "s", { id: "s", cwd: "/work/a", startedAt: initial.timestamp });
+    await f.kv.set("mem:obs:s", initial.id, { ...initial, files: ["src/auth.ts"] });
+    expect(await f.sessions("/work/a/src/auth.ts")).toEqual([]);
+    expect(await f.sessions("/work/b/src/auth.ts")).toEqual(["s"]);
+    expect(JSON.stringify(withoutObservationSource(initial))).not.toContain("/work/");
+  });
+
+  it("survives an exhausted session source budget without disclosing or reassigning the directory", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    await f.observe("s", "/work/b");
+    const [obs] = await f.kv.list<CompressedObservation>("mem:obs:s");
+    const large = buildSyntheticCompression({
+      id: "big", sessionId: "s", timestamp: obs.timestamp, hookType: "post_tool_use", toolName: "Write",
+      toolInput: { file_path: "other.ts" }, toolOutput: "x".repeat(20000), raw: {},
+    });
+    const existing = Array.from({ length: 512 }, (_, i) => ({ ...large, id: "seed_" + i }));
+    const plan = budgetImportedObservationSources([obs], existing);
+    if (!plan.success) throw new Error(plan.error);
+    const saved = plan.observations[0];
+    expect(saved.source).toBeUndefined();
+    expect(plan.sourceOmitted).toBe(1);
+    expect(JSON.stringify(withoutObservationSource(saved))).not.toContain("/work/");
+    await f.kv.set("mem:sessions", "s", { id: "s", cwd: "/work/a", startedAt: obs.timestamp });
+    await f.kv.set("mem:obs:s", saved.id, saved);
+    expect(await f.sessions("/work/a/src/auth.ts")).toEqual([]);
+    expect(await f.sessions("/work/b/src/auth.ts")).toEqual(["s"]);
+    expect(await f.sessions("src/auth.ts")).toEqual(["s"]);
+  });
+
+  it("uses each transcript entry's checkout for relative files", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    const lines = ["/work/a", "/work/b"].map((cwd, i) => JSON.stringify({
+      type: "assistant", sessionId: "transcript", cwd, timestamp: "2026-12-25",
+      message: { role: "assistant", content: [{ type: "tool_use", id: "call_" + i,
+        name: "Edit", input: { file_path: "src/auth.ts" } }] },
+    }));
+    const parsed = parseJsonlText(lines.join("\n"));
+    await f.kv.set("mem:sessions", parsed.sessionId, { id: parsed.sessionId, cwd: parsed.cwd, startedAt: "2026-12-25" });
+    const rows = parsed.observations.map(raw => buildSyntheticCompression(raw));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) await f.kv.set("mem:obs:transcript", row.id, row);
+    for (const [i, dir] of ["a", "b"].entries()) {
+      expect((await f.history("/work/" + dir + "/src/auth.ts")).map(hit => hit.obsId)).toEqual([rows[i].id]);
+    }
+    expect(await f.history("src/auth.ts")).toHaveLength(2);
+  });
+
+  it("never guesses the checkout for an unlabelled tool in a mixed or unidentified transcript", () => {
+    const tool = JSON.stringify({
+      type: "assistant", message: { role: "assistant", content: [
+        { type: "tool_use", id: "x", name: "Edit", input: { file_path: "src/auth.ts" } },
+      ] },
+    });
+    const result = JSON.stringify({
+      type: "user", message: { role: "user", content: [
+        { type: "tool_result", tool_use_id: "x", content: "ok" },
+      ] },
+    });
+    const parse = (directories: string[]) => {
+      const lines = directories.map(cwd => JSON.stringify({ type: "system", cwd }));
+      return parseJsonlText([tool, ...lines, result].join("\n")).observations
+        .map(raw => buildSyntheticCompression(raw).fileCwd);
+    };
+    expect(parse([])).toEqual([null, null]);
+    expect(parse(["/a", "/a"])).toEqual(["/a", "/a"]);
+    expect(parse(["/a", "/b"])).toEqual([null, null]);
+  });
+
+  it("migrates source-only directories before budgeting and keeps explicit unknown directories private", () => {
+    const base = buildSyntheticCompression({
+      id: "write", sessionId: "s", timestamp: "2026-12-25", hookType: "post_tool_use",
+      toolName: "Write", toolInput: { file_path: "src/auth.ts" }, raw: {},
+    });
+    const old = { ...base, source: { ...base.source!, fileCwd: "/work/b" } };
+    const plan = budgetImportedObservationSources([old, { ...old, id: "unknown", fileCwd: null }]);
+    if (!plan.success) throw new Error(plan.error);
+    expect(plan.observations.map(row => row.fileCwd)).toEqual(["/work/b", null]);
+    for (const row of plan.observations) {
+      expect(row.source?.fileCwd).toBeUndefined();
+      expect(withoutObservationSource(row)).not.toHaveProperty("fileCwd");
+    }
   });
 
   it("uses a legacy session directory only when it is unambiguous", async ({ onTestFinished }) => {

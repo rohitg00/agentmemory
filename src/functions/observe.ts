@@ -361,7 +361,7 @@ export function registerObserveFunction(
           ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)
           : [];
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
-        const unbudgeted = buildSyntheticCompression(raw, payload.cwd);
+        const unbudgeted = buildSyntheticCompression(raw, TOOL_HOOKS.has(payload.hookType) ? payload.cwd : undefined);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
