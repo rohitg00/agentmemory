@@ -201,6 +201,21 @@ describe("Graph delta hygiene (#2092)", () => {
       }
     });
 
+    it("keeps a merged temporal spelling searchable when the indexed alias window is full", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const aliases = Array.from({ length: 16 }, (_, i) => "prior-" + i);
+      await persistGraphRecords(kv, [{ ...library("owner", "Ali\u200bce"), type: "concept", aliases }], []);
+      await temporal(kv, "Alice");
+      for (const includeAliases of [true, false]) {
+        expect(await readIndexedEntity(kv, "Alice", includeAliases)).toMatchObject({
+          entity: { id: "owner" }, relatedEdges: [{ sourceNodeId: "owner" }],
+        });
+      }
+      const stored = await kv.get<GraphNode>(KV.graphNodes, "owner");
+      expect(new Set(stored?.aliases)).toEqual(new Set([...aliases, "Alice"]));
+    });
+
     it("updates the same duplicate owner selected by temporal reads despite a legacy pointer", async () => {
       const { kv } = createGraphIndexState();
       await initializeGraphIndex(kv, { status: "ready" });
@@ -435,6 +450,41 @@ describe("Graph delta hygiene (#2092)", () => {
       const concepts = (await kv.list<GraphNode>(KV.graphNodes)).filter(n => n.type === "concept");
       expect(concepts.map(n => n.name).sort()).toEqual(["OPEN", "OpEn"]);
       expect((await kv.list<GraphEdge>(KV.graphEdges)).map(e => e.type)).toEqual(["imports"]);
+    });
+
+    it("retains model links for distinct primary spellings without sharing their evidence", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      const response = `<entities>
+        <entity type="concept" name="OpEn" source_refs="1"/>
+        <entity type="concept" name="OPEN" source_refs="2"/>
+        <entity type="concept" name="open" source_refs="1,2"/>
+        <entity type="file" name="a.ts" source_refs="1"/>
+        <entity type="file" name="b.ts" source_refs="2"/>
+      </entities><relationships>
+        <relationship type="uses" source="OpEn" target="a.ts" source_refs="1"/>
+        <relationship type="uses" source="b.ts" target="OPEN" source_refs="2"/>
+        <relationship type="uses" source="open" target="b.ts" source_refs="1,2"/>
+        <relationship type="uses" source="OpEn" target="OPEN" source_refs="1,2"/>
+      </relationships>`;
+      registerGraphFunction(sdk as never, kv, { name: "test", compress: vi.fn().mockResolvedValue(response), summarize: vi.fn() });
+      const observations = [
+        { ...baseObs, id: "a", concepts: ["OpEn", "open"] },
+        { ...baseObs, id: "b", concepts: ["OPEN", "open"] },
+      ];
+      for (let i = 0; i < 2; i++) await sdk.trigger("mem::graph-extract", { observations });
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      const byName = (name: string) => nodes.find(n => n.name === name)!;
+      expect(nodes.filter(n => n.type === "concept")).toHaveLength(2);
+      expect(byName("OpEn").sourceObservationIds).toEqual(["a"]);
+      expect(byName("OPEN").sourceObservationIds).toEqual(["b"]);
+      const links = await kv.list<GraphEdge>(KV.graphEdges);
+      expect(links).toHaveLength(2);
+      expect(links).toEqual(expect.arrayContaining([
+        expect.objectContaining({ sourceNodeId: byName("OpEn").id, targetNodeId: byName("a.ts").id, sourceObservationIds: ["a"] }),
+        expect.objectContaining({ sourceNodeId: byName("b.ts").id, targetNodeId: byName("OPEN").id, sourceObservationIds: ["b"] }),
+      ]));
     });
 
     it("still folds ordinary unambiguous concept mentions across observations", () => {

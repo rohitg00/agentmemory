@@ -411,10 +411,12 @@ function parseGraphXml(
 const HEURISTIC_EDGE_WEIGHT = 0.4;
 const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
-// A repeated spelling can be an alias of different primary concepts in
-// different observations. Do not use the alias to join those owners.
-function ambiguousConceptKeys(observations: CompressedObservation[]): Set<string> {
-  const owners = new Map<string, string>();
+type ConceptSpellings = Map<string, { name: string; sources: Set<string> } | null>;
+
+// Separate a whole group when a spelling has several owners, but retain
+// each unambiguous spelling and the observations that actually use it.
+function conceptOwnership(observations: CompressedObservation[]) {
+  const spellings: ConceptSpellings = new Map();
   const ambiguous = new Set<string>();
   for (const obs of observations) {
     const primary = new Map<string, string>();
@@ -424,17 +426,22 @@ function ambiguousConceptKeys(observations: CompressedObservation[]): Set<string
       const key = nameIndexKey("concept", name);
       const owner = primary.get(key) ?? name;
       primary.set(key, owner);
-      if (owners.has(name) && owners.get(name) !== owner) ambiguous.add(key);
-      owners.set(name, owner);
+      const previous = spellings.get(name);
+      if (previous === undefined) spellings.set(name, { name: owner, sources: new Set([obs.id]) });
+      else if (previous?.name === owner) previous.sources.add(obs.id);
+      else {
+        ambiguous.add(key);
+        spellings.set(name, null);
+      }
     }
   }
-  return ambiguous;
+  return { ambiguous, spellings };
 }
 
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[]; ambiguous: Set<string> } {
-  const ambiguous = ambiguousConceptKeys(observations);
+): { nodes: GraphNode[]; edges: GraphEdge[]; ambiguous: Set<string>; spellings: ConceptSpellings } {
+  const { ambiguous, spellings } = conceptOwnership(observations);
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
@@ -500,8 +507,9 @@ export function extractGraphHeuristics(
     );
     const primary = new Map<string, GraphNode | null>();
     const conceptNodes = (obs.concepts ?? []).map((concept) => {
-      const key = nameIndexKey("concept", concept.trim());
-      if (!primary.has(key)) primary.set(key, nodeFor("concept", concept, obs.id));
+      const name = concept.trim();
+      const key = nameIndexKey("concept", name);
+      if (!primary.has(key)) primary.set(key, nodeFor("concept", name, obs.id));
       return primary.get(key)!;
     });
 
@@ -516,7 +524,30 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges, ambiguous };
+  return { nodes, edges, ambiguous, spellings };
+}
+
+// Model records cite the full batch. In a group with conflicting aliases,
+// keep only evidence that identifies both endpoints without guessing.
+function resolveModelConcepts(
+  parsed: { nodes: GraphNode[]; edges: GraphEdge[] }, ambiguous: Set<string>, spellings: ConceptSpellings,
+) {
+  if (!ambiguous.size) return parsed;
+  const evidence = new Map<string, Set<string>>();
+  const nodes = parsed.nodes.flatMap(node => {
+    if (!ambiguous.has(nameIndexKey(node.type, node.name))) return [node];
+    const owner = spellings.get(node.name);
+    evidence.set(node.id, owner?.sources ?? new Set());
+    return owner ? [{ ...node, name: owner.name, sourceObservationIds: [...owner.sources] }] : [];
+  });
+  const edges = parsed.edges.flatMap(edge => {
+    const from = evidence.get(edge.sourceNodeId);
+    const to = evidence.get(edge.targetNodeId);
+    if (!from && !to) return [edge];
+    const ids = edge.sourceObservationIds.filter(id => (!from || from.has(id)) && (!to || to.has(id)));
+    return ids.length ? [{ ...edge, sourceObservationIds: ids }] : [];
+  });
+  return { nodes, edges };
 }
 
 export async function persistGraphDelta(
@@ -894,11 +925,12 @@ export function registerGraphFunction(
     hardDeadline?: number,
   ): Promise<GraphBatchResult> {
     const obsIds = observations.map((o) => o.id);
-    let ambiguous: Set<string> | undefined;
+    let ambiguous = new Set<string>();
+    let spellings: ConceptSpellings = new Map();
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     try {
-      ({ nodes, edges, ambiguous } = extractGraphHeuristics(observations));
+      ({ nodes, edges, ambiguous, spellings } = extractGraphHeuristics(observations));
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -909,14 +941,9 @@ export function registerGraphFunction(
     let llmError: string | undefined;
     if (prompt !== undefined) {
       try {
-        const parsed = await llmPass(prompt, obsIds, hardDeadline);
-        // Model records here cite the whole batch. A spelling shared by
-        // different owners cannot identify one of them reliably.
-        const unresolved = new Set(parsed.nodes
-          .filter(node => ambiguous?.has(nameIndexKey(node.type, node.name)))
-          .map(node => node.id));
-        nodes = nodes.concat(parsed.nodes.filter(node => !unresolved.has(node.id)));
-        edges = edges.concat(parsed.edges.filter(edge => !unresolved.has(edge.sourceNodeId) && !unresolved.has(edge.targetNodeId)));
+        const parsed = resolveModelConcepts(await llmPass(prompt, obsIds, hardDeadline), ambiguous, spellings);
+        nodes = nodes.concat(parsed.nodes);
+        edges = edges.concat(parsed.edges);
         outcome = "llm";
       } catch (err) {
         llmError = (err instanceof Error ? err.message : String(err)) || "LLM graph extraction failed";

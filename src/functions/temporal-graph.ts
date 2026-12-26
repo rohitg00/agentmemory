@@ -224,10 +224,11 @@ export function registerTemporalGraphFunctions(
                 updatedAt: new Date().toISOString(),
                 aliases: [
                   ...new Set([
+                    // The indexed projection keeps only the first aliases. Give
+                    // a newly merged spelling a posting even on a full row.
+                    ...(normalizeGraphIndexText(existing.name) !== normalizeGraphIndexText(node.name) ? [node.name] : []),
                     ...(existing.aliases || []),
                     ...(node.aliases || []),
-                    // The retrieval index uses a narrower normalization than the name index.
-                    ...(normalizeGraphIndexText(existing.name) !== normalizeGraphIndexText(node.name) ? [node.name] : []),
                   ]),
                 ],
               };
