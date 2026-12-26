@@ -291,6 +291,7 @@ describe("mem::compress-file", () => {
     expect(fileStore.get(backupPath)).toBe(original);
     expect(fileStore.get(path)).toBe(firstCompression);
     expect(result).toMatchObject({ success: false, error: "backup file already exists" });
+    expect(summarize).toHaveBeenCalledTimes(1);
     expect([...fileStore.keys()].sort()).toEqual([path, backupPath].sort());
   });
 
@@ -305,6 +306,7 @@ describe("mem::compress-file", () => {
     const compress = () => sdk.trigger("mem::compress-file", { filePath: path });
     const results = await Promise.all([compress(), compress()]);
 
+    expect(summarize).toHaveBeenCalledTimes(2);
     expect(results).toEqual(expect.arrayContaining([
       expect.objectContaining({ success: true, backupPath }),
       { success: false, error: "backup file already exists" },
