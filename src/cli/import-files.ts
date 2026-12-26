@@ -263,7 +263,9 @@ export async function runFileImport({
     if (clean(project) !== project) throw new Error("Specify a valid --project name.");
     if (project.length > 256) throw new Error("File import project names are limited to 256 characters.");
     const agentId = getAgentId();
-    if (agentId && (agentId === "*" || clean(agentId) !== agentId)) throw new Error("Specify a valid AGENT_ID.");
+    if (agentId && (agentId.trimEnd() === "*" || /[\x00-\x1f\x7f-\x9f]/.test(agentId) || clean(agentId) !== agentId.trimEnd())) {
+      throw new Error("Specify a valid AGENT_ID.");
+    }
     const now = new Date().toISOString();
     const input = await readImportFile(path);
     const records = parseSource(source, path, input);

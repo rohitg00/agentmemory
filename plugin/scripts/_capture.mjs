@@ -296,7 +296,7 @@ function hookSetting(name, env = process.env) {
 	return filled(env[name]);
 }
 function hookAgentId() {
-	return normalizeAgentId(hookSetting("AGENT_ID"));
+	return normalizeAgentId(hookSetting("AGENT_ID"))?.trimEnd();
 }
 function endpointSettings(env = process.env) {
 	const hostUrl = hookSetting("AGENTMEMORY_URL", env);

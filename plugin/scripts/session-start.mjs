@@ -296,7 +296,7 @@ function hookSetting(name, env = process.env) {
 	return filled(env[name]);
 }
 function hookAgentId() {
-	return normalizeAgentId(hookSetting("AGENT_ID"));
+	return normalizeAgentId(hookSetting("AGENT_ID"))?.trimEnd();
 }
 function contextInjectionEnabled() {
 	const name = "AGENTMEMORY_INJECT_CONTEXT";

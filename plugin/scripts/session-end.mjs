@@ -165,7 +165,7 @@ function hookSetting(name, env = process.env) {
 	return filled(env[name]);
 }
 function hookAgentId() {
-	return normalizeAgentId(hookSetting("AGENT_ID"));
+	return normalizeAgentId(hookSetting("AGENT_ID"))?.trimEnd();
 }
 //#endregion
 //#region src/hooks/session-end.ts

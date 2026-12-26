@@ -205,6 +205,26 @@ describe("hooks on a machine with its own AGENT_ID", () => {
     expect(observe).toMatchObject({ url: "/agentmemory/observe", body: { agentId: "laptop" } });
   });
 
+  it("resumes an isolated owner written by older hooks without accepting the untrimmed API key", async () => {
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    const prefix = "a".repeat(127);
+    const env = { AGENT_ID: prefix + " suffix" };
+    const [start] = await sent("session-start.mjs", { session_id: "s1", cwd: "/p" }, env);
+    const [observe] = await sent("post-tool-use.mjs", tool, env);
+    expect(start.body.agentId).toBe(prefix);
+    expect(observe.body.agentId).toBe(prefix);
+    const sdk = mockSdk({ looseTrigger: true });
+    const kv = mockKV();
+    registerObserveFunction(sdk as never, kv as never);
+    await kv.set(KV.sessions, "s1", {
+      id: "s1", project: "p", agentId: prefix, status: "active", observationCount: 0, cwd: "/p",
+    });
+    await sdk.trigger("mem::observe", body({ agentId: observe.body.agentId }));
+    await sdk.trigger("mem::observe", body({ agentId: prefix + " " }));
+    const records = await kv.list<CompressedObservation>(KV.observations("s1"));
+    expect(records.map((row) => row.agentId)).toEqual([prefix]);
+  });
+
   it("leave the identity to the server when none is set", async () => {
     const [start] = await sent("session-start.mjs", { session_id: "s1", cwd: "/p" }, {});
     expect(start!.body).not.toHaveProperty("agentId");
