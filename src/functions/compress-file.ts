@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
@@ -6,6 +7,8 @@ import type { StateKV } from "../state/kv.js";
 import { isNoopProvider } from "../providers/noop.js";
 import { recordAudit } from "./audit.js";
 import { allowedFileRoots, confinePath, expandHome, writeConfinedFile } from "./path-guard.js";
+
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 const SENSITIVE_PATH_TERMS = [
   "secret",
@@ -135,6 +138,7 @@ export function registerCompressFileFunction(
         if (stat.isSymbolicLink()) {
           return { success: false, error: "symlinks are not supported" };
         }
+        if (!stat.isFile()) return { success: false, error: "expected a regular file" };
       } catch {
         return { success: false, error: "file not found" };
       }
@@ -147,7 +151,7 @@ export function registerCompressFileFunction(
 
       let original: string;
       try {
-        original = await readFile(absolutePath, "utf-8");
+        original = await readFile(absolutePath, { encoding: "utf-8", flag: READ_FLAGS });
       } catch {
         return { success: false, error: "failed to read file" };
       }
@@ -184,8 +188,18 @@ export function registerCompressFileFunction(
         };
       }
 
+      const checkSource = async () => {
+        const current = await confinePath(absolutePath, roots);
+        if (current.ok && (await lstat(current.path).catch(() => null))?.isFile()) {
+          const text = await readFile(current.path, { encoding: "utf-8", flag: READ_FLAGS }).catch(() => null);
+          if (text === original) return;
+        }
+        throw new Error("file changed during compression");
+      };
+
       let backupPath: string;
       try {
+        await checkSource();
         backupPath = await writeConfinedFile(backup.path, original, roots, { overwrite: false });
       } catch (err: unknown) {
         if ((err as NodeJS.ErrnoException).code === "EEXIST") {
@@ -195,7 +209,7 @@ export function registerCompressFileFunction(
       }
 
       try {
-        await writeConfinedFile(absolutePath, compressed, roots);
+        await writeConfinedFile(absolutePath, compressed, roots, { beforeReplace: checkSource });
       } catch (err: unknown) {
         return { success: false, error: writeFailure(err, "failed to write compressed file"), backupPath };
       }
