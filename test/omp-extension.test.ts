@@ -268,6 +268,100 @@ describe("omp extension", () => {
     expect(result.content[0].text).toContain("Failed to search");
   });
 
+  it("completes a search that takes longer than the old three second budget", async () => {
+    // Node's AbortSignal.timeout runs on the platform clock, not Vitest timers.
+    vi.mocked(fetch).mockImplementation((_url, options) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(Response.json({ results: [{ title: "Slow fact", narrative: "arrived" }] })), 3100);
+      options?.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(options.signal!.reason); });
+    }));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "slow" });
+    expect(result.content[0].text).toContain("Slow fact");
+    expect(result.details.results).toHaveLength(1);
+  }, 10000);
+
+  it("reports a timed out search distinctly without leaking credentials", async () => {
+    vi.stubEnv("AGENTMEMORY_SECRET", "timeout-canary-secret");
+    vi.mocked(fetch).mockRejectedValue(new DOMException("The operation timed out.", "TimeoutError"));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "timeout" });
+    expect(result.content[0].text).toContain("did not finish within 15 seconds");
+    expect(result.content[0].text).not.toContain("timeout-canary-secret");
+  });
+
+  it("reports an unreachable server distinctly from a timeout", async () => {
+    vi.mocked(fetch).mockRejectedValue(new TypeError("fetch failed"));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "connection" });
+    expect(result.content[0].text).toContain("unreachable");
+  });
+
+  it("reports an HTTP error with its status without leaking the response body", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response("secret-canary-in-body", { status: 401 }));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "http" });
+    expect(result.content[0].text).toContain("HTTP 401");
+    expect(result.content[0].text).not.toContain("secret-canary-in-body");
+  });
+
+  it.each([
+    [200, new DOMException("Aborted", "AbortError"), "timeout"],
+    [200, new TypeError("Connection reset"), "connection"],
+    [401, new DOMException("Aborted", "AbortError"), "http"],
+    [503, new TypeError("Connection reset"), "http"],
+  ] as const)("classifies HTTP %i with a body read failure (%s) as %s", async (status, failure, error) => {
+    const response = Response.json({}, { status });
+    vi.spyOn(response, "json").mockRejectedValue(failure);
+    vi.mocked(fetch).mockResolvedValue(response);
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error });
+    if (error === "http") expect(result.content[0].text).toContain(`HTTP ${status}`);
+  });
+
+  it.each([200, 202, 413])("keeps a recoverable copy only for aborted successful captures (HTTP %i)", async status => {
+    const { handlers, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    const response = Response.json({}, { status });
+    const read = vi.spyOn(response, "json").mockRejectedValue(new DOMException("Aborted", "AbortError"));
+    vi.mocked(fetch).mockImplementation(async url =>
+      String(url).endsWith("observe") ? response : Response.json({ status: "healthy", results: [] }));
+    await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: [] }, ctx);
+    await handlers.get("session_shutdown")!({});
+    expect(read).toHaveBeenCalled();
+    const events = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("observe"))
+      .map(([, options]) => JSON.parse(options!.body as string).eventId);
+    expect(spoolSummary(process.env.AGENTMEMORY_URL!).records).toBe(status === 413 ? 0 : 1);
+    if (status === 413) expect(events).toHaveLength(1);
+    else {
+      expect(events.length).toBeGreaterThan(1);
+      expect(new Set(events).size).toBe(1);
+    }
+  });
+
+  it.each([
+    "not json", "{}", '{"results":[null]}', '{"results":[],"lessons":{}}',
+    '{"lessons":[null]}', '{"lessons":[{"content":3}]}', '{"results":[{"observation":{"title":42}}]}',
+    '{"results":[{"type":{}}]}', '{"results":[{"narrative":false}]}',
+  ])("reports invalid search data: %s", async body => {
+    vi.mocked(fetch).mockResolvedValue(new Response(body, { status: 200 }));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "invalid" });
+    expect(result.content[0].text).toContain("invalid response");
+  });
+
+  it("skips malformed automatic recall without interrupting the prompt", async () => {
+    vi.mocked(fetch).mockImplementation(async url => Response.json(String(url).endsWith("smart-search")
+      ? { results: [null] } : { status: "healthy" }));
+    const { handlers, ctx } = extension();
+    const prompt = await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: [] }, ctx);
+    expect(prompt.message).toBeUndefined();
+  });
+
   it("does not store embedded image data in tool captures", async () => {
     const { handlers, ctx } = extension();
     await handlers.get("session_start")!({}, ctx);
