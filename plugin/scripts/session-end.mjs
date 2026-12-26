@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execSync, spawn } from "node:child_process";
-import { createReadStream, readFileSync, realpathSync } from "node:fs";
+import { createReadStream, opendirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.mjs";
@@ -154,6 +154,8 @@ function readEnvFileValue(name, content = readEnvFile()) {
 }
 //#endregion
 //#region src/hooks/_capture-paths.ts
+const SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+const LAST_COMPONENT = process.platform === "win32" ? /[^\\/]*$/ : /[^/]*$/;
 const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
 function normalizePath(path) {
 	const trimmed = (process.platform === "win32" ? path.replace(/\\/g, "/") : path).replace(/\/+$/, "");
@@ -177,7 +179,7 @@ function patternForms(pattern, sessionDir) {
 	const named = expandHome(pattern);
 	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(hideStars(sessionDir), named);
 	const star = expanded.indexOf("*");
-	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
+	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(LAST_COMPONENT, "");
 	if (!fixed) return [expanded];
 	const rest = expanded.slice(fixed.length);
 	const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*")));
@@ -187,12 +189,55 @@ function folderRegExp(pattern) {
 	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*").replaceAll(LITERAL_STAR, "\\*");
 	return new RegExp(`^${source}(?:/.*)?$`, "s");
 }
+function matchesAlias(patterns, matches) {
+	let directories = 128;
+	let entries = 4096;
+	for (const pattern of patterns) {
+		const star = pattern.indexOf("*");
+		if (star === -1 || !isAbsolute(pattern)) continue;
+		const fixed = pattern.slice(0, star).replace(LAST_COMPONENT, "");
+		const [component, ...rest] = pattern.slice(fixed.length).split(SEPARATORS);
+		if (component.includes("**")) continue;
+		const accepts = folderRegExp(component);
+		const parent = fixed.replaceAll(LITERAL_STAR, "*");
+		if (--directories < 0) return true;
+		let dir;
+		try {
+			dir = opendirSync(parent);
+			for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+				if (--entries < 0) return true;
+				if (!entry.isSymbolicLink() && !entry.isDirectory()) continue;
+				if (!accepts.test(normalizePath(entry.name))) continue;
+				if (!rest.length && !entry.isSymbolicLink()) continue;
+				const [, physical] = patternForms(join(hideStars(parent), hideStars(entry.name), ...rest), parent);
+				if (matches(physical)) return true;
+				if (physical.includes("*")) patterns.add(physical);
+			}
+		} catch (error) {
+			const code = error.code;
+			if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") return true;
+		} finally {
+			dir?.closeSync();
+		}
+	}
+	return false;
+}
 function isPathDenied(path, patterns) {
 	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
 	if (list.length === 0) return false;
 	const folders = [...new Set([path, physicalPath(path)])];
 	const forms = folders.map(normalizePath);
-	return list.flatMap((pattern) => folders.flatMap((folder) => patternForms(pattern, folder))).map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
+	const matches = (pattern) => {
+		const re = folderRegExp(pattern);
+		return forms.some((form) => re.test(form));
+	};
+	const aliases = /* @__PURE__ */ new Set();
+	for (const pattern of list) for (const folder of folders) {
+		const [named, physical] = patternForms(pattern, folder);
+		if (matches(named) || physical && matches(physical)) return true;
+		if (physical?.includes("*")) aliases.add(physical);
+	}
+	return matchesAlias(aliases, matches);
 }
 function isCaptureDeniedHere(data, fallback) {
 	const name = "AGENTMEMORY_CAPTURE_DENY_PATHS";

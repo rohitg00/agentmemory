@@ -1,9 +1,11 @@
-import { realpathSync } from "node:fs";
+import { opendirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { readEnvFileValue } from "../secret-store.js";
 import { hookCwd, sessionStartDir } from "./_project.js";
 
+const SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+const LAST_COMPONENT = process.platform === "win32" ? /[^\\/]*$/ : /[^/]*$/;
 const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
 
 function normalizePath(path: string): string {
@@ -33,12 +35,11 @@ const LITERAL_STAR = "\0";
 const hideStars = (path: string): string => path.replaceAll("*", LITERAL_STAR);
 
 // Relative entries start at the session folder, because the hook's own directory can follow the agent's cd.
-// Only the part before the first wildcard is resolved: following links behind one would list folders on every hook.
 function patternForms(pattern: string, sessionDir: string): string[] {
   const named = expandHome(pattern);
   const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(hideStars(sessionDir), named);
   const star = expanded.indexOf("*");
-  const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(/[^\\/]*$/, "");
+  const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(LAST_COMPONENT, "");
   if (!fixed) return [expanded];
   const rest = expanded.slice(fixed.length);
   const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*")));
@@ -54,13 +55,62 @@ function folderRegExp(pattern: string): RegExp {
   return new RegExp(`^${source}(?:/.*)?$`, "s");
 }
 
+// A physical cwd may not mention the alias selected by e.g. /work/*/private.
+// Expand one folder at a time, never recursively walk a ** tree on every hook.
+function matchesAlias(patterns: Set<string>, matches: (pattern: string) => boolean): boolean {
+  // Bound filesystem work across the entire list. If we cannot check it, skip capture.
+  let directories = 128;
+  let entries = 4096;
+  for (const pattern of patterns) {
+    const star = pattern.indexOf("*");
+    if (star === -1 || !isAbsolute(pattern)) continue;
+    const fixed = pattern.slice(0, star).replace(LAST_COMPONENT, "");
+    const [component, ...rest] = pattern.slice(fixed.length).split(SEPARATORS);
+    if (component.includes("**")) continue;
+    const accepts = folderRegExp(component);
+    const parent = fixed.replaceAll(LITERAL_STAR, "*");
+    if (--directories < 0) return true;
+    let dir: ReturnType<typeof opendirSync> | undefined;
+    try {
+      dir = opendirSync(parent);
+      for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+        if (--entries < 0) return true;
+        if (!entry.isSymbolicLink() && !entry.isDirectory()) continue;
+        if (!accepts.test(normalizePath(entry.name))) continue;
+        if (!rest.length && !entry.isSymbolicLink()) continue;
+        const child = join(hideStars(parent), hideStars(entry.name), ...rest);
+        const [, physical] = patternForms(child, parent);
+        if (matches(physical)) return true;
+        if (physical.includes("*")) patterns.add(physical);
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") return true;
+    } finally {
+      dir?.closeSync();
+    }
+  }
+  return false;
+}
+
 export function isPathDenied(path: string, patterns: string | undefined): boolean {
   const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
   if (list.length === 0) return false;
   const folders = [...new Set([path, physicalPath(path)])];
   const forms = folders.map(normalizePath);
-  const denied = list.flatMap((pattern) => folders.flatMap((folder) => patternForms(pattern, folder)));
-  return denied.map(folderRegExp).some((re) => forms.some((form) => re.test(form)));
+  const matches = (pattern: string) => {
+    const re = folderRegExp(pattern);
+    return forms.some((form) => re.test(form));
+  };
+  const aliases = new Set<string>();
+  for (const pattern of list) {
+    for (const folder of folders) {
+      const [named, physical] = patternForms(pattern, folder);
+      if (matches(named) || (physical && matches(physical))) return true;
+      if (physical?.includes("*")) aliases.add(physical);
+    }
+  }
+  return matchesAlias(aliases, matches);
 }
 
 // The cwd follows the agent's cd, so the folder the session started in decides when the host names it.

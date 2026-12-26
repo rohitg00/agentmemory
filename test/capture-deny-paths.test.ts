@@ -28,6 +28,10 @@ beforeAll(async () => {
   mkdirSync(join(scratch, "run"), { recursive: true });
   mkdirSync(project);
   symlinkSync(scratch, join(root, "link"), "junction");
+  mkdirSync(join(root, "aliases", "team", "src"), { recursive: true });
+  symlinkSync(scratch, join(root, "aliases", "repo"), "junction");
+  symlinkSync(scratch, join(root, "aliases", "team", "src", "member"), "junction");
+  symlinkSync(project, join(root, "aliases", "team", "shortcut"), "junction");
   server = createServer((req, res) => {
     const run = (req.url ?? "").split("/")[1]!;
     requests.set(run, (requests.get(run) ?? 0) + 1);
@@ -151,6 +155,46 @@ describe("isPathDenied", () => {
     expect(isPathDenied(join(scratch, "run"), join(root, "link", "r*"))).toBe(true);
   });
 
+  it("follows a link matched by a wildcard without expanding it across folders", () => {
+    const aliases = join(root, "aliases");
+    const run = join(scratch, "run");
+    expect(isPathDenied(run, join(aliases, "*", "run"))).toBe(true);
+    expect(isPathDenied(run, join(aliases, "re*"))).toBe(true);
+    expect(isPathDenied(run, join(aliases, "r*o", "r*"))).toBe(true);
+    expect(isPathDenied(run, join(aliases, "*", "src", "m*", "run"))).toBe(true);
+    expect(isPathDenied(join(scratch, "gone", "sub"), join(aliases, "*", "gone"))).toBe(true);
+    expect(isPathDenied(run, join(aliases, "m*"))).toBe(false);
+    expect(isPathDenied(run, join(aliases, "*", "runners"))).toBe(false);
+    expect(isPathDenied(scratch, join(aliases, "*", "run"))).toBe(false);
+    expect(isPathDenied(project, join(aliases, "*", "run"))).toBe(false);
+  });
+
+  it("resolves a fixed symlink inside a folder selected by a glob", () => {
+    expect(isPathDenied(project, join(root, "aliases", "t*", "shortcut"))).toBe(true);
+    expect(isPathDenied(scratch, join(root, "aliases", "t*", "shortcut"))).toBe(false);
+    expect(isPathDenied(project, "../aliases/*/shortcut")).toBe(true);
+  });
+
+  it.runIf(process.platform !== "win32")("handles a link cycle and literal stars in a link target", () => {
+    const dir = join(root, "special");
+    const named = join(root, "repo*");
+    mkdirSync(dir);
+    mkdirSync(named);
+    symlinkSync(named, join(dir, "repo"));
+    symlinkSync(join(dir, "loop"), join(dir, "loop"));
+    expect(isPathDenied(named, join(dir, "*"))).toBe(true);
+    expect(isPathDenied(join(root, "repox"), join(dir, "*"))).toBe(false);
+  });
+
+  it("bounds wildcard lookups and does not enumerate recursive globs", () => {
+    const wide = join(root, "wide");
+    mkdirSync(wide);
+    for (let i = 0; i < 130; i++) mkdirSync(join(wide, String(i)));
+    expect(isPathDenied(project, join(wide, "*", "*", "private"))).toBe(true);
+    expect(isPathDenied(project, join(wide, "**", "private"))).toBe(false);
+    expect(isPathDenied(project, join(wide, "1*", "missing"))).toBe(false);
+  });
+
   it("still follows links after the session folder is deleted", () => {
     const gone = join("gone", "run");
     expect(isPathDenied(join(root, "link", gone), scratch)).toBe(true);
@@ -179,6 +223,12 @@ describe("hooks in a denied folder", () => {
     ]);
     expect(denied).toBe(0);
     expect(allowed).toBeGreaterThan(0);
+  });
+
+  it.each(["post-tool-use", "session-end"])("%s honors a wildcard through an alias", async (hook) => {
+    const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: join(root, "aliases", "*", "run") };
+    expect(await requestsFrom(hook, join(scratch, "run"), env)).toBe(0);
+    expect(await requestsFrom(hook, project, env)).toBeGreaterThan(0);
   });
 
   it("goes by the folder the session started in, not a later cd", async () => {
