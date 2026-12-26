@@ -382,13 +382,18 @@ function normalizePath(path) {
 	const trimmed = (process.platform === "win32" ? path.replace(/\\/g, "/") : path).replace(/\/+$/, "");
 	return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
 }
-function physicalPath(path) {
+function missingPath(error) {
+	const code = error.code;
+	return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+function physicalPath(path, strict = false) {
 	if (!isAbsolute(path)) return path;
 	try {
 		return realpathSync.native(path);
-	} catch {
+	} catch (error) {
+		if (strict && !missingPath(error)) throw error;
 		const parent = dirname(path);
-		return parent === path ? path : join(physicalPath(parent), basename(path));
+		return parent === path ? path : join(physicalPath(parent, strict), basename(path));
 	}
 }
 function expandHome(pattern) {
@@ -403,7 +408,7 @@ function patternForms(pattern, sessionDir) {
 	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(LAST_COMPONENT, "");
 	if (!fixed) return [expanded];
 	const rest = expanded.slice(fixed.length);
-	const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*")));
+	const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*"), true));
 	return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
 }
 function folderRegExp(pattern) {
@@ -435,8 +440,7 @@ function matchesAlias(patterns, matches) {
 				if (physical.includes("*")) patterns.add(physical);
 			}
 		} catch (error) {
-			const code = error.code;
-			if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") return true;
+			if (!missingPath(error)) return true;
 		} finally {
 			dir?.closeSync();
 		}
@@ -446,7 +450,14 @@ function matchesAlias(patterns, matches) {
 function isPathDenied(path, patterns) {
 	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
 	if (list.length === 0) return false;
-	const folders = [...new Set([path, physicalPath(path)])];
+	try {
+		return matchesDeniedPath(path, list);
+	} catch {
+		return true;
+	}
+}
+function matchesDeniedPath(path, list) {
+	const folders = [...new Set([path, physicalPath(path, true)])];
 	const forms = folders.map(normalizePath);
 	const matches = (pattern) => {
 		const re = folderRegExp(pattern);

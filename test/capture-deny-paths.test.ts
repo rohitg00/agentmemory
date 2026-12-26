@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -185,6 +185,26 @@ describe("isPathDenied", () => {
     expect(isPathDenied(named, join(dir, "*"))).toBe(true);
     expect(isPathDenied(join(root, "repox"), join(dir, "*"))).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "skips capture if permissions hide a matching link behind a wildcard",
+    async () => {
+      const locked = join(root, "aliases", "locked");
+      const pattern = join(root, "aliases", "lock*", "private");
+      mkdirSync(locked);
+      symlinkSync(scratch, join(locked, "private"), "dir");
+      chmodSync(locked, 0);
+      try {
+        expect(isPathDenied(scratch, pattern)).toBe(true);
+        expect(isPathDenied(scratch, join(locked, "private"))).toBe(true);
+        expect(await requestsFrom("post-tool-use", scratch, { AGENTMEMORY_CAPTURE_DENY_PATHS: pattern })).toBe(0);
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+      expect(isPathDenied(project, pattern)).toBe(false);
+      expect(isPathDenied(scratch, pattern)).toBe(true);
+    },
+  );
 
   it("bounds wildcard lookups and does not enumerate recursive globs", () => {
     const wide = join(root, "wide");

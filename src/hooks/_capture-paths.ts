@@ -14,15 +14,21 @@ function normalizePath(path: string): string {
   return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
 }
 
+function missingPath(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+
 // /tmp is a link to /private/tmp on macOS, and Windows can report 8.3 short names.
 // A run can delete its own folder before the last hooks fire, so a missing path resolves through its nearest existing parent.
-export function physicalPath(path: string): string {
+export function physicalPath(path: string, strict = false): string {
   if (!isAbsolute(path)) return path;
   try {
     return realpathSync.native(path);
-  } catch {
+  } catch (error) {
+    if (strict && !missingPath(error)) throw error;
     const parent = dirname(path);
-    return parent === path ? path : join(physicalPath(parent), basename(path));
+    return parent === path ? path : join(physicalPath(parent, strict), basename(path));
   }
 }
 
@@ -42,7 +48,7 @@ function patternForms(pattern: string, sessionDir: string): string[] {
   const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(LAST_COMPONENT, "");
   if (!fixed) return [expanded];
   const rest = expanded.slice(fixed.length);
-  const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*")));
+  const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*"), true));
   return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
 }
 
@@ -84,8 +90,7 @@ function matchesAlias(patterns: Set<string>, matches: (pattern: string) => boole
         if (physical.includes("*")) patterns.add(physical);
       }
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") return true;
+      if (!missingPath(error)) return true;
     } finally {
       dir?.closeSync();
     }
@@ -96,7 +101,16 @@ function matchesAlias(patterns: Set<string>, matches: (pattern: string) => boole
 export function isPathDenied(path: string, patterns: string | undefined): boolean {
   const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
   if (list.length === 0) return false;
-  const folders = [...new Set([path, physicalPath(path)])];
+  try {
+    return matchesDeniedPath(path, list);
+  } catch {
+    // A path hidden by permissions is not evidence that the folder is allowed.
+    return true;
+  }
+}
+
+function matchesDeniedPath(path: string, list: string[]): boolean {
+  const folders = [...new Set([path, physicalPath(path, true)])];
   const forms = folders.map(normalizePath);
   const matches = (pattern: string) => {
     const re = folderRegExp(pattern);
