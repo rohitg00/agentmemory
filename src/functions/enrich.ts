@@ -8,6 +8,27 @@ import { getEnvVar } from "../config.js";
 import { isLoopbackUrl } from "../secret-store.js";
 
 const MAX_CONTEXT_LENGTH = 4000;
+const CLOSING_TAG = /\n<\/agentmemory-[a-z-]+>$/;
+
+function truncateBlocks(blocks: string[], limit: number): string {
+  let context = "";
+  for (const block of blocks) {
+    const prefix = context ? `${context}\n\n` : "";
+    const room = limit - prefix.length;
+    if (block.length <= room) {
+      context = prefix + block;
+      continue;
+    }
+    const closing = CLOSING_TAG.exec(block)?.[0] ?? "";
+    const opening = closing ? block.indexOf("\n") + 1 : 0;
+    // A block with no room for any body is dropped rather than emitted empty or half open.
+    if (room > opening + closing.length) {
+      context = prefix + block.slice(0, room - closing.length) + closing;
+    }
+    break;
+  }
+  return context;
+}
 
 function normalizeBugPath(file: string): string {
   const normalized = file.replace(/\\/g, "/").replace(/^\/+|^(?:\.\/)+/g, "");
@@ -186,11 +207,8 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       let context = parts.join("\n\n");
-      let truncated = false;
-      if (context.length > MAX_CONTEXT_LENGTH) {
-        context = context.slice(0, MAX_CONTEXT_LENGTH);
-        truncated = true;
-      }
+      const truncated = context.length > MAX_CONTEXT_LENGTH;
+      if (truncated) context = truncateBlocks(parts, MAX_CONTEXT_LENGTH);
 
       logger.info("Enrichment completed", {
         sessionId: data.sessionId,
