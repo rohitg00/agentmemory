@@ -162,7 +162,11 @@ describe("vector recovery before the iii file store flush", () => {
     const newer = new Float32Array([1, 2, 3]);
     index.loadPersisted(obs.id, obs.sessionId, newer);
     expect(index.captureVectors!.restore(index, obs, provider)).toBe(false);
-    expect(index.get(obs.id)?.embedding).toBe(newer);
+    const recovered = index.get(obs.id)?.embedding;
+    expect(recovered).toStrictEqual(newer);
+    expect(recovered).not.toBe(newer);
+    newer[0] = 10;
+    expect(index.get(obs.id)?.embedding).toStrictEqual(Float32Array.of(1, 2, 3));
     index.add(obs.id, obs.sessionId, newer);
     expect(receipts()).toHaveLength(0);
     const saving = index.captureVectors!.save(obs, provider, vector);

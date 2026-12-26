@@ -45,6 +45,35 @@ describe("exact vector search", () => {
     }
   });
 
+  it.each(["add", "loadPersisted", "get", "entries", "listener"])("does not share indexed floats through %s", source => {
+    const index = new VectorIndex();
+    const input = Float32Array.of(1, 0);
+    const change = (entry: { sessionId: string; embedding: Float32Array }) => {
+      entry.embedding[0] = 2;
+      entry.sessionId = "changed";
+    };
+    if (source === "listener") index.setChangeListener((_, entry) => { if (entry) change(entry); });
+    if (source === "loadPersisted") index.loadPersisted("x", "original", input);
+    else index.add("x", "original", input);
+    if (source === "add" || source === "loadPersisted") input[0] = 2;
+    if (source === "get") change(index.get("x")!);
+    if (source === "entries") change([...index.entries()][0][1]);
+
+    expect(index.search(Float32Array.of(1, 0))).toEqual([{ obsId: "x", sessionId: "original", score: 1 }]);
+    expect(index.get("x")).toEqual({ sessionId: "original", embedding: Float32Array.of(1, 0) });
+    expect(VectorIndex.deserialize(index.serialize()).get("x")).toEqual(index.get("x"));
+  });
+
+  it("holds a stable query vector while user filters run", () => {
+    const query = Float32Array.of(1, 0);
+    const index = new VectorIndex();
+    index.add("one", "session", Float32Array.of(1, 0));
+    expect(index.search(query, 1, "all", undefined, () => {
+      query[0] = 2;
+      return true;
+    })[0].score).toBe(1);
+  });
+
   it("uses the replacement embedding after updates and persistence round trips", () => {
     const index = new VectorIndex();
     const query = Float32Array.of(1, 0);

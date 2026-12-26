@@ -25,8 +25,13 @@ function vectorNorm(values: Float32Array): number {
 type IndexedVector = VectorEntry & { norm: number };
 
 // Embeddings belong to the index. Updates replace the whole entry, including the norm.
-function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector {
+function vectorEntry(sessionId: string, values: Float32Array): IndexedVector {
+  const embedding = new Float32Array(values);
   return { sessionId, embedding, norm: vectorNorm(embedding) };
+}
+
+function snapshot({ embedding, sessionId }: VectorEntry): VectorEntry {
+  return { embedding: new Float32Array(embedding), sessionId };
 }
 
 function cosineSimilarity(query: Float32Array, queryNorm: number, entry: IndexedVector): number {
@@ -71,7 +76,7 @@ export class VectorIndex {
     const entry = vectorEntry(sessionId, embedding);
     this.vectors.set(obsId, entry);
     this.changes.set(obsId, true);
-    this.listener?.(obsId, entry);
+    this.listener?.(obsId, snapshot(entry));
   }
 
   remove(obsId: string): void {
@@ -87,11 +92,16 @@ export class VectorIndex {
   }
 
   get(obsId: string): VectorEntry | undefined {
-    return this.vectors.get(obsId);
+    const entry = this.vectors.get(obsId);
+    return entry && snapshot(entry);
   }
 
-  entries(): IterableIterator<[string, VectorEntry]> {
-    return this.vectors.entries();
+  keys(): IterableIterator<string> {
+    return this.vectors.keys();
+  }
+
+  *entries(): IterableIterator<[string, VectorEntry]> {
+    for (const [id, entry] of this.vectors) yield [id, snapshot(entry)];
   }
 
   loadPersisted(obsId: string, sessionId: string, embedding: Float32Array): void {
@@ -135,6 +145,8 @@ export class VectorIndex {
       score: number;
     }> = [];
     let minScore = -Infinity;
+    // A caller-provided predicate can mutate the query between candidates.
+    if (accepts || resolveLayer) query = new Float32Array(query);
     const queryNorm = vectorNorm(query);
 
     for (const [obsId, entry] of this.vectors) {
@@ -197,7 +209,7 @@ export class VectorIndex {
     const src = other.vectors;
     this.vectors = new Map();
     for (const [obsId, entry] of src) {
-      this.vectors.set(obsId, vectorEntry(entry.sessionId, new Float32Array(entry.embedding)));
+      this.vectors.set(obsId, vectorEntry(entry.sessionId, entry.embedding));
     }
     this.changes = new Map(other.changes);
   }
