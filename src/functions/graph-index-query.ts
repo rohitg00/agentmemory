@@ -4,6 +4,8 @@ import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { KV } from "../state/schema.js";
 import type { GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../types.js";
 
+export const GRAPH_OVERVIEW_BYTES = 4 * 1024 * 1024;
+
 export interface IndexedGraphQuery {
   startNodeId?: string;
   nodeType?: string;
@@ -233,7 +235,7 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     truncated: true, limit, offset, warning,
   });
   try {
-    const budget = { maxReads: 2048, maxBytes: 4 * 1024 * 1024 };
+    const budget = { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES };
     let reader = await createGraphIndexReader(state, budget);
     if (!reader) return empty("Graph index is unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.");
     const query = data.query ? normalizeGraphIndexText(data.query) : "";

@@ -9,3 +9,9 @@ A new request reads the active generation and index revision. If a write is pend
 Graph and temporal lookups can return partial results when their budgets or projection limits are reached. See [graph enrichment budgets](reliability/graph-search-budget.md) for timeout and partial-result behavior and [legacy migration](reliability/graph-index-migration.md) to build indexes for existing graphs. Full legacy scans are explicit maintenance operations, not part of normal search.
 
 The scale benchmark uses an in-memory state mock, deterministic embeddings and no graph stream. Its timings measure local retrieval work, not the latency of a REST request with an embedding service and engine transport.
+
+## Refreshing the graph overview
+
+Send an authenticated `POST /agentmemory/graph/snapshot-rebuild` with `{}` to refresh the top 500 nodes, links between them and graph totals. If there is no previous snapshot, send `{"force":true}`. Add `"repairIndexes":true` only to repopulate name, degree and edge lookup keys from live records. This does not migrate the retrieval index.
+
+Run this during a quiet period. Graph writes wait while the rebuild reads node records once and edge records twice in batches of 64. The engine still returns each scope's key list in one response. If the links between ranked nodes exceed the overview's 4 MiB budget, the response includes `sampleIncomplete: true` and the viewer falls back to the retrieval index.

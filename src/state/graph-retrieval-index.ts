@@ -47,6 +47,11 @@ async function lock<T>(state: StateKV, fn: () => Promise<T>): Promise<T> {
   const key = `graph:retrieval:${await getGraphGeneration(state) ?? "legacy"}`;
   return isKeyedLockHeld(key) ? fn() : withKeyedLock(key, fn);
 }
+// Direct canonical writes take the generation lock without graph:persist.
+// Serialize those too, so publishing the ranking cannot clear a newer invalidation.
+export function withGraphSnapshotRebuild<T>(kv: StateKV, rebuild: () => Promise<T>): Promise<T> {
+  return graphLock(() => lock(kv, rebuild));
+}
 const WAIT_FOR_BATCH = Symbol("graph index batch");
 const NODE_TYPES = new Set(["file", "function", "concept", "error", "decision", "pattern", "library", "person", "project", "preference", "location", "organization", "event"]);
 const EDGE_TYPES = new Set(["uses", "imports", "modifies", "causes", "fixes", "depends_on", "related_to", "works_at", "prefers", "blocked_by", "caused_by", "optimizes_for", "rejected", "avoids", "located_in", "succeeded_by"]);

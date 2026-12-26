@@ -1,5 +1,6 @@
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
-import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { getGraphIndexStatus, initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { KV } from "../src/state/schema.js";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -746,7 +747,7 @@ describe("Graph Functions", () => {
     });
   });
 
-  describe("budget + tooLarge guards", () => {
+  describe("graph read budgets and snapshot recovery", () => {
     function slowKV(delayMs: number) {
       const base = mockKV();
       return {
@@ -804,41 +805,139 @@ describe("Graph Functions", () => {
       expect(result.nodes).toEqual([]);
     });
 
-    it("graph-snapshot-rebuild refuses corpora past REBUILD_SAFE_NODE_CEILING", async () => {
-      // Direct-poke the mock store with > 25K node values so kv.list
-      // returns them without paying the per-set cost. Each node only
-      // needs id/type/name/stale=false for the rebuild path.
-      const localKv = mockKV();
-      // Walk the implementation detail: mockKV stores entries in a
-      // Map under the scope key. Push directly to that map via the
-      // public `set` API in a tight loop.
-      const COUNT = 25001;
-      const sets: Array<Promise<unknown>> = [];
-      for (let i = 0; i < COUNT; i++) {
-        sets.push(
-          localKv.set("mem:graph:nodes", `bn_${i}`, {
-            id: `bn_${i}`,
-            type: "concept",
-            name: `bulk-${i}`,
-            properties: {},
-            sourceObservationIds: [],
-            createdAt: "2026-01-01T00:00:00Z",
-            stale: false,
-          }),
-        );
+    it("restores the ranked overview above 25k nodes without listing payloads or rewriting indexes", async () => {
+      const { kv, store, calls } = createGraphIndexState();
+      registerGraphFunction(sdk as never, kv, mockProvider as never);
+      const control = await initializeGraphIndex(kv, { status: "ready" });
+      const count = 26_000;
+      const nodeId = (i: number) => `n${String(i).padStart(5, "0")}`;
+      const hub = nodeId(count - 1);
+      const common = { type: "concept", properties: {}, sourceObservationIds: [], createdAt: "2026-01-01T00:00:00Z" };
+      // Seed canonical rows and counts directly. Only the final write needs to
+      // run the live index mutation path to invalidate the existing snapshot.
+      const nodes = new Map<string, unknown>();
+      for (let i = 0; i < count; i++) nodes.set(nodeId(i), { ...common, id: nodeId(i), name: nodeId(i) });
+      store.set(KV.graphNodes, nodes);
+      const edge = (i: number) => ({ ...common, id: `e${i}`, type: "uses", weight: 1, sourceNodeId: hub, targetNodeId: nodeId(i) });
+      store.set(KV.graphEdges, new Map(Array.from({ length: 499 }, (_, i) => [`e${i}`, edge(i)])));
+      await kv.set(KV.graphRetrievalControl, "current", {
+        ...control, nodes: count, nodesByType: { concept: count }, edges: 499, edgesByType: { uses: 499 },
+      });
+      await kv.set(KV.graphSnapshot, "current", { version: 1, dirty: false });
+      await kv.set(KV.graphEdges, "e499", edge(499));
+      expect((await getGraphIndexStatus(kv))?.snapshotStale).toBe(true);
+      calls.length = 0;
+
+      expect(await sdk.trigger("mem::graph-snapshot-rebuild", {})).toMatchObject({
+        success: true, totalNodes: count, totalEdges: 500, topNodes: 500, topEdges: 499,
+        nodesByType: { concept: count }, edgesByType: { uses: 500 },
+      });
+      expect(calls.some(call => call.id === "state::list")).toBe(false);
+      expect(calls.filter(call => call.id === "state::set").map(call => call.scope))
+        .toEqual([KV.graphSnapshot, KV.graphRetrievalControl]);
+      expect((await getGraphIndexStatus(kv))?.snapshotStale).toBeUndefined();
+      const page = await sdk.trigger("mem::graph-query", { overview: true }) as GraphQueryResult;
+      expect(page.fromSnapshot).toBe(true);
+      expect(page.nodes.map(n => n.id)).toEqual([hub, ...Array.from({ length: 499 }, (_, i) => nodeId(i))]);
+      expect(page.degrees?.[hub]).toBe(500);
+      expect(page.edges).toHaveLength(499);
+      expect(page.edges.some(e => e.id === "e499")).toBe(false);
+    }, 30_000);
+
+    it("only repairs auxiliary keys on request, using live rows and excluding self-links from degrees", async () => {
+      for (const id of ["a", "b", "c", "old"]) {
+        await kv.set(KV.graphNodes, id, { id, type: "file", name: id, stale: id === "old" });
       }
-      await Promise.all(sets);
+      for (const [id, flags] of Object.entries({ ab: {}, aa: {}, ac: { stale: true }, bc: { isLatest: false } })) {
+        await kv.set(KV.graphEdges, id, { id, type: "uses", sourceNodeId: id[0], targetNodeId: id[1], ...flags });
+      }
+      await kv.set(KV.graphNodeDegree, "c", 999);
+      const result = { success: true, totalNodes: 3, totalEdges: 2, topNodes: 3, topEdges: 2 };
+      expect(await sdk.trigger("mem::graph-snapshot-rebuild", { force: true })).toMatchObject(result);
+      expect(await kv.get(KV.graphNodeDegree, "c")).toBe(999);
+      expect(await kv.listKeys(KV.graphNameIndex)).toEqual([]);
+      expect(await kv.listKeys(KV.graphEdgeKey)).toEqual([]);
+      expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ topDegrees: { a: 1, b: 1, c: 0 } });
+      for (let retry = 0; retry < 2; retry++) {
+        expect(await sdk.trigger("mem::graph-snapshot-rebuild", { repairIndexes: true })).toMatchObject(result);
+        expect(await kv.getMany(KV.graphNodeDegree, ["a", "b", "c", "old"])).toEqual([1, 1, 0, null]);
+        expect(await kv.getMany(KV.graphNameIndex, ["file|a", "file|b", "file|c", "file|old"])).toEqual(["a", "b", "c", null]);
+        expect(await kv.getMany(KV.graphEdgeKey, ["a|b|uses", "a|a|uses", "a|c|uses", "b|c|uses"])).toEqual(["ab", "aa", null, null]);
+      }
+    });
 
-      const localSdk = mockSdk();
-      registerGraphFunction(localSdk as never, localKv as never, mockProvider as never);
+    it("marks an oversized edge sample incomplete but still finishes requested index repair", async () => {
+      const { kv, store } = createGraphIndexState();
+      registerGraphFunction(sdk as never, kv, mockProvider as never);
+      await kv.set(KV.graphNodes, "a", { id: "a", name: "a", type: "file" });
+      await kv.set(KV.graphNodes, "b", { id: "b", name: "b", type: "file" });
+      const evidence = ["x".repeat(64 * 1024)];
+      const edges = new Map<string, unknown>();
+      for (let i = 0; i < 70; i++) {
+        edges.set(String(i), { id: String(i), sourceNodeId: "a", targetNodeId: "b", type: `t${i}`, evidence });
+      }
+      store.set(KV.graphEdges, edges);
+      expect(await sdk.trigger("mem::graph-snapshot-rebuild", { force: true, repairIndexes: true }))
+        .toMatchObject({ success: true, sampleIncomplete: true, totalEdges: 70 });
+      expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ sampleIncomplete: true, topDegrees: { a: 70, b: 70 } });
+      expect(await kv.get(KV.graphEdgeKey, "a|b|t69")).toBe("69");
+    });
 
-      const result = (await localSdk.trigger(
-        "mem::graph-snapshot-rebuild",
-        { force: true },
-      )) as { success: boolean; tooLarge?: boolean; totalNodes?: number };
-      expect(result.success).toBe(false);
-      expect(result.tooLarge).toBe(true);
-      expect(result.totalNodes).toBeGreaterThanOrEqual(25001);
+    it("does not clear an invalidation from a direct canonical write racing the scan", async () => {
+      const { kv, intercept } = createGraphIndexState();
+      registerGraphFunction(sdk as never, kv, mockProvider as never);
+      await initializeGraphIndex(kv, { status: "ready" });
+      const node = { id: "a", name: "before", type: "file", properties: {}, sourceObservationIds: [], createdAt: "t" };
+      await kv.set(KV.graphNodes, "a", node);
+      let entered!: () => void, release!: () => void;
+      const reading = new Promise<void>(resolve => { entered = resolve; });
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      intercept(async (id, { scope }) => {
+        if (id === "state::get" && scope === KV.graphNodes) {
+          entered();
+          await gate;
+        }
+      });
+      const rebuild = sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
+      await reading;
+      const rename = kv.set(KV.graphNodes, "a", { ...node, name: "after" });
+      await new Promise(resolve => setImmediate(resolve));
+      release();
+      expect(await rebuild).toMatchObject({ success: true });
+      await rename;
+      expect((await getGraphIndexStatus(kv))?.snapshotStale).toBe(true);
+      expect(await sdk.trigger("mem::graph-snapshot-rebuild", {})).toMatchObject({ success: true });
+      expect(await sdk.trigger("mem::graph-query", {})).toMatchObject({ fromSnapshot: true, nodes: [{ name: "after" }] });
+    });
+
+    it("stops after the timed-out read batch and never publishes a late snapshot", async () => {
+      const { kv, store, calls, intercept } = createGraphIndexState();
+      registerGraphFunction(sdk as never, kv, mockProvider as never);
+      const nodes = new Map<string, unknown>();
+      for (let i = 0; i < 300; i++) nodes.set(String(i), { id: String(i), name: String(i), type: "file" });
+      store.set(KV.graphNodes, nodes);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      intercept(async (id, { scope }) => {
+        if (id === "state::get" && scope === KV.graphNodes) await gate;
+      });
+      vi.useFakeTimers();
+      try {
+        const rebuild = sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
+        await vi.advanceTimersByTimeAsync(60_001);
+        expect(await rebuild).toMatchObject({ success: false, error: expect.stringContaining("budget") });
+        const reads = () => calls.filter(call => call.id === "state::get" && call.scope === KV.graphNodes).length;
+        const pending = reads();
+        expect(pending).toBeGreaterThan(0);
+        expect(pending).toBeLessThanOrEqual(64);
+        release();
+        await vi.runAllTimersAsync();
+        expect(reads()).toBe(pending);
+        expect(await kv.get(KV.graphSnapshot, "current")).toBeNull();
+      } finally {
+        release();
+        vi.useRealTimers();
+      }
     });
 
     it("graph-snapshot-rebuild refuses on legacy corpus (no snapshot) without force", async () => {
@@ -861,7 +960,8 @@ describe("Graph Functions", () => {
       )) as { success: boolean; legacyCorpus?: boolean; error?: string };
       expect(result.success).toBe(false);
       expect(result.legacyCorpus).toBe(true);
-      expect(result.error).toMatch(/graph\/reset|force/);
+      expect(result.error).toMatch(/force/);
+      expect(result.error).not.toContain("graph/reset");
     });
 
     it("graph-reset is enumeration-free (does not call kv.list)", async () => {
