@@ -1,4 +1,4 @@
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, rm } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { MemoryProvider } from "../types.js";
@@ -197,6 +197,8 @@ export function registerCompressFileFunction(
       try {
         await writeConfinedFile(absolutePath, compressed, roots);
       } catch (err: unknown) {
+        const rollback = await confinePath(backupPath, roots);
+        if (rollback.ok) await rm(rollback.path, { force: true }).catch(() => {});
         return { success: false, error: writeFailure(err, "failed to write compressed file") };
       }
 

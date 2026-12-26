@@ -167,6 +167,7 @@ describe("mem::compress-file", () => {
 
   it("keeps the original file when writing the compressed version fails", async () => {
     const path = resolve("/tmp/notes.md");
+    const backupPath = resolve("/tmp/notes.original.md");
     const original = "# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nContent.";
     fileStore.set(path, original);
     summarize.mockResolvedValue("# Title\n\nVisit https://example.com\n\n```ts\nconst x = 1;\n```\n\nShort.");
@@ -180,6 +181,14 @@ describe("mem::compress-file", () => {
     expect(summarize).toHaveBeenCalled();
     expect(fileStore.get(path)).toBe(original);
     expect([...fileStore.keys()].filter((k) => k.endsWith(".tmp"))).toEqual([]);
+    expect(fileStore.has(backupPath)).toBe(false);
+
+    failWritePaths.delete(path);
+    const retry = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(retry).toMatchObject({ success: true, backupPath });
+    expect(fileStore.get(backupPath)).toBe(original);
+    expect(fileStore.get(path)).toContain("Short.");
   });
 
   it("rejects non-markdown paths", async () => {
