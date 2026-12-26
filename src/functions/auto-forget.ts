@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -191,6 +191,7 @@ export function registerAutoForgetFunction(sdk: IIIClient, kv: StateKV): void {
                   if (!(currentAge > 180 * MS_PER_DAY && (current.importance ?? 5) <= 2)) return null;
                   await markCaptureEventDeleted(kv, current);
                   await kv.delete(KV.observations(sessionId), obs.id);
+                  await clearDeletedTurnPages(kv, sessionId, obs.id, current.turnText);
                   getSearchIndex().remove(obs.id);
                   vectorIndexRemove(obs.id);
                   return current;

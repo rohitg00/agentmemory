@@ -1,8 +1,127 @@
 #!/usr/bin/env node
+import { readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.mjs";
+//#region src/secret-store.ts
+function unquote(value) {
+	const quote = value[0];
+	if ((quote === "\"" || quote === "'") && value.length > 1) {
+		const close = value.indexOf(quote, 1);
+		if (close !== -1) return value.slice(1, close);
+	}
+	const hash = value.indexOf(" #");
+	return hash === -1 ? value : value.slice(0, hash).trim();
+}
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]) {
+	try {
+		const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		return typeof content === "string" ? content : "";
+	} catch {
+		return "";
+	}
+}
+function readEnvFileValue(name, content = readEnvFile()) {
+	let found = "";
+	for (const line of content.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith("#")) continue;
+		const eq = trimmed.indexOf("=");
+		if (eq === -1) continue;
+		if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== name) continue;
+		found = unquote(trimmed.slice(eq + 1).trim());
+	}
+	return found;
+}
+//#endregion
+//#region src/hooks/_endpoint.ts
+const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+function filled(value) {
+	const trimmed = value?.trim();
+	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
+	return value;
+}
+function hookSetting(name, env = process.env) {
+	const optionKey = `${OPTION_PREFIX}${name}`;
+	const option = filled(env[optionKey])?.trim();
+	if (option) return option;
+	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
+	return filled(env[name]);
+}
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
+function codexHookEnabled(name) {
+	return (process.env[name] ?? readEnvFileValue(name)) === "true";
+}
+//#endregion
+//#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+[
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+].filter((field) => !PROMPT_ID_FIELDS.includes(field));
+function hostScalar(host, fields) {
+	for (const field of fields) {
+		const v = host[field];
+		if (typeof v === "string" && v.trim()) return v.trim();
+		if (typeof v === "number" && Number.isFinite(v)) return String(v);
+	}
+}
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+function internalCodexHost(host) {
+	return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" || typeof host.source === "object" && host.source && "subagent" in host.source);
+}
+function codexHost(host) {
+	return internalCodexHost(host) || host.source === "codex" || host.client === "codex" || [
+		"turn_id",
+		"turnId",
+		"thread_id",
+		"threadId",
+		"phase"
+	].some((key) => key in host);
+}
+/** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
+function codexEvent(project, sessionId, event, host) {
+	const turnId = hostScalar(host, ["turn_id", "turnId"]);
+	if (!turnId || !project || !sessionId || sessionId === "unknown" || internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted || host.status && ![
+		"completed",
+		"final",
+		"success"
+	].includes(String(host.status)) || host.phase && !["final_answer", "final"].includes(String(host.phase))) return;
+	if (event !== "prompt_submit" && event !== "stop") return;
+	const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
+	if (typeof content !== "string" || !content.trim()) return;
+	const role = event === "stop" ? "assistant" : "user";
+	return {
+		eventId: "evc_" + digest([JSON.stringify([
+			project,
+			sessionId,
+			turnId,
+			role,
+			event
+		])]),
+		turn: {
+			turnId,
+			role,
+			event
+		}
+	};
+}
+//#endregion
 //#region src/hooks/_project.ts
 function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
@@ -46,24 +165,6 @@ function hookCwd(data) {
 	return sessionStartDir();
 }
 //#endregion
-//#region src/hooks/_endpoint.ts
-const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
-function filled(value) {
-	const trimmed = value?.trim();
-	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
-	return value;
-}
-function hookSetting(name, env = process.env) {
-	const optionKey = `${OPTION_PREFIX}${name}`;
-	const option = filled(env[optionKey])?.trim();
-	if (option) return option;
-	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
-	return filled(env[name]);
-}
-function hookAgentId() {
-	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
-}
-//#endregion
 //#region src/hooks/stop.ts
 function isSdkChildContext(payload) {
 	if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -88,6 +189,7 @@ function boundReply(reply) {
 }
 async function main() {
 	if (isDrainChild()) return runDrainChild();
+	process.stdin.setEncoding("utf8");
 	let input = "";
 	for await (const chunk of process.stdin) input += chunk;
 	let data;
@@ -98,24 +200,35 @@ async function main() {
 	}
 	if (!data || typeof data !== "object") return;
 	if (isSdkChildContext(data)) return;
-	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
+	const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+	const sessionId = data.session_id || data.sessionId || data.conversation_id || enabled && data.thread_id || "unknown";
 	const cwd = hookCwd(data) || process.cwd();
 	const project = resolveProject(cwd);
+	const bound = enabled ? codexEvent(project, sessionId, "stop", data) : void 0;
+	if (enabled && internalCodexHost(data)) return;
 	const reply = data.last_assistant_message;
-	if (typeof reply === "string" && reply.trim()) {
+	if ((!enabled || !codexHost(data) || bound) && typeof reply === "string" && reply.trim()) {
 		const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-		const bounded = boundReply(reply);
-		await captureObservation(withEventId({
+		const bounded = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT") ? {
+			text: stripPrivateData(reply),
+			bytes: void 0
+		} : boundReply(reply);
+		const body = {
 			hookType: "stop",
 			sessionId,
 			project,
 			cwd,
 			timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 			data: {
+				...bound ? { turn_id: bound.turn.turnId } : {},
 				last_assistant_message: bounded.text,
 				...bounded.bytes === void 0 ? {} : { last_assistant_message_bytes: bounded.bytes }
 			}
-		}, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
+		};
+		await captureObservation(bound ? {
+			...body,
+			eventId: bound.eventId
+		} : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
 		clearTimeout(capture);
 	}
 	setTimeout(() => process.exit(0), END_CAP_MS).unref();

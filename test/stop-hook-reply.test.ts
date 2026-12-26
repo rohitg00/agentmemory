@@ -61,6 +61,7 @@ async function startDaemon(
     port?: number;
     observeDelayMs?: number;
     hangObserve?: boolean;
+    rejectObserve?: boolean;
     hangSessionEnd?: boolean;
     llm?: MemoryProvider;
   } = {},
@@ -84,7 +85,7 @@ async function startDaemon(
     return invoke(input, data);
   }) as typeof invoke;
   const llm = options.llm ?? provider();
-  registerObserveFunction(sdk as never, kv as never);
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
   registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
   registerCompressFunction(sdk as never, kv as never, llm);
   registerSummarizeFunction(sdk as never, kv as never, llm);
@@ -102,6 +103,7 @@ async function startDaemon(
       if (entry.path === "/agentmemory/observe") {
         if (options.hangObserve) return;
         if (options.observeDelayMs) await sleep(options.observeDelayMs);
+        if (options.rejectObserve) { res.writeHead(503); res.end(); return; }
       }
       if (entry.path === "/agentmemory/session/end" && options.hangSessionEnd) return;
       const route = ROUTES[entry.path];
@@ -222,6 +224,55 @@ describe("packaged Stop hook reply capture", () => {
     const draining = () => [...hookPorts].some((p) => drainInProgress(`http://127.0.0.1:${p}`, spool));
     expect(await waitFor(() => !draining(), 5000)).toBe(true);
     rmSync(home, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  });
+
+
+  it("R1-4 ends ordinary stops even when there is no eligible capture", async () => {
+    const daemon = await startDaemon();
+    for (const attrs of [{}, {cancelled:true}, {phase:"commentary"}, {internal:true}, {subagent:true}]) {
+      await runHook(daemon.port,stop({turn_id:"t",...attrs}),{AGENTMEMORY_CODEX_TURNS:"true"});
+    }
+    expect(observes(daemon)).toHaveLength(0);
+    expect(sessionEnds(daemon)).toHaveLength(3);
+  },15000);
+
+  it("filters non-final Codex events and binds the final hook once", async () => {
+    const daemon = await startDaemon();
+    const env = { AGENTMEMORY_CODEX_TURNS: "true" };
+    const data = { turn_id: "turn-a", last_assistant_message: "answer" };
+    for (const extra of [{ phase: "commentary" }, { cancelled: true }, { internal: true }, { turn_id: "" }]) {
+      await runHook(daemon.port, stop({ ...data, ...extra }), env);
+    }
+    for (let i = 0; i < 2; i++) await runHook(daemon.port, stop(data), env);
+    expect(observes(daemon)).toHaveLength(2);
+    expect(new Set(observes(daemon).map(r => r.body.eventId)).size).toBe(1);
+    expect(storedReplies(daemon)).toHaveLength(1);
+  }, 20000);
+  it("spools an escaped 223 KiB reply before ending the session despite delayed 503", async () => {
+    const daemon = await startDaemon({ observeDelayMs: 4100, rejectObserve: true });
+    const message = '"\n'.repeat(223 * 512) + "end";
+    const result = await runHook(daemon.port, stop({ turn_id: "escape", last_assistant_message: message }), {
+      AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true",
+    });
+    expect(result.ms).toBeLessThan(3500);
+    expect(sessionEnds(daemon)).toHaveLength(1);
+    expect(await waitFor(() => observes(daemon).length === 1 && spooled(daemon.port).length === 1, 12000)).toBe(true);
+  }, 20000);
+
+  it("passes the scrubbed middle through the packaged opt-in hook", async () => {
+    vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "true");
+    vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "true");
+    try {
+      const daemon = await startDaemon();
+      const message = "a ".repeat(3000) + "<private>neverstorefixture</private> midreplyfixture " + "b ".repeat(3000);
+      await runHook(daemon.port, stop({ turn_id: "long", last_assistant_message: message }), {
+        AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true",
+      });
+      const sent = JSON.stringify(observes(daemon));
+      expect(sent).toContain("midreplyfixture");
+      expect(sent).not.toContain("neverstorefixture");
+      expect(storedReplies(daemon)[0]?.turnText?.bytes).toBeGreaterThan(4000);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("stores a delayed reply before an immediate finalization summarizes the session", async () => {

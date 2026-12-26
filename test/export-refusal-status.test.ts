@@ -105,6 +105,7 @@ describe("api::export refusal status", () => {
 describe("api::export collection paging parameters", () => {
   it("forwards collectionLimit, collectionOffset and collections to mem::export", async () => {
     const kv = mockKV();
+    await kv.set(KV.sessions, "s", { id: "s", project: "p" });
     for (let i = 0; i < 7; i++) {
       await kv.set(KV.memories, `m${i}`, { ...hugeMemory(), id: `m${i}`, content: "small" });
     }
@@ -117,16 +118,17 @@ describe("api::export collection paging parameters", () => {
 
     const res = await sdk._fns.get("api::export")!({
       headers: { authorization: `Bearer ${SECRET}` },
-      query_params: { collectionLimit: "3", collectionOffset: "6", collections: "memories" },
+      query_params: { observationLimit: "1", observationOffset: "2", collectionLimit: "3", collectionOffset: "6", collections: "memories,sessions" },
     });
 
     expect(res.status_code).toBe(200);
     expect((res.body.memories as Memory[]).map((m) => m.id)).toEqual(["m6"]);
+    expect(res.body.observationPagination?.s).toMatchObject({ offset: 2, limit: 1, total: 0 });
     expect(res.body.graphNodes).toBeUndefined();
     expect(res.body.collectionPagination).toMatchObject({
       offset: 6,
       limit: 3,
-      collections: ["memories"],
+      collections: ["memories", "sessions"],
     });
   });
 });

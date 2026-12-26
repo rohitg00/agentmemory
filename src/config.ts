@@ -807,3 +807,7 @@ export function loadFallbackConfig(): FallbackConfig {
     });
   return { providers };
 }
+
+export function codexTurnsEnabled(): boolean {
+  return getEnvVar("AGENTMEMORY_CODEX_TURNS") === "true";
+}

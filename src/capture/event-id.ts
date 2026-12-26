@@ -81,3 +81,34 @@ export function deriveEventId(
   const hostTime = hostScalar(source, HOST_TIME_FIELDS) ?? "";
   return `evc_${digest(["content", sessionId, hookType, hostTime, stableStringify(content)])}`;
 }
+
+export function internalCodexHost(host: Record<string, unknown>) {
+  return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent ||
+    host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" ||
+    (typeof host.source === "object" && host.source && "subagent" in host.source));
+}
+
+export function codexHost(host: Record<string, unknown>) {
+  return internalCodexHost(host) || host.source === "codex" || host.client === "codex" ||
+    ["turn_id", "turnId", "thread_id", "threadId", "phase"].some(key => key in host);
+}
+
+/** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
+export function codexEvent(project: string, sessionId: string, event: string, host: Record<string, unknown>) {
+  const turnId = hostScalar(host, ["turn_id", "turnId"]);
+  if (!turnId || !project || !sessionId || sessionId === "unknown" ||
+      internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted ||
+      (host.status && !["completed", "final", "success"].includes(String(host.status))) ||
+      (host.phase && !["final_answer", "final"].includes(String(host.phase)))) return;
+  if (event !== "prompt_submit" && event !== "stop") return;
+  const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
+  if (typeof content !== "string" || !content.trim()) return;
+  const role = event === "stop" ? "assistant" : "user";
+  const eventId = "evc_" + digest([JSON.stringify([project, sessionId, turnId, role, event])]);
+  return { eventId, turn: { turnId, role, event } };
+}
+
+export function captureKey(project: string, sessionId: string, eventId: string): string {
+  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
+  return `cap_${hash.slice(0, 40)}`;
+}

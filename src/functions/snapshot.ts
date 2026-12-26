@@ -1,8 +1,9 @@
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
+import { isUtf8 } from "node:buffer";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type {
   SnapshotMeta,
@@ -21,9 +22,10 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll, observeSlotChanges } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
-import { withKeyedLock, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
+import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData, validTurnText, TURN_TEXT_LIMIT, type TurnTextLoader } from "./observation-source.js";
 import { createImporter, EXPORT_COLLECTIONS } from "./export-import.js";
 import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
 import { getImageRefCount, imageRefsOf, restoreImageRef } from "./image-refs.js";
@@ -71,9 +73,41 @@ async function ensureGitRepo(dir: string): Promise<void> {
   }
 }
 
+const BLOB_ATTRIBUTES = "*.txt -text -filter -diff";
+
+function ensureAttribute(path: string, rule: string) {
+  const existing = existsSync(path) ? readFileSync(path, "utf8") : "";
+  if (existing.trimEnd().split(/\r?\n/).at(-1) === rule) return;
+  const separator = existing && !existing.endsWith("\n") ? "\n" : "";
+  appendFileSync(path, separator + rule + "\n", "utf8");
+}
+
+function protectBlobBytes(dir: string, blobDir: string) {
+  mkdirSync(blobDir, { recursive: true });
+  ensureAttribute(join(blobDir, ".gitattributes"), BLOB_ATTRIBUTES);
+  // Repository-local attributes outrank even a nested .gitattributes file.
+  const git = join(dir, ".git");
+  if (statSync(git, { throwIfNoEntry: false })?.isDirectory()) {
+    mkdirSync(join(git, "info"), { recursive: true });
+    ensureAttribute(join(git, "info", "attributes"), "turn-text/" + BLOB_ATTRIBUTES);
+  }
+}
+
+async function readBlob(dir: string, commit: string, sha: string) {
+  if (typeof sha !== "string" || !/^[a-f0-9]{64}$/i.test(sha)) throw new Error("Invalid turn text hash");
+  // Decoding malformed bytes as U+FFFD can mask a mismatch against the original text.
+  const { stdout } = await execFileAsync("git", ["show", `${commit}:turn-text/${sha}.txt`, "--"], {
+    cwd: dir, encoding: "buffer", maxBuffer: TURN_TEXT_LIMIT + 1024 * 1024,
+  });
+  if (!isUtf8(stdout)) throw new Error("Invalid UTF-8 in turn text blob");
+  return stdout.toString("utf8");
+}
+
 type KeyedRows = Record<string, Record<string, unknown>>;
 
 type SnapshotArchive = Partial<ExportData> & {
+  turnTextStorage?: "blobs";
+  loadTurnText?: TurnTextLoader;
   schemaVersion?: number;
   counts?: Record<string, number>;
   keyed?: KeyedRows;
@@ -241,7 +275,8 @@ function replaceRefusal(archive: SnapshotArchive): string | null {
 }
 
 function exportPart(archive: SnapshotArchive): ExportData {
-  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, ...exportData } = archive;
+  const { schemaVersion: _schema, counts: _counts, keyed: _keyed, turnTextStorage: _storage,
+    loadTurnText: _loader, ...exportData } = archive;
   return exportData as ExportData;
 }
 
@@ -279,7 +314,6 @@ export function registerSnapshotFunction(
 
       try {
         const kv = await pinGraphState(state);
-        await ensureGitRepo(snapshotDir);
         const ts = new Date().toISOString();
 
         const progress = await readKeyedScopes(kv, PROGRESS_SCOPES);
@@ -289,9 +323,16 @@ export function registerSnapshotFunction(
         const graphEdges = await collectAll<GraphEdge>(kv, KV.graphEdges);
         const accessLogs = await kv.list<AccessLogExport>(KV.accessLog);
 
-        const observations: Record<string, CompressedObservation[]> = {};
+        const blobs = new Map<string, CompressedObservation>();
+        const observations: Record<string, CompressedObservation[]> = Object.create(null);
         for (const session of sessions) {
           const obs = await kv.list<CompressedObservation>(KV.observations(session.id));
+          for (const row of obs) {
+            if (!row.turnText) continue;
+            // Verify every live copy before modifying the snapshot working tree.
+            await readTurnText(kv, row);
+            blobs.set(row.turnText.sha256, row);
+          }
           if (obs.length > 0) {
             observations[session.id] = obs;
           }
@@ -320,11 +361,21 @@ export function registerSnapshotFunction(
           graphNodes,
           graphEdges,
           observations,
+          ...(blobs.size ? { turnTextStorage: "blobs" } : {}),
           accessLogs,
           keyed: { ...progress, ...records, [KV.imageRefs]: imageRefs },
         } as SnapshotArchive;
         archive.counts = archiveCounts(archive);
 
+        await ensureGitRepo(snapshotDir);
+        const blobDir = join(snapshotDir, "turn-text");
+        const stale = existsSync(blobDir) ? readdirSync(blobDir).filter(name =>
+          /^[0-9a-f]{64}\.txt$/i.test(name) && !blobs.has(name.slice(0, -4))) : [];
+        if (blobs.size) protectBlobBytes(snapshotDir, blobDir);
+        for (const [sha, row] of blobs) {
+          writeFileSync(join(blobDir, sha + ".txt"), await readTurnText(kv, row), "utf-8");
+        }
+        for (const name of stale) unlinkSync(join(blobDir, name));
         writeFileSync(
           join(snapshotDir, "state.json"),
           JSON.stringify(archive, null, 2),
@@ -332,11 +383,18 @@ export function registerSnapshotFunction(
         );
 
         // The snapshot repo can overlap the data directory and have unrelated staged files.
-        await gitExec(snapshotDir, ["add", "--", "state.json"]);
+        const paths = ["state.json"];
+        // Preserve the exact bytes covered by the manifest, including CRLF on Windows.
+        const config: string[] = [];
+        if (blobs.size || stale.length) {
+          paths.push("turn-text");
+          config.push("-c", "core.autocrlf=false");
+        }
+        await gitExec(snapshotDir, [...config, "add", "-A", "--", ...paths]);
 
         const message = data?.message || `Snapshot ${ts}`;
         try {
-          await gitExec(snapshotDir, ["commit", "--only", "-m", message, "--", "state.json"]);
+          await gitExec(snapshotDir, [...config, "commit", "--only", "-m", message, "--", ...paths]);
         } catch (commitErr) {
           const errMsg =
             commitErr instanceof Error ? commitErr.message : String(commitErr);
@@ -347,6 +405,10 @@ export function registerSnapshotFunction(
         }
 
         const commitHash = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
+        for (const [sha, row] of blobs) {
+          const text = await readBlob(snapshotDir, commitHash, sha);
+          if (!validTurnText(row, text)) throw new Error("Committed turn text blob does not match its manifest");
+        }
 
         const meta: SnapshotMeta = {
           id: generateId("snap"),
@@ -408,7 +470,11 @@ export function registerSnapshotFunction(
   });
 
   async function readArchive(commitHash: string): Promise<SnapshotArchive> {
-    return JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+    const archive = JSON.parse(await gitExec(snapshotDir, ["show", `${commitHash}:state.json`], Infinity)) as SnapshotArchive;
+    archive.loadTurnText = archive.turnTextStorage === "blobs"
+      ? (_session, _id, ref) => readBlob(snapshotDir, commitHash, ref.sha256)
+      : undefined;
+    return archive;
   }
 
   // Returns what went wrong, or null.
@@ -416,7 +482,9 @@ export function registerSnapshotFunction(
     const removed: Array<Memory | CompressedObservation> = [];
     const images = archive.keyed?.[KV.imageRefs] ?? {};
     await claimImageCounts(state, images, 1);
-    const imported = await createImporter(state, { undo: exportPart(undo), removed })({ exportData: exportPart(archive), strategy: "replace" });
+    const imported = await createImporter(state, {
+      undo: exportPart(undo), removed, loadTurnText: archive.loadTurnText,
+    })({ exportData: exportPart(archive), strategy: "replace" });
     if (!imported.success) {
       // Refused before anything was changed.
       await claimImageCounts(state, images, -1);
@@ -460,6 +528,8 @@ export function registerSnapshotFunction(
       // The restore is already exclusive while Git reads the target archive.
       const kv = await pinGraphState(state);
       const archive = await readArchive(commitHash);
+      const invalid = await validateTurnTextData(archive.observations, archive.turnTextData, archive.loadTurnText);
+      if (invalid) return { success: false, error: invalid };
       const refusal = replaceRefusal(archive);
       if (refusal) return { success: false, error: `${refusal} Nothing was changed.` };
       const counts = archiveCounts(archive);
@@ -481,7 +551,9 @@ export function registerSnapshotFunction(
       }
       const previousCommit = await gitExec(snapshotDir, ["rev-parse", "HEAD"]);
       const undo = await readArchive(previousCommit);
-      const check = await createImporter(state, { checkOnly: true })({ exportData: exportPart(undo), strategy: "replace" });
+      const check = await createImporter(state, { checkOnly: true, loadTurnText: undo.loadTurnText })({
+        exportData: exportPart(undo), strategy: "replace",
+      });
       const undoRefusal = replaceRefusal(undo) ?? ("error" in check ? check.error : null);
       if (undoRefusal) {
         return { success: false, previousCommit, error: `The current state was saved, but it could not be restored from that commit, so nothing was changed: ${undoRefusal}` };
@@ -523,17 +595,19 @@ export function registerSnapshotFunction(
         if (mode === "replace") return await replaceWithSnapshot(data.commitHash, data.force === true);
         const kv = await pinGraphState(state);
         const archive = await readArchive(data.commitHash);
+        const invalid = await validateTurnTextData(archive.observations, archive.turnTextData, archive.loadTurnText);
+        if (invalid) return { success: false, error: invalid };
         validateGraphRecords(archive.graphNodes ?? [], archive.graphEdges ?? []);
         const memoryIds = new Set<string>();
         const observationSessions = new Map<string, string>();
         const imageVectors = archive.keyed?.[KV.imageEmbeddings] ?? {};
         let restoreError: unknown;
         try {
-          if (archive.sessions) {
-            for (const session of archive.sessions) {
-              await withKeyedLock(`obs:${session.id}`, () =>
-                kv.set(KV.sessions, session.id, session),
-              );
+          const sessions = [...Object.keys(archive.observations ?? {}), ...(archive.sessions ?? []).map(s => s.id)];
+          await withKeyedLocks(sessions.map(id => `obs:${id}`), async () => {
+            if (await conflictsWithRetained(kv, archive.observations)) throw new Error(RETAINED_CONFLICT);
+            for (const session of archive.sessions ?? []) {
+              await kv.set(KV.sessions, session.id, session);
               const project = session.project;
               const startedAt = session.startedAt;
               if (typeof project === "string" && typeof startedAt === "string") {
@@ -545,25 +619,35 @@ export function registerSnapshotFunction(
                 }).catch(() => {});
               }
             }
-          }
-          for (const memory of archive.memories ?? []) {
-            await claimImages(kv, KV.memories, memory, imageVectors);
-            await kv.set(KV.memories, memory.id, memory);
-            getSearchIndex().remove(memory.id);
-            vectorIndexRemove(memory.id);
-            memoryIds.add(memory.id);
-          }
-          for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
-            await withKeyedLock(`obs:${sessionId}`, async () => {
+            for (const memory of archive.memories ?? []) {
+              await claimImages(kv, KV.memories, memory, imageVectors);
+              await kv.set(KV.memories, memory.id, memory);
+              getSearchIndex().remove(memory.id);
+              vectorIndexRemove(memory.id);
+              memoryIds.add(memory.id);
+            }
+            for (const [sessionId, observations] of Object.entries(archive.observations ?? {})) {
               for (const observation of observations) {
                 await claimImages(kv, KV.observations(sessionId), observation, imageVectors);
-                await kv.set(KV.observations(sessionId), observation.id, observation);
-                getSearchIndex().remove(observation.id);
-                vectorIndexRemove(observation.id);
-                observationSessions.set(observation.id, sessionId);
+                const reconcile = () => {
+                  getSearchIndex().remove(observation.id);
+                  vectorIndexRemove(observation.id);
+                  observationSessions.set(observation.id, sessionId);
+                };
+                if (observation.turnText) {
+                  try {
+                    await restoreObservation(kv, observation, archive.turnTextData, archive.loadTurnText);
+                  } catch (error) {
+                    // Queue the authoritative row for the post-restore indexing pass even after a lost reply.
+                    const committed = await kv.get<CompressedObservation>(KV.observations(sessionId), observation.id).catch(() => null);
+                    if (committed) reconcile();
+                    throw error;
+                  }
+                } else await kv.set(KV.observations(sessionId), observation.id, observation);
+                reconcile();
               }
-            });
-          }
+            }
+          });
           if (archive.graphNodes?.length || archive.graphEdges?.length) {
             await persistGraphRecords(kv, archive.graphNodes ?? [], archive.graphEdges ?? [], { mode: "merge" });
           }
@@ -597,6 +681,7 @@ export function registerSnapshotFunction(
             await indexRecords(
               observations.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
               memories.filter(({ revision }) => revision.isCurrent()).map(({ record }) => record),
+              kv,
             );
           } catch (err) {
             indexError = err;

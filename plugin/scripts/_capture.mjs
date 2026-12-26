@@ -454,13 +454,14 @@ function positiveInt(raw, fallback) {
 	return n > 0 ? n : fallback;
 }
 function spoolPolicy(env = process.env) {
-	const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], DEFAULT_MAX_BYTES));
+	const retained = (env.AGENTMEMORY_RETAIN_TURN_TEXT ?? (env === process.env ? readEnvFileValue("AGENTMEMORY_RETAIN_TURN_TEXT") : "")) === "true";
+	const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], retained ? 100 * 1024 * 1024 : DEFAULT_MAX_BYTES));
 	const maxAgeHours = positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS"], DEFAULT_MAX_AGE_HOURS);
 	return {
 		enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
 		maxBytes,
 		maxAgeMs: maxAgeHours * 36e5,
-		maxRecordBytes: Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
+		maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
 	};
 }
 function spoolDir(env = process.env) {
@@ -844,9 +845,10 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 		}) + "\n";
 		return withLock(paths.lock, (locked) => {
 			if (!locked || replacement && !replacement.valid()) return "failed";
-			const available = Math.min(policy.maxRecordBytes, policy.maxBytes - heldBytes(paths));
-			const limit = Math.max(available, replacement?.bytes ?? 0);
-			const line = Buffer.byteLength(full) <= available ? full : copy.compact;
+			const available = policy.maxBytes - heldBytes(paths);
+			const credit = replacement?.bytes ?? 0;
+			const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
+			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
 			if (Buffer.byteLength(line) > limit) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
@@ -1065,7 +1067,7 @@ async function drainSpool(url, send, options = {}) {
 			let outcome;
 			try {
 				const replacement = {
-					bytes: sameFile ? Math.min(bytes, MAX_RECORD_BYTES) : 0,
+					bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
 					valid: () => ownsDrain() && valid()
 				};
 				let limit = policy.maxRecordBytes;
@@ -1237,16 +1239,20 @@ function withEventId(body, host, content, options = {}) {
 		eventId: deriveEventId(body.hookType, body.sessionId, source, content ?? body.data)
 	};
 }
-async function post(body, timeoutMs) {
+function largeTurn(body, encoded) {
+	return Boolean(body.data?.turn_id) && Buffer.byteLength(encoded) > 256 * 1024;
+}
+async function post(body, timeoutMs, encoded = JSON.stringify(body)) {
 	if (transportBlocked()) throw new Error("insecure transport");
 	const res = await fetch(`${REST_URL}/agentmemory/observe`, {
 		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(timeoutMs)
+		body: encoded,
+		signal: AbortSignal.timeout(isDrainChild() && largeTurn(body, encoded) ? 25e3 : timeoutMs)
 	});
 	const text = await res.text().catch(() => "");
+	if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
 	const outcome = sendOutcome(res.status, text);
 	let mark = null;
 	if (outcome === "delivered" || outcome === "duplicate") try {
@@ -1298,11 +1304,22 @@ async function captureObservation(body, timeoutMs) {
 		eventId,
 		...agentId ? { agentId } : {}
 	};
-	const queue = (reason) => appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+	const queue = (reason) => {
+		if (appendSpool(REST_URL, eventId, payload, reason).spooled) return "spooled";
+		if (eventId.startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn was not delivered or spooled.\n");
+		return "dropped";
+	};
+	const encoded = JSON.stringify(payload);
+	if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
+		if (appendSpool(REST_URL, eventId, payload, "large-turn").spooled) {
+			startDrainChild();
+			return "spooled";
+		}
+	}
 	const deadline = Date.now() + timeoutMs;
 	let result;
 	try {
-		result = await post(payload, timeoutMs);
+		result = await post(payload, timeoutMs, encoded);
 	} catch (err) {
 		const name = err instanceof Error ? err.name : "";
 		return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");

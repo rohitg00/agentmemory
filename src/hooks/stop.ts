@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { codexHookEnabled } from "./_endpoint.js";
+import { codexEvent, codexHost, internalCodexHost } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
@@ -29,6 +31,7 @@ function boundReply(reply: string): { text: string; bytes?: number } {
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) {
     input += chunk;
@@ -48,13 +51,17 @@ async function main() {
     return;
   }
 
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+  const sessionId = ((data.session_id || data.sessionId || data.conversation_id || (enabled && data.thread_id)) as string) || "unknown";
   const cwd = hookCwd(data) || process.cwd();
   const project = resolveProject(cwd);
+  const bound = enabled ? codexEvent(project, sessionId, "stop", data) : undefined;
+  if (enabled && internalCodexHost(data)) return;
   const reply = data.last_assistant_message;
-  if (typeof reply === "string" && reply.trim()) {
+  if ((!enabled || !codexHost(data) || bound) && typeof reply === "string" && reply.trim()) {
     const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-    const bounded = boundReply(reply);
+    const retain = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT");
+    const bounded = retain ? { text: stripPrivateData(reply), bytes: undefined } : boundReply(reply);
     const body = {
       hookType: "stop",
       sessionId,
@@ -62,11 +69,12 @@ async function main() {
       cwd,
       timestamp: new Date().toISOString(),
       data: {
+        ...(bound ? { turn_id: bound.turn.turnId } : {}),
         last_assistant_message: bounded.text,
         ...(bounded.bytes === undefined ? {} : { last_assistant_message_bytes: bounded.bytes }),
       },
     };
-    await captureObservation(withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
+    await captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
     clearTimeout(capture);
   }
 

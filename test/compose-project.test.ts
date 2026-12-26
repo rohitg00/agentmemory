@@ -122,6 +122,17 @@ describe("Worker Compose project", () => {
     expect(result.stdout).toBe("value with spaces;$(false)");
   });
 
+  it.each([false, true])("passes shell turn flags to the worker (env file: %s)", override => {
+    const flags = { AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true" };
+    const envFile = join(root, "turn.env");
+    if (override) {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(envFile, Object.keys(flags).map(k => k + "=false").join("\n"));
+    }
+    const spec = renderWorkerCompose(options({ workerEnvironment: flags, ...(override ? { envFile } : {}) }));
+    expect(parse(spec).containers.agentmemory.environment).toMatchObject(flags);
+  });
+
   it("forwards CLI and viewer overrides from the shell ahead of env-file values", () => {
     const text = renderWorkerCompose(options({ workerEnvironment: {
       AGENTMEMORY_TOOLS: "core", AGENTMEMORY_VIEWER_HOST: "127.0.0.1",
@@ -243,6 +254,9 @@ describe("Worker Compose project", () => {
       MINIMAX_BASE_URL: "https://example.test/anthropic",
       AGENTMEMORY_LLM_TIMEOUT_MS: "45000",
       AGENTMEMORY_CAPTURE_INBOX_MAX: "1234",
+      AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES: "43210",
+      AGENTMEMORY_CODEX_TURNS: "true",
+      AGENTMEMORY_RETAIN_TURN_TEXT: "true",
       AGENTMEMORY_EXPORT_ROOT: "/tmp/exports",
       AGENTMEMORY_IMPORT_ROOT: "/tmp/imports",
       AGENTMEMORY_TOOLS: "core",

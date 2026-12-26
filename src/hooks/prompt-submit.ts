@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { codexHookEnabled } from "./_endpoint.js";
+import { codexEvent, codexHost } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
-import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
+import { stripPrivateData, captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -13,6 +15,7 @@ const EXIT_CAP_MS = 3500;
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) {
     input += chunk;
@@ -28,24 +31,24 @@ async function main() {
   if (!data || typeof data !== "object") return;
   if (isSdkChildContext(data)) return;
 
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+  const sessionId = ((data.session_id || data.sessionId || data.conversation_id || (enabled && data.thread_id)) as string) || "unknown";
 
   const cwd = hookCwd(data) || process.cwd();
+  const project = resolveProject(cwd);
+  const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : undefined;
+  if (enabled && codexHost(data) && !bound) return;
 
-  void captureObservation(
-    withEventId(
-      {
-        hookType: "prompt_submit",
-        sessionId,
-        project: resolveProject(cwd),
-        cwd,
-        timestamp: new Date().toISOString(),
-        data: { prompt: data.prompt ?? data.userPrompt },
-      },
-      data,
-    ),
-    OBSERVE_TIMEOUT_MS,
-  );
+  const prompt = data.prompt ?? data.userPrompt;
+  const body = {
+    hookType: "prompt_submit",
+    sessionId,
+    project,
+    cwd,
+    timestamp: new Date().toISOString(),
+    data: { ...(bound ? { turn_id: bound.turn.turnId } : {}), prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt },
+  };
+  void captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, data), OBSERVE_TIMEOUT_MS);
   setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 }
 

@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
   Session,
   CompressedObservation,
@@ -132,6 +132,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
         if (!current || !eligible(current)) return null;
         await markCaptureEventDeleted(kv, current);
         await kv.delete(KV.observations(sessionId), selected.id);
+        await clearDeletedTurnPages(kv, sessionId, selected.id, current.turnText);
         getSearchIndex().remove(selected.id);
         vectorIndexRemove(selected.id);
         indexCleaned = true;

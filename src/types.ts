@@ -93,6 +93,7 @@ export interface RawObservation {
   origin?: Origin;
   eventId?: string;
   captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
 }
 
 export interface ObservationSource {
@@ -132,6 +133,7 @@ export interface CompressedObservation {
   importance: number;
   confidence?: number;
   source?: ObservationSource;
+  turnText?: { bytes: number; sha256: string; count: number; gen?: string };
   imageRef?: string;
   imageData?: string;
   imageDescription?: string;
@@ -139,6 +141,7 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
   compressedAt?: string;
   compression?: ObservationCompression;
 }
@@ -236,6 +239,8 @@ export interface HookPayload {
   eventId?: string;
   observationId?: string;
   captureKey?: string;
+  captureAcceptedAt?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
 }
 
 export interface ProviderConfig {
@@ -435,6 +440,10 @@ export interface ExportData {
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
+  turnTextData?: Record<string, Record<string, string>>;
+  observationPagination?: Record<string, {
+    offset: number; limit: number | null; returned: number; total: number; hasMore: boolean; nextOffset: number | null;
+  }>;
   memories: Memory[];
   summaries: SessionSummary[];
   profiles?: ProjectProfile[];

@@ -1,5 +1,11 @@
+import { createHash } from "node:crypto";
+import { codexTurnsEnabled } from "../config.js";
+import { dirname, resolve } from "node:path";
+import { guardedRecovery } from "../capture/event-record.js";
+import { captureKey, codexEvent } from "../capture/event-id.js";
+import type { HookPayload } from "../types.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
-import { object, parseJson, parseJsonLines, restrictedMetadata, type Row } from "./import-input.js";
+import { readImportFile, filterImportText, object, parseJson, parseJsonLines, restrictedMetadata, type Row } from "./import-input.js";
 
 export const conversationSources = [
   "claude-code", "codex", "copilot", "cursor", "antigravity", "pi", "openclaw",
@@ -319,4 +325,145 @@ export function parseConversation(source: string, input: string): string[] {
       invalid();
   }
   return turns.filter(Boolean);
+}
+
+export interface TurnCheckpoint {
+  index: number;
+  eventId: string;
+  prefix: string;
+}
+
+interface TurnSelection {
+  path: string;
+  session: string;
+  project: string;
+  from: string;
+  to: string;
+  dryRun?: boolean;
+  cursor?: TurnCheckpoint;
+}
+
+interface RecoveryService {
+  // Installed by the deletion/exclusion owner in-process. Never supplied by CLI flags or a transcript.
+  withExclusionGuard: (address: { project: string; session: string; turn: string; eventId: string },
+    apply: () => Promise<void>) => Promise<void | "allowed" | "excluded">;
+  invoke: (name: string, input: unknown) => Promise<unknown>;
+  save: (checkpoint: TurnCheckpoint) => Promise<void>;
+}
+
+function instant(input: unknown) {
+  if (typeof input !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(input) || !Number.isFinite(Date.parse(input))) invalid();
+  return Date.parse(input);
+}
+
+// Validate the entire stable snapshot before attempting the first write. Prefix hashes
+// bind the selection, intervening non-message rows and the last confirmed event.
+export async function reconcileTurns(o: TurnSelection, service?: RecoveryService) {
+  const dryRun = o.dryRun !== false;
+  if (!dryRun && typeof service?.withExclusionGuard !== "function") throw new Error("Missing deletion/exclusion guard");
+  if (!dryRun && !codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
+  if (!o.path?.trim() || !o.session?.trim() || !o.project?.trim() || !o.from || !o.to) invalid();
+  const start = instant(o.from);
+  const end = instant(o.to);
+  if (end <= start) invalid();
+  const file = resolve(o.path);
+  const input = await readImportFile(file, /\.(zst|zstd)$/i.test(file));
+  if (!input.endsWith("\n")) throw new Error("Incomplete JSONL tail");
+  const hash = createHash("sha256").update(JSON.stringify([file, o.project, o.session, start, end]));
+  const entries = rows(parseJsonLines(input));
+  const lines = input.match(/[^\n]*\n/g) ?? [];
+  const events = new Map<string, { turn: string; digest: string; prefix: string; payload: HookPayload }>();
+  const cancelled = new Set<string>();
+  let current: string | undefined;
+  let sessionSeen = false;
+  let index = 0;
+  for (const line of lines) {
+    hash.update(line);
+    if (!line.trim()) continue;
+    const row = entries[index++]!;
+    const p = row.payload;
+    if (!object(p) || typeof row.type !== "string") invalid();
+    if (row.type === "session_meta") {
+      if (sessionSeen || p.id !== o.session || hidden(row) || hidden(p) || p.source === "subagent" ||
+          (object(p.source) && "subagent" in p.source) || p.parent_thread_id || p.entrypoint === "sdk-ts" || p.internal || p.source === "sdk-ts") invalid();
+      sessionSeen = true;
+      continue;
+    }
+    if (!sessionSeen || (p.session_id !== undefined && p.session_id !== o.session)) invalid();
+    if (row.type === "turn_context" || (row.type === "event_msg" && p.type === "task_started")) {
+      current = !hidden(row) && !hidden(p) && typeof p.turn_id === "string" ? p.turn_id : undefined;
+      continue;
+    }
+    if (row.type !== "event_msg") continue;
+    if (p.type === "thread_rolled_back") throw new Error("Rolled back transcript requires exclusion review");
+    const turn = typeof p.turn_id === "string" ? p.turn_id : current;
+    if (p.type === "turn_aborted" || p.type === "task_cancelled" || p.cancelled || p.canceled) {
+      if (turn) cancelled.add(turn);
+      current = undefined;
+      continue;
+    }
+    const final = p.type === "task_complete";
+    if (final) current = undefined;
+    if (!turn || hidden(row) || hidden(p) || row.internal || p.internal) continue;
+    const user = p.type === "user_message";
+    if (!user && !final && !(p.type === "agent_message" && p.phase === "final_answer")) continue;
+    const content = final ? p.last_agent_message : p.message;
+    if (typeof content !== "string" || !content.trim() || (user && !text(content))) continue;
+    // Compare before redaction, but never put this digest or the original in the payload.
+    const digest = createHash("sha256").update(content.replace(/\r\n?/g, "\n")
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC").trim()).digest("hex");
+    const filtered = filterImportText(content);
+    if (!filtered) continue;
+    const at = instant(row.timestamp);
+    if (at < start || at >= end) continue;
+    const hookType = user ? "prompt_submit" : "stop";
+    const field = user ? "prompt" : "last_assistant_message";
+    const data = { turn_id: turn, [field]: filtered };
+    const binding = codexEvent(o.project, o.session, hookType, { ...p, ...data });
+    if (!binding) continue;
+    const known = events.get(binding.eventId);
+    if (known) {
+      if (known.digest !== digest || String((known.payload.data as Row)[field]).trim() !== filtered.trim()) {
+        throw new Error("Conflicting Codex turn records");
+      }
+      continue;
+    }
+    events.set(binding.eventId, {
+      turn, digest, prefix: hash.copy().digest("hex"),
+      payload: { hookType, project: o.project, sessionId: o.session, cwd: dirname(file),
+        timestamp: new Date(at).toISOString(), data },
+    });
+  }
+  if (!sessionSeen) invalid();
+  const selected = [...events].filter(([, event]) => !cancelled.has(event.turn));
+  const offset = o.cursor?.index ?? 0;
+  if (o.cursor && (!Number.isSafeInteger(offset) || offset < 1 || selected[offset - 1]?.[0] !== o.cursor.eventId ||
+      selected[offset - 1]?.[1].prefix !== o.cursor.prefix)) throw new Error("Turn history or selection changed");
+  let confirmed = 0;
+  let excluded = 0;
+  if (!dryRun && service) {
+    for (const [eventId, { payload, turn, prefix }] of selected.slice(offset)) {
+      let applied = false;
+      const key = captureKey(o.project, o.session, eventId);
+      const address = { project: o.project, session: o.session, turn, eventId };
+      const decision = await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
+        const result = await service.invoke("mem::capture", { payload, eventId, recovery: true });
+        if (!object(result) || result.status === "rejected" || result.eventId !== eventId ||
+            typeof result.observationId !== "string" || !result.observationId.startsWith("obs_turn_")) {
+          throw new Error("Codex capture refused");
+        }
+        if (result.state !== "completed") await service.invoke("mem::capture-retry", { key });
+        const drained = await service.invoke("mem::capture-drain", { key });
+        if (!object(drained) || drained.observationId !== result.observationId) throw new Error("Capture pending");
+        applied = true;
+      }));
+      if (decision === "excluded" && !applied) {
+        await guardedRecovery.run(key, () => service.invoke("mem::capture-drain", { key, discard: true }));
+        excluded++;
+      } else if (applied && (decision === undefined || decision === "allowed")) confirmed++;
+      else throw new Error("Turn blocked by exclusion policy");
+      await service.save({ index: offset + confirmed + excluded, eventId, prefix });
+    }
+  }
+  return { dryRun, fingerprint: hash.digest("hex"), candidates: selected.length - offset, confirmed, excluded };
 }

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 
-const snapshotContent = vi.hoisted(() => vi.fn(() => '{"version":"0.4.0","sessions":[],"memories":[]}'));
+const snapshotContent = vi.hoisted(() => vi.fn((): string | Buffer => '{"version":"0.4.0","sessions":[],"memories":[]}'));
 const gitCalls = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/logger.js", () => ({
@@ -23,9 +23,10 @@ vi.mock("node:util", async () => {
   >;
   return {
     ...actual,
-    promisify: () => async (_file: string, args: string[]) => {
+    promisify: () => async (_file: string, args: string[], opts: { encoding?: string }) => {
       gitCalls(args);
-      return { stdout: args[0] === "show" ? snapshotContent() : "abc1234\n", stderr: "" };
+      const bytes = Buffer.from(args[0] === "show" ? snapshotContent() : "abc1234\n");
+      return { stdout: opts.encoding === "buffer" ? bytes : bytes.toString("utf8"), stderr: "" };
     },
   };
 });
@@ -34,6 +35,11 @@ vi.mock("node:fs", () => ({
   existsSync: vi.fn().mockReturnValue(true),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
+  readdirSync: vi.fn(() => []),
+  unlinkSync: vi.fn(),
+  statSync: vi.fn(() => ({ isDirectory: () => false })),
+  readFileSync: vi.fn(() => ""),
+  appendFileSync: vi.fn(),
 }));
 
 import { registerSnapshotFunction } from "../src/functions/snapshot.js";
@@ -46,6 +52,9 @@ import type { Session, Memory, SnapshotMeta } from "../src/types.js";
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
   return {
+    count: async (scope: string) => store.get(scope)?.size ?? 0,
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
+    getMany: async (scope: string, keys: string[]) => keys.map(key => store.get(scope)?.get(key) ?? null),
     get: async <T>(scope: string, key: string): Promise<T | null> => {
       return (store.get(scope)?.get(key) as T) ?? null;
     },
@@ -123,6 +132,106 @@ describe("Snapshot Functions", () => {
       isLatest: true,
     };
     await kv.set("mem:memories", "mem_1", mem);
+  });
+
+  it.each([
+    { reason: "normalized line endings", original: "a\r\nb", committed: "a\nb" },
+    { reason: "invalid UTF-8", original: "\ufffd", committed: Buffer.from([0xff]) },
+  ])("rejects a committed blob with $reason", async ({ original, committed }) => {
+    const { writeTurnText } = await import("../src/functions/observation-source.js");
+    const row = { id: "obs_turn_mismatch", sessionId: "ses_1" };
+    await writeTurnText(kv as never, row, original);
+    await kv.set(KV.observations("ses_1"), row.id, row);
+    snapshotContent.mockReturnValueOnce(committed);
+    try {
+      expect(await sdk.trigger("mem::snapshot-create", {})).toMatchObject({ success: false, error: expect.stringMatching(/blob/i) });
+    } finally { snapshotContent.mockReset(); }
+  });
+
+  it("reindexes a committed retained snapshot after lost acknowledgement", async () => {
+    const { writeTurnText } = await import("../src/functions/observation-source.js");
+    const { getSearchIndex } = await import("../src/functions/search.js");
+    const scope = KV.observations("ses_1");
+    const row = { id: "obs_turn_index", sessionId: "ses_1", timestamp: "2026-01-01", title: "sample",
+      narrative: "sample", facts: [], concepts: [], files: [] };
+    await writeTurnText(kv as never, row, "oldsnapshotfixture");
+    await kv.set(scope, row.id, row);
+    const idx = getSearchIndex();
+    idx.add(row as never, "observation", undefined, "oldsnapshotfixture");
+    const incoming = { ...row };
+    await writeTurnText(mockKV() as never, incoming, "newsnapshotfixture");
+    snapshotContent.mockReturnValueOnce(JSON.stringify({
+      observations: { ses_1: [incoming] }, turnTextData: { ses_1: { [row.id]: "newsnapshotfixture" } },
+    }));
+    const set = kv.set;
+    kv.set = async (s, key, value) => {
+      const result = await set(s, key, value);
+      if (s === scope && key === row.id) throw new Error("ack lost");
+      return result;
+    };
+    const result = await sdk.trigger("mem::snapshot-restore", { mode: "merge", commitHash: "abc1234" });
+    expect(result).toMatchObject({ success: false, error: "ack lost" });
+    expect(idx.search("newsnapshotfixture").map(hit => hit.obsId)).toContain(row.id);
+    expect(idx.search("oldsnapshotfixture").map(hit => hit.obsId)).not.toContain(row.id);
+  });
+
+  it.each(["merge", "replace"])("archives verified pages and restores them via %s", async mode => {
+    const { writeTurnText, readTurnText } = await import("../src/functions/observation-source.js");
+    const row = { id: "obs_turn_test", sessionId: "ses_1", title: "test", narrative: "test", timestamp: "2026-01-01", facts: [], files: [], concepts: [] };
+    const text = "  " + "界".repeat(9000) + " restorefixture " + "界".repeat(7000) + "\n";
+    await writeTurnText(kv as never, row, text);
+    await kv.set(KV.observations(row.sessionId), row.id, row);
+    const create = () => sdk.trigger("mem::snapshot-create", { message: "retained" });
+    snapshotContent.mockReturnValueOnce(text);
+    expect(await create()).toMatchObject({ success: true });
+    const state = () => vi.mocked(writeFileSync).mock.calls.find(([path]) => String(path).endsWith("state.json"))![1] as string;
+    const content = state();
+    const archive = JSON.parse(content);
+    const sha = archive.observations.ses_1[0].turnText.sha256;
+    expect(archive.turnTextStorage).toBe("blobs");
+    expect(archive.turnTextData).toBeUndefined();
+    expect(content).not.toContain("restorefixture");
+    expect(writeFileSync).toHaveBeenCalledWith(expect.stringContaining(sha + ".txt"), text, "utf-8");
+    expect(gitCalls).toHaveBeenCalledWith(expect.arrayContaining(["commit", "--only", "state.json", "turn-text"]));
+    const restore = () => sdk.trigger("mem::snapshot-restore", { mode, commitHash: "abc1234", force: true });
+    vi.mocked(writeFileSync).mockClear();
+    const set = vi.spyOn(kv, "set");
+    const del = vi.spyOn(kv, "delete");
+    for (const blob of ["", "tampered"]) {
+      snapshotContent.mockReturnValueOnce(content).mockReturnValueOnce(blob);
+      expect(await restore()).toMatchObject({ success: false });
+    }
+    if (mode === "merge") {
+      delete archive.observations.ses_1[0].turnText;
+      snapshotContent.mockReturnValueOnce(JSON.stringify(archive));
+      expect(await restore()).toMatchObject({ success: false, error: expect.stringContaining("manifest-free") });
+    }
+    expect(set).not.toHaveBeenCalled();
+    expect(del).not.toHaveBeenCalled();
+    expect(writeFileSync).not.toHaveBeenCalled();
+    const pages = KV.turnText(row.sessionId, row.id);
+    await kv.delete(pages, (await kv.listKeys(pages))[0]!);
+    expect(await create()).toMatchObject({ success: false });
+    expect(writeFileSync).not.toHaveBeenCalled();
+    await writeTurnText(kv as never, row, "another text");
+    snapshotContent.mockReturnValueOnce(content).mockReturnValueOnce(text);
+    if (mode === "replace") {
+      snapshotContent.mockReturnValueOnce("another text"); // verify the newly committed undo blob
+      snapshotContent.mockImplementationOnce(state).mockReturnValueOnce("another text");
+      snapshotContent.mockReturnValueOnce(text);
+    }
+    snapshotContent.mockReturnValueOnce(text);
+    const result = await restore();
+    expect(result, JSON.stringify(result)).toMatchObject({ success: true });
+    expect(gitCalls).toHaveBeenCalledWith(["show", "abc1234:turn-text/" + sha + ".txt", "--"]);
+    if (mode === "replace") {
+      expect(JSON.parse(state()).turnTextStorage).toBe("blobs");
+      expect(writeFileSync).toHaveBeenCalledWith(expect.stringMatching(/\.txt$/), "another text", "utf-8");
+    }
+    const restored = await kv.get<typeof row>(KV.observations(row.sessionId), row.id);
+    expect(await readTurnText(kv as never, restored!)).toBe(text);
+    const { getSearchIndex } = await import("../src/functions/search.js");
+    expect(getSearchIndex().search("restorefixture").map(hit => hit.obsId)).toContain(row.id);
   });
 
   it("snapshot-create serializes state and returns meta", async () => {

@@ -164,10 +164,12 @@ export class SearchIndex {
 
   constructor(private readonly options: { indexType?: boolean } = {}) {}
 
-  add(obs: CompressedObservation, layer: SearchResultLayer = "observation", project?: string): void {
+  add(obs: CompressedObservation, layer: SearchResultLayer = "observation", project?: string, turnText?: string): void {
     this.invalidateAbsentRevision(obs.id);
     if (this.entries.has(obs.id)) this.remove(obs.id);
-    const terms = this.extractTerms(obs);
+    // Join verified pages before tokenizing to preserve terms across page boundaries.
+    // A turn contributes one BM25 document, independent of its page count.
+    const terms = this.extractTerms(obs, turnText);
     const termFreq = new Map<string, number>();
     let termCount = 0;
 
@@ -528,7 +530,7 @@ export class SearchIndex {
     }
   }
 
-  private extractTerms(obs: CompressedObservation): string[] {
+  private extractTerms(obs: CompressedObservation, turnText?: string): string[] {
     const parts = [
       obs.title,
       obs.subtitle || "",
@@ -538,10 +540,11 @@ export class SearchIndex {
       ...obs.files,
     ];
     if (this.options.indexType !== false) parts.push(obs.type);
-    if (obs.source?.userPrompt) {
+    if (turnText) parts.push(turnText);
+    if (!turnText && obs.source?.userPrompt) {
       parts.push(obs.source.userPrompt.slice(0, USER_PROMPT_TERM_CAP));
     }
-    if (obs.source?.assistantResponse) {
+    if (!turnText && obs.source?.assistantResponse) {
       parts.push(
         obs.source.assistantResponse.slice(0, ASSISTANT_RESPONSE_TERM_CAP),
       );
