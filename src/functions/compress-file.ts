@@ -156,6 +156,20 @@ export function registerCompressFileFunction(
         return { success: true, skipped: true, reason: "file is empty" };
       }
 
+      const roots = allowedFileRoots();
+      const backup = await confinePath(resolveBackupPath(absolutePath), roots);
+      if (!backup.ok) {
+        return { success: false, error: backup.error };
+      }
+      try {
+        await lstat(backup.path);
+        return { success: false, error: "backup file already exists" };
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          return { success: false, error: writeFailure(err, "failed to check backup file") };
+        }
+      }
+
       const response = await provider.summarize(
         COMPRESS_FILE_SYSTEM_PROMPT,
         `Compress this markdown file while preserving structure and code blocks:\n\n${original}`,
@@ -170,18 +184,20 @@ export function registerCompressFileFunction(
         };
       }
 
-      const roots = allowedFileRoots();
       let backupPath: string;
       try {
-        backupPath = await writeConfinedFile(resolveBackupPath(absolutePath), original, roots);
+        backupPath = await writeConfinedFile(backup.path, original, roots, { overwrite: false });
       } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+          return { success: false, error: "backup file already exists" };
+        }
         return { success: false, error: writeFailure(err, "failed to write backup file") };
       }
 
       try {
         await writeConfinedFile(absolutePath, compressed, roots);
       } catch (err: unknown) {
-        return { success: false, error: writeFailure(err, "failed to write compressed file") };
+        return { success: false, error: writeFailure(err, "failed to write compressed file"), backupPath };
       }
 
       try {
