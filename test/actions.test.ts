@@ -154,6 +154,7 @@ describe("Actions Functions", () => {
       expect(result.success).toBe(false);
       expect(result.error).toContain("target action not found");
     });
+
     it.each(["requires", "gated_by"])(
       "leaves an action pending when its %s target is already done",
       async (type) => {
