@@ -1,4 +1,4 @@
-import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+import { getGraphIndexReadStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -1031,12 +1031,13 @@ export function registerGraphFunction(
 
   sdk.registerFunction("mem::graph-stats", async () => {
     const kv = await pinGraphState(state);
-    const index = await getGraphIndexStatus(kv);
+    const { control: index, busy } = await getGraphIndexReadStatus(kv);
     if (!index || index.status !== "ready" || index.pending || index.batchPending) {
       return {
         totalNodes: null, totalEdges: null, nodesByType: {}, edgesByType: {},
         fromSnapshot: false, fromIndex: false, available: false, coverage: "unknown",
-        warning: "Graph index counts are unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.",
+        warning: busy ? "Graph write in progress. Retry to read committed counts."
+          : "Graph index counts are unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.",
       };
     }
     return {

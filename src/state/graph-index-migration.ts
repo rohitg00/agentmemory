@@ -16,6 +16,7 @@ import {
   GraphIndexError,
   type GraphIndexBuild,
   finishGraphIndexBuild,
+  getGraphIndexReadStatus,
   getGraphIndexStatus,
   initializeGraphIndex,
   reconcileGraphIndexRecord,
@@ -192,24 +193,31 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
   try {
     const state = await pinGraphState(kv);
     const generation = await getGraphGeneration(state);
-    const [control, stored] = await Promise.all([
-      getGraphIndexStatus(state), state.get<unknown>(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY),
+    const [{ control, busy }, stored] = await Promise.all([
+      getGraphIndexReadStatus(state), state.get<unknown>(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY),
     ]);
     const job = readJob(stored);
     if ((await kv.get(KV.graphControl, "generation") ?? null) !== generation) {
       return { state: "unavailable", ready: false, coverage: "unknown", action: "Graph generation changed. Read status again." };
     }
     const matching = job?.generation === generation && job?.buildId === control?.buildId ? job : null;
+    // Publishing the index precedes saving the final job checkpoint.
+    const total = matching ? PHASES.reduce((sum, phase) => sum + matching.totals[phase], 0) : 0;
+    const published = !matching || matching.state === "ready" ||
+      (matching.state === "building" && matching.sealed && matching.processed === total);
+    if (busy && control?.status === "ready" && published && !matching?.error) {
+      return { state: "unavailable", ready: false, coverage: "unknown", action: "Graph write in progress. Check graph-index status again." };
+    }
     const blocked = control?.status === "paused" || control?.batchPending || matching?.state === "paused" || Boolean(matching?.error);
     const active = !blocked && (matching?.state === "discovering" || matching?.state === "building");
-    const ready = control?.status === "ready" && !control.pending && !blocked;
+    const ready = control?.status === "ready" && !control.pending && !blocked && published;
     const result: GraphIndexMigrationStatus = {
       state: ready ? "ready" : blocked || (control?.pending && !active) ? "paused" : matching?.state ?? "needs-migration",
       ready,
       coverage: ready ? control.incompleteRecords > 0 ? "partial" : "complete" : "unknown",
       generation,
       ...(control ? { buildId: control.buildId, schema: control.schema, nodes: control.nodes, edges: control.edges, historyEdges: control.historyEdges, incompleteRecords: control.incompleteRecords } : {}),
-      ...(matching ? { jobId: matching.jobId, processed: matching.processed, total: PHASES.reduce((sum, phase) => sum + matching.totals[phase], 0), sealed: matching.sealed, phase: matching.phase, ...(matching.error ? { error: matching.error } : {}) } : {}),
+      ...(matching ? { jobId: matching.jobId, processed: matching.processed, total, sealed: matching.sealed, phase: matching.phase, ...(matching.error ? { error: matching.error } : {}) } : {}),
     };
     if (!ready && active) result.action = matching?.previous?.some((build) => !build.swept)
       ? "Migration is in progress. The data of the index build it replaces is removed before the new index is written. Check graph-index status again for updated progress."
