@@ -4,6 +4,7 @@ import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import type { IndexPersistenceStatus } from "../state/index-persistence.js";
 import type { CompressedObservation, Memory, SearchResult, Session } from '../types.js'
 import { KV } from '../state/schema.js'
+import { inTimeRange, parseIso } from '../state/list-query.js'
 import { StateKV, collectAll } from '../state/kv.js'
 import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "../state/search-layer.js";
 import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
@@ -1031,6 +1032,39 @@ export function vectorBacklogPauseReason(result: VectorBacklogResult, deferred: 
   return `${result.remaining} documents changed or were skipped while the run was in progress.`
 }
 
+export function parseExcludeObservationIds(value: unknown): { ids?: string[] } | { error: string } {
+  if (value === undefined) return {}
+  if (!Array.isArray(value)) {
+    return { error: "excludeObservationIds must be an array of non-empty strings" }
+  }
+  const seen = new Set<string>()
+  const ids: string[] = []
+  for (const entry of value) {
+    if (typeof entry !== "string" || !entry.trim()) {
+      return { error: "excludeObservationIds must be an array of non-empty strings" }
+    }
+    const trimmed = entry.trim()
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed)
+      ids.push(trimmed)
+    }
+  }
+  return { ids }
+}
+
+export function parseCreatedBefore(value: unknown): { iso?: string; ms?: number } | { error: string } {
+  if (value === undefined) return {}
+  if (typeof value !== "string") {
+    return { error: "createdBefore must be an ISO 8601 timestamp" }
+  }
+  const trimmed = value.trim()
+  const ms = parseIso(trimmed)
+  if (Number.isNaN(ms)) {
+    return { error: "createdBefore must be an ISO 8601 timestamp" }
+  }
+  return { iso: trimmed, ms }
+}
+
 export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction(
     'mem::search',
@@ -1044,6 +1078,8 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       targetLayer?: SearchLayer
       agentId?: string
       callerAgentId?: string
+      excludeObservationIds?: string[]
+      createdBefore?: string
     }) => {
       const idx = getSearchIndex()
 
@@ -1105,6 +1141,12 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         tokenBudget = data.token_budget
       }
       if (format === "evidence" && invalidEvidenceBudget(tokenBudget)) throw new Error(EVIDENCE_BUDGET_ERROR)
+      const parsedExclude = parseExcludeObservationIds(data.excludeObservationIds)
+      if ("error" in parsedExclude) throw new Error(`mem::search: ${parsedExclude.error}`)
+      const excludeSet = parsedExclude.ids && parsedExclude.ids.length > 0 ? new Set(parsedExclude.ids) : undefined
+      const parsedCutoff = parseCreatedBefore(data.createdBefore)
+      if ("error" in parsedCutoff) throw new Error(`mem::search: ${parsedCutoff.error}`)
+      const createdBeforeMs = parsedCutoff.ms
 
       if (idx.size === 0) {
         // Share one rebuild across concurrent cold-start queries so they
@@ -1129,8 +1171,20 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       // Legacy entries and session-derived scopes still need post-ranking checks.
-      const accepts = idx.scopeFilter(projectFilter, filterAgentId)
-      const filtering = !!(projectFilter || cwdFilter || filterAgentId)
+      const scopeAccepts = idx.scopeFilter(projectFilter, filterAgentId)
+      const accepts =
+        scopeAccepts || excludeSet || createdBeforeMs !== undefined
+          ? (id: string): boolean => {
+              if (excludeSet?.has(id)) return false
+              if (scopeAccepts && !scopeAccepts(id)) return false
+              if (createdBeforeMs !== undefined) {
+                const ts = idx.timestampOf(id)
+                if (ts !== undefined && !inTimeRange(ts, undefined, createdBeforeMs)) return false
+              }
+              return true
+            }
+          : undefined
+      const filtering = !!(projectFilter || cwdFilter || filterAgentId || excludeSet || createdBeforeMs !== undefined)
       let fetchLimit = filtering ? Math.max(effectiveLimit * 10, 100) : Math.max(effectiveLimit * 4, effectiveLimit + 20)
       const question = targetLayer === "memory" && effectiveLimit > 1 && !currentEmbeddingProvider && process.env.RERANK_ENABLED !== "true"
         ? memoryQuestion(query)
@@ -1148,6 +1202,11 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         layer?: SearchResultLayer
       }>
       const authorizeGraph: GraphObservationAuthorization = async (record, sessionId, read) => {
+        if (excludeSet?.has(record.id)) return false
+        if (createdBeforeMs !== undefined) {
+          const ts = "timestamp" in record ? record.timestamp : record.createdAt
+          if (!inTimeRange(ts, undefined, createdBeforeMs)) return false
+        }
         if (filterAgentId !== undefined && record.agentId !== filterAgentId) return false
         const memoryProject = "content" in record ? record.project : undefined
         if (projectFilter && memoryProject !== undefined && memoryProject !== projectFilter) return false
@@ -1220,6 +1279,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
           offset += batch.length
           const obsResults = await Promise.all(
             batch.map(async (r) => {
+              if (excludeSet?.has(r.obsId)) return null
               const layer = r.layer ?? idx.layerOf(r.obsId) ?? getSearchResultLayer(r.obsId, r.sessionId)
               if (!matchesSearchLayer(r.obsId, r.sessionId, targetLayer, layer)) return null
               if (filtering) {
@@ -1262,6 +1322,8 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
             if (!resolved) continue
             const obs = resolved.observation
             if (!matchesSearchLayer(obs.id, obs.sessionId, targetLayer, resolved.layer)) continue
+            if (excludeSet?.has(obs.id)) continue
+            if (createdBeforeMs !== undefined && !inTimeRange(obs.timestamp, undefined, createdBeforeMs)) continue
             if (filterAgentId !== undefined && obs.agentId !== filterAgentId) continue
             if (enriched.length >= window) break
             enriched.push({

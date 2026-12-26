@@ -22,14 +22,14 @@ function firstParam(params: QueryParams, name: string): string | undefined {
 const TIME_PARAMS = ["startedAfter", "startedBefore", "endedAfter", "endedBefore"] as const;
 export type TimeParam = (typeof TIME_PARAMS)[number];
 
-const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| \d{2}:?\d{2})?)?$/;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2}| \d{2}:?\d{2})?)?$/;
 
-function parseIso(raw: string): number {
+export function parseIso(raw: string): number {
   if (!ISO_TIMESTAMP.test(raw)) return Number.NaN;
   const [year, month, day] = raw.slice(0, 10).split("-").map(Number);
   if (new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day) return Number.NaN;
   const hasTime = raw.length > 10;
-  const dated = raw.replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T");
+  const dated = raw.replace(/^(\d{4}-\d{2}-\d{2})[t ]/, "$1T").replace(/z$/, "Z");
   const hasZone = /(?:Z|[+-]\d{2}:?\d{2}| \d{2}:?\d{2})$/.test(dated) && hasTime;
   let normalized = dated.replace(/ (\d{2}:?\d{2})$/, "+$1");
   if (hasTime && !hasZone) normalized += "Z";
@@ -49,9 +49,15 @@ export function parseTimeBounds(
   return { bounds };
 }
 
+function parseTimestamp(raw: unknown): number {
+  if (typeof raw !== "string") return Number.NaN;
+  const trimmed = raw.trim();
+  return ISO_TIMESTAMP.test(trimmed) ? parseIso(trimmed) : Date.parse(trimmed);
+}
+
 export function inTimeRange(value: string | undefined, after?: number, before?: number): boolean {
   if (after === undefined && before === undefined) return true;
-  const ms = value ? Date.parse(value) : Number.NaN;
+  const ms = value ? parseTimestamp(value) : Number.NaN;
   if (Number.isNaN(ms)) return false;
   return (after === undefined || ms >= after) && (before === undefined || ms < before);
 }

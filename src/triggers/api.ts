@@ -36,6 +36,8 @@ import {
   getVectorIndex,
   isBm25RebuildIncomplete,
   getKeywordRetryStatus,
+  parseCreatedBefore,
+  parseExcludeObservationIds,
   rankMemoryIds,
 } from "../functions/search.js";
 import {
@@ -1030,6 +1032,8 @@ export function registerApiTriggers(
         token_budget?: number;
         targetLayer?: SearchLayer;
         agentId?: string;
+        excludeObservationIds?: string[];
+        createdBefore?: string;
       }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1079,6 +1083,20 @@ export function registerApiTriggers(
           invalidEvidenceBudget(body.token_budget as number | undefined)) {
         return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
       }
+      if (body.excludeObservationIds !== undefined && !Array.isArray(body.excludeObservationIds)) {
+        return { status_code: 400, body: { error: "excludeObservationIds must be an array of non-empty strings" } };
+      }
+      const parsedExclude = parseExcludeObservationIds(body.excludeObservationIds);
+      if ("error" in parsedExclude) {
+        return { status_code: 400, body: { error: parsedExclude.error } };
+      }
+      if (body.createdBefore !== undefined && typeof body.createdBefore !== "string") {
+        return { status_code: 400, body: { error: "createdBefore must be an ISO 8601 timestamp" } };
+      }
+      const parsedCutoff = parseCreatedBefore(body.createdBefore);
+      if ("error" in parsedCutoff) {
+        return { status_code: 400, body: { error: parsedCutoff.error } };
+      }
       const bodyAgentId =
         typeof body.agentId === "string" && body.agentId.trim().length > 0
           ? (body.agentId as string).trim()
@@ -1096,6 +1114,8 @@ export function registerApiTriggers(
         agentId: bodyAgentId ?? queryAgentId,
         callerAgentId: typeof body.callerAgentId === "string" ? body.callerAgentId : undefined,
         targetLayer: body.targetLayer ?? "all",
+        ...(parsedExclude.ids !== undefined && { excludeObservationIds: parsedExclude.ids }),
+        ...(parsedCutoff.iso !== undefined && { createdBefore: parsedCutoff.iso }),
       };
       const result = await sdk.trigger({ function_id: "mem::search", payload: payload });
       return { status_code: 200, body: result };

@@ -248,6 +248,10 @@ export class SearchIndex {
     return this.entries.get(id)?.sessionId;
   }
 
+  timestampOf(id: string): string | undefined {
+    return this.entries.get(id)?.timestamp;
+  }
+
   scopeFilter(project?: string, agentId?: string): ((id: string) => boolean) | undefined {
     if (!project && !agentId) return undefined;
     return (id) => {

@@ -283,6 +283,19 @@ describe("paginated and filtered list endpoints", () => {
     expect((await call(handlers, "api::sessions", { endedBefore: "" })).status_code).toBe(400);
   });
 
+  it("skips imported sessions with non-string endedAt when filtering by endedBefore", async () => {
+    const { handlers } = setup({
+      [KV.sessions]: {
+        numeric: { id: "numeric", startedAt: "2026-12-20T00:00:00Z", endedAt: 1798020300000 },
+        valid: { id: "valid", startedAt: "2026-12-20T01:00:00Z", endedAt: "2026-12-20T02:00:00Z" },
+      },
+    });
+
+    const res = await call(handlers, "api::sessions", { endedBefore: "2027-01-01" });
+    expect(res.status_code).toBe(200);
+    expect((res.body.sessions as Array<{ id: string }>).map((s) => s.id)).toEqual(["valid"]);
+  });
+
   it("filters and pages observations inside a session", async () => {
     const observations: Record<string, unknown> = {};
     for (let i = 0; i < 5; i++) {

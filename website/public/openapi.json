@@ -9449,8 +9449,19 @@
                   "callerAgentId": {
                     "type": "string"
                   },
+                  "createdBefore": {
+                    "type": "string",
+                    "description": "Exclusive ISO 8601 upper bound (matches records created strictly before this instant). Accepts YYYY-MM-DD or date and HH:MM[:SS[.fraction]] separated by T, t, or space, with optional timezone Z, z, ±HH:MM, ±HHMM, or space-separated HH:MM/HHMM (interpreted as +); leading/trailing whitespace is trimmed, invalid calendar dates are rejected, and zone-less values default to UTC."
+                  },
                   "cwd": {
                     "type": "string"
+                  },
+                  "excludeObservationIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
                   },
                   "format": {
                     "type": "string"
