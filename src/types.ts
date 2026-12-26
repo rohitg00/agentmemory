@@ -550,7 +550,7 @@ export interface GraphEdge {
   /** Earliest validity limit observed while this relationship was open. */
   validityBound?: string;
   /** Original legacy ordering inputs if a bound or metadata merge changed them. */
-  legacyClosureOrder?: { tvalidEnd?: string; createdAt?: string };
+  legacyClosureOrder?: { tvalidEnd?: string; createdAt?: string; updatedAt?: string };
   sourceRef?: GraphSourceRef;
   project?: string;
   id: string;

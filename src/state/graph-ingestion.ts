@@ -33,6 +33,11 @@ function earlierEnd(a?: string, b?: string): string | undefined {
   return a < b ? a : b;
 }
 
+function validityBound(edge?: GraphEdge | null) {
+  const bound = validStamp(edge?.validityBound);
+  return edge?.isLatest === false ? bound : earlierEnd(bound, validStamp(edge?.tvalidEnd));
+}
+
 function instant(stamp?: string) {
   const time = Date.parse(stamp ?? "");
   return Number.isFinite(time) ? time : -Infinity;
@@ -47,6 +52,8 @@ function closureWins(incoming: GraphEdge, prior: GraphEdge): boolean {
   const inTs = instant(inExplicit ?? left.tvalidEnd), oldTs = instant(oldExplicit ?? right.tvalidEnd);
   if (inTs !== oldTs) return inTs > oldTs;
   if (!inExplicit) {
+    const leftUpdate = instant(left.updatedAt ?? left.createdAt), rightUpdate = instant(right.updatedAt ?? right.createdAt);
+    if (leftUpdate !== rightUpdate) return leftUpdate > rightUpdate;
     const a = instant(left.createdAt), b = instant(right.createdAt);
     if (a !== b) return a > b;
   }
@@ -59,9 +66,11 @@ function applyClosure(edge: GraphEdge, winner: GraphEdge, bound?: string) {
   const closedAt = validStamp(winner.closedAt);
   const original = winner.legacyClosureOrder ?? winner;
   const end = earlierEnd(bound, winner.tvalidEnd);
-  // Clamping a legacy end must not lower its rank on the next delivery.
-  if (!closedAt && (original.tvalidEnd !== end || original.createdAt !== edge.createdAt)) {
-    edge.legacyClosureOrder = { tvalidEnd: validStamp(original.tvalidEnd), createdAt: validStamp(original.createdAt) };
+  // Freeze the decision before clamping or reinforcement changes its ordering inputs.
+  const updatedAt = validStamp(original.updatedAt ?? original.createdAt);
+  if (!closedAt && (original.tvalidEnd !== end || original.createdAt !== edge.createdAt ||
+    updatedAt !== (edge.updatedAt ?? edge.createdAt))) {
+    edge.legacyClosureOrder = { tvalidEnd: validStamp(original.tvalidEnd), createdAt: validStamp(original.createdAt), updatedAt };
   } else delete edge.legacyClosureOrder;
   edge.isLatest = false;
   if (winner.supersededBy) edge.supersededBy = winner.supersededBy;
@@ -88,7 +97,7 @@ function valid(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
   if (edge && value.legacyClosureOrder !== undefined) {
     const order = value.legacyClosureOrder;
     if (!order || typeof order !== "object" || Array.isArray(order) || value.isLatest !== false || value.closedAt !== undefined ||
-      Object.entries(order).some(([k, v]) => (k !== "tvalidEnd" && k !== "createdAt") || (v !== undefined && !validStamp(v)))) return false;
+      Object.entries(order).some(([k, v]) => !["tvalidEnd", "createdAt", "updatedAt"].includes(k) || (v !== undefined && !validStamp(v)))) return false;
   }
   const ids = value.sourceObservationIds;
   if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id))) return false;
@@ -282,10 +291,10 @@ export async function persistGraphRecords(
           const priorClosed = item.edge && (old as GraphEdge | null)?.isLatest === false;
           const incomingClosed = item.edge && (incoming as GraphEdge).isLatest === false;
           const newerClosure = incomingClosed && (!priorClosed || closureWins(incoming as GraphEdge, old as GraphEdge));
-          const oldBound = priorClosed ? validStamp((old as GraphEdge).validityBound) : validStamp((old as GraphEdge | null)?.tvalidEnd);
-          const incomingBound = validStamp(incomingClosed ? (incoming as GraphEdge).validityBound : (incoming as GraphEdge).tvalidEnd);
+          const oldBound = item.edge ? validityBound(old as GraphEdge | null) : undefined;
+          const incomingBound = item.edge ? validityBound(incoming as GraphEdge) : undefined;
           const bound = earlierEnd(oldBound, incomingBound);
-          const tighterBound = !!old && (priorClosed || incomingClosed) && bound !== oldBound;
+          const tighterBound = item.edge && !!old && bound !== oldBound;
           const closingLww = mode === "lww" && !!old && (newerClosure || tighterBound);
           const evidenceOnly = mode === "lww" && !!old && !!incoming.evidenceUpdatedAt
             && (full || item.edge) && oldParsed >= inParsed;
@@ -335,6 +344,17 @@ export async function persistGraphRecords(
             }
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
             else delete row.evidenceUpdatedAt;
+          }
+          // Also preserve a tighter prior limit on the bounded LWW replacement path.
+          if (item.edge && !priorClosed && !incomingClosed) {
+            const open = row as GraphEdge;
+            const retained = bound !== validStamp(open.tvalidEnd) ? bound : undefined;
+            if (retained !== open.validityBound) {
+              const next = { ...open };
+              if (retained) next.validityBound = retained;
+              else delete next.validityBound;
+              row = next;
+            }
           }
           const plan = await planSources(target, row, old, previousIds);
           row = plan.row;

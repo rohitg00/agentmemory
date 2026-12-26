@@ -272,6 +272,60 @@ it("negotiates scoped mesh pulls and includes older endpoints only when nodes ar
   expect((await pull({ graphProtocol: "project-v1", collections: "graph:edges" })).body.graphNodes).toEqual([]);
 });
 
+it.each(["closed", "closedAt", "bound", "legacy", "edgeEvidence", "nodeEvidence"])(
+  "R15-F03 blocks legacy global bounded exports and pushes for %s", async kind => {
+    const { kv, call } = fixture("peer");
+    const stamp = "2026-03-01";
+    const row = { id: "e", type: "uses", sourceNodeId: "same", targetNodeId: "b", weight: 1,
+      createdAt: stamp, sourceObservationIds: [], isLatest: kind !== "closed" && kind !== "legacy",
+      closedAt: kind === "closedAt" ? stamp : undefined,
+      validityBound: kind === "bound" ? stamp : undefined,
+      legacyClosureOrder: kind === "legacy" ? { createdAt: stamp } : undefined,
+      evidenceUpdatedAt: kind === "edgeEvidence" ? stamp : undefined };
+    await persistGraphRecords(kv, [{ ...node(), evidenceUpdatedAt: kind === "nodeEvidence" ? stamp : undefined }], [row]);
+    const pull = (query_params: object) => call("api::mesh-export", { headers: { authorization: "Bearer peer" }, query_params });
+    for (const params of [{}, { limit: "1" }]) expect.soft(await pull(params)).toMatchObject({ status_code: 409 });
+    expect(await pull({ graphSync: "v2" })).toMatchObject({ status_code: 200 });
+    expect(await pull({ collections: "memories" })).toMatchObject({ status_code: 200 });
+    const lastSyncAt = "2025-12-01";
+    await kv.set(KV.mesh, "peer", { id: "peer", url: "https://8.8.8.8", sharedScopes: ["graph:nodes", "graph:edges"], lastSyncAt });
+    const request = vi.fn(async () => Response.json({ graphProtocol: "global", provenance: "bounded" }));
+    vi.stubGlobal("fetch", request);
+    try {
+      expect.soft(await call("mem::mesh-sync", { peerId: "peer", direction: "push" })).toMatchObject({
+        results: [{ errors: [expect.stringMatching(/upgrade.*v2/i)] }],
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect.soft(request).toHaveBeenCalledWith(expect.stringContaining("capabilities=1&limit=1"), expect.not.objectContaining({ method: "POST" }));
+      expect(await kv.get(KV.mesh, "peer")).toMatchObject({ lastSyncAt });
+    } finally { vi.unstubAllGlobals(); }
+  },
+);
+
+it.each(["push", "pull"])("R15-F03 negotiates v2 global bounded %s between current peers", async direction => {
+  const local = fixture("peer"), remote = fixture("peer");
+  const [source, target] = direction === "push" ? [local, remote] : [remote, local];
+  const row = { id: "e", type: "uses", sourceNodeId: "same", targetNodeId: "b", weight: 1,
+    createdAt: "2026-02-01", updatedAt: "2026-03-01", sourceObservationIds: [] };
+  await persistGraphRecords(target.kv, [], [row]);
+  await persistGraphRecords(source.kv, [], [{ ...row, isLatest: false, closedAt: "2026-03-05", supersededBy: "e2" }]);
+  const lastSyncAt = "2026-03-03";
+  await local.kv.set(KV.mesh, "peer", { id: "peer", url: "https://8.8.8.8", sharedScopes: ["graph:edges"], lastSyncAt });
+  const request = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === "POST") return Response.json(await remote.call("mem::mesh-receive", JSON.parse(String(init.body))));
+    const query_params = Object.fromEntries(new URL(url).searchParams);
+    const result = await remote.call("api::mesh-export", { headers: { authorization: "Bearer peer" }, query_params }) as { body: object; status_code: number };
+    return Response.json(result.body, { status: result.status_code });
+  });
+  vi.stubGlobal("fetch", request);
+  try {
+    expect(await local.call("mem::mesh-sync", { peerId: "peer", direction })).toMatchObject({ results: [{ errors: [] }] });
+    expect(request.mock.calls[0][0]).toContain(direction === "push" ? "capabilities=1" : "graphSync=v2");
+    expect(await target.kv.get(KV.graphEdges, "e")).toMatchObject({ isLatest: false, supersededBy: "e2" });
+    expect(await local.kv.get(KV.mesh, "peer")).not.toMatchObject({ lastSyncAt });
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it("never posts scoped rows or advances sync when a legacy receiver lacks project support", async () => {
   vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
   const { kv, call } = fixture("peer");

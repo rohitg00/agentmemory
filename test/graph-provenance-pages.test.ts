@@ -351,6 +351,61 @@ for (const strategy of ["merge", "lww"] as const) {
     };
   }
 
+  it.each(["bounded", "all"])(`R15-F01 ranks original legacy updates across reinforcement and replay via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    const a = { ...closure, updatedAt: "2026-03-02", tvalidEnd: "2026-03-25" };
+    const b = { ...a, updatedAt: "2026-03-06", supersededBy: "e3" };
+    for (const tvalidEnd of [undefined, "2026-03-01"]) {
+      const r = { ...live, updatedAt: "2026-03-15", tvalidEnd };
+      for (const order of [[a, b], [b, a], [a, r, b], [b, r, a], [r, a, b], [r, b, a]]) {
+        const p = peer();
+        for (const row of order) await p.put(row);
+        const stored = await p.read();
+        expect(stored).toMatchObject({ supersededBy: "e3", updatedAt: order.length === 3 ? r.updatedAt : b.updatedAt,
+          tvalidEnd: order.length === 3 ? tvalidEnd ?? b.tvalidEnd : b.tvalidEnd });
+        if (order.length === 3) expect(stored.legacyClosureOrder).toMatchObject({ updatedAt: b.updatedAt });
+        for (const row of order) await p.put(row);
+        expect(await p.read()).toEqual(stored);
+        const remote = peer();
+        await remote.put(JSON.parse(JSON.stringify(stored)));
+        await remote.put(a);
+        expect((await remote.read()).supersededBy).toBe("e3");
+      }
+    }
+    const previous = { ...a, updatedAt: "2026-03-15", legacyClosureOrder: { createdAt: a.createdAt, tvalidEnd: a.tvalidEnd } };
+    const p = peer();
+    await p.put(previous);
+    await p.put(b);
+    expect((await p.read()).supersededBy).toBe("e3");
+    await expect(validateGraphImport(p.kv, [], [{ ...a, legacyClosureOrder: { updatedAt: "invalid" } }], { mode: strategy }))
+      .rejects.toThrow("Invalid graph");
+  });
+
+  it.each(["bounded", "all"])(`R15-F02 carries the earliest open bound through updates via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    const a = { ...live, tvalidEnd: "2026-03-10" };
+    const b = { ...live, tvalidEnd: "2026-03-20", updatedAt: "2026-03-02", weight: 5 };
+    const c = { ...explicit, updatedAt: "2026-03-03", closedAt: "2026-03-03", tvalidEnd: "2026-03-25" };
+    for (const order of [[a, b, c], [b, c, a], [b, a, c], [a, b, b, c]]) {
+      const p = peer();
+      for (const row of order) await p.put(row);
+      const stored = await p.read();
+      expect(stored).toMatchObject({ isLatest: false, tvalidEnd: a.tvalidEnd, validityBound: a.tvalidEnd });
+      await p.put(b);
+      await p.put(c);
+      expect(await p.read()).toEqual(stored);
+    }
+    const p = peer();
+    await p.put(b);
+    await p.put(a);
+    const open = await p.read();
+    expect(open).toMatchObject({ ...b, validityBound: a.tvalidEnd, evidenceUpdatedAt: expect.any(String) });
+    const remote = peer();
+    await remote.put(open);
+    await remote.put(c);
+    expect((await remote.read()).tvalidEnd).toBe(a.tvalidEnd);
+  });
+
   it.each(["bounded", "all"])(`R14-1 ignores legacy reinforcements in both orders via ${strategy} (%s)`, async mode => {
     vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
     const legacy = { ...explicit, closedAt: undefined };

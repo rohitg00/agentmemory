@@ -128,6 +128,13 @@ export async function collectGraphRows<T>(
   return selected;
 }
 
+// Legacy receivers can acknowledge these rows without applying their independent revisions.
+export function requiresGraphSyncV2(nodes: GraphNode[] = [], edges: GraphEdge[] = []): boolean {
+  return edges.some(edge => edge.isLatest === false || edge.closedAt !== undefined ||
+    edge.validityBound !== undefined || edge.legacyClosureOrder !== undefined || edge.evidenceUpdatedAt !== undefined)
+    || nodes.some(node => node.evidenceUpdatedAt !== undefined);
+}
+
 // A new edge can reference nodes older than the peer's checkpoint. Send
 // those dependencies in the node collection, respecting explicit scope filters.
 export async function meshGraphDelta(state: StateKV, since: number, nodes: boolean, edges: boolean) {
