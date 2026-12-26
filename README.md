@@ -1588,7 +1588,7 @@ When the server is down, does not answer in time or returns a 5xx, the hook appe
 
 Compaction keeps the newest 32 unique source observation IDs per oversized record. It permanently discards older references. Normal snapshot restore also caps this list at 32. If you need to retain those references, keep a separate, verified copy of the original data before proceeding.
 
-Check your installed version before sending a preview. **Version 0.9.40 ignores `dryRun` on this endpoint and can trim records immediately.** On a build that supports previews, send `"dryRun": true` to `POST /agentmemory/graph/compact` for counts such as `nodesTrimmed` and `idsRemoved`. Send options in the JSON body. A preview skips writes and audit entries. If an import is pending, it returns HTTP 409. Complete recovery before retrying.
+Check your installed version before sending a preview. **Version 0.9.40 ignores `dryRun` on this endpoint and can trim records immediately.** On a build that supports previews, send `"dryRun": true` to `POST /agentmemory/graph/compact` for counts such as `nodesTrimmed` and `idsRemoved`. Send options in the JSON body. A preview skips writes and audit entries. If an import is pending or the graph changes during the scan, the preview returns HTTP 409. Finish recovery or wait for writes to settle, then retry. A POST with no body runs compaction and can remove references.
 
 A `graph-index-partial` warning can also come from long names, aliases, or properties. Compaction only helps with oversized source lists. The preview counts all records that would lose references, including records that fit the index.
 

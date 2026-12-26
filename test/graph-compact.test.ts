@@ -11,6 +11,7 @@ import {
   MAX_GRAPH_SOURCE_OBSERVATIONS,
 } from "../src/functions/graph.js";
 import type { GraphEdge, GraphNode } from "../src/types.js";
+import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 import { KV as scopes } from "../src/state/schema.js";
 
@@ -619,8 +620,8 @@ describe("api::graph-compact responses", () => {
       trigger,
     };
     registerApiTriggers(sdk as never, mockKV() as never);
-    return (body: unknown, query_params = {}) =>
-      fns.get("api::graph-compact")!({ headers: {}, body, query_params }) as Promise<{
+    return (body: unknown, query_params = {}, headers = {}) =>
+      fns.get("api::graph-compact")!({ headers, body, query_params }) as Promise<{
         status_code: number;
         body: Record<string, unknown>;
       }>;
@@ -658,6 +659,41 @@ describe("api::graph-compact responses", () => {
     }
     expect((await post({}, { dryRun: "true" })).status_code).toBe(400);
     expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an omitted body from JSON null and malformed JSON parsed as null", async () => {
+    const trigger = vi.fn(ok);
+    const post = await route(trigger);
+    expect((await post(undefined)).status_code).toBe(200);
+    expect((await post(null, {}, { "content-length": "0" })).status_code).toBe(200);
+    expect((await post(null, {}, { "content-length": "4" })).status_code).toBe(400);
+    expect((await post(null, {}, { "content-length": "10" })).status_code).toBe(400);
+    expect((await post(null, {}, { "content-length": "0", "transfer-encoding": "chunked" })).status_code).toBe(400);
+    expect((await post(undefined, { dryRun: "true" })).status_code).toBe(400);
+    expect(trigger).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["generation", "revision", "snapshot", "pending"])("refuses mixed preview counts after a %s change", async (change) => {
+    const { kv, calls, store, intercept } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    await seedNode(kv as never, "gn_1", "hub", ids("obs", 50));
+    const compact = registerCompact(kv as never);
+    const post = await route(async ({ payload }) => compact(payload));
+    const index = store.get(scopes.graphRetrievalControl)!;
+    const initial = index.get("current") as { revision: number };
+    calls.length = 0;
+    intercept(async (id, { scope }) => {
+      if (id !== "state::get" || scope !== scopes.graphNodes) return;
+      if (change === "generation") store.set(scopes.graphControl, new Map([["generation", "ba6cebfe-e635-446f-93ed-c0aca55bb181"]]));
+      if (change === "revision") index.set("current", { ...initial, revision: initial.revision + 1 });
+      if (change === "pending") index.set("current", { ...initial, batchPending: true });
+      if (change === "snapshot") store.set(scopes.graphSnapshot, new Map([["current", { version: 1, updatedAt: "later" }]]));
+    });
+    const result = await post({ dryRun: true, scope: "nodes" });
+    expect(result.status_code).toBe(409);
+    expect(result.body.error).toMatch(/changed|retry/i);
+    expect(result.body).not.toHaveProperty("idsRemoved");
+    expect(calls.every(call => call.id === "state::get" || call.id === "state::list")).toBe(true);
   });
 
   it("reports a pending import as a conflict without applying it or exposing records", async () => {

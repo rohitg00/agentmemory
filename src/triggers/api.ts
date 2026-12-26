@@ -2536,7 +2536,11 @@ export function registerApiTriggers(
     async (req: HttpRequest): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const body = req.body as Record<string, unknown>;
+      // The HTTP adapter represents both an empty POST and invalid JSON as null.
+      const length = req.headers?.["content-length"] ?? req.headers?.["Content-Length"];
+      const transfer = req.headers?.["transfer-encoding"] ?? req.headers?.["Transfer-Encoding"];
+      const omitted = !transfer && (length === "0" || (req.body === undefined && length === undefined));
+      const body = (omitted ? req.body ?? {} : req.body) as Record<string, unknown>;
       if (!body || typeof body !== "object" || Array.isArray(body) ||
           Object.keys(req.query_params ?? {}).length > 0 ||
           Object.keys(body).some((key) => !["scope", "offset", "limit", "dryRun"].includes(key))) {
@@ -2563,6 +2567,9 @@ export function registerApiTriggers(
         if (result?.success === false) {
           if (dryRun && result.code === "pending-import") {
             return { status_code: 409, body: { error: "Graph import pending. Complete recovery before previewing compaction." } };
+          }
+          if (dryRun && result.code === "graph-changed") {
+            return { status_code: 409, body: { error: "Graph changed during preview. Retry compaction preview." } };
           }
           return { status_code: 500, body: { error: "Graph compaction failed" } };
         }

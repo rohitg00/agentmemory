@@ -1,6 +1,6 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
-import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
+import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -650,7 +650,13 @@ export interface GraphCompactOptions {
 
 export const COMPACT_SCOPES: readonly GraphCompactScope[] = ["nodes", "edges", "history", "snapshot"];
 
-class PendingGraphImportError extends Error {}
+class PreviewConflict extends Error {
+  constructor(readonly code: "pending-import" | "graph-changed") {
+    super(code === "pending-import"
+      ? "Graph import pending. Complete recovery before previewing compaction."
+      : "Graph changed during preview. Retry compaction preview.");
+  }
+}
 
 export async function compactGraphProvenance(
   kv: StateKV,
@@ -664,14 +670,22 @@ export async function compactGraphProvenance(
 
   // Ordinary reads can apply an unfinished import. Keep recovery off for the entire preview.
   return withoutGraphRecovery(async () => {
-    const checkSnapshot = () => withKeyedLock("graph:persist", async () => {
-      if ((await readSnapshotStrict(kv))?.pendingMutation) {
-        throw new PendingGraphImportError("Graph import pending. Complete recovery before previewing compaction.");
+    // Lock only the consistency checks and individual reads. Holding the
+    // writer lock for the full scan would block capture on large stores.
+    const stamp = () => withKeyedLock("graph:persist", async () => {
+      const snapshot = await readSnapshotStrict(kv);
+      if (snapshot?.pendingMutation) throw new PreviewConflict("pending-import");
+      const index = await getGraphIndexStatus(kv);
+      const current = await kv.get<string>(KV.graphControl, "generation");
+      if ((current ?? null) !== await getGraphGeneration(kv) || index?.pending || index?.batchPending) {
+        throw new PreviewConflict("graph-changed");
       }
+      return JSON.stringify([index?.buildId, index?.revision, index?.status, snapshot?.updatedAt,
+        snapshot?.resetAt, snapshot?.dirty, snapshot?.stats]);
     });
-    await checkSnapshot();
+    const before = await stamp();
     const preview = await scanProvenance(kv, opts);
-    await checkSnapshot();
+    if (before !== await stamp()) throw new PreviewConflict("graph-changed");
     return preview;
   });
 }
@@ -1223,8 +1237,8 @@ export function registerGraphFunction(
       return { success: true, ...result, tookMs, ...(dryRun ? { dryRun: true } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (err instanceof PendingGraphImportError) {
-        return { success: false, code: "pending-import", error: msg };
+      if (err instanceof PreviewConflict) {
+        return { success: false, code: err.code, error: msg };
       }
       logger.error("Graph provenance compaction failed", { error: msg });
       return { success: false, error: msg };
