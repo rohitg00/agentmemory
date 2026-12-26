@@ -4,6 +4,7 @@ import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 
 const exec = promisify(execFile);
 
@@ -46,7 +47,7 @@ async function main() {
   }
 
   if (!data || typeof data !== "object") data = {};
-  if (isSdkChildContext(data)) return;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data, process.env["AGENTMEMORY_CWD"])) return;
 
   const cwd =
     hookCwd(data) || process.env["AGENTMEMORY_CWD"] || process.cwd();

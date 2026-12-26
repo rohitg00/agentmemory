@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { contextInjectionEnabled, hookAuthHeaders, hookSetting, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -55,7 +56,7 @@ async function main() {
   }
 
   if (!data || typeof data !== "object") return;
-  if (isSdkChildContext(data)) return;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (typeof data.cursor_version === "string") return;
 
   const toolName =

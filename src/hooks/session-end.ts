@@ -5,6 +5,7 @@ import { truncateText } from "./_capture-filter.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 import { hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
 
@@ -166,7 +167,7 @@ async function main() {
   }
 
   if (!data || typeof data !== "object") return;
-  if (isSdkChildContext(data)) return;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (data.hook_event_name === "SessionEnd" && (await handOff(input))) return;
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";

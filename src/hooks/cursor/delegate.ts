@@ -1,7 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCaptureDeniedHere, physicalPath } from "../_capture-paths.js";
+import { hookCwd } from "../_project.js";
 import { resolveWorkspace } from "./workspace.js";
 
 // Cursor fires camelCase lifecycle events; each one maps to the canonical
@@ -61,6 +63,18 @@ export function enrichPayload(data: HookPayload): {
   };
 }
 
+// The hook checks the resolved workspace. That is a placeholder when Cursor has no workspace, and a parent folder
+// when the session's own folder was deleted, so in both cases the folder Cursor reported is checked here.
+function isReportedFolderDenied(data: HookPayload, resolvedCwd: unknown): boolean {
+  if (typeof resolvedCwd === "string" && !isAbsolute(resolvedCwd)) return isCaptureDeniedHere(data);
+  const roots = data["workspace_roots"];
+  const reported = hookCwd(Array.isArray(roots) && roots.length > 0 ? { workspace_roots: roots } : data);
+  if (reported === undefined || existsSync(reported)) return false;
+  // Only a workspace recovered by climbing from the missing folder contains it. Any other source names the real one.
+  const inside = relative(physicalPath(String(resolvedCwd)), physicalPath(reported));
+  return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
+}
+
 export function delegateHook(
   hookKey: CursorHookKey,
   data: HookPayload,
@@ -85,6 +99,7 @@ export function delegateHook(
   }
 
   const { project, payload } = enrichPayload(data);
+  if (isReportedFolderDenied(data, payload.cwd)) return 0;
   if (hookKey === "subagentStop") {
     payload.agent_type ||= data.agentType || data.agentDisplayName || data.agentName || data.subagent_type;
     payload.last_assistant_message ??= data.response ?? data.summary;
