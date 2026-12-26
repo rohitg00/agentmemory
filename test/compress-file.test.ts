@@ -1,3 +1,4 @@
+import { link, rename } from "node:fs/promises";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +10,7 @@ const fileStore = new Map<string, string>();
 const symlinkPaths = new Set<string>();
 const openEloopPaths = new Set<string>();
 const failWritePaths = new Set<string>();
+const closeFile = vi.fn<(path: string) => void>();
 const matches = (set: Set<string>, path: string) =>
   [...set].some((p) => path === p || path.startsWith(p.replace(/[^/\\]+$/, (name) => `.${name}.`)));
 
@@ -47,7 +49,7 @@ vi.mock("node:fs/promises", () => ({
         }
         fileStore.set(path, content);
       }),
-      close: vi.fn(async () => {}),
+      close: vi.fn(async () => { closeFile(path); }),
     };
   }),
   rename: vi.fn(async (from: string, to: string) => {
@@ -55,6 +57,14 @@ vi.mock("node:fs/promises", () => ({
     if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     fileStore.set(to, value);
     fileStore.delete(from);
+  }),
+  link: vi.fn(async (from: string, to: string) => {
+    if (fileStore.has(to) || symlinkPaths.has(to)) {
+      throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+    }
+    const value = fileStore.get(from);
+    if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    fileStore.set(to, value);
   }),
   rm: vi.fn(async (path: string) => {
     fileStore.delete(path);
@@ -126,6 +136,7 @@ describe("mem::compress-file", () => {
     symlinkPaths.clear();
     openEloopPaths.clear();
     failWritePaths.clear();
+    closeFile.mockReset();
     sdk = mockSdk();
     kv = mockKV();
     summarize = vi.fn();
@@ -181,14 +192,46 @@ describe("mem::compress-file", () => {
     expect(summarize).toHaveBeenCalled();
     expect(fileStore.get(path)).toBe(original);
     expect([...fileStore.keys()].filter((k) => k.endsWith(".tmp"))).toEqual([]);
-    expect(fileStore.has(backupPath)).toBe(false);
+    expect(fileStore.get(backupPath)).toBe(original);
+    expect(result).toMatchObject({ backupPath });
 
     failWritePaths.delete(path);
+    await expect(sdk.trigger("mem::compress-file", { filePath: path })).resolves.toMatchObject({
+      success: false,
+      error: "backup file already exists",
+    });
+
+    const savedBackupPath = resolve("/tmp/notes.saved.md");
+    await rename(backupPath, savedBackupPath);
     const retry = await sdk.trigger("mem::compress-file", { filePath: path });
 
     expect(retry).toMatchObject({ success: true, backupPath });
+    expect(fileStore.get(savedBackupPath)).toBe(original);
     expect(fileStore.get(backupPath)).toBe(original);
     expect(fileStore.get(path)).toContain("Short.");
+  });
+
+  it("keeps a replacement backup when an overlapping compression succeeds", async () => {
+    const path = resolve("/tmp/notes.md");
+    const backupPath = resolve("/tmp/notes.original.md");
+    const secondBackupPath = resolve("/tmp/notes.original.backup.md");
+    const original = "# Title\n\nSome long explanation.";
+    const secondCompression = "# Title\n\nShorter.";
+    fileStore.set(path, original);
+    summarize.mockResolvedValueOnce("# Title\n\nShort explanation.").mockResolvedValueOnce(secondCompression);
+    let secondResult: unknown;
+    vi.mocked(rename).mockImplementationOnce(async () => {
+      secondResult = await sdk.trigger("mem::compress-file", { filePath: backupPath });
+      throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+    });
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(secondResult).toMatchObject({ success: true, backupPath: secondBackupPath });
+    expect(result).toMatchObject({ success: false, error: "failed to write compressed file" });
+    expect(fileStore.get(path)).toBe(original);
+    expect(fileStore.get(backupPath)).toBe(secondCompression);
+    expect(fileStore.get(secondBackupPath)).toBe(original);
   });
 
   it("rejects non-markdown paths", async () => {
@@ -199,13 +242,42 @@ describe("mem::compress-file", () => {
     expect(result.error).toContain(".md");
   });
 
-  it("removes a newly created backup when writing it fails", async () => {
+  it("does not publish a backup when writing it fails", async () => {
     const path = resolve("/tmp/notes.md");
     const backupPath = resolve("/tmp/notes.original.md");
     const original = "# Title\n\nSome long explanation.";
     fileStore.set(path, original);
     summarize.mockResolvedValue("# Title\n\nShorter.");
     failWritePaths.add(backupPath);
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(result).toMatchObject({ success: false, error: "failed to write backup file" });
+    expect([...fileStore.entries()]).toEqual([[path, original]]);
+  });
+
+  it("does not publish the backup until after closing the completed file", async () => {
+    const path = resolve("/tmp/notes.md");
+    const backupPath = resolve("/tmp/notes.original.md");
+    const original = "# Title\n\nSome long explanation.";
+    fileStore.set(path, original);
+    summarize.mockResolvedValue("# Title\n\nShorter.");
+    const publishedOnClose: boolean[] = [];
+    closeFile.mockImplementation(() => { publishedOnClose.push(fileStore.has(backupPath)); });
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(result).toMatchObject({ success: true, backupPath });
+    expect(publishedOnClose).toEqual([false, true]);
+    expect(fileStore.get(backupPath)).toBe(original);
+  });
+
+  it("does not change either file when atomic backup publication is unsupported", async () => {
+    const path = resolve("/tmp/notes.md");
+    const original = "# Title\n\nSome long explanation.";
+    fileStore.set(path, original);
+    summarize.mockResolvedValue("# Title\n\nShorter.");
+    vi.mocked(link).mockRejectedValueOnce(Object.assign(new Error("ENOTSUP"), { code: "ENOTSUP" }));
 
     const result = await sdk.trigger("mem::compress-file", { filePath: path });
 

@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -103,38 +103,29 @@ export async function writeConfinedFile(
   { overwrite = true }: { overwrite?: boolean } = {},
 ): Promise<string> {
   const target = await requireConfined(path, roots);
-  if (!overwrite) {
-    const handle = await open(target, CREATE_EXCLUSIVE_NO_FOLLOW, 0o600);
-    try {
-      try {
-        await handle.writeFile(content, "utf-8");
-      } finally {
-        await handle.close();
-      }
-    } catch (err) {
-      await rm(target, { force: true }).catch(() => {});
-      throw err;
-    }
-    return target;
-  }
-
-  const existing = await lstat(target).catch((err: NodeJS.ErrnoException) => {
+  const existing = overwrite ? await lstat(target).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return null;
     throw err;
-  });
+  }) : null;
   if (existing?.isSymbolicLink()) throw new Error(`refusing to write through a symbolic link: ${target}`);
   const temp = await requireConfined(join(dirname(target), `.${basename(target)}.${randomBytes(6).toString("hex")}.tmp`), roots);
+  const mode = existing ? existing.mode & 0o777 : overwrite ? 0o644 : 0o600;
+  const handle = await open(temp, CREATE_EXCLUSIVE_NO_FOLLOW, mode);
+  let renamed = false;
   try {
-    const handle = await open(temp, CREATE_EXCLUSIVE_NO_FOLLOW, existing ? existing.mode & 0o777 : 0o644);
     try {
       await handle.writeFile(content, "utf-8");
     } finally {
       await handle.close();
     }
-    await rename(temp, target);
-  } catch (err) {
-    await rm(temp, { force: true }).catch(() => {});
-    throw err;
+    if (overwrite) {
+      await rename(temp, target);
+      renamed = true;
+    } else {
+      await link(temp, target);
+    }
+  } finally {
+    if (!renamed) await rm(temp, { force: true }).catch(() => {});
   }
   return target;
 }
