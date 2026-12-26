@@ -6,6 +6,9 @@ vi.mock("../src/logger.js", () => ({
 
 import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
 import { registerFileIndexFunction } from "../src/functions/file-index.js";
+import type { CompressedObservation } from "../src/types.js";
+import { DedupMap } from "../src/functions/dedup.js";
+import { normalizeObservationSource, withoutObservationSource } from "../src/functions/observation-source.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -56,6 +59,103 @@ describe("file history of a captured tool call", () => {
     };
 
     expect(history.files.flatMap((entry) => entry.observations.map((obs) => obs.sessionId))).toEqual(["ses_1"]);
+  });
+});
+
+describe("file history across checkouts", () => {
+  function fixture() {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    const dedup = new DedupMap();
+    registerObserveFunction(sdk as never, kv as never, dedup);
+    registerFileIndexFunction(sdk as never, kv as never);
+    const observe = (sessionId: string, cwd: string, file = "src/auth.ts") =>
+      sdk.trigger("mem::observe", {
+        hookType: "post_tool_use", sessionId, project: "app", cwd,
+        timestamp: "2026-12-25T10:00:00.000Z",
+        data: { tool_name: "apply_patch", tool_input: { command: patch("*** Update File: " + file) } },
+      });
+    const history = async (file: string) => {
+      const result = await sdk.trigger("mem::file-context", { files: [file] }) as {
+        files: Array<{ observations: Array<{ sessionId: string; obsId: string }> }>;
+      };
+      return result.files.flatMap((entry) => entry.observations);
+    };
+    const sessions = async (file: string) => (await history(file)).map((obs) => obs.sessionId).sort();
+    return { kv, observe, history, sessions, dedup };
+  }
+
+  it("matches absolute names in one checkout and allows relative history across checkouts", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    await f.observe("a", "/work/a/app");
+    await f.observe("b", "/work/b/app", "./src/auth.ts");
+    await f.observe("c", "/work/c/app/nested", "../src/auth.ts");
+    expect(await f.sessions("/work/a/app/src/auth.ts")).toEqual(["a"]);
+    expect(await f.sessions("/work/b/app/src/auth.ts")).toEqual(["b"]);
+    expect(await f.sessions("/work/c/app/src/../src/auth.ts")).toEqual(["c"]);
+    expect(await f.sessions("/archive/work/a/app/src/auth.ts")).toEqual([]);
+    expect(await f.sessions("./src/auth.ts")).toEqual(["a", "b", "c"]);
+  });
+
+  it("keeps identical edits in different folders of the same session", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    for (const cwd of ["/work/a/app", "/work/b/app", "/work/b/app"]) await f.observe("a", cwd);
+    expect(await f.history("src/auth.ts")).toHaveLength(2);
+    const a = await f.history("/work/a/app/src/auth.ts");
+    const b = await f.history("/work/b/app/src/auth.ts");
+    expect(a).toHaveLength(1);
+    expect(b).toHaveLength(1);
+    expect(a[0].obsId).not.toBe(b[0].obsId);
+  });
+
+  it("compares Windows drive paths and UNC shares independently of the daemon OS", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    await f.observe("a", "C:\\work\\app", "src\\auth.ts");
+    await f.observe("b", "D:/work/app");
+    await f.observe("c", "\\\\host\\share\\app");
+    expect(await f.sessions("c:/work/app/src/auth.ts")).toEqual(["a"]);
+    expect(await f.sessions("D:\\work\\app\\src\\auth.ts")).toEqual(["b"]);
+    expect(await f.sessions("\\\\host\\share\\app\\src\\auth.ts")).toEqual(["c"]);
+    expect(await f.sessions("src/auth.ts")).toEqual(["a", "b", "c"]);
+  });
+
+  it("scopes file URLs to their checkout and keeps POSIX names case sensitive", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    await f.observe("a", "/work/a app");
+    await f.observe("b", "/work/b app", "file:///work/b%20app/src/auth.ts");
+    expect(await f.sessions("file:///work/a%20app/src/auth.ts")).toEqual(["a"]);
+    expect(await f.sessions("file:///work/b%20app/src/auth.ts")).toEqual(["b"]);
+    expect(await f.sessions("/work/b app/src/auth.ts")).toEqual(["b"]);
+    expect(await f.sessions("/work/B app/src/auth.ts")).toEqual([]);
+    expect(await f.sessions("file:///work/%2F/src/auth.ts")).toEqual([]);
+  });
+
+  it("keeps private directories out of the summary and never truncates a checkout into another one", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    await f.observe("a", "/work/<private>hidden</private>/app");
+    const [obs] = await f.kv.list<CompressedObservation>("mem:obs:a");
+    expect(JSON.stringify(obs)).not.toContain("hidden");
+    expect(JSON.stringify(withoutObservationSource(obs))).not.toContain("/work/");
+    const fileCwd = "/work/" + "x".repeat(512);
+    const small = normalizeObservationSource({ ...obs.source, fileCwd }, 192);
+    expect(small?.fileCwd).toBeUndefined();
+    expect(small?.toolName).toBe("apply_patch");
+  });
+
+  it("uses a legacy session directory only when it is unambiguous", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    for (const [id, cwd, firstCwd] of [["a", "/work/a/app"], ["b", "/work/b/app"], ["moved", "/work/a/app", "/old"], ["unknown"]]) {
+      await f.kv.set("mem:sessions", id, { id, cwd, firstCwd, project: "app", startedAt: "2026-12-25" });
+      await f.kv.set("mem:obs:" + id, "obs", { id: "obs", files: ["src/auth.ts"], title: "test", importance: 6 });
+    }
+    expect(await f.sessions("/work/a/app/src/auth.ts")).toEqual(["a"]);
+    expect(await f.sessions("src/auth.ts")).toEqual(["a", "b", "moved", "unknown"]);
   });
 });
 

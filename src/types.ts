@@ -78,6 +78,7 @@ export interface RawObservation {
   timestamp: string;
   hookType: HookType;
   toolName?: string;
+  fileCwd?: string;
   toolInput?: unknown;
   toolOutput?: unknown;
   userPrompt?: string;
@@ -102,6 +103,7 @@ export interface ObservationSource {
   executionAgentId?: string;
   executionAgentType?: string;
   toolName?: string;
+  fileCwd?: string;
   toolInput?: unknown;
   toolOutput?: unknown;
   userPrompt?: string;

@@ -140,13 +140,17 @@ function keepEnds(s: string, n: number): string {
 
 export function buildSyntheticCompression(
   raw: RawObservation,
+  cwd = raw.fileCwd,
 ): CompressedObservation {
   const toolName = raw.toolName ?? raw.hookType;
   const inputStr = stringifyForNarrative(raw.toolInput);
   const outputStr = stringifyForNarrative(raw.toolOutput);
   const promptStr = raw.userPrompt ?? "";
   const responseStr = keepEnds(raw.assistantResponse ?? "", 400);
-  const source = createObservationSource(raw);
+  const files = extractFiles(raw.toolName, raw.toolInput);
+  // A session can move between checkouts. Keep the directory with the private
+  // source while the displayed filenames stay as the tool reported them.
+  const source = createObservationSource(files.length > 0 && cwd ? { ...raw, fileCwd: cwd } : raw);
 
   const narrativeParts = [promptStr, inputStr, outputStr, responseStr].filter(
     (s) => s.length > 0,
@@ -168,7 +172,7 @@ export function buildSyntheticCompression(
     facts: [],
     narrative: truncate(narrativeParts.join(" | "), 400),
     concepts: [],
-    files: extractFiles(raw.toolName, raw.toolInput),
+    files,
     importance: 5,
     confidence: 0.3,
     source,
