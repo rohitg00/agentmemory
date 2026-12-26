@@ -614,4 +614,67 @@ describe("explicit graph index migration", () => {
     expect(oldDataReadsAfterManifest).toEqual([]);
     expect(oldKeys(rows, old.buildId)).toEqual([]);
   });
+
+  it("falls back to per-record cleanup when a replaced schema < 4 build has unlisted leftover scopes", async () => {
+    const { controller, kv, rows, calls, intercept } = setup();
+    const old = await legacyIndex(kv, rows, 3);
+    intercept((fn, payload) => {
+      if ((fn === "state::list" || fn === "state::list_keys") && payload.scope.startsWith(KV.graphRetrievalData)) {
+        throw new Error("listing unavailable");
+      }
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    const status = await controller.status();
+    expect(status).toMatchObject({ ready: true });
+    expect(status.action).toContain("could not be listed");
+
+    const firstManifestGet = calls.findIndex((call) => call.fn === "state::get" && call.scope === KV.graphIndexManifest);
+    const fallbackRecordOps = calls.slice(firstManifestGet).filter(
+      (call) => call.scope.startsWith(KV.graphRetrievalData) && String(call.key).startsWith(`${old.buildId}:record:`),
+    );
+    expect(fallbackRecordOps.length).toBeGreaterThan(0);
+    expect(oldKeys(rows, old.buildId).filter((key) => key.startsWith(`${old.buildId}:record:`))).toEqual([]);
+  });
+
+  it("cleans high-water manifest pages when a resumed discovery pass writes fewer pages", async () => {
+    const { controller, rows, intercept } = setup();
+    for (let i = 0; i < 300; i++) {
+      rows.set(KV.graphNodes, (rows.get(KV.graphNodes) ?? new Map()).set(`n-${i}`, node(`n-${i}`)));
+    }
+    intercept((fn, payload) => {
+      if ((fn === "state::list" || fn === "state::list_keys") && payload.scope === KV.graphEdges) {
+        throw new Error("edge discovery interrupted");
+      }
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ state: "paused", sealed: false });
+    expect(rows.get(KV.graphIndexManifest)?.size).toBe(3);
+
+    for (let i = 50; i < 300; i++) rows.get(KV.graphNodes)!.delete(`n-${i}`);
+    intercept();
+    await controller.start({ resume: true, allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, processed: 50 });
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+  });
+
+  it("retains failed manifest cleanups and drains them on resumeOnBoot without rerunning migration", async () => {
+    const { controller, kv, rows, calls, intercept } = setup();
+    rows.set(KV.graphNodes, new Map([["a", node("a")]]));
+    intercept((fn, payload) => {
+      if (fn === "state::delete" && payload.scope === KV.graphIndexManifest) throw new Error("manifest delete failed");
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true });
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBeGreaterThan(0);
+    expect((rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).cleanupManifests?.length).toBeGreaterThan(0);
+
+    intercept();
+    calls.length = 0;
+    const restarted = new GraphIndexMigrationController(kv);
+    await restarted.resumeOnBoot();
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+    expect(rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).not.toHaveProperty("cleanupManifests");
+    expect(calls.some((call) => call.fn.startsWith("state::list"))).toBe(false);
+    expect(calls.some((call) => call.fn === "state::set" && call.scope.startsWith(KV.graphRetrievalData))).toBe(false);
+  });
 });
