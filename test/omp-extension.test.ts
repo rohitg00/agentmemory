@@ -99,10 +99,10 @@ describe("omp extension", () => {
     ["complete pair", "b".repeat(126) + "😀tail", "b".repeat(126) + "😀"],
     ["explicit wildcard", " * ", undefined],
     ["wildcard at the cut", "*" + " ".repeat(127) + "suffix", undefined],
-  ])("uses the same bounded agent on every request for %s", async (_case, configured, expected) => {
+  ])("bounds capture IDs and keeps wildcards out of extension reads for %s", async (_case, configured, expected) => {
     vi.stubEnv("AGENT_ID", configured);
     vi.stubEnv("CLAUDE_PLUGIN_OPTION_AGENT_ID", "");
-    expect(hookAgentId()).toBe(expected);
+    expect(hookAgentId()).toBe(expected ?? "*");
     const { handlers, tools, ctx } = extension();
     await handlers.get("session_start")!({}, ctx);
     await tools.get("memory_save").execute("save", { content: "Use pnpm" });

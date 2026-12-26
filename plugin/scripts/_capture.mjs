@@ -274,8 +274,7 @@ function normalizeAgentId(raw) {
 	return bounded.length === AGENT_ID_LIMIT ? bounded : bounded.trimEnd() || void 0;
 }
 function captureAgentId(raw) {
-	const id = normalizeAgentId(raw)?.trimEnd();
-	return id && id !== "*" ? id : void 0;
+	return normalizeAgentId(raw)?.trimEnd() || void 0;
 }
 function sliceUtf16Safe(text, maxUnits) {
 	if (maxUnits <= 0) return "";

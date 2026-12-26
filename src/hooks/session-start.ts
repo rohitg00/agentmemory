@@ -85,7 +85,8 @@ async function main() {
   };
 
   const url = `${REST_URL}/agentmemory/session/start`;
-  const inject = contextInjectionEnabled();
+  // Older daemons interpret this owner as a wildcard on context reads.
+  const inject = agentId !== "*" && contextInjectionEnabled();
   const init: RequestInit = {
     method: "POST",
     headers: authHeaders(),

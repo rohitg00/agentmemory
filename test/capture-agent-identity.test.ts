@@ -225,6 +225,42 @@ describe("hooks on a machine with its own AGENT_ID", () => {
     expect(records.map((row) => row.agentId)).toEqual([prefix]);
   });
 
+  it("preserves literal star ownership on hook writes without opting into wildcard context", async () => {
+    const env = { AGENT_ID: "*" };
+    const [start] = await sent("session-start.mjs", { session_id: "s1", cwd: "/p" }, env);
+    const [observe] = await sent("post-tool-use.mjs", tool, env);
+    expect(start.body).toMatchObject({ agentId: "*", contextScope: "default" });
+    expect(observe.body.agentId).toBe("*");
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    vi.stubEnv("AGENT_ID", "daemon");
+    const kv = mockKV();
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, kv as never);
+    await kv.set(KV.sessions, "s1", { id: "s1", project: start.body.project, agentId: "*", cwd: "/p" });
+    const context = vi.fn(async () => ({ context: "all agents" }));
+    sdk.fns.set("mem::context", context);
+    const resume = sdk.fns.get("api::session::start")!;
+    const result = await resume({ body: start.body, headers: {}, query_params: {} });
+    expect(result).toMatchObject({ status_code: 200, body: { context: "", session: { agentId: "*" } } });
+    expect(context).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a star inherited from the daemon as a wildcard context request", async () => {
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    vi.stubEnv("AGENT_ID", "*");
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const context = vi.fn(async () => ({ context: "all agents" }));
+    sdk.fns.set("mem::context", context);
+    const resume = sdk.fns.get("api::session::start")!;
+    const request = { sessionId: "s1", project: "p", cwd: "/p" };
+    const result = await resume({ body: request, headers: {}, query_params: {} });
+    expect(result).toMatchObject({ status_code: 200, body: { context: "", session: { agentId: "*" } } });
+    expect(context).not.toHaveBeenCalled();
+    await resume({ body: { ...request, agentId: "*" }, headers: {}, query_params: {} });
+    expect(context).toHaveBeenCalledWith(expect.objectContaining({ agentId: "*" }));
+  });
+
   it("leave the identity to the server when none is set", async () => {
     const [start] = await sent("session-start.mjs", { session_id: "s1", cwd: "/p" }, {});
     expect(start!.body).not.toHaveProperty("agentId");

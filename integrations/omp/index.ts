@@ -164,7 +164,9 @@ export default function agentmemoryExtension(pi: ExtensionAPI) {
   let lastHealthOk = false;
   let cachedContext: string | undefined;
 
-  const agentId = captureAgentId(process.env["AGENT_ID"]);
+  // The extension shares one ID between capture and search.
+  const configuredAgent = captureAgentId(process.env["AGENT_ID"]);
+  const agentId = configuredAgent === "*" ? undefined : configuredAgent;
   const opening = new Map<string, Promise<void>>();
   const conflicts = new Set<string>();
   const fileStash = new Set<string>();
