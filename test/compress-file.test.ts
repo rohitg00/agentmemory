@@ -72,7 +72,7 @@ vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(async (path: string) => {
     const value = fileStore.get(path);
     if (value === undefined) throw new Error("ENOENT");
-    return value;
+    return Buffer.from(value);
   }),
   writeFile: vi.fn(async (path: string, content: string) => {
     fileStore.set(path, content);

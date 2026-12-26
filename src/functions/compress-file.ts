@@ -1,4 +1,5 @@
-import { constants } from "node:fs";
+import { isUtf8 } from "node:buffer";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
@@ -133,12 +134,13 @@ export function registerCompressFileFunction(
         return { success: false, error: "refusing to process sensitive-looking path" };
       }
 
+      let source: BigIntStats;
       try {
-        const stat = await lstat(requestedPath);
-        if (stat.isSymbolicLink()) {
+        source = await lstat(requestedPath, { bigint: true });
+        if (source.isSymbolicLink()) {
           return { success: false, error: "symlinks are not supported" };
         }
-        if (!stat.isFile()) return { success: false, error: "expected a regular file" };
+        if (!source.isFile()) return { success: false, error: "expected a regular file" };
       } catch {
         return { success: false, error: "file not found" };
       }
@@ -149,13 +151,15 @@ export function registerCompressFileFunction(
       }
       const absolutePath = confined.path;
 
-      let original: string;
+      let bytes: Buffer;
       try {
-        original = await readFile(absolutePath, { encoding: "utf-8", flag: READ_FLAGS });
+        bytes = await readFile(absolutePath, { flag: READ_FLAGS });
       } catch {
         return { success: false, error: "failed to read file" };
       }
 
+      if (!isUtf8(bytes)) return { success: false, error: "expected a UTF-8 markdown file" };
+      const original = bytes.toString("utf8");
       if (!original.trim()) {
         return { success: true, skipped: true, reason: "file is empty" };
       }
@@ -190,9 +194,12 @@ export function registerCompressFileFunction(
 
       const checkSource = async () => {
         const current = await confinePath(absolutePath, roots);
-        if (current.ok && (await lstat(current.path).catch(() => null))?.isFile()) {
-          const text = await readFile(current.path, { encoding: "utf-8", flag: READ_FLAGS }).catch(() => null);
-          if (text === original) return;
+        if (current.ok) {
+          const stat = await lstat(current.path, { bigint: true }).catch(() => null);
+          if (stat?.isFile() && stat.dev === source.dev && stat.ino === source.ino && stat.mode === source.mode) {
+            const contents = await readFile(current.path, { flag: READ_FLAGS }).catch(() => null);
+            if (contents?.equals(bytes)) return;
+          }
         }
         throw new Error("file changed during compression");
       };
