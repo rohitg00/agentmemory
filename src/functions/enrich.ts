@@ -10,7 +10,10 @@ import { isLoopbackUrl } from "../secret-store.js";
 const MAX_CONTEXT_LENGTH = 4000;
 
 function normalizeBugPath(file: string): string {
-  return file.replace(/\\/g, "/").replace(/^\/+|^(?:\.\/)+|\/+$/g, "");
+  const normalized = file.replace(/\\/g, "/").replace(/^\/+|^(?:\.\/)+/g, "");
+  let end = normalized.length;
+  while (end > 0 && normalized[end - 1] === "/") end--;
+  return normalized.slice(0, end);
 }
 
 function matchesBugPath(stored: string, requested: string): boolean {
