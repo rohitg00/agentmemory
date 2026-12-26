@@ -82,7 +82,10 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
         const lockIds = [action.id, ...readinessEdges.map((edge) => edge.targetActionId)];
 
         return withKeyedLocks(lockIds.map((id) => `mem:action:${id}`), async () => {
-          if (!(await actionRequirementsMet(kv, readinessEdges))) {
+          if (
+            readinessEdges.some((edge) => edge.type === "requires") &&
+            !(await actionRequirementsMet(kv, readinessEdges))
+          ) {
             action.status = "blocked";
           }
 

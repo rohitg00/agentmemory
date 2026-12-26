@@ -175,9 +175,12 @@ describe("Actions Functions", () => {
       },
     );
 
-    it.each(["requires", "gated_by"])(
-      "blocks until every %s target is done",
-      async (type) => {
+    it.each([
+      ["requires", "pending", "blocked"],
+      ["gated_by", "pending", "pending"],
+    ])(
+      "with an unfinished %s target beside a done one",
+      async (type, afterDone, onCreate) => {
         const finished = (await sdk.trigger("mem::action-create", {
           title: "Finished dependency",
         })) as { action: Action };
@@ -196,7 +199,7 @@ describe("Actions Functions", () => {
             { type, targetActionId: open.action.id },
           ],
         })) as { action: Action };
-        expect(result.action.status).toBe("blocked");
+        expect(result.action.status).toBe(onCreate);
 
         await sdk.trigger("mem::action-update", {
           actionId: open.action.id,
@@ -205,9 +208,32 @@ describe("Actions Functions", () => {
         const after = (await sdk.trigger("mem::action-get", {
           actionId: result.action.id,
         })) as { action: Action };
-        expect(after.action.status).toBe("pending");
+        expect(after.action.status).toBe(afterDone);
       },
     );
+
+    it("blocks when a requirement is done but a gate is not", async () => {
+      const finished = (await sdk.trigger("mem::action-create", {
+        title: "Finished dependency",
+      })) as { action: Action };
+      const gate = (await sdk.trigger("mem::action-create", {
+        title: "Open gate",
+      })) as { action: Action };
+      await sdk.trigger("mem::action-update", {
+        actionId: finished.action.id,
+        status: "done",
+      });
+
+      const result = (await sdk.trigger("mem::action-create", {
+        title: "Follow-up",
+        edges: [
+          { type: "requires", targetActionId: finished.action.id },
+          { type: "gated_by", targetActionId: gate.action.id },
+        ],
+      })) as { action: Action };
+
+      expect(result.action.status).toBe("blocked");
+    });
 
     it("does not strand an action whose requirement completes during creation", async () => {
       const target = (await sdk.trigger("mem::action-create", {
