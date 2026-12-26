@@ -733,4 +733,80 @@ describe("explicit graph index migration", () => {
     expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
     expect(await getGraphIndexStatus(kv)).toMatchObject({ status: "ready", nodes: 1 });
   });
+
+  it("backfills and drains leaked manifests from previously completed ready jobs without repeating deletes", async () => {
+    const { controller, kv, rows, calls } = setup();
+    rows.set(KV.graphNodes, new Map([["a", node("a")]]));
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+
+    const readyJob = rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
+    delete readyJob.manifestsCleaned;
+    delete readyJob.cleanupManifests;
+    const legacyManifestKey = graphIndexManifestKey(readyJob.jobId, "nodes", 0);
+    rows.get(KV.graphIndexManifest)!.set(legacyManifestKey, { schema: 1, jobId: readyJob.jobId, phase: "nodes", page: 0, ids: ["a"], checksum: hexDigest("legacy") });
+
+    calls.length = 0;
+    const restarted = new GraphIndexMigrationController(kv);
+    await restarted.resumeOnBoot();
+    expect(rows.get(KV.graphIndexManifest)?.has(legacyManifestKey)).toBe(false);
+    expect((rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).manifestsCleaned).toBe(true);
+
+    calls.length = 0;
+    await restarted.resumeOnBoot();
+    await restarted.start();
+    expect(calls.some((call) => call.fn === "state::delete" || call.fn === "state::set")).toBe(false);
+  });
+
+  it("serializes boot manifest cleanup acknowledgment without rolling back live discovery progress", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    for (let i = 0; i < 130; i++) {
+      rows.set(KV.graphNodes, (rows.get(KV.graphNodes) ?? new Map()).set(`n-${i}`, node(`n-${i}`)));
+    }
+    const oldJobId = randomUUID();
+    const oldManifestKey = graphIndexManifestKey(oldJobId, "nodes", 0);
+    rows.set(KV.graphIndexManifest, (rows.get(KV.graphIndexManifest) ?? new Map()).set(oldManifestKey, { schema: 1, jobId: oldJobId, phase: "nodes", page: 0, ids: ["old"], checksum: hexDigest("old") }));
+
+    intercept((fn, payload) => {
+      if ((fn === "state::list" || fn === "state::list_keys") && payload.scope === KV.graphEdges) throw new Error("interrupt discovery");
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+
+    const paused = rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
+    rows.get(KV.graphIndexMigration)!.set(GRAPH_INDEX_MIGRATION_KEY, {
+      ...paused,
+      cleanupManifests: [
+        { jobId: oldJobId, pages: { nodes: 1, edges: 0, history: 0 } },
+        ...(paused.cleanupManifests ?? []),
+      ],
+    });
+
+    const bootDeleting = deferred();
+    const releaseBootDelete = deferred();
+    let pausedBootDelete = false;
+    intercept(async (fn, payload) => {
+      if (fn === "state::delete" && payload.scope === KV.graphIndexManifest && payload.key === oldManifestKey && !pausedBootDelete) {
+        pausedBootDelete = true;
+        bootDeleting.resolve();
+        await releaseBootDelete.promise;
+      }
+      if (fn === "state::set" && payload.scope === KV.graphIndexManifest) {
+        releaseBootDelete.resolve();
+      }
+    });
+
+    const bootController = new GraphIndexMigrationController(kv);
+    const bootPromise = bootController.resumeOnBoot();
+    await bootDeleting.promise;
+
+    await controller.start({ resume: true, allowLegacyScan: true });
+    await controller.waitForIdle();
+    releaseBootDelete.resolve();
+    await bootPromise;
+
+    const finalJob = rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
+    expect(finalJob.state).toBe("ready");
+    expect(finalJob.processed).toBe(130);
+    expect(finalJob.cleanupManifests).toBeUndefined();
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+  });
 });
