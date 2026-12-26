@@ -12,6 +12,8 @@ import {
   persistGraphDelta,
   registerGraphFunction,
 } from "../src/functions/graph.js";
+import { parseGraphifyGraph } from "../src/functions/graph-import.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
 import type {
   CompressedObservation,
@@ -65,6 +67,78 @@ describe("Graph delta hygiene (#2092)", () => {
   });
 
   describe("nameIndexKey normalization & backward-compatible lookup", () => {
+    const library = (id: string, name: string): GraphNode => ({
+      id, type: "library", name, properties: {}, sourceObservationIds: [id], createdAt: baseObs.timestamp,
+    });
+
+    it.each([["src/Foo.ts", "src/foo.ts"], ["Build", "build"], ["src/A-B.ts", "src/A\u2011B.ts"]])(
+      "preserves separate Graphify IDs and links for %s and %s", async (a, b) => {
+        const { kv } = createGraphIndexState();
+        await initializeGraphIndex(kv, { status: "ready" });
+        const { nodes, edges } = parseGraphifyGraph(JSON.stringify({
+          nodes: [a, b].map((label, id) => ({ id: String(id), label, file_type: "code" })),
+          links: [{ source: "0", target: "1", relation: "imports" }],
+        }));
+        expect(await persistGraphDelta(kv, nodes, edges)).toEqual({ newNodeCount: 2, newEdgeCount: 1 });
+        expect(await kv.list(KV.graphEdges)).toMatchObject([{ sourceNodeId: nodes[0].id, targetNodeId: nodes[1].id }]);
+        expect(await persistGraphDelta(kv, nodes, edges)).toEqual({ newNodeCount: 0, newEdgeCount: 0 });
+      },
+    );
+
+    it("retains case-sensitive paths when extracting the same observation", () => {
+      const { nodes, edges } = extractGraphHeuristics([{ ...baseObs, files: ["Foo.ts", "foo.ts"] }]);
+      expect(nodes.map(n => n.name)).toEqual(["Foo.ts", "foo.ts"]);
+      expect(edges).toHaveLength(1);
+    });
+
+    it("finds the differently cased legacy owner through the ready index without listing a scope", async () => {
+      const { kv, calls } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      await kv.set(KV.graphNodes, "first", library("first", "Flutter"));
+      await kv.set(KV.graphNameIndex, "library|Flutter", "first");
+      calls.length = 0;
+      expect(await persistGraphDelta(kv, [library("next", "flutter")], [])).toMatchObject({ newNodeCount: 0 });
+      expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("first");
+      expect(await kv.get(KV.graphNodes, "first")).toMatchObject({ sourceObservationIds: ["first", "next"] });
+      expect(calls.some(c => c.id === "state::list" || c.id === "state::list_keys")).toBe(false);
+    });
+
+    it("preserves an exact legacy owner when another row has the folded key", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      for (const owner of [library("first", "Flutter"), library("second", "flutter")]) {
+        await kv.set(KV.graphNodes, owner.id, owner);
+        await kv.set(KV.graphNameIndex, "library|" + owner.name, owner.id);
+      }
+      await persistGraphDelta(kv, [library("next", "Flutter")], []);
+      expect(await kv.get(KV.graphNodes, "first")).toMatchObject({ sourceObservationIds: ["first", "next"] });
+      expect(await kv.get(KV.graphNodes, "second")).toMatchObject({ sourceObservationIds: ["second"] });
+      expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("second");
+    });
+
+    it("removes stale lookup keys when an imported record is renamed", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      await persistGraphRecords(kv, [library("first", "Flutter")], []);
+      expect(await kv.get(KV.graphNameIndex, "library|Flutter")).toBe("first");
+      await persistGraphRecords(kv, [library("first", "Dart")], []);
+      expect(await kv.get(KV.graphNameIndex, "library|Flutter")).toBeNull();
+      expect(await kv.get(KV.graphNameIndex, "library|Dart")).toBe("first");
+      expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBeNull();
+      expect(await kv.get(KV.graphNameIndex, "library|dart")).toBe("first");
+      expect(await persistGraphDelta(kv, [library("next", "Flutter")], [])).toMatchObject({ newNodeCount: 1 });
+      expect(await kv.get(KV.graphNodes, "first")).toMatchObject({ name: "Dart", sourceObservationIds: ["first"] });
+    });
+
+    it("verifies stale index pointers before transferring evidence", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      await kv.set(KV.graphNodes, "other", library("other", "Dart"));
+      await kv.set(KV.graphNameIndex, "library|flutter", "other");
+      expect(await persistGraphDelta(kv, [library("next", "Flutter")], [])).toMatchObject({ newNodeCount: 1 });
+      expect(await kv.get(KV.graphNodes, "other")).toMatchObject({ sourceObservationIds: ["other"] });
+    });
+
     it("deduplicates case, whitespace, NFKC, zero-width, and Unicode hyphen variants in persistGraphDelta", async () => {
       const { kv } = createGraphIndexState();
       await initializeGraphIndex(kv, { status: "ready" });
@@ -386,6 +460,21 @@ describe("Graph delta hygiene (#2092)", () => {
   });
 
   describe("parseGraphXml non-self-closing relationship tags", () => {
+    it("keeps the next link after a spaced closing tag or interrupted link", async () => {
+      const sdk = mockSdk();
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const compress = vi.fn().mockResolvedValue(`<entities>
+        <entity type="file" name="a"/><entity type="file" name="b"/></entities><relationships>
+        <relationship type="uses" source="a" target="b">text</relationship >
+        <relationship type="causes" source="a" target="b">interrupted
+        <relationship type="imports" source="b" target="a"><reasoning>ok</reasoning></relationship>
+        <relationship type="modifies" source="b" target="a"/></relationships>`);
+      registerGraphFunction(sdk as never, kv, { name: "fixture", compress, summarize: vi.fn() });
+      await sdk.trigger("mem::graph-extract", { observations: [baseObs] });
+      expect((await kv.list<GraphEdge>(KV.graphEdges)).map(e => e.type).sort()).toEqual(["imports", "modifies", "uses"]);
+    });
+
     it("parses both self-closing and body-form <relationship> tags", async () => {
       const sdk = mockSdk();
       const { kv } = createGraphIndexState();

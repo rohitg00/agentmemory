@@ -1,4 +1,5 @@
-import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+import { matchingNode, nameIndexKey, readNameOwner } from "../state/graph-ingestion.js";
+import { createGraphIndexReader, getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -175,21 +176,18 @@ function buildSnapshotFromArrays(
 
 const REBUILD_SAFE_NODE_CEILING = 25000;
 
-function normalizeEntityKeyName(name: string): string {
-  return name
-    .normalize("NFKC")
-    .replace(/[\u2010-\u2015\u2212\u00ad]/g, "-")
-    .replace(/[\u200b-\u200d\ufeff]/g, "")
-    .trim()
-    .toLowerCase();
-}
-
-function legacyNameIndexKey(type: string, name: string): string {
-  return `${type}|${name}`;
-}
-
-function nameIndexKey(type: string, name: string): string {
-  return `${type}|${normalizeEntityKeyName(name)}`;
+async function legacyNameOwner(kv: StateKV, node: GraphNode, key: string, resetAt?: string): Promise<GraphNode | null> {
+  if (node.type !== "concept" && node.type !== "library") return null;
+  // Older name keys used the exact spelling. The retrieval index already
+  // groups case variants, so use one bounded posting instead of listing nodes.
+  const reader = await createGraphIndexReader(kv);
+  if (!reader) return null;
+  const page = await reader.posting("name", node.name, { limit: 64 });
+  if (page.cursor || reader.exhausted || !page.ids.length) return null;
+  const candidates = await Promise.all(page.ids.map(id => reader.getNode(id)));
+  if (reader.exhausted || !await reader.finish()) return null;
+  const matches = candidates.filter(n => n && !n.stale && nameIndexKey(n.type, n.name) === key);
+  return matches.length === 1 ? matchingNode(kv, matches[0]!.id, key, resetAt) : null;
 }
 
 function edgeIndexKey(
@@ -375,8 +373,14 @@ function parseGraphXml(
     addEntity(match[1], match[2]);
   }
 
-  const relRegex = /<relationship\b([^>]*?)(?:\/>|>[\s\S]*?<\/relationship>)/g;
+  const relRegex = /<relationship\b([^<>]*?)(\/?>)/g;
+  const bodyEnd = /(?:[^<]|<(?!\/?relationship\b))*<\/relationship\s*>/y;
   while ((match = relRegex.exec(xml)) !== null) {
+    if (match[2] !== "/>") {
+      bodyEnd.lastIndex = relRegex.lastIndex;
+      if (!bodyEnd.test(xml)) continue;
+      relRegex.lastIndex = bodyEnd.lastIndex;
+    }
     const attrs = parseAttrs(match[1]);
     const type = attrs["type"] as GraphEdge["type"] | undefined;
     const sourceName = attrs["source"];
@@ -421,7 +425,7 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const key = `${type}\u0000${normalizeEntityKeyName(trimmed)}`;
+    const key = nameIndexKey(type, trimmed);
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -515,30 +519,12 @@ export async function persistGraphDelta(
 
     for (const node of nodes) {
       const indexKey = nameIndexKey(node.type, node.name);
-      const legacyKey = legacyNameIndexKey(node.type, node.name);
-      let existingId = await kv.get<string>(KV.graphNameIndex, indexKey);
-      let matchedLegacyKey = false;
-      if (!existingId && legacyKey !== indexKey) {
-        existingId = await kv.get<string>(KV.graphNameIndex, legacyKey);
-        if (existingId) matchedLegacyKey = true;
-      }
-
-      let existing: GraphNode | null = null;
-      if (existingId) {
-        existing = await kv.get<GraphNode>(KV.graphNodes, existingId);
-        if (
-          existing &&
-          legacyResetAt &&
-          typeof existing.createdAt === "string" &&
-          existing.createdAt < legacyResetAt
-        ) {
-          existing = null;
-        }
-      }
+      const { owner, row } = await readNameOwner(kv, node, legacyResetAt);
+      const existing = row ?? await legacyNameOwner(kv, node, indexKey, legacyResetAt);
 
       if (existing) {
         idRemap.set(node.id, existing.id);
-        if (matchedLegacyKey) {
+        if (!owner) {
           await kv.set(KV.graphNameIndex, indexKey, existing.id);
         }
         if (addsNothing(existing, node)) continue;

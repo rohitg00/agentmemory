@@ -1,5 +1,5 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { matchingNode, nameIndexKey, persistGraphRecords, readNameOwner } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
 import { pinGraphState } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -201,11 +201,14 @@ export function registerTemporalGraphFunctions(
             const reader = await createGraphIndexReader(kv);
             if (!reader) throw new Error("Graph index unavailable; run agentmemory graph-index migrate --allow-legacy-scan");
             const names = await reader.posting("name", normalizeGraphIndexText(node.name), { limit: 64 });
-            let existing: GraphNode | null = null;
-            for (const id of names.ids) {
-              const candidate = await reader.getNode(id);
-              if (candidate && !candidate.stale && candidate.name === node.name && candidate.type === node.type && (!existing || candidate.id < existing.id)) {
-                existing = await kv.get<GraphNode>(KV.graphNodes, id);
+            const key = nameIndexKey(node.type, node.name);
+            let { row: existing } = await readNameOwner(kv, node);
+            if (!existing) {
+              for (const id of names.ids) {
+                const candidate = await reader.getNode(id);
+                if (candidate && !candidate.stale && nameIndexKey(candidate.type, candidate.name) === key && (!existing || id < existing.id)) {
+                  existing = await matchingNode(kv, id, key) ?? existing;
+                }
               }
             }
             if (names.cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal node reconciliation exceeded the graph read budget or changed revision");
