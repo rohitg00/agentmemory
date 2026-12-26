@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { IIIClient } from "iii-sdk";
-import type { GraphEdge, GraphNode, GraphRetrievalIndexControl } from "../types.js";
+import type { GraphEdge, GraphNode, GraphRetrievalIndexControl, GraphSnapshot } from "../types.js";
 import { getEnvVar } from "../config.js";
 import { safeAudit, stateScopeFilePath } from "../functions/audit.js";
 import { replayDeferredCascades } from "../functions/cascade.js";
@@ -15,6 +15,7 @@ import {
   GRAPH_INDEX_MAX_ID_BYTES,
   GraphIndexError,
   type GraphIndexBuild,
+  createGraphIndexReader,
   finishGraphIndexBuild,
   getGraphIndexStatus,
   initializeGraphIndex,
@@ -225,6 +226,9 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
     }
     if (ready && control.schema !== CURRENT_SCHEMA) {
       result.action = [result.action, "This index uses an older layout that needs several times more disk and memory. agentmemory rebuilds it in the current layout when it starts; run agentmemory graph-index migrate --allow-legacy-scan to start now. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/graph-index-migration.md#index-size-and-memory-use"].filter(Boolean).join(" ");
+    }
+    if (ready && control.schema === CURRENT_SCHEMA && control.incompleteRecords > 0) {
+      result.action += " Run agentmemory graph-index incomplete --json to inspect record IDs and reasons.";
     }
     if (control?.schema === 2 && kv.backend !== "redis") {
       const size = await singleScopeFileBytes(generation);
@@ -458,9 +462,64 @@ export class GraphIndexMigrationController {
   }
 }
 
+async function inspectIncomplete(kv: StateKV, data: { limit?: number; cursor?: string }) {
+  const invalid = { success: false, code: "invalid-request", error: "Expected a limit from 1 to 100 and an optional page cursor." };
+  const changed = { success: false, code: "invalid-state", error: "A stable, ready graph index is required. Check status and restart from the first page." };
+  if (!data || typeof data !== "object" || Array.isArray(data)) return invalid;
+  const { limit = 100, cursor } = data;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) return invalid;
+  const position = typeof cursor === "string" && cursor.length <= 320
+    ? /^(nodes|edges|history):([a-z0-9-]+):([\w-]{1,128}\.\d{1,16})(\.[\w-]{22}\.(?:@[0-9]{1,2}|[\w-]{22}))?$/.exec(cursor) : null;
+  if (cursor !== undefined && !position) return invalid;
+
+  try {
+    return await withoutGraphRecovery(async () => {
+      const state = await pinGraphState(kv);
+      const status = await getGraphIndexMigrationStatus(state);
+      if (status.state === "unavailable") throw new GraphIndexError("Status unavailable");
+      if (!status.ready || status.schema !== CURRENT_SCHEMA) return changed;
+      const reader = await createGraphIndexReader(state, { maxBytes: 8 * 1024 * 1024 });
+      const pending = async () => (await state.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.pendingMutation;
+      if (!reader || reader.status.buildId !== status.buildId || await pending()) return changed;
+      const { buildId, revision, incompleteRecords } = reader.status;
+      const stamp = `${buildId}.${revision}`;
+      const generation = status.generation ?? "legacy";
+      if (position && (position[2] !== generation || position[3] !== stamp)) return changed;
+      let from = position?.[4] ? stamp + position[4] : undefined;
+      let scanned = 0;
+      let nextCursor: string | null = null;
+      const records: Array<{ kind: string; id: string; reasons: string[] }> = [];
+      // Inventory cursors bind the linked-list position to a build and revision.
+      // Keep that binding even when a page ends between two inventories.
+      const start = position ? PHASES.indexOf(position[1] as Phase) : 0;
+      for (const phase of PHASES.slice(start)) {
+        if (!incompleteRecords) break;
+        const prefix = `${phase}:${generation}:`;
+        if (scanned === limit) { nextCursor = prefix + stamp; break; }
+        const kind = KINDS[phase];
+        const page = await reader.posting(phase === "history" ? "historyEdges" : phase, "", { cursor: from, limit: limit - scanned });
+        const reasons = await Promise.all(page.ids.map(id => reader.incompleteReasons(kind, id)));
+        page.ids.forEach((id, i) => {
+          if (reasons[i].length) records.push({ kind, id, reasons: reasons[i] });
+        });
+        scanned += page.ids.length;
+        if (page.cursor) { nextCursor = prefix + page.cursor; break; }
+        from = undefined;
+      }
+      if (reader.exhausted) throw new GraphIndexError("Diagnostic read budget exceeded");
+      if (await pending() || !await reader.finish()) return changed;
+      return { success: true, buildId, revision, incompleteRecords, scanned, records, nextCursor };
+    });
+  } catch (error) {
+    if (error instanceof GraphIndexError && error.message === "Invalid or expired graph posting cursor") return changed;
+    return { success: false, code: "storage-unavailable", error: "Graph diagnostic unavailable. Check the store or retry with a smaller limit." };
+  }
+}
+
 export function registerGraphIndexMigrationFunctions(sdk: IIIClient, kv: StateKV): GraphIndexMigrationController {
   const controller = new GraphIndexMigrationController(kv, () => replayDeferredCascades(sdk, kv));
   sdk.registerFunction("mem::graph-index-status", () => controller.status());
+  sdk.registerFunction("mem::graph-index-incomplete", (data: { limit?: number; cursor?: string }) => inspectIncomplete(kv, data));
   const mutate = (resume: boolean) => async (data: { allowLegacyScan?: unknown }) => {
       try {
         if (!data || typeof data !== "object" || (data.allowLegacyScan !== undefined && typeof data.allowLegacyScan !== "boolean")) {

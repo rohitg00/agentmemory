@@ -21,6 +21,26 @@ describe("graph-index CLI", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it("requests a read-only page using the selected server and cursor", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ records: [], scanned: 2, nextCursor: null })));
+    vi.stubGlobal("fetch", fetch);
+    const log = vi.fn();
+    expect(await runGraphIndexCommand({ base: "https://example.test", secret: "private-profile",
+      args: ["incomplete", "--limit", "2", "--cursor", "a.b.c@5", "--json"], log })).toBe(0);
+    expect(fetch).toHaveBeenCalledWith("https://example.test/agentmemory/graph/index/incomplete?limit=2&cursor=a.b.c%405",
+      expect.objectContaining({ method: "GET", headers: { Authorization: "Bearer private-profile", Accept: "application/json" } }));
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({ records: [], scanned: 2 });
+  });
+
+  it.each([["incomplete", "--limit", "0"], ["incomplete", "--limit", "101"], ["incomplete", "--allow-legacy-scan"],
+    ["resume", "--cursor", "page"], ["status", "--limit", "4"], ["incomplete", "--cursor"]].map(args => ({ args })))(
+    "rejects invalid diagnostic arguments ($args)", async ({ args }) => {
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      expect(await runGraphIndexCommand({ base: "http://localhost", args, log: vi.fn() })).toBe(2);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
   it("forwards only explicit discovery consent and preserves the selected endpoint", async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ state: "discovering", jobId: "job" }), { status: 202 }));
     vi.stubGlobal("fetch", fetch);

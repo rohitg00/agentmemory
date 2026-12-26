@@ -18,6 +18,25 @@ export function registerGraphIndexApi(
       return { status_code: 503, body: { error: "Graph index status is unavailable" } };
     }
   });
+  sdk.registerFunction("api::graph-index-incomplete", async (req: HttpRequest): Promise<Response> => {
+    const denied = checkAuth(req, secret);
+    if (denied) return denied;
+    const { limit, cursor } = req.query_params ?? {};
+    if ((limit !== undefined && (typeof limit !== "string" || !/^(?:[1-9]\d?|100)$/.test(limit))) ||
+        (cursor !== undefined && (typeof cursor !== "string" || !cursor || cursor.length > 320))) {
+      return { status_code: 400, body: { error: "Invalid page cursor or limit. Use a limit from 1 to 100." } };
+    }
+    try {
+      const result = await sdk.trigger<unknown, { success: boolean; code?: string }>({
+        function_id: "mem::graph-index-incomplete",
+        payload: { ...(limit !== undefined ? { limit: Number(limit) } : {}), ...(cursor !== undefined ? { cursor } : {}) },
+      });
+      const status = result.success ? 200 : result.code === "invalid-request" ? 400 : result.code === "invalid-state" ? 409 : 503;
+      return { status_code: status, headers: { "Cache-Control": "no-store" }, body: result };
+    } catch {
+      return { status_code: 503, body: { error: "Graph diagnostic unavailable" } };
+    }
+  });
   const mutate = (command: "migrate" | "resume") => async (req: HttpRequest<Record<string, unknown>>): Promise<Response> => {
       const denied = checkAuth(req, secret);
       if (denied) return denied;

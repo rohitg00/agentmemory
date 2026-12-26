@@ -130,7 +130,7 @@
   </g>
   <text x="49" y="295" class="compact mono" font-size="30" font-weight="600" text-anchor="start">Server :3111</text>
   <text x="49" y="278" class="wide copy" font-size="19" font-weight="400" text-anchor="start">54 registered MCP tools</text>
-  <text x="49" y="306" class="wide copy" font-size="19" font-weight="400" text-anchor="start">149 REST endpoints</text>
+  <text x="49" y="306" class="wide copy" font-size="19" font-weight="400" text-anchor="start">150 REST endpoints</text>
   <path d="M315 268H645m-8-6 8 6-8 6" class="link"/>
   <circle cx="315" cy="268" r="4" class="signal"/>
 

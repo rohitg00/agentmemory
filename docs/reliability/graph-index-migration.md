@@ -38,6 +38,29 @@ Progress and recovery journals use the configured state backend. An acknowledged
 
 Oversized source fields remain in canonical storage. Bounded projections record partial coverage when they cannot represent a field fully, and status exposes the affected record count. A ready index with partial coverage does not claim every graph fact is searchable. Search budgets and pagination can also truncate a request; callers should check its graph diagnostics.
 
+## Find incomplete records
+
+When a ready schema 5 index reports partial coverage, inspect it without rebuilding or changing the graph.
+
+```sh
+agentmemory graph-index incomplete --limit 100 --json
+agentmemory graph-index incomplete --cursor "$nextCursor" --json
+```
+
+The authenticated HTTP equivalent is `GET /agentmemory/graph/index/incomplete` with optional `limit` and `cursor` query parameters. The limit bounds the number of inventory entries examined per page (1 to 100, default 100). Follow `nextCursor` until it is null, including after an empty page. The cursor belongs to one graph generation, build and revision. A changed index or pending recovery returns HTTP 409. Wait for writes to finish and start over. If the read budget is exhausted, retry with a smaller limit.
+
+Each result gives the record kind (`node`, `edge` or `history`), ID and reason codes. The command skips full scope listings and reads canonical values only for affected entries. It omits names, properties, aliases, context and source IDs from the response. Treat the record IDs themselves as private. Compare the number of results across all pages with `incompleteRecords`. A malformed record with no index projection can contribute to that count without joining an inventory. If the counts differ, check the original export before attempting repairs.
+
+| Reason | What to inspect |
+| --- | --- |
+| `source-count`, `source-id` | More than 128 distinct sources, more than 512 input entries, or missing or invalid IDs. Check for duplicates first. Trimming provenance permanently removes older references. |
+| `name`, `aliases`, `properties` | A missing or oversized name, over 16 aliases, long values, over 32 properties, long keys or unsupported property types. Shorten descriptive values at the source if appropriate. |
+| `context`, `metadata`, `weight` | Unsupported context fields, long text or invalid metadata. Check the importer and original edge. |
+| `record-bytes`, `postings` | The projected record or its search terms exceeded the index budget. Reduce unnecessary text or aliases. |
+| `canonical-mismatch`, `invalid-record`, `endpoint` | The current canonical value is absent, inconsistent or invalid. Check for concurrent edits and verify the source data. |
+
+Partial coverage can be acceptable. Keep a backup before changing data. Rebuilding unchanged records cannot remove a size limit. Source compaction cannot repair a long name, oversized property or missing endpoint.
+
 ## Graph overview and pagination
 
 `POST /agentmemory/graph/query` with `{"limit":500}` returns a preview. When the current snapshot has a complete ranking that agrees with the active index, `fromSnapshot: true` identifies the most connected nodes. Without a usable ranking, the default query uses inventory order. The viewer requests `overview: true` for a standalone preview, allowing a bounded sample of connected endpoints when the ranking is unavailable.
