@@ -68,6 +68,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         : ALL_CATEGORIES;
 
       const checks: DiagnosticCheck[] = [];
+      let hasStoreData = false;
       const now = Date.now();
 
       if (categories.includes("actions")) {
@@ -306,6 +307,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("sessions")) {
         const sessions = await kv.list<Session>(KV.sessions);
+        hasStoreData ||= sessions.length > 0;
         let sessionIssues = 0;
 
         for (const session of sessions) {
@@ -337,6 +339,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("memories")) {
         const memories = await collectAll<Memory>(kv, KV.memories);
+        hasStoreData ||= memories.length > 0;
         const memoryIds = new Set(memories.map((m) => m.id));
         const supersededBy = new Map<string, string>();
         let memoryIssues = 0;
@@ -467,6 +470,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("summaries")) {
         const summaries = await kv.list<SessionSummary>(KV.summaries);
+        hasStoreData ||= summaries.length > 0;
         let summaryIssues = 0;
         for (const s of summaries) {
           // typeof guard before .trim() — a corrupted row with title=null
@@ -667,6 +671,16 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                 fixable: false,
               },
         );
+      }
+
+      if (categories === ALL_CATEGORIES && !hasStoreData) {
+        checks.push({
+          name: "store-empty",
+          category: "store",
+          status: "warn",
+          message: "No memories, sessions, or summaries were found. These checks cannot verify persisted data.",
+          fixable: false,
+        });
       }
 
       const summary = {
