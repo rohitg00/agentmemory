@@ -55,7 +55,7 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
-import { normalizeAgentId, safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
+import { agentIdFilter, normalizeAgentId, safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -844,7 +844,7 @@ export function registerApiTriggers(
       const project = asNonEmptyString(body.project);
       const cwd = asNonEmptyString(body.cwd);
       const timestamp = asNonEmptyString(body.timestamp);
-      const agentId = normalizeAgentId(asNonEmptyString(body.agentId));
+      const agentId = typeof body.agentId === "string" ? normalizeAgentId(body.agentId) : undefined;
       if (!hookType || !rawSessionId || !project || !cwd || !timestamp) {
         return {
           status_code: 400,
@@ -993,10 +993,7 @@ export function registerApiTriggers(
           ? (req as { query_params: Record<string, string> })
               .query_params["agentId"]
           : undefined;
-      const bodyAgentId =
-        typeof body.agentId === "string" && body.agentId.trim().length > 0
-          ? (body.agentId as string).trim()
-          : undefined;
+      const bodyAgentId = typeof body.agentId === "string" ? agentIdFilter(body.agentId) : undefined;
       const payload: {
         sessionId: string;
         project: string;
@@ -1083,10 +1080,7 @@ export function registerApiTriggers(
           invalidEvidenceBudget(body.token_budget as number | undefined)) {
         return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
       }
-      const bodyAgentId =
-        typeof body.agentId === "string" && body.agentId.trim().length > 0
-          ? (body.agentId as string).trim()
-          : undefined;
+      const bodyAgentId = typeof body.agentId === "string" ? agentIdFilter(body.agentId) : undefined;
       const payload = {
         query: body.query.trim(),
         limit: body.limit as number | undefined,
@@ -1354,7 +1348,7 @@ export function registerApiTriggers(
       const sessionId = safeSessionId(rawSessionId);
       const rawProject = asNonEmptyString(body?.project);
       const project = rawProject ? toWellFormedUtf16(rawProject) : undefined;
-      const agentId = asNonEmptyString(body?.agentId) ?? undefined;
+      const agentId = typeof body?.agentId === "string" ? normalizeAgentId(body.agentId) : undefined;
       const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
         const session = await kv.get<Session>(KV.sessions, sessionId);
         if (!session || session.id !== sessionId) return "not_found" as const;
@@ -1593,17 +1587,11 @@ export function registerApiTriggers(
           typeof session.id === "string" &&
           session.id.length > 0,
       );
-      const normalizedAgentId =
-        typeof req.query_params?.["agentId"] === "string"
-          ? req.query_params["agentId"].trim()
-          : undefined;
+      const normalizedAgentId = agentIdFilter(req.query_params?.["agentId"]);
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
         normalizedAgentId && !wildcardAgent ? normalizedAgentId : undefined;
-      const callerAgentId =
-        typeof req.query_params?.["callerAgentId"] === "string"
-          ? normalizeAgentId(req.query_params["callerAgentId"])
-          : undefined;
+      const callerAgentId = normalizeAgentId(req.query_params?.["callerAgentId"]);
       const filterAgentId = wildcardAgent
         ? undefined
         : explicitAgentId ??
@@ -1700,10 +1688,7 @@ export function registerApiTriggers(
       const observations = await kv.list<CompressedObservation>(
         KV.observations(sessionId),
       );
-      const normalizedAgentId =
-        typeof req.query_params?.["agentId"] === "string"
-          ? req.query_params["agentId"].trim()
-          : undefined;
+      const normalizedAgentId = agentIdFilter(req.query_params?.["agentId"]);
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
         normalizedAgentId && !wildcardAgent ? normalizedAgentId : undefined;
@@ -1893,10 +1878,10 @@ export function registerApiTriggers(
           ...normalizeRememberFields(req.body),
           ...(req.body.project !== undefined && { project: req.body.project }),
           ...(typeof req.body.agentId === "string" && req.body.agentId.trim()
-            ? { agentId: req.body.agentId.trim() }
+            ? { agentId: agentIdFilter(req.body.agentId) }
             : {}),
           ...(typeof req.body.callerAgentId === "string" && req.body.callerAgentId.trim()
-            ? { callerAgentId: req.body.callerAgentId.trim() }
+            ? { callerAgentId: agentIdFilter(req.body.callerAgentId) }
             : {}),
         },
       });
@@ -2942,10 +2927,7 @@ export function registerApiTriggers(
       // does not restrict the list endpoint. Pass agentId=* to opt out
       // of the env scope entirely. includeOrphans=true surfaces
       // pre-AGENT_ID memories whose agentId is undefined.
-      const normalizedAgentId =
-        typeof req.query_params?.["agentId"] === "string"
-          ? req.query_params["agentId"].trim()
-          : undefined;
+      const normalizedAgentId = agentIdFilter(req.query_params?.["agentId"]);
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
         normalizedAgentId && !wildcardAgent ? normalizedAgentId : undefined;

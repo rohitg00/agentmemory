@@ -131,11 +131,17 @@ function toWellFormedUtf16(text) {
 	if (!hasLoneSurrogate(text)) return text;
 	return text.replace(LONE_SURROGATE_RE, "�");
 }
-function normalizeAgentId(raw) {
+const AGENT_ID_LIMIT = 128;
+function agentIdFilter(raw) {
 	if (typeof raw !== "string") return void 0;
-	const trimmed = raw.trim();
-	if (!trimmed) return void 0;
-	return sliceUtf16Safe(toWellFormedUtf16(trimmed), 128).trim() || void 0;
+	const id = raw.length === AGENT_ID_LIMIT && raw === raw.trimStart() ? raw : raw.trim();
+	return id ? toWellFormedUtf16(id) : void 0;
+}
+function normalizeAgentId(raw) {
+	const id = agentIdFilter(raw);
+	if (!id || id.length <= AGENT_ID_LIMIT) return id;
+	const bounded = sliceUtf16Safe(id, AGENT_ID_LIMIT);
+	return bounded.length === AGENT_ID_LIMIT ? bounded : bounded.trimEnd() || void 0;
 }
 function sliceUtf16Safe(text, maxUnits) {
 	if (maxUnits <= 0) return "";

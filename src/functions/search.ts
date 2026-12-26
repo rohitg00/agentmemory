@@ -15,7 +15,7 @@ import { buildRecallResponse, MAX_RECALL_LIMIT, type RecallFormat } from "./reca
 import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "./recall-evidence.js";
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
-import { normalizeAgentId } from "../utils/utf16.js";
+import { agentIdFilter, normalizeAgentId } from "../utils/utf16.js";
 import { withoutObservationSource } from "./observation-source.js";
 import { withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
@@ -1068,10 +1068,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       const projectFilter = typeof data.project === 'string' && data.project.trim().length > 0 ? data.project.trim() : undefined
       const cwdFilter = typeof data.cwd === 'string' && data.cwd.trim().length > 0 ? data.cwd.trim() : undefined
       const isolated = isAgentScopeIsolated();
-      const explicitAgentId =
-        typeof data.agentId === "string" && data.agentId.trim().length > 0
-          ? data.agentId.trim()
-          : undefined;
+      const explicitAgentId = agentIdFilter(data.agentId);
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
       const callerAgentId = !isolated ? normalizeAgentId(data.callerAgentId) : undefined;

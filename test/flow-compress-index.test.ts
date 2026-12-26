@@ -79,6 +79,16 @@ describe("mem::flow-compress", () => {
     expect(f.memories()[0]).toMatchObject({ id, title: "Quasar deploy pipeline", agentId: "agent-x", project: "proj-a", isLatest: true });
   });
 
+  it("keeps workflow memories in the same agent scope as session writes", async () => {
+    const f = flowCompress([action("act_1")]);
+    const prefix = "a".repeat(127);
+    for (const agentId of [prefix + "\u{1f916}", prefix + " suffix", prefix + " "]) {
+      await f.call({ actionIds: ["act_1"], agentId });
+    }
+    const current = f.memories().filter((m) => m.isLatest);
+    expect(current.map((m) => m.agentId).sort()).toEqual([prefix, prefix + " "]);
+  });
+
   it("stores nothing when the reply has no summary sections", async () => {
     const f = flowCompress([action("act_1")], "Sorry, I cannot help with that.");
     expect(await f.call({ actionIds: ["act_1"] })).toMatchObject({ success: false, error: "summary could not be parsed" });

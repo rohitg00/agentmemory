@@ -1,3 +1,4 @@
+import { agentIdFilter } from "../utils/utf16.js";
 import { decodeCursor } from "../state/list-query.js";
 
 export function parseSessionArguments(args: Record<string, unknown>): Record<string, string> {
@@ -7,12 +8,12 @@ export function parseSessionArguments(args: Record<string, unknown>): Record<str
   }
   const query: Record<string, string> = { limit: String(Math.min(limit, 100)) };
   for (const field of ["project", "agentId", "cursor"] as const) {
-    if (args[field] === undefined) continue;
-    if (field === "cursor" && typeof args[field] === "string" && !args[field].trim()) continue;
-    if (typeof args[field] !== "string" || !args[field].trim()) {
-      throw new Error(`${field} must be a non-empty string`);
-    }
-    query[field] = args[field].trim();
+    const raw = args[field];
+    if (raw === undefined) continue;
+    const value = field === "agentId" ? agentIdFilter(raw) : typeof raw === "string" ? raw.trim() : undefined;
+    if (field === "cursor" && value === "") continue;
+    if (!value) throw new Error(`${field} must be a non-empty string`);
+    query[field] = value;
   }
   if (query.cursor) {
     const position = decodeCursor(query.cursor);

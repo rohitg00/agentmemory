@@ -5,6 +5,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import { sharesMemoryScope, supersededAt } from "../state/memory-utils.js";
 import type { Action, ActionEdge, Memory, RoutineRun, MemoryProvider } from "../types.js";
 import { getAgentId } from "../config.js";
+import { normalizeAgentId } from "../utils/utf16.js";
 import { logger } from "../logger.js";
 import { safeAudit } from "./audit.js";
 import { indexMemory, unindexMemory } from "./search.js";
@@ -13,8 +14,8 @@ import { lastAnswerText } from "../prompts/xml.js";
 
 type FlowMemory = Memory & { metadata?: { flowCompressed?: boolean; actionCount?: number; actionIds?: string[] } };
 
-function trimmed(value: unknown, max = 512): string | undefined {
-  return typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined;
+function trimmedProject(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 512) : undefined;
 }
 
 function flowKey(ids: string[]): string {
@@ -52,8 +53,8 @@ export function registerFlowCompressFunction(
       ) {
         return { success: false, error: "actionIds must be an array of strings" };
       }
-      const requestedProject = trimmed(data.project);
-      const agentId = trimmed(data.agentId, 128) ?? getAgentId();
+      const requestedProject = trimmedProject(data.project);
+      const agentId = normalizeAgentId(data.agentId) ?? getAgentId();
       data = { ...data, project: requestedProject };
       let actionsToCompress: Action[] = [];
 

@@ -28,12 +28,21 @@ export function safeSessionId(sessionId: string): string {
   return `sess_utf16_${hash.slice(0, 16)}`;
 }
 
-export function normalizeAgentId(raw: unknown): string | undefined {
+const AGENT_ID_LIMIT = 128;
+
+// Earlier writers trimmed before slicing. At exactly 128 units a trailing
+// space may be part of a stored key. Explicit filters also accept longer imports.
+export function agentIdFilter(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const normalized = sliceUtf16Safe(toWellFormedUtf16(trimmed), 128).trim();
-  return normalized || undefined;
+  const id = raw.length === AGENT_ID_LIMIT && raw === raw.trimStart() ? raw : raw.trim();
+  return id ? toWellFormedUtf16(id) : undefined;
+}
+
+export function normalizeAgentId(raw: unknown): string | undefined {
+  const id = agentIdFilter(raw);
+  if (!id || id.length <= AGENT_ID_LIMIT) return id;
+  const bounded = sliceUtf16Safe(id, AGENT_ID_LIMIT);
+  return bounded.length === AGENT_ID_LIMIT ? bounded : bounded.trimEnd() || undefined;
 }
 
 export function sanitizeUtf16Deep<T>(value: T): T {

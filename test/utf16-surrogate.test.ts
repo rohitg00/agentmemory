@@ -156,6 +156,15 @@ describe("utf16 helpers", () => {
     expect(sanitized[`\uFFFD\uFFFD_${collidingCount + 2}`]).toBe(collidingCount - 1);
   });
 
+  it.each([" ", "\t", "\u3000"])("keeps the previous 128-unit key ending in %j separate from its shorter prefix", space => {
+    const short = "x".repeat(127);
+    const stored = short + space;
+    expect(normalizeAgentId(" " + stored + "suffix ")).toBe(stored);
+    expect(normalizeAgentId(stored)).toBe(stored);
+    expect(normalizeAgentId(short)).toBe(short);
+    expect(normalizeAgentId("x ".padStart(128))).toBe("x");
+  });
+
   it("normalizes agent IDs consistently at the 128-unit boundary", () => {
     expect(normalizeAgentId("a".repeat(127) + "🤖")).toBe("a".repeat(127));
     const spaced = normalizeAgentId("a".repeat(126) + " 🤖");
@@ -677,6 +686,22 @@ describe("replay, observe, and timeline surrogate safety", () => {
 
     expect(byCaller.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
     expect(byExplicit.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
+
+    const legacy = expectedAgentId + " ";
+    const longer = legacy + "suffix";
+    const id = "legacy-boundary-with-space";
+    await kv.set(KV.sessions, id, { ...startResponse.body.session, id, agentId: legacy });
+    for (const query_params of [{ callerAgentId: longer }, { callerAgentId: legacy }, { agentId: legacy }]) {
+      const result = await listHandler({ query_params }) as { body: { sessions: Session[] } };
+      expect(result.body.sessions.map(s => s.id)).toEqual([id]);
+    }
+    const resumed = await startHandler({ body: { sessionId: id, agentId: longer, project: "proj", cwd: "/tmp/proj" } }) as {
+      status_code: number; body: { session: Session };
+    };
+    expect(resumed.status_code).toBe(200);
+    expect(resumed.body.session.agentId).toBe(legacy);
+    const shortOnly = await listHandler({ query_params: { agentId: expectedAgentId } }) as { body: { sessions: Session[] } };
+    expect(shortOnly.body.sessions.map(s => s.id)).toEqual(["sess-agent-boundary"]);
 
     const restoredAgentId = "b".repeat(129);
     await kv.set(KV.sessions, "sess-restored-long-agent", {
