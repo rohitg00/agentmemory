@@ -8,6 +8,7 @@ vi.mock("../src/logger.js", () => ({
 vi.mock("../src/config.js", () => ({
   getAgentId: vi.fn(() => undefined),
   isConsolidationEnabled: vi.fn(() => true),
+  isGraphAutoExtractEnabled: vi.fn(() => true),
   isGraphExtractionEnabled: vi.fn(() => false),
   getConsolidationCooldownMs: vi.fn(() => 300000),
   detectLlmProviderKind: vi.fn(() => "noop"),

@@ -604,6 +604,10 @@ export function loadSnapshotConfig(): {
   };
 }
 
+export function isGraphAutoExtractEnabled(): boolean {
+  return getMergedEnv()["AGENTMEMORY_GRAPH_AUTO_EXTRACT"] !== "false";
+}
+
 export function isGraphExtractionEnabled(): boolean {
   return getMergedEnv()["GRAPH_EXTRACTION_ENABLED"] === "true";
 }

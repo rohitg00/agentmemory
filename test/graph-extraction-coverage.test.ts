@@ -185,6 +185,32 @@ describe("mem::graph-extract", () => {
 });
 
 describe("a session that stops after every turn", () => {
+  it.each(["true", "false"])("defers graph writes until a manual build with LLM extraction %s", async (llm) => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "false");
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", llm);
+    const { kv, sdk, call, add, prompts, triggered, handlers } = await setup();
+    registerEventTriggers(sdk as never, kv);
+    handlers.set("mem::summarize", async () => ({ success: true }));
+    await add("s1", [observation("a", { files: ["a.ts", "b.ts"] })]);
+    for (const skipConsolidation of [false, true]) {
+      await call("event::session::stopped", { sessionId: "s1", skipConsolidation });
+    }
+    expect(triggered.filter(({ id }) => id === "mem::summarize")).toHaveLength(2);
+    expect(triggered.some(({ id }) => id === "mem::graph-extract")).toBe(false);
+    expect(prompts()).toHaveLength(0);
+    expect(await kv.get(KV.graphCoverage, "s1")).toBeNull();
+    expect(await kv.list(KV.graphNodes)).toEqual([]);
+    expect(await kv.list(KV.graphEdges)).toEqual([]);
+
+    expect(await call("mem::graph-build")).toMatchObject({ success: true });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).map((n) => n.name)).toEqual(expect.arrayContaining(["a.ts", "b.ts"]));
+    expect(await kv.list(KV.graphEdges)).toHaveLength(1);
+    expect(prompts()).toHaveLength(llm === "true" ? 1 : 0);
+    expect(await call("mem::graph-build")).toMatchObject({ success: true, batches: 0 });
+    expect(await call("mem::graph-extract", { observations: [observation("manual")] })).toMatchObject({ success: true });
+    expect((await kv.list<GraphNode>(KV.graphNodes)).some((n) => n.name === "src/manual.ts")).toBe(true);
+  });
+
   it("sends only the session id, and each observation reaches the model once", async () => {
     const { kv, sdk, call, add, prompts, triggered, handlers } = await setup();
     registerEventTriggers(sdk as never, kv);
