@@ -147,6 +147,71 @@ it.each(["bounded", "all"])("R9 advertises a closure once without changing metad
   }
 });
 
+it.each(["bounded", "all"])("R10-1 receives later evidence without displacing local sources (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [], [live]);
+  await persistGraphRecords(kv, [], [closure, successor]);
+  const initial = await meshGraphDelta(kv, since, true, true);
+  await persistGraphRecords(kv, [], [{ ...closure, sourceObservationIds: ["shared", "later"] }]);
+  const later = await meshGraphDelta(kv, since, true, true);
+  for (const count of [1, 32]) {
+    const peer = createGraphIndexState().kv;
+    const previous = count === 1 ? ["peer-only"] : ["shared", ...ids(30), "peer-only"];
+    const updatedAt = "2026-03-10";
+    await persistGraphRecords(peer, [], [{ ...live, updatedAt, sourceObservationIds: previous }]);
+    await persistGraphRecords(peer, [], initial.graphEdges, { mode: "lww" });
+    const before = await peer.get<GraphEdge>(KV.graphEdges, live.id);
+    expect(before?.isLatest).toBe(false);
+    const receive = () => persistGraphRecords(peer, [], later.graphEdges, { mode: "lww" });
+    await receive();
+    const row = (await peer.get<GraphEdge>(KV.graphEdges, live.id))!;
+    expect(row).toMatchObject({ isLatest: false, updatedAt });
+    const sources = (await expandSources(peer, row)).sourceObservationIds;
+    expect(sources).toEqual(expect.arrayContaining(previous));
+    if (mode === "bounded" && count === 32) expect(row).toEqual(before);
+    else expect(sources).toContain("later");
+    expect(await receive()).toMatchObject({ edgesSkipped: 2 });
+  }
+});
+
+it.each(["bounded", "all"])("R10-2 keeps closures through open replay and newer reinforcement (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  for (const strategy of ["merge", "lww"] as const) {
+    const { kv } = createGraphIndexState();
+    const peer = createGraphIndexState().kv;
+    for (const store of [kv, peer]) await persistGraphRecords(store, [], [live]);
+    await persistGraphRecords(kv, [], [{ ...closure, sourceObservationIds: ["stored"] }, successor]);
+    const open = strategy === "merge" ? live : {
+      ...live, updatedAt: "2026-03-11", weight: 7, sourceObservationIds: ids(32),
+    };
+    await persistGraphRecords(kv, [], [open], { mode: strategy });
+    const delta = await meshGraphDelta(kv, since, true, true);
+    await persistGraphRecords(peer, [], delta.graphEdges, { mode: "lww" });
+    for (const store of [kv, peer]) {
+      const row = (await store.get<GraphEdge>(KV.graphEdges, live.id))!;
+      expect.soft(row).toMatchObject({
+        isLatest: false, tvalidEnd: closure.tvalidEnd, supersededBy: successor.id,
+        updatedAt: open.updatedAt, weight: open.weight,
+      });
+      expect.soft((await expandSources(store, row)).sourceObservationIds).toContain("stored");
+      expect.soft(await store.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 1 } });
+    }
+  }
+});
+
+it.each(["bounded", "all"])("R10-3 includes global successor endpoints only when nodes are requested (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "global");
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, ["n", "m", "x", "unrelated"].map(id => node(0, id)), [live]);
+  await persistGraphRecords(kv, [], [closure, { ...successor, targetNodeId: "x" }]);
+  const delta = await meshGraphDelta(kv, since, true, true);
+  expect(delta.graphEdges.map(e => e.id).sort()).toEqual(["e1", "e2"]);
+  expect(delta.graphNodes.map(n => n.id).sort()).toEqual(["n", "x"]);
+  expect((await meshGraphDelta(kv, since, false, true)).graphNodes).toEqual([]);
+});
+
 async function legacySinglePage() {
   all();
   const { kv, intercept } = createGraphIndexState();

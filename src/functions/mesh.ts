@@ -280,6 +280,10 @@ export function registerMeshFunction(
 
           if (direction === "pull" || direction === "both") {
             try {
+              // A project-filtered peer does not share graph collections.
+              const pullScopes = peer.syncFilter?.project
+                ? scopes.filter(scope => scope !== "graph:nodes" && scope !== "graph:edges")
+                : scopes;
               let cursor: string | undefined;
               let pulled = 0;
               let failed = false;
@@ -301,7 +305,7 @@ export function registerMeshFunction(
                   break;
                 }
                 const pullData = (await response.json()) as MeshSyncPayload & { nextCursor?: string };
-                pulled += await applySyncData(kv, pullData, scopes);
+                pulled += await applySyncData(kv, pullData, pullScopes);
                 pages++;
                 const next = typeof pullData.nextCursor === "string" ? pullData.nextCursor : undefined;
                 if (next && next === cursor) {

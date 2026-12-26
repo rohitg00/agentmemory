@@ -12,6 +12,8 @@ vi.mock("node:dns/promises", () => ({
   },
 }));
 
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { collectGraphRows } from "../src/state/graph-project.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { KV } from "../src/state/schema.js";
 import type {
@@ -315,6 +317,37 @@ describe("Mesh Functions", () => {
       expect(peer!.lastSyncAt).toBe("2026-01-01T00:00:00.000Z");
 
       vi.unstubAllGlobals();
+    });
+
+    it.each(["bounded", "all"])("R10-4 ignores out-of-project graph rows on filtered pulls (%s)", async mode => {
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+      try {
+        const { kv: state } = createGraphIndexState();
+        const client = mockSdk();
+        registerMeshFunction(client as never, state, "mesh-secret");
+        const { peer } = await client.trigger("mem::mesh-register", {
+          url: "https://peer-scoped.example.com", name: "filtered", syncFilter: { project: "p" },
+        }) as { peer: MeshPeer };
+        const common = { project: "other", createdAt: "2026-01-01", sourceObservationIds: [] };
+        const payload = {
+          graphScope: "project",
+          graphNodes: ["n", "x"].map(id => ({ ...common, id, name: id, type: "file", properties: {} })),
+          graphEdges: [{ ...common, id: "e", sourceNodeId: "n", targetNodeId: "x", type: "uses", weight: 1 }],
+          actions: [{ id: "a", project: "p", updatedAt: "2026-01-01" }],
+        };
+        vi.stubGlobal("fetch", vi.fn(async () => Response.json(payload)));
+        const sync = await client.trigger("mem::mesh-sync", { peerId: peer.id, direction: "pull" }) as {
+          results: Array<{ errors: string[] }>;
+        };
+        expect(sync.results[0].errors).toEqual([]);
+        expect(await state.get(KV.actions, "a")).toMatchObject({ project: "p" });
+        expect(await collectGraphRows(state, KV.graphNodes)).toEqual([]);
+        expect(await collectGraphRows(state, KV.graphEdges)).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+      }
     });
 
     it("scopes the push and every pull page to the peer project filter", async () => {

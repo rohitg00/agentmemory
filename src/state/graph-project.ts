@@ -132,6 +132,8 @@ export async function collectGraphRows<T>(
 // those dependencies in the node collection, respecting explicit scope filters.
 export async function meshGraphDelta(state: StateKV, since: number, nodes: boolean, edges: boolean) {
   const kv = await pinGraphState(state);
+  const endpoints = new Set<string>();
+  const scoped = projectScoped();
   const graphEdges = edges ? await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
     rows => {
       const selected = rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since ||
@@ -148,12 +150,15 @@ export async function meshGraphDelta(state: StateKV, since: number, nodes: boole
         if (successor && !seen.has(key)) {
           seen.add(key);
           selected.push(successor);
+          if (nodes && !scoped) {
+            endpoints.add(successor.sourceNodeId);
+            endpoints.add(successor.targetNodeId);
+          }
         }
       }
       return selected;
     })) : [];
-  const endpoints = new Set<string>();
-  if (projectScoped() && nodes) {
+  if (scoped && nodes) {
     for (const edge of graphEdges) {
       if ("globalGraph" in edge && edge.globalGraph) continue;
       endpoints.add(archiveGraphKey({ project: edge.project, id: edge.sourceNodeId }));

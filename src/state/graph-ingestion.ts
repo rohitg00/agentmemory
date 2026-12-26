@@ -220,10 +220,11 @@ export async function persistGraphRecords(
           const oldTs = old?.updatedAt || old?.createdAt;
           const oldParsed = Date.parse(oldTs ?? ""), inParsed = Date.parse(timestamp);
           const full = allSources();
-          const closingLww = mode === "lww" && item.edge && !!old &&
-            (incoming as GraphEdge).isLatest === false && (old as GraphEdge).isLatest !== false;
-          const evidenceOnly = mode === "lww" && old && !!incoming.evidenceUpdatedAt
-            && (full ? oldParsed >= inParsed : item.edge && oldParsed === inParsed);
+          const priorClosed = item.edge && (old as GraphEdge | null)?.isLatest === false;
+          const incomingClosed = item.edge && (incoming as GraphEdge).isLatest === false;
+          const closingLww = mode === "lww" && !!old && incomingClosed && !priorClosed;
+          const evidenceOnly = mode === "lww" && !!old && !!incoming.evidenceUpdatedAt
+            && (full || item.edge) && oldParsed >= inParsed;
           if ((mode === "skip" && old) || (mode === "lww" && old && !evidenceOnly && !closingLww && oldParsed >= inParsed)) {
             result[`${count}Skipped`] += 1;
             continue;
@@ -235,25 +236,25 @@ export async function persistGraphRecords(
           }
           let row = bounded(incoming);
           let previousIds: string[] | undefined;
-          if (old && (mode === "merge" || evidenceOnly || closingLww || (mode === "lww" && full)) && (full || item.edge)) {
+          if (old && (mode === "merge" || evidenceOnly || closingLww || priorClosed || (mode === "lww" && full)) && (full || item.edge)) {
             const priorRow = await expandSources(target, old);
             previousIds = priorRow.sourceObservationIds ?? [];
             const expanded = await expandSources(target, incoming);
-            const closedBackup = mode === "merge" && item.edge && (expanded as GraphEdge).isLatest === false;
-            const closingBackup = closedBackup && (priorRow as GraphEdge).isLatest !== false;
-            const closing = closingBackup || closingLww;
+            const closing = incomingClosed && !priorClosed;
             const keepMetadata = evidenceOnly || (closingLww && oldParsed >= inParsed) ||
               (mode === "merge" && oldParsed > inParsed);
-            // Bounded rows keep the tail. Protect receiver-only evidence on
-            // both the first closure and equal-revision replays.
+            // Bounded rows keep the tail. Remove overlaps before appending the
+            // receiver's sources so even shared IDs retain their local slots.
             const incomingIds = expanded.sourceObservationIds ?? [];
-            const receiverLast = closingLww || (!full && evidenceOnly && (expanded as GraphEdge).isLatest === false);
-            const ids = [...new Set(receiverLast ? [...incomingIds, ...previousIds] : [...previousIds, ...incomingIds])];
+            const previous = new Set(previousIds);
+            const receiverLast = closingLww || (priorClosed && mode === "lww") || (!full && evidenceOnly);
+            const ids = receiverLast
+              ? [...new Set([...incomingIds.filter(id => !previous.has(id)), ...previousIds])]
+              : [...new Set([...previousIds, ...incomingIds])];
             const base = keepMetadata ? priorRow : expanded;
             row = bounded({ ...base, sourceObservationIds: ids });
             // A backup can add evidence after a mesh checkpoint without
             // superseding the receiving peer's newer metadata.
-            const previous = new Set(previousIds);
             const added = full ? ids.length > previous.size : row.sourceObservationIds.some(id => !previous.has(id));
             if (evidenceOnly && !closingLww && !added) { result[`${count}Skipped`]++; continue; }
             const updatedAt = inParsed > oldParsed ? timestamp
@@ -261,13 +262,15 @@ export async function persistGraphRecords(
             // Publish a newly observed closure without inventing a metadata revision.
             const evidenceUpdatedAt = added || closing ? new Date().toISOString() : old.evidenceUpdatedAt;
             if (updatedAt) row.updatedAt = updatedAt;
-            // An equal-revision backup replay must also keep the original validity window.
-            if (closing || (closedBackup && oldParsed === inParsed)) {
-              const closed = expanded as GraphEdge;
+            // Metadata can be reinforced after a relationship has ended.
+            if (priorClosed || incomingClosed) {
+              const priorEdge = priorRow as GraphEdge;
+              const incEdge = expanded as GraphEdge;
               const edge = row as GraphEdge;
               edge.isLatest = false;
-              if (closed.supersededBy) edge.supersededBy = closed.supersededBy;
-              const end = (priorRow as GraphEdge).tvalidEnd || closed.tvalidEnd;
+              const supersededBy = priorEdge.supersededBy || incEdge.supersededBy;
+              if (supersededBy) edge.supersededBy = supersededBy;
+              const end = priorEdge.tvalidEnd || incEdge.tvalidEnd;
               if (end) edge.tvalidEnd = end;
             }
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
