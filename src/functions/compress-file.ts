@@ -173,8 +173,11 @@ export function registerCompressFileFunction(
       const roots = allowedFileRoots();
       let backupPath: string;
       try {
-        backupPath = await writeConfinedFile(resolveBackupPath(absolutePath), original, roots);
+        backupPath = await writeConfinedFile(resolveBackupPath(absolutePath), original, roots, { overwrite: false });
       } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+          return { success: false, error: "backup file already exists" };
+        }
         return { success: false, error: writeFailure(err, "failed to write backup file") };
       }
 

@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { link, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -96,7 +96,12 @@ export async function mkdirConfined(dir: string, roots: string[]): Promise<strin
   return requireConfined(path, roots);
 }
 
-export async function writeConfinedFile(path: string, content: string, roots: string[]): Promise<string> {
+export async function writeConfinedFile(
+  path: string,
+  content: string,
+  roots: string[],
+  { overwrite = true }: { overwrite?: boolean } = {},
+): Promise<string> {
   const target = await requireConfined(path, roots);
   const existing = await lstat(target).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return null;
@@ -111,7 +116,12 @@ export async function writeConfinedFile(path: string, content: string, roots: st
     } finally {
       await handle.close();
     }
-    await rename(temp, target);
+    if (overwrite) {
+      await rename(temp, target);
+    } else {
+      await link(temp, target);
+      await rm(temp, { force: true }).catch(() => {});
+    }
   } catch (err) {
     await rm(temp, { force: true }).catch(() => {});
     throw err;

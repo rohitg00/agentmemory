@@ -50,6 +50,14 @@ vi.mock("node:fs/promises", () => ({
     fileStore.set(to, value);
     fileStore.delete(from);
   }),
+  link: vi.fn(async (from: string, to: string) => {
+    if (fileStore.has(to) || symlinkPaths.has(to)) {
+      throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+    }
+    const value = fileStore.get(from);
+    if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    fileStore.set(to, value);
+  }),
   rm: vi.fn(async (path: string) => {
     fileStore.delete(path);
   }),
@@ -250,6 +258,48 @@ describe("mem::compress-file", () => {
     expect(fileStore.get(resolve("/tmp/notes.original.md"))).toContain("Some long explanation.");
     expect(fileStore.get(path)).toContain("Short explanation.");
     expect(result.compressedChars).toBeLessThan(result.originalChars);
+  });
+
+  it("refuses a second compression without overwriting the original backup", async () => {
+    const path = resolve("/tmp/notes.md");
+    const backupPath = resolve("/tmp/notes.original.md");
+    const original = "# Title\n\nSome long explanation.";
+    const firstCompression = "# Title\n\nShort explanation.";
+    fileStore.set(path, original);
+    summarize
+      .mockResolvedValueOnce(firstCompression)
+      .mockResolvedValueOnce("# Title\n\nShorter.");
+
+    await expect(sdk.trigger("mem::compress-file", { filePath: path })).resolves.toMatchObject({
+      success: true,
+      backupPath,
+    });
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(fileStore.get(backupPath)).toBe(original);
+    expect(fileStore.get(path)).toBe(firstCompression);
+    expect(result).toMatchObject({ success: false, error: "backup file already exists" });
+    expect([...fileStore.keys()].sort()).toEqual([path, backupPath].sort());
+  });
+
+  it("allows only one compression to succeed when writes compete for a backup", async () => {
+    const path = resolve("/tmp/notes.md");
+    const backupPath = resolve("/tmp/notes.original.md");
+    const original = "# Title\n\nSome long explanation.";
+    const compressed = "# Title\n\nShorter.";
+    fileStore.set(path, original);
+    summarize.mockResolvedValue(compressed);
+
+    const compress = () => sdk.trigger("mem::compress-file", { filePath: path });
+    const results = await Promise.all([compress(), compress()]);
+
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ success: true, backupPath }),
+      { success: false, error: "backup file already exists" },
+    ]));
+    expect(fileStore.get(backupPath)).toBe(original);
+    expect(fileStore.get(path)).toBe(compressed);
+    expect([...fileStore.keys()].sort()).toEqual([path, backupPath].sort());
   });
 
   it("fails validation when URLs change", async () => {
