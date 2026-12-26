@@ -281,6 +281,7 @@ export function registerTemporalGraphFunctions(
                 ...existingEdge,
                 isLatest: false,
                 updatedAt: now,
+                closedAt: now,
                 tvalidEnd: existingEdge.tvalidEnd || now,
                 supersededBy: edge.id,
               };

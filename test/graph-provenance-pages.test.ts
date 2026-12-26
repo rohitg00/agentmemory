@@ -225,6 +225,55 @@ for (const strategy of ["merge", "lww"] as const) {
     });
     const delta = await meshGraphDelta(kv, Date.parse("2026-03-09"), true, true);
     expect(delta.graphEdges.map(e => e.id).sort()).toEqual(["e1", "e3"]);
+    const winner = await kv.get(KV.graphEdges, "e1");
+    for (const replay of [prior, newer]) {
+      await persistGraphRecords(kv, [], [replay], { mode: strategy });
+      expect(await kv.get(KV.graphEdges, "e1")).toEqual(winner);
+    }
+  });
+
+  it.each(["bounded", "all"])(`R12 converges on the later closure independently of reinforcement via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const a = createGraphIndexState().kv, b = createGraphIndexState().kv;
+      const first = { ...closure, updatedAt: "2026-03-01" };
+      const second = { ...closure, updatedAt: "2026-03-10", weight: 1, supersededBy: "e3", tvalidEnd: "2026-03-08" };
+      const reinforcement = { ...live, updatedAt: "2026-03-15", weight: 4 };
+      const put = (kv: typeof a, ...rows: GraphEdge[]) => persistGraphRecords(kv, [], rows, { mode: strategy });
+      const read = async (kv: typeof a) => (await kv.get<GraphEdge>(KV.graphEdges, "e1"))!;
+      vi.setSystemTime(new Date("2026-03-16"));
+      await put(a, first, successor);
+      await put(a, reinforcement);
+      await put(b, second, { ...successor, id: "e3", createdAt: "2026-03-08" });
+      const fromA = await read(a), fromB = await read(b);
+      expect.soft(fromA).toMatchObject({
+        isLatest: false, closedAt: first.updatedAt, updatedAt: reinforcement.updatedAt, weight: 4, supersededBy: "e2",
+      });
+
+      // Exchange the original rows so neither direction depends on the other's result.
+      const checkpoint = Date.now();
+      vi.setSystemTime(new Date("2026-03-17"));
+      await put(b, fromA);
+      await put(a, fromB, { ...successor, id: "e3", createdAt: "2026-03-08" });
+      const delta = await meshGraphDelta(a, checkpoint, true, true);
+      expect.soft(delta.graphEdges.map(e => e.id).sort()).toEqual(["e1", "e3"]);
+      const converged = [await read(a), await read(b)];
+      vi.setSystemTime(new Date("2026-03-18"));
+      for (const [i, kv] of [a, b].entries()) {
+        expect.soft(converged[i]).toMatchObject({
+          updatedAt: reinforcement.updatedAt, weight: 4, isLatest: false, supersededBy: "e3",
+          tvalidEnd: second.tvalidEnd, closedAt: second.updatedAt,
+        });
+        for (const row of [fromA, fromB, converged[1 - i]]) {
+          await put(kv, row);
+          expect.soft(await read(kv)).toEqual(converged[i]);
+        }
+        expect((await meshGraphDelta(kv, Date.parse("2026-03-17"), true, true)).graphEdges).toEqual([]);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 }
 

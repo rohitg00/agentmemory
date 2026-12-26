@@ -545,6 +545,8 @@ export interface GraphEdge {
   updatedAt?: string;
   /** Discovery time for additional evidence, never used to order edge revisions. */
   evidenceUpdatedAt?: string;
+  /** Revision of the closure decision, independent of later metadata updates. */
+  closedAt?: string;
   sourceRef?: GraphSourceRef;
   project?: string;
   id: string;

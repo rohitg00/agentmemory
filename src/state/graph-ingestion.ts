@@ -21,6 +21,9 @@ const TOP_N = 500;
 const BATCH_SIZE = 50;
 const MAX_SNAPSHOT_EDGES = 2000;
 const membershipKey = (scope: string, key: string) => JSON.stringify([scope, key]);
+// Legacy closed rows only have a metadata revision. Capture it before merging.
+const closedStamp = (edge: GraphEdge | null | undefined) =>
+  edge?.isLatest === false ? edge.closedAt || edge.updatedAt || edge.createdAt : undefined;
 
 function emptySnapshot(): GraphSnapshot {
   return { version: 1, topNodes: [], topEdges: [], topDegrees: {}, selfLinksExcluded: true,
@@ -222,7 +225,10 @@ export async function persistGraphRecords(
           const full = allSources();
           const priorClosed = item.edge && (old as GraphEdge | null)?.isLatest === false;
           const incomingClosed = item.edge && (incoming as GraphEdge).isLatest === false;
-          const closingLww = mode === "lww" && !!old && incomingClosed && !priorClosed;
+          const oldClosedTs = priorClosed ? closedStamp(old as GraphEdge) : undefined;
+          const inClosedTs = incomingClosed ? closedStamp(incoming as GraphEdge) : undefined;
+          const newerClosure = incomingClosed && (!priorClosed || Date.parse(inClosedTs ?? "") > Date.parse(oldClosedTs ?? ""));
+          const closingLww = mode === "lww" && !!old && newerClosure;
           const evidenceOnly = mode === "lww" && !!old && !!incoming.evidenceUpdatedAt
             && (full || item.edge) && oldParsed >= inParsed;
           if ((mode === "skip" && old) || (mode === "lww" && old && !evidenceOnly && !closingLww && oldParsed >= inParsed)) {
@@ -240,7 +246,6 @@ export async function persistGraphRecords(
             const priorRow = await expandSources(target, old);
             previousIds = priorRow.sourceObservationIds ?? [];
             const expanded = await expandSources(target, incoming);
-            const closing = incomingClosed && !priorClosed;
             const keepMetadata = evidenceOnly || (closingLww && oldParsed >= inParsed) ||
               (mode === "merge" && oldParsed > inParsed);
             // Bounded rows keep the tail. Remove overlaps before appending the
@@ -260,7 +265,7 @@ export async function persistGraphRecords(
             const updatedAt = inParsed > oldParsed ? timestamp
               : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? old.updatedAt;
             // Publish a newly observed closure without inventing a metadata revision.
-            const evidenceUpdatedAt = added || closing ? new Date().toISOString() : old.evidenceUpdatedAt;
+            const evidenceUpdatedAt = added || newerClosure ? new Date().toISOString() : old.evidenceUpdatedAt;
             if (updatedAt) row.updatedAt = updatedAt;
             // Metadata can be reinforced after a relationship has ended.
             if (priorClosed || incomingClosed) {
@@ -268,16 +273,17 @@ export async function persistGraphRecords(
               const incEdge = expanded as GraphEdge;
               const edge = row as GraphEdge;
               edge.isLatest = false;
-              const preferIncoming = incomingClosed && !keepMetadata && (!priorClosed || inParsed > oldParsed);
-              const supersededBy = preferIncoming
+              const supersededBy = newerClosure
                 ? incEdge.supersededBy || priorEdge.supersededBy
                 : priorEdge.supersededBy || incEdge.supersededBy;
               if (supersededBy) edge.supersededBy = supersededBy;
               // A first closure can already have a locally recorded validity end.
-              const end = priorClosed && preferIncoming
+              const end = priorClosed && newerClosure
                 ? incEdge.tvalidEnd || priorEdge.tvalidEnd
                 : priorEdge.tvalidEnd || incEdge.tvalidEnd;
               if (end) edge.tvalidEnd = end;
+              const closedAt = newerClosure ? inClosedTs : oldClosedTs;
+              if (closedAt) edge.closedAt = closedAt;
             }
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
             else delete row.evidenceUpdatedAt;
