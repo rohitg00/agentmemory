@@ -11,6 +11,7 @@ interface Field {
   guarded: Set<JsonType>;
   used: Set<JsonType>;
   required: boolean;
+  minLength?: number;
 }
 
 interface Analysis {
@@ -318,7 +319,17 @@ function analyze(
   };
 
   const recordField = (node: ts.Node, role: Role, name: string): void => {
-    addField(analysis, role, name, inferType(index, node, role), isGuardCondition(node));
+    const guarded = isGuardCondition(node);
+    const field = addField(analysis, role, name, inferType(index, node, role), guarded);
+    const length = node.parent;
+    const comparison = length.parent;
+    if (field && guarded && ts.isPropertyAccessExpression(length) &&
+        length.expression === node && length.name.text === "length" &&
+        ts.isBinaryExpression(comparison) && comparison.left === length &&
+        comparison.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+        ts.isNumericLiteral(comparison.right) && comparison.right.text === "0") {
+      field.minLength = 1;
+    }
   };
 
   const missingField = (term: ts.Expression): { role: Role; name: string; schema: Record<string, unknown> } | undefined => {
@@ -612,7 +623,11 @@ function fieldTypes(field: Field): Set<JsonType> {
 function fieldSchema(field: Field): Record<string, unknown> {
   const types = [...fieldTypes(field)].sort();
   if (types.length === 0) return {};
-  if (types.length === 1) return types[0] === "array" ? { type: "array", items: {} } : { type: types[0] };
+  if (types.length === 1) {
+    if (types[0] === "array") return { type: "array", items: {} };
+    if (types[0] === "string" && field.minLength !== undefined) return { type: "string", minLength: field.minLength };
+    return { type: types[0] };
+  }
   return { type: types };
 }
 

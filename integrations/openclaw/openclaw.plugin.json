@@ -2,6 +2,8 @@
   "id": "agentmemory",
   "kind": "memory",
   "name": "AgentMemory",
+  "homepage": "https://www.agent-memory.dev/",
+  "privacyPolicyUrl": "https://www.agent-memory.dev/privacy",
   "recommendedPrompts": [
     "Where did we leave off on this project? Summarize the last session and suggest the next step.",
     "What decisions have we already made for this project, and why? Flag anything you can’t verify."
