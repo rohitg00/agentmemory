@@ -11,6 +11,11 @@ export function escapeXml(s: string): string {
   return escapeXmlText(s).replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
+export function decodeXmlText(text: string): string {
+  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" };
+  return text.replace(/&(amp|lt|gt|quot|apos);/g, (entity) => entities[entity]);
+}
+
 const REASONING = /<(think|thinking|thought|thoughts)>[\s\S]*?<\/\1\s*>/gi;
 // Some model templates open the reasoning block themselves, so only its end arrives.
 const REASONING_TAIL = /^[\s\S]*<\/(?:think|thinking|thought|thoughts)\s*>/i;

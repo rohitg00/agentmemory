@@ -16,7 +16,7 @@ import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
-import { answerBlocks, answerText, blankComments } from "../prompts/xml.js";
+import { answerBlocks, answerText, blankComments, decodeXmlText } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import {
   batchForGraphPrompt,
@@ -301,8 +301,8 @@ function parseAttrs(raw: string): Record<string, string> | null {
   let offset = 0;
   for (const match of raw.matchAll(attrRegex)) {
     const [, key, doubleQuoted, singleQuoted] = match;
-    if (raw.slice(offset, match.index).trim() || Object.hasOwn(attrs, key)) return null;
-    attrs[key] = doubleQuoted ?? singleQuoted;
+    if (match.index === offset || raw.slice(offset, match.index).trim() || Object.hasOwn(attrs, key)) return null;
+    attrs[key] = decodeXmlText(doubleQuoted ?? singleQuoted);
     offset = match.index + match[0].length;
   }
   return raw.slice(offset).trim() ? null : attrs;
@@ -405,10 +405,9 @@ function parseGraphXml(
       return;
     }
     const properties: Record<string, string> = {};
-    const propRegex = /<property\s+key="([^"]+)">([^<]*)<\/property>/g;
-    let propMatch;
-    while ((propMatch = propRegex.exec(propsBlock)) !== null) {
-      properties[propMatch[1]] = propMatch[2];
+    for (const match of propsBlock.matchAll(/<property\b([^<>]*)>([^<]*)<\/property\s*>/g)) {
+      const key = parseAttrs(match[1])?.key;
+      if (key) properties[key] = decodeXmlText(match[2]);
     }
     nodes.push({
       id: generateId("gn"),
@@ -475,7 +474,7 @@ function parseGraphXml(
       const types = cited.length
         ? new Set([...cited.map(node => node.type), ...(hints ?? [])])
         : hints ?? new Set(declared.map(node => node.type));
-      if (!cited.length && (types.size > 1 || (!types.size && invalidCitations.has(name)))) return [];
+      if (!cited.length && (types.size > 1 || (!declared.length && invalidCitations.has(name)))) return [];
       return [...(candidates.get(name)?.values() ?? [])].filter(({ node }) => !types.size || types.has(node.type));
     };
     const targets = endpoints(targetName);

@@ -103,6 +103,44 @@ describe("graph prompt batches", () => {
 });
 
 describe("mem::graph-extract", () => {
+  it("resolves XML-escaped endpoints to observed files and decodes properties exactly once", async () => {
+    const { kv, call, compress } = await setup();
+    const rows = [observation("a", { files: ["src/a&b.ts"] }), observation("b", { files: ["src/a&amp;b.ts"] })];
+    compress.mockResolvedValueOnce(`<entities>
+      <entity type="file" name="src/a&amp;b.ts" source_refs="1"/>
+      <entity type="file" name="src/a&amp;amp;b.ts" source_refs="2"/>
+      <entity type="function" name='run&lt;&quot;a&quot;&gt;' source_refs="1,2">
+        <property key='x&amp;y'>it&apos;s &amp;lt; &lt;ok&gt;</property>
+      </entity></entities><relationships>
+      <relationship type="uses" source="run&lt;&quot;a&quot;&gt;" target="src/a&amp;b.ts" source_refs="1,2"/>
+      <relationship type="uses" source="run&lt;&quot;a&quot;&gt;" target="src/a&amp;amp;b.ts" source_refs="1,2"/>
+      </relationships>`);
+    expect(await call("mem::graph-extract", { observations: rows })).toMatchObject({ failedBatches: 0 });
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    expect(nodes).toHaveLength(3);
+    const fn = nodes.find(n => n.type === "function")!;
+    expect(fn).toMatchObject({ name: 'run<"a">', properties: { "x&y": "it's &lt; <ok>" } });
+    expect(edges).toHaveLength(2);
+    for (const row of rows) {
+      const file = nodes.find(n => n.name === row.files[0])!;
+      expect(file.sourceObservationIds).toEqual([row.id]);
+      expect(edges).toContainEqual(expect.objectContaining({
+        sourceNodeId: fn.id, targetNodeId: file.id, sourceObservationIds: [row.id],
+      }));
+    }
+  });
+
+  it("does not repair an invalid citation with a second uncited hint", async () => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1"/>
+      <entity type="file" name="x" source_refs="99"/><entity type="file" name="x"/></entities>
+      <relationships><relationship type="uses" source="main" target="x" source_refs="1"/></relationships>`);
+    const rows = [observation("a", { files: ["x"] }), observation("b")];
+    expect(await call("mem::graph-extract", { observations: rows })).toMatchObject({ failedBatches: 1 });
+    expect(await kv.list(KV.graphEdges)).toEqual([]);
+  });
+
   it.each([
     ["known file hint", '<entity type="file" name="x"/>', "x", 1],
     ["unresolved endpoint", "", "unknown", 0],
@@ -199,6 +237,8 @@ describe("mem::graph-extract", () => {
     ["unknown entity type", '<entity type="class" name="bad" source_refs="2"/>'],
     ["missing name", '<entity type="concept" source_refs="2"/>'],
     ["duplicate attribute", '<entity type="concept" name="bad" source_refs="1" source_refs="2"/>'],
+    ["adjacent attributes", '<entity type="concept"name="bad" source_refs="2"/>'],
+    ["adjacent edge attributes", '<relationship type="uses" source="x" target="y"source_refs="2"/>'],
     ["broken attribute", '<entity type="concept" name="bad" source_refs=2/>'],
     ["unclosed entity", '<entity type="concept" name="bad" source_refs="2">'],
     ["truncated entity", '<entity type="concept" name="bad" source_refs="2"</entity>'],
