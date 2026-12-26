@@ -280,7 +280,8 @@ it("R1-8 isolates corrupt pages from later sessions during retry", async () => {
 import { VERSION } from "../src/version.js";
 import { createImporter, registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
-import { indexRecords } from "../src/functions/search.js";
+import { VectorIndex } from "../src/state/vector-index.js";
+import { getVectorIndex, indexRecords, setVectorIndex } from "../src/functions/search.js";
 import type { CompressedObservation, ExportData } from "../src/types.js";
 import type { InboxRecord, CaptureResult } from "../src/functions/capture.js";
 
@@ -799,4 +800,121 @@ it("drains abandoned generations without deleting live pages", async () => {
   expect(await kv.get(pages, "dead:0")).toBeNull();
   expect(await readTurnText(kv as never, row)).toBe("same sentence");
   expect(await kv.list(KV.turnPageCleanup)).toHaveLength(0);
+});
+
+it("reclaims obsolete pages when a replacement has no retained body", async () => {
+  const { kv, send } = retained();
+  const id = (await send("plain-replacement")).observationId!;
+  const scope = KV.observations("s");
+  const row = (await kv.get<CompressedObservation>(scope, id))!;
+  const pages = KV.turnText("s", id);
+  await kv.set(scope, id, { ...row, turnText: undefined });
+  await kv.set(KV.turnPageCleanup, "s:" + id, { sessionId: "s", obsId: id });
+  const { drainDeletedTurnPages } = await import("../src/capture/event-record.js");
+  expect(await drainDeletedTurnPages(kv as never)).toEqual([]);
+  expect(await kv.listKeys(pages)).toHaveLength(0);
+  expect(await kv.list(KV.turnPageCleanup)).toHaveLength(0);
+  expect(await kv.get(scope, id)).toMatchObject({ id });
+});
+
+it.each(["stage", "publish"])("preserves the original vector and keyword entry on a failed %s", async phase => {
+  const { kv, send } = retained();
+  const id = (await send("failed-restore", "stop", "intactkeyword")).observationId!;
+  const scope = KV.observations("s");
+  const old = (await kv.get<CompressedObservation>(scope, id))!;
+  const incoming = { ...old, title: "other", narrative: "other" };
+  await writeTurnText(mockKV() as never, incoming, "replacement");
+  const archive: ExportData = {
+    version: VERSION, exportedAt: new Date().toISOString(), sessions: [], memories: [], summaries: [],
+    observations: { s: [incoming] }, turnTextData: { s: { [id]: "replacement" } },
+  };
+  const original = getVectorIndex();
+  const vectors = new VectorIndex();
+  vectors.add(id, "s", new Float32Array([1, 0]));
+  setVectorIndex(vectors);
+  const revision = getSearchIndex().watchRevision(id);
+  try {
+    const set = kv.set;
+    kv.set = async (s, key, value) => {
+      if (s === (phase === "stage" ? KV.turnText("s", id) : scope)) throw new Error("unavailable");
+      return set(s, key, value);
+    };
+    await expect(createImporter(kv as never)({ exportData: archive, strategy: "merge" })).rejects.toThrow("unavailable");
+    expect(await kv.get(scope, id)).toEqual(old);
+    expect(await readTurnText(kv as never, old)).toBe("intactkeyword");
+    expect(vectors.has(id)).toBe(true);
+    expect(revision.isCurrent()).toBe(true);
+  } finally {
+    revision.release();
+    setVectorIndex(original);
+  }
+});
+
+it.each(["cleared", "deferred", "replaced", "during read", "during cleanup", "before invalidation"])("skips stale retained work before indexing a later row (%s)", async mode => {
+  const { kv, send } = retained();
+  const id = (await send("outdated", "stop", "discardfixture")).observationId!;
+  const nextId = (await send("later", "stop", "survivorfixture")).observationId!;
+  const scope = KV.observations("s");
+  const old = (await kv.get<CompressedObservation>(scope, id))!;
+  const next = (await kv.get<CompressedObservation>(scope, nextId))!;
+  const pages = KV.turnText("s", id);
+  const idx = getSearchIndex();
+  idx.clear();
+  const remove = async () => {
+    await kv.delete(scope, id);
+    if (mode !== "before invalidation") idx.remove(id);
+    if (mode === "cleared" || mode === "during read") await clearDeletedTurnPages(kv as never, "s", id, old.turnText);
+  };
+  if (mode === "during read" || mode === "during cleanup" || mode === "before invalidation") {
+    const get = kv.get;
+    kv.get = async <T>(s: string, k: string) => {
+      if (s === pages) await remove();
+      return get<T>(s, k);
+    };
+  } else {
+    await remove();
+    if (mode === "replaced") {
+      const updated = {
+        ...old, turnText: undefined, source: undefined, title: "replacementfixture", narrative: "replacementfixture",
+        subtitle: undefined, facts: [], concepts: [], files: [],
+      };
+      await kv.set(scope, id, updated);
+      idx.add(updated);
+    }
+  }
+  expect(await indexRecords([old, next], [], kv as never)).toBe(1);
+  expect(idx.search("survivorfixture").map(hit => hit.obsId)).toContain(nextId);
+  expect(idx.search("discardfixture")).toHaveLength(0);
+  if (mode === "replaced") expect(idx.search("replacementfixture").map(hit => hit.obsId)).toContain(id);
+  else expect(idx.has(id)).toBe(false);
+});
+
+it.each([1, ""])("keeps cleanup pending for an unreadable manifest (%j)", async gen => {
+  const { kv, send } = retained();
+  const id = (await send("invalid-generation")).observationId!;
+  const scope = KV.observations("s");
+  const row = (await kv.get<CompressedObservation>(scope, id))!;
+  const pages = KV.turnText("s", id);
+  const original = await kv.listKeys(pages);
+  expect(original.length).toBeGreaterThan(0);
+  await kv.set(scope, id, { ...row, turnText: { ...row.turnText, gen } });
+  await kv.set(KV.turnPageCleanup, "s:" + id, { sessionId: "s", obsId: id });
+  const { drainDeletedTurnPages } = await import("../src/capture/event-record.js");
+  expect(await drainDeletedTurnPages(kv as never)).toHaveLength(1);
+  expect(await kv.listKeys(pages)).toEqual(original);
+  expect(await kv.list(KV.turnPageCleanup)).toHaveLength(1);
+});
+
+it("reports a damaged live turn after indexing later valid observations", async () => {
+  const { kv, send } = retained();
+  const id = (await send("broken", "stop", "brokenfixture")).observationId!;
+  const nextId = (await send("healthy", "stop", "healthyfixture")).observationId!;
+  const rows = await kv.list<CompressedObservation>(KV.observations("s"));
+  const pages = KV.turnText("s", id);
+  await kv.delete(pages, (await kv.listKeys(pages))[0]);
+  const idx = getSearchIndex();
+  idx.clear();
+  await expect(indexRecords(rows, [], kv as never)).rejects.toThrow("Missing or invalid turn text page");
+  expect(idx.has(id)).toBe(false);
+  expect(idx.search("healthyfixture").map(hit => hit.obsId)).toContain(nextId);
 });

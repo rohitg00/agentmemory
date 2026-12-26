@@ -103,13 +103,13 @@ export async function drainDeletedTurnPages(kv: StateKV, sessionId?: string) {
     const drain = async () => {
       // An import may have restored this observation since the cleanup failed.
       const live = await kv.get<{ turnText?: { gen?: string } }>(KV.observations(session), obsId);
-      if (live === null) {
+      if (!live?.turnText) {
         await clearTurnPages(kv, session, obsId);
-      } else if (live?.turnText?.gen) {
+      } else if (live.turnText.gen !== undefined) {
         const gen = live.turnText.gen;
-        if (!/^[0-9a-f]{1,32}$/i.test(gen)) throw new Error("Invalid turn text generation");
+        if (typeof gen !== "string" || !/^[0-9a-f]{1,32}$/i.test(gen)) throw new Error("Invalid turn text generation");
         await clearTurnPages(kv, session, obsId, key => !key.startsWith(gen + ":"));
-      } else if (live?.turnText && live.turnText.gen === undefined) {
+      } else {
         // Legacy live rows still own their unprefixed numeric pages.
         await clearTurnPages(kv, session, obsId, key => /^[0-9a-f]{1,32}:\d+$/i.test(key));
       }

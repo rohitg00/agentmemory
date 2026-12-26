@@ -1,3 +1,4 @@
+import { stableStringify } from "../capture/event-id.js";
 import type { IIIClient } from 'iii-sdk'
 import { readTurnText } from "./observation-source.js";
 import type { GraphObservationAuthorization } from "./graph-retrieval.js";
@@ -431,6 +432,22 @@ function getRebuildEmbedBatchSize(): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_REBUILD_EMBED_BATCH
 }
 
+async function indexRetained(idx: SearchIndex, kv: StateKV, obs: CompressedObservation) {
+  // Check storage after the page reads. Deletion can precede both the
+  // revision lease and removal from the in-memory index.
+  const lease = idx.watchRevision(obs.id)
+  try {
+    const result = await readTurnText(kv, obs).then(text => ({ text }), error => ({ error }))
+    const live = await kv.get<CompressedObservation>(KV.observations(obs.sessionId), obs.id)
+    if (!lease.isCurrent() || !live?.turnText || stableStringify(live) !== stableStringify(obs)) return false
+    if ("error" in result) throw result.error
+    idx.add(obs, "observation", undefined, result.text)
+    return true
+  } finally {
+    lease.release()
+  }
+}
+
 // Shared BM25 + batched-vector indexing for a set of records. The full
 // rebuild and every import path (export-import, jsonl replay) funnel
 // through this so they index identically and none can silently skip the
@@ -438,18 +455,6 @@ function getRebuildEmbedBatchSize(): number {
 // first; importers add. When no embedding provider is configured it skips
 // the vector enqueue entirely, so a keyless install never allocates embed
 // jobs it would immediately discard.
-async function indexRetained(idx: SearchIndex, kv: StateKV, obs: CompressedObservation) {
-  const lease = idx.watchRevision(obs.id)
-  try {
-    const text = await readTurnText(kv, obs)
-    if (!lease.isCurrent()) return false
-    idx.add(obs, "observation", undefined, text)
-    return true
-  } finally {
-    lease.release()
-  }
-}
-
 export async function indexRecords(
   observations: CompressedObservation[],
   memories: Memory[],
@@ -460,6 +465,7 @@ export async function indexRecords(
   const batchSize = getRebuildEmbedBatchSize()
   const revisions = new Map<Memory | CompressedObservation, SearchIndexRevision>()
   let count = 0
+  let retainedFailure: { error: unknown } | undefined
   for (const memory of memories) {
     if (memory.isLatest === false || !memory.title || !memory.content) continue
     idx.add(memoryToObservation(memory), "memory", memory.project)
@@ -470,7 +476,13 @@ export async function indexRecords(
     if (!obs.title || !obs.narrative) continue
     if (obs.turnText && !kv) continue
     if (obs.turnText && kv) {
-      if (!await indexRetained(idx, kv, obs)) continue
+      try {
+        if (!await indexRetained(idx, kv, obs)) continue
+      } catch (error) {
+        // Finish healthy rows and their vectors before reporting a broken page.
+        retainedFailure ??= { error }
+        continue
+      }
     } else idx.add(obs)
     if (vectorEnabled) revisions.set(obs, idx.watchRevision(obs.id))
     count++
@@ -511,6 +523,7 @@ export async function indexRecords(
   } finally {
     for (const revision of revisions.values()) revision.release()
   }
+  if (retainedFailure) throw retainedFailure.error
   return count
 }
 
