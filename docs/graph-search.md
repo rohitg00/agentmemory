@@ -17,3 +17,9 @@ Send an authenticated `POST /agentmemory/graph/snapshot-rebuild` with `{}` to re
 Run this during a quiet period. Graph writes wait while the rebuild reads node records once and edge records twice in batches of 64. The engine still returns each scope's key list in one response.
 
 If the links between ranked nodes exceed the overview's 4 MiB read budget, the response includes `sampleIncomplete: true` and omits the partial edge sample. The viewer can fall back to the retrieval index only when it is `ready`. Check with `agentmemory graph-index status --json`. If the store needs migration, follow the [legacy migration guide](reliability/graph-index-migration.md).
+
+If an older snapshot already exceeds 4 MiB, the viewer discards it and allows up to 512 KiB of index reads for a partial overview. It does not load the graph tables. Rebuild the snapshot to restore the ranking.
+
+Large Graphify imports use batches of up to 512 records. AgentMemory splits a batch further if its recovery journal would exceed 8 MiB. Completed batches survive a later failure. Run the same import again to resume. A single record that cannot fit in a journal still needs to be reduced.
+
+To stay within the HTTP timeout, the importer checks a 90-second budget between batches. If it pauses, the result has `success: false` and `paused: true`. The imported counts cover only committed records. Submit the same unchanged file again. AgentMemory checks existing names and links before adding the remaining records. No background job continues after a pause.

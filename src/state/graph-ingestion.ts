@@ -49,6 +49,8 @@ function changeCount(counts: Record<string, number>, type: string, amount: numbe
   else delete counts[type];
 }
 
+export class GraphJournalSizeError extends Error {}
+
 // Stage absolute writes so both extraction and import can replay a lost acknowledgement.
 export function graphWriteBatch(target: StateKV) {
   const writes = new Map<string, GraphMutationWrite>();
@@ -62,7 +64,7 @@ export function graphWriteBatch(target: StateKV) {
   const commit = (before: GraphSnapshot, next: GraphSnapshot) => withoutGraphRecovery(async () => {
     const pending = { ...before, dirty: true, pendingMutation: { writes: [...writes.values()], snapshot: next } };
     if (Buffer.byteLength(JSON.stringify(pending), "utf8") > 8 * 1024 * 1024) {
-      throw new Error("Graph reconciliation batch exceeds the 8 MiB state payload budget; reduce graph record size");
+      throw new GraphJournalSizeError("Graph reconciliation batch exceeds the 8 MiB state payload budget; reduce graph record size");
     }
     await target.set(KV.graphSnapshot, "current", pending);
     for (const write of writes.values()) {
@@ -71,7 +73,8 @@ export function graphWriteBatch(target: StateKV) {
     }
     await target.set(KV.graphSnapshot, "current", next);
   });
-  return { get, set, commit, get size() { return writes.size; } };
+  const staged = <T>(scope: string, key: string) => writes.get(membershipKey(scope, key))?.value as T | undefined;
+  return { get, set, staged, commit, get size() { return writes.size; } };
 }
 
 export async function persistGraphRecords(

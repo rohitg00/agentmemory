@@ -133,6 +133,67 @@ describe("bounded graph query surfaces", () => {
     expect(page.truncated).toBe(true);
   });
 
+  it("keeps the overview useful when a legacy snapshot exceeds the reader budget", async () => {
+    const { kv, calls } = await setup();
+    await persistGraphRecords(kv, [node("a"), node("b")], [edge("ab", "a", "b")]);
+    const old = await kv.get<object>(KV.graphSnapshot, "current");
+    await kv.set(KV.graphSnapshot, "current", { ...old, padding: "x".repeat(GRAPH_OVERVIEW_BYTES) });
+    calls.length = 0;
+    const page = await queryGraphIndex(kv, { overview: true });
+    expect(page.nodes.map((n) => n.id).sort()).toEqual(["a", "b"]);
+    expect(page.edges.map((e) => e.id)).toEqual(["ab"]);
+    expect(page.fromSnapshot).toBe(false);
+    expect(calls.filter((call) => call.scope === KV.graphSnapshot)).toHaveLength(1);
+    expect(calls.length).toBeLessThan(60);
+    expect(calls.some((call) => call.id !== "state::get")).toBe(false);
+  });
+
+  it("refuses a mixed revision when switching away from an oversized sample", async () => {
+    const { kv, intercept } = await setup();
+    await persistGraphRecords(kv, [node("a"), node("b")], [edge("ab", "a", "b")]);
+    const old = await kv.get<object>(KV.graphSnapshot, "current");
+    await kv.set(KV.graphSnapshot, "current", { ...old, padding: "x".repeat(GRAPH_OVERVIEW_BYTES) });
+    intercept(async (id, { scope }) => {
+      if (id === "state::get" && scope === KV.graphSnapshot) {
+        intercept();
+        await kv.set(KV.graphNodes, "c", node("c"));
+      }
+    });
+    expect(await queryGraphIndex(kv, { overview: true })).toMatchObject({
+      nodes: [], edges: [], warning: expect.stringContaining("changed"),
+    });
+  });
+
+  it("splits wide deltas before writing and declines an indivisible oversized record", async () => {
+    const { kv, calls } = createGraphIndexState();
+    const nodes = [node("a"), node("b"), node("c"), node("d")];
+    const evidence = "x".repeat(3 * 1024 * 1024);
+    const edges = nodes.slice(1).map(n => ({ ...edge("a" + n.id, "a", n.id), evidence }));
+    expect(await persistGraphDelta(kv, nodes, edges)).toEqual({ newNodeCount: 4, newEdgeCount: 3 });
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({
+      stats: { totalNodes: 4, totalEdges: 3 }, sampleIncomplete: true, topEdges: [],
+      topDegrees: { a: 3, b: 1, c: 1, d: 1 },
+    });
+    calls.length = 0;
+    const oversized = { ...edge("bc", "b", "c"), evidence: evidence.repeat(3) };
+    await expect(persistGraphDelta(kv, [], [oversized])).rejects.toThrow("8 MiB");
+    expect(calls.some(c => c.id === "state::set")).toBe(false);
+    expect(await kv.get(KV.graphEdges, "bc")).toBeNull();
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 3 } });
+  });
+
+  it("advances unranked counters when no complete adjacency is available", async () => {
+    const { kv } = createGraphIndexState();
+    const nodes = Array.from({ length: 501 }, (_, i) => node("n" + i));
+    await persistGraphDelta(kv, nodes, []);
+    await kv.set(KV.graphNodeDegree, "n500", 7);
+    await persistGraphDelta(kv, [], [
+      edge("a", "n500", "n0"), edge("b", "n500", "n1"), edge("self", "n500", "n500"),
+    ]);
+    expect(await kv.get(KV.graphNodeDegree, "n500")).toBe(9);
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ sampleIncomplete: true });
+  });
+
   it("recovers a delta interrupted before publishing its snapshot before applying the next edge", async () => {
     const { kv, store, intercept } = await setup();
     await persistGraphDelta(kv, [node("a"), node("b"), node("c")], [edge("ab", "a", "b")]);
@@ -212,6 +273,19 @@ describe("bounded graph query surfaces", () => {
     const snap = store.get(KV.graphSnapshot)!.get("current") as { topEdges: GraphEdge[] };
     expect(snap.topEdges.some(e => e.id === "pair249")).toBe(false);
     expect(calls.some(call => call.id === "state::list")).toBe(false);
+  });
+
+  it("uses the staged provenance of an existing link during promotion", async () => {
+    const { kv } = await setup();
+    const nodes = Array.from({ length: 501 }, (_, i) => node("n" + i));
+    const pairs = Array.from({ length: 250 }, (_, i) => edge("pair" + i, "n" + (i * 2), "n" + (i * 2 + 1)));
+    await persistGraphRecords(kv, nodes, [...pairs, edge("old", "n0", "n500")]);
+    await persistGraphDelta(kv, [], [
+      edge("same", "n0", "n500", { sourceObservationIds: ["new"] }), edge("extra", "n500", "n1"),
+    ]);
+    const page = await queryGraphIndex(kv, { limit: 4 });
+    expect(page.fromSnapshot).toBe(true);
+    expect(page.edges.find((e) => e.id === "old")?.sourceObservationIds).toEqual(["obs", "new"]);
   });
 
   it("falls back to connected endpoints when the snapshot cannot certify a ranking", async () => {

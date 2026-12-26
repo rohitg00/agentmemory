@@ -235,7 +235,7 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
   });
   try {
     const budget = { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES };
-    const reader = await createGraphIndexReader(state, budget);
+    let reader = await createGraphIndexReader(state, budget);
     if (!reader) return empty("Graph index is unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.");
     const query = data.query ? normalizeGraphIndexText(data.query) : "";
     const allNodes = !query && !data.startNodeId && !data.nodeType;
@@ -249,6 +249,13 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
       const page = rankedPage(ranking, offset, limit);
       if (reader.exhausted) page.truncated = true;
       return page;
+    }
+    if (allNodes && !ranking && reader.exhausted) {
+      // A legacy snapshot arrives as one KV value. Discard it and allow only
+      // a bounded index sample, never a second snapshot or a canonical scan.
+      const fallback = await createGraphIndexReader(state, { maxReads: reader.remainingReads, maxBytes: 512 * 1024 });
+      if (!fallback || fallback.status.buildId !== reader.status.buildId || fallback.status.revision !== reader.status.revision) return changed();
+      reader = fallback;
     }
     const overview = !ranking && allNodes && offset === 0 && data.overview === true
       ? await readGraphOverview(reader, limit)
