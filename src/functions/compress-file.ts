@@ -3,6 +3,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { MemoryProvider } from "../types.js";
 import type { StateKV } from "../state/kv.js";
+import { isNoopProvider } from "../providers/noop.js";
 import { recordAudit } from "./audit.js";
 import { allowedFileRoots, confinePath, expandHome, writeConfinedFile } from "./path-guard.js";
 
@@ -45,6 +46,8 @@ function extractCodeBlocks(text: string): string[] {
 }
 
 function validateCompression(original: string, compressed: string): string[] {
+  if (!compressed) return ["compressed output is empty"];
+
   const errors: string[] = [];
 
   const originalHeadings = extractHeadings(original);
@@ -109,6 +112,13 @@ export function registerCompressFileFunction(
     async (data: { filePath: string }) => {
       if (!data?.filePath || typeof data.filePath !== "string") {
         return { success: false, error: "filePath is required" };
+      }
+      if (isNoopProvider(provider)) {
+        return {
+          success: false,
+          error: "no_provider",
+          reason: "Configure an LLM provider to compress files.",
+        };
       }
 
       const requestedPath = resolve(expandHome(data.filePath));
