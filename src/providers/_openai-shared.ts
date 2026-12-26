@@ -31,11 +31,19 @@ export const DEFAULT_AZURE_API_VERSION = "2024-08-01-preview";
 
 type AzureStyle = "legacy" | "v1";
 
-// Azure resource URLs land at <resource>.openai.azure.com.
+// AI Services and Cognitive Services hosts also serve non-OpenAI APIs
+// (`/models`, `/anthropic`), so only their Azure OpenAI paths count.
+const AZURE_SHARED_HOSTS = [".services.ai.azure.com", ".cognitiveservices.azure.com"];
+const AZURE_OPENAI_PATH = /^\/?$|^\/openai(\/v1)?\/?$|^\/openai\/deployments\//;
+
 export function detectAzure(baseUrl: string): boolean {
   try {
-    const u = new URL(baseUrl);
-    return u.hostname.endsWith(".openai.azure.com");
+    const { hostname, pathname } = new URL(baseUrl);
+    if (hostname.endsWith(".openai.azure.com")) return true;
+    return (
+      AZURE_SHARED_HOSTS.some((suffix) => hostname.endsWith(suffix)) &&
+      AZURE_OPENAI_PATH.test(pathname)
+    );
   } catch {
     return false;
   }

@@ -17,6 +17,7 @@ import type {
   GraphNode,
   GraphEdge,
 } from "../types.js";
+import { routesThroughAppliedProxy } from "../outbound-proxy.js";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
@@ -229,13 +230,19 @@ export function registerMeshFunction(
         const scopes = data.scopes || peer.sharedScopes;
 
         try {
-          if (!(await isAllowedUrl(peer.url))) {
-            result.errors.push("peer URL blocked: private/local address not allowed");
+          // A proxy resolves the peer name again, past the address check.
+          const blocked = !(await isAllowedUrl(peer.url))
+            ? "peer URL blocked: private/local address not allowed"
+            : routesThroughAppliedProxy(peer.url)
+              ? "peer URL blocked: add its host to NO_PROXY, mesh sync does not use the proxy"
+              : undefined;
+          if (blocked) {
+            result.errors.push(blocked);
             peer.status = "error";
             await kv.set(KV.mesh, peer.id, peer);
             await recordAudit(kv, "mesh_sync", "mem::mesh-sync", [peer.id], {
               action: "mesh.sync.error",
-              error: "peer URL blocked: private/local address not allowed",
+              error: blocked,
             });
             results.push(result);
             continue;
