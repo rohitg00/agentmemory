@@ -19,8 +19,7 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
       for (const record of value.records) log(JSON.stringify(record));
       if (typeof value.nextCursor === "string" && /^[\w.:@-]{1,320}$/.test(value.nextCursor)) {
         const next = ["agentmemory", "graph-index", "incomplete"];
-        const flag = endpoint.has("--port") ? "--port" : "--instance";
-        if (endpoint.has(flag)) next.push(flag, endpoint.get(flag)!);
+        for (const [flag, value] of endpoint) next.push(flag, value);
         if (page.has("limit")) next.push("--limit", page.get("limit")!);
         next.push("--cursor", value.nextCursor);
         log("Next page: " + next.join(" "));

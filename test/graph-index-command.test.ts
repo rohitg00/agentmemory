@@ -42,7 +42,8 @@ describe("graph-index CLI", () => {
   it.each([
     { flags: ["--instance", "2"], expected: "--instance 2" },
     { flags: ["--port=4111"], expected: "--port 4111" },
-    { flags: ["--port", "5111", "--instance=2"], expected: "--port 5111" },
+    { flags: ["--port", "5111", "--instance=2"], expected: "--port 5111 --instance 2" },
+    { flags: ["--instance", "2", "--port=5111"], expected: "--instance 2 --port 5111" },
   ])("keeps endpoint selection and page size in the continuation ($flags)", async ({ flags, expected }) => {
     const data = { scanned: 3, records: [], incompleteRecords: 1, nextCursor: "edges:legacy:b.1" };
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(data))));
