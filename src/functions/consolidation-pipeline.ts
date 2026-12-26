@@ -26,6 +26,13 @@ import {
 } from "./consolidation-status.js";
 import { getConsolidationDecayDays, getReflectBudgetMs, isConsolidationEnabled } from "../config.js";
 import { logger } from "../logger.js";
+import {
+  readSemanticProgress,
+  watchSemanticStore,
+  withSemanticCommitLock,
+  withSemanticRunLock,
+  writeSemanticProgress,
+} from "../state/semantic-progress.js";
 import { REFLECT_CALL_GRACE_MS } from "./reflect.js";
 import { answerBlocks, answerText } from "../prompts/xml.js";
 
@@ -133,6 +140,100 @@ async function decayAndWriteChanged<
     await kv.set(scope, item.id, item);
   }
   return { scanned: items.length, written: dirty.length };
+}
+
+const SEMANTIC_BATCH = 20;
+const RETRY = "retry:";
+
+function summaryDigest(s: SessionSummary): string {
+  return fingerprintId("summary", stableStringify([s.title, s.narrative, s.concepts]));
+}
+
+function readableSummary(s: SessionSummary): SessionSummary {
+  return {
+    ...s,
+    title: s.title ?? "",
+    narrative: s.narrative ?? "",
+    concepts: Array.isArray(s.concepts) ? s.concepts : [],
+  };
+}
+
+const failureCount = (mark: string) => Number(mark.slice(mark.lastIndexOf("#") + 1)) || 0;
+
+async function unreadSummaries(kv: StateKV, summaries: SessionSummary[]) {
+  const progress = await readSemanticProgress(kv);
+  const marks = progress?.marks;
+  const markOf = (s: SessionSummary) =>
+    marks && Object.hasOwn(marks, s.sessionId) ? marks[s.sessionId] : undefined;
+  const failedAt = (s: SessionSummary) => {
+    const mark = markOf(s);
+    return mark?.startsWith(RETRY) ? mark : "";
+  };
+  const newestFirst = [...summaries].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  const digests = new Map(summaries.map((s) => [s, summaryDigest(s)]));
+  const unread = marks
+    ? newestFirst.filter((s) => markOf(s) !== digests.get(s)).reverse()
+    : newestFirst;
+  const fresh = unread.filter((s) => !failedAt(s));
+  const retries = unread.filter(failedAt).sort((a, b) => failedAt(a).localeCompare(failedAt(b)));
+  // Retries take turns with new summaries, in a batch that halves with each
+  // failure, so one summary the model cannot handle ends up on its own.
+  const retrying = retries.length > 0 && (fresh.length === 0 || progress?.retryTurn === true);
+  const batch = retrying
+    ? retries.slice(0, Math.max(1, SEMANTIC_BATCH >> failureCount(failedAt(retries[0]))))
+    : fresh.slice(0, SEMANTIC_BATCH);
+
+  const save = async (changes: Map<string, string>) => {
+    const next = summaries.flatMap((s) => {
+      const mark = changes.get(s.sessionId) ?? markOf(s);
+      return mark ? [[s.sessionId, mark] as const] : [];
+    });
+    await writeSemanticProgress(kv, {
+      marks: Object.fromEntries(next),
+      retryTurn: !retrying && retries.length > 0,
+    });
+  };
+  const markRead = () =>
+    save(new Map((marks ? batch : summaries).map((s) => [s.sessionId, digests.get(s)!])));
+  const markFailed = async (now: string) => {
+    // A first run does not backfill, whether or not its batch succeeds.
+    const older = marks ? [] : unread.slice(batch.length);
+    await save(new Map([
+      ...older.map((s) => [s.sessionId, digests.get(s)!] as const),
+      ...batch.map((s) => [s.sessionId, `${RETRY}${now}#${failureCount(failedAt(s)) + 1}`] as const),
+    ]));
+  };
+  const remaining = (applied: boolean) =>
+    applied ? (marks ? unread.length - batch.length : 0) : marks ? unread.length : batch.length;
+  // A fact can reach storage before the progress write does. Keep the versions
+  // needed by pending batches even when a retry is split or runs after fresh work.
+  const version = (s: SessionSummary) => fingerprintId("v", JSON.stringify([s.sessionId, digests.get(s)!]));
+  const evidence = batch.map(version);
+  const pending = new Set(marks && unread.length !== batch.length ? unread.map(version) : evidence);
+  return { batch, evidence, pending, firstRun: !marks, markRead, markFailed, remaining };
+}
+
+function relevantFacts(facts: SemanticMemory[], summaries: SessionSummary[]): SemanticMemory[] {
+  const context = new Set(
+    factWords(summaries.map((s) => `${s.title} ${s.narrative} ${s.concepts.join(" ")}`).join(" ")),
+  );
+  return facts
+    .filter((s) => s && typeof s.id === "string" && typeof s.fact === "string")
+    .map((s) => {
+      const words = factWords(s.fact).filter((w) => w.length > 3);
+      const shared = words.filter((w) => context.has(w)).length;
+      return { s, relevance: words.length ? shared / words.length : 0 };
+    })
+    .sort(
+      (a, b) =>
+        b.relevance - a.relevance ||
+        (b.s.strength ?? 0) - (a.s.strength ?? 0) ||
+        (b.s.updatedAt ?? "").localeCompare(a.s.updatedAt ?? ""),
+    )
+    .slice(0, KNOWN_FACTS_IN_PROMPT)
+    .map(({ s }) => s);
 }
 
 const RECENT_SOURCE_LIMIT = 64;
@@ -430,22 +531,23 @@ export function registerConsolidationPipelineFunction(
       const results: Record<string, unknown> = {};
 
       if (tier === "all" || tier === "semantic") {
-        const summaries = await kv.list<SessionSummary>(KV.summaries);
-        const existingSemantic = await collectAll<SemanticMemory>(kv, KV.semantic);
+        await withSemanticRunLock(async () => {
+          const storeUnchanged = watchSemanticStore();
+          const summaries = (await kv.list<SessionSummary>(KV.summaries)).map(readableSummary);
+          const existingSemantic = await collectAll<SemanticMemory>(kv, KV.semantic);
 
-        if (summaries.length >= 5) {
-          const recentSummaries = summaries
-            .sort(
-              (a, b) =>
-                new Date(b.createdAt).getTime() -
-                new Date(a.createdAt).getTime(),
-            )
-            .slice(0, 20);
+          const { batch: recentSummaries, evidence, pending, firstRun, markRead, markFailed, remaining } =
+            await unreadSummaries(kv, summaries);
 
-          const known = existingSemantic
-            .filter((s) => s && typeof s.id === "string" && typeof s.fact === "string")
-            .sort((a, b) => (b.strength ?? 0) - (a.strength ?? 0) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))
-            .slice(0, KNOWN_FACTS_IN_PROMPT)
+          if (summaries.length < 5 || recentSummaries.length === 0) {
+            results.semantic = {
+              skipped: true,
+              reason: summaries.length < 5 ? "fewer than 5 summaries" : "no new or changed summaries",
+            };
+            return;
+          }
+
+          const known = relevantFacts(existingSemantic, recentSummaries)
             .map((s) => ({ id: s.id, fact: s.fact.slice(0, 300) }));
           const prompt = buildSemanticMergePrompt(
             recentSummaries.map((s) => ({
@@ -456,64 +558,110 @@ export function registerConsolidationPipelineFunction(
             known,
           );
 
+          const commit = (write: () => Promise<void>) =>
+            withSemanticCommitLock(async () => {
+              if (storeUnchanged()) return write();
+              results.semantic = {
+                applied: false,
+                remaining: remaining(false),
+                reason: "store replaced during the run",
+              };
+            });
+
           try {
             const response = await provider.summarize(
               SEMANTIC_MERGE_SYSTEM,
               prompt,
             );
 
-            const factRegex = /<fact\b([^>]*)>([^<]+)<\/fact>/g;
-            let match;
-            let newFacts = 0;
-            const now = new Date().toISOString();
-            const touched = new Map<string, SemanticMemory>();
+            await commit(async () => {
+              const factRegex = /<fact\b([^>]*)>((?:(?!<\/?fact\b)[\s\S])*)<\/fact>/g;
+              const answer = answerText(response, "facts");
+              const blocks = answerBlocks(response, "facts");
+              const wellFormed = blocks.length
+                ? blocks.every((block) => block.complete)
+                : answer.match(factRegex) !== null;
+              const applied =
+                wellFormed &&
+                !answer.replace(factRegex, "").trim();
+              let match;
+              let newFacts = 0;
+              const now = new Date().toISOString();
+              const touched = new Map<string, SemanticMemory>();
 
-            const answer = answerText(response, "facts");
-            while ((match = factRegex.exec(answer)) !== null) {
-              const attrs = match[1];
-              const parsedConf = parseFloat(/confidence="([^"]*)"/.exec(attrs)?.[1] ?? "");
-              const confidence = Number.isNaN(parsedConf) ? 0.5 : Math.min(1, Math.max(0, parsedConf));
-              const fact = match[2].trim();
-              if (!fact) continue;
+              while ((match = factRegex.exec(answer)) !== null) {
+                const attrs = match[1];
+                const parsedConf = parseFloat(/confidence="([^"]*)"/.exec(attrs)?.[1] ?? "");
+                const confidence = Number.isNaN(parsedConf) ? 0.5 : Math.min(1, Math.max(0, parsedConf));
+                const fact = match[2].trim();
+                if (!fact) continue;
 
-              const existing = matchSemanticFact(existingSemantic, fact, /ref="([^"]*)"/.exec(attrs)?.[1]);
-              if (existing) {
-                existing.accessCount++;
-                existing.lastAccessedAt = now;
-                existing.updatedAt = now;
-                existing.confidence = Math.max(existing.confidence, confidence);
-                touched.set(existing.id, existing);
-              } else {
-                const sem: SemanticMemory = {
-                  id: generateId("sem"),
-                  fact,
-                  confidence,
-                  sourceSessionIds: recentSummaries.map((s) => s.sessionId),
-                  sourceMemoryIds: [],
-                  accessCount: 1,
-                  lastAccessedAt: now,
-                  strength: confidence,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                touched.set(sem.id, sem);
-                existingSemantic.push(sem);
-                newFacts++;
+                const prior = matchSemanticFact(existingSemantic, fact, /ref="([^"]*)"/.exec(attrs)?.[1]);
+                if (prior) {
+                  // A reply that is not accepted adds what is new and confirms nothing.
+                  if (!applied) continue;
+                  const existing = touched.get(prior.id) ?? { ...prior };
+                  const previous = existing.summaryEvidence;
+                  const seen = new Set(Array.isArray(previous) ? previous.filter((v) => pending.has(v)) : []);
+                  const counted = previous === undefined && firstRun
+                    ? recentSummaries.every((s) => existing.sourceSessionIds?.includes(s.sessionId))
+                    : evidence.every((v) => seen.has(v));
+                  for (const v of evidence) seen.add(v);
+                  existing.summaryEvidence = [...seen];
+                  if (!counted) {
+                    existing.accessCount++;
+                    existing.lastAccessedAt = now;
+                  }
+                  // Mesh sync sends only rows with a newer timestamp.
+                  if (!counted || confidence > existing.confidence) existing.updatedAt = now;
+                  existing.confidence = Math.max(existing.confidence, confidence);
+                  touched.set(existing.id, existing);
+                } else {
+                  const sem: SemanticMemory = {
+                    id: generateId("sem"),
+                    fact,
+                    confidence,
+                    sourceSessionIds: recentSummaries.map((s) => s.sessionId),
+                    summaryEvidence: evidence,
+                    sourceMemoryIds: [],
+                    accessCount: 1,
+                    lastAccessedAt: now,
+                    strength: confidence,
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  touched.set(sem.id, sem);
+                  existingSemantic.push(sem);
+                  newFacts++;
+                }
               }
-            }
-            await Promise.all([...touched.values()].map((row) => kv.set(KV.semantic, row.id, row)));
-            results.semantic = { newFacts, totalSummaries: summaries.length };
+              // A failed row must not release the commit lock while other writes are in flight.
+              const writes = await Promise.allSettled(
+                [...touched.values()].map(async (row) => kv.set(KV.semantic, row.id, row)),
+              );
+              const failed = writes.find((result) => result.status === "rejected");
+              if (failed) throw failed.reason;
+              await (applied ? markRead() : markFailed(now));
+              results.semantic = {
+                newFacts,
+                totalSummaries: summaries.length,
+                applied,
+                remaining: remaining(applied),
+              };
+            });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             logger.error("Semantic consolidation failed", { error: msg });
-            results.semantic = { error: msg };
+            await commit(async () => {
+              results.semantic = { error: msg, applied: false, remaining: remaining(false) };
+              await markFailed(new Date().toISOString()).catch((saveErr) => {
+                logger.warn("Could not save the failed semantic batch", {
+                  error: saveErr instanceof Error ? saveErr.message : String(saveErr),
+                });
+              });
+            });
           }
-        } else {
-          results.semantic = {
-            skipped: true,
-            reason: "fewer than 5 summaries",
-          };
-        }
+        });
       }
 
       if (tier === "all" || tier === "reflect") {

@@ -56,6 +56,7 @@ export const KV = {
   lessons: "mem:lessons",
   insights: "mem:insights",
   reflectClusters: "mem:reflect-clusters",
+  semanticProgress: "mem:semantic-progress",
   graphEdgeHistory: "mem:graph:edge-history",
   enrichedChunks: (sessionId: string) => `mem:enriched:${sessionId}`,
   latentEmbeddings: (obsId: string) => `mem:latent:${obsId}`,
