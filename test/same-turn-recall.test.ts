@@ -382,6 +382,8 @@ describe("same-turn prompt_submit self-recall prevention", () => {
   });
 
   it("treats zone-less ISO timestamps consistently as UTC across index, graph, and post-load checks", async () => {
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    expect(new Date("2026-12-23T10:05:00").getTimezoneOffset()).toBe(-330);
     const { post } = createHarness();
     const sessionId = "ses_zoneless_cutoff";
 
@@ -426,7 +428,7 @@ describe("same-turn prompt_submit self-recall prevention", () => {
     const laterId = later.body.observationId as string;
 
     // 1. Index prefilter path
-    for (const createdBefore of ["2026-12-23T10:05:00", "2026-12-23T19:05:00+09:00"]) {
+    for (const createdBefore of ["2026-12-23T10:05:00", "2026-12-23t10:05:00z", "2026-12-23T19:05:00+09:00"]) {
       const res = await post("api::search", {
         query: "zoneless boundary anchor",
         limit: 5,

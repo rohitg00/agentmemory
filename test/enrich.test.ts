@@ -149,6 +149,53 @@ describe("Enrich Function", () => {
     expect(result.truncated).toBe(true);
   });
 
+  it("keeps every opened block closed wherever the limit cuts", async () => {
+    let fileContext = "";
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: fileContext }));
+    sdk.overrideTrigger("mem::search", async () => ({
+      results: [{ observation: { narrative: "n".repeat(100) } }],
+    }));
+    await kv.set("mem:memories", "mem_1", makeMemory({ content: "c".repeat(100) }));
+
+    const enrich = async (size: number) => {
+      fileContext = `<agentmemory-file-context>\n${"x".repeat(size)}\n</agentmemory-file-context>`;
+      return (await sdk.trigger("mem::enrich", {
+        sessionId: "ses_1",
+        files: ["src/handler.ts"],
+      })) as { context: string; truncated: boolean };
+    };
+    const otherLength = (await enrich(0)).context.length - fileContext.length;
+
+    for (let size = 3600; size <= 4100; size++) {
+      const { context, truncated } = await enrich(size);
+
+      expect(context.length, `size ${size}`).toBeLessThanOrEqual(4000);
+      const tags = context.match(/<\/?agentmemory-[a-z-]+>/g) ?? [];
+      const opened = tags.filter((tag) => !tag.startsWith("</"));
+      expect(tags, `size ${size}`).toEqual(
+        opened.flatMap((tag) => [tag, tag.replace("<", "</")]),
+      );
+      expect(context, `size ${size}`).toMatch(/<\/agentmemory-[a-z-]+>$/);
+      expect(truncated, `size ${size}`).toBe(fileContext.length + otherLength > 4000);
+    }
+  });
+
+  it("closes a past-errors block that exceeds the limit on its own", async () => {
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "" }));
+    sdk.overrideTrigger("mem::search", async () => ({ results: [] }));
+    await kv.set("mem:memories", "mem_1", makeMemory({ content: "c".repeat(5000) }));
+
+    const { context, truncated } = (await sdk.trigger("mem::enrich", {
+      sessionId: "ses_1",
+      files: ["src/handler.ts"],
+    })) as { context: string; truncated: boolean };
+
+    expect(context.length).toBe(4000);
+    expect(context.startsWith("<agentmemory-past-errors>\n- Known bug: ccc")).toBe(true);
+    expect(context.endsWith("c\n</agentmemory-past-errors>")).toBe(true);
+    expect(truncated).toBe(true);
+  });
+
   it("returns empty context when no data found", async () => {
     sdk.overrideTrigger("mem::file-context", async () => ({ context: "" }));
     sdk.overrideTrigger("mem::search", async () => ({ results: [] }));
@@ -209,5 +256,49 @@ describe("Enrich Function", () => {
 
     expect(result.context).toContain("Race condition");
     expect(result.context).not.toContain("Singleton pattern");
+  });
+
+  it.each([
+    ["src/data.ts", "a.ts"],
+    ["src/data.ts", "ata.ts"],
+    ["src/data.ts", "src/my-data.ts"],
+    ["data.ts", "src/my-data.ts"],
+    ["src/data.ts", "src/data.ts.bak"],
+    ["src/functions-v2/enrich.ts", "src/functions"],
+    ["src/data.ts", ""],
+    ["", "src/data.ts"],
+  ])("does not match bug memory path %j to %j", async (stored, requested) => {
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "" }));
+    sdk.overrideTrigger("mem::search", async () => ({ results: [] }));
+    await kv.set("mem:memories", "mem_1", makeMemory({ files: [stored] }));
+
+    const result = await sdk.trigger("mem::enrich", {
+      sessionId: "ses_1",
+      files: [requested],
+    });
+
+    expect(result.context).not.toContain("agentmemory-past-errors");
+  });
+
+  it.each([
+    ["src/data.ts", "data.ts"],
+    ["src/data.ts", "src/data.ts"],
+    ["src/data.ts", "/repo/src/data.ts"],
+    ["src/data.ts", "sub/src/data.ts"],
+    ["src/functions/enrich.ts", "src/functions"],
+    ["/repo/src/functions/enrich.ts", "/repo/src/functions"],
+    ["./src/data.ts", String.raw`C:\repo\src\data.ts`],
+    ["src/data.ts/", "./src/data.ts"],
+  ])("matches bug memory path %j to %j", async (stored, requested) => {
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "" }));
+    sdk.overrideTrigger("mem::search", async () => ({ results: [] }));
+    await kv.set("mem:memories", "mem_1", makeMemory({ files: [stored] }));
+
+    const result = await sdk.trigger("mem::enrich", {
+      sessionId: "ses_1",
+      files: [requested],
+    });
+
+    expect(result.context).toContain("agentmemory-past-errors");
   });
 });
