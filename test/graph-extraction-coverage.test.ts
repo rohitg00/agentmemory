@@ -6,6 +6,7 @@ vi.mock("../src/logger.js", () => ({
 
 import {
   batchForGraphPrompt,
+  markGraphCoverage,
   GRAPH_BATCH_MAX_BYTES,
   GRAPH_BATCH_MAX_OBSERVATIONS,
   GRAPH_LLM_RETRY_MS,
@@ -15,6 +16,7 @@ import { GRAPH_BUILD_BUDGET_MS, persistGraphDelta, registerGraphFunction, type G
 import { registerEventTriggers } from "../src/triggers/events.js";
 import { persistGraphRecords } from "../src/state/graph-ingestion.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { indexObservationSession } from "../src/state/obs-index.js";
 import { KV } from "../src/state/schema.js";
 import type { CompressedObservation, GraphCoverage, GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../src/types.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
@@ -131,6 +133,51 @@ describe("mem::graph-extract", () => {
     }
   });
 
+  it.each([
+    { text: "Called parse<T> with a string", llm: true, reuse: true },
+    { text: "Called parse&lt;T&gt; with a string", llm: true, reuse: false },
+    { text: "Compared parse&lt;T&gt; with parse<T>", llm: true, reuse: false },
+    { text: "Called parse<T> with a string", llm: false, reuse: false },
+    { text: "Outdated parse<T> example", llm: true, reuse: false, edited: true },
+    { text: "Imported parse<T> example", llm: true, reuse: false, imported: true },
+  ])("only reconciles XML spellings with matching prior model evidence ($text, llm=$llm)", async ({ text, llm, reuse, edited, imported }) => {
+    const { kv, call, compress, add } = await setup();
+    const old = observation("old", { narrative: text, files: [] });
+    await add(old.sessionId, [old]);
+    await indexObservationSession(kv, old.id, old.sessionId);
+    await markGraphCoverage(kv, old.sessionId, new Set([old.id]), [old], llm ? "llm" : "heuristic");
+    if (edited) await add(old.sessionId, [{ ...old, title: "Changed after extraction" }]);
+    const attrs = { createdAt: old.timestamp, properties: imported ? { source: "graphify" } : {}, sourceObservationIds: [old.id] };
+    await persistGraphRecords(kv, [
+      { ...attrs, id: "fn", name: "parse&lt;T&gt;", type: "function" },
+      { ...attrs, id: "dep", name: "old.ts", type: "file" },
+    ], [{ ...attrs, id: "prior", type: "uses", sourceNodeId: "fn", targetNodeId: "dep", weight: 1 }]);
+    const rows = [observation("new", { sessionId: "s2", narrative: "Called parse<T>", files: ["new.ts"] })];
+    const xml = `<entities><entity type="function" name="parse&lt;T&gt;" source_refs="1"/></entities>
+      <relationships><relationship type="uses" source="parse&lt;T&gt;" target="new.ts" source_refs="1"/></relationships>`;
+    for (let i = 0; i < 2; i++) {
+      compress.mockResolvedValueOnce(xml);
+      await call("mem::graph-extract", { observations: rows });
+    }
+    const id = await kv.get<string>(KV.graphNameIndex, "function|parse<T>");
+    const legacyId = await kv.get<string>(KV.graphNameIndex, "function|parse&lt;T&gt;");
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    expect(edges).toHaveLength(2);
+    expect(edges.find(e => e.id === "prior")?.sourceNodeId).toBe("fn");
+    expect(edges.find(e => e.id !== "prior")?.sourceNodeId).toBe(id);
+    if (!reuse) {
+      expect(id).not.toBe("fn");
+      expect(legacyId).toBe("fn");
+      expect(await kv.get(KV.graphNodes, "fn")).toMatchObject({ sourceObservationIds: ["old"] });
+      return;
+    }
+    expect(id).toBe("fn");
+    expect(legacyId).toBeNull();
+    expect(await kv.get(KV.graphNodes, "fn")).toMatchObject({ name: "parse<T>", sourceObservationIds: ["old", "new"] });
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalNodes: 3, totalEdges: 2 } });
+    expect(await call("mem::graph-query", { query: "parse<T>" })).toMatchObject({ nodes: [{ id: "fn" }] });
+  });
+
   it("does not repair an invalid citation with a second uncited hint", async () => {
     const { kv, call, compress } = await setup();
     compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="1"/>
@@ -175,6 +222,44 @@ describe("mem::graph-extract", () => {
       expect(edges.find(e => e.type === "uses")).toMatchObject({ targetNodeId: node.id, sourceObservationIds: [owner.id] });
       expect(edges.find(e => e.type === "depends_on")).toMatchObject({ sourceNodeId: node.id, sourceObservationIds: [owner.id] });
     });
+  });
+
+  it("routes a declared alias and its properties to the cited concept without a self-link", async () => {
+    const { kv, call, compress } = await setup();
+    compress.mockResolvedValueOnce(`<entities>
+      <entity type="concept" name="jwt" source_refs="1"><property key="kind">token</property></entity>
+      <entity type="function" name="main" source_refs="1"/></entities>
+      <relationships>
+      <relationship type="related_to" source="JWT" target="jwt" source_refs="1"/>
+      <relationship type="uses" source="main" target="jwt" source_refs="1"/></relationships>`);
+    await call("mem::graph-extract", { observations: [observation("a", { files: [], concepts: ["JWT", "jwt"] })] });
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    expect(nodes).toHaveLength(2);
+    const owner = nodes.find(n => n.name === "JWT")!;
+    expect(owner.properties).toEqual({ kind: "token" });
+    expect(await kv.list(KV.graphEdges)).toEqual([expect.objectContaining({
+      type: "uses", targetNodeId: owner.id, sourceObservationIds: ["a"],
+    })]);
+  });
+
+  it.each(["1", "2", "1,2"])("never invents a third owner for a model alias cited by %s", async refs => {
+    const { kv, call, compress } = await setup();
+    const rows = [
+      observation("A", { files: [], concepts: ["OAuth", "oauth"] }),
+      observation("B", { files: [], concepts: ["OAUTH", "oauth"] }),
+    ];
+    compress.mockResolvedValueOnce(`<entities><entity type="concept" name="oauth" source_refs="${refs}"/>
+      <entity type="function" name="main" source_refs="1,2"/></entities>
+      <relationships><relationship type="uses" source="main" target="oauth" source_refs="${refs}"/></relationships>`);
+    await call("mem::graph-extract", { observations: rows });
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    expect(nodes.map(n => n.name).sort()).toEqual(["OAUTH", "OAuth", "main"]);
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    if (refs === "1,2") return expect(edges).toEqual([]);
+    const owner = rows[Number(refs) - 1];
+    expect(edges).toEqual([expect.objectContaining({
+      type: "uses", targetNodeId: nodes.find(n => n.name === owner.concepts[0])!.id, sourceObservationIds: [owner.id],
+    })]);
   });
 
   it("counts an alias self-pair before choosing a same-name file", async () => {

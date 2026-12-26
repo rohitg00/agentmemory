@@ -3,6 +3,7 @@ import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type {
+  GraphCoverage,
   GraphNode,
   GraphEdge,
   GraphQueryResult,
@@ -11,18 +12,21 @@ import type {
   MemoryProvider,
   Session,
 } from "../types.js";
+import { lookupObservationSession } from "../state/obs-index.js";
+import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
-import { answerBlocks, answerText, blankComments, decodeXmlText } from "../prompts/xml.js";
+import { answerBlocks, answerText, blankComments, decodeXmlText, escapeXml } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import {
   batchForGraphPrompt,
   batchWithoutPrompt,
   graphWork,
   markGraphCoverage,
+  textFingerprint,
   withCleanFields,
   type GraphPassOutcome,
 } from "./graph-extraction.js";
@@ -376,6 +380,7 @@ function parseGraphXml(
   };
 
   const observed = [...heuristicNodes, ...aliases];
+  const declarations: GraphNode[] = [];
   const uncitedTypes = new Map<string, Set<string>>();
   const invalidCitations = new Set<string>();
   const addEntity = (rawAttrs: string, propsBlock = ""): void => {
@@ -409,14 +414,27 @@ function parseGraphXml(
       const key = parseAttrs(match[1])?.key;
       if (key) properties[key] = decodeXmlText(match[2]);
     }
-    nodes.push({
-      id: generateId("gn"),
-      type,
-      name,
-      properties,
-      sourceObservationIds,
-      createdAt: now,
-    });
+    const declaration = { id: generateId("gn"), type, name, properties, sourceObservationIds, createdAt: now };
+    declarations.push(declaration);
+    // A declaration can describe an observation-local spelling. An independently
+    // observed exact name still takes precedence over those local aliases.
+    if (type === "concept" && aliases.length && !heuristicNodes.some(n => n.type === type && n.name === name)) {
+      const local = new Map<string, string>();
+      for (const alias of aliases) {
+        if (alias.name === name) for (const id of alias.sourceObservationIds) local.set(id, alias.id);
+      }
+      const owners = new Set(sourceObservationIds.map(id => local.get(id)));
+      if (!owners.has(undefined)) {
+        // A shared spelling is a type hint only. Assign properties when the
+        // declaration identifies exactly one observed owner.
+        if (owners.size === 1 && Object.keys(properties).length) {
+          const owner = heuristicNodes.find(n => owners.has(n.id));
+          if (owner) nodes.push({ ...declaration, name: owner.name });
+        }
+        return;
+      }
+    }
+    nodes.push(declaration);
   };
 
   // Stop at the next tag even if the current one has no closing bracket.
@@ -468,7 +486,7 @@ function parseGraphXml(
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
     const endpoints = (name: string): Candidate[] => {
-      const declared = nodes.filter(node => node.name === name);
+      const declared = declarations.filter(node => node.name === name);
       const cited = declared.filter(node => node.sourceObservationIds.some(id => sourceObservationIds.includes(id)));
       const hints = uncitedTypes.get(name);
       const types = cited.length
@@ -603,17 +621,61 @@ export function extractGraphHeuristics(
   return { nodes, edges, conceptAliases };
 }
 
+// Older model replies stored XML entities verbatim. Do not reinterpret literal
+// paths, Graphify symbols, or spellings that no longer have verifiable evidence.
+async function confirmsModelSpelling(kv: StateKV, prior: GraphNode, name: string) {
+  let confirmed = false;
+  const sources = prior.sourceObservationIds;
+  if (!Array.isArray(sources) || sources.length > MAX_GRAPH_SOURCE_OBSERVATIONS) return false;
+  for (const id of sources) {
+    const session = await lookupObservationSession(kv, id);
+    if (!session) return false;
+    const row = await kv.get<CompressedObservation>(KV.observations(session), id);
+    if (!row || row.id !== id || row.sessionId !== session) return false;
+    const clean = withCleanFields(row);
+    const text = [clean.title, clean.narrative, ...clean.concepts, ...clean.files];
+    if (text.some(value => value.includes(prior.name))) return false;
+    if (!text.some(value => value.includes(name))) continue;
+    const entry = (await kv.get<GraphCoverage>(KV.graphCoverage, session))?.observations?.[id];
+    if (!entry?.llm || entry.text !== textFingerprint(clean)) return false;
+    confirmed = true;
+  }
+  return confirmed;
+}
+
+async function reconcileModelSpellings(kv: StateKV, nodes: GraphNode[], resetAt?: string) {
+  const functions = new Set(nodes.filter(n => n.type === "function").map(n => n.name));
+  const renamed: GraphNode[] = [];
+  for (const name of functions) {
+    const encoded = escapeXml(name);
+    if (encoded === name || functions.has(encoded)) continue;
+    if (await kv.get(KV.graphNameIndex, nameIndexKey("function", name))) continue;
+    const id = await kv.get<string>(KV.graphNameIndex, nameIndexKey("function", encoded));
+    if (!id) continue;
+    const prior = await kv.get<GraphNode>(KV.graphNodes, id);
+    if (!prior || prior.id !== id || prior.type !== "function" || prior.name !== encoded || prior.stale ||
+        prior.properties?.source || (resetAt && prior.createdAt < resetAt)) continue;
+    if (await confirmsModelSpelling(kv, prior, name)) renamed.push({ ...prior, name });
+  }
+  if (renamed.length) await persistGraphRecords(kv, renamed, []);
+  return renamed.length;
+}
+
 export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
+  options: { fromModel?: boolean } = {},
 ): Promise<{ newNodeCount: number; newEdgeCount: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
-    const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
+    let snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
+    if (options.fromModel && await reconcileModelSpellings(kv, nodes, legacyResetAt)) {
+      snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
+    }
     const capturedAt = new Date().toISOString();
     let newNodeCount = 0;
     let newEdgeCount = 0;
@@ -1008,7 +1070,7 @@ export function registerGraphFunction(
 
     const counts = { nodes: nodes.length, edges: edges.length };
     if (counts.nodes === 0 && counts.edges === 0) return { ...counts, newNodes: 0, newEdges: 0, outcome, llmError };
-    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges);
+    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges, { fromModel: prompt !== undefined });
     await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
       nodesExtracted: counts.nodes,
       edgesExtracted: counts.edges,
