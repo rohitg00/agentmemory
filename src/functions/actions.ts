@@ -57,7 +57,6 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
           "conflicts_with",
         ];
         const pendingEdges: ActionEdge[] = [];
-        let hasRequires = false;
         if (data.edges && Array.isArray(data.edges)) {
           for (const e of data.edges) {
             if (!validEdgeTypes.includes(e.type)) {
@@ -67,7 +66,6 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
             if (!targetAction) {
               return { success: false, error: `target action not found: ${e.targetActionId}` };
             }
-            if (e.type === "requires") hasRequires = true;
             pendingEdges.push({
               id: generateId("ae"),
               type: e.type as ActionEdge["type"],
@@ -78,11 +76,19 @@ export function registerActionsFunction(sdk: IIIClient, kv: StateKV): void {
           }
         }
 
-        if (hasRequires) {
-          action.status = "blocked";
-        }
+        const readinessEdges = pendingEdges.filter(
+          (edge) => edge.type === "requires" || edge.type === "gated_by",
+        );
+        const lockIds = [action.id, ...readinessEdges.map((edge) => edge.targetActionId)];
 
-        return withKeyedLock(`mem:action:${action.id}`, async () => {
+        return withKeyedLocks(lockIds.map((id) => `mem:action:${id}`), async () => {
+          if (
+            readinessEdges.some((edge) => edge.type === "requires") &&
+            !(await actionRequirementsMet(kv, readinessEdges))
+          ) {
+            action.status = "blocked";
+          }
+
           await kv.set(KV.actions, action.id, action);
           await recordAudit(kv, "action_create", "mem::action-create", [action.id], {
             actor: data.createdBy || "unknown",
