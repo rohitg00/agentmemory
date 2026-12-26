@@ -36,6 +36,29 @@ const KINDS = { nodes: "node", edges: "edge", history: "history" } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_PREVIOUS_BUILDS = 32;
 const CURRENT_SCHEMA = 5;
+const MANIFEST_DELETE_BATCH = 32;
+const JOB_LOCK = "graph:migration-job";
+
+function hasManifestPages(pages: Record<Phase, number>): boolean {
+  return PHASES.some((phase) => pages[phase] > 0);
+}
+
+async function removeManifestPages(state: StateKV, jobId: string, pages: Record<Phase, number>): Promise<void> {
+  const keys: string[] = [];
+  for (const phase of PHASES) {
+    for (let page = 0; page < pages[phase]; page++) {
+      keys.push(graphIndexManifestKey(jobId, phase, page));
+    }
+  }
+  for (let start = 0; start < keys.length; start += MANIFEST_DELETE_BATCH) {
+    await Promise.all(keys.slice(start, start + MANIFEST_DELETE_BATCH).map((key) => state.delete(KV.graphIndexManifest, key)));
+  }
+}
+
+export interface GraphIndexManifestCleanup {
+  jobId: string;
+  pages: Record<Phase, number>;
+}
 
 export interface GraphIndexMigration {
   schema: 1;
@@ -54,12 +77,15 @@ export interface GraphIndexMigration {
   updatedAt: string;
   error?: string;
   upgrade?: true;
+  manifestsCleaned?: true;
   previous?: GraphIndexPreviousBuild[];
+  cleanupManifests?: GraphIndexManifestCleanup[];
   unlistedScopes?: number;
 }
 
 export interface GraphIndexPreviousBuild extends GraphIndexBuild {
   swept: boolean;
+  leftoversSwept?: boolean;
   unreachableWrites?: true;
 }
 
@@ -110,7 +136,45 @@ function validId(value: unknown): value is string {
 function validPrevious(value: unknown): value is GraphIndexPreviousBuild {
   const build = value as GraphIndexPreviousBuild;
   return Boolean(build) && typeof build === "object" && typeof build.buildId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(build.buildId) &&
-    [2, 3, 4, 5].includes(build.schema) && typeof build.swept === "boolean" && (build.unreachableWrites === undefined || build.unreachableWrites === true);
+    [2, 3, 4, 5].includes(build.schema) && typeof build.swept === "boolean" &&
+    (build.leftoversSwept === undefined || typeof build.leftoversSwept === "boolean") &&
+    (build.unreachableWrites === undefined || build.unreachableWrites === true);
+}
+
+function validPages(value: unknown): value is Record<Phase, number> {
+  const pages = value as Record<Phase, number>;
+  return Boolean(pages) && typeof pages === "object" && PHASES.every((phase) => integer(pages[phase]));
+}
+
+function validManifestCleanup(value: unknown): value is GraphIndexManifestCleanup {
+  const entry = value as GraphIndexManifestCleanup;
+  return Boolean(entry) && typeof entry === "object" && typeof entry.jobId === "string" && UUID.test(entry.jobId) && validPages(entry.pages);
+}
+
+function upsertManifestCleanup(
+  entries: GraphIndexManifestCleanup[] | undefined,
+  jobId: string,
+  pages: Record<Phase, number>,
+  limit = MAX_PREVIOUS_BUILDS,
+): GraphIndexManifestCleanup[] {
+  const merged = new Map<string, Record<Phase, number>>();
+  for (const entry of entries ?? []) {
+    if (hasManifestPages(entry.pages)) {
+      merged.set(entry.jobId, { ...entry.pages });
+    }
+  }
+  if (hasManifestPages(pages)) {
+    const existing = merged.get(jobId);
+    merged.set(jobId, {
+      nodes: Math.max(existing?.nodes ?? 0, pages.nodes),
+      edges: Math.max(existing?.edges ?? 0, pages.edges),
+      history: Math.max(existing?.history ?? 0, pages.history),
+    });
+  }
+  if (merged.size > limit) {
+    throw new GraphIndexMigrationError("invalid-state", "Too many replaced migration manifests still await cleanup. Retry when storage is available so the saved job can remove them first.");
+  }
+  return Array.from(merged, ([id, p]) => ({ jobId: id, pages: p }));
 }
 
 function retainedBuilds(builds: GraphIndexPreviousBuild[]): GraphIndexPreviousBuild[] {
@@ -127,6 +191,17 @@ function outdatedLayout(control: GraphRetrievalIndexControl | null): boolean {
   return control !== null && control.schema !== CURRENT_SCHEMA && control.status !== "paused" && !control.batchPending;
 }
 
+function controlReadyForJob(job: GraphIndexMigration, control: GraphRetrievalIndexControl | null): boolean {
+  return Boolean(
+    control && control.status === "ready" && !control.pending && !control.batchPending && !outdatedLayout(control) &&
+    job.sealed && job.buildId === control.buildId && job.state !== "paused" && !job.error,
+  );
+}
+
+function isCompletedJob(job: GraphIndexMigration, control: GraphRetrievalIndexControl | null): boolean {
+  return job.state === "ready" || job.state === "superseded" || controlReadyForJob(job, control);
+}
+
 function readJob(value: unknown): GraphIndexMigration | null {
   if (value === null || value === undefined) return null;
   const job = value as GraphIndexMigration;
@@ -140,8 +215,10 @@ function readJob(value: unknown): GraphIndexMigration | null {
     !Number.isFinite(Date.parse(job.startedAt)) || !Number.isFinite(Date.parse(job.updatedAt)) ||
     (job.error !== undefined && (typeof job.error !== "string" || job.error.length > 512)) ||
     (job.upgrade !== undefined && job.upgrade !== true) ||
+    (job.manifestsCleaned !== undefined && job.manifestsCleaned !== true) ||
     (job.unlistedScopes !== undefined && !integer(job.unlistedScopes)) ||
-    (job.previous !== undefined && (!Array.isArray(job.previous) || job.previous.length > MAX_PREVIOUS_BUILDS || !job.previous.every(validPrevious)))) {
+    (job.previous !== undefined && (!Array.isArray(job.previous) || job.previous.length > MAX_PREVIOUS_BUILDS || !job.previous.every(validPrevious))) ||
+    (job.cleanupManifests !== undefined && (!Array.isArray(job.cleanupManifests) || job.cleanupManifests.length > MAX_PREVIOUS_BUILDS || !job.cleanupManifests.every(validManifestCleanup)))) {
     throw new GraphIndexMigrationError("invalid-state", "Graph index migration state is invalid; restore its saved metadata before resuming.");
   }
   const total = PHASES.reduce((sum, phase) => sum + job.totals[phase], 0);
@@ -257,6 +334,7 @@ export class GraphIndexMigrationController {
     const state = await pinGraphState(this.kv);
     const generation = await getGraphGeneration(state);
     let accepted: GraphIndexMigration | null = null;
+    let readyCleanup: { job: GraphIndexMigration; control: GraphRetrievalIndexControl | null } | null = null;
     await withKeyedLock("graph:persist", async () => {
       if ((await this.kv.get(KV.graphControl, "generation") ?? null) !== generation) {
         throw new GraphIndexMigrationError("invalid-state", "Graph generation changed. Retry the command.");
@@ -274,7 +352,12 @@ export class GraphIndexMigrationController {
       const unfinishedCheckpoint = job?.buildId === control?.buildId && (job?.state === "paused" || Boolean(job?.error));
       const replaceSingleScope = control?.schema === 2 && !options.resume && options.allowLegacyScan === true;
       const upgrade = !options.resume && outdatedLayout(control);
-      if (control?.status === "ready" && !control.pending && !control.batchPending && !unfinishedCheckpoint && !replaceSingleScope && !upgrade) return;
+      if (control?.status === "ready" && !control.pending && !control.batchPending && !unfinishedCheckpoint && !replaceSingleScope && !upgrade) {
+        if (job && (job.cleanupManifests?.length || (isCompletedJob(job, control) && !job.manifestsCleaned && hasManifestPages(job.pages)))) {
+          readyCleanup = { job, control };
+        }
+        return;
+      }
       if (options.resume && !job) throw new GraphIndexMigrationError("no-job", "No graph index migration exists. Run graph-index migrate --allow-legacy-scan first.");
       if (options.resume && job?.sealed && !control) throw new GraphIndexMigrationError("invalid-state", "The sealed build control is missing. Start a new build with graph-index migrate --allow-legacy-scan.");
       if (options.resume && control?.status === "paused") throw new GraphIndexMigrationError("invalid-state", "The index requires a new build. Run graph-index migrate --allow-legacy-scan after fixing the reported data.");
@@ -289,13 +372,41 @@ export class GraphIndexMigrationController {
         const replaced: GraphIndexPreviousBuild[] = control ? [{ buildId: control.buildId, schema: control.schema, swept: false, ...unreachableWrites ? { unreachableWrites: true as const } : {} }] : [];
         const previous = retainedBuilds([...job?.previous ?? [], ...replaced]);
         const now = new Date().toISOString();
-        job = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
+        const replacedJob = job;
+        if ((replacedJob?.cleanupManifests?.length ?? 0) >= MAX_PREVIOUS_BUILDS - 1) {
+          await this.drainManifestCleanups(
+            state,
+            replacedJob!,
+            replacedJob!.state === "ready" || replacedJob!.state === "superseded" ? undefined : replacedJob!.jobId,
+          );
+        }
+        const cleanups = replacedJob
+          ? upsertManifestCleanup(
+              replacedJob.cleanupManifests,
+              replacedJob.jobId,
+              replacedJob.manifestsCleaned ? { nodes: 0, edges: 0, history: 0 } : replacedJob.pages,
+              MAX_PREVIOUS_BUILDS - 1,
+            )
+          : [];
+        const candidate: GraphIndexMigration = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
           phase: "nodes", page: 0, offset: 0, processed: 0, totals: { nodes: 0, edges: 0, history: 0 }, pages: { nodes: 0, edges: 0, history: 0 }, startedAt: now, updatedAt: now,
-          ...upgrade || job?.upgrade ? { upgrade: true as const } : {}, ...previous.length ? { previous } : {} };
-        await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, job);
+          ...upgrade || job?.upgrade ? { upgrade: true as const } : {}, ...previous.length ? { previous } : {},
+          ...cleanups.length ? { cleanupManifests: cleanups } : {} };
+        if (Buffer.byteLength(JSON.stringify(candidate)) > 8192 - 128) {
+          throw new GraphIndexMigrationError("invalid-state", "Too much pending migration metadata awaits cleanup. Retry when storage is available so the saved job can clear it first.");
+        }
+        job = candidate;
+        await this.save(state, job);
         await initializeGraphIndex(state, { buildId: job.buildId, status: "building" });
       } else {
         if (!job.sealed && !options.allowLegacyScan && !job.upgrade) throw new GraphIndexMigrationError("consent-required", "Discovery did not finish. Resume with --allow-legacy-scan to authorize another complete legacy scan.");
+        const currentJobId = job.jobId;
+        if (job.cleanupManifests?.length) {
+          await this.drainManifestCleanups(state, job, currentJobId);
+        }
+        if (!job.sealed && (job.cleanupManifests?.length ?? 0) >= MAX_PREVIOUS_BUILDS && !job.cleanupManifests?.some((entry) => entry.jobId === currentJobId)) {
+          throw new GraphIndexMigrationError("invalid-state", "Too many replaced migration manifests still await cleanup. Retry when storage is available so the saved job can remove them first.");
+        }
         if (!control) {
           // A previous control write may have been lost after other index writes succeeded.
           job = { ...job, buildId: randomUUID() };
@@ -303,7 +414,7 @@ export class GraphIndexMigrationController {
           await initializeGraphIndex(state, { buildId: job.buildId, status: "building" });
         }
         job = { ...job, state: job.sealed ? "building" : "discovering", error: undefined, updatedAt: new Date().toISOString() };
-        await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, job);
+        await this.save(state, job);
       }
       accepted = job;
       this.stopped = false;
@@ -313,6 +424,10 @@ export class GraphIndexMigrationController {
         if (this.running === entry) this.running = null;
       });
     });
+    const pendingCleanup = readyCleanup as { job: GraphIndexMigration; control: GraphRetrievalIndexControl | null } | null;
+    if (pendingCleanup) {
+      await this.ensureAndDrainManifestCleanups(state, pendingCleanup.job, pendingCleanup.control);
+    }
     if (accepted) void safeAudit(this.kv, "graph_index_migrate", "mem::graph-index-migrate", [], {
       jobId: (accepted as GraphIndexMigration).jobId, resume: options.resume === true, allowLegacyScan: options.allowLegacyScan === true,
     });
@@ -331,7 +446,10 @@ export class GraphIndexMigrationController {
     }
     if (control?.pending && !control.batchPending) await recoverGraphIndex(state);
     const job = readJob(stored);
-    if (!job || !(job.sealed || job.upgrade) || job.state === "ready" || job.state === "superseded") return;
+    if (job && !this.running) {
+      await this.ensureAndDrainManifestCleanups(state, job, control);
+    }
+    if (!job || !(job.sealed || job.upgrade) || isCompletedJob(job, control)) return;
     await this.accept({ resume: true }, false);
   }
 
@@ -350,12 +468,110 @@ export class GraphIndexMigrationController {
     }
   }
 
+  private async backfillManifestCleanup(
+    state: StateKV,
+    job: GraphIndexMigration,
+    control: GraphRetrievalIndexControl | null,
+  ): Promise<GraphIndexMigration | null> {
+    let target: GraphIndexMigration | null = null;
+    await withKeyedLock(JOB_LOCK, async () => {
+      const latest = readJob(await state.get(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY));
+      if (!latest || latest.generation !== job.generation || latest.jobId !== job.jobId) return;
+      if (!isCompletedJob(latest, control) || latest.manifestsCleaned || !hasManifestPages(latest.pages) ||
+        latest.cleanupManifests?.some((entry) => entry.jobId === latest.jobId)) {
+        target = latest;
+        return;
+      }
+      latest.cleanupManifests = upsertManifestCleanup(latest.cleanupManifests, latest.jobId, latest.pages);
+      latest.updatedAt = new Date().toISOString();
+      await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, latest);
+      target = latest;
+    }).catch(() => {});
+    return target;
+  }
+
+  private async ensureAndDrainManifestCleanups(
+    state: StateKV,
+    job: GraphIndexMigration,
+    control: GraphRetrievalIndexControl | null = null,
+  ): Promise<void> {
+    let activeJob = job;
+    if (isCompletedJob(activeJob, control) && !activeJob.manifestsCleaned && hasManifestPages(activeJob.pages) &&
+      !activeJob.cleanupManifests?.some((entry) => entry.jobId === activeJob.jobId)) {
+      activeJob = (await this.backfillManifestCleanup(state, activeJob, control)) ?? activeJob;
+    }
+    if (activeJob.cleanupManifests?.length) {
+      await this.drainManifestCleanups(
+        state,
+        activeJob,
+        isCompletedJob(activeJob, control) ? undefined : activeJob.jobId,
+        control,
+      );
+    }
+  }
+
+  private async drainManifestCleanups(
+    state: StateKV,
+    job: GraphIndexMigration,
+    currentJobIdToKeep?: string,
+    control: GraphRetrievalIndexControl | null = null,
+  ): Promise<void> {
+    const queue = job.cleanupManifests;
+    if (!queue?.length) return;
+    const acked = new Set<string>();
+    for (const entry of queue) {
+      if (currentJobIdToKeep && entry.jobId === currentJobIdToKeep) continue;
+      try {
+        await removeManifestPages(state, entry.jobId, entry.pages);
+        acked.add(entry.jobId);
+      } catch {
+        // Leave failed entries queued so a later resume/boot retries deletion.
+      }
+    }
+    if (!acked.size) return;
+    await withKeyedLock(JOB_LOCK, async () => {
+      const latest = readJob(await state.get(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY));
+      if (!latest || latest.generation !== job.generation) return;
+      const completed = isCompletedJob(latest, control);
+      const keepActiveId = completed ? currentJobIdToKeep : latest.jobId;
+      const remaining = (latest.cleanupManifests ?? []).filter((entry) => !acked.has(entry.jobId) || entry.jobId === keepActiveId);
+      if (remaining.length) latest.cleanupManifests = remaining;
+      else {
+        delete latest.cleanupManifests;
+        if (completed && (acked.has(latest.jobId) || !hasManifestPages(latest.pages))) {
+          latest.manifestsCleaned = true;
+        }
+      }
+      latest.updatedAt = new Date().toISOString();
+      await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, latest);
+      if (latest.jobId === job.jobId) {
+        if (latest.cleanupManifests) job.cleanupManifests = latest.cleanupManifests;
+        else delete job.cleanupManifests;
+        if (latest.manifestsCleaned) job.manifestsCleaned = true;
+      }
+    }).catch(() => {});
+  }
+
   private async save(state: StateKV, job: GraphIndexMigration): Promise<void> {
-    job.updatedAt = new Date().toISOString();
-    await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, job);
+    await withKeyedLock(JOB_LOCK, async () => {
+      let latest: GraphIndexMigration | null = null;
+      try { latest = readJob(await state.get(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY)); }
+      catch { latest = null; }
+      if (latest?.generation === job.generation && latest.jobId === job.jobId) {
+        const stillPending = new Set((latest.cleanupManifests ?? []).map((entry) => entry.jobId));
+        stillPending.add(job.jobId);
+        const filtered = (job.cleanupManifests ?? []).filter((entry) => stillPending.has(entry.jobId));
+        if (filtered.length) job.cleanupManifests = filtered;
+        else delete job.cleanupManifests;
+      }
+      job.updatedAt = new Date().toISOString();
+      await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, job);
+    });
   }
 
   private async discover(state: StateKV, job: GraphIndexMigration): Promise<void> {
+    const priorCleanups = upsertManifestCleanup(job.cleanupManifests, job.jobId, job.pages);
+    if (priorCleanups.length) job.cleanupManifests = priorCleanups;
     job.totals = { nodes: 0, edges: 0, history: 0 };
     job.pages = { nodes: 0, edges: 0, history: 0 };
     job.processed = 0; job.page = 0; job.offset = 0;
@@ -368,9 +584,15 @@ export class GraphIndexMigrationController {
       let ids: string[] = [];
       const flush = async () => {
         if (!ids.length) return;
-        const page: GraphIndexManifestPage = { schema: 1, jobId: job.jobId, phase, page: job.pages[phase], ids, checksum: checksum(ids) };
+        const pageIndex = job.pages[phase];
+        const page: GraphIndexManifestPage = { schema: 1, jobId: job.jobId, phase, page: pageIndex, ids, checksum: checksum(ids) };
+        job.pages[phase] = pageIndex + 1;
+        job.totals[phase] += ids.length;
+        const cleanups = upsertManifestCleanup(job.cleanupManifests, job.jobId, job.pages);
+        if (cleanups.length) job.cleanupManifests = cleanups;
+        await this.save(state, job);
         await state.set(KV.graphIndexManifest, graphIndexManifestKey(job.jobId, phase, page.page), page);
-        job.pages[phase]++; job.totals[phase] += ids.length; ids = [];
+        ids = [];
       };
       for (const id of keys) {
         if (!validId(id)) throw new GraphIndexMigrationError("invalid-state", "A legacy graph record has an invalid or oversized ID; repair it before migrating.");
@@ -402,12 +624,14 @@ export class GraphIndexMigrationController {
       if (unlisted) job.unlistedScopes = (job.unlistedScopes ?? 0) + unlisted;
       await removeGraphIndexJournal(state, build.buildId);
       build.swept = true;
+      if ((build.schema < 4 || build.unreachableWrites) && unlisted === 0) build.leftoversSwept = true;
       await this.save(state, job);
     }
   }
 
   private async run(state: StateKV, job: GraphIndexMigration, allowSnapshotRecovery: boolean): Promise<void> {
     try {
+      if (job.cleanupManifests?.length) await this.drainManifestCleanups(state, job, job.jobId);
       await this.removePrevious(state, job);
       if (!job.sealed) await this.discover(state, job);
       await recoverGraphIndex(state, { allowSnapshotRecovery });
@@ -432,9 +656,14 @@ export class GraphIndexMigrationController {
               const row = await withoutGraphRecovery(() => state.get<GraphNode | GraphEdge>(SCOPES[phase], id));
               if (row !== null && row.id !== id) throw new GraphIndexMigrationError("invalid-state", "A canonical graph record does not match its manifest ID; repair it before resuming.");
               await reconcileGraphIndexRecord(state, KINDS[phase], id, row, { readCanonical: true });
-              for (const build of job.previous ?? []) await removeGraphIndexRecord(state, build, KINDS[phase], id);
+              for (const build of job.previous ?? []) {
+                // Schema 2/3 (and unreachableWrites) builds are fully wiped only when removeGraphIndexLeftovers
+                // listed every scope (leftoversSwept); schema 4/5 or unlisted scopes still need per-record cleanup.
+                if (!build.swept || !build.leftoversSwept) {
+                  await removeGraphIndexRecord(state, build, KINDS[phase], id);
+                }
+              }
               job.offset++; job.processed++;
-              await this.save(state, job);
             });
             await yieldToEventLoop();
           }
@@ -447,8 +676,16 @@ export class GraphIndexMigrationController {
         await this.assertActive(state, job);
         if (job.processed !== PHASES.reduce((sum, phase) => sum + job.totals[phase], 0)) throw new GraphIndexMigrationError("invalid-state", "Graph index migration counts do not match its manifest.");
         await finishGraphIndexBuild(state, job.buildId);
-        job.state = "ready"; job.error = undefined; delete job.previous; await this.save(state, job);
+        job.state = "ready"; job.error = undefined; delete job.previous;
+        const cleanups = upsertManifestCleanup(job.cleanupManifests, job.jobId, job.pages);
+        if (cleanups.length) job.cleanupManifests = cleanups;
+        else {
+          delete job.cleanupManifests;
+          job.manifestsCleaned = true;
+        }
+        await this.save(state, job);
       });
+      await this.drainManifestCleanups(state, job);
       await this.onReady?.().catch(() => {});
     } catch (error) {
       if (job.state !== "superseded") job.state = "paused";
