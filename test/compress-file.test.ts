@@ -64,6 +64,8 @@ vi.mock("node:fs/promises", () => ({
 }));
 
 import { registerCompressFileFunction } from "../src/functions/compress-file.js";
+import { NoopProvider } from "../src/providers/noop.js";
+import { ResilientProvider } from "../src/providers/resilient.js";
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -188,6 +190,39 @@ describe("mem::compress-file", () => {
     })) as { success: boolean; error: string };
     expect(result.success).toBe(false);
     expect(result.error).toContain("not found");
+  });
+
+  it("refuses the wrapped no-op provider without changing the file", async () => {
+    const path = resolve("/tmp/notes.md");
+    const original = "Some longer prose without any Markdown structure.";
+    fileStore.set(path, original);
+    const provider = new ResilientProvider(new NoopProvider());
+    const summarizeNoop = vi.spyOn(provider, "summarize");
+    registerCompressFileFunction(sdk as never, kv as never, provider);
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(fileStore.get(path)).toBe(original);
+    expect(fileStore.has(resolve("/tmp/notes.original.md"))).toBe(false);
+    expect(result).toMatchObject({ success: false, error: "no_provider" });
+    expect(summarizeNoop).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["empty", ""],
+    ["whitespace-only", " \n\t"],
+    ["empty fenced Markdown", "```markdown\n\n```"],
+  ])("rejects %s output without changing the file", async (_label, output) => {
+    const path = resolve("/tmp/notes.md");
+    const original = "Some longer prose without any Markdown structure.";
+    fileStore.set(path, original);
+    summarize.mockResolvedValue(output);
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(fileStore.get(path)).toBe(original);
+    expect(fileStore.has(resolve("/tmp/notes.original.md"))).toBe(false);
+    expect(result).toMatchObject({ success: false, error: "compression validation failed" });
   });
 
   it("compresses markdown and writes .original.md backup", async () => {
