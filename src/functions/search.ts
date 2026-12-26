@@ -1181,7 +1181,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         observation: CompressedObservation
         layer: SearchResultLayer
       } | null>>()
-      const hybridRequest: HybridSearchRequest = { accepts }
+      const hybridRequest: HybridSearchRequest = { accepts, ...(projectFilter ? { project: projectFilter } : {}) }
       if (window > hybridLimit) hybridRequest.candidateWindow = window
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null

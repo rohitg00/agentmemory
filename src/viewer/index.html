@@ -3702,6 +3702,10 @@
     }
 
     var GRAPH_LIMIT = 500;
+    var graphProject = (params.get('project') || '').trim();
+    function graphProjectPath(path) {
+      return graphProject ? path + (path.includes('?') ? '&' : '?') + 'project=' + encodeURIComponent(graphProject) : path;
+    }
     var GRAPH_TYPE_ORDER = ['file', 'function', 'concept', 'error', 'decision', 'pattern', 'library', 'person', 'project', 'preference', 'location', 'organization', 'event'];
     var NODE_SHAPES = {
       file: 'square', function: 'circle', concept: 'hexagon', error: 'triangle', decision: 'diamond',
@@ -3852,6 +3856,7 @@
       });
     }
     function graphStats() {
+      if (graphProject) return state.graph.stats || null;
       return (store.graph && store.graph.stats) || state.graph.stats || null;
     }
     function graphTotals() {
@@ -3947,13 +3952,13 @@
       if (!opts.quiet) g.loading = true;
       if (!opts.quiet) renderGraphView();
       var seq = ++g.requestSeq;
-      var result = await apiPost('graph/query', { limit: GRAPH_LIMIT, overview: true });
+      var result = await apiPost('graph/query', { limit: GRAPH_LIMIT, overview: true, project: graphProject || undefined });
       if (seq !== g.requestSeq) return;
-      g.loading = false;
       g.warning = '';
       if (result === null) {
-        var stats = await api('graph/stats', { readErrorBody: true });
+        var stats = await api(graphProjectPath('graph/stats'), { readErrorBody: true });
         if (seq !== g.requestSeq) return;
+        g.loading = false;
         if (stats && stats.error && stats.flag) {
           g.disabledInfo = stats;
           g.queryError = null;
@@ -3970,12 +3975,17 @@
       g.warning = result.warning || '';
       // A failed index read returns HTTP 200 with no rows. Only a complete empty result clears the graph.
       if (g.warning && !(result.nodes || []).length) {
+        g.loading = false;
         g.queryError = g.warning;
         g.loaded = true;
         renderGraphView();
         return;
       }
+      var projectStats = graphProject ? await api(graphProjectPath('graph/stats')) : null;
+      if (seq !== g.requestSeq) return;
+      g.loading = false;
       setGraphData(result);
+      if (graphProject) g.stats = projectStats && projectStats.available !== false ? projectStats : null;
       g.loaded = true;
       g.fetches++;
       syncGraphSim(!opts.quiet);
@@ -4024,7 +4034,9 @@
     function handleGraphChange(data) {
       var g = state.graph;
       if (!data) return;
+      // A shared event cannot establish ownership of the rows in its delta.
       noteGraphGeneration(data);
+      if (graphProject) { scheduleGraphReload(); return; }
       if (data.source === 'snapshot') {
         if (data.delta && applyGraphDelta(data.delta)) {
           if (graphSim.canvas && state.activeTab === 'graph') {
@@ -4056,7 +4068,7 @@
       var g = state.graph;
       var detail = g.detail = { id: id, loading: true, data: null, error: '', stale: false };
       renderGraphDetail();
-      var res = await api('graph/node?id=' + encodeURIComponent(id), { readErrorBody: true });
+      var res = await api(graphProjectPath('graph/node?id=' + encodeURIComponent(id)), { readErrorBody: true });
       if (g.detail !== detail) return;
       if (!res || res.error) {
         g.detail = { id: id, loading: false, data: null, error: res && res.error ? res.error : 'request failed', stale: false };
@@ -4864,6 +4876,7 @@
               '<div class="view-switch" role="group" aria-label="Graph layout">' +
                 '<button type="button" data-action="graph-mode" data-mode="network" aria-pressed="true">Network</button>' +
                 '<button type="button" data-action="graph-mode" data-mode="flow" aria-pressed="false">Flow</button></div>' +
+              '<input class="graph-search" style="max-width:180px" id="graph-project" placeholder="Project (optional)" aria-label="Graph project" title="Enter the exact project and press Enter to load it">' +
               '<div class="graph-search-wrap"><input type="search" id="graph-search" class="graph-search" placeholder="Find a node" title="Find a node (press /)" aria-label="Find a node by name" autocomplete="off" aria-controls="graph-search-results"><div id="graph-search-results" class="graph-search-results" role="listbox" aria-label="Matching nodes" hidden></div></div>' +
               '<select id="graph-type-filter" aria-label="Filter nodes by type"></select>' +
               '<span id="graph-summary" class="graph-summary"></span>' +
@@ -4979,7 +4992,7 @@
           title: 'The graph could not be loaded',
           what: 'The graph page requests a preview of up to ' + GRAPH_LIMIT + ' nodes and their relations.',
           why: esc(g.queryError),
-          steps: [{ label: 'Try the same request from a terminal:', cmd: curlPost('graph/query', { limit: GRAPH_LIMIT, overview: true }) }]
+          steps: [{ label: 'Try the same request from a terminal:', cmd: curlPost('graph/query', { limit: GRAPH_LIMIT, overview: true, project: graphProject || undefined }) }]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-retry">Retry</button></div>';
       } else if (empty) {
         html = emptyState({
@@ -4988,7 +5001,7 @@
           why: (store.counts && store.counts.sessions ? 'Nodes are added when a session ends: its observations are scanned for files and concepts. None of the ' + fmtNum(store.counts.sessions) + ' sessions has produced any yet. ' : 'No session has ended yet, and nothing was imported. ') + esc(graphLlmNote()),
           steps: [
             { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on). While the answer has truncated: true, send the command again with its cursor:', cmd: curlPost('graph/build', {}) },
-            { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo' }) },
+            { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo', project: graphProject || undefined }) },
             { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn btn-primary" data-action="rebuild-graph">Build from observations</button></div>';
@@ -5045,7 +5058,7 @@
             title: 'Node not found',
             what: 'Graph links open this panel by node id.',
             why: 'No node has the id <code>' + esc(id) + '</code>. The graph was reset or rebuilt since the link was made.',
-            steps: [{ label: 'Check from a terminal:', cmd: curlGet('graph/node?id=' + encodeURIComponent(id)) }]
+            steps: [{ label: 'Check from a terminal:', cmd: curlGet(graphProjectPath('graph/node?id=' + encodeURIComponent(id))) }]
           }) + '</div>');
           return;
         }
@@ -5065,8 +5078,8 @@
       html += '<button type="button" class="btn" data-action="graph-center" data-node-id="' + esc(id) + '">Center</button>';
       html += copyBtn(id, 'node id').replace('>copy<', '>copy id<');
       html += copyBtn(node.name, 'node name').replace('>copy<', '>copy name<');
-      html += copyBtn('memory_graph_query { "startNodeId": ' + JSON.stringify(id) + ', "maxDepth": 1 }', 'MCP call').replace('>copy<', '>copy MCP call<');
-      html += copyBtn(curlGet('graph/node?id=' + encodeURIComponent(id)), 'curl command').replace('>copy<', '>copy curl<');
+      html += copyBtn('memory_graph_query ' + JSON.stringify({ startNodeId: id, maxDepth: 1, project: graphProject || undefined }), 'MCP call').replace('>copy<', '>copy MCP call<');
+      html += copyBtn(curlGet(graphProjectPath('graph/node?id=' + encodeURIComponent(id))), 'curl command').replace('>copy<', '>copy curl<');
       html += '</div>';
       if (d && d.stale) html += '<div class="mem-note">This node changed on the SSE feed. <button type="button" class="linkish" data-action="graph-refresh-detail" data-node-id="' + esc(id) + '">Reload sources</button></div>';
 
@@ -5085,7 +5098,7 @@
           html += '</li>';
         });
         html += '</ul>';
-        if (rels.length > 60) html += '<div class="empty-step-label">+' + fmtNum(rels.length - 60) + ' more. ' + cmdBlock(curlGet('graph/node?id=' + encodeURIComponent(id))) + '</div>';
+        if (rels.length > 60) html += '<div class="empty-step-label">+' + fmtNum(rels.length - 60) + ' more. ' + cmdBlock(curlGet(graphProjectPath('graph/node?id=' + encodeURIComponent(id)))) + '</div>';
       }
       html += '</div>';
 
@@ -5203,8 +5216,8 @@
       html += '</div>';
 
       html += '<div class="mem-section"><div class="mem-section-title">Add to the graph</div>';
-      html += '<div class="empty-step-label">Import a structural code graph made by graphify:</div>' + cmdBlock(curlPost('graph/import-graphify', { cwd: '/path/to/repo' }));
-      html += '<div class="empty-step-label" style="margin-top:8px;">Query it from an agent:</div>' + cmdBlock('memory_graph_query { "query": "checkout" }');
+      html += '<div class="empty-step-label">Import a structural code graph made by graphify:</div>' + cmdBlock(curlPost('graph/import-graphify', { cwd: '/path/to/repo', project: graphProject || undefined }));
+      html += '<div class="empty-step-label" style="margin-top:8px;">Query it from an agent:</div>' + cmdBlock('memory_graph_query ' + JSON.stringify({ query: "checkout", project: graphProject || undefined }));
       html += '</div>';
       if (g.rebuildResult) html += '<div class="mem-note">' + esc(g.rebuildResult) + '</div>';
       html += '<div class="go-live">' + (g.patches ? 'Patched ' + fmtNum(g.patches) + ' time' + (g.patches === 1 ? '' : 's') + ' from the SSE feed, last ' + relTime(new Date(g.lastPatchAt).toISOString()) + '.' : 'Updates arrive on the SSE feed; nothing refreshes on a timer.') + ' ' + help('live') + '</div>';
@@ -5362,6 +5375,17 @@
     }
 
     function bindGraphChrome() {
+      var projectInput = document.getElementById('graph-project');
+      projectInput.value = graphProject;
+      projectInput.addEventListener('keydown', function(event) {
+        if (event.key !== 'Enter') return;
+        var url = new URL(window.location.href);
+        var project = projectInput.value.trim();
+        if (project) url.searchParams.set('project', project);
+        else url.searchParams.delete('project');
+        url.hash = 'graph';
+        window.location.assign(url.href);
+      });
       var reduce = window.matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
       if (reduce.addEventListener) reduce.addEventListener('change', stopGraphTrace);
       var narrow = window.matchMedia('(max-width: 720px)');
@@ -5448,7 +5472,7 @@
       var seq = ++g.searchRequestSeq;
       var box = document.getElementById('graph-search-results');
       if (box) { box.hidden = false; box.innerHTML = '<div class="gs-empty">Searching all nodes…</div>'; }
-      var res = await apiPost('graph/query', { query: q, limit: 50 });
+      var res = await apiPost('graph/query', { query: q, limit: 50, project: graphProject || undefined });
       if (seq !== g.searchRequestSeq) return;
       if (!res) {
         if (box) box.innerHTML = '<div class="gs-empty">The server search failed.</div>';
@@ -9134,7 +9158,7 @@
       else if (g.state === 'deferred') note = 'Compaction is deferred because it reads complete legacy graph scopes. Run it only during explicit maintenance.';
       else if (g.state === 'off') note = 'Turned off with AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false. Run it by hand if graph search is slow:';
       else if (g.state === 'failed') note = esc(g.error || 'unknown error') + '. It resumes on the next start. To run it now:';
-      var cmd = g.state === 'off' || g.state === 'failed' ? cmdBlock(curlPost('graph/compact', {})) : '';
+      var cmd = g.state === 'off' || g.state === 'failed' ? cmdBlock(curlPost('graph/compact', { project: graphProject || undefined })) : '';
       return hrow('Provenance compaction', esc(text), null, (g.state === 'failed' ? note : esc(note)) + cmd);
     }
 

@@ -115,6 +115,16 @@ describe("Smart Search Function", () => {
     registerSmartSearchFunction(sdk as never, kv as never, searchFn);
   });
 
+  it("passes the selected project to hybrid graph retrieval", async () => {
+    const projects: (string | undefined)[] = [];
+    registerSmartSearchFunction(sdk as never, kv as never, async (_query, _limit, _layer, _authorize, request) => {
+      projects.push(request?.project);
+      return [];
+    });
+    await sdk.trigger("mem::smart-search", { query: "auth", project: "project-a" });
+    expect(projects[0]).toBe("project-a");
+  });
+
   it("reports when the graph part of the search was skipped", async () => {
     registerSmartSearchFunction(sdk as never, kv as never, async (_query, _limit, _layer, _authorize, request) => {
       if (request) request.graphSkipped = true;

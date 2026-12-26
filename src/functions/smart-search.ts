@@ -211,7 +211,7 @@ export function registerSmartSearchFunction(
         if ("content" in record && record.project !== undefined) return record.project === project;
         return (await read<{ project?: string }>(KV.sessions, sessionId))?.project === project;
       };
-      const hybridRequest: HybridSearchRequest = { accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
+      const hybridRequest: HybridSearchRequest = { project, accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
       const [hybridResults, lessons] = await Promise.all([
         searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph, hybridRequest),
         includeLessons

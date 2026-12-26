@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { CompressedObservation, Lesson, Memory } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
@@ -25,19 +26,25 @@ export function supersededAt(previous: string | undefined, now: string): string 
   return new Date(Math.min(prior + 1, MAX_DATE_MS)).toISOString();
 }
 
+// Bind deferred invalidation to the exact superseded revision, not just a reusable ID.
+export function cascadeRevision(row: Pick<Memory, "id" | "project" | "createdAt" | "updatedAt" | "version" | "isLatest" | "sourceObservationIds">): string {
+  return createHash("sha256").update(JSON.stringify([
+    row.id, row.project, row.createdAt, row.updatedAt, row.version, row.isLatest, row.sourceObservationIds ?? [],
+  ])).digest("hex");
+}
+
 export async function writeSuccessor(
   kv: StateKV,
   successor: Memory,
   previous: Memory,
   now: string,
-): Promise<void> {
+): Promise<string> {
+  const superseded = { ...previous, isLatest: false, updatedAt: supersededAt(previous.updatedAt, now) };
+  const revision = cascadeRevision(superseded);
   await kv.set(KV.memories, successor.id, successor);
   try {
-    await kv.set(KV.memories, previous.id, {
-      ...previous,
-      isLatest: false,
-      updatedAt: supersededAt(previous.updatedAt, now),
-    });
+    await kv.set(KV.memories, previous.id, superseded);
+    return revision;
   } catch (error) {
     const restored = await kv.set(KV.memories, previous.id, previous).then(
       () => true,

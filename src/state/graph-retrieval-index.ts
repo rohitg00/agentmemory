@@ -1,16 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { GraphEdge, GraphNode, GraphSnapshot, GraphRetrievalIndexControl, GraphRetrievalIndexRecord } from "../types.js";
 import type { StateKV } from "./kv.js";
-import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
+import { generationMatches, getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { ensureGraphConsistency, noteGraphSnapshotWrite, withoutGraphRecovery } from "./graph-consistency.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
+import { earlierEnd, expandSources, journalLimit } from "./graph-provenance.js";
 import { KV } from "./schema.js";
 
 export const GRAPH_INDEX_MAX_ID_BYTES = 1024;
 export const GRAPH_INDEX_MAX_RECORD_BYTES = 32 * 1024;
 const MAX_CONTROL_BYTES = 8 * 1024;
 const MAX_PROJECTION_BYTES = 16 * 1024;
-const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const MAX_POSTINGS = 192;
 const CONTROL_KEY = "current";
 export type GraphIndexRecordKind = "node" | "edge" | "history";
@@ -137,7 +137,7 @@ function project(schema: IndexSchema, kind: GraphIndexRecordKind, id: string, in
     ids.push(value);
   }
   if (Array.isArray(source.sourceObservationIds) && source.sourceObservationIds.length > 512) incomplete = true;
-  const common = { id, type: text(source.type, 64), sourceObservationIds: ids, createdAt: text(source.createdAt, 64) };
+  const common = { id, ...(typeof source.project === "string" ? { project: source.project } : {}), type: text(source.type, 64), sourceObservationIds: ids, createdAt: text(source.createdAt, 64) };
   let row: GraphNodeProjection | GraphEdgeProjection;
   if (kind === "node") {
     const properties: Record<string, unknown> = {};
@@ -161,6 +161,9 @@ function project(schema: IndexSchema, kind: GraphIndexRecordKind, id: string, in
       targetNodeId: source.targetNodeId, weight: typeof source.weight === "number" && Number.isFinite(source.weight) ? source.weight : 0 };
     if (edge.weight !== source.weight) incomplete = true;
     for (const key of ["tcommit", "tvalid", "tvalidEnd", "supersededBy"] as const) if (typeof source[key] === "string") edge[key] = text(source[key], key === "supersededBy" ? 1024 : 64);
+    if (typeof source.validityBound === "string" && Number.isFinite(Date.parse(source.validityBound))) {
+      edge.tvalidEnd = earlierEnd(edge.tvalidEnd, text(source.validityBound, 64));
+    }
     if (typeof source.version === "number" && Number.isFinite(source.version)) edge.version = source.version;
     if (typeof source.isLatest === "boolean") edge.isLatest = source.isLatest;
     if (source.context && typeof source.context === "object" && !Array.isArray(source.context)) {
@@ -234,7 +237,10 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   const key = recordKey(control, kind, id);
   const before = await read<GraphRetrievalIndexRecord>(key);
   if (before) validateRecord(before, control.schema);
-  const after = project(control.schema, kind, id, input);
+  // One lookahead ID signals overflow without extending the 512-ID scan.
+  const row = input as GraphNode | GraphEdge | null;
+  const projection = row?.sourceRef ? await expandSources(kv, row, 513, true) : input;
+  const after = project(control.schema, kind, id, projection);
   const stored = storedRecord(control, after);
   if (stored) validateRecord(stored, control.schema);
   const memberId = hash(id, control.schema), digest = digestPattern(control.schema);
@@ -308,13 +314,13 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   }
   validateControl(next);
   const journal: IndexJournal = { schema: 1, buildId: control.buildId, revision: control.revision, writes: [...writes].map(([key, value]) => ({ key, value })), next };
-  if (bytes(journal) > MAX_JOURNAL_BYTES) throw new GraphIndexError("Graph retrieval index journal exceeds payload budget");
+  if (bytes(journal) > journalLimit) throw new GraphIndexError("Graph retrieval index journal exceeds payload budget");
   return journal;
 }
 
 async function applyJournal(kv: StateKV, control: GraphRetrievalIndexControl, journal: IndexJournal): Promise<void> {
   if (journal.schema !== 1 || journal.buildId !== control.buildId || journal.revision !== control.revision ||
-      !Array.isArray(journal.writes) || journal.writes.length > 2048 || bytes(journal) > MAX_JOURNAL_BYTES || journal.next.buildId !== control.buildId ||
+      !Array.isArray(journal.writes) || journal.writes.length > 2048 || bytes(journal) > journalLimit || journal.next.buildId !== control.buildId ||
       journal.next.revision !== control.revision + 1 || journal.next.pending) throw new GraphIndexError("Invalid graph retrieval recovery journal");
   validateControl(journal.next);
   for (const write of journal.writes) {
@@ -377,14 +383,14 @@ export async function reconcileGraphIndexRecord(state: StateKV, kind: GraphIndex
   });
 }
 
-export async function mutateIndexedGraphRecord(state: StateKV, kind: GraphIndexRecordKind, id: string, transform: (row: GraphNode | GraphEdge | null) => GraphNode | GraphEdge | null | undefined): Promise<boolean> {
+export async function mutateIndexedGraphRecord(state: StateKV, kind: GraphIndexRecordKind, id: string, transform: (row: GraphNode | GraphEdge | null) => GraphNode | GraphEdge | null | undefined | Promise<GraphNode | GraphEdge | null | undefined>): Promise<boolean> {
   const kv = await pinGraphState(state);
   return graphLock(() => lock(kv, async () => {
     const control = await getGraphIndexStatus(kv);
     if (!control || control.status !== "ready" || control.pending || control.batchPending) throw new GraphIndexError("Graph index is unavailable; retry the graph mutation after recovery");
     const scope = kind === "node" ? KV.graphNodes : kind === "edge" ? KV.graphEdges : KV.graphEdgeHistory;
     const current = await withoutGraphRecovery(() => kv.get<GraphNode | GraphEdge>(scope, id));
-    const next = transform(current);
+    const next = await transform(current);
     if (next === undefined) return false;
     if (next === null) await withoutGraphRecovery(() => kv.delete(scope, id));
     else await withoutGraphRecovery(() => kv.set(scope, id, next));
@@ -640,7 +646,7 @@ export class GraphIndexReader {
     this.reads += 2;
     const current = await getGraphIndexStatus(this.state);
     const generation = await this.state.get<string>(KV.graphControl, "generation");
-    if ((generation ?? null) !== this.generation) return false;
+    if (!generationMatches(this.generation, generation ?? null)) return false;
     this.readBytes += bytes(generation) + bytes(current);
     if (this.readBytes > this.maxBytes) {
       this.exhausted = true;

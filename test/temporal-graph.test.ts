@@ -42,6 +42,42 @@ function mockSdk() {
 }
 
 describe("TemporalGraph", () => {
+  it.each(["all", "bounded"])("preserves paged temporal evidence in %s mode", async mode => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { expandSources, querySourcePage } = await import("../src/state/graph-provenance.js");
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    const xml = '<temporal_graph><entities><entity type="person" name="Alice"></entity></entities></temporal_graph>';
+    registerTemporalGraphFunctions(sdk as never, kv, {
+      name: "test", compress: vi.fn().mockResolvedValue(xml), summarize: vi.fn(),
+    });
+    const extract = (ids: string[]) => sdk.trigger("mem::temporal-graph-extract", {
+      observations: ids.map(id => ({ id, title: id, narrative: id, type: "discovery", timestamp: "2026-01-01" })),
+    });
+    const old = Array.from({ length: 129 }, (_, i) => "obs_" + i);
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      expect(await extract(old)).toMatchObject({ success: true });
+      const [before] = await kv.list<GraphNode>(KV.graphNodes);
+      expect(before.sourceRef?.total).toBe(129);
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+      const result = await extract(["obs_1", "new"]);
+      const rows = await kv.list<GraphNode>(KV.graphNodes);
+      expect(rows).toHaveLength(1);
+      if (mode === "bounded") {
+        expect(result).toMatchObject({ success: false, error: "Protected graph provenance" });
+        expect(rows[0]).toEqual(before);
+      } else {
+        expect(result.success).toBe(true);
+        expect((await expandSources(kv, rows[0])).sourceObservationIds).toEqual([...old, "new"]);
+        const page = await querySourcePage(kv, { sourceKind: "observation", sourceId: "new" }, "test");
+        expect(page.sourceOwners).toEqual([{ kind: "node", id: before.id }]);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("imports without errors", async () => {
     const mod = await import("../src/functions/temporal-graph.js");
     expect(mod.registerTemporalGraphFunctions).toBeDefined();
@@ -210,6 +246,7 @@ describe("TemporalGraph", () => {
     const oldEdge = allEdges.find((e) => e.id === "ge_old");
     expect(oldEdge?.isLatest).toBe(false);
     expect(oldEdge?.tvalidEnd).toBeDefined();
+    expect(oldEdge?.updatedAt).toBe(oldEdge?.tvalidEnd);
 
     const newEdge = allEdges.find((e) => e.id !== "ge_old");
     expect(newEdge?.isLatest).toBe(true);
@@ -372,6 +409,22 @@ describe("temporal predecessor reconciliation", () => {
     name: "fixture", summarize: async () => "", compress: async () => '<temporal_graph><entities><entity type="concept" name="Alice"></entity><entity type="concept" name="Acme"></entity></entities><relationships><relationship type="uses" source="Alice" target="Acme" weight="0.8"><reasoning>updated</reasoning></relationship></relationships></temporal_graph>',
   };
   const input = { observations: [{ id: "obs", title: "test", narrative: "test", concepts: [], files: [], type: "discovery", timestamp: date }] };
+
+  it("R19 F01 closes a predecessor with only a future bound at replacement time", async () => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    for (const row of [makeNode("a", "Alice"), makeNode("b", "Acme")]) await kv.set(KV.graphNodes, row.id, row);
+    await kv.set(KV.graphEdges, "old", makeEdge("old", { validityBound: "2099-06-30" }));
+    const sdk = mockSdk();
+    registerTemporalGraphFunctions(sdk as never, kv, provider);
+    expect(await sdk.trigger("mem::temporal-graph-extract", input)).toMatchObject({ success: true });
+    for (const scope of [KV.graphEdges, KV.graphEdgeHistory]) {
+      const old = (await kv.get<GraphEdge>(scope, "old"))!;
+      expect(old.closedAt).toBeTruthy();
+      expect.soft(old.tvalidEnd).toBe(old.closedAt);
+    }
+  });
 
   it("rejects an older ready index without scans or creating another edge version", async () => {
     const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");

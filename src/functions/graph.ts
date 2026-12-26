@@ -1,4 +1,6 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+import { projectGraph, projectKey, projectScoped, writeGraph } from "../state/graph-project.js";
+import { allSources, expandSources, protectedSources, storeSources, planSources } from "../state/graph-provenance.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -175,16 +177,17 @@ function buildSnapshotFromArrays(
 
 const REBUILD_SAFE_NODE_CEILING = 25000;
 
-function nameIndexKey(type: string, name: string): string {
-  return `${type}|${name}`;
+function nameIndexKey(type: string, name: string, project?: string): string {
+  return projectKey(project) + `${type}|${name}`;
 }
 
 function edgeIndexKey(
   sourceNodeId: string,
   targetNodeId: string,
   type: string,
+  project?: string,
 ): string {
-  return `${sourceNodeId}|${targetNodeId}|${type}`;
+  return projectKey(project) + `${sourceNodeId}|${targetNodeId}|${type}`;
 }
 
 // Mutates `snap` to apply a +1 (or -1) degree delta for nodeId,
@@ -256,6 +259,11 @@ export const MAX_GRAPH_SOURCE_OBSERVATIONS = 32;
 
 export function boundSources(existing: string[], incoming: string[]): string[] {
   const merged = new Set(existing);
+  // Full history is append-only. Reordering old IDs shifts every sealed page.
+  if (allSources()) {
+    for (const id of incoming) merged.add(id);
+    return [...merged];
+  }
   for (const id of incoming) {
     merged.delete(id);
     merged.add(id);
@@ -265,7 +273,7 @@ export function boundSources(existing: string[], incoming: string[]): string[] {
 
 export function boundRecordSources<R extends object>(record: R): R {
   const sources = (record as { sourceObservationIds?: unknown } | null)?.sourceObservationIds;
-  if (!Array.isArray(sources) || sources.length <= MAX_GRAPH_SOURCE_OBSERVATIONS) return record;
+  if (allSources() || !Array.isArray(sources) || sources.length <= MAX_GRAPH_SOURCE_OBSERVATIONS) return record;
   return { ...record, sourceObservationIds: boundSources([], sources as string[]) };
 }
 
@@ -288,6 +296,7 @@ function mergeNode(
 function mergeEdge(existing: GraphEdge, incoming: GraphEdge): GraphEdge {
   return {
     ...existing,
+    updatedAt: new Date().toISOString(),
     sourceObservationIds: boundSources(
       existing.sourceObservationIds ?? [],
       incoming.sourceObservationIds ?? [],
@@ -481,9 +490,11 @@ export async function persistGraphDelta(
   rawEdges: GraphEdge[],
 ): Promise<{ newNodeCount: number; newEdgeCount: number }> {
   kv = await pinGraphState(kv);
+  if (!rawNodes.length && !rawEdges.length) return { newNodeCount: 0, newEdgeCount: 0 };
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
+    if (projectScoped()) kv = await writeGraph(kv, nodes, edges);
     const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     const capturedAt = new Date().toISOString();
@@ -492,6 +503,7 @@ export async function persistGraphDelta(
     // Merge-only batches mutate cached topNodes/topEdges entries without
     // changing the counts; track that separately so the snapshot still persists.
     let snapMutated = false;
+    const retirements: Array<() => Promise<void>> = [];
     const newEdgesForTopCheck: GraphEdge[] = [];
     const known = new Set(snap.topNodes.map(n => n.id));
     // When a freshly-minted node merges into an existing row via the name
@@ -501,7 +513,7 @@ export async function persistGraphDelta(
     const idRemap = new Map<string, string>();
 
     for (const node of nodes) {
-      const indexKey = nameIndexKey(node.type, node.name);
+      const indexKey = nameIndexKey(node.type, node.name, node.project);
       const existingId = await kv.get<string>(KV.graphNameIndex, indexKey);
 
       let existing: GraphNode | null = null;
@@ -519,9 +531,13 @@ export async function persistGraphDelta(
 
       if (existing) {
         idRemap.set(node.id, existing.id);
-        if (addsNothing(existing, node)) continue;
-        const merged = mergeNode(existing, node, capturedAt);
+        if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+        const prior = await expandSources(kv, existing);
+        if (addsNothing(prior, node)) continue;
+        const { row: merged, publish, reclaim } = await planSources(kv, mergeNode(prior, node, capturedAt), existing, prior.sourceObservationIds);
+        await publish?.();
         await kv.set(KV.graphNodes, existing.id, merged);
+        if (reclaim) retirements.push(reclaim);
         // Update topNodes entry if present so a stale clone isn't
         // returned from the snapshot fast path.
         const topIdx = snap.topNodes.findIndex((n) => n.id === existing!.id);
@@ -531,6 +547,7 @@ export async function persistGraphDelta(
         }
       } else {
         node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
+        Object.assign(node, await storeSources(kv, node));
         await kv.set(KV.graphNodes, node.id, node);
         await kv.set(KV.graphNameIndex, indexKey, node.id);
         await kv.set(KV.graphNodeDegree, node.id, 0);
@@ -554,12 +571,12 @@ export async function persistGraphDelta(
         sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
         targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
       };
-      const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
+      const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type, edge.project);
       // "related_to" has no direction: a batch that names the pair in the other
       // order means the same link.
       const existingId = await kv.get<string>(KV.graphEdgeKey, eKey) ??
         (edge.type === "related_to"
-          ? await kv.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type))
+          ? await kv.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type, edge.project))
           : null);
 
       let existing: GraphEdge | null = null;
@@ -576,9 +593,13 @@ export async function persistGraphDelta(
       }
 
       if (existing) {
-        if (addsNothing(existing, edge)) continue;
-        const merged = mergeEdge(existing, edge);
+        if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+        const prior = await expandSources(kv, existing);
+        if (addsNothing(prior, edge)) continue;
+        const { row: merged, publish, reclaim } = await planSources(kv, mergeEdge(prior, edge), existing, prior.sourceObservationIds);
+        await publish?.();
         await kv.set(KV.graphEdges, existing.id, merged);
+        if (reclaim) retirements.push(reclaim);
         // Replace cached topEdges entry too if present.
         const topIdx = snap.topEdges.findIndex((e) => e.id === existing!.id);
         if (topIdx !== -1) {
@@ -587,6 +608,7 @@ export async function persistGraphDelta(
         }
       } else {
         edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
+        Object.assign(edge, await storeSources(kv, edge));
         await kv.set(KV.graphEdges, edge.id, edge);
         await kv.set(KV.graphEdgeKey, eKey, edge.id);
         snap.stats.totalEdges += 1;
@@ -621,6 +643,7 @@ export async function persistGraphDelta(
       await kv.set(KV.graphSnapshot, SNAPSHOT_KEY, snap);
     }
 
+    for (const reclaim of retirements) await reclaim();
     return { newNodeCount, newEdgeCount };
   });
 }
@@ -641,6 +664,7 @@ export interface GraphCompactResult {
 export type GraphCompactScope = "nodes" | "edges" | "history" | "snapshot";
 
 export interface GraphCompactOptions {
+  project?: string;
   scope?: GraphCompactScope;
   offset?: number;
   limit?: number;
@@ -653,7 +677,7 @@ export async function compactGraphProvenance(
   kv: StateKV,
   opts: GraphCompactOptions = {},
 ): Promise<GraphCompactResult> {
-  kv = await pinGraphState(kv);
+  kv = await projectGraph(kv, opts.project);
   const { scope } = opts;
   if (scope !== undefined && !COMPACT_SCOPES.includes(scope)) {
     throw new Error(`unknown compact scope: ${String(scope)}`);
@@ -679,6 +703,8 @@ export async function compactGraphProvenance(
     snapshotTrimmed: false,
     nextOffset: null,
   };
+
+  if (await protectedSources(kv)) return result;
 
   const trimScope = async <R extends { sourceObservationIds: string[] }>(
     listIds: () => Promise<unknown[]>,
@@ -868,6 +894,16 @@ export function registerGraphFunction(
 
     const counts = { nodes: nodes.length, edges: edges.length };
     if (counts.nodes === 0 && counts.edges === 0) return { ...counts, newNodes: 0, newEdges: 0, outcome, llmError };
+    if (projectScoped()) {
+      const projects = new Set<string>();
+      for (const id of new Set(observations.map(obs => obs.sessionId))) {
+        const session = await kv.get<Session>(KV.sessions, id);
+        if (!session?.project) throw Error("Missing observation project");
+        projects.add(session.project);
+      }
+      if (projects.size !== 1) throw Error("Mixed graph projects");
+      for (const row of [...nodes, ...edges]) row.project = [...projects][0];
+    }
     const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges);
     await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
       nodesExtracted: counts.nodes,
@@ -940,7 +976,9 @@ export function registerGraphFunction(
     return withKeyedLock(`graph:extract:${sessionId}`, async () => {
       extracting.add(sessionId);
       try {
-        const kv = await pinGraphState(state);
+        const kv = projectScoped()
+          ? await projectGraph(state, (await state.get<Session>(KV.sessions, sessionId))?.project)
+          : await pinGraphState(state);
         const { known, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
         if (pending.length === 0) {
           return { success: true, nodesAdded: 0, edgesAdded: 0, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
@@ -1029,8 +1067,8 @@ export function registerGraphFunction(
     },
   );
 
-  sdk.registerFunction("mem::graph-stats", async () => {
-    const kv = await pinGraphState(state);
+  sdk.registerFunction("mem::graph-stats", async (data?: { project?: string }) => {
+    const kv = await projectGraph(state, data?.project);
     const index = await getGraphIndexStatus(kv);
     if (!index || index.status !== "ready" || index.pending || index.batchPending) {
       return {
@@ -1053,8 +1091,8 @@ export function registerGraphFunction(
 
   sdk.registerFunction(
     "mem::graph-snapshot-rebuild",
-    async (data?: { force?: boolean }) => {
-      const kv = await pinGraphState(state);
+    async (data?: { force?: boolean; project?: string }) => {
+      const kv = await projectGraph(state, data?.project);
       const started = Date.now();
       const forceRebuild = data?.force === true;
       try {
@@ -1111,7 +1149,7 @@ export function registerGraphFunction(
             const batch = liveNodes.slice(i, i + BATCH_SIZE);
             await Promise.all(
               batch.flatMap((n) => [
-                kv.set(KV.graphNameIndex, nameIndexKey(n.type, n.name), n.id),
+                kv.set(KV.graphNameIndex, nameIndexKey(n.type, n.name, n.project), n.id),
                 kv.set(KV.graphNodeDegree, n.id, degree.get(n.id) ?? 0),
               ]),
             );
@@ -1122,7 +1160,7 @@ export function registerGraphFunction(
               batch.map((e) =>
                 kv.set(
                   KV.graphEdgeKey,
-                  edgeIndexKey(e.sourceNodeId, e.targetNodeId, e.type),
+                  edgeIndexKey(e.sourceNodeId, e.targetNodeId, e.type, e.project),
                   e.id,
                 ),
               ),
@@ -1204,6 +1242,7 @@ export function registerGraphFunction(
   });
 
   sdk.registerFunction("mem::graph-reset", async () => {
+    if (projectScoped()) return { success: false, error: "Global graph reset is disabled in project mode" };
     const started = Date.now();
     // Publish a fresh namespace without enumerating or deleting the old graph.
     const resetSnapshot: GraphSnapshot = {

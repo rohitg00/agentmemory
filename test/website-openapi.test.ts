@@ -39,6 +39,23 @@ describe("website OpenAPI description", () => {
     expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
+  it("keeps project optional for mesh capability and delta requests", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    const mesh = spec.paths["/agentmemory/mesh/export"].get;
+    for (const name of ["capabilities", "graphProtocol", "graphSync", "project"]) {
+      expect(mesh.parameters).toContainEqual(expect.objectContaining({ name, required: false }));
+    }
+    expect(mesh.responses).toHaveProperty("409");
+  });
+
+  it("describes dependent graph source fields", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    expect(spec.paths["/agentmemory/graph/query"].post.requestBody?.content["application/json"].schema).toMatchObject({
+      properties: { sourceId: { minLength: 1 } },
+      dependentRequired: { sourceKind: ["sourceId"], sourceId: ["sourceKind"], sourceCursor: ["sourceKind", "sourceId"] },
+    });
+  });
+
   it("has one operation for every registered HTTP route", () => {
     const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));

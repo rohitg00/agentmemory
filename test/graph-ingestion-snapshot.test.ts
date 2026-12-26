@@ -1,3 +1,6 @@
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { expandSources, storeSources, digest } from "../src/state/graph-provenance.js";
+import { collectGraphRows, projectGraph } from "../src/state/graph-project.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -100,6 +103,278 @@ afterEach(() => {
 });
 
 describe("Git snapshot ingestion", () => {
+  it("R1 encodes partitioned graphs so a flat merge reader refuses before writing", async () => {
+    const r = await setup();
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("same"), project: "p" }, { ...node("same"), project: "q" }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const raw = JSON.parse(r.git("show", snapshot.commitHash + ":state.json"));
+      const { validateGraphRecords } = await import("../src/state/graph-ingestion.js");
+      expect(() => validateGraphRecords(raw.graphNodes ?? [], raw.graphEdges ?? [])).toThrow(/arrays/);
+      expect((await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).success).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("merges a pre-cutover snapshot into global scope alongside the same project id", async () => {
+    const r = await setup();
+    try {
+      await persistGraphRecords(r.kv, [node("root")], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("root"), project: "p" }], []);
+      expect((await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).success).toBe(true);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(["bounded", "all"])("R17 C5 protects global %s snapshots from legacy truncation", async mode => {
+    const r = await setup();
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    try {
+      const ids = Array.from({ length: mode === "all" ? 40 : 2 }, (_, i) => String(i));
+      await persistGraphRecords(r.kv, [{ ...node("a"), sourceObservationIds: ids }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const raw = JSON.parse(r.git("show", snapshot.commitHash + ":state.json"));
+      expect(raw.schemaVersion).toBe(mode === "all" ? 3 : 2);
+      expect(Array.isArray(raw.graphNodes)).toBe(mode !== "all");
+      if (mode === "all") expect(raw.graphProvenance).toBe("all");
+      const result = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(result.success, result.error).toBe(true);
+      const saved = (await r.kv.get<GraphNode>(KV.graphNodes, "a"))!;
+      expect((await expandSources(r.kv, saved)).sourceObservationIds).toEqual(ids);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(["write", "readback"])("R17 C6 refuses publication after a staged history %s failure", async failure => {
+    try {
+      const r = await historyFixture();
+      await r.partition.set(KV.graphEdgeHistory, "old", r.historical);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await persistGraphRecords(r.kv, [{ ...node("live"), project: "p" }], []);
+      const before = await r.kv.get(KV.graphControl, "generation");
+      let written = false, injected = false;
+      r.intercept(async (fn, p) => {
+        if (!p.scope.startsWith(KV.graphEdgeHistory) || p.key !== "old" || injected) return;
+        if (fn === "state::set") written = true;
+        if (written && fn === (failure === "write" ? "state::set" : "state::get")) {
+          injected = true;
+          throw Error("history fault");
+        }
+      });
+      const result = await r.call("mem::snapshot-restore", { mode: "replace", commitHash: snapshot.commitHash });
+      expect(injected, result.error).toBe(true);
+      expect(result.success).toBe(false);
+      expect(await r.kv.get(KV.graphControl, "generation")).toEqual(before);
+      expect(await (await projectGraph(r.kv, "p")).get(KV.graphNodes, "live")).toBeTruthy();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  async function historyFixture() {
+    const r = await setup();
+    vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+    await persistGraphRecords(r.kv, ["a", "b"].map(id => ({ ...node(id), project: "p" })), []);
+    const partition = await projectGraph(r.kv, "p");
+    const historical = { ...edge("old", "a", "b"), project: "p", sourceObservationIds: ["original"] };
+    const restore = (extra = {}) => r.call("mem::snapshot-restore", { mode: "merge", commitHash: r.archive({
+      schemaVersion: 3, graphScope: "project", graphNodes: { partitions: [] }, graphEdges: { partitions: [] },
+      projectEdgeHistory: [historical], counts: { projectEdgeHistory: 1 }, ...extra,
+    }) });
+    return { ...r, partition, historical, restore };
+  }
+
+  it("FIX-1 pins shared sources through history publication during a concurrent graph write", async () => {
+    try {
+      const r = await historyFixture();
+      await persistGraphRecords(r.kv, [], [r.historical]);
+      let begin!: () => void;
+      const start = new Promise<void>(resolve => { begin = resolve; });
+      // Register outside the restore's async lock context, as a separate writer.
+      const writer = start.then(() => persistGraphRecords(r.kv, [], [{ ...r.historical, sourceObservationIds: ["later"] }]));
+      const set = r.kv.set.bind(r.kv);
+      vi.spyOn(r.kv, "set").mockImplementation(async (scope, key, value) => {
+        if (scope.startsWith(KV.graphEdgeHistory)) {
+          begin();
+          // The in-memory writer drains its microtasks here unless queued behind restore.
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        return set(scope, key, value);
+      });
+      const result = await r.restore();
+      await writer;
+      expect(result.success, result.error).toBe(true);
+      for (const [scope, expected] of [[KV.graphEdges, ["original", "later"]], [KV.graphEdgeHistory, ["original"]]] as const) {
+        const row = (await r.partition.get<GraphEdge>(scope, "old"))!;
+        expect((await expandSources(r.partition, row)).sourceObservationIds).toEqual(expected);
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each([false, true])("FIX-1 rolls back a failed history readback with previous=%s", async exists => {
+    try {
+      const r = await historyFixture();
+      const previous = exists ? await storeSources(r.partition, { ...r.historical, sourceObservationIds: ["previous"] }) : null;
+      if (previous) await r.partition.set(KV.graphEdgeHistory, "old", previous);
+      let written = false;
+      r.intercept(async (fn, p) => {
+        if (!p.scope.startsWith(KV.graphEdgeHistory)) return;
+        if (fn === "state::set") written = true;
+        if (written && fn === "state::get") {
+          r.intercept();
+          throw Error("verification unavailable");
+        }
+      });
+      expect(await r.restore()).toMatchObject({ success: false });
+      expect(await r.partition.get(KV.graphEdgeHistory, "old")).toEqual(previous);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("FIX-2 refuses protected historical owners before changing unrelated records", async () => {
+    try {
+      const r = await historyFixture();
+      const saved = await storeSources(r.partition, { ...r.historical, sourceObservationIds: ["protected"] });
+      await r.partition.set(KV.graphEdgeHistory, "old", saved);
+      expect(await r.partition.get(KV.graphEdges, "old")).toBeNull();
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+      const result = await r.restore({ memories: [memory("m", "new")], sessions: [{ id: "session" }],
+        observations: { session: [observation("o", "new")] } });
+      expect(result).toMatchObject({ success: false, error: expect.stringMatching(/protected graph provenance/i) });
+      for (const scope of [KV.sessions, KV.memories, KV.observations("session")]) expect.soft(await r.kv.listKeys(scope)).toEqual([]);
+      expect(await r.partition.get(KV.graphEdgeHistory, "old")).toEqual(saved);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("FIX-3 archives the migrated canonical edge after temporal supersession", async () => {
+    const r = await setup();
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      const ids = Array.from({ length: 129 }, (_, i) => "obs_" + i);
+      const address = digest(["", "edge", "old"]);
+      const generation = digest(ids);
+      const last = { ids: ids.slice(128), next: "" };
+      const first = { ids: ids.slice(0, 128), next: digest(last) };
+      const key = (index: number) => [address, generation, index].join(":");
+      await r.kv.set(KV.graphSources, key(0), first);
+      await r.kv.set(KV.graphSources, key(1), last);
+      await persistGraphRecords(r.kv, [node("a", "Alice"), node("b", "Acme")], []);
+      await r.kv.set(KV.graphEdges, "old", { ...edge("old", "a", "b"), type: "uses", isLatest: true, version: 1,
+        sourceRef: { address, generation, total: ids.length, pages: 2, hash: digest(first) } });
+      registerTemporalGraphFunctions(r.sdk as never, r.kv, { name: "test", summarize: async () => "",
+        compress: async () => '<temporal_graph><entities><entity type="concept" name="Alice"></entity><entity type="concept" name="Acme"></entity></entities><relationships><relationship type="uses" source="Alice" target="Acme" weight="0.8"><reasoning>updated</reasoning></relationship></relationships></temporal_graph>' });
+      const extraction = await r.call("mem::temporal-graph-extract", { observations: [observation("new", "latest")] });
+      expect.soft(extraction.success, extraction.error).toBe(true);
+      const history = (await r.kv.get<GraphEdge>(KV.graphEdgeHistory, "old"))!;
+      expect.soft(history?.sourceRef?.tree).toBe(true);
+      for (const i of [0, 1]) expect(await r.kv.get(KV.graphSources, key(i))).toBeNull();
+      expect.soft(await r.call("mem::snapshot-create")).toMatchObject({ success: true });
+      expect((await expandSources(r.kv, history)).sourceObservationIds).toEqual(ids);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("F4 preserves independent historical evidence on scoped merge, replace and undo", async () => {
+    const r = await setup();
+    try {
+      const { projectGraph } = await import("../src/state/graph-project.js");
+      const { pinGraphState } = await import("../src/state/graph-generation.js");
+      const ids = Array.from({ length: 140 }, (_, i) => "s" + i);
+      const base: GraphEdge = { id: "same", type: "uses", sourceNodeId: "a", targetNodeId: "b",
+        createdAt: "2026-01-01", weight: 1, sourceObservationIds: ["legacy"] };
+      await r.kv.set(KV.graphEdgeHistory, "same", base);
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      await persistGraphRecords(r.kv, ["a", "b"].map(id => ({ ...node(id), project: "p" })),
+        [{ ...base, project: "p", sourceObservationIds: ids }]);
+      const partition = await projectGraph(r.kv, "p");
+      await partition.set(KV.graphEdgeHistory, "same", await partition.get(KV.graphEdges, "same"));
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const read = async () => {
+        const root = await pinGraphState(r.kv);
+        expect(await root.get(KV.graphEdgeHistory, "same")).toMatchObject(base);
+        const rows = await collectGraphRows<GraphEdge>(root, KV.graphEdgeHistory);
+        return rows.find(row => row.project === "p")?.sourceObservationIds;
+      };
+      await partition.delete(KV.graphEdgeHistory, "same");
+      expect(await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash })).toMatchObject({ success: true });
+      expect.soft(await read()).toEqual(ids);
+      await partition.set(KV.graphEdgeHistory, "same", { ...base, project: "p", sourceObservationIds: ["later"] });
+      const replace = (commitHash: string) => r.call("mem::snapshot-restore", { commitHash, mode: "replace" });
+      const restored = await replace(snapshot.commitHash);
+      expect(restored.success).toBe(true);
+      expect.soft(await read()).toEqual(ids);
+      expect((await replace(restored.previousCommit)).success).toBe(true);
+      expect(await read()).toEqual(["later"]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("F4 rejects unmarked partition history before applying a legacy overlay", async () => {
+    const r = await setup();
+    const commitHash = r.archive({ projectEdgeHistory: [{ ...edge("h", "a", "b"), project: "p" }] });
+    expect(await r.call("mem::snapshot-restore", { commitHash })).toMatchObject({ success: false });
+    expect(await r.kv.get(KV.graphEdgeHistory, "h")).toBeNull();
+  });
+
+  it("F7 normalizes legacy global rows on default scoped merge", async () => {
+    const r = await setup();
+    try {
+      const commitHash = r.archive({ graphNodes: [node("legacy")] });
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      expect(await r.call("mem::snapshot-restore", { commitHash })).toMatchObject({ success: true });
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toContainEqual(expect.objectContaining({ id: "legacy", globalGraph: true }));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("can restore a pre-cutover global snapshot and undo the replacement", async () => {
+    const r = await setup();
+    try {
+      await persistGraphRecords(r.kv, [node("root")], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("named"), project: "p" }], []);
+      const restore = (commitHash: string) => r.call("mem::snapshot-restore", { commitHash, mode: "replace" });
+      const result = await restore(snapshot.commitHash);
+      expect(result.success).toBe(true);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toEqual([expect.objectContaining({ id: "root", globalGraph: true })]);
+      expect((await restore(result.previousCommit)).success).toBe(true);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("refuses replacement in bounded mode when a protected partition exists outside the target snapshot", async () => {
+    const r = await setup();
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("old"), project: "a" }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      const ids = Array.from({ length: 48 }, (_, i) => "obs_" + i);
+      await persistGraphRecords(r.kv, [{ ...node("new"), project: "b", sourceObservationIds: ids }], []);
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+      const result = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(result.success).toBe(false);
+      expect(await collectGraphRows(r.kv, KV.graphNodes)).toContainEqual(expect.objectContaining({ sourceObservationIds: ids }));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("replaces and undoes a scoped graph without losing the global namespace", async () => {
+    const r = await setup();
+    try {
+      await persistGraphRecords(r.kv, [node("same")], []);
+      vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+      await persistGraphRecords(r.kv, [{ ...node("same"), project: "a" }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await persistGraphRecords(r.kv, [{ ...node("same"), project: "b" }], []);
+      const restore = (commitHash: string) => r.call("mem::snapshot-restore", { commitHash, mode: "replace" });
+      const saved = await restore(snapshot.commitHash);
+      expect(saved).toMatchObject({ success: true });
+      const projects = async () => (await collectGraphRows<GraphNode>(r.kv, KV.graphNodes)).map(n => n.project ?? "_").sort();
+      expect(await projects()).toEqual(["_", "a"]);
+      expect(await restore(saved.previousCommit)).toMatchObject({ success: true });
+      expect(await projects()).toEqual(["_", "a", "b"]);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("commits only state.json and preserves unrelated staged changes beside capture receipts", async () => {
     const r = await setup();
     r.archive({});

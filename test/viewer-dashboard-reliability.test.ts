@@ -221,7 +221,7 @@ describe("viewer graph preview", () => {
     const deps = [
       "setGraphData", "mergeGraphRows", "graphNodeList", "graphEdgeList", "graphPreviewEdges",
       "graphLocalDegrees", "graphDegree", "graphIsolatedCount", "graphNodeVisible", "graphTypeVisible", "graphNodeLabel",
-      "graphStats", "graphTotals", "graphTypeCounts", "graphTypeRank", "graphEdgeTypeCounts",
+      "graphProjectPath", "graphStats", "graphTotals", "graphTypeCounts", "graphTypeRank", "graphEdgeTypeCounts",
       "graphLlmMode", "graphLlmNote", "truncate", "setViewHtml", "renderGraphOverview", "renderGraphToolbar",
     ].map(extractFunction).join("\n");
     const noop = () => "";
@@ -230,7 +230,7 @@ describe("viewer graph preview", () => {
       async ${extractFunction("fetchGraphDetail")}
       ({ setGraphData, renderGraphOverview, renderGraphToolbar, fetchGraphDetail })
     `, {
-      state: { graph }, store: {}, window: { matchMedia: () => ({ matches: false }) }, GRAPH_LLM_SETUP: "", GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
+      graphProject: "", state: { graph }, store: {}, window: { matchMedia: () => ({ matches: false }) }, GRAPH_LLM_SETUP: "", GRAPH_TYPE_ORDER: [], NODE_TYPE_TEXT: {}, EDGE_TYPE_TEXT: {},
       document: { querySelector: () => null, getElementById: (id: keyof typeof elements) => elements[id] },
       api: async () => ({
         node: { id: "c", type: "file" }, degree: 1, relationsTotalExact: true,
@@ -472,10 +472,18 @@ describe("viewer navigation and shared components", () => {
     expect(state.graph.rebuildResult).toContain("Another build is running");
   });
 
+  it("scopes copied graph MCP commands to the viewed project", () => {
+    const render = extractFunction("renderGraphDetail");
+    expect(render).toMatch(/memory_graph_query .*JSON.stringify\(\{.*project: graphProject/);
+  });
+
   it("the graph never builds itself: loading only reads, a rebuild is always a user click", () => {
     const loader = extractFunction("loadGraph");
     expect(loader).not.toMatch(/graph\/build/);
-    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT, overview: true \}\)/);
+    expect(loader).toContain("graphProject");
+    expect(extractFunction("searchGraphRemote")).toContain("graphProject");
+    expect(extractFunction("fetchGraphDetail")).toContain("graphProject");
+    expect(loader).toMatch(/apiPost\('graph\/query', \{ limit: GRAPH_LIMIT, overview: true, project: graphProject \|\| undefined \}\)/);
   });
 
   it("graph.changed patches the loaded graph from the event payload and refetches only when it must", () => {

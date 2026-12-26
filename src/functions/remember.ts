@@ -79,7 +79,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
               ? data.callerAgentId.trim().slice(0, 128)
               : undefined) ?? getAgentId();
 
-      const { memory, supersededId, nearMatch } = await withKeyedLock("mem:remember", async () => {
+      const { memory, supersededId, nearMatch, expectedRevision } = await withKeyedLock("mem:remember", async () => {
         // Candidate generation: query the BM25 index with the new content
         // and Jaccard-compare only the top hits, instead of walking the
         // full memory corpus on every save. The index receives every
@@ -174,8 +174,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         const forgetAfter = typeof data.ttlDays === "number" && data.ttlDays > 0 ? ttlExpiry(data.ttlDays) : null;
         if (forgetAfter) memory.forgetAfter = forgetAfter;
 
+        let expectedRevision: string | undefined;
         if (supersededMemory) {
-          await writeSuccessor(kv, memory, supersededMemory, now);
+          expectedRevision = await writeSuccessor(kv, memory, supersededMemory, now);
           // The superseded version stays in KV (the viewer's version
           // chain reads it there) but leaves both search indexes:
           // recall returning an outdated fact as if current is worse
@@ -197,7 +198,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             error: err instanceof Error ? err.message : String(err),
           });
         }
-        return { memory, supersededId, nearMatch };
+        return { memory, supersededId, nearMatch, expectedRevision };
       });
 
       await vectorIndexAddGuarded(
@@ -227,7 +228,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         await sdk.trigger({
           function_id: "mem::cascade-update",
           payload: {
-            supersededMemoryId: supersededId,
+            supersededMemoryId: supersededId, expectedRevision,
           },
           action: TriggerAction.Void(),
         });

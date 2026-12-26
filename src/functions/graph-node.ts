@@ -1,3 +1,4 @@
+import { projectGraph, projectScoped } from "../state/graph-project.js";
 import type { StateKV } from "../state/kv.js";
 import { createGraphIndexReader, getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { lookupObservationSession } from "../state/obs-index.js";
@@ -51,8 +52,10 @@ function matchesName(values: string[] | undefined, name: string): boolean {
 export async function describeGraphNode(
   kv: StateKV,
   nodeId: string,
-  options: { cursor?: string; limit?: number } = {},
+  options: { cursor?: string; limit?: number; project?: string } = {},
 ): Promise<GraphNodeDetail | GraphNodeUnavailable | null> {
+  const project = projectScoped() ? options.project : undefined;
+  kv = await projectGraph(kv, project);
   const reader = await createGraphIndexReader(kv);
   if (!reader) return { graphIndex: (await getGraphIndexStatus(kv)) ?? { status: "needs-migration" }, error: "Graph index is unavailable; run agentmemory graph-index status." };
   const node = await reader.getNode(nodeId);
@@ -93,6 +96,7 @@ export async function describeGraphNode(
     if (layer !== "memory") {
       const sessionId = index.sessionOf(id) ?? await lookupObservationSession({ get: read } as StateKV, id);
       if (sessionId) {
+        if (project && (await read<Session>(KV.sessions, sessionId))?.project !== project) continue;
         const obs = await read<CompressedObservation>(KV.observations(sessionId), id);
         if (obs?.id === id && obs.sessionId === sessionId) {
           observationIds.push(id);
@@ -104,7 +108,7 @@ export async function describeGraphNode(
       }
     }
     const memory = await read<Memory>(KV.memories, id);
-    if (memory?.isLatest !== false && memory?.id === id) {
+    if (memory?.isLatest !== false && memory?.id === id && (!project || memory.project === project)) {
       observationIds.push(id);
       memories.push({ id, title: memory.title, type: memory.type, project: memory.project, via: "observation" });
     }
@@ -126,7 +130,7 @@ export async function describeGraphNode(
   for (const hit of index.search(`${node.name} ${basename.replace(/\.[^.]+$/, "")}`, MAX_MEMORIES, "memory")) {
     if (memories.some((memory) => memory.id === hit.obsId)) continue;
     const memory = await reader.read<Memory>(KV.memories, hit.obsId);
-    if (!memory || memory.isLatest === false) continue;
+    if (!memory || memory.isLatest === false || (project && memory.project !== project)) continue;
     const viaObservation = (memory.sourceObservationIds ?? []).some((id) => sourceSet.has(id));
     if (!viaObservation && !matchesName(memory.concepts, node.name) && !matchesName(memory.files, node.name)) continue;
     memories.push({ id: memory.id, title: memory.title, type: memory.type, project: memory.project, via: viaObservation ? "observation" : "name" });
