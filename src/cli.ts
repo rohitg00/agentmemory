@@ -3902,7 +3902,7 @@ async function runCompression(): Promise<void> {
 
 async function runGraphIndex(): Promise<void> {
   const base = getBaseUrl();
-  process.exit(await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) }));
+  process.exitCode = await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) });
 }
 
 async function runImport(): Promise<void> {

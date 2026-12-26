@@ -10,13 +10,21 @@ const VALUE_FLAGS = new Set(["--port", "--instance", "--data-dir", "--tools"]);
 export async function runGraphIndexCommand(options: GraphIndexCommandOptions): Promise<number> {
   const log = options.log ?? console.log;
   const json = options.args.includes("--json");
+  const endpoint = new Map<string, string>();
   const output = (value: Record<string, unknown>): void => {
     if (json) { log(JSON.stringify(value, null, 2)); return; }
     if (value.error) { log(String(value.error)); return; }
     if (Array.isArray(value.records)) {
       log(`Scanned ${value.scanned} records. Found ${value.records.length} here, ${value.incompleteRecords} incomplete in the index.`);
       for (const record of value.records) log(JSON.stringify(record));
-      if (value.nextCursor) log(`Next page: agentmemory graph-index incomplete --cursor ${JSON.stringify(value.nextCursor)}`);
+      if (typeof value.nextCursor === "string" && /^[\w.:@-]{1,320}$/.test(value.nextCursor)) {
+        const next = ["agentmemory", "graph-index", "incomplete"];
+        const flag = endpoint.has("--port") ? "--port" : "--instance";
+        if (endpoint.has(flag)) next.push(flag, endpoint.get(flag)!);
+        if (page.has("limit")) next.push("--limit", page.get("limit")!);
+        next.push("--cursor", value.nextCursor);
+        log("Next page: " + next.join(" "));
+      }
       return;
     }
     log(`Graph index: ${value.state ?? "unknown"}`);
@@ -40,11 +48,16 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
         page.set(key, value);
         continue;
       }
-      if (VALUE_FLAGS.has(arg)) {
-        if (!options.args[++i] || options.args[i]!.startsWith("--")) throw new Error(`Missing value for ${arg}`);
+      const flag = arg.split("=", 1)[0]!;
+      if (VALUE_FLAGS.has(flag)) {
+        const value = arg === flag ? options.args[++i] : arg.slice(flag.length + 1);
+        if (!value || value.startsWith("--")) throw new Error("Missing value for " + flag);
+        if (flag === "--port" || flag === "--instance") {
+          if (!/^\d+$/.test(value) || endpoint.has(flag)) throw new Error("Supply one numeric value for " + flag);
+          endpoint.set(flag, value);
+        }
         continue;
       }
-      if ([...VALUE_FLAGS].some((flag) => arg.startsWith(`${flag}=`) && arg.length > flag.length + 1)) continue;
       if (arg === "--verbose" || arg === "-v") continue;
       if (!command && ["status", "incomplete", "migrate", "resume"].includes(arg)) { command = arg; continue; }
       throw new Error(`Unknown graph-index argument: ${arg}`);
