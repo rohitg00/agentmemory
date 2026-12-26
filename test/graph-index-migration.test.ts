@@ -809,4 +809,32 @@ describe("explicit graph index migration", () => {
     expect(finalJob.cleanupManifests).toBeUndefined();
     expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
   });
+
+  it("queues and drains manifest pages on resumeOnBoot when stopped after finishGraphIndexBuild before ready save", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    rows.set(KV.graphNodes, new Map([["a", node("a")]]));
+    intercept((fn, payload) => {
+      if (fn === "state::set" && payload.scope === KV.graphIndexMigration && payload.value.state === "ready") {
+        throw new Error("lost ready checkpoint");
+      }
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+
+    const pausedAfterFinish = rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
+    expect((await getGraphIndexStatus(kv))?.status).toBe("ready");
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBeGreaterThan(0);
+
+    // Simulate a pre-ready-save crash state ("building" with no error) missing cleanupManifests as well.
+    const crashSaved: GraphIndexMigration = { ...pausedAfterFinish, state: "building" };
+    delete crashSaved.error;
+    delete crashSaved.cleanupManifests;
+    rows.get(KV.graphIndexMigration)!.set(GRAPH_INDEX_MIGRATION_KEY, crashSaved);
+
+    intercept();
+    const restarted = new GraphIndexMigrationController(kv);
+    await restarted.resumeOnBoot();
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+    expect((rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).manifestsCleaned).toBe(true);
+    expect(await restarted.status()).toMatchObject({ ready: true });
+  });
 });
