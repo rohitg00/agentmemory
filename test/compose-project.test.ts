@@ -234,6 +234,7 @@ describe("Worker Compose project", () => {
 
   it("preserves memory policy, provider and durability overrides in native and Docker workers", async () => {
     const settings = {
+      AGENTMEMORY_GRAPH_AUTO_EXTRACT: "false",
       FALLBACK_PROVIDERS: "openai,gemini",
       OPENROUTER_EMBEDDING_MODEL: "custom/embedding",
       OPENROUTER_RETRY_INCOMPLETE: "false",

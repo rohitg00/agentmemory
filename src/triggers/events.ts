@@ -11,6 +11,7 @@ import {
   getConsolidationCooldownMs,
   isAgentScopeIsolated,
   isConsolidationEnabled,
+  isGraphAutoExtractEnabled,
 } from "../config.js";
 import { logger } from "../logger.js";
 import { nameSession } from "../functions/session-title.js";
@@ -67,8 +68,9 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
     if (isReflectEnabled()) {
       fireVoid("mem::slot-reflect", { sessionId: data.sessionId });
     }
-    // Unconditional: mem::graph-extract gates its LLM pass internally.
-    fireVoid("mem::graph-extract", { sessionId: data.sessionId });
+    if (isGraphAutoExtractEnabled()) {
+      fireVoid("mem::graph-extract", { sessionId: data.sessionId });
+    }
     try {
       await nameSession(kv, data.sessionId);
     } catch (err) {

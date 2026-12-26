@@ -248,6 +248,9 @@ describe("evaluateStatus", () => {
     const noSnapshot = { totalNodes: 0, totalEdges: 0, fromSnapshot: false };
     expect(codes(evaluateStatus(inputs({ graph: noSnapshot })))).toEqual(["graph-no-snapshot"]);
     expect(codes(evaluateStatus(inputs({ graph: noSnapshot, graphExtractionEnabled: false })))).toEqual([]);
+    const manual = evaluateStatus(inputs({ graph: noSnapshot, graphAutoExtractEnabled: false }));
+    expect(codes(manual)).toEqual([]);
+    expect(manual.graph).toMatchObject({ autoExtractEnabled: false, extractionEnabled: true });
     const old = { ...inputs().graph, updatedAt: "2026-09-20T12:00:00.000Z" };
     expect(evaluateStatus(inputs({ graph: old })).problems[0].message).toMatch(/4 days old/);
     const dayOld = { ...inputs().graph, updatedAt: "2026-09-23T06:00:00.000Z" };
