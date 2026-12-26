@@ -672,6 +672,8 @@ export interface SemanticMemory {
   fact: string;
   confidence: number;
   sourceSessionIds: string[];
+  /** Summary versions counted by this fact while a batch can still replay. */
+  summaryEvidence?: string[];
   sourceMemoryIds: string[];
   accessCount: number;
   lastAccessedAt: string;

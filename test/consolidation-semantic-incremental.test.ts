@@ -311,6 +311,114 @@ describe("semantic consolidation reads each summary once", () => {
     expect(facts[0].accessCount).toBe(1);
   });
 
+  const deployment = '<fact confidence="0.9">Deploys run from the release branch</fact>';
+  const reply = (fact = deployment) => "<facts>" + fact + "</facts>";
+  const deploymentCount = async () => (await kv.list<SemanticMemory>("mem:semantic"))
+    .find((row) => row.fact.startsWith("Deploys"))?.accessCount;
+
+  it("counts edited evidence on a retry, once even if the model repeats the fact", async () => {
+    await addSummaries(1, 6);
+    summarize.mockResolvedValueOnce("<facts>" + deployment).mockResolvedValueOnce(reply(deployment.repeat(2)));
+    await run(sdk);
+    await addSummary({ ...makeSummary(3), narrative: "Confirmed the deployment flow in production" });
+    await run(sdk);
+    expect(await deploymentCount()).toBe(2);
+  });
+
+  it("counts an accepted fact once when both progress writes fail", async () => {
+    await addSummaries(1, 6);
+    summarize.mockResolvedValue(reply());
+    await run(sdk);
+    const save = kv.set;
+    let failures = 2;
+    kv.set = async (scope, key, data) => {
+      if (scope === "mem:semantic-progress" && failures-- > 0) throw new Error("progress unavailable");
+      return save(scope, key, data);
+    };
+    await addSummary(makeSummary(7));
+    expect((await run(sdk)).results.semantic).toMatchObject({ applied: false });
+    expect(await deploymentCount()).toBe(2);
+    await run(sdk);
+    expect(await deploymentCount()).toBe(2);
+    await addSummary(makeSummary(8));
+    summarize.mockResolvedValueOnce(reply(deployment.repeat(2)));
+    await run(sdk);
+    expect(await deploymentCount()).toBe(3);
+  });
+
+  it("retains evidence for earlier failed summaries while fresh work runs", async () => {
+    await addSummaries(1, 6);
+    summarize.mockResolvedValue(reply());
+    const save = kv.set;
+    let fail = false;
+    kv.set = async (scope, key, data) => {
+      if (scope === "mem:semantic-progress" && fail) {
+        fail = false;
+        throw new Error("lost checkpoint");
+      }
+      return save(scope, key, data);
+    };
+    await run(sdk);
+    for (const n of [7, 8]) {
+      await addSummary(makeSummary(n));
+      fail = true;
+      expect((await run(sdk)).results.semantic).toMatchObject({ applied: false });
+    }
+    expect(await deploymentCount()).toBe(3);
+    expect((await run(sdk)).results.semantic).toMatchObject({ applied: true, remaining: 0 });
+    expect(prompt(3)).toContain("Session 7 summary");
+    expect(prompt(3)).toContain("Session 8 summary");
+    expect(await deploymentCount()).toBe(3);
+  });
+
+  it("counts identical text from another session and discards completed version receipts", async () => {
+    await addSummaries(1, 6);
+    summarize.mockResolvedValue(reply());
+    await run(sdk);
+    for (const sessionId of ["ses_x", "ses_y", "__proto__"]) {
+      await addSummary({ ...makeSummary(1), sessionId });
+      await run(sdk);
+    }
+    const [row] = await kv.list<SemanticMemory>("mem:semantic");
+    expect(row.accessCount).toBe(4);
+    expect(row.summaryEvidence).toHaveLength(1);
+  });
+
+  it("keeps a legacy first-run fact neutral until its evidence changes", async () => {
+    await addSummaries(1, 5);
+    await kv.set("mem:semantic", "sem_1", makeSemanticMemory({
+      fact: "Deploys run from the release branch",
+      sourceSessionIds: ["ses_1", "ses_2", "ses_3", "ses_4", "ses_5"],
+    }));
+    summarize.mockResolvedValue(reply());
+    await run(sdk);
+    expect(await deploymentCount()).toBe(1);
+    await addSummary({ ...makeSummary(2), title: "Revalidated" });
+    await run(sdk);
+    expect(await deploymentCount()).toBe(2);
+  });
+
+  it("waits for every fact write on failure before unlocking a replacement", async () => {
+    await addSummaries(1, 6);
+    summarize.mockResolvedValueOnce(reply(deployment + "<fact>Use a separate queue for payments</fact>"));
+    const save = kv.set;
+    let release!: () => void;
+    kv.set = async (scope, key, data) => {
+      if (scope === "mem:semantic") {
+        if ((data as SemanticMemory).fact.startsWith("Deploys")) throw new Error("one failed row");
+        await new Promise<void>((resolve) => { release = resolve; });
+      }
+      return save(scope, key, data);
+    };
+    let finished = false;
+    const inFlight = run(sdk).finally(() => { finished = true; });
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    const releasedEarly = finished;
+    release();
+    expect((await inFlight).results.semantic).toMatchObject({ applied: false });
+    expect(releasedEarly).toBe(false);
+  });
+
   it("handles session ids that match object property names", async () => {
     await addSummaries(1, 6);
     await run(sdk);

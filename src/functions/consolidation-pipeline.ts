@@ -172,8 +172,9 @@ async function unreadSummaries(kv: StateKV, summaries: SessionSummary[]) {
   const newestFirst = [...summaries].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
+  const digests = new Map(summaries.map((s) => [s, summaryDigest(s)]));
   const unread = marks
-    ? newestFirst.filter((s) => markOf(s) !== summaryDigest(s)).reverse()
+    ? newestFirst.filter((s) => markOf(s) !== digests.get(s)).reverse()
     : newestFirst;
   const fresh = unread.filter((s) => !failedAt(s));
   const retries = unread.filter(failedAt).sort((a, b) => failedAt(a).localeCompare(failedAt(b)));
@@ -195,18 +196,23 @@ async function unreadSummaries(kv: StateKV, summaries: SessionSummary[]) {
     });
   };
   const markRead = () =>
-    save(new Map((marks ? batch : summaries).map((s) => [s.sessionId, summaryDigest(s)])));
+    save(new Map((marks ? batch : summaries).map((s) => [s.sessionId, digests.get(s)!])));
   const markFailed = async (now: string) => {
     // A first run does not backfill, whether or not its batch succeeds.
     const older = marks ? [] : unread.slice(batch.length);
     await save(new Map([
-      ...older.map((s) => [s.sessionId, summaryDigest(s)] as const),
+      ...older.map((s) => [s.sessionId, digests.get(s)!] as const),
       ...batch.map((s) => [s.sessionId, `${RETRY}${now}#${failureCount(failedAt(s)) + 1}`] as const),
     ]));
   };
   const remaining = (applied: boolean) =>
     applied ? (marks ? unread.length - batch.length : 0) : marks ? unread.length : batch.length;
-  return { batch, mayRepeat: retrying || !marks, markRead, markFailed, remaining };
+  // A fact can reach storage before the progress write does. Keep the versions
+  // needed by pending batches even when a retry is split or runs after fresh work.
+  const version = (s: SessionSummary) => fingerprintId("v", JSON.stringify([s.sessionId, digests.get(s)!]));
+  const evidence = batch.map(version);
+  const pending = new Set(marks && unread.length !== batch.length ? unread.map(version) : evidence);
+  return { batch, evidence, pending, firstRun: !marks, markRead, markFailed, remaining };
 }
 
 function relevantFacts(facts: SemanticMemory[], summaries: SessionSummary[]): SemanticMemory[] {
@@ -530,7 +536,7 @@ export function registerConsolidationPipelineFunction(
           const summaries = (await kv.list<SessionSummary>(KV.summaries)).map(readableSummary);
           const existingSemantic = await collectAll<SemanticMemory>(kv, KV.semantic);
 
-          const { batch: recentSummaries, mayRepeat, markRead, markFailed, remaining } =
+          const { batch: recentSummaries, evidence, pending, firstRun, markRead, markFailed, remaining } =
             await unreadSummaries(kv, summaries);
 
           if (summaries.length < 5 || recentSummaries.length === 0) {
@@ -590,13 +596,18 @@ export function registerConsolidationPipelineFunction(
                 const fact = match[2].trim();
                 if (!fact) continue;
 
-                const existing = matchSemanticFact(existingSemantic, fact, /ref="([^"]*)"/.exec(attrs)?.[1]);
-                if (existing) {
+                const prior = matchSemanticFact(existingSemantic, fact, /ref="([^"]*)"/.exec(attrs)?.[1]);
+                if (prior) {
                   // A reply that is not accepted adds what is new and confirms nothing.
                   if (!applied) continue;
-                  const counted =
-                    mayRepeat &&
-                    recentSummaries.every((s) => existing.sourceSessionIds?.includes(s.sessionId));
+                  const existing = touched.get(prior.id) ?? { ...prior };
+                  const previous = existing.summaryEvidence;
+                  const seen = new Set(Array.isArray(previous) ? previous.filter((v) => pending.has(v)) : []);
+                  const counted = previous === undefined && firstRun
+                    ? recentSummaries.every((s) => existing.sourceSessionIds?.includes(s.sessionId))
+                    : evidence.every((v) => seen.has(v));
+                  for (const v of evidence) seen.add(v);
+                  existing.summaryEvidence = [...seen];
                   if (!counted) {
                     existing.accessCount++;
                     existing.lastAccessedAt = now;
@@ -611,6 +622,7 @@ export function registerConsolidationPipelineFunction(
                     fact,
                     confidence,
                     sourceSessionIds: recentSummaries.map((s) => s.sessionId),
+                    summaryEvidence: evidence,
                     sourceMemoryIds: [],
                     accessCount: 1,
                     lastAccessedAt: now,
@@ -623,7 +635,12 @@ export function registerConsolidationPipelineFunction(
                   newFacts++;
                 }
               }
-              await Promise.all([...touched.values()].map((row) => kv.set(KV.semantic, row.id, row)));
+              // A failed row must not release the commit lock while other writes are in flight.
+              const writes = await Promise.allSettled(
+                [...touched.values()].map(async (row) => kv.set(KV.semantic, row.id, row)),
+              );
+              const failed = writes.find((result) => result.status === "rejected");
+              if (failed) throw failed.reason;
               await (applied ? markRead() : markFailed(now));
               results.semantic = {
                 newFacts,
