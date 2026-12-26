@@ -186,8 +186,10 @@ async function legacyNameOwner(kv: StateKV, node: GraphNode, key: string, resetA
   if (page.cursor || reader.exhausted || !page.ids.length) return null;
   const candidates = await Promise.all(page.ids.map(id => reader.getNode(id)));
   if (reader.exhausted || !await reader.finish()) return null;
-  const matches = candidates.filter(n => n && !n.stale && nameIndexKey(n.type, n.name) === key);
-  return matches.length === 1 ? matchingNode(kv, matches[0]!.id, key, resetAt) : null;
+  const matches = candidates.filter((n): n is GraphNode => !!n && !n.stale && nameIndexKey(n.type, n.name) === key);
+  const literal = matches.filter(n => n.name === node.name).map(n => n.id).sort()[0];
+  const selected = literal ?? (matches.length === 1 ? matches[0].id : undefined);
+  return selected ? matchingNode(kv, selected, key, resetAt) : null;
 }
 
 function edgeIndexKey(
@@ -412,24 +414,21 @@ const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 // A repeated spelling can be an alias of different primary concepts in
 // different observations. Do not use the alias to join those owners.
 function ambiguousConceptKeys(observations: CompressedObservation[]): Set<string> {
-  const first = new Map<string, string>();
-  const distinct = new Set<string>();
-  const aliases = new Set<string>();
+  const owners = new Map<string, string>();
+  const ambiguous = new Set<string>();
   for (const obs of observations) {
-    const local = new Map<string, string>();
+    const primary = new Map<string, string>();
     for (const value of obs.concepts ?? []) {
       const name = value.trim();
+      if (!name) continue;
       const key = nameIndexKey("concept", name);
-      if (local.has(key)) {
-        if (local.get(key) !== name) aliases.add(key);
-        continue;
-      }
-      local.set(key, name);
-      if (first.has(key) && first.get(key) !== name) distinct.add(key);
-      else first.set(key, name);
+      const owner = primary.get(key) ?? name;
+      primary.set(key, owner);
+      if (owners.has(name) && owners.get(name) !== owner) ambiguous.add(key);
+      owners.set(name, owner);
     }
   }
-  return new Set([...aliases].filter(key => distinct.has(key)));
+  return ambiguous;
 }
 
 export function extractGraphHeuristics(
@@ -560,13 +559,19 @@ export async function persistGraphDelta(
           if (!await kv.get(KV.graphNameIndex, oldKey)) await kv.set(KV.graphNameIndex, oldKey, row.id);
         }
         existing = null;
-      } else if (!separate && !row) {
-        existing = await legacyNameOwner(kv, node, indexKey, legacyResetAt);
+      } else if (!separate && row?.name !== node.name) {
+        // A prior import could replace the lowercase spelling's pointer with
+        // a different member of the same normalized name.
+        const legacy = await legacyNameOwner(kv, node, indexKey, legacyResetAt);
+        if (!row || legacy?.name === node.name) existing = legacy;
       }
 
       if (existing) {
         idRemap.set(node.id, existing.id);
-        if (!(separate ? exact : owner)) await kv.set(KV.graphNameIndex, indexKey, existing.id);
+        const pointer = separate ? exact : owner;
+        if (!pointer || (pointer !== existing.id && indexKey === existing.type + "|" + existing.name)) {
+          await kv.set(KV.graphNameIndex, indexKey, existing.id);
+        }
         if (addsNothing(existing, node)) continue;
         const merged = mergeNode(existing, node, capturedAt);
         await kv.set(KV.graphNodes, existing.id, merged);
@@ -905,8 +910,13 @@ export function registerGraphFunction(
     if (prompt !== undefined) {
       try {
         const parsed = await llmPass(prompt, obsIds, hardDeadline);
-        nodes = nodes.concat(parsed.nodes);
-        edges = edges.concat(parsed.edges);
+        // Model records here cite the whole batch. A spelling shared by
+        // different owners cannot identify one of them reliably.
+        const unresolved = new Set(parsed.nodes
+          .filter(node => ambiguous?.has(nameIndexKey(node.type, node.name)))
+          .map(node => node.id));
+        nodes = nodes.concat(parsed.nodes.filter(node => !unresolved.has(node.id)));
+        edges = edges.concat(parsed.edges.filter(edge => !unresolved.has(edge.sourceNodeId) && !unresolved.has(edge.targetNodeId)));
         outcome = "llm";
       } catch (err) {
         llmError = (err instanceof Error ? err.message : String(err)) || "LLM graph extraction failed";

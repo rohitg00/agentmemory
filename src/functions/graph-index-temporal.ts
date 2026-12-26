@@ -1,3 +1,4 @@
+import { nameIndexKey, preferNameOwner } from "../state/graph-ingestion.js";
 import type { StateKV } from "../state/kv.js";
 import { createGraphIndexReader, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
 import type { GraphEdge, GraphNode } from "../types.js";
@@ -18,8 +19,9 @@ export async function readIndexedEntity(state: StateKV, name: string, includeAli
     for (const id of matches.ids) {
       const node = await reader.getNode(id);
       if (node && !node.stale && (normalizeGraphIndexText(node.name) === normalized ||
+        nameIndexKey(node.type, node.name) === nameIndexKey(node.type, name) ||
         includeAliases && node.aliases?.some(alias => normalizeGraphIndexText(alias) === normalized))) {
-        if (!entity || node.id < entity.id) entity = node;
+        if (preferNameOwner(name, node, entity)) entity = node;
       }
     }
     if (!entity) return { error: matches.cursor || reader.exhausted

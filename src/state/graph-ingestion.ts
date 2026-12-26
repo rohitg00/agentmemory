@@ -29,6 +29,16 @@ export function nameIndexKey(type: string, name: string): string {
   return `${type}|${folded || name}`;
 }
 
+// Imports may retain several IDs for one name. Prefer the literal name,
+// then the same stable ID regardless of insertion order.
+export function preferNameOwner(name: string, candidate: GraphNode, current: GraphNode | null): boolean {
+  if (!current) return true;
+  const rank = (node: GraphNode) => node.name === name ? 2
+    : nameIndexKey(node.type, node.name) === nameIndexKey(node.type, name) ? 1 : 0;
+  const difference = rank(candidate) - rank(current);
+  return difference ? difference > 0 : candidate.id < current.id;
+}
+
 const nodeKey = (node: GraphNode) => nameIndexKey(node.type, node.name);
 
 // Import clients also look up records by their original spelling.
@@ -155,7 +165,21 @@ export async function persistGraphRecords(
           if (add) ids.add(id); else ids.delete(id);
           const members = [...ids];
           set(KV.graphMembership, memberKey, members.length ? { ids: members } : null);
-          set(scope, key, members.at(-1) ?? null);
+          let owner = members.at(-1) ?? null;
+          if (scope === KV.graphNameIndex && members.length > 1) {
+            // The previous winner needs just one comparison on insert. Only
+            // its removal requires checking the remaining members.
+            const candidates = canonical && ids.has(canonical) ? (add ? [canonical, id] : [canonical]) : members;
+            const name = key.slice(key.indexOf("|") + 1);
+            let selected: GraphNode | null = null;
+            for (const candidate of candidates) {
+              const node = await get<GraphNode>(KV.graphNodes, candidate);
+              if (!node || node.stale || node.id !== candidate || (nodeKey(node) !== key && originalKey(node) !== key)) continue;
+              if (preferNameOwner(name, node, selected)) selected = node;
+            }
+            if (selected) owner = selected.id;
+          }
+          set(scope, key, owner);
         };
         const updateAdjacency = async (edge: GraphEdge, add: boolean) => {
           for (const id of new Set([edge.sourceNodeId, edge.targetNodeId])) {
@@ -191,7 +215,8 @@ export async function persistGraphRecords(
           }
           const legacy = old && originalKey(old);
           const oldIndexed = old && (await get<string>(indexScope, keyFor(old)) === old.id ||
-            (legacy && await get<string>(indexScope, legacy) === old.id) ||
+            (legacy && (await get<string>(indexScope, legacy) === old.id ||
+              (await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, legacy)))?.ids.includes(old.id))) ||
             (await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(old))))?.ids.includes(old.id) ||
             (item.edge ? topEdges.has(old.id) : candidates.has(old.id)));
           const oldLive = old && !old.stale && oldIndexed && (!item.edge || (old as GraphEdge).isLatest !== false);
@@ -202,12 +227,12 @@ export async function persistGraphRecords(
           if (newLive) { next.stats[total] += 1; changeCount(counts, row.type, 1); }
           if (old && legacy) await updateIndex(indexScope, legacy, old.id, false);
           if (old) await updateIndex(indexScope, keyFor(old), old.id, false);
+          set(scope, row.id, row);
           if (newLive) {
             await updateIndex(indexScope, keyFor(row), row.id, true);
             const raw = originalKey(row);
             if (raw) await updateIndex(indexScope, raw, row.id, true);
           }
-          set(scope, row.id, row);
           if (item.edge) {
             topEdges.delete(row.id);
             if (old) await updateAdjacency(old as GraphEdge, false);

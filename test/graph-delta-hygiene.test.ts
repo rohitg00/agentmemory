@@ -14,6 +14,7 @@ import {
 } from "../src/functions/graph.js";
 import { parseGraphifyGraph } from "../src/functions/graph-import.js";
 import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { readIndexedEntity } from "../src/functions/graph-index-temporal.js";
 import { registerTemporalGraphFunctions } from "../src/functions/temporal-graph.js";
 import type {
   CompressedObservation,
@@ -114,6 +115,114 @@ describe("Graph delta hygiene (#2092)", () => {
       expect(await kv.get(KV.graphNodes, "first")).toMatchObject({ sourceObservationIds: ["first", "next"] });
       expect(await kv.get(KV.graphNodes, "second")).toMatchObject({ sourceObservationIds: ["second"] });
       expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("second");
+    });
+
+    it.each([false, true])("keeps literal names reachable through imports and updates (reverse %s)", async reverse => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const lower = library("z", "flutter");
+      const upper = library("a", "Flutter");
+      await persistGraphRecords(kv, reverse ? [upper, lower] : [lower, upper], []);
+      await persistGraphRecords(kv, [{ ...upper, properties: { version: 2 } }], []);
+      await persistGraphDelta(kv, [library("new", "flutter")], []);
+      expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("z");
+      expect(await kv.get(KV.graphNameIndex, "library|Flutter")).toBe("a");
+      expect(await kv.get(KV.graphNodes, "z")).toMatchObject({ sourceObservationIds: ["z", "new"] });
+      expect(await kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["a"] });
+      expect(await readIndexedEntity(kv, "flutter")).toMatchObject({ entity: { id: "z" } });
+      await persistGraphRecords(kv, [{ ...lower, name: "dart" }], []);
+      expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("a");
+    });
+
+    it("recovers literal ownership from a prior import that overwrote the lookup pointer", async () => {
+      const { kv, calls } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      await persistGraphRecords(kv, [library("z", "flutter"), library("a", "Flutter")], []);
+      await kv.set(KV.graphNameIndex, "library|flutter", "a");
+      calls.length = 0;
+      await persistGraphDelta(kv, [library("new", "flutter")], []);
+      expect(await kv.get(KV.graphNodes, "z")).toMatchObject({ sourceObservationIds: ["z", "new"] });
+      expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("z");
+      expect(await kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["a"] });
+      expect(calls.some(c => c.id === "state::list" || c.id === "state::list_keys")).toBe(false);
+    });
+
+    it("recognizes a non-ranked legacy member when another ID owns its raw pointer", async () => {
+      const { kv } = createGraphIndexState();
+      const first = library("one", "Flutter");
+      const other = library("two", "Flutter");
+      await persistGraphRecords(kv, [first, other], []);
+      const snapshot = (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))!;
+      await kv.set(KV.graphSnapshot, "current", { ...snapshot, topNodes: [other], topDegrees: { two: 0 } });
+      await kv.delete(KV.graphNameIndex, "library|flutter");
+      await kv.delete(KV.graphMembership, JSON.stringify([KV.graphNameIndex, "library|flutter"]));
+      await kv.set(KV.graphNameIndex, "library|Flutter", other.id);
+      await persistGraphRecords(kv, [{ ...first, properties: { version: 3 } }], []);
+      expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({
+        stats: { totalNodes: 2, nodesByType: { library: 2 } },
+      });
+    });
+
+    async function temporal(kv: ReturnType<typeof createGraphIndexState>["kv"], name: string) {
+      const sdk = mockSdk();
+      const xml = `<temporal_graph><entities><entity type="concept" name="${name}"></entity>
+        <entity type="organization" name="Acme"></entity></entities>
+        <relationships><relationship type="works_at" source="${name}" target="Acme" weight="0.8">
+        <reasoning>Working together</reasoning></relationship></relationships></temporal_graph>`;
+      registerTemporalGraphFunctions(sdk as never, kv, { name: "test", compress: vi.fn().mockResolvedValue(xml), summarize: vi.fn() });
+      expect(await sdk.trigger("mem::temporal-graph-extract", { observations: [baseObs] })).toMatchObject({ success: true });
+    }
+
+    it("keeps a self-closing temporal entity separate from the next body", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      const xml = `<temporal_graph><entities>
+        <entity type="concept" name="Alice"/>
+        <entity type="organization" name="Acme"><alias>AC</alias></entity>
+        <entity type="project" name="Other" /></entities></temporal_graph>`;
+      registerTemporalGraphFunctions(sdk as never, kv, { name: "test", compress: vi.fn().mockResolvedValue(xml), summarize: vi.fn() });
+      await sdk.trigger("mem::temporal-graph-extract", { observations: [baseObs] });
+      const rows = await kv.list<GraphNode>(KV.graphNodes);
+      expect(rows.map(row => row.name).sort()).toEqual(["Acme", "Alice", "Other"]);
+      expect(rows.find(row => row.name === "Alice")?.aliases).toBeUndefined();
+      expect(rows.find(row => row.name === "Acme")?.aliases).toEqual(["AC"]);
+    });
+
+    it("finds a normalized temporal spelling both with and without user aliases", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      await persistGraphRecords(kv, [{ ...library("a", "Ali\u200bce"), type: "concept" }], []);
+      await temporal(kv, "Alice");
+      for (const aliases of [true, false]) {
+        expect(await readIndexedEntity(kv, "Alice", aliases)).toMatchObject({
+          entity: { id: "a", name: "Ali\u200bce" }, relatedEdges: [{ sourceNodeId: "a" }],
+        });
+      }
+    });
+
+    it("updates the same duplicate owner selected by temporal reads despite a legacy pointer", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      await persistGraphRecords(kv, ["a", "b"].map(id => ({ ...library(id, "abc"), type: "concept" as const })), []);
+      await kv.set(KV.graphNameIndex, "concept|abc", "b");
+      await temporal(kv, "abc");
+      expect(await readIndexedEntity(kv, "abc")).toMatchObject({
+        entity: { id: "a" }, relatedEdges: [{ sourceNodeId: "a" }],
+      });
+      expect(await kv.get(KV.graphNodes, "b")).toMatchObject({ sourceObservationIds: ["b"] });
+    });
+
+    it("keeps ordinary lowercase evidence on its original node after a temporal update", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const lower = { ...library("b", "rag"), type: "concept" as const };
+      const upper = { ...library("a", "RAG"), type: "concept" as const };
+      await persistGraphDelta(kv, [upper, lower], [], { exactConceptKeys: new Set(["concept|rag"]) });
+      await temporal(kv, "RAG");
+      await persistGraphDelta(kv, [{ ...lower, id: "new", sourceObservationIds: ["new"] }], []);
+      expect(await kv.get(KV.graphNodes, "b")).toMatchObject({ sourceObservationIds: ["b", "new"] });
+      expect(await kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["a", baseObs.id] });
     });
 
     it("removes stale lookup keys when an imported record is renamed", async () => {
@@ -298,6 +407,34 @@ describe("Graph delta hygiene (#2092)", () => {
       expect(await kv.list(KV.graphNodes)).toHaveLength(2);
       expect(await kv.get(KV.graphNameIndex, "concept|RAG")).toBe("old");
       expect(await kv.get(KV.graphNodes, "old")).toMatchObject({ sourceObservationIds: ["old", "obs_b"] });
+    });
+
+    it("folds alternate spellings unless the same literal spelling belongs to different owners", () => {
+      const { nodes } = extractGraphHeuristics([
+        { ...baseObs, id: "a", concepts: ["PostgreSQL", "POSTGRESQL"] },
+        { ...baseObs, id: "b", concepts: ["postgresql"] },
+      ]);
+      expect(nodes).toHaveLength(1);
+      expect(nodes[0].sourceObservationIds).toEqual(["a", "b"]);
+    });
+
+    it("ignores an ambiguous model alias without inventing a third concept or dropping unrelated links", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      const response = `<entities><entity type="concept" name="open"/><entity type="file" name="a.ts"/>
+        <entity type="function" name="main"/></entities>
+        <relationships><relationship type="uses" source="open" target="a.ts"/>
+        <relationship type="imports" source="main" target="a.ts"/></relationships>`;
+      registerGraphFunction(sdk as never, kv, { name: "test", compress: vi.fn().mockResolvedValue(response), summarize: vi.fn() });
+      const observations = [
+        { ...baseObs, id: "a", concepts: ["OpEn", "open"] },
+        { ...baseObs, id: "b", concepts: ["OPEN", "open"] },
+      ];
+      await sdk.trigger("mem::graph-extract", { observations });
+      const concepts = (await kv.list<GraphNode>(KV.graphNodes)).filter(n => n.type === "concept");
+      expect(concepts.map(n => n.name).sort()).toEqual(["OPEN", "OpEn"]);
+      expect((await kv.list<GraphEdge>(KV.graphEdges)).map(e => e.type)).toEqual(["imports"]);
     });
 
     it("still folds ordinary unambiguous concept mentions across observations", () => {
