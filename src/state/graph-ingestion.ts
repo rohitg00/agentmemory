@@ -49,6 +49,31 @@ function changeCount(counts: Record<string, number>, type: string, amount: numbe
   else delete counts[type];
 }
 
+// Stage absolute writes so both extraction and import can replay a lost acknowledgement.
+export function graphWriteBatch(target: StateKV) {
+  const writes = new Map<string, GraphMutationWrite>();
+  const get = async <T>(scope: string, key: string): Promise<T | null> => {
+    const staged = writes.get(membershipKey(scope, key));
+    return staged ? staged.value as T | null : target.get<T>(scope, key);
+  };
+  const set = (scope: string, key: string, value: unknown) => {
+    writes.set(membershipKey(scope, key), { scope, key, value });
+  };
+  const commit = (before: GraphSnapshot, next: GraphSnapshot) => withoutGraphRecovery(async () => {
+    const pending = { ...before, dirty: true, pendingMutation: { writes: [...writes.values()], snapshot: next } };
+    if (Buffer.byteLength(JSON.stringify(pending), "utf8") > 8 * 1024 * 1024) {
+      throw new Error("Graph reconciliation batch exceeds the 8 MiB state payload budget; reduce graph record size");
+    }
+    await target.set(KV.graphSnapshot, "current", pending);
+    for (const write of writes.values()) {
+      if (write.value === null) await target.delete(write.scope, write.key);
+      else await target.set(write.scope, write.key, write.value);
+    }
+    await target.set(KV.graphSnapshot, "current", next);
+  });
+  return { get, set, commit, get size() { return writes.size; } };
+}
+
 export async function persistGraphRecords(
   state: StateKV,
   nodes: GraphNode[],
@@ -74,14 +99,8 @@ export async function persistGraphRecords(
       snapshot = await withoutGraphRecovery(async () => {
         const before = structuredClone(snapshot);
         const next = structuredClone(snapshot);
-        const writes = new Map<string, GraphMutationWrite>();
-        const get = async <T>(scope: string, key: string): Promise<T | null> => {
-          const staged = writes.get(JSON.stringify([scope, key]));
-          return staged ? staged.value as T | null : target.get<T>(scope, key);
-        };
-        const set = (scope: string, key: string, value: unknown) => {
-          writes.set(JSON.stringify([scope, key]), { scope, key, value });
-        };
+        const batch = graphWriteBatch(target);
+        const { get, set } = batch;
         const candidates = new Map(next.topNodes.filter((n) => !n.stale).map((n) => [n.id, n]));
         const topEdges = new Map(next.topEdges.filter((e) => !e.stale).map((e) => [e.id, e]));
         const changedDegrees = new Map<string, number>();
@@ -145,10 +164,10 @@ export async function persistGraphRecords(
             const members = await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(row)));
             if (members?.ids.includes(row.id)) { result[`${count}Written`] += 1; continue; }
           }
-          const oldIndexed = old && (await get<string>(indexScope, keyFor(old)) === old.id ||
+          const oldCounted = old && (next.countsFromCanonicalRows || await get<string>(indexScope, keyFor(old)) === old.id ||
             (await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(old))))?.ids.includes(old.id) ||
             (item.edge ? topEdges.has(old.id) : candidates.has(old.id)));
-          const oldLive = old && !old.stale && oldIndexed && (!item.edge || (old as GraphEdge).isLatest !== false);
+          const oldLive = old && !old.stale && oldCounted && (!item.edge || (old as GraphEdge).isLatest !== false);
           const newLive = !row.stale && (!item.edge || (row as GraphEdge).isLatest !== false);
           const counts = item.edge ? next.stats.edgesByType : next.stats.nodesByType;
           const total = item.edge ? "totalEdges" : "totalNodes";
@@ -176,7 +195,7 @@ export async function persistGraphRecords(
           }
           result[`${count}Written`] += 1;
         }
-        if (!writes.size) return snapshot;
+        if (!batch.size) return snapshot;
         const degrees = new Map<string, number>();
         for (const id of candidates.keys()) degrees.set(id, await degree(id));
         next.topNodes = [...candidates.values()].sort((a, b) => degrees.get(b.id)! - degrees.get(a.id)!).slice(0, TOP_N);
@@ -202,18 +221,7 @@ export async function persistGraphRecords(
         if (next.stats.totalNodes === 0) { next.topNodes = []; next.topEdges = []; next.topDegrees = {}; }
         next.updatedAt = new Date().toISOString();
         next.dirty = false;
-        const pending = { ...before, dirty: true, pendingMutation: { writes: [...writes.values()], snapshot: next } };
-        // Absolute writes make replay idempotent even if the engine committed a
-        // write whose response was lost. The final snapshot clears the journal.
-        if (Buffer.byteLength(JSON.stringify(pending), "utf8") > 8 * 1024 * 1024) {
-          throw new Error("Graph reconciliation batch exceeds the 8 MiB state payload budget; reduce graph record size");
-        }
-        await target.set(KV.graphSnapshot, "current", pending);
-        for (const write of writes.values()) {
-          if (write.value === null) await target.delete(write.scope, write.key);
-          else await target.set(write.scope, write.key, write.value);
-        }
-        await target.set(KV.graphSnapshot, "current", next);
+        await batch.commit(before, next);
         return next;
       });
     }

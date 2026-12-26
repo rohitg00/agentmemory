@@ -648,6 +648,8 @@ export interface GraphSnapshot {
   // Set when the degrees leave out links from a node to itself, which are never
   // shown. Snapshots from earlier versions count such a link twice until a rebuild.
   selfLinksExcluded?: boolean;
+  // A rebuild counted all live rows, including those missing from auxiliary indexes and the sample.
+  countsFromCanonicalRows?: boolean;
   stats: {
     totalNodes: number;
     totalEdges: number;

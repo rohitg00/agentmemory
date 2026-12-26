@@ -19,7 +19,7 @@ export interface IndexedGraphQuery {
 async function readPageEdges(
   reader: GraphIndexReader, ids: Set<string>, edges: Map<string, GraphEdge>,
   resumeSample?: () => Promise<void>,
-  sources: Iterable<string> = ids,
+  includeExternal = false,
 ) {
   const deferred = new Map<string, string>();
   async function readEdges(edgeIds: Iterable<string>) {
@@ -28,7 +28,7 @@ async function readPageEdges(
       if (resumeSample && reader.remainingReads <= ids.size) return;
       const edge = await reader.getEdge(id);
       if (!edge || edge.stale || edge.isLatest === false || (resumeSample && edge.sourceNodeId === edge.targetNodeId)) continue;
-      if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
+      if (includeExternal || (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId))) edges.set(id, edge);
     }
   }
 
@@ -67,7 +67,7 @@ async function readPageEdges(
     }
     await readEdges(singles);
   }
-  for (const nodeId of resumeSample ? deferred.keys() : sources) {
+  for (const nodeId of resumeSample ? deferred.keys() : ids) {
     let cursor = deferred.get(nodeId);
     do {
       const limit = resumeSample ? Math.min(64, reader.remainingReads - ids.size - 1) : 64;
@@ -79,13 +79,12 @@ async function readPageEdges(
   }
 }
 
-export async function backfillPromotedEdges(
-  kv: StateKV, ids: Set<string>, promoted: string[], edges: Map<string, GraphEdge>,
-): Promise<boolean> {
-  const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 4 * 1024 * 1024 });
-  if (!reader || reader.status.incompleteRecords) return false;
-  await readPageEdges(reader, ids, edges, undefined, promoted);
-  return !reader.exhausted && await reader.finish();
+export async function readUnrankedAdjacency(kv: StateKV, ids: Set<string>) {
+  const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES });
+  if (!reader || reader.status.incompleteRecords) return null;
+  const edges = new Map<string, GraphEdge>();
+  await readPageEdges(reader, ids, edges, undefined, true);
+  return !reader.exhausted && await reader.finish() ? edges : null;
 }
 
 async function readGraphOverview(reader: GraphIndexReader, limit: number) {
@@ -236,22 +235,20 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
   });
   try {
     const budget = { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES };
-    let reader = await createGraphIndexReader(state, budget);
+    const reader = await createGraphIndexReader(state, budget);
     if (!reader) return empty("Graph index is unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.");
     const query = data.query ? normalizeGraphIndexText(data.query) : "";
     const allNodes = !query && !data.startNodeId && !data.nodeType;
     const changed = () => empty("Graph changed during the query. Retry to read a consistent index revision.");
     // Page over one order: the ranked prefix followed by the remaining inventory.
-    let ranking = allNodes && data.overview !== false ? await readRanking(reader) : null;
+    const ranking = allNodes && data.overview !== false ? await readRanking(reader) : null;
     if (ranking && (offset + limit <= ranking.topNodes.length || ranking.topNodes.length === reader.status.nodes)) {
       if (!await reader.finish({ allowPartial: true })) return changed();
-      if (!reader.exhausted) return rankedPage(ranking, offset, limit);
-      ranking = null;
-    }
-    if (reader.exhausted) {
-      // A legacy snapshot can be larger than the preview budget.
-      reader = await createGraphIndexReader(state, { ...budget, maxReads: reader.remainingReads + 2 });
-      if (!reader) return changed();
+      // A legacy ranking may fit until the consistency checks. Reuse the verified
+      // rows without granting another full read budget for an indexed scan.
+      const page = rankedPage(ranking, offset, limit);
+      if (reader.exhausted) page.truncated = true;
+      return page;
     }
     const overview = !ranking && allNodes && offset === 0 && data.overview === true
       ? await readGraphOverview(reader, limit)

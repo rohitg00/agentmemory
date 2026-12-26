@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GraphEdge, GraphNode, GraphSnapshot, GraphRetrievalIndexControl, GraphRetrievalIndexRecord } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
+import { payloadByteLength as bytes } from "./frame-guard.js";
 import { ensureGraphConsistency, noteGraphSnapshotWrite, withoutGraphRecovery } from "./graph-consistency.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { KV } from "./schema.js";
@@ -26,7 +27,6 @@ type IndexWrite = { key: string; value: unknown };
 type IndexJournal = { schema: 1; buildId: string; revision: number; writes: IndexWrite[]; next: GraphRetrievalIndexControl };
 
 export class GraphIndexError extends Error {}
-const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
 const INLINE_POSTING_IDS = 32;
 const INLINE_POSTING_BYTES = 4096;
 const HEX_DIGEST = /^[a-f0-9]{64}$/;
@@ -516,6 +516,12 @@ export async function withGraphIndexMutation<T>(state: StateKV, scope: string, i
   }
 }
 
+function snapshotControlUpdate(control: GraphRetrievalIndexControl | null) {
+  if (!control || control.pending || !(control.batchPending || control.snapshotStale)) return null;
+  const { batchPending: _, snapshotStale: _stale, ...clean } = control;
+  return { ...clean, revision: clean.revision + 1, updatedAt: new Date().toISOString() };
+}
+
 export async function withGraphSnapshotIndexBarrier<T>(state: StateKV, scope: string, key: string, value: unknown, mutate: () => Promise<T>): Promise<T> {
   if (key !== "current" || !(scope === KV.graphSnapshot || scope.startsWith(`${KV.graphSnapshot}:generation:`))) return mutate();
   const kv = pinGraphStateGeneration(state, scope === KV.graphSnapshot ? null : scope.slice(KV.graphSnapshot.length + 12));
@@ -527,11 +533,8 @@ export async function withGraphSnapshotIndexBarrier<T>(state: StateKV, scope: st
     if (dirty && !control.batchPending) await kv.set(KV.graphRetrievalControl, CONTROL_KEY, { ...control, batchPending: true });
     const result = await mutate();
     if (!dirty) {
-      const after = await getGraphIndexStatus(kv);
-      if (after && (after.batchPending || after.snapshotStale) && !after.pending) {
-        const { batchPending: _, snapshotStale: _stale, ...clean } = after;
-        await kv.set(KV.graphRetrievalControl, CONTROL_KEY, { ...clean, revision: clean.revision + 1, updatedAt: new Date().toISOString() });
-      }
+      const update = snapshotControlUpdate(await getGraphIndexStatus(kv));
+      if (update) await kv.set(KV.graphRetrievalControl, CONTROL_KEY, update);
     }
     return result;
   }));
@@ -544,6 +547,17 @@ export async function withGraphSnapshotUnknownMutation<T>(state: StateKV, scope:
     const snapshot = await withoutGraphRecovery(() => state.get(scope, key));
     return withGraphSnapshotIndexBarrier(state, scope, key, snapshot, async () => result);
   });
+}
+
+function finishBytes(control: GraphRetrievalIndexControl | null, generation: string | null) {
+  return bytes(control) + bytes(generation);
+}
+
+// Both reader checks see the control record *after* the snapshot barrier clears invalidation.
+export async function graphSnapshotReaderOverhead(kv: StateKV): Promise<number> {
+  const current = await getGraphIndexStatus(kv);
+  const published = snapshotControlUpdate(current) ?? current;
+  return bytes(published) + finishBytes(published, await getGraphGeneration(kv));
 }
 
 export interface GraphIndexReaderOptions { signal?: AbortSignal; maxReads?: number; maxBytes?: number; maxConcurrent?: number }
@@ -646,7 +660,7 @@ export class GraphIndexReader {
     const current = await getGraphIndexStatus(this.state);
     const generation = await this.state.get<string>(KV.graphControl, "generation");
     if ((generation ?? null) !== this.generation) return false;
-    this.readBytes += bytes(generation) + bytes(current);
+    this.readBytes += finishBytes(current, generation);
     if (this.readBytes > this.maxBytes) {
       this.exhausted = true;
       if (!options.allowPartial) return false;

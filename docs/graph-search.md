@@ -14,4 +14,6 @@ The scale benchmark uses an in-memory state mock, deterministic embeddings and n
 
 Send an authenticated `POST /agentmemory/graph/snapshot-rebuild` with `{}` to refresh the top 500 nodes, links between them and graph totals. If there is no previous snapshot, send `{"force":true}`. Add `"repairIndexes":true` only to repopulate name, degree and edge lookup keys from live records. This does not migrate the retrieval index.
 
-Run this during a quiet period. Graph writes wait while the rebuild reads node records once and edge records twice in batches of 64. The engine still returns each scope's key list in one response. If the links between ranked nodes exceed the overview's 4 MiB budget, the response includes `sampleIncomplete: true` and omits the partial edge sample. The viewer can use indexed reads only when the retrieval index is ready. Check `agentmemory graph-index status` before relying on this fallback. A snapshot rebuild by itself cannot enable indexed queries.
+Run this during a quiet period. Graph writes wait while the rebuild reads node records once and edge records twice in batches of 64. The engine still returns each scope's key list in one response.
+
+If the links between ranked nodes exceed the overview's 4 MiB read budget, the response includes `sampleIncomplete: true` and omits the partial edge sample. The viewer can fall back to the retrieval index only when it is `ready`. Check with `agentmemory graph-index status --json`. If the store needs migration, follow the [legacy migration guide](reliability/graph-index-migration.md).
