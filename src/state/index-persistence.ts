@@ -369,7 +369,7 @@ export class IndexPersistence {
         if ((this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
         if (row.c === 1) {
           if (hasLiveWrites) {
-            for (const [id] of vector.entries()) {
+            for (const id of vector.keys()) {
               if ((this.pendingLog.get(id) ?? -Infinity) <= row.q) vector.remove(id);
             }
           } else {

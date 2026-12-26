@@ -530,7 +530,7 @@ async function main() {
       const dropStale = isDropStaleIndexEnabled();
       if (dropStale) {
         vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, true);
-        for (const [obsId] of loaded.vector.entries()) vectorIndex.markRemoved(obsId);
+        for (const obsId of loaded.vector.keys()) vectorIndex.markRemoved(obsId);
         console.warn(
           `[agentmemory] Persisted vector index has ${mismatches.length} of ` +
             `${loaded.vector.size} vectors with the wrong dimension. Active ` +

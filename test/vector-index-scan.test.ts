@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { VectorIndex } from "../src/state/vector-index.js";
+
+// Keep the original accumulation order as an independent reference for ranking.
+function cosine(a: Float32Array, b: Float32Array): number {
+  if (a.length !== b.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom === 0 ? 0 : dot / denom;
+}
+
+function vector(dim: number, offset: number) {
+  return Float32Array.from({ length: dim }, (_, i) => Math.sin(i * offset + 1));
+}
+
+describe("exact vector search", () => {
+  it.each([1, 7, 8, 9, 14, 385, 1537, 3072])("preserves scores and top-k order in %i dimensions", dim => {
+    const index = new VectorIndex();
+    const query = vector(dim, 0.42);
+    const expected = Array.from({ length: 32 }, (_, i) => {
+      const embedding = vector(dim, i + 1);
+      const obsId = `obs_${i}`;
+      index.add(obsId, "session", embedding);
+      return { obsId, sessionId: "session", score: cosine(query, embedding) };
+    }).sort((a, b) => b.score - a.score);
+    expect(index.search(query, 8)).toEqual(expected.slice(0, 8));
+  });
+
+  it("retains zero scores and tie order for mismatched and zero vectors", () => {
+    const index = new VectorIndex();
+    index.add("obs_a", "s", new Float32Array(3));
+    index.add("obs_b", "s", Float32Array.of(1, 2));
+    for (const query of [new Float32Array(2), Float32Array.of(1, 2, 3)]) {
+      expect(index.search(query)).toEqual([
+        { obsId: "obs_a", sessionId: "s", score: 0 },
+        { obsId: "obs_b", sessionId: "s", score: 0 },
+      ]);
+    }
+  });
+
+  it.each(["add", "loadPersisted", "get", "entries", "listener"])("does not share indexed floats through %s", source => {
+    const index = new VectorIndex();
+    const input = Float32Array.of(1, 0);
+    const change = (entry: { sessionId: string; embedding: Float32Array }) => {
+      entry.embedding[0] = 2;
+      entry.sessionId = "changed";
+    };
+    if (source === "listener") index.setChangeListener((_, entry) => { if (entry) change(entry); });
+    if (source === "loadPersisted") index.loadPersisted("x", "original", input);
+    else index.add("x", "original", input);
+    if (source === "add" || source === "loadPersisted") input[0] = 2;
+    if (source === "get") change(index.get("x")!);
+    if (source === "entries") change([...index.entries()][0][1]);
+
+    expect(index.search(Float32Array.of(1, 0))).toEqual([{ obsId: "x", sessionId: "original", score: 1 }]);
+    expect(index.get("x")).toEqual({ sessionId: "original", embedding: Float32Array.of(1, 0) });
+    expect(VectorIndex.deserialize(index.serialize()).get("x")).toEqual(index.get("x"));
+  });
+
+  it("holds a stable query vector while user filters run", () => {
+    const query = Float32Array.of(1, 0);
+    const index = new VectorIndex();
+    index.add("one", "session", Float32Array.of(1, 0));
+    expect(index.search(query, 1, "all", undefined, () => {
+      query[0] = 2;
+      return true;
+    })[0].score).toBe(1);
+  });
+
+  it("uses the replacement embedding after updates and persistence round trips", () => {
+    const index = new VectorIndex();
+    const query = Float32Array.of(1, 0);
+    index.add("obs_a", "s", query);
+    index.add("obs_a", "s", Float32Array.of(3, 4));
+    index.loadPersisted("obs_b", "s", Float32Array.of(4, 3));
+    const serialized = index.serialize();
+    expect(Object.keys(JSON.parse(serialized)[0][1]).sort()).toEqual(["embedding", "sessionId"]);
+    const restored = new VectorIndex();
+    restored.restoreFrom(index);
+    for (const candidate of [index, restored, VectorIndex.deserialize(serialized)]) {
+      expect(candidate.search(query)).toEqual([
+        { obsId: "obs_b", sessionId: "s", score: 0.8 },
+        { obsId: "obs_a", sessionId: "s", score: 0.6 },
+      ]);
+    }
+  });
+});
