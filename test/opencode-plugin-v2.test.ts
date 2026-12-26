@@ -125,7 +125,11 @@ describe("OpenCode V2 capture — ciclo de vida e configuracao", () => {
       expect(vi.mocked(fetch).mock.calls.every(([url]) => String(url).startsWith("http://localhost:4211/"))).toBe(true);
       const event = { sessionID: SID, system: [] };
       await h.fire("context", event);
-      expect(event.system).toContainEqual({ type: "text", text: "MEMORIA" });
+      expect(event.system).toContainEqual({
+        type: "text",
+        text: "MEMORIA",
+        content: [{ type: "text", text: "MEMORIA" }],
+      });
       expect(event.system).not.toContainEqual({ type: "text", text: "previous daemon" });
     } finally {
       await h.cleanup();
@@ -305,6 +309,75 @@ describe("OpenCode V2 capture — hooks", () => {
     await h.fire("compaction", ev);
     expect(h.posts.filter((p) => p === "context").length).toBe(after);
     expect(ev.system.length).toBeGreaterThan(1);
+    await h.cleanup();
+  });
+  // #1927: compaction lowering maps over entry.content, so string, missing,
+  // and non-array content on system/message entries must be normalized to
+  // arrays before the hook returns, and injected text must carry content.
+  it("compaction normalizes string, missing, and array content (#1927)", async () => {
+    const h = await harness();
+    h.push({ type: "session.execution.started", data: { sessionID: SID }, id: "e", location: {}, created: 1 });
+    await h.drain();
+    const ev: any = {
+      sessionID: SID,
+      system: [
+        "plain string system",
+        { type: "text", text: "sys" },
+        { type: "text", text: "already", content: [{ type: "text", text: "already" }] },
+        { type: "text", content: "string content" },
+        { role: "system" },
+      ],
+      messages: [
+        { role: "user", content: "hello" },
+        { role: "assistant" },
+        { role: "user", content: ["part as string", { type: "text", text: "part" }] },
+        { role: "assistant", content: undefined },
+      ],
+    };
+    await h.fire("compaction", ev);
+    // The exact downstream shape that crashed: c.content.map(...)
+    const lowered = [...ev.system, ...ev.messages].map((c: any) =>
+      c.content.map((p: any) => p.text),
+    );
+    expect(lowered[0]).toEqual(["plain string system"]);
+    expect(lowered[1]).toEqual(["sys"]);
+    expect(lowered[2]).toEqual(["already"]);
+    expect(lowered[3]).toEqual(["string content"]);
+    expect(lowered[4]).toEqual([]);
+    // The hook appends the injected MEMORIA entry after the five fixture
+    // system entries, so message results start at ev.system.length.
+    expect(lowered[5]).toEqual(["MEMORIA"]);
+    const msg = ev.system.length;
+    expect(lowered[msg]).toEqual(["hello"]);
+    expect(lowered[msg + 1]).toEqual([]);
+    expect(lowered[msg + 2]).toEqual(["part as string", "part"]);
+    expect(lowered[msg + 3]).toEqual([]);
+    expect(ev.system.at(-1)).toEqual({
+      type: "text",
+      text: "MEMORIA",
+      content: [{ type: "text", text: "MEMORIA" }],
+    });
+    await h.cleanup();
+  });
+  it("context normalizes malformed content and tolerates non-array system/messages (#1927)", async () => {
+    const h = await harness();
+    h.push({ type: "session.execution.started", data: { sessionID: SID }, id: "e", location: {}, created: 1 });
+    await h.drain();
+    const ev: any = {
+      sessionID: SID,
+      system: [{ type: "text", text: "sys" }],
+      messages: [{ role: "user", content: "hi" }, { role: "assistant" }],
+    };
+    await h.fire("context", ev);
+    for (const entry of [...ev.system, ...ev.messages]) {
+      expect(Array.isArray(entry.content)).toBe(true);
+    }
+    const malformed: any = { sessionID: SID, system: "not-an-array", messages: undefined };
+    await expect(h.fire("compaction", malformed)).resolves.toBeUndefined();
+    expect(malformed.system).toBe("not-an-array");
+    const noSystem: any = { sessionID: SID, messages: [{ role: "user", content: "hi" }] };
+    await h.fire("compaction", noSystem);
+    expect(noSystem.messages[0].content).toEqual([{ type: "text", text: "hi" }]);
     await h.cleanup();
   });
 });
