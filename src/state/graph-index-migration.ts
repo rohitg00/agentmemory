@@ -149,6 +149,7 @@ function upsertManifestCleanup(
   entries: GraphIndexManifestCleanup[] | undefined,
   jobId: string,
   pages: Record<Phase, number>,
+  limit = MAX_PREVIOUS_BUILDS,
 ): GraphIndexManifestCleanup[] {
   const merged = new Map<string, Record<Phase, number>>();
   for (const entry of entries ?? []) {
@@ -164,7 +165,7 @@ function upsertManifestCleanup(
       history: Math.max(existing?.history ?? 0, pages.history),
     });
   }
-  if (merged.size > MAX_PREVIOUS_BUILDS) {
+  if (merged.size > limit) {
     throw new GraphIndexMigrationError("invalid-state", "Too many replaced migration manifests still await cleanup. Retry when storage is available so the saved job can remove them first.");
   }
   return Array.from(merged, ([id, p]) => ({ jobId: id, pages: p }));
@@ -361,13 +362,13 @@ export class GraphIndexMigrationController {
           );
         }
         const cleanups = replacedJob
-          ? upsertManifestCleanup(replacedJob.cleanupManifests, replacedJob.jobId, replacedJob.pages)
+          ? upsertManifestCleanup(replacedJob.cleanupManifests, replacedJob.jobId, replacedJob.pages, MAX_PREVIOUS_BUILDS - 1)
           : [];
         const candidate: GraphIndexMigration = { schema: 1, jobId: randomUUID(), buildId: randomUUID(), generation, state: "discovering", sealed: false,
           phase: "nodes", page: 0, offset: 0, processed: 0, totals: { nodes: 0, edges: 0, history: 0 }, pages: { nodes: 0, edges: 0, history: 0 }, startedAt: now, updatedAt: now,
           ...upgrade || job?.upgrade ? { upgrade: true as const } : {}, ...previous.length ? { previous } : {},
           ...cleanups.length ? { cleanupManifests: cleanups } : {} };
-        if (Buffer.byteLength(JSON.stringify(candidate)) > 8192) {
+        if (Buffer.byteLength(JSON.stringify(candidate)) > 8192 - 128) {
           throw new GraphIndexMigrationError("invalid-state", "Too much pending migration metadata awaits cleanup. Retry when storage is available so the saved job can clear it first.");
         }
         job = candidate;
@@ -376,6 +377,13 @@ export class GraphIndexMigrationController {
         await this.drainManifestCleanups(state, job, job.jobId);
       } else {
         if (!job.sealed && !options.allowLegacyScan && !job.upgrade) throw new GraphIndexMigrationError("consent-required", "Discovery did not finish. Resume with --allow-legacy-scan to authorize another complete legacy scan.");
+        const currentJobId = job.jobId;
+        if (job.cleanupManifests?.length) {
+          await this.drainManifestCleanups(state, job, currentJobId);
+        }
+        if (!job.sealed && (job.cleanupManifests?.length ?? 0) >= MAX_PREVIOUS_BUILDS && !job.cleanupManifests?.some((entry) => entry.jobId === currentJobId)) {
+          throw new GraphIndexMigrationError("invalid-state", "Too many replaced migration manifests still await cleanup. Retry when storage is available so the saved job can remove them first.");
+        }
         if (!control) {
           // A previous control write may have been lost after other index writes succeeded.
           job = { ...job, buildId: randomUUID() };

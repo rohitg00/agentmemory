@@ -687,10 +687,11 @@ describe("explicit graph index migration", () => {
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
 
     const saved = rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
-    const queued = Array.from({ length: 32 }, () => ({ jobId: randomUUID(), pages: { nodes: 1, edges: 0, history: 0 } }));
+    const queued = Array.from({ length: 31 }, () => ({ jobId: randomUUID(), pages: { nodes: 1, edges: 0, history: 0 } }));
     rows.get(KV.graphIndexMigration)!.set(GRAPH_INDEX_MIGRATION_KEY, { ...saved, cleanupManifests: queued });
     rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, status: "paused" });
 
+    // 31 prior entries + saved.pages would leave zero capacity for a replacement build's own manifest.
     await expect(controller.start({ allowLegacyScan: true })).rejects.toThrow("Too many replaced migration manifests");
     expect((rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).cleanupManifests).toEqual(queued);
 
@@ -698,5 +699,38 @@ describe("explicit graph index migration", () => {
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
     expect(await controller.status()).toMatchObject({ ready: true });
     expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+  });
+
+  it("drains older cleanup entries on explicit same-job resume so recovery does not need a restart", async () => {
+    const { controller, kv, rows, intercept } = setup();
+    rows.set(KV.graphNodes, new Map([["a", node("a")]]));
+    intercept((fn, payload) => {
+      if ((fn === "state::list" || fn === "state::list_keys") && payload.scope === KV.graphEdges) throw new Error("interrupt discovery");
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+
+    const paused = rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
+    const olderQueued = Array.from({ length: 32 }, () => ({ jobId: randomUUID(), pages: { nodes: 1, edges: 0, history: 0 } }));
+    const staleManifestKey = graphIndexManifestKey(olderQueued[0]!.jobId, "nodes", 0);
+    rows.get(KV.graphIndexManifest)!.set(staleManifestKey, { schema: 1, jobId: olderQueued[0]!.jobId, phase: "nodes", page: 0, ids: ["stale"], checksum: hexDigest("x") });
+    rows.get(KV.graphIndexMigration)!.set(GRAPH_INDEX_MIGRATION_KEY, {
+      ...paused,
+      pages: { nodes: 0, edges: 0, history: 0 },
+      cleanupManifests: olderQueued,
+    });
+
+    intercept((fn, payload) => {
+      if (fn === "state::delete" && payload.scope === KV.graphIndexManifest) throw new Error("manifest delete failed");
+    });
+    await expect(controller.start({ resume: true, allowLegacyScan: true })).rejects.toThrow("Too many replaced migration manifests");
+    expect((rows.get(KV.graphIndexMigration)!.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration).cleanupManifests).toEqual(olderQueued);
+
+    // Once deletes recover, the same controller drains the older queue during explicit resume and finishes.
+    intercept();
+    await controller.start({ resume: true, allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, processed: 1 });
+    expect(rows.get(KV.graphIndexManifest)?.has(staleManifestKey)).toBe(false);
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+    expect(await getGraphIndexStatus(kv)).toMatchObject({ status: "ready", nodes: 1 });
   });
 });
