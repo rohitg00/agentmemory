@@ -69,7 +69,6 @@ export const KV = {
   imageRefs: "mem:image-refs",
   imageEmbeddings: "mem:image-embeddings",
   slots: "mem:slots",
-  projectSlots: (project: string) => `mem:slots:${project}`,
   globalSlots: "mem:slots:global",
   state: "mem:state",
   commits: "mem:commits",
@@ -83,6 +82,11 @@ export const STREAM = {
   group: (sessionId: string) => sessionId,
   viewerGroup: "viewer",
 } as const;
+
+// Keep the scopes covered by snapshots. A JSON tuple cannot equal a legacy label.
+export function slotKey(label: string, project?: string): string {
+  return project ? JSON.stringify([project, label]) : label;
+}
 
 export function generateId(prefix: string): string {
   const ts = Date.now().toString(36);

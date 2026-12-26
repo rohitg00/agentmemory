@@ -318,6 +318,7 @@ export interface CircuitBreakerState {
 
 export interface MemorySlot {
   label: string;
+  project?: string;
   content: string;
   sizeLimit: number;
   description: string;

@@ -1,6 +1,6 @@
 import type { ISdk } from "iii-sdk";
 import type { MemorySlot, CompressedObservation } from "../types.js";
-import { KV } from "../state/schema.js";
+import { KV, slotKey } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
@@ -106,13 +106,19 @@ export function isReflectEnabled(): boolean {
   return getEnvVar("AGENTMEMORY_REFLECT") === "true";
 }
 
-function scopeKv(scope: SlotScope, project?: string): string {
-  if (scope === "global") return KV.globalSlots;
-  const clean =
-    typeof project === "string" && project.trim().length > 0
-      ? project.trim()
-      : undefined;
-  return clean ? KV.projectSlots(clean) : KV.slots;
+function scopeKv(scope: SlotScope): string {
+  return scope === "global" ? KV.globalSlots : KV.slots;
+}
+
+function projectName(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+function withSlotLock<T>(label: string, project: string | undefined, run: () => Promise<T>): Promise<T> {
+  // Every project can fall back to the same global record. Lock it before the project key.
+  return withKeyedLock("slot:" + label, () =>
+    project ? withKeyedLock("slot:" + slotKey(label, project), run) : run(),
+  );
 }
 
 function nowIso(): string {
@@ -153,39 +159,9 @@ function validateLabel(label: unknown): string | null {
   return trimmed;
 }
 
-async function readSlot(
-  kv: StateKV,
-  label: string,
-  project?: string,
-): Promise<{ slot: MemorySlot | null; scope: SlotScope }> {
-  const clean =
-    typeof project === "string" && project.trim().length > 0
-      ? project.trim()
-      : undefined;
-  if (clean) {
-    const projectSlot = await kv.get<MemorySlot>(KV.projectSlots(clean), label);
-    if (projectSlot) return { slot: projectSlot, scope: "project" };
-    const tmpl = DEFAULT_SLOTS.find(
-      (s) => s.label === label && s.scope === "project",
-    );
-    if (tmpl) {
-      const ts = nowIso();
-      return {
-        slot: {
-          ...tmpl,
-          createdAt: ts,
-          updatedAt: ts,
-        },
-        scope: "project",
-      };
-    }
-  } else {
-    const projectSlot = await kv.get<MemorySlot>(KV.slots, label);
-    if (projectSlot) return { slot: projectSlot, scope: "project" };
-  }
-  const global = await kv.get<MemorySlot>(KV.globalSlots, label);
-  if (global) return { slot: global, scope: "global" };
-  return { slot: null, scope: "project" };
+function defaultSlot(template: typeof DEFAULT_SLOTS[number], project?: string): MemorySlot {
+  const ts = nowIso();
+  return { ...template, ...(project ? { project } : {}), createdAt: ts, updatedAt: ts };
 }
 
 async function readSlotInScope(
@@ -194,22 +170,22 @@ async function readSlotInScope(
   scope: SlotScope,
   project?: string,
 ): Promise<MemorySlot | null> {
-  const slot = await kv.get<MemorySlot>(scopeKv(scope, project), label);
-  if (slot) return slot;
-  if (scope === "project" && project) {
-    const tmpl = DEFAULT_SLOTS.find(
-      (s) => s.label === label && s.scope === "project",
-    );
-    if (tmpl) {
-      const ts = nowIso();
-      return {
-        ...tmpl,
-        createdAt: ts,
-        updatedAt: ts,
-      };
-    }
-  }
-  return null;
+  const owner = scope === "project" ? project : undefined;
+  const slot = await kv.get<MemorySlot>(scopeKv(scope), slotKey(label, owner));
+  if (slot && slot.project === owner) return { ...slot, label, scope };
+  if (!owner) return null;
+  const template = DEFAULT_SLOTS.find((s) => s.scope === "project" && s.label === label);
+  return template ? defaultSlot(template, owner) : null;
+}
+
+async function readSlot(kv: StateKV, label: string, project?: string) {
+  const slot = await readSlotInScope(kv, label, "project", project)
+    ?? await readSlotInScope(kv, label, "global");
+  return { slot, scope: slot?.scope ?? "project" };
+}
+
+function writeSlot(kv: StateKV, slot: MemorySlot) {
+  return kv.set(scopeKv(slot.scope), slotKey(slot.label, slot.project), slot);
 }
 
 function validateScope(raw: unknown): SlotScope | null {
@@ -218,46 +194,41 @@ function validateScope(raw: unknown): SlotScope | null {
   return null;
 }
 
-function validateSizeLimit(raw: unknown): number | null | undefined {
+function validateSizeLimit(raw: unknown): number | null {
   if (raw === undefined || raw === null) return DEFAULT_SIZE_LIMIT;
   if (typeof raw !== "number") return null;
   if (!Number.isInteger(raw) || raw < 1 || raw > 20000) return null;
   return raw;
 }
 
-export async function seedDefaults(kv: StateKV, project?: string): Promise<void> {
-  const ts = nowIso();
-  for (const tmpl of DEFAULT_SLOTS) {
-    const target = scopeKv(tmpl.scope, project);
-    const existing = await kv.get<MemorySlot>(target, tmpl.label);
-    if (existing) continue;
-    const slot: MemorySlot = {
-      ...tmpl,
-      createdAt: ts,
-      updatedAt: ts,
-    };
-    await kv.set(target, tmpl.label, slot);
+async function seedDefaults(kv: StateKV): Promise<void> {
+  for (const template of DEFAULT_SLOTS) {
+    await withSlotLock(template.label, undefined, async () => {
+      const existing = await readSlotInScope(kv, template.label, template.scope);
+      if (!existing) await writeSlot(kv, defaultSlot(template));
+    });
   }
 }
 
-export async function listPinnedSlots(
-  kv: StateKV,
-  project?: string,
-): Promise<MemorySlot[]> {
-  const clean =
-    typeof project === "string" && project.trim().length > 0
-      ? project.trim()
-      : undefined;
-  const [projectSlots, global] = await Promise.all([
-    clean ? kv.list<MemorySlot>(KV.projectSlots(clean)) : kv.list<MemorySlot>(KV.slots),
+async function listSlots(kv: StateKV, project?: string): Promise<MemorySlot[]> {
+  const [local, global] = await Promise.all([
+    kv.list<MemorySlot>(KV.slots),
     kv.list<MemorySlot>(KV.globalSlots),
   ]);
-  const merged = new Map<string, MemorySlot>();
-  for (const s of global) merged.set(s.label, s);
-  for (const s of projectSlots) merged.set(s.label, s);
-  return Array.from(merged.values())
-    .filter((s) => s.pinned && s.content.trim().length > 0)
-    .sort((a, b) => a.label.localeCompare(b.label));
+  const slots = new Map<string, MemorySlot>();
+  for (const slot of global) if (slot.project === undefined) slots.set(slot.label, slot);
+  if (project) {
+    for (const template of DEFAULT_SLOTS) {
+      if (template.scope === "project") slots.set(template.label, defaultSlot(template, project));
+    }
+  }
+  for (const slot of local) if (slot.project === project) slots.set(slot.label, slot);
+  return Array.from(slots.values()).sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export async function listPinnedSlots(kv: StateKV, project?: string): Promise<MemorySlot[]> {
+  const slots = await listSlots(kv, projectName(project));
+  return slots.filter((slot) => slot.pinned && slot.content.trim().length > 0);
 }
 
 export function renderPinnedContext(slots: MemorySlot[]): string {
@@ -281,20 +252,7 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
   sdk.registerFunction(
     "mem::slot-list",
     async (data?: { project?: string }) => {
-      const clean =
-        typeof data?.project === "string" && data.project.trim().length > 0
-          ? data.project.trim()
-          : undefined;
-      const [projectSlots, global] = await Promise.all([
-        clean ? kv.list<MemorySlot>(KV.projectSlots(clean)) : kv.list<MemorySlot>(KV.slots),
-        kv.list<MemorySlot>(KV.globalSlots),
-      ]);
-      const merged = new Map<string, MemorySlot>();
-      for (const s of global) merged.set(s.label, s);
-      for (const s of projectSlots) merged.set(s.label, s);
-      const slots = Array.from(merged.values()).sort((a, b) =>
-        a.label.localeCompare(b.label),
-      );
+      const slots = await listSlots(kv, projectName(data?.project));
       return { success: true, slots };
     },
   );
@@ -304,7 +262,7 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
     async (data: { label?: string; project?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required (lowercase, starts with letter, [a-z0-9_])" };
-      const { slot, scope } = await readSlot(kv, label, data?.project);
+      const { slot, scope } = await readSlot(kv, label, projectName(data?.project));
       if (!slot) return { success: false, error: "slot not found" };
       return { success: true, slot, scope };
     },
@@ -326,7 +284,7 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
       const scope = validateScope(data?.scope);
       if (!scope) return { success: false, error: "scope must be 'project' or 'global'" };
       const sizeLimit = validateSizeLimit(data?.sizeLimit);
-      if (sizeLimit === null || sizeLimit === undefined) {
+      if (sizeLimit === null) {
         return { success: false, error: "sizeLimit must be an integer between 1 and 20000" };
       }
       const content = typeof data?.content === "string" ? data.content : "";
@@ -335,15 +293,8 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
       }
       const description = typeof data?.description === "string" ? data.description : "";
       const pinned = typeof data?.pinned === "boolean" ? data.pinned : true;
-      const cleanProject =
-        typeof data?.project === "string" && data.project.trim().length > 0
-          ? data.project.trim()
-          : undefined;
-      const lockKey =
-        scope === "project" && cleanProject
-          ? `slot:${cleanProject}:${label}`
-          : `slot:${label}`;
-      return withKeyedLock(lockKey, async () => {
+      const cleanProject = scope === "project" ? projectName(data?.project) : undefined;
+      return withSlotLock(label, cleanProject, async () => {
         // Duplicate check is scope-local so a project slot can shadow a
         // global slot with the same label — matches the read precedence.
         const existing = await readSlotInScope(kv, label, scope, cleanProject);
@@ -357,10 +308,11 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
           pinned,
           readOnly: false,
           scope,
+          ...(cleanProject ? { project: cleanProject } : {}),
           createdAt: ts,
           updatedAt: ts,
         };
-        await kv.set(scopeKv(scope, cleanProject), label, slot);
+        await writeSlot(kv, slot);
         await recordAudit(kv, "slot_create", "mem::slot-create", [label], {
           scope,
           project: cleanProject,
@@ -379,13 +331,8 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
       if (!label) return { success: false, error: "label required" };
       const text = typeof data?.text === "string" ? data.text : "";
       if (!text) return { success: false, error: "text required" };
-      const cleanProject =
-        typeof data?.project === "string" && data.project.trim().length > 0
-          ? data.project.trim()
-          : undefined;
-      const lockKey =
-        cleanProject ? `slot:${cleanProject}:${label}` : `slot:${label}`;
-      return withKeyedLock(lockKey, async () => {
+      const cleanProject = projectName(data?.project);
+      return withSlotLock(label, cleanProject, async () => {
         const { slot, scope } = await readSlot(kv, label, cleanProject);
         if (!slot) return { success: false, error: "slot not found (use mem::slot-create first)" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
@@ -400,7 +347,7 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
           };
         }
         const updated: MemorySlot = { ...slot, content: next, updatedAt: nowIso() };
-        await kv.set(scopeKv(scope, cleanProject), label, updated);
+        await writeSlot(kv, updated);
         await recordAudit(kv, "slot_append", "mem::slot-append", [label], {
           scope,
           project: cleanProject,
@@ -417,33 +364,29 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
     async (data: { label?: string; content?: string; project?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required" };
-      if (typeof data?.content !== "string") return { success: false, error: "content required (string)" };
-      const cleanProject =
-        typeof data?.project === "string" && data.project.trim().length > 0
-          ? data.project.trim()
-          : undefined;
-      const lockKey =
-        cleanProject ? `slot:${cleanProject}:${label}` : `slot:${label}`;
-      return withKeyedLock(lockKey, async () => {
+      const content = data?.content;
+      if (typeof content !== "string") return { success: false, error: "content required (string)" };
+      const cleanProject = projectName(data?.project);
+      return withSlotLock(label, cleanProject, async () => {
         const { slot, scope } = await readSlot(kv, label, cleanProject);
         if (!slot) return { success: false, error: "slot not found (use mem::slot-create first)" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
-        if (data.content!.length > slot.sizeLimit) {
+        if (content.length > slot.sizeLimit) {
           return {
             success: false,
-            error: `content exceeds sizeLimit (${data.content!.length} > ${slot.sizeLimit})`,
+            error: `content exceeds sizeLimit (${content.length} > ${slot.sizeLimit})`,
             sizeLimit: slot.sizeLimit,
           };
         }
-        const updated: MemorySlot = { ...slot, content: data.content!, updatedAt: nowIso() };
-        await kv.set(scopeKv(scope, cleanProject), label, updated);
+        const updated: MemorySlot = { ...slot, content, updatedAt: nowIso() };
+        await writeSlot(kv, updated);
         await recordAudit(kv, "slot_replace", "mem::slot-replace", [label], {
           scope,
           project: cleanProject,
           before: slot.content.length,
-          after: data.content!.length,
+          after: content.length,
         });
-        return { success: true, slot: updated, size: data.content!.length };
+        return { success: true, slot: updated, size: content.length };
       });
     },
   );
@@ -453,17 +396,12 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
     async (data: { label?: string; project?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required" };
-      const cleanProject =
-        typeof data?.project === "string" && data.project.trim().length > 0
-          ? data.project.trim()
-          : undefined;
-      const lockKey =
-        cleanProject ? `slot:${cleanProject}:${label}` : `slot:${label}`;
-      return withKeyedLock(lockKey, async () => {
+      const cleanProject = projectName(data?.project);
+      return withSlotLock(label, cleanProject, async () => {
         const { slot, scope } = await readSlot(kv, label, cleanProject);
         if (!slot) return { success: false, error: "slot not found" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
-        await kv.delete(scopeKv(scope, cleanProject), label);
+        await kv.delete(scopeKv(scope), slotKey(label, slot.project));
         await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], {
           scope,
           project: cleanProject,
@@ -480,19 +418,11 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
       if (!data?.sessionId || typeof data.sessionId !== "string") {
         return { success: false, error: "sessionId required" };
       }
-      let project =
-        typeof data.project === "string" && data.project.trim().length > 0
-          ? data.project.trim()
-          : undefined;
-      if (!project) {
-        const session = await kv.get<{ project?: string }>(KV.sessions, data.sessionId);
-        if (
-          session?.project &&
-          typeof session.project === "string" &&
-          session.project.trim().length > 0
-        ) {
-          project = session.project.trim();
-        }
+      const session = await kv.get<{ project?: string }>(KV.sessions, data.sessionId);
+      const project = projectName(session?.project);
+      const requested = projectName(data.project);
+      if (requested && requested !== project) {
+        return { success: false, error: "project does not match the stored session" };
       }
       const max =
         typeof data.maxObservations === "number" &&
@@ -532,17 +462,16 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
       let applied = 0;
 
       if (pendingLines.length > 0) {
-        const lockKey = project ? `slot:${project}:pending_items` : `slot:pending_items`;
-        const pendingApplied = await withKeyedLock(lockKey, async () => {
-          const { slot, scope } = await readSlot(kv, "pending_items", project);
-          if (!slot) return false;
+        const pendingApplied = await withSlotLock("pending_items", project, async () => {
+          const slot = await readSlotInScope(kv, "pending_items", "project", project);
+          if (!slot || slot.readOnly) return false;
           const already = new Set(slot.content.split("\n"));
           const fresh = pendingLines.filter((line) => !already.has(line));
           if (fresh.length === 0) return false;
           const sep = slot.content && !slot.content.endsWith("\n") ? "\n" : "";
           const next = `${slot.content}${sep}${fresh.join("\n")}`;
           const truncated = truncateAtLineBoundaryFromEnd(next, slot.sizeLimit);
-          await kv.set(scopeKv(scope, project), "pending_items", {
+          await writeSlot(kv, {
             ...slot,
             content: truncated,
             updatedAt: nowIso(),
@@ -553,10 +482,9 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
       }
 
       if (patternCounts.size > 0) {
-        const lockKey = project ? `slot:${project}:session_patterns` : `slot:session_patterns`;
-        const patternsApplied = await withKeyedLock(lockKey, async () => {
-          const { slot, scope } = await readSlot(kv, "session_patterns", project);
-          if (!slot) return false;
+        const patternsApplied = await withSlotLock("session_patterns", project, async () => {
+          const slot = await readSlotInScope(kv, "session_patterns", "project", project);
+          if (!slot || slot.readOnly) return false;
           const summary = [
             `last reflection: ${nowIso()}`,
             ...Array.from(patternCounts.entries()).map(
@@ -564,7 +492,7 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
             ),
           ].join("\n");
           const next = truncateAtLineBoundaryFromStart(summary, slot.sizeLimit);
-          await kv.set(scopeKv(scope, project), "session_patterns", {
+          await writeSlot(kv, {
             ...slot,
             content: next,
             updatedAt: nowIso(),
@@ -575,10 +503,9 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
       }
 
       if (files.size > 0) {
-        const lockKey = project ? `slot:${project}:project_context` : `slot:project_context`;
-        const ctxApplied = await withKeyedLock(lockKey, async () => {
-          const { slot, scope } = await readSlot(kv, "project_context", project);
-          if (!slot) return false;
+        const ctxApplied = await withSlotLock("project_context", project, async () => {
+          const slot = await readSlotInScope(kv, "project_context", "project", project);
+          if (!slot || slot.readOnly) return false;
           const already = slot.content;
           const fresh = Array.from(files)
             .filter((f) => !already.includes(f))
@@ -591,7 +518,7 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
             .map((f) => `- ${f}`)
             .join("\n")}`;
           const next = truncateAtLineBoundaryFromEnd(nextRaw, slot.sizeLimit);
-          await kv.set(scopeKv(scope, project), "project_context", {
+          await writeSlot(kv, {
             ...slot,
             content: next,
             updatedAt: nowIso(),

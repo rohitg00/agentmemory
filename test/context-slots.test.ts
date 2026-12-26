@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { registerContextFunction } from "../src/functions/context.js";
-import { KV } from "../src/state/schema.js";
+import { KV, slotKey } from "../src/state/schema.js";
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -48,13 +48,9 @@ async function seedPinnedSlot(
   scope: "project" | "global" = "global",
   project?: string,
 ) {
-  const target =
-    scope === "global"
-      ? KV.globalSlots
-      : project
-        ? KV.projectSlots(project)
-        : KV.slots;
-  await kv.set(target, label, {
+  const target = scope === "global" ? KV.globalSlots : KV.slots;
+  await kv.set(target, slotKey(label, project), {
+    project,
     label,
     content,
     description: "",
@@ -168,7 +164,7 @@ describe("mem::context — pinned slot injection", () => {
       expect(result.context).not.toContain("global-value");
     });
 
-    it("isolates project-scoped slots between different projects (Issue #1108)", async () => {
+    it("isolates project-scoped slots between different projects", async () => {
       await seedPinnedSlot(
         kv,
         "project_context",
