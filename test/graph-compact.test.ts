@@ -621,7 +621,7 @@ describe("api::graph-compact responses", () => {
     };
     registerApiTriggers(sdk as never, mockKV() as never);
     return (body: unknown, query_params = {}, headers = {}) =>
-      fns.get("api::graph-compact")!({ headers, body, query_params }) as Promise<{
+      fns.get("api::graph-compact")!({ method: "POST", headers, body, query_params }) as Promise<{
         status_code: number;
         body: Record<string, unknown>;
       }>;
@@ -661,14 +661,23 @@ describe("api::graph-compact responses", () => {
     expect(trigger).not.toHaveBeenCalled();
   });
 
+  it("rejects a framed POST without a JSON content type before body parsing", async () => {
+    const trigger = vi.fn(ok);
+    const post = await route(trigger);
+    const result = await post(null, {}, { "content-length": "4" });
+    expect(result.status_code).toBe(415);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
   it("distinguishes an omitted body from JSON null and malformed JSON parsed as null", async () => {
     const trigger = vi.fn(ok);
     const post = await route(trigger);
     expect((await post(undefined)).status_code).toBe(200);
     expect((await post(null, {}, { "content-length": "0" })).status_code).toBe(200);
-    expect((await post(null, {}, { "content-length": "4" })).status_code).toBe(400);
-    expect((await post(null, {}, { "content-length": "10" })).status_code).toBe(400);
-    expect((await post(null, {}, { "content-length": "0", "transfer-encoding": "chunked" })).status_code).toBe(400);
+    const json = { "content-type": "application/json" };
+    expect((await post(null, {}, { ...json, "content-length": "4" })).status_code).toBe(400);
+    expect((await post(null, {}, { ...json, "content-length": "10" })).status_code).toBe(400);
+    expect((await post(null, {}, { ...json, "content-length": "0", "transfer-encoding": "chunked" })).status_code).toBe(400);
     expect((await post(undefined, { dryRun: "true" })).status_code).toBe(400);
     expect(trigger).toHaveBeenCalledTimes(2);
   });
