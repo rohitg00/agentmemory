@@ -26,6 +26,12 @@ import {
   withCleanFields,
   type GraphPassOutcome,
 } from "./graph-extraction.js";
+import {
+  countRejectedEntity,
+  mergeRejectedEntityCounts,
+  rejectedEntityReason,
+  type RejectedEntityCounts,
+} from "./graph-entity-name.js";
 import { isGraphExtractionEnabled } from "../config.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
@@ -324,10 +330,12 @@ function parseGraphXml(
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  rejected: RejectedEntityCounts;
 } {
   const xml = answerText(response, "entities", "relationships");
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
+  const rejected: RejectedEntityCounts = {};
   const now = new Date().toISOString();
 
   const entitySelfClose = /<entity\b([^>]*?)\/>/g;
@@ -338,6 +346,11 @@ function parseGraphXml(
     const type = attrs["type"] as GraphNode["type"] | undefined;
     const name = attrs["name"];
     if (!type || !name) return;
+    const reason = rejectedEntityReason(name, type);
+    if (reason) {
+      countRejectedEntity(rejected, reason);
+      return;
+    }
     const properties: Record<string, string> = {};
     const propRegex = /<property\s+key="([^"]+)">([^<]*)<\/property>/g;
     let propMatch;
@@ -386,7 +399,7 @@ function parseGraphXml(
     });
   }
 
-  return { nodes, edges };
+  return { nodes, edges, rejected };
 }
 
 const HEURISTIC_EDGE_WEIGHT = 0.4;
@@ -394,12 +407,13 @@ const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; rejected: RejectedEntityCounts } {
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
   const edges: GraphEdge[] = [];
   const edgeByPair = new Map<string, GraphEdge>();
+  const rejected: RejectedEntityCounts = {};
 
   const nodeFor = (
     type: GraphNode["type"],
@@ -408,6 +422,11 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
+    const reason = rejectedEntityReason(trimmed, type);
+    if (reason) {
+      countRejectedEntity(rejected, reason);
+      return null;
+    }
     const key = `${type}\u0000${trimmed.toLowerCase()}`;
     let node = nodeByKey.get(key);
     if (!node) {
@@ -472,7 +491,7 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges };
+  return { nodes, edges, rejected };
 }
 
 export async function persistGraphDelta(
@@ -769,6 +788,7 @@ interface GraphBatchResult {
   edges: number;
   newNodes: number;
   newEdges: number;
+  rejected: RejectedEntityCounts;
   outcome: GraphPassOutcome;
   llmError?: string;
 }
@@ -778,6 +798,8 @@ export interface GraphExtractResult {
   error?: string;
   nodesAdded: number;
   edgesAdded: number;
+  // Entity names left out of the graph, by reason.
+  nodesRejected: RejectedEntityCounts;
   // False when the counts come from file and concept links alone.
   llm: boolean;
   llmFailed?: string;
@@ -795,6 +817,8 @@ export interface GraphBuildResult {
   nodes?: number;
   edges?: number;
   failedBatches?: number;
+  // Entity names left out of the graph in the sessions this call read, by reason.
+  nodesRejected?: RejectedEntityCounts;
   // Sessions that this build did not finish, including the busy ones.
   remainingSessions?: number;
   // Sessions skipped because their own extraction was already running.
@@ -826,9 +850,12 @@ export function registerGraphFunction(
     const parsed = parseGraphXml(response, obsIds);
     const blocks = answerBlocks(response, "entities", "relationships");
     const last = blocks.filter(({ name }) => name === "entities").at(-1);
+    // An entity left out for its name was still a whole entity in the answer.
+    const hasEntities = (graph: ReturnType<typeof parseGraphXml>) =>
+      graph.nodes.length > 0 || Object.keys(graph.rejected).length > 0;
     const answered = last
-      ? last.complete || parseGraphXml(last.content, obsIds).nodes.length > 0
-      : blocks.length === 0 && parsed.nodes.length > 0;
+      ? last.complete || hasEntities(parseGraphXml(last.content, obsIds))
+      : blocks.length === 0 && hasEntities(parsed);
     if (!answered) throw new Error("The response has no <entities> block");
     return parsed;
   }
@@ -842,8 +869,9 @@ export function registerGraphFunction(
     const obsIds = observations.map((o) => o.id);
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
+    let rejected: RejectedEntityCounts = {};
     try {
-      ({ nodes, edges } = extractGraphHeuristics(observations));
+      ({ nodes, edges, rejected } = extractGraphHeuristics(observations));
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -857,6 +885,7 @@ export function registerGraphFunction(
         const parsed = await llmPass(prompt, obsIds, hardDeadline);
         nodes = nodes.concat(parsed.nodes);
         edges = edges.concat(parsed.edges);
+        rejected = mergeRejectedEntityCounts(rejected, parsed.rejected);
         outcome = "llm";
       } catch (err) {
         llmError = (err instanceof Error ? err.message : String(err)) || "LLM graph extraction failed";
@@ -867,13 +896,20 @@ export function registerGraphFunction(
     }
 
     const counts = { nodes: nodes.length, edges: edges.length };
-    if (counts.nodes === 0 && counts.edges === 0) return { ...counts, newNodes: 0, newEdges: 0, outcome, llmError };
-    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges);
+    const extracted = counts.nodes > 0 || counts.edges > 0;
+    // A batch whose entities were all rejected is still audited.
+    if (!extracted && Object.keys(rejected).length === 0) {
+      return { ...counts, newNodes: 0, newEdges: 0, rejected, outcome, llmError };
+    }
+    const { newNodeCount, newEdgeCount } = extracted
+      ? await persistGraphDelta(kv, nodes, edges)
+      : { newNodeCount: 0, newEdgeCount: 0 };
     await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
       nodesExtracted: counts.nodes,
       edgesExtracted: counts.edges,
+      nodesRejected: rejected,
     });
-    return { ...counts, newNodes: newNodeCount, newEdges: newEdgeCount, outcome, llmError };
+    return { ...counts, newNodes: newNodeCount, newEdges: newEdgeCount, rejected, outcome, llmError };
   }
 
   // Each batch is stored before the next one starts, so a run that stops early
@@ -893,6 +929,7 @@ export function registerGraphFunction(
     // session used up the budget.
     const hardDeadline = deadline === undefined ? undefined : Math.max(deadline, Date.now()) + GRAPH_BATCH_GRACE_MS;
     const total = { nodes: 0, edges: 0, newNodes: 0, newEdges: 0 };
+    let rejected: RejectedEntityCounts = {};
     let done = 0;
     let handled = 0;
     let failedBatches = 0;
@@ -904,6 +941,7 @@ export function registerGraphFunction(
       try {
         const result = await extractBatch(kv, batch.observations, batch.prompt, hardDeadline);
         for (const key of ["nodes", "edges", "newNodes", "newEdges"] as const) total[key] += result[key];
+        rejected = mergeRejectedEntityCounts(rejected, result.rejected);
         if (result.llmError) {
           failedBatches++;
           llmFailed ??= result.llmError;
@@ -922,6 +960,7 @@ export function registerGraphFunction(
     const summary = {
       nodesAdded: total.nodes,
       edgesAdded: total.edges,
+      nodesRejected: rejected,
       llm: llmEnabled && !llmFailed,
       ...(llmFailed ? { llmFailed } : {}),
       batches: done,
@@ -943,7 +982,7 @@ export function registerGraphFunction(
         const kv = await pinGraphState(state);
         const { known, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
         if (pending.length === 0) {
-          return { success: true, nodesAdded: 0, edgesAdded: 0, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
+          return { success: true, nodesAdded: 0, edgesAdded: 0, nodesRejected: {}, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
         }
         return await extractAll(kv, pending, { ...options, fresh }, (batch, outcome) =>
           markGraphCoverage(kv, sessionId, known, batch, outcome),
@@ -985,6 +1024,7 @@ export function registerGraphFunction(
         const first = after === undefined ? 0 : sessions.filter((id) => id <= after).length;
         let next = first;
         const total = { batches: 0, nodes: 0, edges: 0, failedBatches: 0, busySessions: 0 };
+        let nodesRejected: RejectedEntityCounts = {};
         let llmFailed: string | undefined;
         let error: string | undefined;
         for (; next < sessions.length; next++) {
@@ -1001,6 +1041,7 @@ export function registerGraphFunction(
           total.nodes += result.nodesAdded;
           total.edges += result.edgesAdded;
           total.failedBatches += result.failedBatches;
+          nodesRejected = mergeRejectedEntityCounts(nodesRejected, result.nodesRejected);
           llmFailed ??= result.llmFailed;
           // Anything but a provider failure means that the store is in trouble.
           if (!result.success && result.error !== result.llmFailed) error = result.error;
@@ -1010,6 +1051,7 @@ export function registerGraphFunction(
         const summary = {
           sessions: sessions.length,
           ...total,
+          nodesRejected,
           remainingSessions: sessions.length - next + total.busySessions,
           truncated,
           ...(truncated && next > 0 ? { cursor: sessions[next - 1] } : {}),
