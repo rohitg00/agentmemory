@@ -84,6 +84,29 @@ function readGraphApi(kv: StateKV) {
 }
 
 describe("graph reads during live writes", () => {
+  it("uses the published index after a restart before the last checkpoint", async () => {
+    const { kv, rows, controller } = setup();
+    await kv.set(KV.graphNodes, "a", node("a"));
+    await controller.start({ allowLegacyScan: true });
+    await controller.waitForIdle();
+    const jobs = rows.get(KV.graphIndexMigration)!;
+    const job = jobs.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration;
+    expect(job.state).toBe("ready");
+    jobs.set(GRAPH_INDEX_MIGRATION_KEY, { ...job, state: "building" });
+    const restarted = new GraphIndexMigrationController(kv);
+    await restarted.resumeOnBoot();
+    await restarted.waitForIdle();
+    expect(await restarted.status()).toMatchObject({ state: "ready", ready: true, nodes: 1 });
+    expect(await restarted.start({ resume: true })).toMatchObject({ ready: true, processed: 1, total: 1 });
+
+    jobs.set(GRAPH_INDEX_MIGRATION_KEY, { ...job, state: "building", processed: 0 });
+    expect(await restarted.status()).toMatchObject({ state: "building", ready: false });
+    jobs.set(GRAPH_INDEX_MIGRATION_KEY, { ...job, state: "building", sealed: false });
+    expect(await restarted.status()).toMatchObject({ state: "building", ready: false });
+    jobs.set(GRAPH_INDEX_MIGRATION_KEY, { ...job, state: "paused", error: "checkpoint failed" });
+    expect(await restarted.status()).toMatchObject({ state: "paused", ready: false });
+  });
+
   it.each(["pending", "batchPending"])("reads a committed revision when a migrated index has a live %s journal", async (flag) => {
     const { kv, controller, intercept } = setup();
     await controller.start({ allowLegacyScan: true });
