@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
-import { registerSlotsFunctions } from "../src/functions/slots.js";
+import { registerSlotsFunctions, truncateAtLineBoundaryFromEnd, truncateAtLineBoundaryFromStart } from "../src/functions/slots.js";
 import { registerContextFunction } from "../src/functions/context.js";
 
 beforeEach(() => {
@@ -16,9 +16,8 @@ const alpha = "alpha-specific record";
 const beta = "beta-specific record";
 const globalText = "team convention";
 
-async function setup() {
+async function setup(kv = mockKV()) {
   const sdk = mockSdk({ looseTrigger: true });
-  const kv = mockKV();
   registerSlotsFunctions(sdk as never, kv as never);
   await vi.waitFor(
     async () => {
@@ -212,4 +211,45 @@ it("uses the physical store to resolve legacy records without scope metadata", a
   expect(await get("beta")).toBe(globalText + "\nlater");
   expect(await run("slot-delete", { label, project: "beta" })).toMatchObject({ success: true });
   expect(await get("alpha")).toBeUndefined();
+});
+
+it("keeps deleted defaults absent across reads and reflection, and permits explicit recreation", async () => {
+  const { run, kv } = await setup();
+  const target = { label: "project_context", project: "alpha" };
+  await run("slot-replace", { ...target, content: alpha });
+  expect(await run("slot-delete", target)).toMatchObject({ success: true });
+  expect(await run("slot-get", target)).toMatchObject({ success: false });
+  expect(await run("slot-delete", target)).toMatchObject({ success: false });
+  const sessionId = "first";
+  await kv.set(KV.sessions, sessionId, { id: sessionId, project: "alpha", status: "completed" });
+  await kv.set(KV.observations(sessionId), "obs", { id: "obs", sessionId, files: ["example.ts"], title: "file" });
+  await run("slot-reflect", { sessionId });
+  const list = await run("slot-list", { project: "alpha" });
+  expect(list.slots?.some(s => s.label === target.label)).toBe(false);
+  expect(JSON.stringify(await kv.list(KV.slots))).not.toContain(alpha);
+  expect((await run("slot-get", { ...target, project: "beta" })).slot?.content).toBe("");
+  expect(await run("slot-create", { ...target, content: "new" })).toMatchObject({ success: true });
+  expect((await run("slot-get", target)).slot?.content).toBe("new");
+});
+
+it("keeps deleted global and unscoped defaults deleted on restart", async () => {
+  const { kv, run } = await setup();
+  for (const label of ["persona", "guidance"]) {
+    expect(await run("slot-delete", { label })).toMatchObject({ success: true });
+  }
+  // Wait for the last default to be seeded in the restarted registry.
+  await kv.delete(KV.slots, "self_notes");
+  const restarted = await setup(kv);
+  for (const label of ["persona", "guidance"]) {
+    expect(await restarted.run("slot-get", { label })).toMatchObject({ success: false });
+  }
+  expect((await restarted.run("slot-get", { label: "guidance", project: "beta" })).slot?.content).toBe("");
+});
+
+it("retains exact-fit lines and avoids half a character when trimming long lines", () => {
+  const lines = "aaa\nbbb\nccc";
+  expect(truncateAtLineBoundaryFromStart(lines, 7)).toBe("aaa\nbbb");
+  expect(truncateAtLineBoundaryFromEnd(lines, 7)).toBe("bbb\nccc");
+  expect(truncateAtLineBoundaryFromStart("abc\u{10400}", 4)).toBe("abc");
+  expect(truncateAtLineBoundaryFromEnd("\u{10400}abc", 4)).toBe("abc");
 });

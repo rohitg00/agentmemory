@@ -8,6 +8,7 @@ import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
 
 type SlotScope = "project" | "global";
+type StoredSlot = MemorySlot & { deleted?: boolean };
 
 const DEFAULT_SIZE_LIMIT = 2000;
 
@@ -125,30 +126,21 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-export function truncateAtLineBoundaryFromEnd(
-  text: string,
-  sizeLimit: number,
-): string {
+export function truncateAtLineBoundaryFromEnd(text: string, sizeLimit: number): string {
+  if (sizeLimit <= 0) return "";
   if (text.length <= sizeLimit) return text;
-  const rawSliced = text.slice(text.length - sizeLimit);
-  const firstNewline = rawSliced.indexOf("\n");
-  if (firstNewline !== -1 && firstNewline < rawSliced.length - 1) {
-    return rawSliced.slice(firstNewline + 1);
-  }
-  return rawSliced;
+  const start = text.length - sizeLimit;
+  if (text[start - 1] === "\n") return text.slice(start);
+  const newline = text.indexOf("\n", start);
+  if (newline >= 0 && newline < text.length - 1) return text.slice(newline + 1);
+  return text.slice(start).replace(/^[\uDC00-\uDFFF]/, "");
 }
 
-export function truncateAtLineBoundaryFromStart(
-  text: string,
-  sizeLimit: number,
-): string {
+export function truncateAtLineBoundaryFromStart(text: string, sizeLimit: number): string {
+  if (sizeLimit <= 0) return "";
   if (text.length <= sizeLimit) return text;
-  const rawSliced = text.slice(0, sizeLimit);
-  const lastNewline = rawSliced.lastIndexOf("\n");
-  if (lastNewline !== -1 && lastNewline > 0) {
-    return rawSliced.slice(0, lastNewline);
-  }
-  return rawSliced;
+  const end = text.startsWith("\r\n", sizeLimit) ? sizeLimit : text.lastIndexOf("\n", sizeLimit);
+  return text.slice(0, end > 0 ? end : sizeLimit).replace(/[\r\uD800-\uDBFF]$/, "");
 }
 
 function validateLabel(label: unknown): string | null {
@@ -171,8 +163,8 @@ async function readSlotInScope(
   project?: string,
 ): Promise<MemorySlot | null> {
   const owner = scope === "project" ? project : undefined;
-  const slot = await kv.get<MemorySlot>(scopeKv(scope), slotKey(label, owner));
-  if (slot && slot.project === owner) return { ...slot, label, scope };
+  const slot = await kv.get<StoredSlot>(scopeKv(scope), slotKey(label, owner));
+  if (slot && slot.project === owner) return slot.deleted ? null : { ...slot, label, scope };
   if (!owner) return null;
   const template = DEFAULT_SLOTS.find((s) => s.scope === "project" && s.label === label);
   return template ? defaultSlot(template, owner) : null;
@@ -204,7 +196,7 @@ function validateSizeLimit(raw: unknown): number | null {
 async function seedDefaults(kv: StateKV): Promise<void> {
   for (const template of DEFAULT_SLOTS) {
     await withSlotLock(template.label, undefined, async () => {
-      const existing = await readSlotInScope(kv, template.label, template.scope);
+      const existing = await kv.get<StoredSlot>(scopeKv(template.scope), slotKey(template.label));
       if (!existing) await writeSlot(kv, defaultSlot(template));
     });
   }
@@ -212,17 +204,22 @@ async function seedDefaults(kv: StateKV): Promise<void> {
 
 async function listSlots(kv: StateKV, project?: string): Promise<MemorySlot[]> {
   const [local, global] = await Promise.all([
-    kv.list<MemorySlot>(KV.slots),
-    kv.list<MemorySlot>(KV.globalSlots),
+    kv.list<StoredSlot>(KV.slots),
+    kv.list<StoredSlot>(KV.globalSlots),
   ]);
   const slots = new Map<string, MemorySlot>();
-  for (const slot of global) if (slot.project === undefined) slots.set(slot.label, slot);
+  for (const slot of global) if (!slot.deleted && slot.project === undefined) slots.set(slot.label, slot);
+  const stored = new Set<string>();
+  for (const slot of local) {
+    if (slot.project !== project) continue;
+    stored.add(slot.label);
+    if (!slot.deleted) slots.set(slot.label, slot);
+  }
   if (project) {
     for (const template of DEFAULT_SLOTS) {
-      if (template.scope === "project") slots.set(template.label, defaultSlot(template, project));
+      if (template.scope === "project" && !stored.has(template.label)) slots.set(template.label, defaultSlot(template, project));
     }
   }
-  for (const slot of local) if (slot.project === project) slots.set(slot.label, slot);
   return Array.from(slots.values()).sort((a, b) => a.label.localeCompare(b.label));
 }
 
@@ -401,7 +398,15 @@ export function registerSlotsFunctions(sdk: ISdk, kv: StateKV): void {
         const { slot, scope } = await readSlot(kv, label, cleanProject);
         if (!slot) return { success: false, error: "slot not found" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
-        await kv.delete(scopeKv(scope), slotKey(label, slot.project));
+        const template = DEFAULT_SLOTS.find(s => s.scope === scope && s.label === label);
+        if (template) {
+          // A missing key means first use. Keep only an empty marker so a
+          // deleted default stays absent even after reflection or a restart.
+          const marker: StoredSlot = { ...defaultSlot(template, slot.project), pinned: false, deleted: true };
+          await writeSlot(kv, marker);
+        } else {
+          await kv.delete(scopeKv(scope), slotKey(label, slot.project));
+        }
         await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], {
           scope,
           project: cleanProject,
