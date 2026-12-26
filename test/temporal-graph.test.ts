@@ -246,7 +246,8 @@ describe("TemporalGraph", () => {
     const oldEdge = allEdges.find((e) => e.id === "ge_old");
     expect(oldEdge?.isLatest).toBe(false);
     expect(oldEdge?.tvalidEnd).toBeDefined();
-    expect(oldEdge?.updatedAt).toBe(oldEdge?.tvalidEnd);
+    // Publishing the closure advances the revision beyond the extraction time.
+    expect(Date.parse(oldEdge?.updatedAt ?? "")).toBeGreaterThan(Date.parse(oldEdge?.tvalidEnd ?? ""));
 
     const newEdge = allEdges.find((e) => e.id !== "ge_old");
     expect(newEdge?.isLatest).toBe(true);

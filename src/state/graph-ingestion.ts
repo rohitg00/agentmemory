@@ -238,7 +238,10 @@ export async function persistGraphRecords(
             previousIds = priorRow.sourceObservationIds ?? [];
             const expanded = await expandSources(target, incoming);
             const ids = [...new Set([...previousIds, ...(expanded.sourceObservationIds ?? [])])];
-            const base = evidenceOnly || (mode === "merge" && oldParsed > inParsed) ? priorRow : expanded;
+            const closingBackup = mode === "merge" && item.edge &&
+              (expanded as GraphEdge).isLatest === false && (priorRow as GraphEdge).isLatest !== false;
+            const keepMetadata = evidenceOnly || (mode === "merge" && oldParsed > inParsed);
+            const base = keepMetadata ? priorRow : expanded;
             row = bounded({ ...base, sourceObservationIds: ids });
             // A backup can add evidence after a mesh checkpoint without
             // superseding the receiving peer's newer metadata.
@@ -248,18 +251,20 @@ export async function persistGraphRecords(
               : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? old.updatedAt;
             const evidenceUpdatedAt = added ? new Date().toISOString() : old.evidenceUpdatedAt;
             if (updatedAt) row.updatedAt = updatedAt;
-            // Legacy backups closed the edge without advancing its revision.
-            // A newer local reinforcement must not revive that predecessor.
-            if (mode === "merge" && item.edge && base === priorRow &&
-                (expanded as GraphEdge).isLatest === false && (priorRow as GraphEdge).isLatest !== false) {
+            // A historical end date can predate a peer's checkpoint. Publish
+            // a new revision only when the local edge first becomes closed.
+            if (closingBackup) {
               const closed = expanded as GraphEdge;
               const edge = row as GraphEdge;
               edge.isLatest = false;
               if (closed.supersededBy) edge.supersededBy = closed.supersededBy;
-              if (closed.tvalidEnd) {
-                edge.tvalidEnd = closed.tvalidEnd;
-                if (Date.parse(closed.tvalidEnd) > oldParsed) edge.updatedAt = closed.tvalidEnd;
-              }
+              if (closed.tvalidEnd) edge.tvalidEnd = closed.tvalidEnd;
+              const floor = Math.max(
+                Date.now(),
+                Number.isFinite(oldParsed) ? oldParsed + 1 : 0,
+                Number.isFinite(inParsed) ? inParsed + 1 : 0,
+              );
+              edge.updatedAt = new Date(floor).toISOString();
             }
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
             else delete row.evidenceUpdatedAt;
