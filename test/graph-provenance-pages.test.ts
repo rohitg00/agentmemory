@@ -43,6 +43,25 @@ it.each(["node", "edge"])("R6-1 keeps newer %s metadata when an older backup add
   expect(await read(peer)).toMatchObject({ ...latest, updatedAt: "2026-03-01", sourceObservationIds: ["peer", "live", "backup"] });
 });
 
+it.each(["bounded", "all"])("R7-1 merges legacy supersession over a newer %s reinforcement", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const first = { ...edge(0), id: "e1", isLatest: true };
+  const successor = { ...first, id: "e2", createdAt: "2026-03-05" };
+  for (const [end, revision] of [["2026-03-05", "2026-03-05"], ["2026-02-15", "2026-03-01"]]) {
+    const { kv } = createGraphIndexState();
+    await persistGraphRecords(kv, [], [{ ...first, updatedAt: "2026-03-01", weight: 3 }]);
+    await persistGraphRecords(kv, [], [
+      { ...first, isLatest: false, tvalidEnd: end, supersededBy: successor.id },
+      successor,
+    ], { mode: "merge" });
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 1 } });
+    expect(await kv.get(KV.graphEdges, first.id)).toMatchObject({
+      isLatest: false, tvalidEnd: end, supersededBy: successor.id, updatedAt: revision, weight: 3,
+    });
+    expect(await kv.get(KV.graphEdges, successor.id)).toMatchObject({ isLatest: true });
+  }
+});
+
 async function legacySinglePage() {
   all();
   const { kv, intercept } = createGraphIndexState();

@@ -248,6 +248,19 @@ export async function persistGraphRecords(
               : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? old.updatedAt;
             const evidenceUpdatedAt = added ? new Date().toISOString() : old.evidenceUpdatedAt;
             if (updatedAt) row.updatedAt = updatedAt;
+            // Legacy backups closed the edge without advancing its revision.
+            // A newer local reinforcement must not revive that predecessor.
+            if (mode === "merge" && item.edge && base === priorRow &&
+                (expanded as GraphEdge).isLatest === false && (priorRow as GraphEdge).isLatest !== false) {
+              const closed = expanded as GraphEdge;
+              const edge = row as GraphEdge;
+              edge.isLatest = false;
+              if (closed.supersededBy) edge.supersededBy = closed.supersededBy;
+              if (closed.tvalidEnd) {
+                edge.tvalidEnd = closed.tvalidEnd;
+                if (Date.parse(closed.tvalidEnd) > oldParsed) edge.updatedAt = closed.tvalidEnd;
+              }
+            }
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
             else delete row.evidenceUpdatedAt;
           }

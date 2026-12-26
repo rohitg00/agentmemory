@@ -246,6 +246,7 @@ describe("TemporalGraph", () => {
     const oldEdge = allEdges.find((e) => e.id === "ge_old");
     expect(oldEdge?.isLatest).toBe(false);
     expect(oldEdge?.tvalidEnd).toBeDefined();
+    expect(oldEdge?.updatedAt).toBe(oldEdge?.tvalidEnd);
 
     const newEdge = allEdges.find((e) => e.id !== "ge_old");
     expect(newEdge?.isLatest).toBe(true);

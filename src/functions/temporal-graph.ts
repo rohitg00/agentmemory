@@ -276,11 +276,12 @@ export function registerTemporalGraphFunctions(
             if (cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal edge reconciliation exceeded the graph read budget or changed revision");
             edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
             if (existingEdge) {
+              const now = new Date().toISOString();
               const updatedOld = {
                 ...existingEdge,
                 isLatest: false,
-                tvalidEnd:
-                  existingEdge.tvalidEnd || new Date().toISOString(),
+                updatedAt: now,
+                tvalidEnd: existingEdge.tvalidEnd || now,
                 supersededBy: edge.id,
               };
               edge.version = (existingEdge.version || 1) + 1;
