@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -363,6 +363,51 @@ describe("Sentinels Functions", () => {
 
       expect(updated.action.status).toBe("pending");
     });
+  });
+
+  describe("timer sentinels", () => {
+    const DAY_MS = 86_400_000;
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    async function createTimer(durationMs: number) {
+      const { sentinel } = (await sdk.trigger("mem::sentinel-create", {
+        name: "long-timer",
+        type: "timer",
+        config: { durationMs },
+      })) as { sentinel: Sentinel };
+      return () => kv.get<Sentinel>("mem:sentinels", sentinel.id);
+    }
+
+    it.each([Number.POSITIVE_INFINITY, Number.NaN])(
+      "rejects a %s duration",
+      async (durationMs) => {
+        const result = await sdk.trigger("mem::sentinel-create", {
+          name: "endless",
+          type: "timer",
+          config: { durationMs },
+        });
+
+        expect(result).toMatchObject({ success: false });
+      },
+    );
+
+    it.each([2_147_483_647, 2_147_483_648, 30 * DAY_MS, 60 * DAY_MS])(
+      "triggers after %i ms and not before",
+      async (durationMs) => {
+        const read = await createTimer(durationMs);
+
+        await vi.advanceTimersByTimeAsync(durationMs - 1);
+        expect((await read())?.status).toBe("watching");
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await read()).toMatchObject({
+          status: "triggered",
+          result: { reason: "timer_elapsed", durationMs },
+        });
+      },
+    );
   });
 
   describe("mem::sentinel-cancel", () => {

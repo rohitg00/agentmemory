@@ -15,6 +15,16 @@ const VALID_TYPES: Sentinel["type"][] = [
   "custom",
 ];
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function setLongTimeout(callback: () => void, delayMs: number): void {
+  if (delayMs <= MAX_TIMER_DELAY_MS) {
+    setTimeout(callback, delayMs);
+    return;
+  }
+  setTimeout(() => setLongTimeout(callback, delayMs - MAX_TIMER_DELAY_MS), MAX_TIMER_DELAY_MS);
+}
+
 export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::sentinel-create", 
     async (data: {
@@ -74,7 +84,12 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (data.type === "timer") {
         const cfg = data.config as { durationMs?: number } | undefined;
-        if (!cfg || typeof cfg.durationMs !== "number" || cfg.durationMs <= 0) {
+        if (
+          !cfg ||
+          typeof cfg.durationMs !== "number" ||
+          !Number.isFinite(cfg.durationMs) ||
+          cfg.durationMs <= 0
+        ) {
           return {
             success: false,
             error: "timer config requires a positive durationMs",
@@ -137,7 +152,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (data.type === "timer") {
         const durationMs = (data.config as { durationMs: number }).durationMs;
-        setTimeout(async () => {
+        setLongTimeout(async () => {
           try {
             await withKeyedLock(`mem:sentinel:${sentinel.id}`, async () => {
               const fresh = await kv.get<Sentinel>(KV.sentinels, sentinel.id);
