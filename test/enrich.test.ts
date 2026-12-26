@@ -217,6 +217,7 @@ describe("Enrich Function", () => {
     ["src/data.ts", "src/my-data.ts"],
     ["data.ts", "src/my-data.ts"],
     ["src/data.ts", "src/data.ts.bak"],
+    ["src/functions-v2/enrich.ts", "src/functions"],
     ["src/data.ts", ""],
     ["", "src/data.ts"],
   ])("does not match bug memory path %j to %j", async (stored, requested) => {
@@ -237,6 +238,8 @@ describe("Enrich Function", () => {
     ["src/data.ts", "src/data.ts"],
     ["src/data.ts", "/repo/src/data.ts"],
     ["src/data.ts", "sub/src/data.ts"],
+    ["src/functions/enrich.ts", "src/functions"],
+    ["/repo/src/functions/enrich.ts", "/repo/src/functions"],
     ["./src/data.ts", String.raw`C:\repo\src\data.ts`],
     ["src/data.ts/", "./src/data.ts"],
   ])("matches bug memory path %j to %j", async (stored, requested) => {

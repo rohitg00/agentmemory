@@ -10,14 +10,16 @@ import { isLoopbackUrl } from "../secret-store.js";
 const MAX_CONTEXT_LENGTH = 4000;
 
 function normalizeBugPath(file: string): string {
-  return file.replace(/\\/g, "/").replace(/^(?:\.\/)+|\/+$/g, "");
+  return file.replace(/\\/g, "/").replace(/^\/+|^(?:\.\/)+|\/+$/g, "");
 }
 
 function matchesBugPath(stored: string, requested: string): boolean {
   const left = normalizeBugPath(stored);
   const right = normalizeBugPath(requested);
   if (!left || !right) return false;
-  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+  const leftSeg = `/${left}/`;
+  const rightSeg = `/${right}/`;
+  return leftSeg.includes(rightSeg) || rightSeg.includes(leftSeg);
 }
 
 function currentBug(row: Memory | null): row is Memory {
