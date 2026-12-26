@@ -6,6 +6,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { registerEnrichFunction } from "../src/functions/enrich.js";
 import type { Memory } from "../src/types.js";
+import { escapeXml } from "../src/prompts/xml.js";
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -147,6 +148,27 @@ describe("Enrich Function", () => {
 
     expect(result.context.length).toBe(4000);
     expect(result.truncated).toBe(true);
+  });
+
+  it.each(["\u{1F680}", "&", "<", ">", '"', "'"])("keeps %s intact at the cutoff", async (marker) => {
+    const open = "<agentmemory-relevant-context>\n";
+    const close = "\n</agentmemory-relevant-context>";
+    const available = 4000 - open.length - close.length;
+    const escaped = escapeXml(marker);
+    let narrative = "";
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "" }));
+    sdk.overrideTrigger("mem::search", async () => ({
+      results: [{ observation: { narrative } }],
+    }));
+    for (let room = 0; room <= escaped.length; room++) {
+      const fill = "x".repeat(available - room);
+      narrative = fill + marker + "more";
+      const result = await sdk.trigger("mem::enrich", {
+        sessionId: "ses_1", files: ["src/handler.ts"],
+      });
+      const kept = room === escaped.length ? escaped : "";
+      expect(result).toMatchObject({ truncated: true, context: open + fill + kept + close });
+    }
   });
 
   it("keeps every opened block closed wherever the limit cuts", async () => {
