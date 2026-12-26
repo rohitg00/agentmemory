@@ -219,6 +219,7 @@ export function registerObserveFunction(
           dedupInput,
           dedupOutput,
           {
+            cwd: TOOL_HOOKS.has(payload.hookType) && typeof payload.cwd === "string" ? payload.cwd : undefined,
             actorId: requestAgentId || undefined,
             agentId: typeof d["agent_id"] === "string" && d["agent_id"] ? d["agent_id"] : undefined,
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
@@ -360,7 +361,7 @@ export function registerObserveFunction(
           ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)
           : [];
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
-        const unbudgeted = buildSyntheticCompression(raw);
+        const unbudgeted = buildSyntheticCompression(raw, payload.cwd);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();

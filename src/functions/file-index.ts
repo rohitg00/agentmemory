@@ -1,3 +1,5 @@
+import { posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { IIIClient } from "iii-sdk";
 import type { CompressedObservation, Session } from "../types.js";
 import { KV } from "../state/schema.js";
@@ -44,6 +46,29 @@ async function projectSessions(
     }
   }
   return sessions;
+}
+
+const WINDOWS_ROOT = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i;
+
+function absoluteFile(file: string, cwd?: string): string | undefined {
+  if (/^file:\/\//i.test(file)) {
+    try {
+      const url = new URL(file);
+      file = fileURLToPath(url, { windows: !!url.hostname || /^\/[a-z]:\//i.test(url.pathname) });
+    } catch {
+      return file; // An invalid URL must not fall through to suffix matching.
+    }
+  }
+  if (WINDOWS_ROOT.test(file)) return win32.normalize(file).toLowerCase();
+  if (posix.isAbsolute(file)) return posix.normalize(file);
+  if (/^(?:[a-z]:|\\|~\/)/i.test(file) || !cwd) return undefined;
+  if (WINDOWS_ROOT.test(cwd)) return win32.join(cwd, file).toLowerCase();
+  if (posix.isAbsolute(cwd)) return posix.join(cwd, file);
+  return undefined;
+}
+
+function relativeFile(file: string): string {
+  return posix.normalize(file.replaceAll("\\", "/"));
 }
 
 interface FileHistory {
@@ -112,20 +137,24 @@ export function registerFileIndexFunction(sdk: IIIClient, kv: StateKV): void {
 
       for (const file of files) {
         const history: FileHistory = { file, observations: [] };
-        const normalizedFile = file.replace(/^\.\//, "");
+        const absolute = absoluteFile(file);
+        const relative = relativeFile(file);
 
         for (const session of otherSessions) {
           const observations = obsCache.get(session.id) || [];
+          const stableCwd = !session.firstCwd || session.firstCwd === session.cwd ? session.cwd : undefined;
 
           for (const obs of observations) {
-            if (!obs.files || !obs.title) continue;
-            const matches = obs.files.some(
-              (f) =>
-                f === file ||
-                f === normalizedFile ||
-                f.endsWith(`/${normalizedFile}`) ||
-                normalizedFile.endsWith(`/${f}`),
-            );
+            if (!Array.isArray(obs.files) || !obs.title) continue;
+            // Older observations predate fileCwd. A resumed session with two
+            // different directories cannot identify an absolute file on its own.
+            const cwd = obs.source?.fileCwd ?? (obs.source?.truncated ? undefined : stableCwd);
+            const matches = obs.files.some((f) => {
+              if (typeof f !== "string" || !f) return false;
+              if (absolute) return absoluteFile(f, typeof cwd === "string" ? cwd : undefined) === absolute;
+              const path = relativeFile(f);
+              return path === relative || path.endsWith(`/${relative}`) || relative.endsWith(`/${path}`);
+            });
             if (matches && obs.importance >= 4) {
               history.observations.push({
                 sessionId: session.id,
