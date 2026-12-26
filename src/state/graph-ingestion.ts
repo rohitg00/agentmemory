@@ -319,13 +319,17 @@ export async function persistGraphRecords(
             const expanded = await expandSources(target, incoming);
             const keepMetadata = evidenceOnly || (closingLww && oldParsed >= inParsed) ||
               (mode === "merge" && oldParsed > inParsed);
-            // Bounded rows keep the tail. Remove overlaps before appending the
-            // receiver's sources so even shared IDs retain their local slots.
+            // Bounded rows keep the tail. Only protect receiver slots against
+            // equal or older revisions, even when a closure or limit changes.
             const incomingIds = expanded.sourceObservationIds ?? [];
             const previous = new Set(previousIds);
-            const receiverLast = closingLww || (priorClosed && mode === "lww") || (!full && evidenceOnly);
+            const receiverLast = mode === "lww" && oldParsed >= inParsed &&
+              (closingLww || priorClosed || (!full && evidenceOnly));
+            // Refresh shared slots too, matching boundSources for newer bounded updates.
+            const refresh = !full && mode === "lww" && inParsed > oldParsed ? new Set(incomingIds) : undefined;
             const ids = receiverLast
               ? [...new Set([...incomingIds.filter(id => !previous.has(id)), ...previousIds])]
+              : refresh ? [...previousIds.filter(id => !refresh.has(id)), ...refresh]
               : [...new Set([...previousIds, ...incomingIds])];
             const base = keepMetadata ? priorRow : expanded;
             row = bounded({ ...base, sourceObservationIds: ids });

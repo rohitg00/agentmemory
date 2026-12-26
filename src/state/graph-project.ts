@@ -129,8 +129,11 @@ export async function collectGraphRows<T>(
 }
 
 // Legacy receivers can acknowledge these rows without applying their independent revisions.
-export function requiresGraphSyncV2(nodes: GraphNode[] = [], edges: GraphEdge[] = []): boolean {
+export function requiresGraphSyncV2(nodes: GraphNode[] = [], edges: GraphEdge[] = [], since = 0): boolean {
   return edges.some(edge => edge.isLatest === false || edge.closedAt !== undefined ||
+    (typeof edge.tvalidEnd === "string" && Number.isFinite(Date.parse(edge.tvalidEnd))) ||
+    (edge.updatedAt !== undefined && Date.parse(edge.updatedAt) > Date.parse(edge.createdAt)) ||
+    (Number.isFinite(since) && since > 0 && !(Date.parse(edge.createdAt) > since)) ||
     edge.validityBound !== undefined || edge.legacyClosureOrder !== undefined || edge.evidenceUpdatedAt !== undefined)
     || nodes.some(node => node.evidenceUpdatedAt !== undefined);
 }

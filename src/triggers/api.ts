@@ -3944,7 +3944,7 @@ export function registerApiTriggers(
         const procedural = await collectAll<import("../types.js").ProceduralMemory>(kv, KV.procedural);
         const relations = await collectAll<import("../types.js").MemoryRelation>(kv, KV.relations);
         const { graphNodes, graphEdges } = await meshGraphDelta(graphState, sinceTime, include("graph:nodes"), include("graph:edges"));
-        needsV2 = requiresGraphSyncV2(graphNodes, graphEdges);
+        needsV2 = requiresGraphSyncV2(graphNodes, graphEdges, sinceTime);
         scopedGraph = projectScoped() && graphNodes.length + graphEdges.length > 0;
         needsFull = [...graphNodes, ...graphEdges].some(row => row.sourceObservationIds?.length > 32);
         collections.push(

@@ -148,6 +148,30 @@ it.each(["bounded", "all"])("R9 advertises a closure once without changing metad
   }
 });
 
+it.each(["tighten", "close", "reinforce closed"])("R16-F01 ranks bounded sources by revision on %s", async kind => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  const previous = ids(32);
+  const base = kind === "reinforce closed" ? { ...closure, closedAt: "2026-02-20" } : live;
+  for (const updatedAt of ["2026-03-03", "2026-03-02", "2026-03-01"]) {
+    const { kv } = createGraphIndexState();
+    const local = { ...base, updatedAt: "2026-03-02", sourceObservationIds: previous, tvalidEnd: "2026-03-20" };
+    await persistGraphRecords(kv, [], [local]);
+    const change = kind === "close" ? { ...closure, closedAt: "2026-03-04" } :
+      { ...live, tvalidEnd: kind === "tighten" ? "2026-03-10" : undefined };
+    const update = { ...change, updatedAt, evidenceUpdatedAt: "2026-03-05", sourceObservationIds: [previous[0], "fresh"] };
+    const deliver = () => persistGraphRecords(kv, [], [update], { mode: "lww" });
+    await deliver();
+    const row = (await kv.get<GraphEdge>(KV.graphEdges, live.id))!;
+    const newer = updatedAt > local.updatedAt;
+    expect.soft(row.sourceObservationIds).toEqual(newer ? [...previous.slice(2), previous[0], "fresh"] : previous);
+    expect(row.updatedAt).toBe(newer ? updatedAt : local.updatedAt);
+    if (kind === "tighten") expect(row.validityBound ?? row.tvalidEnd).toBe("2026-03-10");
+    else expect(row.isLatest).toBe(false);
+    expect(await deliver()).toMatchObject({ edgesSkipped: 1 });
+    expect(await kv.get(KV.graphEdges, live.id)).toEqual(row);
+  }
+});
+
 it.each(["bounded", "all"])("R10-1 receives later evidence without displacing local sources (%s)", async mode => {
   vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
   const { kv } = createGraphIndexState();
@@ -195,7 +219,9 @@ it.each(["bounded", "all"])("R10-2 keeps closures through open replay and newer 
         isLatest: false, tvalidEnd: closure.tvalidEnd, supersededBy: successor.id,
         updatedAt: open.updatedAt, weight: open.weight,
       });
-      expect.soft((await expandSources(store, row)).sourceObservationIds).toContain("stored");
+      const sources = (await expandSources(store, row)).sourceObservationIds;
+      if (mode === "bounded" && strategy === "lww") expect.soft(sources).toEqual(open.sourceObservationIds);
+      else expect.soft(sources).toContain("stored");
       expect.soft(await store.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 1 } });
     }
   }

@@ -243,10 +243,12 @@ export function registerMeshFunction(
 
           const syncStartedAt = new Date().toISOString();
           if (direction === "push" || direction === "both") {
-            const pushData = await collectSyncData(kv, scopes, peer.lastSyncAt, peer.syncFilter);
+            const parsed = peer.lastSyncAt ? Date.parse(peer.lastSyncAt) : 0;
+            const sinceTime = Number.isFinite(parsed) ? parsed : 0;
+            const pushData = await collectSyncData(kv, scopes, sinceTime, peer.syncFilter);
             try {
               const needsFull = pushData.graphProvenance === "all";
-              const needsV2 = requiresGraphSyncV2(pushData.graphNodes, pushData.graphEdges);
+              const needsV2 = requiresGraphSyncV2(pushData.graphNodes, pushData.graphEdges, sinceTime);
               if (pushData.graphScope === "project" || needsFull || needsV2) {
                 const probe = await fetch(`${peer.url}/agentmemory/mesh/export?capabilities=1&limit=1`, {
                   headers: { Authorization: `Bearer ${meshAuthToken}` },
@@ -430,12 +432,10 @@ function deltaFilter<T>(
 async function collectSyncData(
   kv: StateKV,
   scopes: string[],
-  since?: string,
+  sinceTime: number,
   syncFilter?: { project?: string },
 ): Promise<MeshSyncPayload> {
   const result: MeshSyncPayload = {};
-  const parsed = since ? new Date(since).getTime() : 0;
-  const sinceTime = Number.isNaN(parsed) ? 0 : parsed;
 
   if (scopes.includes("memories")) {
     let all = await collectAll<Memory>(kv, KV.memories);

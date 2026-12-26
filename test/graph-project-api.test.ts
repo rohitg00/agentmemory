@@ -9,9 +9,9 @@ import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerMcpEndpoints } from "../src/mcp/server.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 import { persistGraphRecords } from "../src/state/graph-ingestion.js";
-import { projectGraph } from "../src/state/graph-project.js";
+import { projectGraph, requiresGraphSyncV2 } from "../src/state/graph-project.js";
 import { KV } from "../src/state/schema.js";
-import type { ExportData, GraphNode } from "../src/types.js";
+import type { ExportData, GraphEdge, GraphNode } from "../src/types.js";
 
 afterEach(() => { vi.unstubAllEnvs(); });
 const node = (project?: string): GraphNode => ({
@@ -270,6 +270,59 @@ it("negotiates scoped mesh pulls and includes older endpoints only when nodes ar
   expect(body.graphNodes.map(n => n.project)).toEqual(["p", "p"]);
   expect(body.graphEdges).toHaveLength(1);
   expect((await pull({ graphProtocol: "project-v1", collections: "graph:edges" })).body.graphNodes).toEqual([]);
+});
+
+it.each(["finite end", "revision", "revision since checkpoint", "new"])(
+  "R16-F02 negotiates bounded open-edge push and pull for %s", async kind => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "global");
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+    const { kv, call } = fixture("peer");
+    const revision = kind.startsWith("revision");
+    const since = kind === "revision since checkpoint" ? "2026-03-01" : undefined;
+    const row = { id: "e", type: "uses", sourceNodeId: "same", targetNodeId: "b", weight: 1, isLatest: true,
+      createdAt: "2026-01-01", sourceObservationIds: ["original"],
+      tvalidEnd: kind === "finite end" ? "2026-03-10" : undefined };
+    await persistGraphDelta(kv, [], [row]);
+    if (revision) await persistGraphDelta(kv, [], [{ ...row, sourceObservationIds: ["fresh"] }]);
+    const pull = (graphSync?: string) => call("api::mesh-export", {
+      headers: { authorization: "Bearer peer" }, query_params: { collections: "graph:edges", since, graphSync },
+    });
+    const legacy = kind === "new";
+    expect.soft(await pull()).toMatchObject({ status_code: legacy ? 200 : 409 });
+    const exported = await pull("v2") as { status_code: number; body: { graphEdges: GraphEdge[] } };
+    expect(exported.status_code).toBe(200);
+    const [edge] = exported.body.graphEdges;
+    expect(edge.validityBound).toBeUndefined();
+    expect(edge.evidenceUpdatedAt).toBeUndefined();
+    expect(edge.sourceObservationIds).toEqual(revision ? ["original", "fresh"] : ["original"]);
+    if (revision) expect(Date.parse(edge.updatedAt!)).toBeGreaterThan(Date.parse(edge.createdAt));
+    await kv.set(KV.mesh, "peer", { id: "peer", url: "https://8.8.8.8", sharedScopes: ["graph:edges"], lastSyncAt: since });
+    const request = vi.fn(async (url: string) => Response.json(url.includes("capabilities") ? {} : { accepted: 1 }));
+    vi.stubGlobal("fetch", request);
+    try {
+      const push = () => call("mem::mesh-sync", { peerId: "peer", direction: "push" });
+      const result = await push();
+      expect(request).toHaveBeenCalledTimes(1);
+      if (!legacy) {
+        expect.soft(result).toMatchObject({ results: [{ errors: [expect.stringMatching(/upgrade.*v2/i)] }] });
+        expect.soft(request.mock.calls[0][0]).toContain("capabilities=1&limit=1");
+        expect.soft((await kv.get<{ lastSyncAt?: string }>(KV.mesh, "peer"))?.lastSyncAt).toBe(since);
+        request.mockResolvedValueOnce(Response.json({ graphSync: "v2" }));
+        expect(await push()).toMatchObject({ results: [{ errors: [], pushed: 1 }] });
+      } else expect(result).toMatchObject({ results: [{ errors: [], pushed: 1 }] });
+      expect(request).toHaveBeenLastCalledWith(expect.stringContaining("mesh/receive"), expect.objectContaining({ method: "POST" }));
+      expect((await kv.get<{ lastSyncAt?: string }>(KV.mesh, "peer"))?.lastSyncAt).not.toBe(since);
+    } finally { vi.unstubAllGlobals(); }
+  },
+);
+
+it("R16-F02 requires v2 for dependencies created at or before the checkpoint", () => {
+  const row = { id: "e", type: "uses", sourceNodeId: "same", targetNodeId: "b", weight: 1,
+    createdAt: "2026-01-01", sourceObservationIds: [] };
+  const created = Date.parse(row.createdAt);
+  expect(requiresGraphSyncV2([], [row], created - 1)).toBe(false);
+  expect(requiresGraphSyncV2([], [row], created)).toBe(true);
+  expect(requiresGraphSyncV2([], [row], created + 1)).toBe(true);
 });
 
 it.each(["closed", "closedAt", "bound", "legacy", "edgeEvidence", "nodeEvidence"])(
