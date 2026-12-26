@@ -20,14 +20,14 @@ vi.mock("node:fs/promises", () => ({
   realpath: vi.fn(async (path: string) => path),
   lstat: vi.fn(async (path: string) => {
     if (symlinkPaths.has(path)) {
-      return { isSymbolicLink: () => true };
+      return { isSymbolicLink: () => true, isFile: () => false };
     }
     if (!fileStore.has(path)) {
       throw Object.assign(new Error(`ENOENT: no such file or directory, lstat '${path}'`), {
         code: "ENOENT",
       });
     }
-    return { isSymbolicLink: () => false, mode: 0o644 };
+    return { isSymbolicLink: () => false, isFile: () => true, mode: 0o644 };
   }),
   open: vi.fn(async (path: string, flags?: number) => {
     if (typeof flags === "number" && (flags & fsConstants.O_TRUNC) && fileStore.has(path)) fileStore.set(path, "");
@@ -72,7 +72,7 @@ vi.mock("node:fs/promises", () => ({
   readFile: vi.fn(async (path: string) => {
     const value = fileStore.get(path);
     if (value === undefined) throw new Error("ENOENT");
-    return value;
+    return Buffer.from(value);
   }),
   writeFile: vi.fn(async (path: string, content: string) => {
     fileStore.set(path, content);
@@ -174,6 +174,42 @@ describe("mem::compress-file", () => {
     })) as { success: boolean; error: string };
     expect(result.success).toBe(false);
     expect(result.error).toContain("symlink");
+  });
+
+  it.each([
+    ["edit", "My later edit"],
+    ["removal", undefined],
+    ["symlink swap", "Original text"],
+  ])("respects a source %s during summarization", async (change, expected) => {
+    const path = resolve("/tmp/notes.md");
+    fileStore.set(path, "Original text");
+    summarize.mockImplementation(async () => {
+      if (change === "edit") fileStore.set(path, "My later edit");
+      if (change === "removal") fileStore.delete(path);
+      if (change === "symlink swap") symlinkPaths.add(path);
+      return "Short";
+    });
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/changed/) });
+    expect(fileStore.get(path)).toBe(expected);
+    expect(fileStore.has(resolve("/tmp/notes.original.md"))).toBe(false);
+  });
+
+  it("preserves edits made while staging output and keeps the published backup", async () => {
+    const path = resolve("/tmp/notes.md");
+    const backupPath = resolve("/tmp/notes.original.md");
+    fileStore.set(path, "Original text");
+    summarize.mockResolvedValue("Short");
+    closeFile.mockImplementation(() => {
+      if (fileStore.has(backupPath)) fileStore.set(path, "My later edit");
+    });
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/changed/), backupPath });
+    expect([...fileStore.entries()]).toEqual([[path, "My later edit"], [backupPath, "Original text"]]);
   });
 
   it("keeps the original file when writing the compressed version fails", async () => {
