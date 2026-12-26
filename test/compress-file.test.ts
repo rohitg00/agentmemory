@@ -34,6 +34,12 @@ vi.mock("node:fs/promises", () => ({
         code: "ELOOP",
       });
     }
+    if (typeof flags === "number" && (flags & fsConstants.O_CREAT) && (flags & fsConstants.O_EXCL)) {
+      if (fileStore.has(path) || symlinkPaths.has(path)) {
+        throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+      }
+      fileStore.set(path, "");
+    }
     return {
       writeFile: vi.fn(async (content: string) => {
         if (matches(failWritePaths, path)) {
@@ -49,14 +55,6 @@ vi.mock("node:fs/promises", () => ({
     if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     fileStore.set(to, value);
     fileStore.delete(from);
-  }),
-  link: vi.fn(async (from: string, to: string) => {
-    if (fileStore.has(to) || symlinkPaths.has(to)) {
-      throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
-    }
-    const value = fileStore.get(from);
-    if (value === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    fileStore.set(to, value);
   }),
   rm: vi.fn(async (path: string) => {
     fileStore.delete(path);
@@ -190,6 +188,20 @@ describe("mem::compress-file", () => {
     })) as { success: boolean; error: string };
     expect(result.success).toBe(false);
     expect(result.error).toContain(".md");
+  });
+
+  it("removes a newly created backup when writing it fails", async () => {
+    const path = resolve("/tmp/notes.md");
+    const backupPath = resolve("/tmp/notes.original.md");
+    const original = "# Title\n\nSome long explanation.";
+    fileStore.set(path, original);
+    summarize.mockResolvedValue("# Title\n\nShorter.");
+    failWritePaths.add(backupPath);
+
+    const result = await sdk.trigger("mem::compress-file", { filePath: path });
+
+    expect(result).toMatchObject({ success: false, error: "failed to write backup file" });
+    expect([...fileStore.entries()]).toEqual([[path, original]]);
   });
 
   it("returns file not found for missing paths", async () => {

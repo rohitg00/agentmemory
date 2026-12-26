@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { link, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
@@ -82,7 +82,7 @@ export async function confinePath(
   };
 }
 
-const CREATE_EXCLUSIVE_NO_FOLLOW = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+const CREATE_EXCLUSIVE_NO_FOLLOW = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
 
 async function requireConfined(path: string, roots: string[]): Promise<string> {
   const confined = await confinePath(path, roots);
@@ -103,6 +103,21 @@ export async function writeConfinedFile(
   { overwrite = true }: { overwrite?: boolean } = {},
 ): Promise<string> {
   const target = await requireConfined(path, roots);
+  if (!overwrite) {
+    const handle = await open(target, CREATE_EXCLUSIVE_NO_FOLLOW, 0o600);
+    try {
+      try {
+        await handle.writeFile(content, "utf-8");
+      } finally {
+        await handle.close();
+      }
+    } catch (err) {
+      await rm(target, { force: true }).catch(() => {});
+      throw err;
+    }
+    return target;
+  }
+
   const existing = await lstat(target).catch((err: NodeJS.ErrnoException) => {
     if (err.code === "ENOENT") return null;
     throw err;
@@ -116,12 +131,7 @@ export async function writeConfinedFile(
     } finally {
       await handle.close();
     }
-    if (overwrite) {
-      await rename(temp, target);
-    } else {
-      await link(temp, target);
-      await rm(temp, { force: true }).catch(() => {});
-    }
+    await rename(temp, target);
   } catch (err) {
     await rm(temp, { force: true }).catch(() => {});
     throw err;
