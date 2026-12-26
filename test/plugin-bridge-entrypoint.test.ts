@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 
 describe("bundled MCP bridge entrypoint", () => {
   it("answers initialize when the plugin directory is reached through a symlink", () => {
@@ -19,6 +23,36 @@ describe("bundled MCP bridge entrypoint", () => {
       expect(JSON.parse(output)).toMatchObject({ id: 1, result: { serverInfo: { name: "agentmemory" } } });
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  it("tells the host to reload each failed list once the daemon is ready", async () => {
+    let ready = false;
+    const daemon = createServer((req, res) => {
+      const kind = req.url!.split("/").pop()!;
+      res.writeHead(ready ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify({ [kind]: [] }));
+    }).listen(0, "127.0.0.1");
+    await once(daemon, "listening");
+    const bridge = spawn(process.execPath, [resolve(__dirname, "../plugin/scripts/plugin-bridge.mjs")], {
+      env: { ...process.env, AGENTMEMORY_URL: `http://127.0.0.1:${(daemon.address() as AddressInfo).port}`, AGENTMEMORY_SECRET: "" },
+    });
+    try {
+      const lines = createInterface({ input: bridge.stdout })[Symbol.asyncIterator]();
+      const next = async () => JSON.parse((await lines.next()).value);
+      const send = (id: number, method: string) => bridge.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method }) + "\n");
+
+      send(1, "tools/list");
+      send(2, "prompts/list");
+      expect(await next()).toMatchObject({ id: 1, error: { code: -32603 } });
+      expect(await next()).toMatchObject({ id: 2, error: { code: -32603 } });
+      ready = true;
+      expect(await next()).toEqual({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+      expect(await next()).toEqual({ jsonrpc: "2.0", method: "notifications/prompts/list_changed" });
+      send(3, "tools/list");
+      expect(await next()).toEqual({ jsonrpc: "2.0", id: 3, result: { tools: [] } });
+    } finally {
+      bridge.kill();
+      daemon.close();
     }
   });
 });

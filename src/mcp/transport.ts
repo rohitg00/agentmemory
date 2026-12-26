@@ -12,6 +12,11 @@ export interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+export interface JsonRpcNotification {
+  jsonrpc: "2.0";
+  method: string;
+}
+
 export type RequestHandler = (
   method: string,
   params: Record<string, unknown>,
@@ -176,7 +181,7 @@ function parseContentLength(header: string): number | null {
 }
 
 export function formatResponse(
-  response: JsonRpcResponse,
+  response: JsonRpcResponse | JsonRpcNotification,
   framed: boolean,
 ): string | Buffer[] {
   const body = JSON.stringify(response);
@@ -251,6 +256,7 @@ export function createStdioTransport(
 ): {
   start: () => void;
   stop: () => void;
+  notify: (method: string) => void;
 } {
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
@@ -260,7 +266,7 @@ export function createStdioTransport(
   let active = false;
   let disconnected = false;
 
-  const writeResponse = (response: JsonRpcResponse) => {
+  const writeResponse = (response: JsonRpcResponse | JsonRpcNotification) => {
     if (disconnected) return;
     const formatted = formatResponse(response, parser?.isFramed() ?? false);
     if (typeof formatted === "string") {
@@ -316,6 +322,9 @@ export function createStdioTransport(
         }
       }
       parser = null;
+    },
+    notify(method) {
+      writeResponse({ jsonrpc: "2.0", method });
     },
   };
 }
