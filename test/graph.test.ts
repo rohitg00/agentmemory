@@ -7,7 +7,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { registerGraphFunction } from "../src/functions/graph.js";
+import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
 import { pinGraphState } from "../src/state/graph-generation.js";
 import type {
   CompressedObservation,
@@ -843,6 +843,47 @@ describe("Graph Functions", () => {
       expect(page.edges).toHaveLength(499);
       expect(page.edges.some(e => e.id === "e499")).toBe(false);
     }, 30_000);
+
+    it("extends rebuilt degrees instead of reintroducing stale auxiliary counters", async () => {
+      const common = { sourceObservationIds: [], createdAt: "2026-01-01T00:00:00Z" };
+      const nodes = ["a", "b", "c"].map(id => ({ ...common, id, name: id, type: "file" as const, properties: {} }));
+      const edge = (id: string): GraphEdge => ({
+        ...common, id, sourceNodeId: id[0], targetNodeId: id[1], type: "uses", weight: 1,
+      });
+      await persistGraphDelta(kv, nodes, [edge("ab")]);
+      await kv.set(KV.graphNodeDegree, "a", 99);
+      await kv.set(KV.graphNodeDegree, "c", 99);
+      expect(await sdk.trigger("mem::graph-snapshot-rebuild", {})).toMatchObject({ success: true });
+      expect(await kv.get(KV.graphNodeDegree, "a")).toBe(99);
+      await persistGraphDelta(kv, [], [edge("ac")]);
+      expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ topDegrees: { a: 2, b: 1, c: 1 } });
+      expect(await kv.get(KV.graphNodeDegree, "a")).toBe(2);
+      expect(await kv.get(KV.graphNodeDegree, "c")).toBe(1);
+    });
+
+    it("leaves room for the reader to verify a near-limit overview", async () => {
+      const common = { sourceObservationIds: [], createdAt: "2026-01-01T00:00:00Z" };
+      for (const id of ["a", "b"]) {
+        await kv.set(KV.graphNodes, id, { ...common, id, name: id, type: "file", properties: {} });
+      }
+      const edge = { ...common, id: "ab", sourceNodeId: "a", targetNodeId: "b", type: "uses", weight: 1, evidence: "" };
+      await kv.set(KV.graphEdges, "ab", edge);
+      await sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
+      const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+      const control = await getGraphIndexStatus(kv);
+      const snapshot = await kv.get(KV.graphSnapshot, "current");
+      const padding = 4 * 1024 * 1024 - size(snapshot) - size(control) - 64;
+      await kv.set(KV.graphEdges, "ab", { ...edge, evidence: "x".repeat(padding) });
+      const previous = { ...snapshot as object, topEdges: [{ ...edge, evidence: "x".repeat(padding) }] };
+      await kv.set(KV.graphSnapshot, "current", previous);
+      const oldPage = await sdk.trigger("mem::graph-query", { overview: true }) as GraphQueryResult;
+      expect(oldPage.nodes).toHaveLength(2);
+      const result = await sdk.trigger("mem::graph-snapshot-rebuild", {});
+      const page = await sdk.trigger("mem::graph-query", { overview: true }) as GraphQueryResult;
+      expect(page.nodes).toHaveLength(2);
+      expect(page.edges.map(e => e.id)).toEqual(["ab"]);
+      expect(result).toMatchObject({ success: true, sampleIncomplete: true, totalEdges: 1 });
+    });
 
     it("only repairs auxiliary keys on request, using live rows and excluding self-links from degrees", async () => {
       for (const id of ["a", "b", "c", "old"]) {

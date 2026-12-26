@@ -242,9 +242,11 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     const allNodes = !query && !data.startNodeId && !data.nodeType;
     const changed = () => empty("Graph changed during the query. Retry to read a consistent index revision.");
     // Page over one order: the ranked prefix followed by the remaining inventory.
-    const ranking = allNodes && data.overview !== false ? await readRanking(reader) : null;
+    let ranking = allNodes && data.overview !== false ? await readRanking(reader) : null;
     if (ranking && (offset + limit <= ranking.topNodes.length || ranking.topNodes.length === reader.status.nodes)) {
-      return await reader.finish() ? rankedPage(ranking, offset, limit) : changed();
+      if (!await reader.finish({ allowPartial: true })) return changed();
+      if (!reader.exhausted) return rankedPage(ranking, offset, limit);
+      ranking = null;
     }
     if (reader.exhausted) {
       // A legacy snapshot can be larger than the preview budget.

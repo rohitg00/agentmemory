@@ -1,5 +1,5 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { getGraphIndexStatus, withGraphSnapshotRebuild } from "../state/graph-retrieval-index.js";
+import { getGraphIndexStatus, GRAPH_INDEX_MAX_CONTROL_BYTES, withGraphSnapshotRebuild } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, GRAPH_OVERVIEW_BYTES, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -174,9 +174,11 @@ async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean): Promise<Gra
   const ids = new Set(snap.topNodes.map(node => node.id));
   // A dense induced subgraph can be larger than the viewer's entire read
   // budget. Never silently publish a truncated set of edges as a complete one.
-  const control = await readBefore(deadline, () => getGraphIndexStatus(kv));
-  let remaining = GRAPH_OVERVIEW_BYTES - payloadByteLength(control) - payloadByteLength(snap);
-  if (remaining < 0) throw new Error("Ranked nodes exceed the graph overview byte budget. Compact graph provenance and retry.");
+  // The reader charges two controls and the generation. Publication can change
+  // the control and revision, so reserve both at their validated maximum.
+  const overhead = 2 * GRAPH_INDEX_MAX_CONTROL_BYTES + 64;
+  let remaining = GRAPH_OVERVIEW_BYTES - overhead - payloadByteLength(snap);
+  if (remaining < 0) throw new Error("Ranked nodes exceed the graph overview byte budget. Inspect large records before rebuilding.");
   for await (const page of snapshotPages<GraphEdge>(kv, KV.graphEdges, deadline)) {
     const edges = page.filter(live);
     for (const edge of edges) {
@@ -185,6 +187,8 @@ async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean): Promise<Gra
       remaining -= payloadByteLength(edge) + 1;
       if (remaining < 0) {
         snap.sampleIncomplete = true;
+        // An unusable partial sample would consume the indexed fallback's read budget.
+        snap.topEdges = [];
         break;
       }
       snap.topEdges.push(edge);
@@ -228,7 +232,9 @@ async function applyDegreeDelta(
   nodeId: string,
   delta: number,
 ): Promise<number> {
-  const prev = (await kv.get<number>(KV.graphNodeDegree, nodeId)) ?? 0;
+  // A normal rebuild refreshes ranked degrees without rewriting auxiliary keys.
+  const prev = Object.hasOwn(snap.topDegrees, nodeId)
+    ? snap.topDegrees[nodeId] : (await kv.get<number>(KV.graphNodeDegree, nodeId)) ?? 0;
   const next = Math.max(0, prev + delta);
   await kv.set(KV.graphNodeDegree, nodeId, next);
 

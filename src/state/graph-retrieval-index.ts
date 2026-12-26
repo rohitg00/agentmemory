@@ -8,7 +8,7 @@ import { KV } from "./schema.js";
 
 export const GRAPH_INDEX_MAX_ID_BYTES = 1024;
 export const GRAPH_INDEX_MAX_RECORD_BYTES = 32 * 1024;
-const MAX_CONTROL_BYTES = 8 * 1024;
+export const GRAPH_INDEX_MAX_CONTROL_BYTES = 8 * 1024;
 const MAX_PROJECTION_BYTES = 16 * 1024;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const MAX_POSTINGS = 192;
@@ -86,7 +86,7 @@ function dataScope(control: Pick<GraphRetrievalIndexControl, "schema">, key: str
 }
 
 function validateControl(value: GraphRetrievalIndexControl): void {
-  if (bytes(value) > MAX_CONTROL_BYTES || ![2, 3, 4, 5].includes(value.schema) || typeof value.buildId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(value.buildId) ||
+  if (bytes(value) > GRAPH_INDEX_MAX_CONTROL_BYTES || ![2, 3, 4, 5].includes(value.schema) || typeof value.buildId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(value.buildId) ||
       !["building", "ready", "paused"].includes(value.status) ||
       ![value.revision, value.nodes, value.edges, value.historyEdges, value.incompleteRecords, value.otherTypes].every(finiteCount) ||
       !value.nodesByType || !value.edgesByType ||
