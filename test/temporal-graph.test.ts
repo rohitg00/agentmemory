@@ -410,6 +410,22 @@ describe("temporal predecessor reconciliation", () => {
   };
   const input = { observations: [{ id: "obs", title: "test", narrative: "test", concepts: [], files: [], type: "discovery", timestamp: date }] };
 
+  it("R19 F01 closes a predecessor with only a future bound at replacement time", async () => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    for (const row of [makeNode("a", "Alice"), makeNode("b", "Acme")]) await kv.set(KV.graphNodes, row.id, row);
+    await kv.set(KV.graphEdges, "old", makeEdge("old", { validityBound: "2099-06-30" }));
+    const sdk = mockSdk();
+    registerTemporalGraphFunctions(sdk as never, kv, provider);
+    expect(await sdk.trigger("mem::temporal-graph-extract", input)).toMatchObject({ success: true });
+    for (const scope of [KV.graphEdges, KV.graphEdgeHistory]) {
+      const old = (await kv.get<GraphEdge>(scope, "old"))!;
+      expect(old.closedAt).toBeTruthy();
+      expect.soft(old.tvalidEnd).toBe(old.closedAt);
+    }
+  });
+
   it("rejects an older ready index without scans or creating another edge version", async () => {
     const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
     const fixture = createGraphIndexState();

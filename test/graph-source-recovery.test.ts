@@ -578,3 +578,25 @@ it("R18 CR3 expands the verified first owner before paging past a deep reverse p
   expect(cursor).toBeUndefined();
   expect(hits).toContain("obs_y");
 }, 30000);
+
+it.each(["late node", "later seed"])("R19 F03 hybrid search reaches a %s after 65 deep edge owners", async kind => {
+  const { HybridSearch } = await import("../src/state/hybrid-search.js");
+  const { kv } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  vi.stubEnv("AGENTMEMORY_GRAPH_BUDGET_MS", "5000");
+  const start = kind === "late node" ? "obs_x" : "obs_z";
+  const seeds = [...new Set(["obs_x", start])];
+  for (const id of [...seeds, "obs_y"]) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
+  await persistGraphRecords(kv, [node([], "x"), node([], "y")], seq(65).map(id => ({
+    id, type: "uses" as const, weight: 1, createdAt: "2026-01-01",
+    sourceNodeId: "x", targetNodeId: "y", sourceObservationIds: [...seq(256), "obs_x"],
+  })));
+  await persistGraphRecords(kv, [node([start], "a"), node(["obs_y"], "b")], [{
+    id: "ab", type: "uses", weight: 1, sourceNodeId: "a", targetNodeId: "b", sourceObservationIds: ["obs_y"], createdAt: "2026-01-01",
+  }]);
+  const index = { search: () => [], layerOf: () => "observation", sessionOf: () => "s" };
+  const vector = { size: seeds.length, search: () => seeds.map(obsId => ({ obsId, sessionId: "s", score: 1 })) };
+  const hybrid = new HybridSearch(index as never, vector as never, { embed: async () => [1] } as never, kv, 0.4, 0.6, 0.3, false);
+  const hits = await hybrid.search("topic");
+  expect(hits.find(hit => hit.observation.id === "obs_y")?.graphScore).toBeGreaterThan(0);
+}, 30000);

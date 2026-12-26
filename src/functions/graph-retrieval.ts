@@ -294,7 +294,8 @@ export class GraphQuery {
       for (const [i, id] of ids.entries()) {
         const cursor = positions[i];
         if (cursor === null) continue;
-        if (reader.remainingReads <= CHUNK_TRAVERSAL_RESERVE) {
+        let reserve = nodes.size ? CHUNK_TRAVERSAL_RESERVE : FINAL_EVIDENCE_READS;
+        if (reader.remainingReads <= reserve) {
           partial = true;
           this.truncated();
           break;
@@ -311,8 +312,10 @@ export class GraphQuery {
         const verified = new Set<string>();
         if (paged) {
           const extra = await querySourcePage({
+            // Reserve traversal reads as soon as this page verifies a start, even mid-page.
+            onVerifiedNode: () => { reserve = CHUNK_TRAVERSAL_RESERVE; },
             get: async <T>(scope: string, key: string) => {
-              if (reader.remainingReads <= CHUNK_TRAVERSAL_RESERVE) throw Error("Source read budget reached");
+              if (reader.remainingReads <= reserve) throw Error("Source read budget reached");
               const row = await reader.read<T>(scope, key);
               if (reader.exhausted) throw Error("Source read interrupted");
               return row;

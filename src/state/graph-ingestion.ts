@@ -333,8 +333,11 @@ export async function persistGraphRecords(
             if (evidenceOnly && !closingLww && !added) { result[`${count}Skipped`]++; continue; }
             const updatedAt = mode === "lww" ? base.updatedAt : inParsed > oldParsed ? timestamp
               : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? old.updatedAt;
-            // Publish a newly observed closure without inventing a metadata revision.
-            const evidenceUpdatedAt = added || newerClosure || tighterBound ? new Date().toISOString() : old.evidenceUpdatedAt;
+            // A relay may already have the evidence but still need to forward its newer clock.
+            const localClock = validStamp(old.evidenceUpdatedAt);
+            const peerClock = inParsed > oldParsed ? validStamp(incoming.evidenceUpdatedAt) : undefined;
+            const evidenceUpdatedAt = added || newerClosure || tighterBound ? new Date().toISOString()
+              : instant(peerClock) > instant(localClock) ? peerClock : localClock;
             if (updatedAt) row.updatedAt = updatedAt;
             // Metadata can be reinforced after a relationship has ended.
             if (priorClosed || incomingClosed) {

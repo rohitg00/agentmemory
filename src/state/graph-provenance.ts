@@ -371,7 +371,10 @@ export interface SourceQuery {
   sourceCursor?: string;
 }
 
-export async function querySourcePage(kv: SourceReader, data: SourceQuery, build: string, nodeLimit = Infinity, ownerLimit = Infinity): Promise<GraphQueryResult> {
+export async function querySourcePage(
+  kv: SourceReader & { onVerifiedNode?: () => void }, data: SourceQuery, build: string,
+  nodeLimit = Infinity, ownerLimit = Infinity,
+): Promise<GraphQueryResult> {
   const { sourceId: id, sourceKind: type, sourceCursor: cursor } = data;
   if (!id || typeof id !== "string" || !type || !["observation", "node", "edge"].includes(type)) {
     throw Error("Expected a graph source kind and id");
@@ -436,7 +439,10 @@ export async function querySourcePage(kv: SourceReader, data: SourceQuery, build
           sourcePage = 0;
           if (member) {
             sourceOwners.push(owner);
-            if (owner.kind === "node") nodes++;
+            if (owner.kind === "node") {
+              nodes++;
+              if (nodes === 1) kv.onVerifiedNode?.();
+            }
           }
         } catch (error) {
           if (error instanceof InvalidSource) throw error;

@@ -282,7 +282,7 @@ export function registerTemporalGraphFunctions(
                 isLatest: false,
                 updatedAt: now,
                 closedAt: now,
-                tvalidEnd: earlierEnd(existingEdge.validityBound, existingEdge.tvalidEnd) || now,
+                tvalidEnd: earlierEnd(existingEdge.validityBound, existingEdge.tvalidEnd || now),
                 supersededBy: edge.id,
               };
               edge.version = (existingEdge.version || 1) + 1;

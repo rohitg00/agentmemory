@@ -781,3 +781,18 @@ it.each(["global", "project"])("R18 CR4 reloads a successor chain and its endpoi
   expect(delta.graphEdges.map(e => e.id).sort()).toEqual(["e1", "e2", "e3"]);
   expect(delta.graphNodes.map(n => n.id)).toEqual(expect.arrayContaining(["n", "x", "y"]));
 });
+
+it.each(["bounded", "all"])("R19 F02 relays the latest evidence clock across metadata updates (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  const base = { ...live, updatedAt: "2026-04-01", sourceObservationIds: ["shared"] };
+  await persistGraphRecords(kv, [], [base]);
+  const update = { ...base, weight: 4, updatedAt: "2026-04-03", evidenceUpdatedAt: "2026-04-07" };
+  const receive = (row: GraphEdge) => persistGraphRecords(kv, [], [row], { mode: "lww" });
+  await receive(update);
+  const delta = await meshGraphDelta(kv, Date.parse("2026-04-05"), false, true);
+  expect(delta.graphEdges).toMatchObject([{ weight: 4, evidenceUpdatedAt: "2026-04-07" }]);
+  expect(await receive(update)).toMatchObject({ edgesSkipped: 1 });
+  await receive({ ...update, updatedAt: "2026-04-04", evidenceUpdatedAt: "2026-04-07T00:30:00+09:00" });
+  expect(await kv.get(KV.graphEdges, base.id)).toMatchObject({ evidenceUpdatedAt: "2026-04-07" });
+});
