@@ -27,6 +27,7 @@ import { compressionRaw, markCompressionDispatchFailed, pendingCompression } fro
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 import { givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
+import { normalizeAgentId, safeSessionId, sanitizeUtf16Deep } from "../utils/utf16.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -180,6 +181,10 @@ export function registerObserveFunction(
         };
       }
 
+      const sessionId = safeSessionId(payload.sessionId);
+      const sanitizedPayload = sanitizeUtf16Deep(payload);
+      payload = sanitizedPayload.sessionId === sessionId ? sanitizedPayload : { ...sanitizedPayload, sessionId };
+
       const gateFailMarker = process.env["AGENTMEMORY_RELEASE_GATE_FAIL_OBSERVE__"];
       if (gateFailMarker && JSON.stringify(payload.data ?? null).includes(gateFailMarker)) {
         return { success: false, error: "release gate: AGENTMEMORY_RELEASE_GATE_FAIL_OBSERVE__ rejected this capture" };
@@ -188,9 +193,7 @@ export function registerObserveFunction(
       const durable =
         typeof payload.observationId === "string" && /^obs_[A-Za-z0-9_]{8,80}$/.test(payload.observationId);
       const obsId = durable ? payload.observationId! : generateId("obs");
-      const requestAgentId = typeof payload.agentId === "string"
-        ? payload.agentId.trim().slice(0, 128)
-        : "";
+      const requestAgentId = normalizeAgentId(payload.agentId);
 
       const isolated = getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated";
       let dedupHash: string | undefined;

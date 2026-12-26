@@ -19,6 +19,7 @@ import { checkAuth, checkRestRequest, handleWorkspace, slotsDisabledResponse } f
 import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
+import { agentIdFilter, normalizeAgentId } from "../utils/utf16.js";
 import { MCP_HTTP_PATH, createMcpHttpHandler } from "./streamable-http.js";
 type McpResponse = {
   status_code: number;
@@ -130,10 +131,7 @@ export function registerMcpEndpoints(
 
       const { name, arguments: args = {} } = req.body;
 
-      const proxyAgentId =
-        typeof req.body.agentId === "string" && req.body.agentId.trim()
-          ? req.body.agentId.trim().slice(0, 128)
-          : undefined;
+      const proxyAgentId = typeof req.body.agentId === "string" ? normalizeAgentId(req.body.agentId) : undefined;
       const proxyIsolated =
         req.body.agentScope === "isolated" && proxyAgentId !== undefined;
 
@@ -179,10 +177,7 @@ export function registerMcpEndpoints(
             if (format === "evidence" && invalidEvidenceBudget(tokenBudget)) {
               return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
             }
-            const recallAgentId =
-              typeof args.agentId === "string" && args.agentId.trim().length > 0
-                ? (args.agentId as string).trim()
-                : undefined;
+            const recallAgentId = agentIdFilter(args.agentId);
             const result = await sdk.trigger({ function_id: "mem::search", payload: {
               query: args.query,
               limit: typeof args.limit === "number" ? args.limit : 10,
@@ -239,10 +234,7 @@ export function registerMcpEndpoints(
               typeof args.project === "string" && args.project.trim().length > 0
                 ? args.project.trim()
                 : undefined;
-            const saveAgentId =
-              typeof args.agentId === "string" && args.agentId.trim().length > 0
-                ? (args.agentId as string).trim()
-                : undefined;
+            const saveAgentId = agentIdFilter(args.agentId);
 
             const result = await sdk.trigger({ function_id: "mem::remember", payload: {
               content: args.content,
@@ -364,7 +356,7 @@ export function registerMcpEndpoints(
                 expandIds,
                 limit,
                 project: asNonEmptyString(args.project),
-                agentId: asNonEmptyString(args.agentId),
+                agentId: agentIdFilter(args.agentId),
                 callerAgentId: proxyIsolated ? proxyAgentId : undefined,
                 sessionId: asNonEmptyString(args.sessionId),
                 source: asNonEmptyString(args.source),

@@ -1,3 +1,4 @@
+import { agentIdFilter } from "../utils/utf16.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   Session,
@@ -56,10 +57,7 @@ export function registerContextFunction(
       // mode is on with no explicit agentId and env AGENT_ID unset, refuse
       // rather than silently returning cross-agent rows.
       const isolated = isAgentScopeIsolated();
-      const explicitAgentId =
-        typeof data.agentId === "string" && data.agentId.trim().length > 0
-          ? data.agentId.trim()
-          : undefined;
+      const explicitAgentId = agentIdFilter(data.agentId);
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
       const filterAgentId = wildcardAgent

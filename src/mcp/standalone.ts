@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { agentIdFilter } from "../utils/utf16.js";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { parse, resolve } from "node:path";
@@ -172,7 +173,7 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
         v.project = workingFolderProject();
       }
       if (typeof args["agentId"] === "string" && args["agentId"].trim()) {
-        v.agentId = args["agentId"].trim();
+        v.agentId = agentIdFilter(args["agentId"]);
       }
       return v;
     }
@@ -186,7 +187,9 @@ function validate(toolName: string, args: Record<string, unknown>): Validated {
         if (args[field] !== undefined && typeof args[field] !== "string") {
           throw new Error(`${field} must be a string`);
         }
-        if (typeof args[field] === "string" && args[field].trim()) v[field] = args[field].trim();
+        if (typeof args[field] === "string" && args[field].trim()) {
+          v[field] = field === "agentId" ? agentIdFilter(args[field]) : args[field].trim();
+        }
       }
       if (toolName === "memory_smart_search") {
         v.expandIds = parseSearchExpansionIds(args.expandIds);

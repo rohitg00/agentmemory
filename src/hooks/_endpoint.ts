@@ -1,4 +1,5 @@
 import { isLoopbackUrl, managedDaemonSecret, readClientFileSettings, readEnvFileValue, resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
+import { normalizeAgentId } from "../utils/utf16.js";
 
 export { secretTransportAllowed };
 
@@ -31,7 +32,9 @@ export function hookSetting(
 // The machine the agent runs on knows its identity. A shared daemon only knows
 // its own.
 export function hookAgentId(): string | undefined {
-  return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+  // Older hooks sent a capped key which the daemon trimmed before storing it.
+  // Preserve that owner here without making two direct API keys equivalent.
+  return normalizeAgentId(hookSetting("AGENT_ID"))?.trimEnd();
 }
 
 export function contextInjectionEnabled(): boolean {

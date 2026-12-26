@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import pc from "picocolors";
+import { normalizeAgentId } from "./utils/utf16.js";
 import type {
   AgentMemoryConfig,
   ProviderConfig,
@@ -558,7 +559,7 @@ export function loadAgentScope(): {
   const env = getMergedEnv();
   const raw = env["AGENT_ID"];
   if (!raw) return null;
-  const agentId = raw.trim().slice(0, 128);
+  const agentId = normalizeAgentId(raw.trim());
   if (!agentId) return null;
   const mode = env["AGENTMEMORY_AGENT_SCOPE"] === "isolated"
     ? "isolated"

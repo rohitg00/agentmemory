@@ -46,6 +46,35 @@ function hookCwd(data) {
 	return sessionStartDir();
 }
 //#endregion
+//#region src/utils/utf16.ts
+const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+function hasLoneSurrogate(text) {
+	return HAS_LONE_SURROGATE_RE.test(text);
+}
+function toWellFormedUtf16(text) {
+	if (!hasLoneSurrogate(text)) return text;
+	return text.replace(LONE_SURROGATE_RE, "�");
+}
+const AGENT_ID_LIMIT = 128;
+function agentIdFilter(raw) {
+	if (typeof raw !== "string") return void 0;
+	const id = raw.length === AGENT_ID_LIMIT && raw === raw.trimStart() ? raw : raw.trim();
+	return id ? toWellFormedUtf16(id) : void 0;
+}
+function normalizeAgentId(raw) {
+	const id = agentIdFilter(raw);
+	if (!id || id.length <= AGENT_ID_LIMIT) return id;
+	const bounded = sliceUtf16Safe(id, AGENT_ID_LIMIT);
+	return bounded.length === AGENT_ID_LIMIT ? bounded : bounded.trimEnd() || void 0;
+}
+function sliceUtf16Safe(text, maxUnits) {
+	if (maxUnits <= 0) return "";
+	if (text.length <= maxUnits) return text;
+	const end = /[\uD800-\uDBFF]/.test(text[maxUnits - 1] ?? "") && /[\uDC00-\uDFFF]/.test(text[maxUnits] ?? "") ? maxUnits - 1 : maxUnits;
+	return text.slice(0, end);
+}
+//#endregion
 //#region src/hooks/_endpoint.ts
 const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
 function filled(value) {
@@ -61,7 +90,7 @@ function hookSetting(name, env = process.env) {
 	return filled(env[name]);
 }
 function hookAgentId() {
-	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+	return normalizeAgentId(hookSetting("AGENT_ID"))?.trimEnd();
 }
 //#endregion
 //#region src/hooks/stop.ts

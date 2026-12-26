@@ -248,6 +248,21 @@ describe("file imports", () => {
     });
   });
 
+  it("preserves the capped agent key in both preview and save without accepting control characters", async () => {
+    const path = file("notes.txt", "Keep the workspace scoped.");
+    const prefix = "a".repeat(127);
+    const client = receiver(prefix + " ");
+    vi.stubEnv("AGENT_ID", prefix + " suffix");
+    const preview = await client.invoke("text", [path, "--dry-run"]);
+    expect(preview.code).toBe(0);
+    const memory = preview.output.memories[0];
+    expect(memory.agentId).toBe(prefix + " ");
+    expect((await client.invoke("text", [path])).output.imported).toBe(1);
+    expect(client.saved.get(memory.id)?.agentId).toBe(prefix + " ");
+    vi.stubEnv("AGENT_ID", prefix + "\tsuffix");
+    expect((await client.invoke("text", [path, "--dry-run"])).error).toContain("AGENT_ID");
+  });
+
   it("tags the destination agent, checks isolated receivers before sending and keeps scoped IDs distinct", async () => {
     const path = file("notes.json", JSON.stringify({ text: "Bound retries.", agentId: "foreign" }));
     const unscoped = await receiver().invoke("json", [path, "--dry-run"]);

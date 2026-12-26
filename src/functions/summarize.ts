@@ -23,6 +23,7 @@ import { withLlmDeadline } from "../providers/_fetch.js";
 import type { MetricsStore } from "../eval/metrics-store.js";
 import { safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
+import { safeSessionId } from "../utils/utf16.js";
 import { scrubRecord } from "./privacy.js";
 import { registerSummaryRecoveryFunction } from "./summary-recovery.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -225,7 +226,7 @@ export function registerSummarizeFunction(
       if (!data || typeof data.sessionId !== "string" || !data.sessionId.trim()) {
         return { success: false, error: "sessionId is required" };
       }
-      const sessionId = data.sessionId.trim();
+      const sessionId = safeSessionId(data.sessionId.trim());
 
       const session = await kv.get<Session>(KV.sessions, sessionId);
       if (!session) {

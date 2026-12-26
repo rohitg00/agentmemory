@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
 import type { HookType, RawObservation } from "../types.js";
 import { fingerprintId, generateId } from "../state/schema.js";
+import { hasLoneSurrogate, safeSessionId } from "../utils/utf16.js";
 
 interface JsonlEntry {
   type?: string;
@@ -137,6 +138,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   }
 
   let sessionId = "";
+  let sessionIdMalformed = false;
   let cwd = "";
   let firstTs = "";
   let lastTs = "";
@@ -145,9 +147,20 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
 
   for (const [index, entry] of entries.entries()) {
     let produced = 0;
-    const nextId = () =>
-      fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${produced++}`);
-    if (entry.sessionId && !sessionId) sessionId = entry.sessionId;
+    const nextId = () => {
+      const seq = produced++;
+      if (typeof entry.uuid === "string" && hasLoneSurrogate(entry.uuid)) {
+        return fingerprintId("obs_utf16", `${JSON.stringify(entry.uuid)}:${seq}`);
+      }
+      if (entry.uuid == null && sessionIdMalformed) {
+        return fingerprintId("obs_utf16", `${sessionId}:${index}:${seq}`);
+      }
+      return fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${seq}`);
+    };
+    if (entry.sessionId && !sessionId) {
+      sessionIdMalformed = hasLoneSurrogate(entry.sessionId);
+      sessionId = safeSessionId(entry.sessionId);
+    }
     if (typeof entry.cwd === "string" && entry.cwd.trim() && !cwd) cwd = entry.cwd;
     if (entry.timestamp) {
       if (!firstTs) firstTs = entry.timestamp;
@@ -215,7 +228,8 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     }
   }
 
-  const effectiveSessionId = sessionId || fallbackSessionId || generateId("sess");
+  const effectiveSessionId =
+    sessionId || (fallbackSessionId ? safeSessionId(fallbackSessionId) : generateId("sess"));
   for (const obs of observations) {
     if (obs.sessionId === "imported") obs.sessionId = effectiveSessionId;
   }

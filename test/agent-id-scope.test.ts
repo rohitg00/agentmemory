@@ -36,6 +36,15 @@ describe("loadAgentScope", () => {
     expect(loadAgentScope()).toBeNull();
   });
 
+  it("trims configuration padding before applying the 128-unit cap", async () => {
+    const { getAgentId } = await import("../src/config.js");
+    const prefix = "a".repeat(127);
+    process.env.AGENT_ID = prefix + " ";
+    expect(getAgentId()).toBe(prefix);
+    process.env.AGENT_ID = prefix + " suffix";
+    expect(getAgentId()).toBe(prefix + " ");
+  });
+
   it("caps length at 128 chars to keep KV writes well-formed", async () => {
     process.env["AGENT_ID"] = "x".repeat(500);
     const { getAgentId } = await import("../src/config.js");
