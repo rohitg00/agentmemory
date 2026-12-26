@@ -517,7 +517,7 @@ describe("a stored link from a node to itself", () => {
     const { kv, call } = await setup();
     const at = "2026-12-22T10:00:00.000Z";
     const node = (id: string) => ({ id, type: "concept" as const, name: id, properties: {}, sourceObservationIds: [], createdAt: at });
-    await persistGraphDelta(kv, ["loop", "a", "b"].map(node), [["loop", "loop"], ["a", "b"]].map(([source, target], i) => ({
+    await persistGraphRecords(kv, ["loop", "a", "b"].map(node), [["loop", "loop"], ["a", "b"]].map(([source, target], i) => ({
       id: `e${i}`, type: "uses" as const, sourceNodeId: source!, targetNodeId: target!, weight: 0.5, sourceObservationIds: [], createdAt: at,
     })));
     const stored = (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))!;
