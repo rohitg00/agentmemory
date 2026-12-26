@@ -316,9 +316,11 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     };
     let total = 0;
     try {
-      for (let attempt = 0; attempt < 6; attempt++) {
-        // Each call registers a fresh worker against the same persisted graph.
+      // Name and link lookups alone cost over 630 seconds across the requests.
+      for (let attempt = 0; attempt < 7; attempt++) {
+        const start = elapsed;
         const result = await runImport(kv, { cwd: tmp });
+        expect(elapsed - start).toBeLessThan(180_000);
         const processed = result.nodesImported! + result.edgesImported!;
         expect(processed).toBeGreaterThan(total);
         total = processed;
@@ -372,6 +374,72 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
       if (previous === undefined) delete process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES;
       else process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES = previous;
     }
+  });
+
+  it("commits link prefixes within the response window when restoring distinct endpoints is slow", async () => {
+    const nodes = numberedNodes(1024);
+    const links = Array.from({ length: 512 }, (_, i) => ({ source: i, target: i + 512, relation: "imports" }));
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({ nodes, links }));
+    const kv = mockKV();
+    for (const nodesImported of [512, 1024]) {
+      expect(await pauseAfterCommit(kv)).toMatchObject({ paused: true, nodesImported, edgesImported: 0 });
+    }
+    const get = kv.get;
+    let elapsed = Date.now();
+    const time = vi.spyOn(Date, "now").mockImplementation(() => elapsed);
+    kv.get = async <T>(scope: string, key: string) => {
+      if (scope === KV.graphNameIndex || scope === KV.graphNodes || scope === KV.graphEdgeKey) elapsed += 200;
+      return get<T>(scope, key);
+    };
+    let committed = 0;
+    try {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const start = elapsed;
+        const result = await runImport(kv, { cwd: tmp });
+        expect(elapsed - start).toBeLessThan(180_000);
+        expect(result.edgesImported).toBeGreaterThan(committed);
+        expect(result.newEdges).toBe(result.edgesImported! - committed);
+        committed = result.edgesImported!;
+        if (result.success) break;
+        expect(result.paused).toBe(true);
+        expect(await kv.list(KV.graphEdges)).toHaveLength(committed);
+      }
+    } finally {
+      time.mockRestore();
+      kv.get = get;
+    }
+    expect(committed).toBe(links.length);
+    expect(await kv.list(KV.graphControl)).toEqual([]);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 0 });
+  }, 15000);
+
+  it("leaves a valid checkpoint if the deadline passes during endpoint lookup", async () => {
+    const nodes = numberedNodes(512);
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes, links: [{ source: 0, target: 511, relation: "imports" }],
+    }));
+    const kv = mockKV();
+    expect(await pauseAfterCommit(kv)).toMatchObject({ paused: true, nodesImported: 512 });
+    const get = kv.get;
+    const start = Date.now();
+    const time = vi.spyOn(Date, "now").mockReturnValue(start);
+    let lookups = 0;
+    kv.get = async <T>(scope: string, key: string) => {
+      if (scope === KV.graphNameIndex || scope === KV.graphNodes) {
+        lookups++;
+        time.mockReturnValue(start + 90_000);
+      }
+      return get<T>(scope, key);
+    };
+    try {
+      expect(await runImport(kv, { cwd: tmp })).toMatchObject({ paused: true, nodesImported: 512, edgesImported: 0 });
+      expect(lookups).toBe(1);
+    } finally {
+      time.mockRestore();
+      kv.get = get;
+    }
+    expect(await kv.list(KV.graphEdges)).toEqual([]);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 1 });
   });
 
   it("does not link to a missing owner and drops the checkpoint for a clean retry", async () => {

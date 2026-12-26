@@ -47,6 +47,9 @@ const REBUILD_BATCH_SIZE = 64;
 // Each record in an indexed graph can require many engine round trips.
 // Commit regularly enough to check a caller's deadline between journals.
 const MAX_DELTA_RECORDS = 512;
+// On slow stores, commit a shorter prefix instead of spending the request
+// resolving endpoint IDs that would be lost again on the next retry.
+const ENDPOINT_SLICE_MS = 5_000;
 
 export const GRAPH_BUILD_BUDGET_MS = 90_000;
 // A batch started within the budget may run this long past it.
@@ -522,14 +525,18 @@ async function importStamp(kv: StateKV, importKey: string, offset: number) {
 // Each parse produces fresh IDs. Resolve only the endpoints this batch uses,
 // so restoring a cursor never requires replaying the entire node prefix.
 async function restoreEndpoints(
-  kv: StateKV, earlier: ReadonlyMap<string, GraphNode>, remap: Map<string, string>, edges: GraphEdge[],
+  kv: StateKV, earlier: ReadonlyMap<string, GraphNode>, remap: Map<string, string>, edges: GraphEdge[], deadline: number,
 ) {
-  for (const edge of edges) {
+  const sliceEnd = Date.now() + ENDPOINT_SLICE_MS;
+  for (const [index, edge] of edges.entries()) {
+    if (index > 0 && Date.now() >= sliceEnd) return index;
     for (const id of [edge.sourceNodeId, edge.targetNodeId]) {
       const node = earlier.get(id);
       if (!node || remap.has(id)) continue;
+      if (Date.now() >= deadline) return index;
       const key = nameIndexKey(node.type, node.name);
       const owner = await kv.get<string>(KV.graphNameIndex, key);
+      if (Date.now() >= deadline) return index;
       const row = owner && await kv.get<GraphNode>(KV.graphNodes, owner);
       if (!row || row.id !== owner || row.stale || nameIndexKey(row.type, row.name) !== key) {
         await kv.delete(KV.graphControl, GRAPHIFY_CHECKPOINT);
@@ -538,6 +545,7 @@ async function restoreEndpoints(
       remap.set(id, row.id);
     }
   }
+  return edges.length;
 }
 
 export async function persistGraphDelta(
@@ -557,7 +565,7 @@ export async function persistGraphDelta(
     // Treat nodes followed by links as a single ordered sequence: all names
     // and endpoint remaps have been resolved by the time a link is persisted.
     const total = nodes.length + edges.length;
-    const { importKey } = options;
+    const { importKey, deadline = Infinity } = options;
     const saved = importKey ? await kv.get<ImportCheckpoint>(KV.graphControl, GRAPHIFY_CHECKPOINT) : null;
     let completed = 0;
     if (importKey && saved && Number.isSafeInteger(saved.offset) && saved.offset > 0 && saved.offset < total &&
@@ -566,10 +574,9 @@ export async function persistGraphDelta(
     }
     const earlier = new Map(nodes.slice(0, completed).map(node => [node.id, node]));
     const apply = async (start: number, end: number): Promise<void> => {
-      if (options.deadline !== undefined && Date.now() >= options.deadline) return;
+      if (Date.now() >= deadline) return;
       const chunkNodes = nodes.slice(start, end);
       const chunkEdges = edges.slice(Math.max(0, start - nodes.length), Math.max(0, end - nodes.length));
-      if (earlier.size) await restoreEndpoints(kv, earlier, idRemap, chunkEdges);
       try {
         const result = await persistGraphChunk(kv, chunkNodes, chunkEdges, idRemap, capturedAt);
         newNodeCount += result.newNodeCount;
@@ -584,16 +591,23 @@ export async function persistGraphDelta(
         if (completed === mid) await apply(mid, end);
       }
     };
-    while (completed < total) {
-      const end = Math.min(total, completed + MAX_DELTA_RECORDS);
-      await apply(completed, end);
-      if (completed < end) {
-        if (importKey && completed) {
-          const stamp = await importStamp(kv, importKey, completed);
-          if (stamp) await kv.set(KV.graphControl, GRAPHIFY_CHECKPOINT, { offset: completed, stamp });
-        }
-        return { newNodeCount, newEdgeCount, pausedAt: completed };
+    while (completed < total && Date.now() < deadline) {
+      let end = Math.min(total, completed + MAX_DELTA_RECORDS);
+      if (earlier.size && end > nodes.length) {
+        const first = Math.max(nodes.length, completed);
+        const links = edges.slice(first - nodes.length, end - nodes.length);
+        end = first + await restoreEndpoints(kv, earlier, idRemap, links, deadline);
       }
+      if (end === completed) break;
+      await apply(completed, end);
+      if (completed < end) break;
+    }
+    if (completed < total) {
+      if (importKey && completed) {
+        const stamp = await importStamp(kv, importKey, completed);
+        if (stamp) await kv.set(KV.graphControl, GRAPHIFY_CHECKPOINT, { offset: completed, stamp });
+      }
+      return { newNodeCount, newEdgeCount, pausedAt: completed };
     }
     if (saved) await kv.delete(KV.graphControl, GRAPHIFY_CHECKPOINT);
     return { newNodeCount, newEdgeCount };
