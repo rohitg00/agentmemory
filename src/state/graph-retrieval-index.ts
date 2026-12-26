@@ -4,7 +4,7 @@ import type { StateKV } from "./kv.js";
 import { generationMatches, getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { ensureGraphConsistency, noteGraphSnapshotWrite, withoutGraphRecovery } from "./graph-consistency.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
-import { expandSources, journalLimit } from "./graph-provenance.js";
+import { earlierEnd, expandSources, journalLimit } from "./graph-provenance.js";
 import { KV } from "./schema.js";
 
 export const GRAPH_INDEX_MAX_ID_BYTES = 1024;
@@ -161,6 +161,9 @@ function project(schema: IndexSchema, kind: GraphIndexRecordKind, id: string, in
       targetNodeId: source.targetNodeId, weight: typeof source.weight === "number" && Number.isFinite(source.weight) ? source.weight : 0 };
     if (edge.weight !== source.weight) incomplete = true;
     for (const key of ["tcommit", "tvalid", "tvalidEnd", "supersededBy"] as const) if (typeof source[key] === "string") edge[key] = text(source[key], key === "supersededBy" ? 1024 : 64);
+    if (typeof source.validityBound === "string" && Number.isFinite(Date.parse(source.validityBound))) {
+      edge.tvalidEnd = earlierEnd(edge.tvalidEnd, text(source.validityBound, 64));
+    }
     if (typeof source.version === "number" && Number.isFinite(source.version)) edge.version = source.version;
     if (typeof source.isLatest === "boolean") edge.isLatest = source.isLatest;
     if (source.context && typeof source.context === "object" && !Array.isArray(source.context)) {

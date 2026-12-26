@@ -1,5 +1,5 @@
 import { expandSources, protectedSources, querySourcePage } from "../state/graph-provenance.js";
-import { projectGraph, projectScoped } from "../state/graph-project.js";
+import { pinProjectGraph, projectScoped, recoverProjectGraph } from "../state/graph-project.js";
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { withReentrantKeyedLock } from "../state/keyed-mutex.js";
@@ -59,7 +59,8 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
       if (projectScoped() && !superseded.project) {
         return { success: false, graphDeferred: true, retryable: false, graphReason: "Graph project is required" };
       }
-      if (projectScoped()) kv = await projectGraph(kv, superseded.project);
+      const partitioned = projectScoped();
+      if (partitioned) kv = await pinProjectGraph(kv, superseded.project);
       let flaggedNodes = 0;
       let flaggedEdges = 0;
       let flaggedMemories = 0;
@@ -83,15 +84,21 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
       const isCurrentGeneration = async () => generationMatches(generation, await getGraphGeneration(state));
       // The progress key is shared across generations. Serialize the check
       // and mutation with graph reset and snapshot generation replacement.
-      const updateProgress = (offset: number, reason?: string) => withReentrantKeyedLock("graph:persist", async () => {
+      const mutateProgress = async (offset: number, reason?: string) => {
         if (!await isCurrentGeneration()) return false;
+        const current = await kv.get<Memory>(KV.memories, data.supersededMemoryId);
+        if (!current || cascadeRevision(current) !== revision) return false;
         if (reason === undefined) await kv.delete(KV.graphControl, progressKey);
         else await kv.set<GraphCascadeProgress>(KV.graphControl, progressKey, {
           schema: 1, generation, sourceFingerprint, expectedRevision: revision, offset, reason,
           updatedAt: new Date().toISOString(), supersededMemoryId: data.supersededMemoryId,
         });
         return true;
-      });
+      };
+      // A merge import can change memory ownership without rotating the graph.
+      const updateProgress = (offset: number, reason?: string) =>
+        withReentrantKeyedLock(`mem:memory:${data.supersededMemoryId}`, () =>
+          withReentrantKeyedLock("graph:persist", () => mutateProgress(offset, reason)));
       let pending: GraphCascadeProgress | null;
       try {
         pending = await kv.get<GraphCascadeProgress>(KV.graphControl, progressKey);
@@ -125,6 +132,7 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
           graphDeferred = false; graphTruncated = false; graphReason = undefined;
           const priorCount = flaggedNodes + flaggedEdges;
           try {
+            if (partitioned) await recoverProjectGraph(kv);
             const reader = await createGraphIndexReader(kv, { maxReads: 512 });
             if (!reader) {
               graphDeferred = true;

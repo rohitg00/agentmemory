@@ -34,6 +34,8 @@ const MAX_EVIDENCE = 256;
 const MAX_OPERATIONS = 32;
 const MAX_RESULTS = 32;
 const FINAL_EVIDENCE_READS = 64;
+// Leave space for loading verified owners and the first adjacency scan after discovery.
+const CHUNK_TRAVERSAL_RESERVE = FINAL_EVIDENCE_READS + MAX_START_NODES + MAX_CANDIDATES + 16;
 
 function compareText(a: string, b: string): number { return a === b ? 0 : a < b ? -1 : 1; }
 function nodeNames(node: GraphNode): string[] {
@@ -292,6 +294,11 @@ export class GraphQuery {
       for (const [i, id] of ids.entries()) {
         const cursor = positions[i];
         if (cursor === null) continue;
+        if (reader.remainingReads <= CHUNK_TRAVERSAL_RESERVE) {
+          partial = true;
+          this.truncated();
+          break;
+        }
         if (!await this.source(reader, id)) {
           if (this.failedEvidence.has(id) || reader.exhausted) { partial = true; this.truncated(); }
           else positions[i] = null;
@@ -305,7 +312,7 @@ export class GraphQuery {
         if (paged) {
           const extra = await querySourcePage({
             get: async <T>(scope: string, key: string) => {
-              if (reader.remainingReads <= FINAL_EVIDENCE_READS) throw Error("Source read budget reached");
+              if (reader.remainingReads <= CHUNK_TRAVERSAL_RESERVE) throw Error("Source read budget reached");
               const row = await reader.read<T>(scope, key);
               if (reader.exhausted) throw Error("Source read interrupted");
               return row;

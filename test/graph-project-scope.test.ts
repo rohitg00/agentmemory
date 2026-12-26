@@ -146,7 +146,7 @@ it("R1 includes reinforced edges in incremental mesh deltas and applies them by 
   await persistGraphRecords(kv, [node("p"), node("p", "m")], [edge("p")]);
   await persistGraphRecords(kv, [], [{ ...edge("p"), sourceObservationIds: ["new"], updatedAt: "2026-03-01" }], { mode: "lww" });
   const delta = await meshGraphDelta(kv, Date.parse("2026-02-01"), true, true);
-  expect(delta.graphEdges[0]?.sourceObservationIds).toEqual(["new"]);
+  expect(delta.graphEdges[0]?.sourceObservationIds).toEqual(["p", "new"]);
 });
 
 it("R1 emits changes only from the current project generation", async () => {

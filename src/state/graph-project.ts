@@ -17,7 +17,7 @@ export function projectKey(project?: string): string {
 
 // Reuse the existing generation view for every physical key, including
 // posting roots, graph journals and the snapshot. No fallback to legacy rows.
-export async function projectGraph(state: StateKV, project?: string): Promise<StateKV> {
+export async function pinProjectGraph(state: StateKV, project?: string): Promise<StateKV> {
   if (!projectScoped()) return pinGraphState(state);
   const prefix = projectKey(project);
   const current = await getGraphGeneration(state);
@@ -25,9 +25,17 @@ export async function projectGraph(state: StateKV, project?: string): Promise<St
     if (!current.startsWith("project-" + digest(prefix) + "-")) throw Error("Mixed graph projects");
     return state;
   }
-  const partition = pinGraphStateGeneration(state, "project-" + digest(prefix) + "-" + (current ?? "legacy"));
+  return pinGraphStateGeneration(state, "project-" + digest(prefix) + "-" + (current ?? "legacy"));
+}
+
+export async function recoverProjectGraph(partition: StateKV): Promise<void> {
   const status = await getGraphIndexStatus(partition);
   if (status?.pending || status?.batchPending) await recoverGraphIndex(partition, { allowSnapshotRecovery: true });
+}
+
+export async function projectGraph(state: StateKV, project?: string): Promise<StateKV> {
+  const partition = await pinProjectGraph(state, project);
+  if (projectScoped() && partition !== state) await recoverProjectGraph(partition);
   return partition;
 }
 
@@ -144,31 +152,50 @@ export async function meshGraphDelta(state: StateKV, since: number, nodes: boole
   const kv = await pinGraphState(state);
   const endpoints = new Set<string>();
   const scoped = projectScoped();
-  const graphEdges = edges ? await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
-    rows => {
+  let graphEdges: GraphEdge[] = [];
+  // Recollect from the pinned generation if source-page recovery changed a link.
+  // A newly referenced successor may not even exist in the original collection.
+  const refreshed = new Set<string>();
+  for (let attempt = 0; edges; attempt++) {
+    const links = new Map<string, string | undefined>();
+    const dependencies = new Set<string>();
+    graphEdges = await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges, rows => {
       const selected = rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since ||
-        Date.parse(edge.closedAt ?? "") > since ||
-        Date.parse(edge.evidenceUpdatedAt ?? "") > since);
-      if (!selected.some(edge => edge.supersededBy)) return selected;
-      // A restored successor may predate the checkpoint. Follow the chain
-      // within this partition, visiting each edge at most once even on cycles.
-      const byKey = new Map(rows.map(edge => [archiveGraphKey(edge), edge]));
+        Date.parse(edge.closedAt ?? "") > since || Date.parse(edge.evidenceUpdatedAt ?? "") > since ||
+        (refreshed.size > 0 && refreshed.has(archiveGraphKey(edge))));
+      const byKey = selected.some(edge => edge.supersededBy)
+        ? new Map(rows.map(edge => [archiveGraphKey(edge), edge])) : undefined;
       const seen = new Set(selected.map(archiveGraphKey));
       for (const edge of selected) {
+        if (edge.sourceRef) links.set(archiveGraphKey(edge), edge.supersededBy);
         if (!edge.supersededBy) continue;
         const key = archiveGraphKey({ ...edge, id: edge.supersededBy });
-        const successor = byKey.get(key);
-        if (successor && !seen.has(key)) {
+        const successor = byKey?.get(key);
+        if (!successor) continue;
+        dependencies.add(key);
+        if (!seen.has(key)) {
           seen.add(key);
           selected.push(successor);
-          if (nodes && !scoped) {
-            endpoints.add(successor.sourceNodeId);
-            endpoints.add(successor.targetNodeId);
-          }
         }
       }
       return selected;
-    })) : [];
+    }));
+    let changed = false;
+    for (const edge of graphEdges) {
+      const key = archiveGraphKey(edge);
+      if (links.has(key) && links.get(key) !== edge.supersededBy) {
+        refreshed.add(key);
+        changed = true;
+      }
+      if (nodes && !scoped && dependencies.has(key)) {
+        endpoints.add(edge.sourceNodeId);
+        endpoints.add(edge.targetNodeId);
+      }
+    }
+    if (!changed) break;
+    if (attempt >= 2) throw Error("Graph successors changed during mesh export. Retry the transfer.");
+    endpoints.clear();
+  }
   if (scoped && nodes) {
     for (const edge of graphEdges) {
       if ("globalGraph" in edge && edge.globalGraph) continue;

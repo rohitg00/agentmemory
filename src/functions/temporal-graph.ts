@@ -1,5 +1,5 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
-import { allSources, expandSources } from "../state/graph-provenance.js";
+import { allSources, earlierEnd, expandSources } from "../state/graph-provenance.js";
 import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
 import { projectGraph, projectScoped, writeGraph } from "../state/graph-project.js";
@@ -282,7 +282,7 @@ export function registerTemporalGraphFunctions(
                 isLatest: false,
                 updatedAt: now,
                 closedAt: now,
-                tvalidEnd: existingEdge.tvalidEnd || now,
+                tvalidEnd: earlierEnd(existingEdge.validityBound, existingEdge.tvalidEnd) || now,
                 supersededBy: edge.id,
               };
               edge.version = (existingEdge.version || 1) + 1;
@@ -335,8 +335,9 @@ export function registerTemporalGraphFunctions(
             const validTime = new Date(e.tvalid).getTime();
             if (validTime > asOfTime) return false;
           }
-          if (e.tvalidEnd) {
-            const endTime = new Date(e.tvalidEnd).getTime();
+          const validTo = earlierEnd(e.validityBound, e.tvalidEnd);
+          if (validTo) {
+            const endTime = Date.parse(validTo);
             if (endTime < asOfTime) return false;
           }
           return true;
@@ -409,7 +410,7 @@ export function registerTemporalGraphFunctions(
             ? e.targetNodeId
             : e.sourceNodeId,
         validFrom: e.tvalid || e.createdAt,
-        validTo: e.tvalidEnd,
+        validTo: earlierEnd(e.validityBound, e.tvalidEnd),
         reasoning: e.context?.reasoning,
         sentiment: e.context?.sentiment,
         version: e.version || 1,
@@ -459,7 +460,7 @@ function buildTimeline(
   return sorted.map((e) => ({
     edge: e,
     validFrom: e.tvalid || e.createdAt,
-    validTo: e.tvalidEnd,
+    validTo: earlierEnd(e.validityBound, e.tvalidEnd),
     context: e.context,
   }));
 }

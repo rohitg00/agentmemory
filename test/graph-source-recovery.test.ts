@@ -553,3 +553,28 @@ it("F2 never reclaims a prior page if publishing the owner fails", async () => {
   await expect(persistGraphRecords(kv, [node(["next"])], [])).rejects.toThrow();
   expect(store.get(KV.graphSources)!.get([ref.address, ref.generation, 0].join(":"))).toMatchObject({ ids: ["old"] });
 });
+
+it("R18 CR3 expands the verified first owner before paging past a deep reverse posting", async () => {
+  const { kv } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  for (const id of ["obs_x", "obs_y"]) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
+  await persistGraphRecords(kv, [node(["obs_x"], "a"), node(["obs_y"], "b"), node([], "x"), node([], "y")], [{
+    id: "ab", type: "uses", weight: 1, sourceNodeId: "a", targetNodeId: "b", sourceObservationIds: ["obs_y"], createdAt: "2026-01-01",
+  }]);
+  await persistGraphRecords(kv, [], seq(127).map(id => ({
+    id, type: "uses" as const, weight: 1, createdAt: "2026-01-01",
+    sourceNodeId: "x", targetNodeId: "y", sourceObservationIds: [...seq(256), "obs_x"],
+  })));
+  const graph = new GraphRetrieval(kv, undefined, () => "s");
+  const hits: string[] = [];
+  let cursor: string | undefined;
+  for (let i = 0; i < 6; i++) {
+    const query = graph.createQuery();
+    hits.push(...(await query.expandFromChunks(["obs_x"], 1, 10, "all", cursor)).map(hit => hit.obsId));
+    cursor = query.diagnostics().sourceCursor;
+    if (!i) expect(cursor).toBeTruthy();
+    if (!cursor) break;
+  }
+  expect(cursor).toBeUndefined();
+  expect(hits).toContain("obs_y");
+}, 30000);

@@ -97,6 +97,15 @@ export async function expandSources<T extends Row>(kv: SourceReader, row: T, lim
   return { ...rest, sourceObservationIds: ids.slice(0, limit) } as T;
 }
 
+export function earlierEnd(a?: string, b?: string): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = Date.parse(a), tb = Date.parse(b);
+  if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? a : b;
+  if (Number.isFinite(ta) && ta !== tb) return ta < tb ? a : b;
+  return a < b ? a : b;
+}
+
 // A concurrent append can retire immutable blocks between collection and expansion.
 // Retry only a superseded pointer, using the caller's pinned partition and owner scope.
 export async function expandCollectedSources<T extends Row>(kv: StateKV, collected: T, scope: string): Promise<T> {

@@ -3,7 +3,7 @@ import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
-import { allSources, expandSources, journalLimit, protectedSources, planSources, validateFullSources } from "./graph-provenance.js";
+import { allSources, earlierEnd, expandSources, journalLimit, protectedSources, planSources, validateFullSources } from "./graph-provenance.js";
 import { hasProtectedPartition, projectKey, projectScoped, validateProject, writeGraph } from "./graph-project.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
@@ -25,15 +25,6 @@ const MAX_SNAPSHOT_EDGES = 2000;
 const membershipKey = (scope: string, key: string) => JSON.stringify([scope, key]);
 
 const validStamp = (s: unknown) => typeof s === "string" && Number.isFinite(Date.parse(s)) ? s : undefined;
-
-function earlierEnd(a?: string, b?: string): string | undefined {
-  if (!a) return b;
-  if (!b) return a;
-  const ta = Date.parse(a), tb = Date.parse(b);
-  if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? a : b;
-  if (Number.isFinite(ta) && ta !== tb) return ta < tb ? a : b;
-  return a < b ? a : b;
-}
 
 function validityBound(edge?: GraphEdge | null) {
   const bound = validStamp(edge?.validityBound);
@@ -298,8 +289,9 @@ export async function persistGraphRecords(
           const bound = earlierEnd(oldBound, incomingBound);
           const tighterBound = item.edge && !!old && bound !== oldBound;
           const closingLww = mode === "lww" && !!old && (newerClosure || tighterBound);
-          const evidenceOnly = mode === "lww" && !!old && !!incoming.evidenceUpdatedAt
-            && (full || item.edge) && oldParsed >= inParsed;
+          // Independently reinforced edges can carry new sources without an evidence clock.
+          const evidenceOnly = mode === "lww" && !!old && oldParsed >= inParsed &&
+            ((full && item.edge) || (!!incoming.evidenceUpdatedAt && (full || item.edge)));
           if ((mode === "skip" && old) || (mode === "lww" && old && !evidenceOnly && !closingLww && oldParsed >= inParsed)) {
             result[`${count}Skipped`] += 1;
             continue;
@@ -315,7 +307,7 @@ export async function persistGraphRecords(
             applyClosure(row as GraphEdge, incoming as GraphEdge, bound);
           }
           let previousIds: string[] | undefined;
-          if (old && (mode === "merge" || evidenceOnly || closingLww || priorClosed || (mode === "lww" && full)) && (full || item.edge)) {
+          if (old && (mode === "merge" || mode === "lww") && (full || item.edge)) {
             const priorRow = await expandSources(target, old);
             previousIds = priorRow.sourceObservationIds ?? [];
             const expanded = await expandSources(target, incoming);
@@ -339,7 +331,7 @@ export async function persistGraphRecords(
             // superseding the receiving peer's newer metadata.
             const added = full ? ids.length > previous.size : row.sourceObservationIds.some(id => !previous.has(id));
             if (evidenceOnly && !closingLww && !added) { result[`${count}Skipped`]++; continue; }
-            const updatedAt = inParsed > oldParsed ? timestamp
+            const updatedAt = mode === "lww" ? base.updatedAt : inParsed > oldParsed ? timestamp
               : oldParsed > inParsed ? oldTs : incoming.updatedAt ?? old.updatedAt;
             // Publish a newly observed closure without inventing a metadata revision.
             const evidenceUpdatedAt = added || newerClosure || tighterBound ? new Date().toISOString() : old.evidenceUpdatedAt;
@@ -351,7 +343,7 @@ export async function persistGraphRecords(
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
             else delete row.evidenceUpdatedAt;
           }
-          // Also preserve a tighter prior limit on the bounded LWW replacement path.
+          // Keep the original open metadata separate from the tightest known bound.
           if (item.edge && !priorClosed && !incomingClosed) {
             const open = row as GraphEdge;
             const retained = bound !== validStamp(open.tvalidEnd) ? bound : undefined;

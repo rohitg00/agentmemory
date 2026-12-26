@@ -682,3 +682,58 @@ it.each(["deferred", "completed", "empty", "recovery"])("R5-2 keeps the successo
   expect(await kv.get(KV.graphControl, key)).toEqual(successor);
   if (scenario === "deferred" || scenario === "recovery") expect(result).toMatchObject({ graphDeferred: true, progressSaved: false });
 });
+
+it("R18 CR1 defers partition lookup faults against the pinned project generation", async () => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv, call, intercept } = fixture();
+  await kv.set(KV.memories, "m", { id: "m", project: "p", sourceObservationIds: ["x"] });
+  await persistGraphRecords(kv, [{ ...node("p"), sourceObservationIds: ["x"] }], []);
+  intercept(async (fn, p) => {
+    if (fn === "state::get" && p.scope.startsWith(KV.graphRetrievalControl + ":generation:project-")) throw Error("offline");
+  });
+  expect(await call("mem::cascade-update", { supersededMemoryId: "m" }))
+    .toMatchObject({ graphDeferred: true, progressSaved: true, retryable: true });
+  const key = (await kv.listKeys(KV.graphControl)).find(k => k.startsWith("cascade:"))!;
+  expect(await kv.get(KV.graphControl, key)).toMatchObject({ generation: expect.stringMatching(/^project-/) });
+  intercept();
+  expect(await call("mem::cascade-update", { supersededMemoryId: "m", replay: true }))
+    .toMatchObject({ flagged: { nodes: 1 } });
+});
+
+it.each(["write", "delete"])("R18 CR2 stale cascade cannot %s over a replacement checkpoint", async action => {
+  const { kv, call, intercept } = fixture();
+  const old = { id: "m", version: 1, isLatest: false, sourceObservationIds: action === "write" ? ["x"] : [] };
+  await kv.set(KV.memories, "m", old);
+  const replacement = { ...old, version: 2 };
+  const { cascadeRevision } = await import("../src/state/memory-utils.js");
+  const progress = { schema: 1, expectedRevision: cascadeRevision(replacement), offset: 7, generation: null };
+  let key = "";
+  intercept(async (fn, p) => {
+    if (!key && fn === "state::get" && p.scope === KV.graphControl && p.key.startsWith("cascade:")) {
+      key = p.key;
+      await kv.set(KV.memories, "m", replacement);
+      await kv.set(KV.graphControl, key, progress);
+    }
+  });
+  await call("mem::cascade-update", { supersededMemoryId: "m" });
+  expect(key).toBeTruthy();
+  expect(await kv.get(KV.graphControl, key)).toEqual(progress);
+});
+
+it("R18 D3 projects the earlier UTC end for traversal, as-of and differential queries", async () => {
+  const { kv } = fixture();
+  const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+  const { createGraphIndexReader } = await import("../src/state/graph-retrieval-index.js");
+  const handlers = new Map<string, (data: unknown) => Promise<unknown>>();
+  registerTemporalGraphFunctions({ registerFunction: (id: string, fn: (data: unknown) => Promise<unknown>) => handlers.set(id, fn) } as never, kv, {} as never);
+  await initializeGraphIndex(kv, { status: "ready" });
+  const end = "2026-03-11T01:00:00+09:00";
+  const row: GraphEdge = { id: "ab", type: "uses", weight: 1, sourceNodeId: "same", targetNodeId: "b",
+    sourceObservationIds: [], createdAt: "2026-01-01", tvalidEnd: end };
+  await persistGraphRecords(kv, [node(), { ...node(), id: "b", name: "other" }], [row]);
+  await persistGraphRecords(kv, [], [{ ...row, updatedAt: "2026-03-02", tvalidEnd: "2026-03-10T22:00:00Z" }], { mode: "lww" });
+  expect.soft(await (await createGraphIndexReader(kv))!.getEdge("ab")).toMatchObject({ tvalidEnd: end });
+  const data = { entityName: "original" };
+  expect.soft(await handlers.get("mem::temporal-query")!({ ...data, asOf: "2026-03-10T17:00:00Z" })).toMatchObject({ currentEdges: [] });
+  expect(await handlers.get("mem::differential-state")!(data)).toMatchObject({ changes: [{ validTo: end }] });
+});

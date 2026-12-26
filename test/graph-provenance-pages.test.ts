@@ -728,3 +728,56 @@ it("R5-3 archives even an already indexed unchanged edge", async () => {
   await persistGraphRecords(kv, [], [row], { archiveEdges: ["e"] });
   expect(await kv.get(KV.graphEdgeHistory, "e")).toEqual(await kv.get(KV.graphEdges, "e"));
 });
+
+it.each([2, 32])("R18 D1 unions newer bounded open evidence with %i local sources", async size => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [], [{ ...live, sourceObservationIds: ids(size) }]);
+  const update = { ...live, updatedAt: "2026-03-02", sourceObservationIds: [ids(size)[0], "fresh"] };
+  const receive = () => persistGraphRecords(kv, [], [update], { mode: "lww" });
+  await receive();
+  expect((await kv.get<GraphEdge>(KV.graphEdges, live.id))!.sourceObservationIds)
+    .toEqual([...ids(size).slice(1), ...update.sourceObservationIds].slice(-32));
+  expect(await receive()).toMatchObject({ edgesSkipped: 1 });
+});
+
+it.each(["2026-03-01", "2026-02-28"])("R18 D2 unions unstamped peer evidence at %s once", async updatedAt => {
+  all();
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [], [{ ...live, sourceObservationIds: ["local"] }]);
+  const receive = () => persistGraphRecords(kv, [], [{
+    ...live, weight: 7, updatedAt, sourceObservationIds: ["peer"],
+  }], { mode: "lww" });
+  await receive();
+  const saved = (await kv.get<GraphEdge>(KV.graphEdges, live.id))!;
+  expect(await expandSources(kv, saved)).toMatchObject({
+    sourceObservationIds: ["local", "peer"], weight: live.weight, updatedAt: live.updatedAt,
+    evidenceUpdatedAt: expect.any(String),
+  });
+  expect(await receive()).toMatchObject({ edgesSkipped: 1 });
+  expect(await kv.get(KV.graphEdges, live.id)).toEqual(saved);
+});
+
+it.each(["global", "project"])("R18 CR4 reloads a successor chain and its endpoints after %s reclamation", async scope => {
+  all();
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", scope);
+  const { kv, intercept } = createGraphIndexState();
+  const project = "alpha";
+  const first = { ...live, project, updatedAt: "2026-03-04", sourceObservationIds: ["old"] };
+  await persistGraphRecords(kv, ["n", "m", "x", "y"].map(id => ({ ...node(0, id), project })), [first]);
+  let replaced = false;
+  intercept(async (fn, p) => {
+    if (!replaced && fn === "state::get" && p.scope.startsWith(KV.graphSources)) {
+      replaced = true;
+      await persistGraphRecords(kv, [], [
+        { ...first, isLatest: false, closedAt: "2026-03-05", supersededBy: "e2", sourceObservationIds: ["fresh"] },
+        { ...successor, project, targetNodeId: "x", isLatest: false, supersededBy: "e3" },
+        { ...successor, project, id: "e3", targetNodeId: "y", updatedAt: "2026-03-06" },
+      ]);
+    }
+  });
+  const delta = await meshGraphDelta(kv, since, true, true);
+  expect(replaced).toBe(true);
+  expect(delta.graphEdges.map(e => e.id).sort()).toEqual(["e1", "e2", "e3"]);
+  expect(delta.graphNodes.map(n => n.id)).toEqual(expect.arrayContaining(["n", "x", "y"]));
+});
