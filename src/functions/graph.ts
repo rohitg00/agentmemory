@@ -1,6 +1,6 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
-import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
+import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -15,6 +15,7 @@ import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
 import { answerBlocks, answerText, blankComments } from "../prompts/xml.js";
 import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
@@ -649,11 +650,47 @@ export interface GraphCompactOptions {
 
 export const COMPACT_SCOPES: readonly GraphCompactScope[] = ["nodes", "edges", "history", "snapshot"];
 
+class PreviewConflict extends Error {
+  constructor(readonly code: "pending-import" | "graph-changed") {
+    super(code === "pending-import"
+      ? "Graph import pending. Complete recovery before previewing compaction."
+      : "Graph changed during preview. Retry compaction preview.");
+  }
+}
+
 export async function compactGraphProvenance(
   kv: StateKV,
   opts: GraphCompactOptions = {},
 ): Promise<GraphCompactResult> {
+  if (opts.dryRun !== undefined && typeof opts.dryRun !== "boolean") {
+    throw new Error("dryRun must be a boolean");
+  }
   kv = await pinGraphState(kv);
+  if (!opts.dryRun) return scanProvenance(kv, opts);
+
+  // Ordinary reads can apply an unfinished import. Keep recovery off for the entire preview.
+  return withoutGraphRecovery(async () => {
+    // Lock only the consistency checks and individual reads. Holding the
+    // writer lock for the full scan would block capture on large stores.
+    const stamp = () => withKeyedLock("graph:persist", async () => {
+      const snapshot = await readSnapshotStrict(kv);
+      if (snapshot?.pendingMutation) throw new PreviewConflict("pending-import");
+      const index = await getGraphIndexStatus(kv);
+      const current = await kv.get<string>(KV.graphControl, "generation");
+      if ((current ?? null) !== await getGraphGeneration(kv) || index?.pending || index?.batchPending) {
+        throw new PreviewConflict("graph-changed");
+      }
+      return JSON.stringify([index?.buildId, index?.revision, index?.status, snapshot?.updatedAt,
+        snapshot?.resetAt, snapshot?.dirty, snapshot?.stats]);
+    });
+    const before = await stamp();
+    const preview = await scanProvenance(kv, opts);
+    if (before !== await stamp()) throw new PreviewConflict("graph-changed");
+    return preview;
+  });
+}
+
+async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<GraphCompactResult> {
   const { scope } = opts;
   if (scope !== undefined && !COMPACT_SCOPES.includes(scope)) {
     throw new Error(`unknown compact scope: ${String(scope)}`);
@@ -710,7 +747,7 @@ export async function compactGraphProvenance(
 
   const trimSnapshot = () =>
     withKeyedLock("graph:persist", async () => {
-      const snap = await readSnapshot(kv);
+      const snap = dryRun ? await readSnapshotStrict(kv) : await readSnapshot(kv);
       if (!snap) return;
       const trimList = <R extends { sourceObservationIds: string[] }>(list: R[]) =>
         list.map((r) => {
@@ -1182,8 +1219,10 @@ export function registerGraphFunction(
     try {
       const result = await compactGraphProvenance(kv, data ?? {});
       const tookMs = Date.now() - started;
-      logger.info("Graph provenance compacted", { ...result, tookMs });
-      if (result.idsRemoved > 0) {
+      const dryRun = data?.dryRun === true;
+      logger.info(dryRun ? "Graph provenance compaction previewed" : "Graph provenance compacted", { ...result, tookMs });
+      // A preview changes nothing, so it must not leave an audit entry saying it did.
+      if (result.idsRemoved > 0 && !dryRun) {
         await safeAudit(kv, "graph_compact", "mem::graph-compact", [], {
           scope: data?.scope ?? "all",
           offset: data?.offset,
@@ -1195,9 +1234,12 @@ export function registerGraphFunction(
           snapshotTrimmed: result.snapshotTrimmed,
         });
       }
-      return { success: true, ...result, tookMs };
+      return { success: true, ...result, tookMs, ...(dryRun ? { dryRun: true } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (err instanceof PreviewConflict) {
+        return { success: false, code: err.code, error: msg };
+      }
       logger.error("Graph provenance compaction failed", { error: msg });
       return { success: false, error: msg };
     }
