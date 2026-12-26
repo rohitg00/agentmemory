@@ -1090,14 +1090,22 @@ export function registerGraphFunction(
             const nodeCount = (await kv.listKeys(KV.graphNodes).catch(() => [])).length;
             if (nodeCount > REBUILD_SAFE_NODE_CEILING) return { tooLargeNodeCount: nodeCount };
           }
+          // Read each 200-row page in four round trips. The two scopes
+          // together issue at most 100 concurrent gets during a rebuild.
+          const controller = new AbortController();
+          const reads = { concurrency: 50, signal: controller.signal };
           const [nodes, edges] = await withTimeout(
             Promise.all([
-              collectAll<GraphNode>(kv, KV.graphNodes),
-              collectAll<GraphEdge>(kv, KV.graphEdges),
+              collectAll<GraphNode>(kv, KV.graphNodes, reads),
+              collectAll<GraphEdge>(kv, KV.graphEdges, reads),
             ]),
             LIVE_ENUMERATION_BUDGET_MS,
             "graph-snapshot-rebuild enumeration",
-          );
+          ).catch((err: unknown) => {
+            // Stop both scans before unlocking, even if a batch is still in flight.
+            controller.abort();
+            throw err;
+          });
 
           if (nodes.length > REBUILD_SAFE_NODE_CEILING) {
             return { tooLargeNodeCount: nodes.length };

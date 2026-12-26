@@ -116,10 +116,14 @@ export function orderLikeInsertion<T>(values: T[]): T[] {
     .map((entry) => entry.value)
 }
 
-export async function collectAll<T = unknown>(kv: StateKV, scope: string): Promise<T[]> {
+export async function collectAll<T = unknown>(
+  kv: StateKV,
+  scope: string,
+  opts?: { concurrency?: number; signal?: AbortSignal },
+): Promise<T[]> {
   if (typeof kv.iterate !== 'function') return kv.list<T>(scope)
   const out: T[] = []
-  for await (const page of kv.iterate<T>(scope)) out.push(...page)
+  for await (const page of kv.iterate<T>(scope, opts)) out.push(...page)
   if (kv.backend === 'redis') return orderLikeInsertion(out)
   return out
 }
@@ -344,9 +348,11 @@ export class StateKV {
     scope: string,
     keys: string[],
     concurrency: number,
+    signal?: AbortSignal,
   ): Promise<Array<T | null>> {
     const out: Array<T | null> = new Array(keys.length).fill(null)
     for (let start = 0; start < keys.length; start += concurrency) {
+      signal?.throwIfAborted()
       const slice = keys.slice(start, start + concurrency)
       const values = await Promise.all(slice.map(key => this.rawGet<T>(scope, key)))
       for (let i = 0; i < slice.length; i++) out[start + i] = values[i] ?? null
@@ -356,15 +362,16 @@ export class StateKV {
 
   async *iterate<T = unknown>(
     scope: string,
-    opts: { pageSize?: number; concurrency?: number } = {},
+    opts: { pageSize?: number; concurrency?: number; signal?: AbortSignal } = {},
   ): AsyncGenerator<T[]> {
     const concurrency = Math.min(64, Math.max(1, Math.floor(opts.concurrency ?? 16)))
     const pageSize = Math.min(1000, Math.max(1, Math.floor(opts.pageSize ?? 200)))
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
+    opts.signal?.throwIfAborted()
     const keys = await this.rawListKeys(scope)
     for (let start = 0; start < keys.length; start += pageSize) {
-      const values = await this.rawGetMany<T>(scope, keys.slice(start, start + pageSize), concurrency)
+      const values = await this.rawGetMany<T>(scope, keys.slice(start, start + pageSize), concurrency, opts.signal)
       let page = values.filter((value): value is T => value !== null && value !== undefined)
       if (this.backend === 'redis') page = orderLikeInsertion(page)
       if (page.length) yield page
