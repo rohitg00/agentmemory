@@ -3,12 +3,13 @@ import type { GraphEdge, GraphNode, GraphSnapshot, GraphRetrievalIndexControl, G
 import type { StateKV } from "./kv.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { ensureGraphConsistency, noteGraphSnapshotWrite, withoutGraphRecovery } from "./graph-consistency.js";
-import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
+import { isKeyedLockHeld, waitForKeyedLocks, withKeyedLock } from "./keyed-mutex.js";
 import { KV } from "./schema.js";
 
 export const GRAPH_INDEX_MAX_ID_BYTES = 1024;
 export const GRAPH_INDEX_MAX_RECORD_BYTES = 32 * 1024;
 const MAX_CONTROL_BYTES = 8 * 1024;
+const LIVE_WRITE_WAIT_MS = 300;
 const MAX_PROJECTION_BYTES = 16 * 1024;
 const MAX_JOURNAL_BYTES = 8 * 1024 * 1024;
 const MAX_POSTINGS = 192;
@@ -43,8 +44,9 @@ const validId = (value: unknown): value is string => typeof value === "string" &
 const finiteCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const boundedOption = (value: number | undefined, fallback: number, max: number) => Number.isFinite(value) ? Math.min(max, Math.max(1, Math.floor(value!))) : fallback;
 const graphLock = <T>(fn: () => Promise<T>) => isKeyedLockHeld("graph:persist") ? fn() : withKeyedLock("graph:persist", fn);
+const retrievalLockKey = async (state: StateKV) => `graph:retrieval:${await getGraphGeneration(state) ?? "legacy"}`;
 async function lock<T>(state: StateKV, fn: () => Promise<T>): Promise<T> {
-  const key = `graph:retrieval:${await getGraphGeneration(state) ?? "legacy"}`;
+  const key = await retrievalLockKey(state);
   return isKeyedLockHeld(key) ? fn() : withKeyedLock(key, fn);
 }
 const WAIT_FOR_BATCH = Symbol("graph index batch");
@@ -98,6 +100,19 @@ export async function getGraphIndexStatus(state: StateKV): Promise<GraphRetrieva
   const value = await state.get<GraphRetrievalIndexControl>(KV.graphRetrievalControl, CONTROL_KEY);
   if (value !== null && value !== undefined) validateControl(value);
   return value ?? null;
+}
+
+// A ready index also journals live writes. Wait for the whole extraction (or
+// a direct record write), then trust only the persisted control, even on failure.
+export async function getGraphIndexReadStatus(state: StateKV, signal?: AbortSignal) {
+  const control = await getGraphIndexStatus(state);
+  if (control?.status !== "ready" || (!control.pending && !control.batchPending)) {
+    return { control, retryBytes: 0, busy: false };
+  }
+  const settled = await waitForKeyedLocks(["graph:persist", await retrievalLockKey(state)], LIVE_WRITE_WAIT_MS, signal);
+  if (!settled || signal?.aborted) return { control, retryBytes: 0, busy: true };
+  const current = await getGraphIndexStatus(state);
+  return { control: current, retryBytes: bytes(control), busy: false };
 }
 
 export async function initializeGraphIndex(state: StateKV, options: { status: "building" | "ready"; buildId?: string }): Promise<GraphRetrievalIndexControl> {
@@ -553,9 +568,10 @@ export class GraphIndexReader {
   private readonly maxReads: number;
   private readonly maxBytes: number;
   private readonly maxConcurrent: number;
-  constructor(private state: StateKV, private generation: string | null, status: GraphRetrievalIndexControl, private options: GraphIndexReaderOptions) {
+  constructor(private state: StateKV, private generation: string | null, status: GraphRetrievalIndexControl, private options: GraphIndexReaderOptions, retryBytes = 0) {
     this.status = status;
-    this.readBytes = bytes(status);
+    if (retryBytes) this.reads++;
+    this.readBytes = bytes(status) + retryBytes;
     this.maxReads = boundedOption(options.maxReads, 512, 4096);
     this.maxBytes = boundedOption(options.maxBytes, 2 * 1024 * 1024, 16 * 1024 * 1024);
     this.maxConcurrent = boundedOption(options.maxConcurrent, 4, 8);
@@ -652,7 +668,8 @@ export class GraphIndexReader {
 
 export async function createGraphIndexReader(state: StateKV, options: GraphIndexReaderOptions = {}): Promise<GraphIndexReader | null> {
   if (options.signal?.aborted) return null;
-  const kv = await pinGraphState(state), generation = await getGraphGeneration(kv), status = await getGraphIndexStatus(kv);
-  if (!status || status.status !== "ready" || status.pending || status.batchPending) return null;
-  return new GraphIndexReader(kv, generation, status, options);
+  const kv = await pinGraphState(state), generation = await getGraphGeneration(kv);
+  const { control: status, retryBytes } = await getGraphIndexReadStatus(kv, options.signal);
+  if (options.signal?.aborted || !status || status.status !== "ready" || status.pending || status.batchPending) return null;
+  return new GraphIndexReader(kv, generation, status, options, retryBytes);
 }

@@ -23,6 +23,25 @@ export function afterKeyedLock(key: string, fn: () => Promise<void>, taskKey?: s
 
 const locks = new Map<string, Promise<void>>();
 
+// Observe the current queue tails without joining them. A timed-out reader must
+// never leave work queued behind a stalled writer.
+export async function waitForKeyedLocks(keys: string[], timeoutMs: number, signal?: AbortSignal): Promise<boolean> {
+  const pending = keys.map(key => locks.get(key)).filter(lock => lock !== undefined);
+  if (!pending.length) return true;
+  if (signal?.aborted || keys.some(isKeyedLockHeld)) return false;
+  return new Promise<boolean>(resolve => {
+    const finish = (settled: boolean) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", cancel);
+      resolve(settled);
+    };
+    const cancel = () => finish(false);
+    const timer = setTimeout(cancel, timeoutMs);
+    signal?.addEventListener("abort", cancel, { once: true });
+    void Promise.all(pending).then(() => finish(true));
+  });
+}
+
 export function withKeyedLock<T>(
   key: string,
   fn: () => Promise<T>,

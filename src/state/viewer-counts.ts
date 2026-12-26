@@ -1,7 +1,7 @@
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { getGraphGeneration, pinGraphStateGeneration } from "./graph-generation.js";
-import { getGraphIndexStatus } from "./graph-retrieval-index.js";
+import { getGraphIndexReadStatus } from "./graph-retrieval-index.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import type {
   GraphSnapshot,
@@ -63,7 +63,7 @@ export async function readViewerGraphMetadata(kv: StateKV): Promise<{
 }> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const generation = await getGraphGeneration(kv);
-    const control = await getGraphIndexStatus(pinGraphStateGeneration(kv, generation));
+    const { control } = await getGraphIndexReadStatus(pinGraphStateGeneration(kv, generation));
     if (generation !== await getGraphGeneration(kv)) continue;
     const ready = control?.status === "ready" && !control.pending && !control.batchPending;
     return {

@@ -16,6 +16,7 @@ import {
   GraphIndexError,
   type GraphIndexBuild,
   finishGraphIndexBuild,
+  getGraphIndexReadStatus,
   getGraphIndexStatus,
   initializeGraphIndex,
   reconcileGraphIndexRecord,
@@ -192,17 +193,20 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
   try {
     const state = await pinGraphState(kv);
     const generation = await getGraphGeneration(state);
-    const [control, stored] = await Promise.all([
-      getGraphIndexStatus(state), state.get<unknown>(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY),
+    const [{ control, busy }, stored] = await Promise.all([
+      getGraphIndexReadStatus(state), state.get<unknown>(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY),
     ]);
     const job = readJob(stored);
     if ((await kv.get(KV.graphControl, "generation") ?? null) !== generation) {
       return { state: "unavailable", ready: false, coverage: "unknown", action: "Graph generation changed. Read status again." };
     }
     const matching = job?.generation === generation && job?.buildId === control?.buildId ? job : null;
+    if (busy && control?.status === "ready" && (!matching || (matching.state === "ready" && !matching.error))) {
+      return { state: "unavailable", ready: false, coverage: "unknown", action: "Graph write in progress. Check graph-index status again." };
+    }
     const blocked = control?.status === "paused" || control?.batchPending || matching?.state === "paused" || Boolean(matching?.error);
     const active = !blocked && (matching?.state === "discovering" || matching?.state === "building");
-    const ready = control?.status === "ready" && !control.pending && !blocked;
+    const ready = control?.status === "ready" && !control.pending && !blocked && (!matching || matching.state === "ready");
     const result: GraphIndexMigrationStatus = {
       state: ready ? "ready" : blocked || (control?.pending && !active) ? "paused" : matching?.state ?? "needs-migration",
       ready,

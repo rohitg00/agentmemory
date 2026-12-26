@@ -1,13 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StateKV } from "../src/state/kv.js";
+import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
+import { persistGraphRecords } from "../src/state/graph-ingestion.js";
+import { readViewerGraphMetadata } from "../src/state/viewer-counts.js";
+import { registerApiTriggers } from "../src/triggers/api.js";
+import { mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { resetGraphGeneration } from "../src/state/graph-generation.js";
 import {
   GRAPH_INDEX_MANIFEST_MAX_BYTES, GRAPH_INDEX_MANIFEST_MAX_IDS, GRAPH_INDEX_MIGRATION_KEY,
-  GraphIndexMigrationController, getGraphIndexMigrationStatus, graphIndexManifestKey,
+  GraphIndexMigrationController, getGraphIndexMigrationStatus, graphIndexManifestKey, registerGraphIndexMigrationFunctions,
   type GraphIndexManifestPage, type GraphIndexMigration,
 } from "../src/state/graph-index-migration.js";
 import { createGraphIndexReader, getGraphIndexStatus, initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
@@ -64,6 +69,114 @@ function setup() {
   const kv = new StateKV(sdk as never);
   return { kv, rows, calls, sdk, controller: new GraphIndexMigrationController(kv), intercept: (f?: typeof intercept) => { intercept = f; } };
 }
+
+function readGraphApi(kv: StateKV) {
+  const sdk = mockSdk();
+  registerGraphFunction(sdk as never, kv, { name: "noop" } as never);
+  registerGraphIndexMigrationFunctions(sdk as never, kv);
+  registerApiTriggers(sdk as never, kv);
+  return Promise.all([
+    sdk.trigger("api::graph-index-status", { method: "GET", headers: {} }),
+    sdk.trigger("api::graph-stats", { method: "GET", headers: {} }),
+    sdk.trigger("api::graph-query", { method: "POST", headers: {}, body: { overview: true } }),
+    readViewerGraphMetadata(kv),
+  ]);
+}
+
+describe("graph reads during live writes", () => {
+  it.each(["pending", "batchPending"])("reads a committed revision when a migrated index has a live %s journal", async (flag) => {
+    const { kv, controller, intercept } = setup();
+    await controller.start({ allowLegacyScan: true });
+    await controller.waitForIdle();
+    const entered = deferred(), release = deferred();
+    intercept(async (fn, payload) => {
+      if (fn === "state::set" && (flag === "pending" ? payload.scope === KV.graphNodes : payload.scope === KV.graphSnapshot && payload.value.dirty)) {
+        entered.resolve();
+        await release.promise;
+      }
+    });
+    const persist = flag === "pending" ? persistGraphDelta : persistGraphRecords;
+    const write = persist(kv, [node("a"), node("b")], [
+      { id: "e", sourceNodeId: "a", targetNodeId: "b", type: "uses", weight: 1, sourceObservationIds: [], createdAt: now },
+    ]);
+    await entered.promise;
+    try {
+      expect(await getGraphIndexStatus(kv)).toHaveProperty(flag);
+      const responses = readGraphApi(kv);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      release.resolve();
+      const [index, stats, query, viewer] = await responses;
+      expect.soft(index).toMatchObject({ status_code: 200, body: { state: "ready", ready: true, coverage: "complete" } });
+      expect.soft(index).not.toHaveProperty("body.action");
+      expect.soft(stats).toMatchObject({ status_code: 200, body: { available: true, totalNodes: 2, totalEdges: 1 } });
+      expect.soft(query).toMatchObject({ status_code: 200, body: {
+        nodes: expect.arrayContaining([expect.objectContaining({ id: "a" }), expect.objectContaining({ id: "b" })]),
+        edges: [{ id: "e" }],
+      } });
+      expect.soft(viewer).toMatchObject({ graphIndex: { status: "ready" }, stats: { totalNodes: 2, totalEdges: 1 } });
+      expect(query).not.toHaveProperty("body.warning");
+    } finally {
+      release.resolve();
+      await write;
+    }
+  });
+
+  it("bounds a stalled direct write, respects cancellation and charges the retry to the reader", async () => {
+    const { kv, controller, intercept } = setup();
+    await initializeGraphIndex(kv, { status: "ready" });
+    const entered = deferred(), release = deferred();
+    intercept(async (fn, payload) => {
+      if (fn === "state::set" && payload.scope === KV.graphNodes) {
+        entered.resolve();
+        await release.promise;
+      }
+    });
+    const write = kv.set(KV.graphNodes, "a", node("a"));
+    await entered.promise;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const abort = new AbortController();
+      const cancelled = createGraphIndexReader(kv, { signal: abort.signal });
+      const status = controller.status();
+      await vi.advanceTimersByTimeAsync(0);
+      abort.abort();
+      expect(await cancelled).toBeNull();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await status).toMatchObject({ state: "unavailable", ready: false, action: expect.stringContaining("write in progress") });
+      expect(await getGraphIndexStatus(kv)).toHaveProperty("pending");
+      const reading = createGraphIndexReader(kv, { maxReads: 6 });
+      await vi.advanceTimersByTimeAsync(0);
+      release.resolve();
+      const reader = (await reading)!;
+      expect(reader.remainingReads).toBe(1);
+      expect(await reader.getNode("a")).toEqual(node("a"));
+      expect(await reader.finish()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      await write;
+    }
+  });
+
+  it.each(["needs-migration", "paused"])("keeps %s stores closed across all three reads", async (state) => {
+    const { kv, controller, rows, calls, intercept } = setup();
+    rows.set(KV.graphNodes, new Map([["old", node("old")]]));
+    if (state === "paused") {
+      intercept((fn, payload) => {
+        if (fn === "state::get" && payload.scope === KV.graphIndexManifest) throw new Error("interrupted");
+      });
+      await controller.start({ allowLegacyScan: true });
+      await controller.waitForIdle();
+      intercept();
+    }
+    calls.length = 0;
+    const [index, stats, query] = await readGraphApi(kv);
+    expect(index).toMatchObject({ body: { state, ready: false, action: expect.stringContaining(state === "paused" ? "resume" : "migrate --allow-legacy-scan") } });
+    expect(stats).toMatchObject({ body: { available: false, totalNodes: null, totalEdges: null } });
+    expect(query).toMatchObject({ body: { nodes: [], edges: [], warning: expect.stringContaining("unavailable") } });
+    expect(calls.every(call => call.fn === "state::get" && call.scope !== KV.graphSnapshot)).toBe(true);
+  });
+});
 
 describe("explicit graph index migration", () => {
   it("keeps legacy status and boot read-only without a snapshot or graph listing", async () => {
@@ -393,12 +506,18 @@ describe("explicit graph index migration", () => {
   });
 
   it("finishes an interrupted index write of a current index at startup so graph retrieval is available again", async () => {
-    const { controller, kv, rows, intercept } = setup();
+    const { controller, kv, rows, intercept, calls } = setup();
     const current = await legacyIndex(kv, rows, 5);
     let writes = 0;
     intercept((fn, payload) => { if (fn === "state::set" && payload.scope.startsWith(KV.graphRetrievalData) && ++writes === 3) throw new Error("crash"); });
     await expect(kv.set(KV.graphNodes, "late", node("late"))).rejects.toThrow("crash");
     intercept();
+    calls.length = 0;
+    const [index, stats, query] = await readGraphApi(kv);
+    expect(index).toMatchObject({ body: { state: "paused", ready: false } });
+    expect(stats).toMatchObject({ body: { available: false } });
+    expect(query).toMatchObject({ body: { nodes: [], warning: expect.stringContaining("unavailable") } });
+    expect(calls.every(call => call.fn === "state::get" && call.scope !== KV.graphSnapshot)).toBe(true);
     expect(await createGraphIndexReader(kv)).toBeNull();
     await controller.resumeOnBoot(); await controller.waitForIdle();
     expect(await getGraphIndexStatus(kv)).toMatchObject({ buildId: current.buildId, status: "ready", nodes: 4 });

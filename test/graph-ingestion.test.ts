@@ -302,12 +302,13 @@ describe("raw graph ingestion reconciliation", () => {
     const reading = call("mem::graph-stats").then((result) => { observed = result; });
     try {
       await new Promise<void>((done) => setImmediate(done));
-      expect(observed).toMatchObject({ available: false, totalNodes: null });
+      expect(observed).toBeUndefined();
     } finally {
       release.resolve();
       await Promise.all([failed, reading]);
       intercept();
     }
+    expect(observed).toMatchObject({ available: false, totalNodes: null });
     const recovered = await snapshot();
     expect(recovered.pendingMutation).toBeUndefined();
     expect(recovered.stats.totalNodes).toBe(2);
