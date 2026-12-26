@@ -91,17 +91,17 @@ it.each(["bounded", "all"])("R9 preserves receiver evidence and reinforcement on
   }
 });
 
-it.each(["bounded", "all"])("R9 keeps local validity against older backups and resolves equal ends on first delivery (%s)", async mode => {
+it.each(["bounded", "all"])("R9 keeps the earlier validity end against both older and newer backups (%s)", async mode => {
   vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
   for (const tvalidEnd of ["2026-04-01", "2026-02-01", undefined]) {
     const { kv } = createGraphIndexState();
     await persistGraphRecords(kv, [], [{ ...live, tvalidEnd }]);
     await persistGraphRecords(kv, [], [closure, successor]);
-    expect(await kv.get(KV.graphEdges, "e1")).toMatchObject({ tvalidEnd: tvalidEnd ?? closure.tvalidEnd });
+    const expectedEnd = tvalidEnd === "2026-02-01" ? tvalidEnd : closure.tvalidEnd;
+    expect(await kv.get(KV.graphEdges, "e1")).toMatchObject({ tvalidEnd: expectedEnd });
     const other = createGraphIndexState().kv;
     await persistGraphRecords(other, [], [{ ...live, tvalidEnd }]);
     const backup = [{ ...closure, updatedAt: "2026-03-09" }, successor];
-    const expectedEnd = tvalidEnd === "2026-02-01" ? tvalidEnd : closure.tvalidEnd;
     for (let attempt = 0; attempt < 2; attempt++) {
       await persistGraphRecords(other, [], backup);
       expect(await other.get(KV.graphEdges, "e1")).toMatchObject({ tvalidEnd: expectedEnd });
@@ -340,6 +340,84 @@ it.each(["bounded", "all"])("R13-4 exports a closure newer than the metadata che
   const delta = await meshGraphDelta(kv, Date.parse("2026-03-05"), true, true);
   expect(delta.graphEdges.map(row => row.id)).toEqual(["e1"]);
 });
+
+for (const strategy of ["merge", "lww"] as const) {
+  function peer() {
+    const { kv } = createGraphIndexState();
+    return {
+      kv,
+      put: (row: GraphEdge) => persistGraphRecords(kv, [], [row], { mode: strategy }),
+      read: async () => (await kv.get<GraphEdge>(KV.graphEdges, "e1"))!,
+    };
+  }
+
+  it.each(["bounded", "all"])(`R14-1 ignores legacy reinforcements in both orders via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    const legacy = { ...explicit, closedAt: undefined };
+    for (const order of [[legacy, reinforced], [reinforced, legacy]]) {
+      for (const tvalidEnd of [undefined, "2026-02-01"]) {
+        const p = peer();
+        await p.put({ ...live, updatedAt: reinforced.updatedAt, tvalidEnd });
+        for (const row of order) await p.put(row);
+        const winner = await p.read();
+        expect.soft(winner).toMatchObject({ supersededBy: "e3", tvalidEnd: tvalidEnd ?? legacy.tvalidEnd });
+        expect(winner.closedAt).toBeUndefined();
+        for (const row of order) await p.put(row);
+        expect.soft(await p.read()).toEqual(winner);
+        const remote = peer();
+        const archived = JSON.parse(JSON.stringify(winner));
+        await validateGraphImport(remote.kv, [], [archived], { mode: strategy });
+        await remote.put(archived);
+        await remote.put(reinforced);
+        expect((await remote.read()).supersededBy).toBe("e3");
+      }
+    }
+  });
+
+  it.each(["bounded", "all"])(`R14-2 compares bounds and tied validity ends in UTC via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    const early = "2026-03-10T09:00:00+09:00", late = "2026-03-10T01:00:00Z";
+    const closing = { ...explicit, tvalidEnd: late };
+    for (const row of [live, explicit]) {
+      const earlier = { ...row, tvalidEnd: early };
+      for (const order of [[earlier, closing], [closing, earlier]]) {
+        const p = peer();
+        for (const edge of order) await p.put(edge);
+        expect.soft((await p.read()).tvalidEnd).toBe(early);
+      }
+    }
+  });
+
+  it.each(["bounded", "all"])(`R14-3 retains and propagates tighter open bounds via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    const a = { ...closure, closedAt: "2026-03-02", tvalidEnd: "2026-03-25" };
+    const b = { ...explicit, closedAt: "2026-03-06", tvalidEnd: "2026-03-20" };
+    const imported = peer();
+    const bounded = { ...b, validityBound: "2026-03-10" };
+    await imported.put(bounded);
+    expect((await imported.read()).tvalidEnd).toBe(bounded.validityBound);
+    expect(bounded.tvalidEnd).toBe("2026-03-20");
+    for (const order of [[a, b], [b, a]]) {
+      const p = peer();
+      await p.put({ ...live, tvalidEnd: "2026-03-10" });
+      for (const row of order) await p.put(row);
+      const stored = await p.read();
+      expect.soft(stored).toMatchObject({
+        supersededBy: "e3", closedAt: b.closedAt, tvalidEnd: "2026-03-10", validityBound: "2026-03-10",
+      });
+      const receiver = peer();
+      await receiver.put({ ...b, updatedAt: "2026-03-15", weight: 4 });
+      await receiver.put(stored);
+      const tightened = await receiver.read();
+      expect.soft(tightened).toMatchObject({ validityBound: "2026-03-10", tvalidEnd: "2026-03-10", weight: 4 });
+      expect.soft(tightened.evidenceUpdatedAt).toBeTruthy();
+      await receiver.put(stored);
+      expect(await receiver.read()).toEqual(tightened);
+      const bad = { ...stored, validityBound: "not-a-date" };
+      await expect(validateGraphImport(p.kv, [], [bad], { mode: strategy })).rejects.toThrow("Invalid graph");
+    }
+  });
+}
 
 async function legacySinglePage() {
   all();

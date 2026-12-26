@@ -547,6 +547,10 @@ export interface GraphEdge {
   evidenceUpdatedAt?: string;
   /** Revision of the closure decision, independent of later metadata updates. */
   closedAt?: string;
+  /** Earliest validity limit observed while this relationship was open. */
+  validityBound?: string;
+  /** Original legacy ordering inputs if a bound or metadata merge changed them. */
+  legacyClosureOrder?: { tvalidEnd?: string; createdAt?: string };
   sourceRef?: GraphSourceRef;
   project?: string;
   id: string;
