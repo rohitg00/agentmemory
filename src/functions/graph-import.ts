@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { confinePath } from "./path-guard.js";
@@ -253,12 +254,14 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
         }
 
         const limits = { nodes: getGraphImportMaxNodes(), edges: getGraphImportMaxEdges() };
-        const parsed = parseGraphifyGraph(await readFile(path, "utf-8"), {
+        const raw = await readFile(path, "utf-8");
+        const importKey = createHash("sha256").update(JSON.stringify(limits)).update(raw).digest("hex");
+        const parsed = parseGraphifyGraph(raw, {
           maxNodes: limits.nodes,
           maxEdges: limits.edges,
         });
         const { newNodeCount, newEdgeCount, pausedAt } = await persistGraphDelta(
-          kv, parsed.nodes, parsed.edges, { deadline },
+          kv, parsed.nodes, parsed.edges, { deadline, importKey },
         );
         const paused = pausedAt !== undefined;
         const processed = pausedAt ?? parsed.nodes.length + parsed.edges.length;

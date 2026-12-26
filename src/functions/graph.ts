@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { getGraphIndexStatus, graphSnapshotReaderOverhead, withGraphSnapshotRebuild } from "../state/graph-retrieval-index.js";
 import { readUnrankedAdjacency, queryGraphIndex, GRAPH_OVERVIEW_BYTES, type IndexedGraphQuery } from "./graph-index-query.js";
-import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
+import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import { GraphJournalSizeError, graphWriteBatch } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type {
@@ -504,11 +505,46 @@ export function extractGraphHeuristics(
   return { nodes, edges };
 }
 
+const GRAPHIFY_CHECKPOINT = "graphify-resume-v1";
+type ImportCheckpoint = { offset: number; stamp: string };
+
+// Keep one bounded cursor. Changed input, limits, generation, snapshot or
+// retrieval index make the old prefix unsafe to skip.
+async function importStamp(kv: StateKV, importKey: string, offset: number) {
+  const snapshot = await readSnapshotStrict(kv);
+  const control = await getGraphIndexStatus(kv);
+  if (snapshot?.pendingMutation || control?.pending || control?.batchPending) return null;
+  const generation = await getGraphGeneration(kv);
+  return createHash("sha256").update(JSON.stringify([importKey, offset, generation, snapshot,
+    control?.buildId, control?.revision, control?.status])).digest("hex");
+}
+
+// Each parse produces fresh IDs. Resolve only the endpoints this batch uses,
+// so restoring a cursor never requires replaying the entire node prefix.
+async function restoreEndpoints(
+  kv: StateKV, earlier: ReadonlyMap<string, GraphNode>, remap: Map<string, string>, edges: GraphEdge[],
+) {
+  for (const edge of edges) {
+    for (const id of [edge.sourceNodeId, edge.targetNodeId]) {
+      const node = earlier.get(id);
+      if (!node || remap.has(id)) continue;
+      const key = nameIndexKey(node.type, node.name);
+      const owner = await kv.get<string>(KV.graphNameIndex, key);
+      const row = owner && await kv.get<GraphNode>(KV.graphNodes, owner);
+      if (!row || row.id !== owner || row.stale || nameIndexKey(row.type, row.name) !== key) {
+        await kv.delete(KV.graphControl, GRAPHIFY_CHECKPOINT);
+        throw new Error("Graph endpoint changed during import. Repeat the import to reconcile the file.");
+      }
+      remap.set(id, row.id);
+    }
+  }
+}
+
 export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
-  options: { deadline?: number } = {},
+  options: { deadline?: number; importKey?: string } = {},
 ): Promise<{ newNodeCount: number; newEdgeCount: number; pausedAt?: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
@@ -521,11 +557,19 @@ export async function persistGraphDelta(
     // Treat nodes followed by links as a single ordered sequence: all names
     // and endpoint remaps have been resolved by the time a link is persisted.
     const total = nodes.length + edges.length;
+    const { importKey } = options;
+    const saved = importKey ? await kv.get<ImportCheckpoint>(KV.graphControl, GRAPHIFY_CHECKPOINT) : null;
     let completed = 0;
+    if (importKey && saved && Number.isSafeInteger(saved.offset) && saved.offset > 0 && saved.offset < total &&
+        typeof saved.stamp === "string" && saved.stamp === await importStamp(kv, importKey, saved.offset)) {
+      completed = saved.offset;
+    }
+    const earlier = new Map(nodes.slice(0, completed).map(node => [node.id, node]));
     const apply = async (start: number, end: number): Promise<void> => {
       if (options.deadline !== undefined && Date.now() >= options.deadline) return;
       const chunkNodes = nodes.slice(start, end);
       const chunkEdges = edges.slice(Math.max(0, start - nodes.length), Math.max(0, end - nodes.length));
+      if (earlier.size) await restoreEndpoints(kv, earlier, idRemap, chunkEdges);
       try {
         const result = await persistGraphChunk(kv, chunkNodes, chunkEdges, idRemap, capturedAt);
         newNodeCount += result.newNodeCount;
@@ -543,8 +587,15 @@ export async function persistGraphDelta(
     while (completed < total) {
       const end = Math.min(total, completed + MAX_DELTA_RECORDS);
       await apply(completed, end);
-      if (completed < end) return { newNodeCount, newEdgeCount, pausedAt: completed };
+      if (completed < end) {
+        if (importKey && completed) {
+          const stamp = await importStamp(kv, importKey, completed);
+          if (stamp) await kv.set(KV.graphControl, GRAPHIFY_CHECKPOINT, { offset: completed, stamp });
+        }
+        return { newNodeCount, newEdgeCount, pausedAt: completed };
+      }
     }
+    if (saved) await kv.delete(KV.graphControl, GRAPHIFY_CHECKPOINT);
     return { newNodeCount, newEdgeCount };
   });
 }

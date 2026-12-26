@@ -257,28 +257,36 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalNodes: 4200, totalEdges: 1 } });
   }, 15_000);
 
-  it("reports only committed work at the time limit and completes on replay", async () => {
-    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
-      nodes: Array.from({ length: 1100 }, (_, id) => ({ id, label: id + ".ts", file_type: "code" })),
-      links: [{ source: 0, target: 1099, relation: "imports" }],
-    }));
-    const kv = mockKV();
+  function numberedNodes(length: number) {
+    return Array.from({ length }, (_, id) => ({ id, label: id + ".ts", file_type: "code" }));
+  }
+
+  async function pauseAfterCommit(kv: ReturnType<typeof mockKV>) {
     const start = Date.now();
     const time = vi.spyOn(Date, "now").mockReturnValue(start);
     const set = kv.set;
     kv.set = async (scope, key, value) => {
-      await set(scope, key, value);
-      if (scope === KV.graphSnapshot && (value as { dirty: boolean }).dirty === false) {
+      const out = await set(scope, key, value);
+      if (scope === KV.graphSnapshot && (value as { dirty?: boolean }).dirty === false) {
         time.mockReturnValue(start + 180_000);
       }
+      return out;
     };
-    let first: GraphifyImportResult;
     try {
-      first = await runImport(kv, { cwd: tmp });
+      return await runImport(kv, { cwd: tmp });
     } finally {
       time.mockRestore();
       kv.set = set;
     }
+  }
+
+  it("reports only committed work at the time limit and completes on replay", async () => {
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes: numberedNodes(1100),
+      links: [{ source: 0, target: 1099, relation: "imports" }],
+    }));
+    const kv = mockKV();
+    const first = await pauseAfterCommit(kv);
     const done = (await kv.list(KV.graphNodes)).length;
     expect(done).toBeGreaterThan(0);
     expect(done).toBeLessThan(1100);
@@ -293,6 +301,131 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     expect(await kv.list(KV.graphNodes)).toHaveLength(1100);
     expect(await kv.list(KV.graphEdges)).toHaveLength(1);
   });
+
+  it("advances on every retry even when rereading the committed prefix would exhaust the budget", async () => {
+    const nodes = numberedNodes(1100);
+    const links = Array.from({ length: 1040 }, (_, i) => ({ source: i, target: 1099, relation: "imports" }));
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({ nodes, links }));
+    const kv = mockKV();
+    const get = kv.get;
+    let elapsed = Date.now();
+    const time = vi.spyOn(Date, "now").mockImplementation(() => elapsed);
+    kv.get = async <T>(scope: string, key: string) => {
+      if (scope === KV.graphNameIndex || scope === KV.graphEdgeKey) elapsed += 200;
+      return get<T>(scope, key);
+    };
+    let total = 0;
+    try {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        // Each call registers a fresh worker against the same persisted graph.
+        const result = await runImport(kv, { cwd: tmp });
+        const processed = result.nodesImported! + result.edgesImported!;
+        expect(processed).toBeGreaterThan(total);
+        total = processed;
+        if (result.success) break;
+        expect(result.paused).toBe(true);
+      }
+    } finally {
+      time.mockRestore();
+      kv.get = get;
+    }
+    expect(total).toBe(nodes.length + links.length);
+    const saved = await kv.list<GraphNode>(KV.graphNodes);
+    const ids = new Map(saved.map(n => [n.id, n.name]));
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    expect(edges.map(e => [ids.get(e.sourceNodeId), ids.get(e.targetNodeId)])).toEqual(links.map(l => [l.source + ".ts", "1099.ts"]));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 0 });
+    expect(await kv.list(KV.graphControl)).toEqual([]);
+  }, 15000);
+
+  it.each(["file", "limits", "generation", "snapshot", "offset"])("discards a stale resume point after changing the %s", async change => {
+    const nodes = numberedNodes(540);
+    const path = join(tmp, "graphify-out", "graph.json");
+    writeFileSync(path, JSON.stringify({ nodes, links: [] }));
+    const kv = mockKV();
+    expect(await pauseAfterCommit(kv)).toMatchObject({ success: false, paused: true, nodesImported: 512 });
+    const previous = process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES;
+    try {
+      if (change === "file") {
+        nodes[0].label = "changed.ts";
+        writeFileSync(path, JSON.stringify({ nodes, links: [] }));
+      }
+      if (change === "limits") process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES = "535";
+      if (change === "generation") await kv.set(KV.graphControl, "generation", "5cfec058-135c-4674-aedb-5a403c875aaf");
+      if (change === "snapshot") {
+        const before = await kv.get<object>(KV.graphSnapshot, "current");
+        await kv.set(KV.graphSnapshot, "current", { ...before, updatedAt: "2030-01-01T00:00:00.000Z" });
+      }
+      if (change === "offset") {
+        const progress = kv._store.get(KV.graphControl)!;
+        const [key, row] = [...progress.entries()][0];
+        await kv.set(KV.graphControl, key, { ...row as object, offset: 539 });
+      }
+      const get = vi.spyOn(kv, "get");
+      const done = await runImport(kv, { cwd: tmp });
+      expect(done.success).toBe(true);
+      expect(get.mock.calls.some(([scope,key]) => scope.startsWith(KV.graphNameIndex) && key.endsWith("|" + nodes[0].label))).toBe(true);
+      if (change === "generation") expect(done.newNodes).toBe(540);
+      if (change === "file") expect(done.newNodes).toBe(29);
+      if (change === "limits") expect(done.nodesImported).toBe(535);
+    } finally {
+      if (previous === undefined) delete process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES;
+      else process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES = previous;
+    }
+  });
+
+  it("does not link to a missing owner and drops the checkpoint for a clean retry", async () => {
+    const nodes = numberedNodes(512);
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes, links: [{ source: 0, target: 511, relation: "imports" }],
+    }));
+    const kv = mockKV();
+    expect(await pauseAfterCommit(kv)).toMatchObject({ success: false, paused: true, nodesImported: 512 });
+    const key = "file|0.ts";
+    const id = await kv.get<string>(KV.graphNameIndex, key);
+    expect(id).toBeTruthy();
+    await kv.delete(KV.graphNameIndex, key);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: false, error: expect.stringContaining("endpoint") });
+    expect(await kv.list(KV.graphEdges)).toEqual([]);
+    expect(await kv.list(KV.graphControl)).toEqual([]);
+    await kv.set(KV.graphNameIndex, key, id);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 1 });
+  });
+
+  it("resumes a read-only pass after reopening the indexed store and rejects a changed revision", async () => {
+    const nodes = numberedNodes(540);
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({ nodes, links: [] }));
+    const { kv, store } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: nodes.length });
+    const pause = async () => {
+      const state = createGraphIndexState(store);
+      const start = Date.now();
+      const time = vi.spyOn(Date, "now").mockReturnValue(start);
+      state.intercept(async (id, arg) => {
+        if (id === "state::get" && arg.scope === KV.graphNameIndex) time.mockReturnValue(start + 180_000);
+      });
+      try {
+        expect(await runImport(state.kv, { cwd: tmp })).toMatchObject({ paused: true, nodesImported: 512, newNodes: 0 });
+      } finally {
+        time.mockRestore();
+      }
+      const checkpoints = await kv.list(KV.graphControl);
+      expect(checkpoints).toHaveLength(1);
+      expect(JSON.stringify(checkpoints).length).toBeLessThan(200);
+    };
+    await pause();
+    const resumed = createGraphIndexState(store);
+    expect(await runImport(resumed.kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0 });
+    const reads = (calls: typeof resumed.calls) => calls.filter(c => c.scope === KV.graphNameIndex && c.id === "state::get");
+    expect(reads(resumed.calls)).toHaveLength(28);
+    await pause();
+    const control = (await kv.get<{ revision: number }>(KV.graphRetrievalControl, "current"))!;
+    await kv.set(KV.graphRetrievalControl, "current", { ...control, revision: control.revision + 1 });
+    const changed = createGraphIndexState(store);
+    expect(await runImport(changed.kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0 });
+    expect(reads(changed.calls)).toHaveLength(540);
+  }, 15000);
 
   it("reports truncation with limits, dropped counts and a logged warning", async () => {
     process.env.AGENTMEMORY_GRAPH_IMPORT_MAX_NODES = "2";
