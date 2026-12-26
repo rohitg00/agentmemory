@@ -59,6 +59,8 @@ describe("loadEnvFile", () => {
       expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(true);
       writeEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT=false # avoid automatic writes");
       expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(false);
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "");
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(false);
       vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "true");
       expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(true);
     } finally {
