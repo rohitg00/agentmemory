@@ -224,6 +224,33 @@ describe("mem::graph-extract", () => {
     });
   });
 
+  it("keeps a cited relationship in a bare alias declaration without creating a new concept", async () => {
+    const { kv, call, compress, add } = await setup();
+    await add("s1", [observation("a", { files: ["api.ts"], concepts: ["JWT", "jwt"] })]);
+    compress.mockResolvedValueOnce('<entity type="concept" name="jwt" source_refs="1"/>' +
+      '<relationship type="uses" source="jwt" target="api.ts" source_refs="1"/>');
+    const result = await call("mem::graph-extract", { sessionId: "s1" });
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    const concepts = nodes.filter(n => n.type === "concept");
+    expect(concepts.map(n => n.name)).toEqual(["JWT"]);
+    expect(await kv.list(KV.graphEdges)).toContainEqual(expect.objectContaining({
+      type: "uses", sourceNodeId: concepts[0].id, targetNodeId: nodes.find(n => n.name === "api.ts")!.id,
+      sourceObservationIds: ["a"],
+    }));
+    expect(result).toMatchObject({ llm: true, failedBatches: 0 });
+    expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ batches: 0 });
+  });
+
+  it.each(["", '<entity type="concept" name="jwt" source_refs="2"/>'])(
+    "rejects a bare relationship without a valid entity declaration %s", async declaration => {
+      const { kv, call, compress, add } = await setup();
+      await add("s1", [observation("a", { files: ["api.ts"], concepts: ["JWT", "jwt"] })]);
+      compress.mockResolvedValueOnce(declaration + '<relationship type="uses" source="jwt" target="api.ts" source_refs="1"/>');
+      expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ failedBatches: 1 });
+      expect((await kv.list<GraphEdge>(KV.graphEdges)).some(edge => edge.type === "uses")).toBe(false);
+    },
+  );
+
   it("routes a declared alias and its properties to the cited concept without a self-link", async () => {
     const { kv, call, compress } = await setup();
     compress.mockResolvedValueOnce(`<entities>

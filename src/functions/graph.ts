@@ -356,6 +356,7 @@ function parseGraphXml(
   nodes: GraphNode[];
   edges: GraphEdge[];
   malformed: boolean;
+  hasDeclaration: boolean;
 } {
   const xml = answerText(response, "entities", "relationships");
   const nodes: GraphNode[] = [];
@@ -520,7 +521,7 @@ function parseGraphXml(
     });
   }
 
-  return { nodes, edges, malformed };
+  return { nodes, edges, malformed, hasDeclaration: declarations.length > 0 };
 }
 
 const HEURISTIC_EDGE_WEIGHT = 0.4;
@@ -1018,13 +1019,13 @@ export function registerGraphFunction(
       ? await call()
       : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline));
     // An empty block is an answer. A refusal, or a block cut off before its first
-    // whole entity, is not, and must not mark the batch as done.
+    // whole entity, is not. A valid declaration can reuse an observed alias.
     const parsed = parseGraphXml(response, obsIds, heuristicNodes, aliases);
     const blocks = answerBlocks(response, "entities", "relationships");
     const last = blocks.filter(({ name }) => name === "entities").at(-1);
     const answered = last
-      ? last.complete || parseGraphXml(last.content, obsIds).nodes.length > 0
-      : blocks.length === 0 && parsed.nodes.length > 0;
+      ? last.complete || parseGraphXml(last.content, obsIds).hasDeclaration
+      : blocks.length === 0 && parsed.hasDeclaration;
     if (!answered) throw new Error("The response has no <entities> block");
     return parsed;
   }
