@@ -10,6 +10,7 @@ import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { createGraphIndexReader, getGraphIndexStatus, mutateIndexedGraphRecord } from "../state/graph-retrieval-index.js";
 import type { Memory, GraphCascadeProgress } from "../types.js";
+import { cascadeRevision } from "../state/memory-utils.js";
 import { safeAudit } from "./audit.js";
 const CASCADE_PROGRESS_PREFIX = "cascade:";
 const cascadeProgressKey = (memoryId: string) => `${CASCADE_PROGRESS_PREFIX}${createHash("sha256").update(memoryId).digest("hex")}`;
@@ -40,7 +41,7 @@ export async function replayDeferredCascades(sdk: IIIClient, state: StateKV): Pr
 
 export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
   sdk.registerFunction("mem::cascade-update", 
-    async (data: { supersededMemoryId: string; replay?: boolean }) => {
+    async (data: { supersededMemoryId: string; replay?: boolean; expectedRevision?: string }) => {
       if (!data || !data.supersededMemoryId || typeof data.supersededMemoryId !== "string") {
         return { success: false, error: "supersededMemoryId is required" };
       }
@@ -51,6 +52,10 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
         return { success: false, error: "superseded memory not found" };
       }
 
+      const revision = cascadeRevision(superseded);
+      if (data.expectedRevision !== undefined && (superseded.isLatest !== false || revision !== data.expectedRevision)) {
+        return { success: true, skipped: true, retryable: false, graphReason: "Superseded memory revision changed" };
+      }
       if (projectScoped() && !superseded.project) {
         return { success: false, graphDeferred: true, retryable: false, graphReason: "Graph project is required" };
       }
@@ -69,7 +74,8 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
       const generation = await getGraphGeneration(kv);
       const sourceFingerprint = createHash("sha256").update(JSON.stringify(sourceIds)).digest("hex");
       const matchesCheckpoint = (cp: GraphCascadeProgress | null) =>
-        cp?.schema === 1 && cp.generation === generation && cp.sourceFingerprint === sourceFingerprint;
+        cp?.schema === 1 && cp.generation === generation && cp.sourceFingerprint === sourceFingerprint &&
+        (cp.expectedRevision === undefined || cp.expectedRevision === revision);
       const expired = {
         success: false, graphDeferred: true, progressSaved: false, retryable: false,
         graphReason: "Deferred cascade expired or belongs to a different graph generation or memory revision.",
@@ -81,7 +87,7 @@ export function registerCascadeFunction(sdk: IIIClient, state: StateKV): void {
         if (!await isCurrentGeneration()) return false;
         if (reason === undefined) await kv.delete(KV.graphControl, progressKey);
         else await kv.set<GraphCascadeProgress>(KV.graphControl, progressKey, {
-          schema: 1, generation, sourceFingerprint, offset, reason,
+          schema: 1, generation, sourceFingerprint, expectedRevision: revision, offset, reason,
           updatedAt: new Date().toISOString(), supersededMemoryId: data.supersededMemoryId,
         });
         return true;

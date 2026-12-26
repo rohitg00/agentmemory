@@ -401,6 +401,22 @@ it("never posts scoped rows or advances sync when a legacy receiver lacks projec
   } finally { vi.unstubAllGlobals(); }
 });
 
+it("R17 C7 skips delayed invalidation when the superseded revision has been replaced", async () => {
+  const { kv, call } = fixture();
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const old = { id: "m", project: "p", createdAt: "2026-01-01", updatedAt: "2026-03-01", version: 2, isLatest: false, sourceObservationIds: ["x"] };
+  const { cascadeRevision } = await import("../src/state/memory-utils.js");
+  const expectedRevision = cascadeRevision(old);
+  for (const replacement of [{ ...old, project: "q", isLatest: true }, { ...old, updatedAt: "2026-03-02" }]) {
+    await kv.set(KV.memories, "m", replacement);
+    await persistGraphRecords(kv, [{ ...node(replacement.project), sourceObservationIds: ["x"] }], []);
+    const result = await call("mem::cascade-update", { supersededMemoryId: "m", expectedRevision });
+    expect(result).toMatchObject({ skipped: true, retryable: false });
+    const part = await projectGraph(kv, replacement.project);
+    expect(await part.get(KV.graphNodes, "same")).not.toMatchObject({ stale: true });
+  }
+});
+
 it("R1 never cascades unscoped memories into dormant global rows", async () => {
   const { kv, call } = fixture();
   await initializeGraphIndex(kv, { status: "ready" });

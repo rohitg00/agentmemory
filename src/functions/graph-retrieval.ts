@@ -142,8 +142,10 @@ export class GraphQuery {
       let sessionId = this.sessionOf?.(id);
       const layer = this.resolveLayer?.(id, sessionId ?? "");
       if (layer === "lesson" || layer === "insight") return null;
+      let lookupFailed = false;
       if (layer !== "memory") {
-        sessionId ??= await lookupObservationSession({ get: read } as StateKV, id) ?? undefined;
+        sessionId ??= await lookupObservationSession({ get: read } as StateKV, id, { strict: true })
+          .catch(() => { lookupFailed = true; return null; }) ?? undefined;
         if (sessionId) {
           const obs = await read<CompressedObservation>(KV.observations(sessionId), id);
           if (obs?.id === id && obs.sessionId === sessionId) {
@@ -154,7 +156,10 @@ export class GraphQuery {
         }
       }
       const memory = await read<Memory>(KV.memories, id);
-      if (!memory || memory.id !== id || memory.isLatest === false) return null;
+      if (!memory || memory.id !== id || memory.isLatest === false) {
+        if (lookupFailed) this.failedEvidence.add(id);
+        return null;
+      }
       const observation = memoryToObservation(memory);
       if (this.authorize && !await this.authorize(memory, observation.sessionId, read)) return null;
       return { observation, layer: "memory" as const };
@@ -273,12 +278,14 @@ export class GraphQuery {
       const nodes = new Map<string, GraphNode>();
       const paged = await protectedSources(this.kv);
       const build = reader.status.buildId + ":" + reader.status.revision;
-      const stamp = paged ? digest([build, ids]) : "";
+      const stamp = () => digest([build, ids]);
       // null means complete, "" starts an observation, otherwise resume its page.
       let positions: (string | null)[] = ids.map(() => "");
       if (sourceCursor) {
         const [prefix, ...parts] = sourceCursor.split(":");
-        if (!paged || stamp !== prefix || parts.length !== ids.length) throw Error("Invalid chunk source cursor");
+        if (stamp() !== prefix || parts.length !== ids.length || (!paged && parts.some(part => part !== "" && part !== "-"))) {
+          throw Error("Invalid chunk source cursor");
+        }
         positions = parts.map(part => part === "-" ? null : part);
       }
       let partial = false;
@@ -331,9 +338,9 @@ export class GraphQuery {
         }
         if (nodes.size >= MAX_START_NODES) break;
       }
-      if (paged) {
+      if (paged || partial || sourceCursor) {
         this.diagnostic.sourceCursor = positions.some(value => value !== null)
-          ? [stamp, ...positions.map(value => value ?? "-")].join(":") : undefined;
+          ? [stamp(), ...positions.map(value => value ?? "-")].join(":") : undefined;
         this.diagnostic.partial = partial;
       }
       const results = new Map<string, GraphRetrievalResult>();

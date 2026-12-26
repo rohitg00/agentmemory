@@ -421,6 +421,40 @@ it("R1 keeps a failed observation in the chunk cursor", async () => {
   expect(query.diagnostics().sourceCursor).toBeTruthy();
 });
 
+it("R17 C2 retries a bounded index read and clears the cursor after recovery", async () => {
+  const { kv, intercept } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  let fail = true;
+  intercept(async (fn, p) => {
+    if (fail && fn === "state::get" && p.key === "obs_1" && p.scope !== KV.memories) throw Error("offline");
+  });
+  const first = new GraphRetrieval(kv).createQuery();
+  await first.expandFromChunks(["obs_1"]);
+  const { partial, sourceCursor } = first.diagnostics();
+  expect(partial).toBe(true);
+  expect(sourceCursor).toBeTruthy();
+  fail = false;
+  const next = new GraphRetrieval(kv).createQuery();
+  await next.expandFromChunks(["obs_1"], 1, 10, "all", sourceCursor);
+  expect(next.diagnostics().sourceCursor).toBeUndefined();
+});
+
+it.each(["absent", "failed", "fallback"])("R17 C2 preserves a retry cursor only for unresolved lookup errors (%s)", async kind => {
+  const { kv, intercept } = setup();
+  await initializeGraphIndex(kv, { status: "ready" });
+  if (kind === "fallback") await kv.set(KV.memories, "obs_1", {
+    id: "obs_1", isLatest: true, title: "memory", content: "ok", type: "fact", createdAt: "2026-01-01",
+    updatedAt: "2026-01-01", strength: 5, sessionIds: [], concepts: [], files: [],
+  });
+  intercept(async (fn, p) => {
+    if (kind !== "absent" && fn === "state::get" && p.key === "obs_1" && p.scope !== KV.memories) throw Error("index unavailable");
+  });
+  const query = new GraphRetrieval(kv).createQuery();
+  await query.expandFromChunks(["obs_1"]);
+  expect(query.diagnostics().partial).toBe(kind === "failed");
+  expect(!!query.diagnostics().sourceCursor).toBe(kind === "failed");
+});
+
 it("returns inline evidence after paging through a full posting of edges", async () => {
   const { kv } = createGraphIndexState();
   await initializeGraphIndex(kv, { status: "ready" });

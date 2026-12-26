@@ -384,7 +384,12 @@ function findUnsaved(
 // adds the memories and observations that it deletes to `removed`.
 export function createImporter(
   state: StateKV,
-  snapshot?: { checkOnly?: boolean; undo?: ExportData; removed?: Array<Memory | CompressedObservation> },
+  snapshot?: {
+    checkOnly?: boolean;
+    undo?: ExportData;
+    removed?: Array<Memory | CompressedObservation>;
+    stageProjectHistory?: (root: StateKV) => Promise<void>;
+  },
 ) {
   const ceiling = (max: number) => (snapshot ? Infinity : max);
   return (
@@ -516,6 +521,7 @@ export function createImporter(
         graphScope: importData.graphScope,
         replace: strategy === "replace",
         preserveHistory: !!snapshot || importData.graphProvenance === "all",
+        stageProjectHistory: snapshot?.stageProjectHistory,
       } as const;
       try {
         if (strategy === "replace" && ((projectScoped() && (!snapshot || importData.graphScope !== "project")) || await protectedSources(kv) && !allSources())) {

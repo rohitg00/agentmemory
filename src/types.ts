@@ -631,6 +631,7 @@ export interface GraphCascadeProgress {
   schema: 1;
   generation: string | null;
   sourceFingerprint: string;
+  expectedRevision?: string;
   offset: number;
   reason: string;
   updatedAt: string;

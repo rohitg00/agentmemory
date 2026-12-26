@@ -1969,10 +1969,14 @@ function exitWithComposeFailure(state: ComposeEngineState, failure: string, unav
 function graphStatsPath(): string {
   const flag = args.indexOf("--project");
   const project = flag >= 0 ? args[flag + 1] : undefined;
+  if (flag >= 0 && (!project?.trim() || project.startsWith("-"))) {
+    throw Error("--project requires a value");
+  }
   return project ? "graph/stats?project=" + encodeURIComponent(project) : "graph/stats";
 }
 
 async function runStatus() {
+  const graphPath = graphStatsPath();
   const base = getBaseUrl();
   p.intro("agentmemory status");
   const state = readEngineState();
@@ -2012,7 +2016,7 @@ async function runStatus() {
     const [healthRes, sessionsRes, graphRes, memoriesRes, flagsRes, followupRes] = await Promise.all([
       apiFetch<any>(base, "health"),
       apiFetch<any>(base, "sessions"),
-      apiFetch<any>(base, graphStatsPath()),
+      apiFetch<any>(base, graphPath),
       apiFetch<any>(base, "memories?count=true"),
       apiFetch<any>(base, "config/flags"),
       apiFetch<any>(base, "diagnostics/followup"),
@@ -2394,7 +2398,7 @@ function buildDoctorEffects(): DoctorEffects {
   };
 }
 
-async function passiveServerChecks(): Promise<DoctorCheck[]> {
+async function passiveServerChecks(graphPath: string): Promise<DoctorCheck[]> {
   const base = getBaseUrl();
   const checks: DoctorCheck[] = [];
 
@@ -2411,7 +2415,7 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
   const [health, flags, graph] = await Promise.all([
     apiFetch<any>(base, "health", 3000),
     apiFetch<any>(base, "config/flags", 3000),
-    apiFetch<any>(base, graphStatsPath(), 3000),
+    apiFetch<any>(base, graphPath, 3000),
   ]);
 
   const healthy = health?.status === "healthy";
@@ -2504,6 +2508,7 @@ async function applyFixWithReport(
 }
 
 async function runDoctor() {
+  const graphPath = graphStatsPath();
   p.intro("agentmemory doctor");
   const applyAll = args.includes("--all");
   const dryRun = args.includes("--dry-run");
@@ -2513,7 +2518,7 @@ async function runDoctor() {
   }
 
   // Passive server checks (informational).
-  const passive = await passiveServerChecks();
+  const passive = await passiveServerChecks(graphPath);
   p.note(formatChecks(passive), checksTitle(passive));
 
   // Doctor v2 interactive catalog.

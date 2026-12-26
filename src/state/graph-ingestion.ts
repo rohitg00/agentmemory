@@ -10,6 +10,8 @@ import { withoutGraphRecovery } from "./graph-consistency.js";
 export interface GraphIngestionOptions {
   mode?: "merge" | "skip" | "lww";
   replace?: boolean;
+  /** Snapshot-only keyed history must be ready before the new partitions are visible. */
+  stageProjectHistory?: (root: StateKV) => Promise<void>;
   graphScope?: "project";
   preserveHistory?: boolean;
   /** Journal these temporal predecessors together with their canonical rows. */
@@ -472,6 +474,7 @@ export async function persistGraphRecords(
           const target = await writeGraph(root, part.nodes, part.edges);
           await run(target, false, part.nodes, part.edges, prefix);
         }
+        if (options.replace) await options.stageProjectHistory?.(root);
         return result;
       };
       return options.replace ? replaceGraphGeneration(kv, publish) : publish(kv);

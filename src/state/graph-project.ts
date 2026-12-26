@@ -5,7 +5,7 @@ import { getGraphScope } from "../config.js";
 import { KV } from "./schema.js";
 import { getGraphGeneration, pinGraphState, pinGraphStateGeneration } from "./graph-generation.js";
 import { getGraphIndexStatus, initializeGraphIndex, recoverGraphIndex } from "./graph-retrieval-index.js";
-import { allSources, digest, expandSources, exportGraphSources, protectedSources } from "./graph-provenance.js";
+import { digest, expandCollectedSources, exportGraphSources, protectedSources } from "./graph-provenance.js";
 
 export const projectScoped = () => getGraphScope() === "project";
 
@@ -123,7 +123,7 @@ export async function collectGraphRows<T>(
     if (!row.sourceRef) continue;
     const source = row.globalGraph ? root : partitions.get(row.project!);
     if (!source) throw Error("Missing graph partition");
-    selected[i] = await expandSources(source, row) as T;
+    selected[i] = await expandCollectedSources(source, row, scope) as T;
   }
   return selected;
 }
@@ -176,9 +176,8 @@ export async function meshGraphDelta(state: StateKV, since: number, nodes: boole
       endpoints.add(archiveGraphKey({ project: edge.project, id: edge.targetNodeId }));
     }
   }
-  const full = allSources();
   const graphNodes = nodes ? await exportGraphSources(kv, await collectGraphRows<GraphNode>(kv, KV.graphNodes,
     rows => rows.filter(node => Date.parse(node.updatedAt || node.createdAt) > since ||
-      (full && Date.parse(node.evidenceUpdatedAt ?? "") > since) || endpoints.has(archiveGraphKey(node))))) : [];
+      Date.parse(node.evidenceUpdatedAt ?? "") > since || endpoints.has(archiveGraphKey(node))))) : [];
   return { graphNodes, graphEdges };
 }

@@ -128,6 +128,48 @@ describe("Git snapshot ingestion", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it.each(["bounded", "all"])("R17 C5 protects global %s snapshots from legacy truncation", async mode => {
+    const r = await setup();
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    try {
+      const ids = Array.from({ length: mode === "all" ? 40 : 2 }, (_, i) => String(i));
+      await persistGraphRecords(r.kv, [{ ...node("a"), sourceObservationIds: ids }], []);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      const raw = JSON.parse(r.git("show", snapshot.commitHash + ":state.json"));
+      expect(raw.schemaVersion).toBe(mode === "all" ? 3 : 2);
+      expect(Array.isArray(raw.graphNodes)).toBe(mode !== "all");
+      if (mode === "all") expect(raw.graphProvenance).toBe("all");
+      const result = await r.call("mem::snapshot-restore", { commitHash: snapshot.commitHash, mode: "replace" });
+      expect(result.success, result.error).toBe(true);
+      const saved = (await r.kv.get<GraphNode>(KV.graphNodes, "a"))!;
+      expect((await expandSources(r.kv, saved)).sourceObservationIds).toEqual(ids);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(["write", "readback"])("R17 C6 refuses publication after a staged history %s failure", async failure => {
+    try {
+      const r = await historyFixture();
+      await r.partition.set(KV.graphEdgeHistory, "old", r.historical);
+      const { snapshot } = await r.call("mem::snapshot-create");
+      await persistGraphRecords(r.kv, [{ ...node("live"), project: "p" }], []);
+      const before = await r.kv.get(KV.graphControl, "generation");
+      let written = false, injected = false;
+      r.intercept(async (fn, p) => {
+        if (!p.scope.startsWith(KV.graphEdgeHistory) || p.key !== "old" || injected) return;
+        if (fn === "state::set") written = true;
+        if (written && fn === (failure === "write" ? "state::set" : "state::get")) {
+          injected = true;
+          throw Error("history fault");
+        }
+      });
+      const result = await r.call("mem::snapshot-restore", { mode: "replace", commitHash: snapshot.commitHash });
+      expect(injected, result.error).toBe(true);
+      expect(result.success).toBe(false);
+      expect(await r.kv.get(KV.graphControl, "generation")).toEqual(before);
+      expect(await (await projectGraph(r.kv, "p")).get(KV.graphNodes, "live")).toBeTruthy();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   async function historyFixture() {
     const r = await setup();
     vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");

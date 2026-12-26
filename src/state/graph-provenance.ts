@@ -97,10 +97,29 @@ export async function expandSources<T extends Row>(kv: SourceReader, row: T, lim
   return { ...rest, sourceObservationIds: ids.slice(0, limit) } as T;
 }
 
+// A concurrent append can retire immutable blocks between collection and expansion.
+// Retry only a superseded pointer, using the caller's pinned partition and owner scope.
+export async function expandCollectedSources<T extends Row>(kv: StateKV, collected: T, scope: string): Promise<T> {
+  let row = collected;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await expandSources(kv, row);
+    } catch (error) {
+      if (attempt >= 2 || !(error instanceof Error) ||
+          (error.message !== "Missing graph source page" && error.message !== "Missing source directory")) throw error;
+      const latest = await kv.get<T>(scope, collected.id);
+      if (!latest || address(latest) !== address(collected) || digest(latest.sourceRef ?? null) === digest(row.sourceRef ?? null)) {
+        throw error;
+      }
+      row = "globalGraph" in collected && collected.globalGraph ? { ...latest, globalGraph: true } : latest;
+    }
+  }
+}
+
 export async function exportGraphSources<T>(kv: StateKV, rows: T[]) {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i] as Row;
-    if (row?.sourceRef) rows[i] = await expandSources(kv, row) as T;
+    if (row?.sourceRef) rows[i] = await expandCollectedSources(kv, row, "sourceNodeId" in row ? KV.graphEdges : KV.graphNodes) as T;
   }
   return rows;
 }

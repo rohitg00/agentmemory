@@ -43,6 +43,35 @@ it.each(["node", "edge"])("R6-1 keeps newer %s metadata when an older backup add
   expect(await read(peer)).toMatchObject({ ...latest, updatedAt: "2026-03-01", sourceObservationIds: ["peer", "live", "backup"] });
 });
 
+it("R17 C1 exports node evidence after switching back to bounded", async () => {
+  all();
+  const { kv } = createGraphIndexState();
+  const original = { ...node(1), updatedAt: "2026-03-01" };
+  await persistGraphRecords(kv, [original], []);
+  await persistGraphRecords(kv, [{ ...original, sourceObservationIds: ["fresh"] }], [], { mode: "merge" });
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "bounded");
+  const delta = await meshGraphDelta(kv, Date.parse("2026-03-02"), true, false);
+  expect(delta.graphNodes[0]?.sourceObservationIds).toContain("fresh");
+});
+
+it.each(["global", "project"])("R17 C3 expands a collected %s owner across concurrent page reclamation", async scope => {
+  all();
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", scope);
+  const { kv, intercept } = createGraphIndexState();
+  const row = { ...node(3), project: "alpha" };
+  await persistGraphRecords(kv, [row], []);
+  let replaced = false;
+  intercept(async (fn, p) => {
+    if (!replaced && fn === "state::get" && p.scope.startsWith(KV.graphSources)) {
+      replaced = true;
+      await persistGraphDelta(kv, [{ ...row, sourceObservationIds: ["fresh"] }], []);
+    }
+  });
+  const delta = await meshGraphDelta(kv, 0, true, false);
+  expect(replaced).toBe(true);
+  expect(delta.graphNodes[0].sourceObservationIds).toEqual([...ids(3), "fresh"]);
+});
+
 const live = { ...edge(0), id: "e1", updatedAt: "2026-03-01", weight: 3, isLatest: true };
 const closure = { ...edge(0), id: "e1", isLatest: false, tvalidEnd: "2026-02-15", supersededBy: "e2" };
 const successor = { ...edge(0), id: "e2", isLatest: true, createdAt: "2026-02-15" };
