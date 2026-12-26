@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerApiTriggers } from "../src/triggers/api.js";
+import { registerActionsFunction } from "../src/functions/actions.js";
 import { registerCrystallizeFunction } from "../src/functions/crystallize.js";
 import type { Action, Crystal, MemoryProvider } from "../src/types.js";
 
@@ -12,11 +13,12 @@ function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
   return {
     get: async <T>(scope: string, key: string): Promise<T | null> => {
-      return (store.get(scope)?.get(key) as T) ?? null;
+      const value = store.get(scope)?.get(key);
+      return value === undefined ? null : structuredClone(value as T);
     },
     set: async <T>(scope: string, key: string, data: T): Promise<T> => {
       if (!store.has(scope)) store.set(scope, new Map());
-      store.get(scope)!.set(key, data);
+      store.get(scope)!.set(key, structuredClone(data));
       return data;
     },
     delete: async (scope: string, key: string): Promise<void> => {
@@ -24,7 +26,7 @@ function mockKV() {
     },
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
-      return entries ? (Array.from(entries.values()) as T[]) : [];
+      return entries ? (Array.from(entries.values()).map((v) => structuredClone(v)) as T[]) : [];
     },
   };
 }
@@ -247,6 +249,123 @@ describe("Crystallize Functions", () => {
       expect(result.success).toBe(false);
       expect(result.error).toContain("crystallization failed");
       expect(result.error).toContain("API down");
+    });
+
+    it("preserves concurrent action updates made during LLM summarization", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const action = makeAction({
+        id: "act_concurrent",
+        title: "Original title",
+        status: "done",
+        tags: ["v1"],
+      });
+      await kv.set("mem:actions", action.id, action);
+
+      (provider.summarize as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        await sdk.trigger("mem::action-update", {
+          actionId: "act_concurrent",
+          status: "in_progress",
+          title: "Reopened title",
+          tags: ["v1", "reopened"],
+          result: "needs follow-up",
+        });
+        return '{"narrative":"test","keyOutcomes":["done"],"filesAffected":["a.ts"],"lessons":["learned"]}';
+      });
+
+      const result = (await sdk.trigger("mem::crystallize", {
+        actionIds: ["act_concurrent"],
+      })) as { success: boolean; crystal: Crystal };
+
+      expect(result.success).toBe(true);
+
+      const updated = await kv.get<Action>("mem:actions", "act_concurrent");
+      expect(updated).not.toBeNull();
+      expect(updated!.status).toBe("in_progress");
+      expect(updated!.title).toBe("Reopened title");
+      expect(updated!.tags).toEqual(["v1", "reopened"]);
+      expect(updated!.result).toBe("needs follow-up");
+      expect(updated!.crystallizedInto).toBe(result.crystal.id);
+    });
+
+    it("does not resurrect an action deleted during LLM summarization", async () => {
+      const action = makeAction({ id: "act_deleted", status: "done" });
+      await kv.set("mem:actions", action.id, action);
+
+      (provider.summarize as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        await kv.delete("mem:actions", "act_deleted");
+        return '{"narrative":"test","keyOutcomes":["done"],"filesAffected":["a.ts"],"lessons":[]}';
+      });
+
+      const result = (await sdk.trigger("mem::crystallize", {
+        actionIds: ["act_deleted"],
+      })) as { success: boolean; crystal: Crystal };
+
+      expect(result.success).toBe(true);
+      expect(await kv.get<Action>("mem:actions", "act_deleted")).toBeNull();
+    });
+
+    it("serializes write-back with mem::action-update under the per-action lock", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const action = makeAction({
+        id: "act_lock",
+        title: "Before",
+        status: "done",
+      });
+      await kv.set("mem:actions", action.id, action);
+
+      let summarizeStarted!: () => void;
+      const onSummarizeStarted = new Promise<void>((r) => { summarizeStarted = r; });
+      let resolveSummarize!: (v: string) => void;
+      const summarizePromise = new Promise<string>((r) => { resolveSummarize = r; });
+
+      (provider.summarize as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+        summarizeStarted();
+        return summarizePromise;
+      });
+
+      const crystallizePromise = sdk.trigger("mem::crystallize", {
+        actionIds: ["act_lock"],
+      }) as Promise<{ success: boolean; crystal: Crystal }>;
+
+      await onSummarizeStarted;
+
+      const origGet = kv.get;
+      let updateReadEntered!: () => void;
+      const onUpdateReadEntered = new Promise<void>((r) => { updateReadEntered = r; });
+      let releaseUpdateRead!: () => void;
+      const waitUpdateRead = new Promise<void>((r) => { releaseUpdateRead = r; });
+      let intercepted = false;
+
+      kv.get = async <T>(scope: string, key: string): Promise<T | null> => {
+        const result = await origGet<T>(scope, key);
+        if (!intercepted && scope === "mem:actions" && key === "act_lock") {
+          intercepted = true;
+          updateReadEntered();
+          await waitUpdateRead;
+        }
+        return result;
+      };
+
+      const updatePromise = sdk.trigger("mem::action-update", {
+        actionId: "act_lock",
+        status: "in_progress",
+        title: "During lock",
+      });
+
+      await onUpdateReadEntered;
+      resolveSummarize('{"narrative":"test","keyOutcomes":[],"filesAffected":[],"lessons":[]}');
+
+      await new Promise((r) => setTimeout(r, 10));
+      releaseUpdateRead();
+
+      const [crystallizeResult] = await Promise.all([crystallizePromise, updatePromise]);
+      expect(crystallizeResult.success).toBe(true);
+
+      const finalAction = await origGet<Action>("mem:actions", "act_lock");
+      expect(finalAction).not.toBeNull();
+      expect(finalAction!.status).toBe("in_progress");
+      expect(finalAction!.title).toBe("During lock");
+      expect(finalAction!.crystallizedInto).toBe(crystallizeResult.crystal.id);
     });
   });
 
