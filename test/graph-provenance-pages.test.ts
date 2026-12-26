@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 import { persistGraphRecords, validateGraphImport } from "../src/state/graph-ingestion.js";
-import { meshGraphDelta } from "../src/state/graph-project.js";
+import { meshGraphDelta, projectGraph } from "../src/state/graph-project.js";
 import { persistGraphDelta, compactGraphProvenance } from "../src/functions/graph.js";
 import { runGraphCompactOnBoot } from "../src/functions/graph-compact-boot.js";
 import { checkPayloadFrameSize, SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
@@ -43,52 +43,108 @@ it.each(["node", "edge"])("R6-1 keeps newer %s metadata when an older backup add
   expect(await read(peer)).toMatchObject({ ...latest, updatedAt: "2026-03-01", sourceObservationIds: ["peer", "live", "backup"] });
 });
 
-it.each(["bounded", "all"])("R8-1 propagates a backup closure past the peer checkpoint in %s mode", async mode => {
+const live = { ...edge(0), id: "e1", updatedAt: "2026-03-01", weight: 3, isLatest: true };
+const closure = { ...edge(0), id: "e1", isLatest: false, tvalidEnd: "2026-02-15", supersededBy: "e2" };
+const successor = { ...edge(0), id: "e2", isLatest: true, createdAt: "2026-02-15" };
+const since = Date.parse("2026-03-02");
+
+it.each(["bounded", "all"])("R9 sends historical successors and endpoints only within the same project (%s)", async mode => {
   vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
-  const first = { ...edge(0), id: "e1", isLatest: true };
-  const live = { ...first, updatedAt: "2026-03-01", weight: 3 };
-  const successor = { ...first, id: "e2", createdAt: "2026-03-05" };
-  const since = Date.parse("2026-03-02");
-  const clock = vi.spyOn(Date, "now");
-  try {
-    for (const end of ["2026-02-15", "2026-03-05"]) {
-      clock.mockReturnValue(Date.parse("2026-03-06"));
-      const { kv } = createGraphIndexState();
-      const peer = createGraphIndexState().kv;
-      for (const store of [kv, peer]) await persistGraphRecords(store, [], [live]);
-      const backup = [{ ...first, isLatest: false, tvalidEnd: end, supersededBy: successor.id }, successor];
-      await persistGraphRecords(kv, [], backup, { mode: "merge" });
-      const closed = await kv.get<GraphEdge>(KV.graphEdges, first.id);
-      expect(closed).toMatchObject({ isLatest: false, tvalidEnd: end, supersededBy: successor.id, weight: 3 });
-      expect.soft(Date.parse(closed?.updatedAt ?? "")).toBeGreaterThan(since);
+  vi.stubEnv("AGENTMEMORY_GRAPH_SCOPE", "project");
+  const { kv } = createGraphIndexState();
+  const peer = createGraphIndexState().kv;
+  for (const project of ["p", "other"]) {
+    const nodes = ["n", "m", "x", "y"].map(id => ({ ...node(0, id), project }));
+    await persistGraphRecords(kv, nodes, [{ ...live, project }]);
+    if (project === "other") await persistGraphRecords(kv, [], [{ ...successor, project }]);
+  }
+  const middle = { ...successor, project: "p", isLatest: false, supersededBy: "e3", targetNodeId: "x" };
+  const last = { ...successor, project: "p", id: "e3", targetNodeId: "y" };
+  await persistGraphRecords(kv, [], [{ ...closure, project: "p" }, middle, last]);
+  const delta = await meshGraphDelta(kv, since, true, true);
+  expect(delta.graphEdges.map(e => [e.project, e.id])).toEqual([["p", "e1"], ["p", "e2"], ["p", "e3"]]);
+  expect(delta.graphNodes.map(n => n.id).sort()).toEqual(["m", "n", "x", "y"]);
+  await persistGraphRecords(peer, delta.graphNodes, delta.graphEdges, { mode: "lww" });
+  const part = await projectGraph(peer, "p");
+  expect(await part.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 1 } });
+  expect(await part.get(KV.graphEdges, "e1")).toMatchObject({ isLatest: false });
+  expect(await part.get(KV.graphEdges, "e3")).toMatchObject({ isLatest: true });
+});
 
-      const delta = await meshGraphDelta(kv, since, true, true);
-      expect.soft(delta.graphEdges.map(row => row.id).sort()).toEqual(["e1", "e2"]);
-      await persistGraphRecords(peer, delta.graphNodes, delta.graphEdges, { mode: "lww" });
-      for (const store of [kv, peer]) {
-        expect.soft(await store.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 1 } });
-        expect.soft(await store.get(KV.graphEdges, first.id)).toEqual(closed);
-        expect(await store.get(KV.graphEdges, successor.id)).toMatchObject({ isLatest: true });
-      }
-
-      clock.mockReturnValue(Date.parse("2026-03-07"));
-      await persistGraphRecords(kv, [], backup, { mode: "merge" });
-      expect(await kv.get(KV.graphEdges, first.id)).toEqual(closed);
-    }
-  } finally {
-    clock.mockRestore();
+it.each(["bounded", "all"])("R9 preserves receiver evidence and reinforcement on closure and replay (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [], [{ ...live, sourceObservationIds: ids(32) }]);
+  await persistGraphRecords(kv, [], [closure, successor]);
+  const delta = await meshGraphDelta(kv, since, true, true);
+  for (const updatedAt of ["2026-03-10", "2026-03-01"]) {
+    const peer = createGraphIndexState().kv;
+    await persistGraphRecords(peer, [], [{ ...live, weight: 5, updatedAt, sourceObservationIds: ["peer-only"] }]);
+    const receive = () => persistGraphRecords(peer, delta.graphNodes, delta.graphEdges, { mode: "lww" });
+    await receive();
+    const row = (await peer.get<GraphEdge>(KV.graphEdges, "e1"))!;
+    expect((await expandSources(peer, row)).sourceObservationIds).toContain("peer-only");
+    expect(row).toMatchObject({ updatedAt, weight: 5, isLatest: false, supersededBy: "e2" });
+    expect(await peer.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 1 } });
+    expect(await receive()).toMatchObject({ edgesSkipped: 2, edgesWritten: 0 });
+    expect(await peer.get(KV.graphEdges, "e1")).toEqual(row);
   }
 });
 
-it.each([true, false])("R8-1 advances beyond future revisions (newer local: %s)", async newerLocal => {
+it.each(["bounded", "all"])("R9 keeps a local validity end and adopts a missing one (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  for (const tvalidEnd of ["2026-04-01", undefined]) {
+    const { kv } = createGraphIndexState();
+    await persistGraphRecords(kv, [], [{ ...live, tvalidEnd }]);
+    await persistGraphRecords(kv, [], [closure, successor]);
+    expect(await kv.get(KV.graphEdges, "e1")).toMatchObject({ tvalidEnd: tvalidEnd ?? closure.tvalidEnd });
+    const other = createGraphIndexState().kv;
+    await persistGraphRecords(other, [], [{ ...live, tvalidEnd }]);
+    const backup = [{ ...closure, updatedAt: "2026-03-09" }, successor];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await persistGraphRecords(other, [], backup);
+      expect(await other.get(KV.graphEdges, "e1")).toMatchObject({ tvalidEnd: tvalidEnd ?? closure.tvalidEnd });
+    }
+  }
+});
+
+it.each(["bounded", "all"])("R9 accepts the largest valid revision without incrementing it (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
   const { kv } = createGraphIndexState();
-  const future = "2099-03-01T00:00:00.000Z";
-  const past = "2026-01-01";
-  await persistGraphRecords(kv, [], [{ ...edge(0), updatedAt: newerLocal ? future : past, weight: 3 }]);
-  await persistGraphRecords(kv, [], [{ ...edge(0), updatedAt: newerLocal ? past : future, isLatest: false }]);
-  expect(await kv.get(KV.graphEdges, "e")).toMatchObject({
-    isLatest: false, updatedAt: "2099-03-01T00:00:00.001Z", weight: newerLocal ? 3 : 1,
-  });
+  const updatedAt = "+275760-09-13T00:00:00.000Z";
+  await persistGraphRecords(kv, [], [{ ...live, updatedAt }]);
+  await persistGraphRecords(kv, [], [closure, successor]);
+  expect(await kv.get(KV.graphEdges, "e1")).toMatchObject({ updatedAt, isLatest: false });
+});
+
+it.each(["bounded", "all"])("R9 advertises a closure once without changing metadata (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  const peer = createGraphIndexState().kv;
+  for (const store of [kv, peer]) await persistGraphRecords(store, [], [live]);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-03-06"));
+    const merge = () => persistGraphRecords(kv, [], [closure, successor], { mode: "merge" });
+    await merge();
+    const closed = await kv.get<GraphEdge>(KV.graphEdges, live.id);
+    expect(closed).toMatchObject({
+      updatedAt: live.updatedAt, weight: 3, isLatest: false, evidenceUpdatedAt: "2026-03-06T00:00:00.000Z",
+    });
+    const delta = await meshGraphDelta(kv, since, true, true);
+    expect(delta.graphEdges.map(e => e.id).sort()).toEqual(["e1", "e2"]);
+    const sync = () => persistGraphRecords(peer, delta.graphNodes, delta.graphEdges, { mode: "lww" });
+    await sync();
+    expect(await peer.get(KV.graphEdges, live.id)).toMatchObject({ isLatest: false, weight: 3 });
+    expect(await peer.get(KV.graphSnapshot, "current")).toMatchObject({ stats: { totalEdges: 1 } });
+    vi.setSystemTime(new Date("2026-03-07"));
+    await merge();
+    expect(await kv.get(KV.graphEdges, live.id)).toEqual(closed);
+    expect(await sync()).toMatchObject({ edgesSkipped: 2 });
+    expect((await meshGraphDelta(peer, Date.parse("2026-03-06"), true, true)).graphEdges).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 async function legacySinglePage() {

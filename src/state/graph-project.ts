@@ -133,7 +133,25 @@ export async function collectGraphRows<T>(
 export async function meshGraphDelta(state: StateKV, since: number, nodes: boolean, edges: boolean) {
   const kv = await pinGraphState(state);
   const graphEdges = edges ? await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
-    rows => rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since || Date.parse(edge.evidenceUpdatedAt ?? "") > since))) : [];
+    rows => {
+      const selected = rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since ||
+        Date.parse(edge.evidenceUpdatedAt ?? "") > since);
+      if (!selected.some(edge => edge.supersededBy)) return selected;
+      // A restored successor may predate the checkpoint. Follow the chain
+      // within this partition, visiting each edge at most once even on cycles.
+      const byKey = new Map(rows.map(edge => [archiveGraphKey(edge), edge]));
+      const seen = new Set(selected.map(archiveGraphKey));
+      for (const edge of selected) {
+        if (!edge.supersededBy) continue;
+        const key = archiveGraphKey({ ...edge, id: edge.supersededBy });
+        const successor = byKey.get(key);
+        if (successor && !seen.has(key)) {
+          seen.add(key);
+          selected.push(successor);
+        }
+      }
+      return selected;
+    })) : [];
   const endpoints = new Set<string>();
   if (projectScoped() && nodes) {
     for (const edge of graphEdges) {
