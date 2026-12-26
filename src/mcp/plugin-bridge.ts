@@ -53,9 +53,7 @@ export function createPluginBridge(notify?: (method: string) => void): RequestHa
   // Keep checking a failed list and tell the host when it can be fetched.
   async function list(kind: string): Promise<any> {
     try {
-      const response = await call(kind);
-      failedLists.delete(kind);
-      return response;
+      return await call(kind);
     } catch (error) {
       failedLists.add(kind);
       if (notify && !recheckTimer) scheduleRecheck(notify, FIRST_RECHECK_MS);
@@ -71,8 +69,8 @@ export function createPluginBridge(notify?: (method: string) => void): RequestHa
         } catch {
           continue;
         }
-        // The host may have fetched this list itself during the check.
-        if (failedLists.delete(kind)) notify(`notifications/${kind}/list_changed`);
+        failedLists.delete(kind);
+        notify(`notifications/${kind}/list_changed`);
       }
       recheckTimer = undefined;
       if (failedLists.size > 0) scheduleRecheck(notify, Math.min(delayMs * 2, MAX_RECHECK_MS));

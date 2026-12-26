@@ -43,13 +43,19 @@ describe("bundled MCP bridge entrypoint", () => {
 
       send(1, "tools/list");
       send(2, "prompts/list");
+      send(3, "resources/list");
       expect(await next()).toMatchObject({ id: 1, error: { code: -32603 } });
       expect(await next()).toMatchObject({ id: 2, error: { code: -32603 } });
+      expect(await next()).toMatchObject({ id: 3, error: { code: -32603 } });
       ready = true;
+      // Templates share the resources endpoint, but the host still needs the failed resource list.
+      send(4, "resources/templates/list");
+      expect(await next()).toEqual({ jsonrpc: "2.0", id: 4, result: { resourceTemplates: [] } });
       expect(await next()).toEqual({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
       expect(await next()).toEqual({ jsonrpc: "2.0", method: "notifications/prompts/list_changed" });
-      send(3, "tools/list");
-      expect(await next()).toEqual({ jsonrpc: "2.0", id: 3, result: { tools: [] } });
+      expect(await next()).toEqual({ jsonrpc: "2.0", method: "notifications/resources/list_changed" });
+      send(5, "tools/list");
+      expect(await next()).toEqual({ jsonrpc: "2.0", id: 5, result: { tools: [] } });
     } finally {
       bridge.kill();
       daemon.close();

@@ -584,9 +584,7 @@ function createPluginBridge(notify) {
 	}
 	async function list(kind) {
 		try {
-			const response = await call(kind);
-			failedLists.delete(kind);
-			return response;
+			return await call(kind);
 		} catch (error) {
 			failedLists.add(kind);
 			if (notify && !recheckTimer) scheduleRecheck(notify, FIRST_RECHECK_MS);
@@ -601,7 +599,8 @@ function createPluginBridge(notify) {
 				} catch {
 					continue;
 				}
-				if (failedLists.delete(kind)) notify(`notifications/${kind}/list_changed`);
+				failedLists.delete(kind);
+				notify(`notifications/${kind}/list_changed`);
 			}
 			recheckTimer = void 0;
 			if (failedLists.size > 0) scheduleRecheck(notify, Math.min(delayMs * 2, MAX_RECHECK_MS));
