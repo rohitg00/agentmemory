@@ -31,6 +31,20 @@ import { normalizeObservationSource, rawFromObservationSource } from "./observat
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
+function matchesLegacyMessage(row: CompressedObservation, incoming: CompressedObservation): boolean {
+  if (row.narrative !== incoming.narrative || row.title !== incoming.title) return false;
+  const source = incoming.source;
+  if (!source || source.truncated) return false;
+  if (row.source && !row.source.truncated) return stableStringify(row.source) === stableStringify(source);
+
+  // A prefix and byte count cannot prove identity. Only a complete prompt
+  // can stand in for a missing or shortened source on a positional row.
+  if (source.hookType !== "prompt_submit" || source.userPrompt !== row.narrative || row.narrative.endsWith("…")) return false;
+  if (!row.source) return true;
+  const comparable = normalizeObservationSource(source, payloadByteLength(row.source));
+  return stableStringify(row.source) === stableStringify(comparable);
+}
+
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
 
@@ -475,16 +489,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
               for (const legacy of candidates) {
                 const row = knownIds.get(legacy);
                 if (!row || claimed.has(legacy)) continue;
-                if (row.narrative !== obs.narrative || row.title !== obs.title) continue;
-                if (row.source) {
-                  // A session budget can trim a source below the per-row cap.
-                  // Reproduce that representation, including originalBytes, without
-                  // depending on how much space the session has left today.
-                  const comparable = row.source.truncated
-                    ? normalizeObservationSource(obs.source, payloadByteLength(row.source))
-                    : obs.source;
-                  if (stableStringify(row.source) !== stableStringify(comparable)) continue;
-                }
+                if (!matchesLegacyMessage(row, obs)) continue;
                 const raw = parsed.observations[i].raw as { timestamp?: string; entry?: { timestamp?: string } };
                 if ((raw.timestamp || raw.entry?.timestamp) && row.timestamp !== obs.timestamp) continue;
                 claimed.add(legacy);

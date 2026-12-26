@@ -363,7 +363,39 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 2 });
   });
 
-  it("matches budget-shortened legacy sources by retained content and original size", async () => {
+  it.each(["session", "row", "omitted"])("preserves an ambiguous positional row with a %s source budget", async budget => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const sessionId = "legacy-prefix";
+    const scope = KV.observations(sessionId);
+    const original = "x".repeat(budget === "row" ? 100_000 : 2_000) + "AAA";
+    const changed = original.slice(0, -3) + "BBB";
+    const path = join(tmpRoot, "similar.jsonl");
+    const load = (content: string) => {
+      writeFileSync(path, JSON.stringify({
+        type: "user", sessionId, timestamp: "2026-12-18T01:00:00Z", message: { role: "user", content },
+      }));
+      return sdk.trigger("mem::replay::import-jsonl", { path });
+    };
+    await load(original);
+    const [row] = await kv.list<{ id: string; source: unknown }>(scope);
+    const id = fingerprintId("obs", "legacy-prefix:0:0");
+    const source = budget === "omitted" ? undefined
+      : normalizeObservationSource(row.source, budget === "row" ? undefined : 900);
+    if (source) expect(source.truncated).toBe(true);
+    const legacy = { ...row, id, source };
+    await kv.delete(scope, row.id);
+    await kv.set(scope, id, legacy);
+    for (const observations of [1, 0]) {
+      expect(await load(changed)).toMatchObject({ success: true, observations });
+      expect(await kv.get(scope, id)).toEqual(legacy);
+    }
+    expect(await kv.list(scope)).toHaveLength(2);
+    expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 2 });
+  });
+
+  it("preserves a long legacy row when even the original file cannot prove a full content match", async () => {
     const kv = mockKV();
     const sdk = mockSdk(kv);
     registerReplayFunctions(sdk, kv as never);
@@ -384,9 +416,32 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     await kv.set(scope, id, { ...row, id, source });
     expect(await load(original.slice(0, 500) + "b" + original.slice(501))).toMatchObject({ observations: 1 });
     expect(await load(original + "x")).toMatchObject({ observations: 1 });
+    expect(await load(original)).toMatchObject({ observations: 1 });
     expect(await load(original)).toMatchObject({ observations: 0 });
-    expect(await kv.list(scope)).toHaveLength(3);
-    expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 3 });
+    expect(await kv.get(scope, id)).toEqual({ ...row, id, source });
+    expect(await kv.list(scope)).toHaveLength(4);
+    expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ observationCount: 4 });
+  });
+
+  it("reuses a legacy row whose narrative retains the entire shortened prompt", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const sessionId = "short";
+    const scope = KV.observations(sessionId);
+    const path = join(tmpRoot, "short.jsonl");
+    const content = "hello".repeat(60);
+    writeFileSync(path, JSON.stringify({ type: "user", sessionId, message: { role: "user", content } }));
+    const load = () => sdk.trigger("mem::replay::import-jsonl", { path });
+    await load();
+    const [row] = await kv.list<{ id: string; source: unknown }>(scope);
+    const id = fingerprintId("obs", "short:0:0");
+    const source = normalizeObservationSource(row.source, 160);
+    expect(source?.truncated).toBe(true);
+    await kv.delete(scope, row.id);
+    await kv.set(scope, id, { ...row, id, source });
+    expect(await load()).toMatchObject({ observations: 0 });
+    expect(await kv.list(scope)).toMatchObject([{ id, narrative: content }]);
   });
 
   it("reuses a pre-upgrade positional ID only in its existing session", async () => {
