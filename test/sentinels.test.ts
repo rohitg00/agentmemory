@@ -380,6 +380,19 @@ describe("Sentinels Functions", () => {
       return () => kv.get<Sentinel>("mem:sentinels", sentinel.id);
     }
 
+    it.each([Number.POSITIVE_INFINITY, Number.NaN])(
+      "rejects a %s duration",
+      async (durationMs) => {
+        const result = await sdk.trigger("mem::sentinel-create", {
+          name: "endless",
+          type: "timer",
+          config: { durationMs },
+        });
+
+        expect(result).toMatchObject({ success: false });
+      },
+    );
+
     it.each([2_147_483_647, 2_147_483_648, 30 * DAY_MS, 60 * DAY_MS])(
       "triggers after %i ms and not before",
       async (durationMs) => {

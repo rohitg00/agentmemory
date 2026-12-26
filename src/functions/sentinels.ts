@@ -84,7 +84,12 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (data.type === "timer") {
         const cfg = data.config as { durationMs?: number } | undefined;
-        if (!cfg || typeof cfg.durationMs !== "number" || cfg.durationMs <= 0) {
+        if (
+          !cfg ||
+          typeof cfg.durationMs !== "number" ||
+          !Number.isFinite(cfg.durationMs) ||
+          cfg.durationMs <= 0
+        ) {
           return {
             success: false,
             error: "timer config requires a positive durationMs",
