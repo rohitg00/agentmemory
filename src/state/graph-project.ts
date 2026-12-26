@@ -137,6 +137,7 @@ export async function meshGraphDelta(state: StateKV, since: number, nodes: boole
   const graphEdges = edges ? await exportGraphSources(kv, await collectGraphRows<GraphEdge>(kv, KV.graphEdges,
     rows => {
       const selected = rows.filter(edge => Date.parse(edge.updatedAt || edge.createdAt) > since ||
+        Date.parse(edge.closedAt ?? "") > since ||
         Date.parse(edge.evidenceUpdatedAt ?? "") > since);
       if (!selected.some(edge => edge.supersededBy)) return selected;
       // A restored successor may predate the checkpoint. Follow the chain

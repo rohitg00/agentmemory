@@ -91,9 +91,9 @@ it.each(["bounded", "all"])("R9 preserves receiver evidence and reinforcement on
   }
 });
 
-it.each(["bounded", "all"])("R9 keeps a local validity end and adopts a missing one (%s)", async mode => {
+it.each(["bounded", "all"])("R9 keeps local validity against older backups and resolves equal ends on first delivery (%s)", async mode => {
   vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
-  for (const tvalidEnd of ["2026-04-01", undefined]) {
+  for (const tvalidEnd of ["2026-04-01", "2026-02-01", undefined]) {
     const { kv } = createGraphIndexState();
     await persistGraphRecords(kv, [], [{ ...live, tvalidEnd }]);
     await persistGraphRecords(kv, [], [closure, successor]);
@@ -101,9 +101,10 @@ it.each(["bounded", "all"])("R9 keeps a local validity end and adopts a missing 
     const other = createGraphIndexState().kv;
     await persistGraphRecords(other, [], [{ ...live, tvalidEnd }]);
     const backup = [{ ...closure, updatedAt: "2026-03-09" }, successor];
+    const expectedEnd = tvalidEnd === "2026-02-01" ? tvalidEnd : closure.tvalidEnd;
     for (let attempt = 0; attempt < 2; attempt++) {
       await persistGraphRecords(other, [], backup);
-      expect(await other.get(KV.graphEdges, "e1")).toMatchObject({ tvalidEnd: tvalidEnd ?? closure.tvalidEnd });
+      expect(await other.get(KV.graphEdges, "e1")).toMatchObject({ tvalidEnd: expectedEnd });
     }
   }
 });
@@ -237,8 +238,8 @@ for (const strategy of ["merge", "lww"] as const) {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const a = createGraphIndexState().kv, b = createGraphIndexState().kv;
-      const first = { ...closure, updatedAt: "2026-03-01" };
-      const second = { ...closure, updatedAt: "2026-03-10", weight: 1, supersededBy: "e3", tvalidEnd: "2026-03-08" };
+      const first = { ...closure, updatedAt: "2026-03-01", closedAt: "2026-03-01" };
+      const second = { ...explicit, weight: 1 };
       const reinforcement = { ...live, updatedAt: "2026-03-15", weight: 4 };
       const put = (kv: typeof a, ...rows: GraphEdge[]) => persistGraphRecords(kv, [], rows, { mode: strategy });
       const read = async (kv: typeof a) => (await kv.get<GraphEdge>(KV.graphEdges, "e1"))!;
@@ -276,6 +277,69 @@ for (const strategy of ["merge", "lww"] as const) {
     }
   });
 }
+
+const explicit = { ...closure, updatedAt: "2026-03-10", closedAt: "2026-03-10", supersededBy: "e3", tvalidEnd: "2026-03-08" };
+const reinforced = { ...closure, updatedAt: "2026-03-15", weight: 4 };
+
+it.each(["bounded", "all"])("R13-1 rejects invalid markers and repairs stored corruption (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  const bad = { ...reinforced, closedAt: "not-a-date" };
+  for (const strategy of ["merge", "lww"] as const) {
+    await expect(validateGraphImport(kv, [], [bad], { mode: strategy })).rejects.toThrow("Invalid graph");
+    await validateGraphImport(kv, [], [reinforced], { mode: strategy });
+    await kv.set(KV.graphEdges, bad.id, bad);
+    await persistGraphRecords(kv, [], [explicit], { mode: strategy });
+    expect(await kv.get(KV.graphEdges, bad.id)).toMatchObject({ closedAt: explicit.closedAt, supersededBy: "e3" });
+  }
+});
+
+for (const strategy of ["merge", "lww"] as const) {
+  it.each(["bounded", "all"])(`R13-2 ranks explicit closures above legacy metadata via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    for (const initial of [explicit, { ...closure, closedAt: "2026-03-01" }, closure]) {
+      const { kv } = createGraphIndexState();
+      const put = (row: GraphEdge) => persistGraphRecords(kv, [], [row], { mode: strategy });
+      await put(initial);
+      await put(reinforced);
+      const row = await kv.get<GraphEdge>(KV.graphEdges, "e1");
+      expect.soft(row?.closedAt).toBe((initial as GraphEdge).closedAt);
+      expect.soft(row).toMatchObject({ supersededBy: initial.supersededBy, tvalidEnd: initial.tvalidEnd });
+      await put(explicit);
+      expect.soft(await kv.get(KV.graphEdges, "e1")).toMatchObject({
+        weight: 4, updatedAt: reinforced.updatedAt, closedAt: explicit.closedAt, supersededBy: "e3", tvalidEnd: explicit.tvalidEnd,
+      });
+    }
+  });
+
+  it.each(["bounded", "all"])(`R13-3 breaks closure ties symmetrically and only once via ${strategy} (%s)`, async mode => {
+    vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+    const winner = { ...explicit, supersededBy: "e2" };
+    for (const other of [explicit, { ...winner, tvalidEnd: "2026-03-09" },
+      { ...winner, supersededBy: undefined }, { ...winner, tvalidEnd: undefined }]) {
+      for (const [first, second] of [[winner, other], [other, winner]]) {
+        const { kv } = createGraphIndexState();
+        const put = (row: GraphEdge) => persistGraphRecords(kv, [], [row], { mode: strategy });
+        await put(first);
+        await put(second);
+        const stored = await kv.get<GraphEdge>(KV.graphEdges, "e1");
+        expect.soft(stored).toMatchObject({ supersededBy: "e2", tvalidEnd: winner.tvalidEnd, closedAt: winner.closedAt });
+        if (first === other) expect.soft(stored?.evidenceUpdatedAt).toBeTruthy();
+        await put(first);
+        await put(second);
+        expect.soft(await kv.get(KV.graphEdges, "e1")).toEqual(stored);
+      }
+    }
+  });
+}
+
+it.each(["bounded", "all"])("R13-4 exports a closure newer than the metadata checkpoint (%s)", async mode => {
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+  const { kv } = createGraphIndexState();
+  await persistGraphRecords(kv, [], [{ ...explicit, updatedAt: "2026-03-01" }]);
+  const delta = await meshGraphDelta(kv, Date.parse("2026-03-05"), true, true);
+  expect(delta.graphEdges.map(row => row.id)).toEqual(["e1"]);
+});
 
 async function legacySinglePage() {
   all();

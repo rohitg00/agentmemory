@@ -21,9 +21,25 @@ const TOP_N = 500;
 const BATCH_SIZE = 50;
 const MAX_SNAPSHOT_EDGES = 2000;
 const membershipKey = (scope: string, key: string) => JSON.stringify([scope, key]);
-// Legacy closed rows only have a metadata revision. Capture it before merging.
-const closedStamp = (edge: GraphEdge | null | undefined) =>
-  edge?.isLatest === false ? edge.closedAt || edge.updatedAt || edge.createdAt : undefined;
+
+const validStamp = (s: unknown) => typeof s === "string" && Number.isFinite(Date.parse(s)) ? s : undefined;
+
+// Metadata timestamps order legacy closures only. Never promote them to explicit decisions.
+function closureWins(incoming: GraphEdge, prior: GraphEdge): boolean {
+  const inExplicit = validStamp(incoming.closedAt), oldExplicit = validStamp(prior.closedAt);
+  if (!!inExplicit !== !!oldExplicit) return !!inExplicit;
+  const time = (edge: GraphEdge, explicit?: string) => {
+    const stamp = explicit ?? validStamp(edge.updatedAt) ?? validStamp(edge.createdAt);
+    return stamp ? Date.parse(stamp) : -Infinity;
+  };
+  const inTs = time(incoming, inExplicit), oldTs = time(prior, oldExplicit);
+  if (inTs !== oldTs) return inTs > oldTs;
+  for (const key of ["supersededBy", "tvalidEnd"] as const) {
+    const a = incoming[key] ?? "", b = prior[key] ?? "";
+    if (a !== b) return !!a && (!b || a < b);
+  }
+  return false;
+}
 
 function emptySnapshot(): GraphSnapshot {
   return { version: 1, topNodes: [], topEdges: [], topDegrees: {}, selfLinksExcluded: true,
@@ -34,6 +50,7 @@ function emptySnapshot(): GraphSnapshot {
 function valid(row: unknown, edge: boolean): row is GraphNode | GraphEdge {
   if (!row || typeof row !== "object") return false;
   const value = row as Record<string, unknown>;
+  if (edge && value.closedAt !== undefined && !validStamp(value.closedAt)) return false;
   const ids = value.sourceObservationIds;
   if (ids !== undefined && (!Array.isArray(ids) || ids.some(id => typeof id !== "string" || !id))) return false;
   return typeof value.id === "string" && value.id.length > 0 && typeof value.type === "string" && value.type.length > 0 &&
@@ -225,9 +242,7 @@ export async function persistGraphRecords(
           const full = allSources();
           const priorClosed = item.edge && (old as GraphEdge | null)?.isLatest === false;
           const incomingClosed = item.edge && (incoming as GraphEdge).isLatest === false;
-          const oldClosedTs = priorClosed ? closedStamp(old as GraphEdge) : undefined;
-          const inClosedTs = incomingClosed ? closedStamp(incoming as GraphEdge) : undefined;
-          const newerClosure = incomingClosed && (!priorClosed || Date.parse(inClosedTs ?? "") > Date.parse(oldClosedTs ?? ""));
+          const newerClosure = incomingClosed && (!priorClosed || closureWins(incoming as GraphEdge, old as GraphEdge));
           const closingLww = mode === "lww" && !!old && newerClosure;
           const evidenceOnly = mode === "lww" && !!old && !!incoming.evidenceUpdatedAt
             && (full || item.edge) && oldParsed >= inParsed;
@@ -270,20 +285,21 @@ export async function persistGraphRecords(
             // Metadata can be reinforced after a relationship has ended.
             if (priorClosed || incomingClosed) {
               const priorEdge = priorRow as GraphEdge;
-              const incEdge = expanded as GraphEdge;
+              const winner = newerClosure ? expanded as GraphEdge : priorEdge;
               const edge = row as GraphEdge;
               edge.isLatest = false;
-              const supersededBy = newerClosure
-                ? incEdge.supersededBy || priorEdge.supersededBy
-                : priorEdge.supersededBy || incEdge.supersededBy;
-              if (supersededBy) edge.supersededBy = supersededBy;
-              // A first closure can already have a locally recorded validity end.
-              const end = priorClosed && newerClosure
-                ? incEdge.tvalidEnd || priorEdge.tvalidEnd
-                : priorEdge.tvalidEnd || incEdge.tvalidEnd;
+              if (winner.supersededBy) edge.supersededBy = winner.supersededBy;
+              else delete edge.supersededBy;
+              const closedAt = validStamp(winner.closedAt);
+              // On first closure use the same end that would win a replay.
+              // An older legacy backup still loses to a newer local validity end.
+              const localEnd = !priorClosed && priorEdge.tvalidEnd;
+              const end = localEnd && (!winner.tvalidEnd || localEnd < winner.tvalidEnd || (!closedAt && oldParsed > inParsed))
+                ? localEnd : winner.tvalidEnd;
               if (end) edge.tvalidEnd = end;
-              const closedAt = newerClosure ? inClosedTs : oldClosedTs;
+              else delete edge.tvalidEnd;
               if (closedAt) edge.closedAt = closedAt;
+              else delete edge.closedAt;
             }
             if (evidenceUpdatedAt) row.evidenceUpdatedAt = evidenceUpdatedAt;
             else delete row.evidenceUpdatedAt;
