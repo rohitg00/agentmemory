@@ -9,6 +9,17 @@ import { isLoopbackUrl } from "../secret-store.js";
 
 const MAX_CONTEXT_LENGTH = 4000;
 
+function normalizeBugPath(file: string): string {
+  return file.replace(/\\/g, "/").replace(/^(?:\.\/)+|\/+$/g, "");
+}
+
+function matchesBugPath(stored: string, requested: string): boolean {
+  const left = normalizeBugPath(stored);
+  const right = normalizeBugPath(requested);
+  if (!left || !right) return false;
+  return left === right || left.endsWith(`/${right}`) || right.endsWith(`/${left}`);
+}
+
 function currentBug(row: Memory | null): row is Memory {
   return row?.type === "bug" && Boolean(row.isLatest);
 }
@@ -125,7 +136,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
                 // Guard only when both sides have an explicit project; unscoped memories pass through.
                 (!project || !m.project || m.project === project) &&
                 m.files.some((f) =>
-                  data.files.some((df) => f.includes(df) || df.includes(f)),
+                  data.files.some((df) => matchesBugPath(f, df)),
                 ),
             )
             .sort(

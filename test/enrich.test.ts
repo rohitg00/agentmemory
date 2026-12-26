@@ -210,4 +210,45 @@ describe("Enrich Function", () => {
     expect(result.context).toContain("Race condition");
     expect(result.context).not.toContain("Singleton pattern");
   });
+
+  it.each([
+    ["src/data.ts", "a.ts"],
+    ["src/data.ts", "ata.ts"],
+    ["src/data.ts", "src/my-data.ts"],
+    ["data.ts", "src/my-data.ts"],
+    ["src/data.ts", "src/data.ts.bak"],
+    ["src/data.ts", ""],
+    ["", "src/data.ts"],
+  ])("does not match bug memory path %j to %j", async (stored, requested) => {
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "" }));
+    sdk.overrideTrigger("mem::search", async () => ({ results: [] }));
+    await kv.set("mem:memories", "mem_1", makeMemory({ files: [stored] }));
+
+    const result = await sdk.trigger("mem::enrich", {
+      sessionId: "ses_1",
+      files: [requested],
+    });
+
+    expect(result.context).not.toContain("agentmemory-past-errors");
+  });
+
+  it.each([
+    ["src/data.ts", "data.ts"],
+    ["src/data.ts", "src/data.ts"],
+    ["src/data.ts", "/repo/src/data.ts"],
+    ["src/data.ts", "sub/src/data.ts"],
+    ["./src/data.ts", String.raw`C:\repo\src\data.ts`],
+    ["src/data.ts/", "./src/data.ts"],
+  ])("matches bug memory path %j to %j", async (stored, requested) => {
+    sdk.overrideTrigger("mem::file-context", async () => ({ context: "" }));
+    sdk.overrideTrigger("mem::search", async () => ({ results: [] }));
+    await kv.set("mem:memories", "mem_1", makeMemory({ files: [stored] }));
+
+    const result = await sdk.trigger("mem::enrich", {
+      sessionId: "ses_1",
+      files: [requested],
+    });
+
+    expect(result.context).toContain("agentmemory-past-errors");
+  });
 });
