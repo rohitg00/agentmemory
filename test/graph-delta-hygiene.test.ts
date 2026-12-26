@@ -259,6 +259,56 @@ describe("Graph delta hygiene (#2092)", () => {
       expect(nodes[0].sourceObservationIds).toEqual(["obs_1", "obs_2"]);
     });
 
+    it.each([false, true])("preserves different owners of a shared alias across reruns (reverse %s)", async reverse => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      registerGraphFunction(sdk as never, kv, { name: "noop", compress: vi.fn(), summarize: vi.fn() });
+      const observations = [
+        { ...baseObs, id: "obs_a", files: ["a.ts"], concepts: ["OpEn", "open"] },
+        { ...baseObs, id: "obs_b", files: ["b.ts"], concepts: ["OPEN", "open"] },
+      ];
+      if (reverse) observations.reverse();
+      for (let i = 0; i < 2; i++) await sdk.trigger("mem::graph-extract", { observations });
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      const edges = await kv.list<GraphEdge>(KV.graphEdges);
+      expect(nodes).toHaveLength(4);
+      expect(edges).toHaveLength(2);
+      for (const obs of observations) {
+        const owner = nodes.find(n => n.name === obs.concepts[0])!;
+        expect(owner.sourceObservationIds).toEqual([obs.id]);
+        expect(edges.find(e => e.sourceNodeId === owner.id)).toMatchObject({
+          targetNodeId: nodes.find(n => n.name === obs.files[0])!.id, sourceObservationIds: [obs.id],
+        });
+      }
+    });
+
+    it("keeps the original row when a new literal spelling takes over its lookup key", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      await kv.set(KV.graphNodes, "old", { ...library("old", "RAG"), type: "concept" });
+      await kv.set(KV.graphNameIndex, "concept|rag", "old");
+      const sdk = mockSdk();
+      registerGraphFunction(sdk as never, kv, { name: "noop", compress: vi.fn(), summarize: vi.fn() });
+      const observations = [
+        { ...baseObs, id: "obs_a", concepts: ["rag"] },
+        { ...baseObs, id: "obs_b", concepts: ["RAG", "rag"] },
+      ];
+      await sdk.trigger("mem::graph-extract", { observations });
+      expect(await kv.list(KV.graphNodes)).toHaveLength(2);
+      expect(await kv.get(KV.graphNameIndex, "concept|RAG")).toBe("old");
+      expect(await kv.get(KV.graphNodes, "old")).toMatchObject({ sourceObservationIds: ["old", "obs_b"] });
+    });
+
+    it("still folds ordinary unambiguous concept mentions across observations", () => {
+      const { nodes } = extractGraphHeuristics([
+        { ...baseObs, id: "obs_a", concepts: ["Gateway"] },
+        { ...baseObs, id: "obs_b", concepts: ["gateway"] },
+      ]);
+      expect(nodes).toHaveLength(1);
+      expect(nodes[0].sourceObservationIds).toEqual(["obs_a", "obs_b"]);
+    });
+
     it("normalizes Unicode hyphens in extractGraphHeuristics", () => {
       const { nodes } = extractGraphHeuristics([
         { ...baseObs, id: "obs_a", concepts: ["graph\u2011linker"] },

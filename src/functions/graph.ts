@@ -409,9 +409,33 @@ function parseGraphXml(
 const HEURISTIC_EDGE_WEIGHT = 0.4;
 const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
+// A repeated spelling can be an alias of different primary concepts in
+// different observations. Do not use the alias to join those owners.
+function ambiguousConceptKeys(observations: CompressedObservation[]): Set<string> {
+  const first = new Map<string, string>();
+  const distinct = new Set<string>();
+  const aliases = new Set<string>();
+  for (const obs of observations) {
+    const local = new Map<string, string>();
+    for (const value of obs.concepts ?? []) {
+      const name = value.trim();
+      const key = nameIndexKey("concept", name);
+      if (local.has(key)) {
+        if (local.get(key) !== name) aliases.add(key);
+        continue;
+      }
+      local.set(key, name);
+      if (first.has(key) && first.get(key) !== name) distinct.add(key);
+      else first.set(key, name);
+    }
+  }
+  return new Set([...aliases].filter(key => distinct.has(key)));
+}
+
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; ambiguous: Set<string> } {
+  const ambiguous = ambiguousConceptKeys(observations);
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
@@ -425,7 +449,8 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const key = nameIndexKey(type, trimmed);
+    const folded = nameIndexKey(type, trimmed);
+    const key = ambiguous.has(folded) ? type + "|" + trimmed : folded;
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -474,9 +499,12 @@ export function extractGraphHeuristics(
     const fileNodes = (obs.files ?? []).map((f) =>
       nodeFor("file", f, obs.id),
     );
-    const conceptNodes = (obs.concepts ?? []).map((c) =>
-      nodeFor("concept", c, obs.id),
-    );
+    const primary = new Map<string, GraphNode | null>();
+    const conceptNodes = (obs.concepts ?? []).map((concept) => {
+      const key = nameIndexKey("concept", concept.trim());
+      if (!primary.has(key)) primary.set(key, nodeFor("concept", concept, obs.id));
+      return primary.get(key)!;
+    });
 
     for (const concept of conceptNodes) {
       for (const file of fileNodes) link(concept, file);
@@ -489,13 +517,14 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges };
+  return { nodes, edges, ambiguous };
 }
 
 export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
+  options?: { exactConceptKeys?: ReadonlySet<string> },
 ): Promise<{ newNodeCount: number; newEdgeCount: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
@@ -518,15 +547,26 @@ export async function persistGraphDelta(
     const idRemap = new Map<string, string>();
 
     for (const node of nodes) {
-      const indexKey = nameIndexKey(node.type, node.name);
-      const { owner, row } = await readNameOwner(kv, node, legacyResetAt);
-      const existing = row ?? await legacyNameOwner(kv, node, indexKey, legacyResetAt);
+      const folded = nameIndexKey(node.type, node.name);
+      const separate = options?.exactConceptKeys?.has(folded);
+      const indexKey = separate ? node.type + "|" + node.name : folded;
+      const { owner, exact, row } = await readNameOwner(kv, node, legacyResetAt);
+      let existing = row;
+      if (separate && row && row.name !== node.name) {
+        // Before the literal spelling takes over a folded key, keep the
+        // previous owner reachable under its own name.
+        if (indexKey === folded) {
+          const oldKey = row.type + "|" + row.name;
+          if (!await kv.get(KV.graphNameIndex, oldKey)) await kv.set(KV.graphNameIndex, oldKey, row.id);
+        }
+        existing = null;
+      } else if (!separate && !row) {
+        existing = await legacyNameOwner(kv, node, indexKey, legacyResetAt);
+      }
 
       if (existing) {
         idRemap.set(node.id, existing.id);
-        if (!owner) {
-          await kv.set(KV.graphNameIndex, indexKey, existing.id);
-        }
+        if (!(separate ? exact : owner)) await kv.set(KV.graphNameIndex, indexKey, existing.id);
         if (addsNothing(existing, node)) continue;
         const merged = mergeNode(existing, node, capturedAt);
         await kv.set(KV.graphNodes, existing.id, merged);
@@ -849,10 +889,11 @@ export function registerGraphFunction(
     hardDeadline?: number,
   ): Promise<GraphBatchResult> {
     const obsIds = observations.map((o) => o.id);
+    let ambiguous: Set<string> | undefined;
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     try {
-      ({ nodes, edges } = extractGraphHeuristics(observations));
+      ({ nodes, edges, ambiguous } = extractGraphHeuristics(observations));
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -877,7 +918,7 @@ export function registerGraphFunction(
 
     const counts = { nodes: nodes.length, edges: edges.length };
     if (counts.nodes === 0 && counts.edges === 0) return { ...counts, newNodes: 0, newEdges: 0, outcome, llmError };
-    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges);
+    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges, { exactConceptKeys: ambiguous });
     await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
       nodesExtracted: counts.nodes,
       edgesExtracted: counts.edges,

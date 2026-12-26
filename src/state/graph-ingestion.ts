@@ -48,14 +48,14 @@ export async function readNameOwner(kv: StateKV, node: GraphNode, resetAt?: stri
   const key = nodeKey(node);
   const raw = originalKey(node);
   const owner = await kv.get<string>(KV.graphNameIndex, key);
-  const exact = raw && await kv.get<string>(KV.graphNameIndex, raw);
+  const exact = raw ? await kv.get<string>(KV.graphNameIndex, raw) : owner;
   // Distinct rows may predate normalization. Keep evidence on the exact match.
   for (const id of new Set([exact, owner])) {
     if (!id) continue;
     const row = await matchingNode(kv, id, key, resetAt);
-    if (row) return { owner, row };
+    if (row) return { owner, exact, row };
   }
-  return { owner, row: null };
+  return { owner, exact, row: null };
 }
 
 const edgeKey = (edge: GraphEdge) => `${edge.sourceNodeId}|${edge.targetNodeId}|${edge.type}`;
