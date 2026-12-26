@@ -344,10 +344,14 @@ describe("OpenCode V2 capture — hooks", () => {
     expect(lowered[2]).toEqual(["already"]);
     expect(lowered[3]).toEqual(["string content"]);
     expect(lowered[4]).toEqual([]);
-    expect(lowered[5]).toEqual(["hello"]);
-    expect(lowered[6]).toEqual([]);
-    expect(lowered[7]).toEqual(["part as string", "part"]);
-    expect(lowered[8]).toEqual([]);
+    // The hook appends the injected MEMORIA entry after the five fixture
+    // system entries, so message results start at ev.system.length.
+    expect(lowered[5]).toEqual(["MEMORIA"]);
+    const msg = ev.system.length;
+    expect(lowered[msg]).toEqual(["hello"]);
+    expect(lowered[msg + 1]).toEqual([]);
+    expect(lowered[msg + 2]).toEqual(["part as string", "part"]);
+    expect(lowered[msg + 3]).toEqual([]);
     expect(ev.system.at(-1)).toEqual({
       type: "text",
       text: "MEMORIA",
