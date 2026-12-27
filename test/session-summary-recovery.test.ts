@@ -27,6 +27,7 @@ function store(values = new Map<string, Map<string, any>>()) {
   return {
     restart: () => store(values),
     get: async (scope: string, id: string) => structuredClone(values.get(scope)?.get(id) ?? null),
+    listKeys: async (scope: string) => [...(values.get(scope)?.keys() ?? [])],
     list: async (scope: string) => structuredClone([...(values.get(scope)?.values() ?? [])]),
     set: async (scope: string, id: string, value: any) => {
       if (!values.has(scope)) values.set(scope, new Map());
