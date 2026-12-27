@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import { preCompactBudget } from "./_capture-filter.js";
 import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
@@ -17,19 +18,9 @@ function authHeaders(): Record<string, string> {
 }
 
 async function main() {
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data)) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 

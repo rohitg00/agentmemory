@@ -1,5 +1,6 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { Memory, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
@@ -124,7 +125,7 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       }
       if (payload.new_value) {
         await sendViewerEvent(sdk, `session-updated-${payload.key}-${Date.now()}`, "session.updated", {
-          session: payload.new_value,
+          session: publicSession(payload.new_value),
         });
       }
       const oldCount = payload.old_value?.observationCount ?? 0;

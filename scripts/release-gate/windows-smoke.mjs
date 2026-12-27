@@ -8,6 +8,7 @@ import { arch, homedir, platform, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { windowsLeftovers } from "./command.mjs";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const options = { out: null, tarball: null, keep: false };
@@ -181,22 +182,7 @@ function cli(...args) {
 }
 
 function leftoverProcesses() {
-  if (!isWindows) return [];
-  const ps = spawnSync("powershell.exe", [
-    "-NoProfile", "-Command",
-    [
-      "$ErrorActionPreference = 'Stop'",
-      "$env:PSModulePath = $PSHOME + '\\Modules'",
-      `$root = '${root.replace(/'/g, "''")}'`,
-      `$byPath = Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.CommandLine -like "*$root*" -or $_.ExecutablePath -like "*$root*") } | ForEach-Object { "$($_.ProcessId) $($_.Name)" }`,
-      `$byPort = Get-NetTCPConnection -State Listen -LocalPort 3911,3913,${ENGINE_PORT} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.OwningProcess) port:$($_.LocalPort)" }`,
-      `@($byPath) + @($byPort) | Where-Object { $_ }`,
-    ].join("; "),
-  ], { encoding: "utf8" });
-  if (ps.error || ps.status !== 0) {
-    throw new Error(`leftover process query failed (status ${ps.status}): ${ps.error?.message ?? (ps.stderr ?? "").slice(-400)}`);
-  }
-  return (ps.stdout ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  return isWindows ? windowsLeftovers(root, ENGINE_PORT) : [];
 }
 
 function collectEvidence() {

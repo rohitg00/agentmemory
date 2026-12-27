@@ -40,9 +40,10 @@ Both commands do the same thing.
 
 ## Explore results in the conversation
 
-For T3 Code, run `npx -y @agentmemory/agentmemory@latest connect t3code`,
-then start a new thread with a provider that renders [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/).
-The available views follow the tools enabled on your connection.
+AgentMemory works with [60+ agents and clients](https://www.agent-memory.dev/agents).
+When your client and connection support [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/),
+you can explore the views below directly in your conversation. Otherwise,
+your client shows the results as text. Available views depend on the enabled tools.
 
 | Try asking | In the result |
 | --- | --- |
