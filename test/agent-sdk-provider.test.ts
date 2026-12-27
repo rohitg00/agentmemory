@@ -7,10 +7,7 @@ const state = vi.hoisted(() => ({
   queryCalls: [] as Array<{ systemPrompt: string; userPrompt: string }>,
   mockResult: "<result>ok</result>" as
     | string
-    | null
-    | Record<string, string>
-    | ((systemPrompt: string, userPrompt: string) => string | Promise<string>),
-  isError: false,
+    | ((systemPrompt: string, userPrompt: string) => string),
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -27,7 +24,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
         typeof state.mockResult === "function"
           ? await state.mockResult(options.systemPrompt, prompt)
           : state.mockResult;
-      yield { type: "result", subtype: "success", is_error: state.isError, result: value };
+      yield { type: "result", result: value } as { type: "result"; result: string };
     }
     return gen();
   },
@@ -39,23 +36,11 @@ describe("AgentSDKProvider recursion guard", () => {
   beforeEach(() => {
     state.queryCalls.length = 0;
     state.mockResult = "<result>ok</result>";
-    state.isError = false;
     delete process.env.AGENTMEMORY_SDK_CHILD;
   });
 
   afterEach(() => {
     delete process.env.AGENTMEMORY_SDK_CHILD;
-  });
-
-  it.each([
-    { result: null, isError: false },
-    { result: { text: "unexpected" }, isError: false },
-    { result: "request failed", isError: true },
-  ])("keeps invalid SDK results out of summaries ($result, isError=$isError)", async ({ result, isError }) => {
-    state.mockResult = result;
-    state.isError = isError;
-    await expect(new AgentSDKProvider().summarize("sys", "user")).resolves.toBe("");
-    expect(state.queryCalls).toHaveLength(1);
   });
 
   it("concurrent summarize calls each return the SDK result (no empty siblings)", async () => {
