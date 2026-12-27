@@ -31,7 +31,7 @@ import {
   type DoctorContext,
   type DoctorEffects,
 } from "./cli/doctor-diagnostics.js";
-import { importTimeoutMs } from "./cli/import-timeout.js";
+import { importTimeoutMs, postLongImport } from "./cli/import-timeout.js";
 import {
   buildRemovePlan,
   formatPlan,
@@ -2337,13 +2337,18 @@ async function runImportJsonl(): Promise<void> {
 
   const timeoutMs = importTimeoutMs(process.env["AGENTMEMORY_IMPORT_TIMEOUT_MS"], p.log.warn);
   const signal = AbortSignal.timeout(timeoutMs);
-  try {
+  async function submit() {
+    if (timeoutMs >= 300_000) return postLongImport(base, headers, body, signal);
     const res = await fetch(`${base}/agentmemory/replay/import-jsonl`, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
       signal,
     });
+    return res;
+  }
+  try {
+    const res = await submit();
     const text = await res.text();
     let json: {
       success?: boolean;
