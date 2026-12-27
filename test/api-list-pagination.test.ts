@@ -13,7 +13,7 @@ function mockKV(seed: Record<string, Record<string, unknown>>) {
   for (const [scope, rows] of Object.entries(seed)) store.set(scope, new Map(Object.entries(rows)));
   return {
     get: vi.fn(async (scope: string, key: string) => store.get(scope)?.get(key) ?? null),
-    set: vi.fn(async (scope: string, key: string, value: unknown) => value),
+    set: vi.fn(async (_scope: string, _key: string, value: unknown) => value),
     delete: vi.fn(async () => {}),
     list: vi.fn(async (scope: string) => Array.from(store.get(scope)?.values() ?? [])),
   };
@@ -263,7 +263,8 @@ describe("paginated and filtered list endpoints", () => {
       [KV.sessions]: Object.fromEntries(Object.keys(titles).map((id) => [id, { id, startedAt: "2026-09-01T00:00:00Z", firstPrompt: "refund the order" }])),
       [KV.summaries]: Object.fromEntries(Object.entries(titles).map(([id, [title]]) => [id, { sessionId: id, title, narrative: "The order was refunded." }])),
     });
-    for (const query of [{}, { q: "refund" }]) {
+    const queries: Record<string, string>[] = [{}, { q: "refund" }];
+    for (const query of queries) {
       const rows = (await call(handlers, "api::sessions", query)).body.sessions as Array<{ id: keyof typeof titles; title?: string; summary: { title: string; narrative: string } }>;
       expect(rows).toHaveLength(3);
       for (const { id, title, summary } of rows) {

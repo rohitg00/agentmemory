@@ -41,6 +41,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       "examples/workers/python/record.py",
       "examples/workers/rust/Cargo.toml",
       "eval/data/beam-fixture/100k.json",
+      "eval/runner/qa/enterpriseragbench/sample.py",
       "docs/benchmarks/receipts/2026-10-28/coding/manifest.json",
       "website/scripts/gen-meta.mjs",
       "website/lib/bench.ts",

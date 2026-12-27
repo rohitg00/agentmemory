@@ -13,6 +13,7 @@ function files(path: string): string[] {
 describe("printed commands", () => {
   const inputs = PLACES.flatMap(files).filter(file => /\.(?:html|lua|md|mdx|mjs|py|sh|tsx?)$/.test(file));
   const rules = [
+    ["use the published iii engine installer", /\bcargo\s+install\s+iii-engine\b/],
     ["version the runtime so npx ignores older global copies", /\bnpx (?:-y )?@agentmemory\/agentmemory(?![@\w/-])/],
     ["run the MCP bin via @agentmemory/mcp", /^\s*(?:\$ )?npx\s+(?:(?:-y|--yes)\s+)?agentmemory-mcp\b/m],
     ["configure npx with @agentmemory/mcp", /"command"\s*:\s*"npx"\s*,\s*"args"\s*:\s*\[\s*(?:"(?:-y|--yes)"\s*,\s*)?"agentmemory-mcp"/],

@@ -21,6 +21,7 @@ const TOKEN_SEPARATORS = /[^\p{L}\p{M}\p{N}\s/.\\_-]/gu;
 const FILE_TERM = /\.[a-zA-Z]\w*$/;
 const SLASH_WORDS = /^[\p{L}\p{M}\p{N}]+(?:\/[\p{L}\p{M}\p{N}]+)+$/u;
 const SLASH_VERSION = /^[\p{L}][\p{L}\p{N}]*\/\d+(?:\.\d+)*$/u;
+const SPACED_VERSION = /(?:^|\s)(\p{L}[\p{L}\p{N}]*)[ \t]+(\d+(?:\.\d+)*)\.?(?=$|\s)/gu;
 type TokenSource = "query" | "prose" | "files";
 
 // A slash may join words, but folding marks inside a literal path can change its identity.
@@ -51,6 +52,7 @@ function normalizePath(word: string): string {
 // The tokenizer strips # from user input. A component shares the posting
 // lifecycle of a word without changing the word's document frequency.
 const COMPONENT = "#";
+const V4_STEM = "#/";
 
 // A full filename must stay distinct from the stem of a word, a path
 // component and the individual terms in a slash-separated phrase.
@@ -586,7 +588,7 @@ export class SearchIndex {
         [id, Array.from(counts.entries())] as [string, [string, number][]],
     );
     return JSON.stringify({
-      v: this.legacyFileStems ? 3 : 4,
+      v: this.legacyFileStems ? 3 : 5,
       entries,
       inverted,
       docTerms,
@@ -612,7 +614,18 @@ export class SearchIndex {
         idx.addPath(term);
       }
       for (const [id, counts] of data.docTerms) {
-        idx.docTermCounts.set(id, new Map(counts));
+        const terms = new Map<string, number>(counts);
+        idx.docTermCounts.set(id, terms);
+        if (data.v !== 4) continue;
+        // v4 stemmed the entire slash token. Keep that lookup confined to
+        // old postings, even when new files are added after restore.
+        for (const [term, count] of counts) {
+          if (!/[/\\]/.test(term) || FILE_TERM.test(term)) continue;
+          const key = SLASH_VERSION.test(term) ? slashKey(term) : V4_STEM + normalizePath(term);
+          terms.set(key, count);
+          if (!idx.invertedIndex.has(key)) idx.invertedIndex.set(key, new Set());
+          idx.invertedIndex.get(key)!.add(id);
+        }
       }
       const rawLen = Number(data.totalDocLength);
       idx.totalDocLength =
@@ -646,7 +659,16 @@ export class SearchIndex {
     ) {
       parts.push(obs.source.toolOutput.slice(0, TOOL_OUTPUT_TERM_CAP));
     }
-    const terms = this.tokenize(parts.join(" "), "prose");
+    const prose = parts.join("\n");
+    const terms = this.tokenize(prose, "prose");
+    if (!this.legacyFileStems && /\p{N}/u.test(prose)) {
+      // Separate fields and punctuation with newlines. Only horizontal space
+      // joins a name to its version, as in "HTTP 2.0".
+      const words = prose.normalize("NFKC").replace(TOKEN_SEPARATORS, "\n");
+      for (const [, name, version] of words.matchAll(SPACED_VERSION)) {
+        terms.push(slashKey(`${name.toLowerCase()}/${version}`));
+      }
+    }
     if (!obs.files.length) return terms;
     const files = this.tokenize(obs.files.join(" "), "files");
     if (!this.legacyFileStems) {
@@ -730,6 +752,10 @@ export class SearchIndex {
           if (normalized === term || normalized.endsWith(suffix)) yield path;
         }
       }
+    }
+    if (term.includes("/") && !FILE_TERM.test(term)) {
+      const key = V4_STEM + stem(term);
+      if (this.invertedIndex.has(key)) yield key;
     }
     const version = slashPhrase && SLASH_VERSION.test(term);
     if (term.includes("/") && !version) return;

@@ -88,9 +88,9 @@ describe("lesson recall through the lesson index", () => {
     expect(res.lessons.map((lesson) => lesson.id)).toEqual([saved.lesson.id]);
   });
 
-  it("recalls a protocol by major version before and after rebuilding the lesson index", async () => {
+  it.each(["HTTP/2.0", "HTTP 2.0"])("recalls %s by major version before and after rebuilding the lesson index", async (spelling) => {
     const { sdk, resetLessonIndex } = await setup();
-    const content = "Enable HTTP/2.0 on the proxy";
+    const content = `Enable ${spelling} on the proxy`;
     await sdk.trigger("mem::lesson-save", { content });
     await sdk.trigger("mem::lesson-save", { content: "Proxies for HTTP/20.1" });
     await sdk.trigger("mem::lesson-save", { content: "Enable HTTPS/2.0 on the other proxy" });

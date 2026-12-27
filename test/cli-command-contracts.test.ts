@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,16 +15,19 @@ it.skipIf(process.platform === "win32")("never treats the checkout as a private 
   for (const home of ["", "."]) {
     const calls: string[] = [];
     const respond = ({ path }: Call) => calls.push(path);
-    await expect(cli(["status"], respond, home)).rejects.toMatchObject({
+    await expect(cli(["status"], respond, { userHome: home })).rejects.toMatchObject({
       code: 1, stderr: expect.stringMatching(/absolute home directory/i),
     });
     expect(calls).toEqual([]);
-    const { output } = await cli(["--version"], respond, home);
+    const { output } = await cli(["--version"], respond, { userHome: home });
     expect(output.trim()).toMatch(/^\d+\.\d+\.\d+/);
   }
 }, 20_000);
 
-async function cli(args: string[], respond: (call: Call) => unknown, userHome?: string) {
+async function cli(
+  args: string[], respond: (call: Call) => unknown,
+  { userHome, setup }: { userHome?: string; setup?: (home: string, port: number) => void } = {},
+) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "cli-contract-")));
   const secret = randomUUID();
   const calls: Call[] = [];
@@ -43,11 +46,15 @@ async function cli(args: string[], respond: (call: Call) => unknown, userHome?: 
   try {
     server.listen(0, "localhost");
     await once(server, "listening");
-    const port = String((server.address() as AddressInfo).port);
+    const { port } = server.address() as AddressInfo;
+    setup?.(home, port);
     const bin = resolve("dist/cli.mjs");
-    const { stdout, stderr } = await promisify(execFile)(process.execPath, [bin, ...args, "--port", port], {
+    const { stdout, stderr } = await promisify(execFile)(process.execPath, [bin, ...args, "--port", String(port)], {
       cwd: home, timeout: 15_000,
-      env: { PATH: process.env.PATH, HOME: userHome ?? home, USERPROFILE: userHome ?? home, AGENTMEMORY_SECRET: secret, NO_COLOR: "1" },
+      env: {
+        PATH: process.env.PATH, HOME: userHome ?? home, USERPROFILE: userHome ?? home,
+        AGENTMEMORY_SECRET: secret, AGENTMEMORY_VIEWER_URL: `http://localhost:${port}`, NO_COLOR: "1",
+      },
     });
     expect(stdout + stderr).not.toContain(secret);
     return { calls, home, output: stdout + stderr };
@@ -57,6 +64,54 @@ async function cli(args: string[], respond: (call: Call) => unknown, userHome?: 
     rmSync(home, { recursive: true, force: true });
   }
 }
+
+it("initializes a fresh home and preserves subsequent edits on a second init", async () => {
+  const home = mkdtempSync(join(tmpdir(), "init-home-"));
+  const config = join(home, ".agentmemory", ".env");
+  try {
+    await cli(["init"], () => {}, { userHome: home });
+    expect(readFileSync(config)).toEqual(readFileSync(".env.example"));
+    const edited = "# customized\nAGENTMEMORY_PROJECT_NAME=local-only\n";
+    writeFileSync(config, edited);
+    await cli(["init"], () => {}, { userHome: home });
+    expect(readFileSync(config, "utf8")).toBe(edited);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it.skipIf(process.platform === "win32")("does not follow a dangling link when initializing the env file", async () => {
+  const home = mkdtempSync(join(tmpdir(), "init-link-"));
+  const destination = join(home, "unrelated");
+  try {
+    mkdirSync(join(home, ".agentmemory"));
+    symlinkSync(destination, join(home, ".agentmemory", ".env"));
+    await cli(["init"], () => {}, { userHome: home });
+    expect(() => readFileSync(destination)).toThrow(expect.objectContaining({ code: "ENOENT" }));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 20_000);
+
+it("reports a managed store as unverified when its health probe fails", async () => {
+  const paths: string[] = [];
+  const check = cli(["doctor"], ({ path }) => {
+    paths.push(path);
+    return null;
+  }, {
+    setup(home, port) {
+      const dir = join(home, ".agentmemory");
+      mkdirSync(dir);
+      writeFileSync(join(dir, "engine-state.json"), JSON.stringify({
+        kind: "compose", restPort: port, file: join(dir, "worker.yml"), binPath: join(dir, "iii"),
+      }));
+    },
+  });
+  await expect(check).rejects.toMatchObject({
+    code: 1, stdout: expect.stringMatching(/state-store-not-persistent[^\n]*unverified/i),
+  });
+  expect(paths).toContain("/agentmemory/health");
+}, 20_000);
 
 it("keeps flags out of the import path and warns about an empty import", async () => {
   const { calls, home, output } = await cli(

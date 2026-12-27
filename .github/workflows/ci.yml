@@ -112,6 +112,10 @@ jobs:
           npm run typecheck:hooks
           npm run typecheck:contracts
           npx tsc --noEmit --project tsconfig.eval.json
+      - name: Check evaluation budgets, recovery and judge failures offline
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        working-directory: eval/runner/qa/enterpriseragbench
+        run: python3 -B -c 'import run; run.smoke_unit_tests(None)'
       # npm test already builds the package in pretest.
       # Git snapshot and CLI fixtures start subprocesses. Bound contention on shared runners.
       - run: npm test -- --maxWorkers=2

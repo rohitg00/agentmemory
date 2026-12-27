@@ -291,6 +291,23 @@ describe("SearchIndex", () => {
     expect(index.search("HTTP/" + version)).toEqual([]);
   });
 
+  it("matches an adjacent version in prose without combining fields, paths or different protocols", () => {
+    index.add(makeObs({ id: "adjacent", title: "Use (HTTP 2.0.1)." }));
+    index.add(makeObs({ id: "secure", title: "Use HTTPS 2.0." }));
+    index.add(makeObs({ id: "fields", title: "Use HTTP", subtitle: "2.0 seconds" }));
+    index.add(makeObs({ id: "lines", title: "HTTP\n2.0 seconds" }));
+    index.add(makeObs({ id: "files", title: "See ./HTTP 2.0 or HTTP 2.0.ts", files: ["HTTP 2.0"] }));
+    index.add(makeObs({ id: "other", title: "HTTP 20.1" }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search("HTTP/2.0").map(h => h.obsId)).toEqual(["adjacent"]);
+      expect(loaded.search("HTTP/2").map(h => h.obsId)).toEqual(["adjacent"]);
+      expect(loaded.search("HTTPS/2").map(h => h.obsId)).toEqual(["secure"]);
+      expect(loaded.search("./HTTP/2.0")).toEqual([]);
+      loaded.remove("adjacent");
+      expect(loaded.search("HTTP/2")).toEqual([]);
+    }
+  });
+
   it("keeps versioned prose separate from explicit paths and other major versions", () => {
     index.add(makeObs({ id: "http", title: "Use HTTP/2.0.1", files: [] }));
     index.add(makeObs({ id: "other", title: "Use HTTP/20.1 or HTTP/2.ts", files: [] }));
@@ -451,6 +468,41 @@ describe("SearchIndex", () => {
     index.add(makeObs());
     expect(index.search("next.ts")).toEqual([]);
     expect(index.search("auth.ts")).toHaveLength(1);
+  });
+
+  it("upgrades v4 whole-token stems without giving new paths the same fallback", () => {
+    const rows = [
+      ["api", "cache/retri"],
+      ["other", "other/retri"],
+      ["relative", "./src/cach"],
+      ["windows", "jobs\\provid"],
+      ["http", "http/2.0"],
+      ["secure", "https/2.0"],
+      ["different", "http/20.0"],
+      ["file", "http/2.ts"],
+    ];
+    const snapshot = SearchIndex.deserialize(JSON.stringify({
+      v: 4,
+      entries: rows.map(([id]) => [id, { obsId: id, sessionId: "ses", termCount: 1 }]),
+      inverted: rows.map(([id, term]) => [term, [id]]),
+      docTerms: rows.map(([id, term]) => [id, [[term, 1]]]),
+      totalDocLength: rows.length,
+    }));
+    snapshot.add(makeObs({ id: "path", title: "New file", files: ["HTTP/2.1", "cache/retri"] }));
+    for (const loaded of [snapshot, SearchIndex.deserialize(snapshot.serialize())]) {
+      index.restoreFrom(loaded);
+      for (const [query, id] of [
+        ["cache/retries", "api"], ["./src/cache", "relative"], ["jobs\\provider", "windows"],
+        ["HTTP/2", "http"], ["HTTPS/2", "secure"], ["HTTP/2.1", "path"],
+      ]) {
+        expect(index.search(query).map(hit => hit.obsId), query).toEqual([id]);
+      }
+      expect(index.search("./HTTP/2")).toEqual([]);
+      index.remove("api");
+      index.remove("http");
+      expect(index.search("cache/retries")).toEqual([]);
+      expect(index.search("HTTP/2")).toEqual([]);
+    }
   });
 
   it("keeps v3 snapshots searchable with their original stemmed extensions", () => {
