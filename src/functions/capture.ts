@@ -308,6 +308,10 @@ export function registerCaptureFunctions(
     return true;
   }
 
+  async function eventDeleted(key: string) {
+    return (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted";
+  }
+
   function rejectConflict(eventId: string): CaptureResult {
     counters.rejected++;
     return { status: "rejected", eventId, code: "session_conflict", error: SESSION_OWNER_ERROR, retryable: false };
@@ -326,7 +330,12 @@ export function registerCaptureFunctions(
     };
     if (rec.eventSource === "client") {
       await withKeyedLock(`obs:${rec.sessionId}`, async () => {
-        if (!await wasForgotten(kv, rec.sessionId, rec.acceptedAt)) await kv.set(eventScope(rec.key), rec.key, done);
+        // Selective forget can tombstone this event after observe releases the lock.
+        const [forgotten, deleted] = await Promise.all([
+          wasForgotten(kv, rec.sessionId, rec.acceptedAt),
+          eventDeleted(rec.key),
+        ]);
+        if (!forgotten && !deleted) await kv.set(eventScope(rec.key), rec.key, done);
       });
     }
     await removeInbox(rec);
@@ -451,7 +460,7 @@ export function registerCaptureFunctions(
           const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
           if (sessionOwnerConflict(owner, payload.project ?? "", payload.agentId)) return rejectConflict(eventId);
         }
-        await restore?.();
+        if (restore && !await eventDeleted(key)) await restore();
         counters.duplicates++;
         return { status: "duplicate", state, eventId, observationId, deduplicated: true };
       });
@@ -528,7 +537,7 @@ export function registerCaptureFunctions(
       if (rec.payload?.codexTurn && !codexTurnsEnabled()) return "waiting";
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
-      if (rec.eventSource === "client" && (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted") {
+      if (rec.eventSource === "client" && await eventDeleted(key)) {
         await removeInbox(rec);
         counters.duplicates++;
         return "gone";

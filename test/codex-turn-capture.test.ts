@@ -1,12 +1,12 @@
 import { getSearchIndex, rebuildKeywordIndex } from "../src/functions/search.js";
-import { markCaptureEventDeleted, clearDeletedTurnPages } from "../src/capture/event-record.js";
+import { captureEventScope, markCaptureEventDeleted, clearDeletedTurnPages } from "../src/capture/event-record.js";
 import { readTurnText } from "../src/functions/observation-source.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { registerObserveFunction, checkTurnCapacity } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
-import { codexEvent } from "../src/capture/event-id.js";
+import { captureKey, codexEvent } from "../src/capture/event-id.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 afterEach(() => vi.unstubAllEnvs());
@@ -490,9 +490,66 @@ it("forgets pending capacity retries but allows genuinely new captures", async (
   expect(await kv.list(KV.sessions)).toHaveLength(0);
   expect(await kv.list(KV.captureCodexInbox)).toHaveLength(0);
   expect(await kv.list(KV.turnText("s", pending.observationId))).toHaveLength(0);
-  const { captureEventScope } = await import("../src/capture/event-record.js");
   expect(await kv.get(captureEventScope(pending.key), pending.key)).toMatchObject({ state: "deleted" });
   expect(await send("new")).toMatchObject({ state: "completed" });
+});
+
+it.each(["before receipt", "during retry"])("preserves selective forget %s on a retained turn", async timing => {
+  const { sdk, kv, send } = retained();
+  registerRememberFunction(sdk as never, kv as never);
+  const observe = sdk.fns.get("mem::observe")!;
+  const forget = (id: string) => sdk.trigger("mem::forget", { sessionId: "s", observationIds: [id] });
+  let deletion: unknown;
+  sdk.fns.set("mem::observe", async payload => {
+    const result = await observe(payload) as { observationId: string };
+    if (timing === "during retry") throw new Error("lost acknowledgement");
+    deletion = await forget(result.observationId);
+    return result;
+  });
+  const first = await send("selective");
+  const id = first.observationId!;
+  if (timing === "during retry") {
+    expect(first).toMatchObject({ state: "retrying" });
+    sdk.fns.set("mem::observe", async payload => {
+      deletion = await forget(id);
+      return observe(payload);
+    });
+    await sdk.trigger("mem::capture-retry", { eventId: first.eventId });
+  }
+  sdk.fns.set("mem::observe", observe);
+  expect(deletion).toMatchObject({ success: true, deleted: 1 });
+  const key = captureKey("p", "s", first.eventId);
+  expect.soft(await send("selective")).toMatchObject({ status: "duplicate", observationId: id });
+  expect.soft(await kv.get(captureEventScope(key), key)).toMatchObject({ state: "deleted", observationId: id });
+  expect.soft(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect.soft(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect.soft(await kv.listKeys(KV.turnText("s", id))).toEqual([]);
+  expect.soft(getSearchIndex().has(id)).toBe(false);
+});
+
+it("does not reindex a forgotten duplicate while retained page cleanup is pending", async () => {
+  const { sdk, kv, send } = retained();
+  registerRememberFunction(sdk as never, kv as never);
+  const id = (await send("duplicate")).observationId!;
+  const pages = KV.turnText("s", id);
+  const get = kv.get, del = kv.delete;
+  let deletion: unknown;
+  kv.delete = async (scope, key) => {
+    if (scope === pages) throw new Error("cleanup unavailable");
+    return del(scope, key);
+  };
+  kv.get = async <T>(scope: string, key: string) => {
+    const row = await get<T>(scope, key);
+    if (scope === pages && !deletion) {
+      deletion = await sdk.trigger("mem::forget", { sessionId: "s", observationIds: [id] });
+    }
+    return row;
+  };
+  expect(await send("duplicate")).toMatchObject({ status: "duplicate" });
+  expect(deletion).toMatchObject({ deleted: 1, cleanupFailed: 1 });
+  expect(await kv.get(KV.observations("s"), id)).toBeNull();
+  expect(await kv.listKeys(KV.turnPageCleanup)).toEqual([pages]);
+  expect(getSearchIndex().has(id)).toBe(false);
 });
 
 it("isolates ordinary pending Codex turns and enforces a combined byte limit", async () => {
@@ -669,7 +726,6 @@ it("keeps queued text if an indexed existing row has lost a page", async () => {
   await kv.delete(pages, (await kv.listKeys(pages))[0]!);
   await sdk.trigger("mem::capture-retry", { key: rec.key });
   expect(await kv.get(KV.captureCodexInbox, rec.key)).toMatchObject({ status: "retrying", payload: rec.payload });
-  const { captureEventScope } = await import("../src/capture/event-record.js");
   expect(await kv.get(captureEventScope(rec.key), rec.key)).toBeNull();
 });
 

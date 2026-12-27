@@ -12,7 +12,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
+import { captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -336,6 +336,10 @@ export function registerObserveFunction(
         const owner = isolated ? await kv.get<Session>(KV.sessions, payload.sessionId) : undefined;
         if (sessionOwnerConflict(owner, payload.project ?? "", requestAgentId)) {
           return { success: false, code: "session_conflict", error: SESSION_OWNER_ERROR };
+        }
+        if (durable && raw.captureKey &&
+            (await kv.get<CompletedEvent>(captureEventScope(raw.captureKey), raw.captureKey))?.state === "deleted") {
+          return { deduplicated: true, sessionId: payload.sessionId };
         }
         if (isolated && dedupHash && dedupMap?.isDuplicate(dedupHash)) {
           recordDedupSkip();
