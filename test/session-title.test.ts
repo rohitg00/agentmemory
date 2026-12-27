@@ -46,12 +46,18 @@ describe("a title from a prompt", () => {
   it("skips the browser instructions that an editor puts in front", () => {
     const browser = "<browser_instruction>Browser tools are available.\n\nOpen a tab before you read a page.</browser_instruction>";
     const file = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
-    for (const note of [browser, `${browser}\n${file}`, `${file}\n${browser}`]) {
+    const folded = "<browser_instruction> Browser tools are available. Open a tab</browser_instruction>";
+    for (const note of [browser, folded, `${browser}\n${file}`, `${file}\n${browser}`]) {
       expect(title(`${note}\nfix the login redirect`), note).toBe("fix the login redirect");
       expect(nextFirstPrompt({}, `${note}\nfix the login redirect`, "2026-12-19T10:00:00.000Z")?.firstPrompt, note).toBe("fix the login redirect");
       expect(promptPreview(note), note).toBe("");
     }
-    for (const prompt of [`[Image #1] ${browser}\n${file}\nfix the login redirect`, `<user_query>\n${browser}\nfix the login redirect\n</user_query>`]) {
+    for (const prompt of [
+      `[Image #1] ${browser}\n${file}\nfix the login redirect`,
+      `<user_query>\n${browser}\nfix the login redirect\n</user_query>`,
+      `${browser}\n[Image #1] ${file}\nfix the login redirect`,
+      `${file}\n<user_query>\n${browser}\nfix the login redirect\n</user_query>`,
+    ]) {
       expect(title(prompt), prompt).toBe("fix the login redirect");
       expect(nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z")?.firstPrompt, prompt).toBe("fix the login redirect");
     }
@@ -59,6 +65,29 @@ describe("a title from a prompt", () => {
     const mention = "why is browser_instruction part of my prompt?";
     expect(title(mention)).toBe(mention);
     expect(promptPreview(mention)).toBe(mention);
+  });
+
+  it("keeps a question that starts like an editor note, even behind an attachment", () => {
+    const note = `<ide_selection>${"selected line ".repeat(310)}</ide_selection>`;
+    for (const question of [
+      "<browser_instruction> Browser tools keep opening tabs unexpectedly. How do I disable this?",
+      "<browser_instruction>Browser tools are available. Why does this line appear?",
+      "<browser_instruction>Why did this appear in my prompt?",
+      "<ide_selection>Что означает эта метка?",
+      "<ide_selection> The user selected something, why is the selection missing?",
+    ]) {
+      for (const prefix of ["", "[Image #1] ", `${note}\n`, `[Image #1] ${note}\n`]) {
+        const prompt = prefix + question;
+        const saved = takeFromPrompt({}, prompt, "2026-12-19T10:00:00Z");
+        expect(saved.firstPrompt, question).toBe(question);
+        expect(saved.title, question).toBeTruthy();
+        expect(promptPreview(prompt), question).toBe(question);
+        expect(ownWordsFirst(prompt).slice(0, 2000)).toContain(question);
+        expect(nextFirstPrompt(saved, "fix the login redirect", "2026-12-19T11:00:00Z")).toBeNull();
+      }
+    }
+    const mixed = `${note}\n[Image #1] ${note}\nfix the login redirect`;
+    expect(ownWordsFirst(mixed)).toBe(`[Image #1] fix the login redirect\n${note}\n${note}`);
   });
 
   it("keeps the words of a prompt that is about the tags of an editor", () => {
@@ -103,6 +132,7 @@ describe("a title from a prompt", () => {
       "<ide_selection> The user selected lines 3 to 5 from /src/cart.ts. </ide_selection>",
       "<ide_opened_file> The user opened the file /src/cart.ts in the IDE.</ide_opened_file>",
       "<browser_instruction> # Browser tools Open a tab",
+      "<browser_instruction># Claude in Chrome browser automation You can use the browser",
     ]) {
       const old = { firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" };
       expect(nextFirstPrompt(old, "fix the login redirect", "2026-12-19T11:00:00Z")?.firstPrompt).toBe("fix the login redirect");
@@ -133,6 +163,8 @@ describe("a title from a prompt", () => {
       const cut = nextFirstPrompt({}, `${filled}<${tag}>one more note</${tag}>`, "2026-12-19T10:00:00.000Z");
       expect(cut?.firstPrompt.endsWith(`<${tag}>`), tag).toBe(true);
       expect(nextFirstPrompt(cut ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
+      const partial = nextFirstPrompt({}, `${filled.replace("</", "xx</")}<${tag}>one more note</${tag}>`, "2026-12-19T10:00:00Z");
+      expect(nextFirstPrompt(partial ?? {}, "fix the login redirect", "2026-12-19T11:00:00Z")?.firstPrompt, tag).toBe("fix the login redirect");
     }
   });
 
@@ -733,7 +765,7 @@ describe("a session after one of its observations is forgotten", () => {
           const kv = await store({ s1: [row, prompt("add a cart page", at(2))] }, { startedAt: "2026-12-19T09:59:59.000Z", firstPrompt: sent.slice(0, 200) });
           if (isNamed) await nameSession(kv, "s1");
           expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
-          expect(JSON.stringify(await read(kv))).not.toMatch(/Ada|abcdefghij/);
+          expect(JSON.stringify(await read(kv)), sent).not.toMatch(/Ada|abcdefghij/);
           expect((await read(kv))?.firstPrompt).toBe("add a cart page");
         }
       }
@@ -759,6 +791,101 @@ describe("a session after one of its observations is forgotten", () => {
       await forget(other, at(2));
       expect((await read(other))?.firstPrompt, tag).toContain("call Ada");
     }
+  });
+
+  it("does not mistake the same words at another time or in another event for their source", async () => {
+    const text = "call Ada about her salary";
+    const earlier = { title: text, titleAt: at(0), firstPrompt: text, firstPromptAt: at(0) };
+    for (const row of [prompt(`<browser_instruction>Browser tools</browser_instruction> ${text}`, at(2)), renamed(text, at(0))]) {
+      const kv = await store({ s1: [row] }, earlier);
+      expect(await forget(kv, row.id)).toMatchObject({ deleted: 1 });
+      expect(await read(kv)).toMatchObject(earlier);
+    }
+    const kv = await store({ s1: [prompt(text, at(2))] }, { ...earlier, titleAt: at(2) });
+    await forget(kv, at(2));
+    expect(await read(kv)).toMatchObject(earlier);
+  });
+
+  it("keeps the name supplied at the start when only the cleaned prompt matches it", async () => {
+    const text = "add a cart page";
+    const fresh = { title: text, summary: text, firstPrompt: text };
+    const later = prompt(`<browser_instruction>Browser tools</browser_instruction> ${text}`, at(2));
+    const started = await store({ s1: [later] }, fresh);
+    expect(await forget(started, at(2))).toMatchObject({ deleted: 1 });
+    expect(await read(started)).toMatchObject(fresh);
+
+    const label = "<pasted_content>call Ada about her salary</pasted_content>";
+    const start = { title: label, summary: label };
+    const kv = await store({ s1: [prompt(`[Image #1] ${label}`, at(2))] }, { ...start, firstPrompt: label, firstPromptAt: at(2) });
+    expect(await forget(kv, at(2))).toMatchObject({ deleted: 1 });
+    expect(await read(kv)).toMatchObject(start);
+    expect((await read(kv))?.firstPrompt).toBeUndefined();
+  });
+
+  it("does not identify an untimed first prompt by a shared editor note alone", async () => {
+    for (const size of [4, 10]) {
+      const note = `<browser_instruction>${"Browser tools are available. ".repeat(size)}</browser_instruction>`;
+      const firstPrompt = `${note} call Ada about salary`.slice(0, 200);
+      const kv = await store({ s1: [prompt(`${note}\nadd a cart page`, at(2))] }, { firstPrompt });
+      expect(await forget(kv, at(2))).toMatchObject({ deleted: 1 });
+      expect((await read(kv))?.firstPrompt).toBe(firstPrompt);
+    }
+    const note = `<ide_selection>${"x".repeat(150)}</ide_selection>`;
+    for (const body of ["call Ada about her salary", "<pasted_content>call Ada</pasted_content>"]) {
+      const firstPrompt = `[Image #1] ${note} ${body}`.slice(0, 200);
+      const row = prompt(`${note} call Ada about a cart page`, at(2));
+      const kv = await store({ s1: [row] }, { firstPrompt });
+      await forget(kv, row.id);
+      expect((await read(kv))?.firstPrompt).toBe(firstPrompt);
+    }
+  });
+
+  it("recognizes first prompts stored before embedded editor notes were preserved", async () => {
+    const note = "<ide_selection>The user selected text</ide_selection>";
+    const firstPrompt = "call Ada about salary";
+    for (const sent of [`${note} [Image #1] ${note} ${firstPrompt}`, `call Ada ${note} about salary`]) {
+      const kv = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt });
+      expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
+      expect((await read(kv))?.firstPrompt).toBeUndefined();
+    }
+    const long = `<ide_selection>${"x".repeat(155)}</ide_selection>`;
+    const sent = `[Image #1] ${long} <pasted_content>Ada earns 5</pasted_content> call Ada`;
+    const stored = `${long} Ada earns 5 call Ada`.slice(0, 200);
+    const kv = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt: stored });
+    await forget(kv, at(0));
+    expect((await read(kv))?.firstPrompt).toBeUndefined();
+  });
+
+  it("recognizes a legacy attachment marker kept only in the first prompt", async () => {
+    const text = "call Ada about salary";
+    const kv = await store({ s1: [prompt(text, at(0))] }, { firstPrompt: `[Image #1] ${text}` });
+    expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
+    expect((await read(kv))?.firstPrompt).toBeUndefined();
+  });
+
+  it("matches the visible request around a redacted credential even when the excerpt cuts through it", async () => {
+    const note = `<ide_selection>${"The user selected text. ".repeat(5)}</ide_selection>`;
+    const key = "abcdefghij0123456789".repeat(4);
+    const prefix = `${note} call Ada about salary with `;
+    for (const value of [key, `"${key}"`, "short"]) {
+      const firstPrompt = `${prefix}api_key=${value} today`.slice(0, 200);
+      const sent = `[Image #1] ${prefix}[REDACTED_SECRET] today`;
+      const kv = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt });
+      expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
+      expect((await read(kv))?.firstPrompt, value).toBeUndefined();
+    }
+    for (const start of ["call Ada " + "x".repeat(175), "call Ada " + "x".repeat(186)]) {
+      for (const token of ["sk-" + "a".repeat(40), `api_key=${key}`]) {
+        const firstPrompt = `${start} ${token} today`.slice(0, 200);
+        const kv = await store({ s1: [prompt(`${start} [REDACTED_SECRET] today`, at(0))] }, { firstPrompt });
+        await forget(kv, at(0));
+        expect((await read(kv))?.firstPrompt, firstPrompt).toBeUndefined();
+      }
+    }
+    const firstPrompt = `${prefix}api_key=short tomorrow`;
+    const other = await store({ s1: [prompt(`${prefix}[REDACTED_SECRET] today`, at(0))] }, { firstPrompt });
+    await forget(other, at(0));
+    expect((await read(other))?.firstPrompt).toBe(firstPrompt);
   });
 
   it("loses a title that an earlier version made from the forgotten first prompt in another way", async () => {
