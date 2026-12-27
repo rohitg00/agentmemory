@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
 import { KV } from "../src/state/schema.js";
 import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
-import { registerGraphIndexMigrationFunctions } from "../src/state/graph-index-migration.js";
+import { getGraphIndexMigrationStatus, registerGraphIndexMigrationFunctions } from "../src/state/graph-index-migration.js";
 
 const sources = (n: number) => Array.from({ length: n }, (_, i) => "private-source-" + i);
 const createdAt = "2026-10-14T00:00:00Z";
@@ -21,6 +21,16 @@ async function setup() {
 }
 
 describe("incomplete index records", () => {
+  it("directs partial coverage checks to the same daemon and credentials before the first page", async () => {
+    const { kv } = await setup();
+    expect((await getGraphIndexMigrationStatus(kv)).action).toBeUndefined();
+    await kv.set(KV.graphNodes, "bad", { ...node("bad"), sourceObservationIds: sources(129) });
+    const { action } = await getGraphIndexMigrationStatus(kv);
+    expect(action).toContain("graph-index incomplete");
+    expect(action).toMatch(/same daemon.*data directory.*credentials/);
+    expect(action).not.toContain("agentmemory graph-index incomplete");
+  });
+
   it("pages across inventories and reads canonical content only for affected records", async () => {
     const { kv, calls, inspect } = await setup();
     await kv.set(KV.graphNodes, "bad", { ...node("bad"), sourceObservationIds: sources(129), name: "private".repeat(90),

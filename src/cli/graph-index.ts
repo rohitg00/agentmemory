@@ -2,6 +2,7 @@ interface GraphIndexCommandOptions {
   base: string;
   args: string[];
   secret?: string;
+  usesClientEnv?: boolean;
   log?: (line: string) => void;
 }
 
@@ -20,8 +21,9 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
       log(`Scanned ${value.scanned} records. Found ${value.records.length} here, ${value.incompleteRecords} incomplete in the index.`);
       for (const record of value.records) log(JSON.stringify(record));
       if (typeof value.nextCursor === "string" && /^[\w.:@-]{1,320}$/.test(value.nextCursor)) {
-        if (hasDataDir) {
-          log("For the next page, keep the same --data-dir and other options. Add or replace --cursor " + value.nextCursor);
+        if (hasDataDir || options.usesClientEnv) {
+          const directory = hasDataDir ? " with the same --data-dir" : "";
+          log(`For the next page, rerun the original command${directory} in the same environment. Add or replace --cursor ${value.nextCursor}`);
           return;
         }
         const next = ["agentmemory", "graph-index", "incomplete"];

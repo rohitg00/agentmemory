@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -76,6 +77,37 @@ describe("graph-index CLI", () => {
     expect(await runGraphIndexCommand({ base: "http://localhost:4111", args, log: vi.fn() })).toBe(0);
     expect(fetch).toHaveBeenCalledWith("http://localhost:4111/agentmemory/graph/index" + path, expect.objectContaining({ method }));
   });
+
+  it("keeps a data directory supplied through the environment in the paging instructions", async () => {
+    const home = mkdtempSync(join(tmpdir(), "graph-index-env-"));
+    const data = join(home, "private profile");
+    const secret = randomUUID();
+    const server = createServer((req, res) => {
+      if (req.headers.authorization !== "Bearer " + secret) {
+        res.writeHead(401).end(JSON.stringify({ error: "missing credential" }));
+        return;
+      }
+      res.end(JSON.stringify({ records: [], scanned: 1, incompleteRecords: 1, nextCursor: "edges:legacy:b.1" }));
+    });
+    try {
+      mkdirSync(data);
+      writeFileSync(join(data, "secret"), secret);
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const port = (server.address() as { port: number }).port;
+      const { stdout } = await promisify(execFile)(process.execPath, [resolve("dist/cli.mjs"), "graph-index", "incomplete", "--port", String(port)], {
+        env: { HOME: home, USERPROFILE: home, PATH: process.env.PATH, AGENTMEMORY_DATA_DIR: data },
+        timeout: 15000,
+      });
+      expect(stdout).toMatch(/same environment.*--cursor edges:legacy:b\.1/);
+      expect(stdout).not.toMatch(/private profile|agentmemory graph-index/);
+      expect(stdout).not.toContain(secret);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 20000);
 
   it("flushes an entire JSON page to a pipe before exiting", async () => {
     const home = mkdtempSync(join(tmpdir(), "graph-index-pipe-"));

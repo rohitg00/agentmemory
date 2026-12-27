@@ -229,7 +229,7 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
       result.action = [result.action, "This index uses an older layout that needs several times more disk and memory. agentmemory rebuilds it in the current layout when it starts; run agentmemory graph-index migrate --allow-legacy-scan to start now. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/graph-index-migration.md#index-size-and-memory-use"].filter(Boolean).join(" ");
     }
     if (ready && control.schema === CURRENT_SCHEMA && control.incompleteRecords > 0) {
-      result.action += " Run agentmemory graph-index incomplete --json to inspect record IDs and reasons.";
+      result.action += " To inspect record IDs and reasons, use the graph-index incomplete subcommand with the same daemon, data directory, credentials and environment.";
     }
     if (control?.schema === 2 && kv.backend !== "redis") {
       const size = await singleScopeFileBytes(generation);

@@ -3875,7 +3875,10 @@ async function runCompression(): Promise<void> {
 
 async function runGraphIndex(): Promise<void> {
   const base = getBaseUrl();
-  process.exitCode = await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) });
+  // Check the original environment before CLI defaults and flags populated the data directory and port.
+  const usesClientEnv = ["AGENTMEMORY_URL", "III_REST_PORT", "AGENTMEMORY_DATA_DIR", "AGENTMEMORY_SECRET", "AGENTMEMORY_CREDENTIAL_MODE"]
+    .some(key => shellEnv[key] !== undefined);
+  process.exitCode = await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base), usesClientEnv });
 }
 
 async function runImport(): Promise<void> {

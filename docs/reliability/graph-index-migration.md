@@ -42,12 +42,14 @@ Oversized source fields remain in canonical storage. Bounded projections record 
 
 When a ready schema 5 index reports partial coverage, inspect it without rebuilding or changing the graph.
 
+Use the same daemon and credentials as `graph-index status` from the first page onward. Repeat any `--port`, `--instance` and `--data-dir` options and keep the same environment for both commands below. If you set `AGENTMEMORY_URL` or `AGENTMEMORY_DATA_DIR` for a single command, repeat that setting on every page. The data directory can determine which credential the CLI uses.
+
 ```sh
 agentmemory graph-index incomplete --limit 100 --json
 agentmemory graph-index incomplete --cursor "$nextCursor" --json
 ```
 
-The authenticated HTTP equivalent is `GET /agentmemory/graph/index/incomplete` with optional `limit` and `cursor` query parameters. The limit bounds the number of inventory entries examined per page (1 to 100, default 100). Follow `nextCursor` until it is null, including after an empty page. Keep the same `--port`, `--instance` and `--data-dir` options on each request. The data directory can determine which credential the CLI uses. The cursor belongs to one graph generation, build and revision. A changed index or pending recovery returns HTTP 409. Wait for writes to finish and start over.
+The authenticated HTTP equivalent is `GET /agentmemory/graph/index/incomplete` with optional `limit` and `cursor` query parameters. The limit bounds the number of inventory entries examined per page (1 to 100, default 100). Follow `nextCursor` until it is null, including after an empty page. The cursor belongs to one graph generation, build and revision. A changed index or pending recovery returns HTTP 409. Wait for writes to finish and start over.
 
 Every successful page, even an empty one, reads the full stored graph snapshot twice to check for pending recovery before and after inspection. These reads include any cached graph records and fall outside the page reader's 8 MiB budget. If either read fails, the server returns HTTP 503 with `storage-unavailable` and no continuation. Check the state store. A smaller limit cannot reduce these snapshot reads. For HTTP 503 with `read-budget-exceeded`, retry the same cursor with a smaller limit. If a single entry still exceeds the budget, inspect the original export.
 
