@@ -526,6 +526,41 @@ describe("Graph delta hygiene (#2092)", () => {
       expect(await kv.get(KV.graphNodes, "old")).toMatchObject({ sourceObservationIds: ["old", "obs_b"] });
     });
 
+    it.each([false, true])("keeps batched citations on imported literal owners (reverse %s)", async reverse => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      const rows = [
+        { ...baseObs, id: "a", concepts: ["RAG"], files: ["a.ts"] },
+        { ...baseObs, id: "b", concepts: ["rag"], files: ["b.ts"] },
+      ];
+      await persistGraphRecords(kv, rows.map(row => ({
+        ...library("owner-" + row.id, row.concepts[0]), type: "concept" as const,
+      })), []);
+      if (reverse) rows.reverse();
+      const ref = reverse ? "1" : "2";
+      const compress = vi.fn().mockResolvedValue(`<entities>
+        <entity type="concept" name="rag" source_refs="${ref}"/>
+        <entity type="function" name="query" source_refs="${ref}"/></entities>
+        <relationships><relationship type="uses" source="query" target="rag" source_refs="${ref}"/></relationships>`);
+      registerGraphFunction(sdk as never, kv, { name: "test", compress, summarize: vi.fn() });
+      for (let pass = 0; pass < 2; pass++) {
+        expect(await sdk.trigger("mem::graph-extract", { observations: rows })).toMatchObject({ success: true, llm: true });
+      }
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      const edges = await kv.list<GraphEdge>(KV.graphEdges);
+      expect(nodes).toHaveLength(5);
+      expect(edges).toHaveLength(3);
+      for (const row of rows) {
+        const owner = "owner-" + row.id;
+        expect(nodes.find(n => n.id === owner)?.sourceObservationIds).toEqual([owner, row.id]);
+        expect(edges.find(e => e.sourceNodeId === owner)).toMatchObject({
+          targetNodeId: nodes.find(n => n.name === row.files[0])!.id, sourceObservationIds: [row.id],
+        });
+      }
+      expect(edges.find(e => e.type === "uses")).toMatchObject({ targetNodeId: "owner-b", sourceObservationIds: ["b"] });
+    });
+
     it("folds alternate spellings unless the same literal spelling belongs to different owners", () => {
       const { nodes } = extractGraphHeuristics([
         { ...baseObs, id: "a", concepts: ["PostgreSQL", "POSTGRESQL"] },

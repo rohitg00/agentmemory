@@ -445,6 +445,7 @@ function ambiguousConceptKeys(observations: CompressedObservation[]) {
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
   ambiguous = new Set<string>(),
+  deferConceptFolding = false,
 ): { nodes: GraphNode[]; edges: GraphEdge[]; ambiguous: Set<string>; spellings: ConceptSpellings } {
   const spellings: ConceptSpellings = new Map();
   visitConceptSpellings(observations, (key, name, owner, id) => {
@@ -470,7 +471,8 @@ export function extractGraphHeuristics(
     const trimmed = name.trim();
     if (!trimmed) return null;
     const folded = nameIndexKey(type, trimmed);
-    const key = ambiguous.has(folded) ? type + "|" + trimmed : folded;
+    // Persistence can distinguish literal owners that a normalized key alone would conflate.
+    const key = (deferConceptFolding && type === "concept") || ambiguous.has(folded) ? type + "|" + trimmed : folded;
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -547,13 +549,19 @@ function resolveModelConcepts(
   parsed: { nodes: GraphNode[]; edges: GraphEdge[] }, ambiguous: Set<string>, spellings: ConceptSpellings,
   observed: GraphNode[],
 ) {
-  if (!ambiguous.size) return parsed;
-  const sources = new Map(observed.map(node => [nameIndexKey(node.type, node.name), new Set(node.sourceObservationIds)]));
+  const sources = new Map<string, Set<string>>();
+  const variants = new Set<string>();
+  for (const node of observed) {
+    const key = nameIndexKey(node.type, node.name);
+    if (node.type === "concept" && sources.has(key)) variants.add(key);
+    sources.set(key, new Set(node.sourceObservationIds));
+  }
+  if (!ambiguous.size && !variants.size) return parsed;
   const evidence = new Map<string, Set<string>>();
   const resolving = new Set<string>();
   const nodes = parsed.nodes.flatMap(node => {
     const key = nameIndexKey(node.type, node.name);
-    if (!ambiguous.has(key)) {
+    if (!ambiguous.has(key) && !variants.has(key)) {
       const direct = sources.get(key);
       if (direct) evidence.set(node.id, direct);
       return [node];
@@ -957,8 +965,8 @@ export function registerGraphFunction(
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     try {
-      ({ nodes, edges, ambiguous, spellings } = sessionAmbiguity?.size
-        ? extractGraphHeuristics(observations, sessionAmbiguity)
+      ({ nodes, edges, ambiguous, spellings } = observations.length > 1 || sessionAmbiguity?.size
+        ? extractGraphHeuristics(observations, sessionAmbiguity, true)
         : extractGraphHeuristics(observations));
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
