@@ -501,6 +501,7 @@ describe("observe response codes", () => {
 describe("capture status problems", () => {
   it("reports dead letters, pending retries, spooled events and recent drops", async () => {
     const { evaluateStatus } = await import("../src/functions/status.js");
+    const { capturePolicy } = await import("../src/functions/capture.js");
     const report = evaluateStatus({
       now: new Date(),
       version: "0",
@@ -527,7 +528,7 @@ describe("capture status problems", () => {
       graphExtractionEnabled: false,
       auditLegacy: null,
       capture: {
-        policy: { maxAttempts: 5, retryIntervalMs: 10_000, dedupRetentionHours: 168, inboxMax: 10_000, deadMax: 1000, eventsMax: 100_000 },
+        policy: capturePolicy(),
         inbox: { pending: 0, retrying: 2, dead: 1, oldestAcceptedAt: null, nextAttemptAt: null, lastError: "disk full" },
         sinceStart: { accepted: 3, completed: 0, duplicates: 0, retried: 2, recovered: 0, deadLettered: 1, rejected: 0, pruned: 0 },
         lastSweepAt: null,
@@ -540,6 +541,9 @@ describe("capture status problems", () => {
             records: 4,
             bytes: 2000,
             oldestAt: null,
+            retained: 0,
+            retainedBytes: 0,
+            unreadable: 0,
             maxBytes: 5 * 1024 * 1024,
             maxAgeHours: 168,
             stats: { spooled: 4, dropped: 2, droppedBytes: 900, expired: 0, delivered: 0, duplicates: 0, rejected: 0, lastDropAt: new Date().toISOString(), lastDropReason: "full" },

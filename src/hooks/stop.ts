@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { codexHookEnabled } from "./_endpoint.js";
-import { codexEvent, codexHost, internalCodexHost } from "../capture/event-id.js";
+import { readHookInput } from "./_input.js";
+import { codexEvent, codexHost, hookSessionId, internalCodexHost } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
-import { hookAgentId } from "./_endpoint.js";
+import { codexHookEnabled, hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
 
 // Inlined — see src/hooks/sdk-guard.ts for canonical version. Kept local
@@ -31,20 +31,9 @@ function boundReply(reply: string): { text: string; bytes?: number } {
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
-  process.stdin.setEncoding("utf8");
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data)) {
     // Do not summarize from inside a Claude Agent SDK child session;
     // would re-enter agent-sdk provider and loop (see sdk-guard.ts).
@@ -52,7 +41,7 @@ async function main() {
   }
 
   const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id || (enabled && data.thread_id)) as string) || "unknown";
+  const sessionId = hookSessionId(data, enabled);
   const cwd = hookCwd(data) || process.cwd();
   const project = resolveProject(cwd);
   const bound = enabled ? codexEvent(project, sessionId, "stop", data) : undefined;

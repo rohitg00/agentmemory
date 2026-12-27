@@ -826,7 +826,12 @@ export async function drainSpool(
           outcome = "deferred";
         } else {
           processed++;
-          const sent = await send(withQueueAgent(rec, paths.dir));
+          const queued = withQueueAgent(rec, paths.dir);
+          const data = queued.body["data"];
+          const isTurn = data && typeof data === "object" && ("turn_id" in data || "turnId" in data);
+          const sent = await send(isTurn
+            ? { ...queued, body: { ...queued.body, spooledAt: rec.spooledAt ?? null } }
+            : queued);
           outcome = typeof sent === "string" ? sent : sent.outcome;
           if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
             const writePolicy = sameFile && migrating ? { ...policy, maxRecordBytes: limit } : policy;

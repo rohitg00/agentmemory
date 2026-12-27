@@ -925,7 +925,7 @@ function scheduleKeywordRetry(kv: StateKV): void {
   keywordRetry.timer.unref?.()
 }
 
-async function listSessionObservations(kv: StateKV, scope: string, pageSize: number): Promise<CompressedObservation[]> {
+async function listSessionObservations(kv: StateKV, scope: ReturnType<typeof KV.observations>, pageSize: number): Promise<CompressedObservation[]> {
   if (typeof kv.iterate !== 'function') return kv.list<CompressedObservation>(scope)
   const out: CompressedObservation[] = []
   for await (const page of kv.iterate<CompressedObservation>(scope, { pageSize })) out.push(...page)

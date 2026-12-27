@@ -452,7 +452,7 @@ export function registerCaptureFunctions(
     return { status: "accepted", state: "retrying", eventId: rec.eventId, observationId: rec.observationId, attempts: rec.attempts, nextAttemptAt, error: message };
   }
 
-  async function capture(input: { payload: HookPayload; eventId?: string; recovery?: boolean }): Promise<CaptureResult> {
+  async function capture(input: { payload: HookPayload; eventId?: string; recovery?: boolean; spooledAt?: unknown }): Promise<CaptureResult> {
     const { codexTurn: _untrusted, ...payload } = input.payload;
     const enabled = codexTurnsEnabled();
     const turn = enabled && payload.data && typeof payload.data === "object"
@@ -518,6 +518,15 @@ export function registerCaptureFunctions(
         if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
       }
       const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, payload.sessionId);
+      // A queued turn can arrive for the first time after a session was forgotten.
+      // Replay time can veto admission but never supplies the server acceptance time.
+      if (fence && input.spooledAt !== undefined) {
+        const queuedAt = typeof input.spooledAt === "string" ? Date.parse(input.spooledAt) : NaN;
+        if (!Number.isFinite(queuedAt) || queuedAt <= fence.forgottenAtMs) {
+          counters.rejected++;
+          return { status: "rejected", eventId, error: "Turn predates session deletion or has no valid spool time", retryable: false };
+        }
+      }
       const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
       const rec: InboxRecord = {
@@ -628,10 +637,11 @@ export function registerCaptureFunctions(
     await drainDeletedTurnPages(kv, undefined, repairRetainedIndex).catch(() => []);
     const inbox = await inboxHeaders();
     const pending = new Set(inbox.map(row => row.sessionId));
+    const fenceCutoff = Math.min(cutoff, Date.now() - spoolPolicy().maxAgeMs);
     for (const sessionId of await kv.listKeys(KV.captureSessionForgotten)) {
       if (pending.has(sessionId)) continue;
       const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
-      if (fence?.sessionId !== sessionId || !Number.isFinite(fence.forgottenAtMs) || fence.forgottenAtMs >= cutoff) continue;
+      if (fence?.sessionId !== sessionId || !Number.isFinite(fence.forgottenAtMs) || fence.forgottenAtMs >= fenceCutoff) continue;
       await withKeyedLock(`obs:${sessionId}`, async () => {
         const current = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
         if (current?.sessionId === sessionId && current.forgottenAtMs === fence.forgottenAtMs) {
@@ -656,7 +666,7 @@ export function registerCaptureFunctions(
   async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "rejected"> {
     const payload = spoolPayload(record.body);
     if (!payload) return "rejected";
-    const outcome = await capture({ payload, eventId: record.eventId });
+    const outcome = await capture({ payload, eventId: record.eventId, spooledAt: record.body["spooledAt"] });
     if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
     return { outcome: outcome.status === "duplicate" ? "duplicate" : "delivered", mark };
   }
@@ -729,7 +739,7 @@ export function registerCaptureFunctions(
     return { policy, durability: { ...mark }, inbox, sinceStart: { ...counters }, lastSweepAt, lastPruneAt, lastBootDrain, spool };
   }
 
-  sdk.registerFunction("mem::capture", async (input: { payload: HookPayload; eventId?: string }) => capture(input));
+  sdk.registerFunction("mem::capture", capture);
 
   sdk.registerFunction("mem::capture-retry", async (input: { eventId?: string; key?: string; all?: boolean } = {}) => {
     const records = input.key

@@ -83,6 +83,23 @@ describe("mem::remember supersession and recall hygiene", () => {
     });
   });
 
+  it("persists the requested lifetime in days on the new memory", async () => {
+    const { sdk, kv } = await setup();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2026-02-28T12:00:00Z"));
+      const { memory } = await sdk.trigger("mem::remember", {
+        content: "Deploy the temporary staging environment",
+        ttlDays: 2,
+      }) as { memory: { id: string } };
+      expect(await kv.get(KV.memories, memory.id)).toMatchObject({
+        forgetAfter: "2026-03-02T12:00:00.000Z",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("removes the superseded version from the search index", async () => {
     const { sdk, search } = await setup();
     const first = (await sdk.trigger("mem::remember", {

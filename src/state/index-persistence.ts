@@ -12,7 +12,6 @@ const LEGACY_BM25_MANIFEST_KEY = "data:manifest";
 const LEGACY_VECTOR_KEY = "vectors";
 const LEGACY_VECTOR_MANIFEST_KEY = "vectors:manifest";
 const VECTOR_META_KEY = "vectors:meta";
-const VECTOR_BUCKET_SCOPE_PREFIX = `${KV.bm25Index}:vec:`;
 const WRITE_CONCURRENCY = 32;
 const LOAD_CONCURRENCY = 8;
 const FIRST_CHECKPOINT_DELAY_MS = 5_000;
@@ -121,9 +120,7 @@ export interface VectorLoadResult {
   backfillSince?: string | null;
 }
 
-export function vectorBucketScope(bucket: number): string {
-  return `${VECTOR_BUCKET_SCOPE_PREFIX}${String(bucket).padStart(4, "0")}`;
-}
+export const vectorBucketScope = KV.vectorBucket;
 
 function statePath(scope: string, key: string): string {
   return `${scope}/${key}`;

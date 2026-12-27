@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import { codexHookEnabled } from "./_endpoint.js";
-import { codexEvent, codexHost } from "../capture/event-id.js";
+import { codexEvent, codexHost, hookSessionId } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { stripPrivateData, captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
 
@@ -15,24 +16,13 @@ const EXIT_CAP_MS = 3500;
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
-  process.stdin.setEncoding("utf8");
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data)) return;
 
   const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id || (enabled && data.thread_id)) as string) || "unknown";
+  const sessionId = hookSessionId(data, enabled);
 
   const cwd = hookCwd(data) || process.cwd();
   const project = resolveProject(cwd);

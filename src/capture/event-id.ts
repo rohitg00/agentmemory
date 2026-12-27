@@ -93,6 +93,12 @@ export function codexHost(host: Record<string, unknown>) {
     ["turn_id", "turnId", "thread_id", "threadId", "phase"].some(key => key in host);
 }
 
+export function hookSessionId(host: Record<string, unknown>, codexTurns: boolean): string {
+  const ids = [host.session_id, host.sessionId, host.conversation_id];
+  if (codexTurns) ids.push(host.thread_id, host.threadId);
+  return ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+}
+
 /** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
 export function codexEvent(project: string, sessionId: string, event: string, host: Record<string, unknown>) {
   const turnId = hostScalar(host, ["turn_id", "turnId"]);

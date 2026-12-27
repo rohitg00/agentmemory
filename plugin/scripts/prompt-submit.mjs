@@ -1,10 +1,26 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { execSync } from "node:child_process";
 import { captureObservation, isDrainChild, runDrainChild, stripPrivateData, withEventId } from "./_capture.mjs";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/secret-store.ts
 function unquote(value) {
 	const quote = value[0];
@@ -77,6 +93,15 @@ function codexHost(host) {
 		"threadId",
 		"phase"
 	].some((key) => key in host);
+}
+function hookSessionId(host, codexTurns) {
+	const ids = [
+		host.session_id,
+		host.sessionId,
+		host.conversation_id
+	];
+	if (codexTurns) ids.push(host.thread_id, host.threadId);
+	return ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
 }
 /** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
 function codexEvent(project, sessionId, event, host) {
@@ -159,19 +184,12 @@ const OBSERVE_TIMEOUT_MS = 3e3;
 const EXIT_CAP_MS = 3500;
 async function main() {
 	if (isDrainChild()) return runDrainChild();
-	process.stdin.setEncoding("utf8");
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data } = payload;
 	if (isSdkChildContext(data)) return;
 	const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
-	const sessionId = data.session_id || data.sessionId || data.conversation_id || enabled && data.thread_id || "unknown";
+	const sessionId = hookSessionId(data, enabled);
 	const cwd = hookCwd(data) || process.cwd();
 	const project = resolveProject(cwd);
 	const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : void 0;

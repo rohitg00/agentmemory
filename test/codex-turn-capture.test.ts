@@ -6,7 +6,7 @@ import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { registerObserveFunction, checkTurnCapacity } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
-import { captureKey, codexEvent } from "../src/capture/event-id.js";
+import { captureKey, codexEvent, hookSessionId } from "../src/capture/event-id.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 afterEach(() => vi.unstubAllEnvs());
@@ -39,6 +39,19 @@ it("binds reversed and duplicate hooks by turn and role even after receipt expir
     { turnId: "turn-a", role: "user", event: "prompt_submit" },
     { turnId: "turn-b", role: "assistant", event: "stop" },
   ]);
+});
+
+it("binds camelCase and snake_case thread and turn IDs to the same prompt and reply", () => {
+  const camel = { threadId: "s", turnId: "t", userPrompt: "question", last_assistant_message: "answer" };
+  const snake = { thread_id: "s", turn_id: "t", prompt: "question", last_assistant_message: "answer" };
+  for (const event of ["prompt_submit", "stop"]) {
+    const binding = codexEvent("p", hookSessionId(camel, true), event, camel);
+    expect(binding?.turn.turnId).toBe("t");
+    expect(binding).toEqual(codexEvent("p", hookSessionId(snake, true), event, snake));
+  }
+  expect(hookSessionId(camel, false)).toBe("unknown");
+  expect(hookSessionId({ ...camel, session_id: " ", thread_id: "" }, true)).toBe("s");
+  expect(hookSessionId({ ...camel, session_id: "first", sessionId: "second", conversation_id: "third" }, true)).toBe("first");
 });
 
 it("requires turn evidence and filters child tasks, cancellation and progress", () => {
