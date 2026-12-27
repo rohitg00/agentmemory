@@ -40,7 +40,18 @@ jobs:
       # Perplexity's help center answers hosted runners with 403 and has no second address, so it is not checked.
       - name: Check public destinations
         run: |
+          # Check the underlying sources on code changes. Scheduled and manual runs also test the badge renderer.
+          badges=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == push ]]; then
+            badges=(
+              --remap '^https://img[.]shields[.]io/github/(stars|forks)/rohitg00/agentmemory([?].*)?$ https://github.com/rohitg00/agentmemory'
+              --remap '^https://img[.]shields[.]io/github/license/rohitg00/agentmemory([?].*)?$ https://github.com/rohitg00/agentmemory/blob/main/LICENSE'
+              --remap '^https://img[.]shields[.]io/github/actions/workflow/status/rohitg00/agentmemory/ci[.]yml([?].*)?$ https://github.com/rohitg00/agentmemory/blob/main/.github/workflows/ci.yml'
+              --remap '^https://img[.]shields[.]io/npm/(dm|v)/@agentmemory/agentmemory([?].*)?$ https://registry.npmjs.org/@agentmemory/agentmemory/latest'
+            )
+          fi
           git ls-files -z ':(icase,glob)**/readme*.md' |
-            xargs -0 "$RUNNER_TEMP/lychee" --exclude-all-private --no-progress --max-concurrency 6 --max-retries 2 \
+            xargs -0 "$RUNNER_TEMP/lychee" --exclude-all-private --no-progress --max-concurrency 6 --max-retries 2 --timeout 40 \
+              "${badges[@]}" \
               --exclude "^https://www[.]perplexity[.]ai/help-center/" \
               --remap "^https://(?:www[.])?npmjs[.]com/package/((?:@[^/]+/)?[^/]+)$ https://registry.npmjs.org/\$1/latest" --
