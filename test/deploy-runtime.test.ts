@@ -2,11 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createRequire } from "node:module";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const require = createRequire(import.meta.url);
 const entrypoint = readFileSync("deploy/runtime/entrypoint.sh", "utf8");
 const roots: string[] = [];
 function fixture() {
@@ -20,17 +18,18 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 describe("deployment entrypoint", () => {
   it.each([
     ["2000", "", undefined],
-    ["500", "/models/tokenizer", ""],
+    ["500", resolve("models/tokenizer"), ""],
     ["2000", "", "2"],
   ] as const)("generates file and Redis configurations with save interval %s, tokenizer %j and provider limit %j", (interval, tokenizer, limit) => {
     const root = fixture();
     const program = entrypoint.split("exec gosu ")[0]
-      .replace('"/opt/agentmemory/worker-compose.yaml"', JSON.stringify(resolve("deploy/runtime/worker-compose.yaml")))
-      .replace('"/opt/agentmemory/node_modules/yaml"', JSON.stringify(require.resolve("yaml")))
+      .replace('"/opt/agentmemory/worker-compose.yaml"', '"deploy/runtime/worker-compose.yaml"')
+      .replace('"/opt/agentmemory/node_modules/yaml"', '"yaml"')
       .replaceAll(/fs\.chownSync\([^;]+\);/g, "");
+    // Keep the JavaScript heredoc out of Windows command-line quoting.
+    const launch = `chown() { :; }\n${program}\nexec node -e 'console.log(JSON.stringify([process.env.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY, process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR]))'`;
     for (const backend of ["", "redis"]) {
-      const launch = `chown() { :; }\n${program}\nexec node -e 'console.log(JSON.stringify([process.env.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY, process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR]))'`;
-      const inherited = execFileSync("sh", ["-c", launch], { encoding: "utf8", env: {
+      const inherited = execFileSync("sh", ["-s"], { input: launch, encoding: "utf8", env: {
         PATH: process.env.PATH, AGENTMEMORY_DATA_DIR: root, HOME: join(root, "home"),
         AGENTMEMORY_STATE_SAVE_INTERVAL_MS: interval,
         AGENTMEMORY_EVIDENCE_TOKENIZER_DIR: tokenizer,
