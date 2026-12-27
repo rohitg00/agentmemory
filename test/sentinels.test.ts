@@ -433,6 +433,28 @@ describe("Sentinels Functions", () => {
       });
     });
 
+    it.each(["mem::sentinel-check", "mem::sentinel-expire"])(
+      "fires a timer that came due before its expiry when %s runs first after both passed",
+      async (first) => {
+        const { action } = await sdk.trigger("mem::action-create", { title: "Gated task" });
+        const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+          name: "due-first", type: "timer", linkedActionIds: [action.id],
+          config: { durationMs: DAY_MS }, expiresInMs: 2 * DAY_MS,
+        });
+        await sdk.trigger("mem::action-update", { actionId: action.id, status: "blocked" });
+        vi.clearAllTimers();
+        await vi.advanceTimersByTimeAsync(3 * DAY_MS);
+
+        await sdk.trigger(first, {});
+        await sdk.trigger("mem::sentinel-check", {});
+
+        expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "triggered" });
+        expect(await sdk.trigger("mem::action-get", { actionId: action.id })).toMatchObject({
+          action: { status: "pending" },
+        });
+      },
+    );
+
     it("does not allow an expired timer to be fired after its callback was lost", async () => {
       const { sentinel } = await sdk.trigger("mem::sentinel-create", {
         name: "stale", type: "timer", config: { durationMs: 30 * DAY_MS }, expiresInMs: DAY_MS,

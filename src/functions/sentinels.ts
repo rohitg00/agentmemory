@@ -26,11 +26,15 @@ function setLongTimeout(callback: () => void, deadline: number): void {
   setTimeout(() => setLongTimeout(callback, deadline), Math.min(remaining, MAX_TIMER_DELAY_MS)).unref();
 }
 
-function timerDeadline(sentinel: Sentinel): number {
-  const duration = sentinel.config?.durationMs;
-  const due = typeof duration === "number" && duration > 0 && Number.isFinite(duration)
+function timerDue(sentinel: Sentinel): number {
+  const duration = sentinel.type === "timer" ? sentinel.config?.durationMs : undefined;
+  return typeof duration === "number" && duration > 0 && Number.isFinite(duration)
     ? Date.parse(sentinel.createdAt) + Math.ceil(duration)
     : Infinity;
+}
+
+function timerDeadline(sentinel: Sentinel): number {
+  const due = timerDue(sentinel);
   return sentinel.expiresAt ? Math.min(due, Date.parse(sentinel.expiresAt)) : due;
 }
 
@@ -38,7 +42,7 @@ function timerDeadline(sentinel: Sentinel): number {
 async function expireIfDue(kv: StateKV, sentinel: Sentinel, now: number): Promise<boolean> {
   if (sentinel.status !== "watching" || !sentinel.expiresAt) return false;
   const deadline = Date.parse(sentinel.expiresAt);
-  if (!Number.isFinite(deadline) || deadline > now) return false;
+  if (!Number.isFinite(deadline) || deadline > now || timerDue(sentinel) < deadline) return false;
   sentinel.status = "expired";
   sentinel.triggeredAt = new Date(now).toISOString();
   await kv.set(KV.sentinels, sentinel.id, sentinel);
