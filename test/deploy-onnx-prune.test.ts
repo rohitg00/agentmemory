@@ -29,6 +29,13 @@ afterEach(() => {
 });
 
 describe("deployment ONNX binary pruning", () => {
+  it("keeps optional dependencies through the image build and loads local embeddings in the runtime", () => {
+    const dockerfile = readFileSync("deploy/Dockerfile", "utf8").replace(/^\s*#.*$/gm, "").replace(/\\\r?\n/g, " ");
+    expect(dockerfile).not.toMatch(/--no-optional\b|(?:--omit|npm_config_omit)[=\s]+["']?optional\b/i);
+    const runtime = dockerfile.split(/^FROM\s/im).at(-1)!;
+    expect(runtime).toMatch(/^RUN\s+node\b.*import\(["']@huggingface\/transformers["']\)/im);
+  });
+
   it.each(["arm64", "x64"])("keeps the complete Linux %s runtime and removes foreign binaries", (arch) => {
     const { root, bin } = fixture();
     execFileSync(process.execPath, [script, bin, "linux", arch]);

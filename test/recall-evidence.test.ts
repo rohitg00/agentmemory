@@ -37,6 +37,18 @@ describe("evidence packets", () => {
     expect(Buffer.byteLength(JSON.stringify(shorter))).toBeLessThan(budget);
   });
 
+  it("ranks equivalent keywords but quotes the original source text and offsets", async () => {
+    const quote = "Ｚｅｐｈｙｒ Ｇａｔｅｗａｙ approved.";
+    const prefix = "ﬃ".repeat(80) + " notes. ";
+    const rows = [
+      note("mem_log", "Log", "Old meeting notes."),
+      note("mem_other", "File", "Other meeting notes."),
+      note("mem_decision", "Changes", prefix + quote),
+    ];
+    const result = await buildEvidenceResponse(rows, "Zephyr Gateway", 100);
+    expect(result.evidence[0]).toEqual(["mem_decision", prefix.length, quote]);
+  });
+
   it("keeps UTF-16 offsets across omitted text and accounts for escapes and multi-byte characters", async () => {
     const first = 'Policy is "東京".';
     const last = "Approved by Dr. James.";

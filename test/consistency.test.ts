@@ -9,7 +9,9 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { getAllTools } from "../src/mcp/tools-registry.js";
-import { VERSION } from "../src/version.js";
+import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
+import { retainExportVersion } from "../scripts/docs-sync-versions.js";
+import { renderReadmeDiagrams } from "../scripts/readme-diagrams.js";
 import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
@@ -30,9 +32,35 @@ describe("Consistency checks", () => {
   const toolCount = getAllTools().length;
   const restEndpointCount = countRestApiEndpoints();
 
+  it("retains an export version exactly once across interrupted release retries", () => {
+    const before = readText("src/version.ts");
+    const once = retainExportVersion(before, "0.0.0-preview.1");
+    expect(once).toContain('"0.0.0-preview.1"');
+    expect(retainExportVersion(once, "0.0.0-preview.1")).toBe(once);
+    expect(retainExportVersion(before, EXPORT_VERSIONS[0])).toBe(before);
+    expect(() => retainExportVersion("", VERSION)).toThrow(/previous export version/);
+  });
+
+  it("keeps the original drawing and swaps both ports in one docs sync", () => {
+    const facts = {
+      restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
+      resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
+    };
+    const svg = (rest: number, ui: number, tools: number, endpoints: number, k: number) =>
+      `<svg><path id="original"/><text>:${rest}</text><text>Server :${rest}</text>` +
+      `<text>:${ui}</text><text>Web UI :${ui}</text><text>${tools} registered MCP tools, ` +
+      `${endpoints} REST endpoints (k = ${k}) today</text></svg>`;
+    const update = (input: string) => renderReadmeDiagrams(facts, input)["assets/diagrams/architecture.svg"];
+    const once = update(svg(4001, 4002, 20, 70, 40));
+    expect(once).toBe(svg(4002, 4001, 30, 90, 60));
+    expect(update(once)).toBe(once);
+  });
+
   it("version.ts matches package.json", () => {
     const pkg = JSON.parse(readText("package.json"));
     expect(VERSION).toBe(pkg.version);
+    expect(EXPORT_VERSIONS.at(-1)).toBe(VERSION);
+    expect(new Set(EXPORT_VERSIONS).size).toBe(EXPORT_VERSIONS.length);
   });
 
   it("gives every plugin and package manifest the release version", () => {
@@ -51,6 +79,9 @@ describe("Consistency checks", () => {
   });
 
   it("lists only real manifests as having their own version", () => {
+    for (const path of ["integrations/hermes/plugin.yaml", "integrations/orca/orca-plugin.json"]) {
+      expect(carriesReleaseVersion(path), path).toBe(false);
+    }
     for (const path of OWN_VERSION) {
       expect(tracked).toContain(path);
       expect(carriesReleaseVersion(path)).toBe(false);
@@ -64,9 +95,21 @@ describe("Consistency checks", () => {
     expect(guides.filter((path) => /@agentmemory\/[\w-]+@\d/.test(readText(path)))).toEqual([]);
   });
 
-  it("export-import.ts supports current version", () => {
-    const src = readText("src/functions/export-import.ts");
-    expect(src).toContain(`"${VERSION}"`);
+  it("agrees with the generated test count in the guides and both badge themes", () => {
+    const count = JSON.parse(readText("scripts/docs-sync.state.json")).facts.tests[0];
+    const guide = readText("AGENTS.md").split("## Current Stats")[1];
+    const readme = readText("README.md");
+    const counts = [
+      guide?.match(/^- ([\d,]+\+?) tests\b/m),
+      readme.match(/alt="([\d,]+\+?) tests passing"/),
+      readme.match(/^npm test\s+# ([\d,]+\+?) tests\b/m),
+    ];
+    for (const match of counts) expect(match?.[1].replaceAll(",", "")).toBe(count);
+    for (const folder of ["assets/tags", "assets/tags/light"]) {
+      const badge = readText(`${folder}/stat-tests.svg`);
+      expect(badge).toContain(`>${count}</text>`);
+      expect(badge).toContain(`aria-label="TESTS PASSING: ${count}"`);
+    }
   });
 
   it("README mentions correct MCP tool count", () => {

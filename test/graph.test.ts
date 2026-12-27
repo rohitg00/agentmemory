@@ -783,6 +783,31 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
       }
     }
 
+    it("finishes a snapshot when a graph row takes longer than six seconds to read", async () => {
+      const state = createGraphIndexState();
+      registerGraphFunction(sdk as never, state.kv, mockProvider as never);
+      await initializeGraphIndex(state.kv, { status: "ready" });
+      await state.kv.set("mem:graph:nodes", "a", { id: "a", name: "a", type: "file" });
+      let delayed = false;
+      state.intercept(async (id, { scope }) => {
+        if (!delayed && id === "state::get" && scope === "mem:graph:nodes") {
+          delayed = true;
+          await new Promise(resolve => setTimeout(resolve, 7_000));
+        }
+      });
+
+      vi.useFakeTimers();
+      try {
+        const rebuild = sdk.trigger("mem::graph-snapshot-rebuild", { force: true });
+        await vi.advanceTimersByTimeAsync(7_000);
+        expect(delayed).toBe(true);
+        expect(await rebuild).toMatchObject({ success: true, totalNodes: 1 });
+        expect(await state.kv.get("mem:graph:snapshot", "current")).toMatchObject({ topNodes: [{ id: "a" }] });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("snapshot-rebuild persists top-degree subgraph + aggregate stats", async () => {
       await seed(50, 100);
       const result = (await sdk.trigger("mem::graph-snapshot-rebuild", { force: true })) as {

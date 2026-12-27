@@ -131,6 +131,7 @@ describe("OpenAI token limit parameter", () => {
       ["max_completion_tokens"],
     ]);
     expect(bodies[1]!["max_completion_tokens"]).toBe(512);
+    expect(bodies.map(body => body.stream)).toEqual([false, false, false]);
   });
 
   it("retries every call of a parallel batch that was sent before the switch", async () => {
