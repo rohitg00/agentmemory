@@ -265,6 +265,33 @@ describe("cross-encoder reranker", () => {
     expect(output).toBe(input);
   });
 
+  it("preserves time for local scoring when a provider never responds", async () => {
+    vi.useFakeTimers();
+    process.env.RERANK_BASE_URL = "https://reranker.test";
+    const { model } = fixture();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(new AbortController().signal);
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant"), result("relevant")];
+    const pending = rerank("query", input, 20, Date.now() + 200, true, input, true);
+    await vi.advanceTimersByTimeAsync(149);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(timeout).toHaveBeenCalledWith(150);
+    expect(model).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await pending)[0].observation.id).toBe("relevant");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("skips loading a local model once only the response reserve remains", async () => {
+    const { loadTokenizer } = fixture();
+    const { rerank } = await import("../src/state/reranker.js");
+    const input = [result("irrelevant"), result("relevant")];
+    expect(await rerank("query", input, 20, Date.now() + 100)).toBe(input);
+    await vi.dynamicImportSettled();
+    expect(loadTokenizer).not.toHaveBeenCalled();
+  });
+
   it("falls back to local scoring after a bounded provider outage without retrying each search", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
@@ -306,7 +333,8 @@ describe("cross-encoder reranker", () => {
     const { rerank } = await import("../src/state/reranker.js");
 
     const input = [result("irrelevant"), result("relevant", 0.5, "relevant")];
-    expect((await rerank("query", input, 20, Date.now() + 5000, true))[0].observation.id).toBe("relevant");
+    expect((await rerank("query", input, 20, Date.now() + 5000, true, input, true))[0].observation.id).toBe("relevant");
+    expect(fetch).toHaveBeenCalledOnce();
     expect(loadTokenizer).toHaveBeenCalledOnce();
   });
 

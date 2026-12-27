@@ -18,7 +18,7 @@ import {
   type GraphObservationAuthorization,
 } from "../functions/graph-retrieval.js";
 import { extractEntitiesFromQuery } from "../functions/query-expansion.js";
-import { rerank, rerankReturnReserveMs, rerankSearchBudgetMs } from "./reranker.js";
+import { rerank, rerankSearchBudgetMs, withinExternalRerankDeadline } from "./reranker.js";
 import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
 
@@ -33,26 +33,6 @@ export function graphBudgetMs(): number {
   return n >= MIN_GRAPH_BUDGET_MS && n <= MAX_GRAPH_BUDGET_MS ? n : GRAPH_BUDGET_MS;
 }
 const MIN_FUSION_POOL = 40;
-
-async function withinAuthorizationDeadline(
-  work: Promise<boolean[]>,
-  deadline: number | undefined,
-  hardDeadline: boolean,
-  count: number,
-): Promise<boolean[]> {
-  if (deadline === undefined) return work;
-  const remainingBudget = Math.max(0, deadline - Date.now());
-  const reserve = rerankReturnReserveMs(deadline, hardDeadline);
-  const remaining = remainingBudget - reserve;
-  if (remaining <= 0) return Array(count).fill(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    work,
-    new Promise<boolean[]>((resolve) => {
-      timer = setTimeout(() => resolve(Array(count).fill(false)), remaining);
-    }),
-  ]).finally(() => clearTimeout(timer));
-}
 
 export interface HybridSearchRequest {
   embedding?: { query: string; value: Promise<Float32Array> };
@@ -401,20 +381,18 @@ export class HybridSearch {
         let externalAllowed = results;
         if (authorize) {
           const candidates = results.slice(0, 20);
-          const authorization = Promise.all(candidates.map(async (result) => {
-            try {
-              return await authorize(result);
-            } catch {
-              return false;
-            }
-          }));
-          const decisions = await withinAuthorizationDeadline(
-            authorization,
+          const decisions = await withinExternalRerankDeadline(
+            () => Promise.all(candidates.map(async (result) => {
+              try {
+                return await authorize(result);
+              } catch {
+                return false;
+              }
+            })),
             request?.rerankDeadline,
             request?.rerankDeadlineIsHard === true,
-            candidates.length,
           );
-          externalAllowed = candidates.filter((_, index) => decisions[index]);
+          externalAllowed = decisions ? candidates.filter((_, index) => decisions[index]) : [];
         }
         const ranked = await rerank(
           query,

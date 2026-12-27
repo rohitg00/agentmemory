@@ -70,13 +70,6 @@ function rerankDeadlineReserve(deadline?: number, hardDeadline = false): number 
     : Math.min(LOCAL_RERANK_BUDGET_MS + RERANK_RETURN_RESERVE_MS, remaining);
 }
 
-export function rerankReturnReserveMs(deadline: number, hardDeadline: boolean): number {
-  const remaining = Math.max(0, deadline - Date.now());
-  return hardDeadline
-    ? Math.min(RERANK_RETURN_RESERVE_MS, Math.floor(remaining / 4))
-    : Math.min(LOCAL_RERANK_BUDGET_MS + RERANK_RETURN_RESERVE_MS, remaining);
-}
-
 function localDeadlineReserve(deadline?: number, hardDeadline = false): number {
   if (deadline === undefined) return 0;
   const remaining = Math.max(0, deadline - Date.now());
@@ -85,25 +78,27 @@ function localDeadlineReserve(deadline?: number, hardDeadline = false): number {
     : Math.min(RERANK_RETURN_RESERVE_MS, remaining);
 }
 
-async function withinDeadline<T>(work: Promise<T>, deadline?: number, reserve = 0): Promise<T | null> {
-  if (deadline === undefined) return work;
+async function withinDeadline<T>(start: () => Promise<T>, deadline?: number, reserve = 0): Promise<T | null> {
+  if (deadline === undefined) return start();
   const remaining = deadline - Date.now() - reserve;
   if (remaining <= 0) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    work,
-    new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), remaining);
-    }),
-  ]).finally(() => clearTimeout(timer));
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), remaining);
+  });
+  try {
+    return await Promise.race([start(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
-async function withinRerankDeadline<T>(work: Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
-  return withinDeadline(work, deadline, rerankDeadlineReserve(deadline, hardDeadline));
+export function withinExternalRerankDeadline<T>(start: () => Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
+  return withinDeadline(start, deadline, rerankDeadlineReserve(deadline, hardDeadline));
 }
 
-async function withinLocalRerankDeadline<T>(work: Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
-  return withinDeadline(work, deadline, localDeadlineReserve(deadline, hardDeadline));
+function withinLocalRerankDeadline<T>(start: () => Promise<T>, deadline?: number, hardDeadline = false): Promise<T | null> {
+  return withinDeadline(start, deadline, localDeadlineReserve(deadline, hardDeadline));
 }
 
 async function rerankExternal(
@@ -253,8 +248,7 @@ async function rerankExternal(
   }
 }
 
-async function loadScorer(deadline?: number, hardDeadline = false): Promise<ScorePair | null> {
-  if (hardDeadline && deadline !== undefined && Date.now() >= deadline - localDeadlineReserve(deadline, true)) return null;
+async function loadScorer(): Promise<ScorePair | null> {
   if (scorer) return scorer;
   if (scorerLoading) return scorerLoading;
   if (Date.now() < retryAfter) return null;
@@ -334,24 +328,21 @@ export async function rerank(
 
   const remoteCandidates = results.slice(0, topK).filter((result) => Array.isArray(externalCandidates) && externalCandidates.includes(result));
   const external = allowExternalRerank && remoteCandidates.length > 1
-    ? await withinRerankDeadline(rerankExternal(query, remoteCandidates, deadline, hardDeadline), deadline, hardDeadline)
+    ? await withinExternalRerankDeadline(() => rerankExternal(query, remoteCandidates, deadline, hardDeadline), deadline, hardDeadline)
     : null;
   if (external) {
     const reranked = new Map(remoteCandidates.map((result, index) => [result, external[index]!]));
     return results.map((result) => reranked.get(result) ?? result);
   }
 
-  if (hardDeadline && deadline !== undefined && Date.now() >= deadline - localDeadlineReserve(deadline, true)) return results;
-  const localDeadline = deadline;
-  const scorePair = await withinLocalRerankDeadline(loadScorer(localDeadline, hardDeadline), localDeadline, hardDeadline);
+  const scorePair = await withinLocalRerankDeadline(loadScorer, deadline, hardDeadline);
   if (!scorePair) return results;
   const candidates = results.slice(0, topK);
   const scores: Array<{ result: HybridSearchResult; score: number; position: number }> = [];
   try {
     for (const [position, result] of candidates.entries()) {
-      if (hardDeadline && localDeadline !== undefined && Date.now() >= localDeadline) return results;
       const document = `${result.observation.title || ""} ${result.observation.narrative || ""}`.trim();
-      const score = await withinLocalRerankDeadline(scorePair(query, document), localDeadline, hardDeadline);
+      const score = await withinLocalRerankDeadline(() => scorePair(query, document), deadline, hardDeadline);
       if (score === null) return results;
       scores.push({ result, score, position });
     }

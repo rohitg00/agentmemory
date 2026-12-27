@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HybridSearch } from "../src/state/hybrid-search.js";
 import { SearchIndex } from "../src/state/search-index.js";
+import { KV } from "../src/state/schema.js";
 import type { CompressedObservation, HybridSearchResult } from "../src/types.js";
 
 const { rerank } = vi.hoisted(() => ({ rerank: vi.fn() }));
-vi.mock("../src/state/reranker.js", () => ({ rerank, rerankSearchBudgetMs: () => 40_000 }));
+vi.mock(import("../src/state/reranker.js"), async (importOriginal) => ({
+  ...await importOriginal(),
+  rerank,
+}));
 
 function setup(enabled = true, options: { beforeRerank?: () => void } = {}) {
   const index = new SearchIndex();
@@ -33,6 +37,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 describe("hybrid cross-encoder ordering", () => {
@@ -87,14 +92,46 @@ describe("hybrid cross-encoder ordering", () => {
       timestamp: "2026-01-01T00:00:00Z", type: "decision" as const, facts: [], concepts: [], files: [], importance: 5,
     };
     index.add(snapshot, "memory", "project-a");
-    const restored = { ...snapshot, title: "new title", narrative: "new body" };
-    let reads = 0;
-    const kv = { get: async () => { reads++; return reads > 1 ? { id: restored.id, title: restored.title, content: restored.narrative, agentId: undefined, project: "project-a" } : null; } };
+    index.add({ ...snapshot, id: "mem_other" }, "memory", "project-a");
+    const readMemory = vi.fn(async (id: string) => ({
+      id, title: snapshot.title, content: snapshot.narrative, project: id === snapshot.id ? "project-b" : "project-a",
+    }));
+    const kv = { get: async (scope: string, id: string) => scope === KV.memories ? readMemory(id) : null };
     const hybrid = new HybridSearch(index, null, null, kv as never, 0.4, 0.6, 0, true);
     vi.stubEnv("RERANK_BASE_URL", "https://reranker.test");
-    const externalAuthorization = vi.fn(async () => false);
-    await hybrid.search("old", 20, "all", async () => true, { authorizeExternalRerank: externalAuthorization });
-    expect(externalAuthorization).not.toHaveBeenCalled();
+    await hybrid.search("old", 20, "all", async (record) => "project" in record && record.project === "project-a");
+    expect(readMemory).toHaveBeenCalledTimes(2);
+    expect(rerank.mock.calls[0][5]).toEqual([expect.objectContaining({ observation: expect.objectContaining({ id: "mem_other" }) })]);
+  });
+
+  it.each([
+    { hard: true, remaining: 0 },
+    { hard: false, remaining: 5_000 },
+  ])("skips remote authorization when only fallback time remains (hard=$hard)", async ({ hard, remaining }) => {
+    vi.useFakeTimers();
+    vi.stubEnv("RERANK_BASE_URL", "https://reranker.test");
+    const authorize = vi.fn(async () => true);
+    await setup().search("query", 2, "all", authorize, {
+      rerankDeadline: Date.now() + remaining, rerankDeadlineIsHard: hard,
+    });
+    expect(authorize).not.toHaveBeenCalled();
+    expect(rerank.mock.calls[0][5]).toEqual([]);
+  });
+
+  it("withholds the entire remote batch when one authorization stalls", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("RERANK_BASE_URL", "https://reranker.test");
+    const authorize = vi.fn(async () => true).mockImplementationOnce(() => new Promise<boolean>(() => {}));
+    const pending = setup().search("query", 2, "all", authorize, {
+      rerankDeadline: Date.now() + 200, rerankDeadlineIsHard: true,
+    });
+    await vi.advanceTimersByTimeAsync(149);
+    expect(authorize).toHaveBeenCalledTimes(20);
+    expect(rerank).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toHaveLength(2);
+    expect(rerank.mock.calls[0][5]).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("shares a rerank deadline across repeated searches in one request", async () => {
