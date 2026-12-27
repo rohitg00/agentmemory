@@ -46,7 +46,11 @@ export class AgentSDKProvider implements MemoryProvider {
         options: {
           systemPrompt,
           // Only the SDK child and its hooks should skip memory capture.
-          env: { ...process.env, AGENTMEMORY_SDK_CHILD: '1' },
+          env: {
+            ...process.env,
+            AGENTMEMORY_SDK_CHILD: '1',
+            ENABLE_CLAUDEAI_MCP_SERVERS: 'false',
+          },
           ...(this.model ? { model: this.model } : {}),
           maxTurns: 1,
           allowedTools: [],

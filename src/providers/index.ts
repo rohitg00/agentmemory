@@ -38,7 +38,7 @@ function defaultModelFor(providerType: ProviderConfig["provider"]): string {
     case "minimax":
       return getEnvVar("MINIMAX_MODEL") || "MiniMax-M3";
     case "agent-sdk":
-      return "claude-sonnet-5";
+      return getEnvVar("ANTHROPIC_MODEL")?.trim() || "claude-sonnet-5";
     case "noop":
     default:
       return "noop";

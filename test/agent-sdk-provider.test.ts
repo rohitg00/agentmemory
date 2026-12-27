@@ -9,6 +9,7 @@ const state = vi.hoisted(() => ({
     userPrompt: string;
     options: Record<string, unknown>;
     childMarker?: string;
+    connectors?: string;
     inheritsPath: boolean;
   }>,
   mockResult: "<result>ok</result>" as
@@ -28,6 +29,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     const child = env as NodeJS.ProcessEnv | undefined;
     state.queryCalls.push({
       systemPrompt: options.systemPrompt, userPrompt: prompt, options: safeOptions,
+      connectors: child?.ENABLE_CLAUDEAI_MCP_SERVERS,
       childMarker: child?.AGENTMEMORY_SDK_CHILD, inheritsPath: child?.PATH === process.env.PATH,
     });
     async function* gen() {
@@ -51,6 +53,28 @@ describe("AgentSDKProvider child session isolation", () => {
     state.queryCalls.length = 0;
     state.mockResult = "<result>ok</result>";
     vi.stubEnv("AGENTMEMORY_SDK_CHILD", undefined);
+  });
+
+  it("disables cloud connectors only for the isolated child", async () => {
+    vi.stubEnv("ENABLE_CLAUDEAI_MCP_SERVERS", "true");
+    await new AgentSDKProvider().summarize("sys", "user");
+    expect(state.queryCalls[0].connectors).toBe("false");
+    expect(process.env.ENABLE_CLAUDEAI_MCP_SERVERS).toBe("true");
+  });
+
+  it("honors the deployment model when the SDK provider is selected", async () => {
+    vi.stubEnv("AGENTMEMORY_ALLOW_AGENT_SDK", "true");
+    vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", undefined);
+    vi.stubEnv("ANTHROPIC_MODEL", "deployment-model");
+    for (const key of ["OPENAI", "ANTHROPIC", "GOOGLE", "GEMINI", "MINIMAX", "OPENROUTER"]) {
+      vi.stubEnv(`${key}_API_KEY`, undefined);
+    }
+    const { loadConfig } = await import("../src/config.js");
+    const config = loadConfig();
+    expect(config.provider.provider).toBe("agent-sdk");
+    await createProvider(config.provider).summarize("sys", "user");
+    expect(state.queryCalls[0].options.model).toBe("deployment-model");
+    expect(config.compressionModel).toBe("deployment-model");
   });
 
   it("runs the child without the host's settings, plugins, MCP servers, skills, tools or transcript", async () => {
