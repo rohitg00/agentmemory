@@ -3,6 +3,9 @@ import type { VectorBackfillState } from "./search.js";
 import { describeGraphCompactBoot, type GraphCompactBootStatus } from "./graph-compact-boot.js";
 import type { CaptureStatus } from "./capture.js";
 import type { GraphIndexMigrationStatus } from "../state/graph-index-migration.js";
+import { RECENT_WINDOW } from "../eval/metrics-store.js";
+import { STATE_SCOPE_SAVE_LIMIT_BYTES, type ScopeSize } from "../state/scope-size.js";
+import { KV } from "../state/schema.js";
 
 export type StatusLevel = "ok" | "info" | "warn" | "error";
 
@@ -19,6 +22,8 @@ export interface FunctionMetricInput {
   successCount: number;
   failureCount: number;
   avgLatencyMs: number;
+  recent?: string;
+  lastCallAt?: string;
 }
 
 export interface StatusFlag {
@@ -79,6 +84,7 @@ export interface StatusInputs {
     keywordRebuildRunning?: boolean;
     pendingVectorBackfill: number;
     vectorBackfillState?: VectorBackfillState;
+    vectorBackfillReason?: string | null;
   };
   graph: GraphStatsInput | null;
   graphExtractionEnabled: boolean;
@@ -87,6 +93,9 @@ export interface StatusInputs {
   auditLegacy: { status: string; sizeBytes?: number } | null;
   indexPersistence?: IndexPersistenceStatus | null;
   stateStore?: { ok: boolean; latencyMs?: number } | null;
+  largeScopes?: ScopeSize[] | null;
+  // Set when the saved vectors do not fit the embedding model, so search runs on keywords.
+  vectorsOffReason?: string | null;
   capture?: CaptureStatus | null;
   observeDedup?: ObserveDedupStatus | null;
 }
@@ -137,6 +146,17 @@ export interface StatusReport {
 }
 
 const FAILURE_RATE_THRESHOLD = 0.2;
+
+function failureWindow(m: FunctionMetricInput): { calls: number; failures: number } {
+  if (!m.recent) return { calls: m.totalCalls, failures: m.failureCount };
+  return { calls: m.recent.length, failures: m.recent.split("").filter((c) => c === "0").length };
+}
+
+function isFailing(m: FunctionMetricInput & { offWithoutLlm: boolean }): boolean {
+  if (m.offWithoutLlm) return false;
+  const { calls, failures } = failureWindow(m);
+  return calls >= FAILURE_MIN_CALLS && failures / calls >= FAILURE_RATE_THRESHOLD;
+}
 const FAILURE_MIN_CALLS = 5;
 const GRAPH_SNAPSHOT_STALE_SECONDS = 24 * 60 * 60;
 const LEVEL_RANK: Record<StatusLevel, number> = { ok: 0, info: 1, warn: 2, error: 3 };
@@ -192,14 +212,14 @@ export function describeHealthAlert(slug: string): { level: "warn" | "error"; me
     return {
       level: "warn",
       message: "The connection to the iii engine dropped and is reconnecting.",
-      fix: "Wait a few seconds. If it does not recover, check that the engine is running with npx @agentmemory/agentmemory status.",
+      fix: "Wait a few seconds. If it does not recover, check that the engine is running with npx -y @agentmemory/agentmemory@latest status.",
     };
   }
   if ((m = /^connection_(.+)$/.exec(slug))) {
     return {
       level: "error",
       message: `The connection to the iii engine is ${m[1]}, so nothing can be stored or searched.`,
-      fix: "Restart agentmemory. Run npx @agentmemory/agentmemory doctor if the engine does not start.",
+      fix: "Restart agentmemory. Run npx -y @agentmemory/agentmemory@latest doctor if the engine does not start.",
     };
   }
   return { level: "warn", message: slug, fix: "Look for this alert in the server log." };
@@ -223,9 +243,9 @@ function secondsBetween(later: Date, earlierIso: string | undefined): number | n
   return Math.max(0, Math.round((later.getTime() - earlier) / 1000));
 }
 
-function describeBackfillState(state: VectorBackfillState): string {
+function describeBackfillState(state: VectorBackfillState, reason?: string | null): string {
   if (state === "waiting-for-opt-in") return "paused, waiting for opt-in";
-  if (state === "paused") return "paused, retried on the next start";
+  if (state === "paused") return reason ? `paused, retried on the next start. ${reason}` : "paused, retried on the next start";
   return state;
 }
 
@@ -236,12 +256,15 @@ function bm25RetryDetail(index: { bm25FailedSessions?: number; bm25NextRetryAt?:
   return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
-function vectorBackfillFix(state: VectorBackfillState | undefined): string {
+function vectorBackfillFix(state: VectorBackfillState | undefined, reason?: string | null): string {
   if (state === "waiting-for-opt-in") {
     return "Backfill is paused. Set AGENTMEMORY_VECTOR_BACKFILL=all and restart to opt in. This calls the embedding provider and is capped per boot by AGENTMEMORY_VECTOR_BACKFILL_MAX.";
   }
   if (state === "running") {
     return "Backfill is running in the background in batches of AGENTMEMORY_VECTOR_BACKFILL_MAX with a short pause between batches. If agentmemory stops first, it continues on the next start. Check the server log for embedding provider errors if progress stops.";
+  }
+  if (state === "paused" && reason) {
+    return `Backfill is paused. ${reason} Search still works by keyword. The remaining documents are retried on the next start; check the server log if the reason repeats.`;
   }
   if (state === "paused") {
     return "Backfill stopped because the embedding provider did not return vectors. Search still works by keyword. Check the embedding provider key and the server log; the remaining documents are retried on the next start.";
@@ -315,18 +338,18 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
   }
 
   const noLlm = input.provider === "noop";
-  const functions = markLlmFunctions(input.functionMetrics, input.provider).map((m) => ({
-    ...m,
-    failureRate: m.totalCalls > 0 ? m.failureCount / m.totalCalls : 0,
-  }));
+  const functions = markLlmFunctions(input.functionMetrics, input.provider).map((m) => {
+    const { calls, failures } = failureWindow(m);
+    return { ...m, failureRate: calls > 0 ? failures / calls : 0 };
+  });
   for (const fn of functions) {
-    if (fn.offWithoutLlm) continue;
-    if (fn.totalCalls < FAILURE_MIN_CALLS || fn.failureRate < FAILURE_RATE_THRESHOLD) continue;
+    if (!isFailing(fn)) continue;
+    const { calls, failures } = failureWindow(fn);
     problems.push({
       level: "warn",
       code: "function-failing",
-      message: `${fn.functionId} failed ${fn.failureCount} of ${fn.totalCalls} calls (${Math.round(fn.failureRate * 100)}%).`,
-      fix: FUNCTION_FIXES[fn.functionId] ?? "Look for this function id in the server log to see the error.",
+      message: `${fn.functionId} failed ${failures} of ${fn.recent ? "the last " : ""}${calls} calls (${Math.round(fn.failureRate * 100)}%).`,
+      fix: `${FUNCTION_FIXES[fn.functionId] ?? "Look for this function id in the server log to see the error."} The check uses the last ${RECENT_WINDOW} calls; POST /agentmemory/metrics/reset clears the counters after a fix.`,
     });
   }
 
@@ -369,7 +392,7 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
       level: "info",
       code: "index-vector-backfill-pending",
       message: `${input.index.pendingVectorBackfill} documents are waiting for a vector embedding.`,
-      fix: vectorBackfillFix(input.index.vectorBackfillState),
+      fix: vectorBackfillFix(input.index.vectorBackfillState, input.index.vectorBackfillReason),
     });
   }
 
@@ -398,8 +421,8 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
     problems.push({
       level: "warn",
       code: "index-pending-log-failing",
-      message: `New vectors could not be written to the pending vector log: ${persistence.pendingLogError}. They are still kept by the next index save, but a crash before then means they are embedded again at the next start.`,
-      fix: "Check the server log for the failing state write. Each new vector retries the log write.",
+      message: `The vector journal reported an error (${persistence.pendingLogError}). The index may be missing recent additions or deletions.`,
+      fix: "Check the server log and verify that agentmemory can read and write the state store. If recovery is paused, fix the storage issue before you restart agentmemory and check status again.",
     });
   }
   if (persistence?.vectorCountShortfall) {
@@ -408,7 +431,7 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
       level: "warn",
       code: "index-vector-count-shortfall",
       message: `Only ${loaded} of ${expected} vectors loaded from the last save.`,
-      fix: vectorBackfillFix(input.index.vectorBackfillState),
+      fix: vectorBackfillFix(input.index.vectorBackfillState, input.index.vectorBackfillReason),
     });
   }
 
@@ -454,6 +477,44 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
     });
   } else if (graphIndex?.coverage === "partial") {
     problems.push({ level: "warn", code: "graph-index-partial", message: `${graphIndex.incompleteRecords ?? "Some"} graph records exceed index limits; graph retrieval has partial coverage.`, fix: graphIndex.action });
+  }
+
+  const singleScopeBytes = graphIndex?.singleScopeBytes;
+  if (typeof singleScopeBytes === "number" && singleScopeBytes >= STATE_SCOPE_SAVE_LIMIT_BYTES / 2) {
+    const atLimit = singleScopeBytes >= STATE_SCOPE_SAVE_LIMIT_BYTES * 0.95;
+    const size = `${Math.round(singleScopeBytes / (1024 * 1024))} MiB`;
+    problems.push({
+      level: atLimit ? "error" : "warn",
+      code: "graph-index-scope-limit",
+      message: atLimit
+        ? `The graph index data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and graph index changes that are not saved do not survive a restart.`
+        : `The graph index data file is ${size} and grows with the graph. The state worker cannot save one scope past 1 GiB.`,
+      fix: "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance. It rebuilds the index across smaller scopes.",
+    });
+  }
+
+  for (const { scope, bytes } of input.largeScopes ?? []) {
+    const atLimit = bytes >= STATE_SCOPE_SAVE_LIMIT_BYTES * 0.95;
+    const size = `${Math.round(bytes / (1024 * 1024))} MiB`;
+    problems.push({
+      level: atLimit ? "error" : "warn",
+      code: "state-scope-limit",
+      message: atLimit
+        ? `The ${scope} data file is ${size}, at or near the 1 GiB limit for one scope. The state worker cannot save a scope past that limit, and changes that are not saved do not survive a restart.`
+        : `The ${scope} data file is ${size}. The state worker cannot save one scope past 1 GiB.`,
+      fix: scope === KV.insights
+        ? "agentmemory trims oversized insight records shortly after it starts and then once a day. Keep it running for an hour, then check this size again. If INSIGHT_DECAY_ENABLED=false is set, remove it and restart first."
+        : "Back up the data directory, then remove records you no longer need. See https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md",
+    });
+  }
+
+  if (input.vectorsOffReason) {
+    problems.push({
+      level: "warn",
+      code: "vector-width-mismatch",
+      message: `Vector search is off, and keyword and graph search keep working. ${input.vectorsOffReason}`,
+      fix: "Switch back to the embedding model that wrote the vectors, or set AGENTMEMORY_DROP_STALE_INDEX=true and AGENTMEMORY_VECTOR_BACKFILL=all to embed every record again with the current one. Then restart agentmemory.",
+    });
   }
 
   const compaction = input.graphCompaction ?? null;
@@ -574,7 +635,7 @@ export function captureRestBase(restPort: number | null): string {
 export const NO_HOOK_CAPTURE = {
   message:
     "No capture has been observed yet: there are no sessions and no hook events. An agent connected with MCP only records no session observations; it saves long-term memories only when it calls memory_save.",
-  fix: "Run one agent session, then check again. If there are still no sessions and the agent supports hooks or an agentmemory plugin, rerun npx @agentmemory/agentmemory connect <agent> --with-hooks or install the plugin. Agents without either stay MCP only and keep memories only through memory_save.",
+  fix: "Run one agent session, then check again. If there are still no sessions and the agent supports hooks or an agentmemory plugin, rerun npx -y @agentmemory/agentmemory@latest connect <agent> --with-hooks or install the plugin. Agents without either stay MCP only and keep memories only through memory_save.",
 };
 
 export function hookCaptureMissing(sessions: number | null, capture: CaptureStatus | null | undefined): boolean {
@@ -621,7 +682,7 @@ function captureProblems(capture: CaptureStatus | null, now: Date, restPort: num
       level: "info",
       code: "capture-spool-waiting",
       message: `${plural(waiting, "observation")} captured while the server was unreachable ${waiting === 1 ? "is" : "are"} waiting in the local capture spool.`,
-      fix: `They are sent on the next hook call and at every start. To send them now: npx @agentmemory/agentmemory capture --drain, or curl -X POST ${base}/capture/drain ${CURL_AUTH_HEADER}.`,
+      fix: `They are sent on the next hook call and at every start. To send them now: npx -y @agentmemory/agentmemory@latest capture --drain, or curl -X POST ${base}/capture/drain ${CURL_AUTH_HEADER}.`,
     });
   }
   let dropped = 0;
@@ -731,7 +792,7 @@ function legSummary(report: StatusReport, leg: IndexLegStatus): string {
 }
 
 const PENDING_LOG_EXPLAINER =
-  "Every new or removed vector is also written right away to this small log. After a crash or force-kill it is replayed at start, so vectors are not lost and nothing is embedded twice. Each index save empties it.";
+  "The vector journal records additions and deletions between index saves. At startup, agentmemory uses it to recover pending changes.";
 
 function indexPersistenceRows(report: StatusReport): string {
   const persistence = report.indexPersistence;
@@ -844,9 +905,9 @@ export function renderStatusHtml(
         .sort((a, b) => b.totalCalls - a.totalCalls)
         .map(
           (f) =>
-            `<tr${!f.offWithoutLlm && f.failureRate >= FAILURE_RATE_THRESHOLD && f.totalCalls >= FAILURE_MIN_CALLS ? ' class="bad"' : ""}>` +
+            `<tr${isFailing(f) ? ' class="bad"' : ""}>` +
             `<td>${escapeHtml(f.functionId)}</td><td>${f.totalCalls}</td><td>${f.offWithoutLlm ? "-" : f.failureCount}</td>` +
-            `<td>${f.offWithoutLlm ? "off, no LLM provider" : `${Math.round(f.failureRate * 100)}%`}</td><td>${Math.round(f.avgLatencyMs)} ms</td></tr>`,
+            `<td>${f.offWithoutLlm ? "off, no LLM provider" : `${Math.round(f.failureRate * 100)}%${f.recent ? ` of the last ${f.recent.length}` : ""}`}</td><td>${Math.round(f.avgLatencyMs)} ms</td></tr>`,
         )
         .join("")
     : `<tr><td colspan="5">No function calls recorded yet.</td></tr>`;
@@ -916,7 +977,7 @@ ${row("Missing from index", escapeHtml(idx.missingObservations ?? "not checked")
 ${row("Sessions", escapeHtml(idx.sessions ?? "unknown"))}
 ${row("Keyword index rebuild", idx.bm25Incomplete ? `<span class="warn">incomplete</span>${escapeHtml(bm25RetryDetail(idx))}` : "complete")}
 ${row("Pending vector backfill", escapeHtml(idx.pendingVectorBackfill))}
-${idx.vectorBackfillState ? row("Vector backfill", escapeHtml(describeBackfillState(idx.vectorBackfillState))) : ""}
+${idx.vectorBackfillState ? row("Vector backfill", escapeHtml(describeBackfillState(idx.vectorBackfillState, idx.vectorBackfillReason))) : ""}
 ${indexPersistenceRows(report)}
 </table>
 <h2>Capture</h2><table>
@@ -937,7 +998,7 @@ ${report.graphIndex ? row("Retrieval index", escapeHtml(`${report.graphIndex.sta
 ${processRows(report)}
 </table>
 <h2>Functions</h2><table class="list"><tr><th>Function</th><th>Calls</th><th>Failed</th><th>Failure rate</th><th>Avg latency</th></tr>${functions}</table>
-<h2>More</h2><p>Environment checks (keys, engine binary, stale pid files) run on your machine with <code>npx @agentmemory/agentmemory doctor</code>. JSON: <code>GET /agentmemory/status</code> with <code>Accept: application/json</code>, or add <code>?format=json</code>.</p>
+<h2>More</h2><p>Environment checks (keys, engine binary, stale pid files) run on your machine with <code>npx -y @agentmemory/agentmemory@latest doctor</code>. JSON: <code>GET /agentmemory/status</code> with <code>Accept: application/json</code>, or add <code>?format=json</code>.</p>
 </main></body></html>`;
 }
 

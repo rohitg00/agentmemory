@@ -10,7 +10,6 @@ export interface DiagramFacts {
   hooks: number;
   rrfK: number;
   tokenBudget: number;
-  maxPerSession: number;
 }
 
 type Layer = { d: LayerDef; ox: number; oy: number; w: number; dd: number; i: number };
@@ -80,94 +79,15 @@ const AGENT_LOGOS: Record<string, string> = {
   Orca: "orca",
 };
 
-function architecture(f: DiagramFacts): string {
-  const W = 960, H = 650;
-  const p: string[] = [];
-  p.push(txt(W / 2, 26, "YOUR CODING AGENTS", { size: 11, cls: "acc sans", weight: 700, anchor: "middle", ls: 1.6 }));
-  const agents = ["Claude Code", "Codex", "Cursor", "Copilot CLI", "OpenCode", "Gemini CLI", "Pi", "Hermes", "OpenClaw", "Orca"];
-  const cw = 84, gap = 8, x0 = (W - (agents.length * cw + (agents.length - 1) * gap)) / 2;
-  agents.forEach((a, i) => {
-    const x = x0 + i * (cw + gap);
-    const logo = AGENT_LOGOS[a];
-    p.push(`<rect x="${x}" y="36" width="${cw}" height="46" rx="8" class="chip"/>`);
-    if (logo) p.push(icon(logo, x + cw / 2 - 8, 43, 16));
-    p.push(txt(x + cw / 2, logo ? 73 : 64, a, { size: 11.5, weight: 600, anchor: "middle" }));
-    p.push(`<path d="M${x + cw / 2} 82 V94" class="line" stroke-width="1.2"/>`);
-  });
-  p.push(`<path d="M${x0 + cw / 2} 94 H${x0 + 9 * (cw + gap) + cw / 2}" class="line" stroke-width="1.2"/>`);
-  p.push(`<path d="M480 94 V166" class="line" stroke-width="1.2"/><circle cx="480" cy="94" r="3" class="dot"/><circle cx="480" cy="166" r="3.5" class="dot"/>`);
-  p.push(txt(492, 118, "hooks · MCP · REST, bearer secret", { size: 12, cls: "muted sans" }));
-
-  p.push(`<rect x="16" y="128" width="928" height="360" rx="14" class="zone" stroke-width="1.4" stroke-dasharray="6 5"/>`);
-  p.push(txt(36, 152, "YOUR MACHINE", { size: 11, cls: "acc sans", weight: 700, ls: 1.6 }));
-  p.push(`<path d="M148 141 V156" class="line"/>`);
-  p.push(txt(160, 152, "binds to 127.0.0.1 by default", { size: 12.5, weight: 600 }));
-  p.push(txt(924, 152, "Keyless by default: nothing leaves until you opt in", { size: 12, cls: "muted sans", anchor: "end" }));
-
-  p.push(`<rect x="36" y="166" width="600" height="104" rx="10" class="hotcard" stroke-width="1.4"/>`);
-  p.push(txt(56, 196, "agentmemory server", { size: 17, weight: 700 }));
-  p.push(`<rect x="238" y="181" width="52" height="20" rx="10" class="pill"/>`);
-  p.push(txt(264, 195, `:${f.restPort}`, { size: 11, cls: "pilltx mono", weight: 700, anchor: "middle" }));
-  p.push(txt(56, 224, `REST · ${f.restEndpoints} endpoints  ·  MCP · ${f.mcpTools} tools, ${f.resources} resources, ${f.prompts} prompts`, { size: 12.5 }));
-  p.push(txt(56, 248, "Privacy filter on every write · per-agent scope · audit log · circuit breaker", { size: 12, cls: "muted sans" }));
-
-  p.push(`<path d="M636 218 H660" class="line" stroke-width="1.2"/><circle cx="636" cy="218" r="2.5" class="dot"/><circle cx="660" cy="218" r="2.5" class="dot"/>`);
-  p.push(`<rect x="660" y="166" width="264" height="104" rx="10" class="card"/>`);
-  p.push(txt(680, 196, "Viewer", { size: 17, weight: 700 }));
-  p.push(`<rect x="742" y="181" width="52" height="20" rx="10" class="pill"/>`);
-  p.push(txt(768, 195, `:${f.viewerPort}`, { size: 11, cls: "pilltx mono", weight: 700, anchor: "middle" }));
-  p.push(txt(680, 224, "Sessions, memories, graph, replay", { size: 12.5 }));
-  p.push(txt(680, 248, `Live events streamed from :${f.restPort}`, { size: 12, cls: "muted sans" }));
-
-  p.push(`<path d="M336 270 V294 M176 294 H784 M176 294 V318 M480 294 V318 M784 294 V318" class="line" stroke-width="1.2"/>`);
-  p.push(`<circle cx="336" cy="270" r="3" class="dot"/>`);
-  [176, 480, 784].forEach((x) => p.push(`<circle cx="${x}" cy="318" r="3" class="dot"/>`));
-
-  type Box = { lines: string[]; corner?: string; logos?: string[]; note?: string };
-  const lanes: Array<{ x: number; name: string; glyph: string; tag: string; hot?: boolean; top: Box; env: string; bot: Box }> = [
-    {
-      x: 36, name: "CAPTURE", glyph: "hook", tag: "hook events", hot: true,
-      top: { lines: ["Capture pipeline", "Durable inbox, offline spool", "Secrets stripped before storage", "Synthetic compression, no LLM"] },
-      env: "AGENTMEMORY_LLM_PROVIDER",
-      bot: { lines: ["LLM provider", "Summaries and consolidation"], logos: ["anthropic", "openai", "gemini", "openrouter", "minimax", "ollama"], note: "+ vLLM" },
-    },
-    {
-      x: 340, name: "RECALL", glyph: "search", tag: `RRF fusion, k = ${f.rrfK}`,
-      top: { lines: ["Hybrid search", "BM25, always on", "Session-diversified results", `${fmt(f.tokenBudget)}-token context budget`] },
-      env: "EMBEDDING_PROVIDER",
-      bot: { lines: ["Embedding provider", "Local all-MiniLM-L6-v2, or"], logos: ["huggingface", "gemini", "openai", "voyage", "cohere"], note: "+ OpenRouter" },
-    },
-    {
-      x: 644, name: "STORE", glyph: "store", tag: "versioned",
-      top: { lines: ["State store", "File store, no database service", "Four memory tiers, decay, TTL", "Git snapshots and rollback"], corner: "git" },
-      env: "AGENTMEMORY_STATE_BACKEND",
-      bot: { lines: ["Redis and peers", "Redis state backend", "Mesh sync between instances", "Shared secret on both peers"], corner: "redis" },
-    },
-  ];
-  for (const l of lanes) {
-    p.push(`<rect x="${l.x}" y="318" width="280" height="306" rx="12" class="${l.hot ? "hot" : "wash"}"/>`);
-    p.push(icon(l.glyph, l.x + 14, 330, 15, "glyph"));
-    p.push(txt(l.x + 36, 342, l.name, { size: 11, cls: "acc sans", weight: 700, ls: 1.6 }));
-    p.push(txt(l.x + 266, 342, l.tag, { size: 11.5, cls: "muted sans", weight: 600, anchor: "end" }));
-    const box = (y: number, b: Box): void => {
-      p.push(`<rect x="${l.x + 12}" y="${y}" width="256" height="96" rx="8" class="card"/>`);
-      p.push(txt(l.x + 26, y + 26, b.lines[0], { size: 14.5, weight: 700 }));
-      b.lines.slice(1).forEach((s, i) => p.push(txt(l.x + 26, y + 48 + i * 18, s, { size: 12, cls: i === 0 ? "ink sans" : "muted sans" })));
-      if (b.corner) p.push(icon(b.corner, l.x + 240, y + 12, 18));
-      if (b.logos) {
-        b.logos.forEach((name, i) => p.push(icon(name, l.x + 26 + i * 26, y + 62, 17)));
-        if (b.note) p.push(txt(l.x + 26 + b.logos.length * 26 + 4, y + 75, b.note, { size: 11.5, cls: "muted sans" }));
-      }
-    };
-    box(356, l.top);
-    const ew = l.env.length * 6.7 + 22;
-    p.push(`<rect x="${l.x + 140 - ew / 2}" y="477" width="${ew}" height="22" rx="11" class="chip"/>`);
-    p.push(txt(l.x + 140, 492, l.env, { size: 11, cls: "acc mono", weight: 600, anchor: "middle" }));
-    box(514, l.bot);
-  }
-
-  return svgWrap(W, H, p.join("\n"),
-    "agentmemory architecture: coding agents connect through hooks, MCP and REST to a local server on its REST port with a viewer beside it; capture, recall and store lanes each have a local default and an opt-in provider.");
+// Drawn by hand, so only the ports and counts in it follow the source.
+function architecture(f: DiagramFacts, drawn: string): string {
+  const drawnPort = (label: string) => drawn.match(new RegExp(`>${label} :(\\d+)<`))?.[1];
+  const ports = new Map([[drawnPort("Server"), f.restPort], [drawnPort("Web UI"), f.viewerPort]]);
+  return drawn
+    .replace(/(?<=:)\d+(?=<)/g, (port) => String(ports.get(port) ?? port))
+    .replace(/\d+(?= registered MCP tools)/g, String(f.mcpTools))
+    .replace(/\d+(?= REST endpoints)/g, String(f.restEndpoints))
+    .replace(/(?<=\(k = )\d+(?=\))/g, String(f.rrfK));
 }
 
 function iso(f: DiagramFacts): string {
@@ -207,7 +127,7 @@ function iso(f: DiagramFacts): string {
       },
     },
     {
-      title: "Hooks, MCP, REST", lines: ["Hooks capture each tool call. MCP and REST", "save and recall, behind a bearer secret."],
+      title: "Hooks, MCP, REST", lines: ["Hooks capture supported events. MCP and REST", "save and recall, behind a bearer secret."],
       face() {
         const tiles: Array<[string, string]> = [["Hooks", `${f.hooks} lifecycle events`], ["MCP", `${f.mcpTools} tools`], ["REST", `${f.restEndpoints} endpoints`]];
         return tiles.map(([a, b], i) => {
@@ -217,7 +137,7 @@ function iso(f: DiagramFacts): string {
       },
     },
     {
-      title: "agentmemory server", acc: true, lines: [`One local process: API on :${f.restPort}, viewer on :${f.viewerPort}.`, "Secrets are stripped before anything is stored."],
+      title: "agentmemory server", acc: true, lines: [`HTTP worker on :${f.restPort}, viewer on :${f.viewerPort}.`, "iii Worker Compose supervises the workers."],
       face() {
         const tiles: Array<[string, string]> = [["Capture", "privacy filter"], ["Compress", "synthetic"], ["Recall", "hybrid search"], ["Consolidate", "decay, TTL"]];
         return tiles.map(([a, b], i) => {
@@ -237,9 +157,9 @@ function iso(f: DiagramFacts): string {
       },
     },
     {
-      title: "Three recall streams", lines: ["BM25 is always on. Vectors and graph join when", `you opt in. Results fuse with RRF, k = ${f.rrfK}.`],
+      title: "Three recall streams", lines: ["BM25 is always on; vectors and graph join when", `available. Results fuse with RRF, k = ${f.rrfK}.`],
       face() {
-        const lanes: Array<[string, string, boolean]> = [["BM25", "always on", false], ["VECTOR", "EMBEDDING_PROVIDER", true], ["GRAPH", "GRAPH_EXTRACTION_ENABLED", true]];
+        const lanes: Array<[string, string, boolean]> = [["BM25", "always on", false], ["VECTOR", "EMBEDDING_PROVIDER", true], ["GRAPH", "usable graph index", false]];
         return lanes.map(([a, b, dash], i) => {
           const v = 5 + i * 38;
           return rectUV(6, v, 328, 32, dash ? "card" : "atile", dash) + tUV(18, v + 21, a, { size: 11, cls: "ink sans", weight: 700, ls: 1.2 }) + tUV(322, v + 21, b, { size: dash ? 8.5 : 10, cls: dash ? "acc mono" : "muted sans", anchor: "end" });
@@ -320,19 +240,19 @@ function pipeline(f: DiagramFacts): string {
   p.push(txt(16, 24, "MEMORY PIPELINE", { size: 11, cls: "acc sans", weight: 700, ls: 1.6 }));
   p.push(txt(944, 24, "dashed = opt-in", { size: 11.5, cls: "muted sans", anchor: "end" }));
 
-  lane(48, "PostToolUse", "every tool call", "hot");
+  lane(48, "PostToolUse", "supported tool calls", "hot");
   flow(48, 6);
   box(0, 48, ["Event", "stable event ID", "dedupe on replay"], { n: 1 });
-  box(1, 48, ["Inbox", "durable capture", "spool if offline"], { n: 2 });
-  box(2, 48, ["Privacy filter", "keys, tokens, URLs", "<private> tags"], { n: 3, hot: true });
-  box(3, 48, ["Observation", "raw, per session", "provenance stamp"], { n: 4 });
-  box(4, 48, ["Compress", "synthetic default", "LLM opt-in"], { n: 5 });
-  box(5, 48, ["Index", "BM25 always", "vectors opt-in"], { n: 6 });
+  box(1, 48, ["Privacy filter", "keys, tokens, URLs", "<private> tags"], { n: 2, hot: true });
+  box(2, 48, ["Inbox", "state store", "spool if offline"], { n: 3 });
+  box(3, 48, ["Observation", "synthetic, stored", "provenance stamp"], { n: 4 });
+  box(4, 48, ["Index", "BM25 always", "vectors opt-in"], { n: 5 });
+  box(5, 48, ["Compress", "retained source", "LLM opt-in"], { n: 6, dash: true });
 
   lane(170, "Stop · SessionEnd", "end of turn or session", "wash");
   flow(170, 3);
   box(0, 170, ["Summary", "incremental, only", "new observations"], { n: 1 });
-  box(1, 170, ["Graph", "entities and", "relations"], { n: 2, dash: true });
+  box(1, 170, ["Graph", "heuristics +", "optional LLM"], { n: 2 });
   box(2, 170, ["Reflection", "updates memory", "slots"], { n: 3, dash: true });
 
   const sy = 292;
@@ -359,8 +279,8 @@ function pipeline(f: DiagramFacts): string {
   lane(392, "SessionStart", "new session", "wash");
   flow(392, 4);
   box(0, 392, ["Profile", "top concepts,", "files, patterns"], { n: 1 });
-  box(1, 392, ["Hybrid search", "BM25 + vector", `+ graph, RRF k=${f.rrfK}`], { n: 2 });
-  box(2, 392, ["Token budget", `${fmt(f.tokenBudget)} by default`, `max ${f.maxPerSession} per session`], { n: 3 });
+  box(1, 392, ["Past context", "recent sessions,", "lessons and slots"], { n: 2 });
+  box(2, 392, ["Token budget", `${fmt(f.tokenBudget)} by default`], { n: 3 });
   box(3, 392, ["Inject context", "when the host", "allows it"], { n: 4, dash: true });
   [0, 1].forEach((i) => p.push(`<path d="M${col(i) + BW / 2} ${sy + 58} V392" class="line" stroke-width="1.2"/><circle cx="${col(i) + BW / 2}" cy="${sy + 58}" r="3" class="dot"/>`));
   p.push(`<path d="M${col(3) + BW} 431 H${col(4) + 24}" class="line" stroke-width="1.2"/><circle cx="${col(4) + 24}" cy="431" r="3" class="dot"/>`);
@@ -368,11 +288,11 @@ function pipeline(f: DiagramFacts): string {
   p.push(txt(col(4) + 36, 445, "$AGENTMEMORY_INJECT_CONTEXT=true", { size: 10.5, cls: "acc mono" }));
 
   p.push(txt(16, 500, "Opt-in switches: AGENTMEMORY_AUTO_COMPRESS · EMBEDDING_PROVIDER · GRAPH_EXTRACTION_ENABLED · AGENTMEMORY_SLOTS + AGENTMEMORY_REFLECT", { size: 11, cls: "acc mono" }));
-  p.push(txt(16, 520, "Keyless installs skip every dashed step and all LLM calls: synthetic compression and BM25 recall still work.", { size: 12, cls: "muted sans" }));
+  p.push(txt(16, 520, "Without an LLM provider, synthetic compression, heuristic graph extraction and recall still work.", { size: 12, cls: "muted sans" }));
   p.push(txt(16, 540, "Secrets are scrubbed on every write path, including imports, mesh sync, summaries and graph nodes.", { size: 12, cls: "muted sans" }));
 
   return svgWrap(W, H, p.join("\n"),
-    "agentmemory memory pipeline: PostToolUse captures, filters, stores, compresses and indexes each tool call; Stop and SessionEnd summarize; SessionStart builds a profile, runs hybrid search within a token budget and injects context.");
+    "agentmemory memory pipeline: PostToolUse captures, filters, stores and indexes supported tool calls; session close summarizes; SessionStart assembles project context under a token budget and injects it when enabled.");
 }
 
 function svgWrap(w: number, h: number, body: string, label: string): string {
@@ -383,9 +303,9 @@ ${body}
 `;
 }
 
-export function renderReadmeDiagrams(f: DiagramFacts): Record<string, string> {
+export function renderReadmeDiagrams(f: DiagramFacts, architectureSvg: string): Record<string, string> {
   return {
-    "assets/diagrams/architecture.svg": architecture(f),
+    "assets/diagrams/architecture.svg": architecture(f, architectureSvg),
     "assets/diagrams/pipeline.svg": pipeline(f),
     "assets/diagrams/stack.svg": iso(f),
   };

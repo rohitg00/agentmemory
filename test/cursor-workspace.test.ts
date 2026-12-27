@@ -10,6 +10,11 @@ import {
   resolveWorkspace
 } from '../src/hooks/cursor/workspace.js';
 
+function removeFixture(path: string): void {
+  // Windows may hold the working directory briefly after a Git probe exits.
+  rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+}
+
 // resolveWorkspace caches per session id, so every test needs a fresh one or
 // it is served the previous run's answer instead of exercising its branch.
 const sessionId = (label: string): string =>
@@ -69,7 +74,7 @@ describe('cursor workspace resolver', () => {
       });
       expect(resolved.project).toBe(basename(dir));
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeFixture(dir);
     }
   });
 
@@ -87,7 +92,7 @@ describe('cursor workspace resolver', () => {
       expect(resolved.project).toBe(basename(dir));
       expect(normalizePathSlashes(resolved.cwd)).toBe(normalizePathSlashes(dir));
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeFixture(dir);
     }
   });
 
@@ -113,7 +118,7 @@ describe('cursor workspace resolver', () => {
       );
       expect(resolved.project).toBe('unknown-project');
     } finally {
-      rmSync(dotDir, { recursive: true, force: true });
+      removeFixture(dotDir);
     }
   });
 
@@ -135,7 +140,7 @@ describe('cursor workspace resolver', () => {
       );
       expect(resolved.project).toBe('.dotfiles');
     } finally {
-      rmSync(parent, { recursive: true, force: true });
+      removeFixture(parent);
     }
   });
 
@@ -192,11 +197,11 @@ describe('cursor workspace resolver', () => {
     try {
       withoutWorkspaceEnv(() => {
         expect(resolveWorkspace({ session_id: id, workspace_roots: [oldDir] }).project).toBe('old-app');
-        rmSync(oldDir, { recursive: true, force: true });
+        removeFixture(oldDir);
         expect(resolveWorkspace({ session_id: id, workspace_roots: [newDir] }).project).toBe('new-app');
       });
     } finally {
-      rmSync(parent, { recursive: true, force: true });
+      removeFixture(parent);
     }
   });
 
@@ -217,7 +222,7 @@ describe('cursor workspace resolver', () => {
         );
       });
     } finally {
-      rmSync(parent, { recursive: true, force: true });
+      removeFixture(parent);
     }
   });
 
@@ -230,7 +235,7 @@ describe('cursor workspace resolver', () => {
       });
       expect(resolved.project).toBe(basename(dir));
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeFixture(dir);
     }
   });
 });
@@ -247,7 +252,7 @@ describe('cursor workspace cache and aliases', () => {
     for (const key of ENV_KEYS) vi.stubEnv(key, '');
     vi.stubEnv('AGENTMEMORY_PROJECT_NAME', ''); vi.resetModules();
   });
-  afterEach(() => { vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+  afterEach(() => { vi.unstubAllEnvs(); removeFixture(home); });
   it('expires a cached mapping on reads without waiting for another write', async () => {
     const old = join(home, 'old'); const current = join(home, 'current');
     mkdirSync(old); mkdirSync(current);

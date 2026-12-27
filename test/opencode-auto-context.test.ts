@@ -13,7 +13,7 @@ describe("OpenCode plugin auto-context injection", () => {
   );
 
   it("captures context returned by POST /session/start", () => {
-    expect(plugin).toMatch(/startContextCache\s*=\s*new Map<string,\s*string>/);
+    expect(plugin).toMatch(/startContextCache\s*=\s*new Map<string,\s*DaemonContext>/);
     expect(plugin).toMatch(
       /postJson\(["']\/session\/start["']/,
     );
@@ -96,7 +96,22 @@ describe("OpenCode plugin project name resolution", () => {
     expect(payload.cwd).toBe("/repo/alpha");
   });
 
-  it("falls back to ctx.project.id when worktree is absent", async () => {
+  it("uses the project worktree for subagents whose project ID is a hash", async () => {
+    const project = { id: "0f93c5906cef66e3257256da13750ddc9fee4e84", worktree: "/repo/beta" };
+    expect(await startPayloadFor({ project, directory: "/repo/beta/src" }))
+      .toEqual({ project: "beta", cwd: "/repo/beta" });
+  });
+
+  it("uses the actual directory outside a repo, even when OpenCode reports a root worktree", async () => {
+    expect(await startPayloadFor({ worktree: "/", project: { id: "global" }, directory: "/work/notes" }))
+      .toEqual({ project: "notes", cwd: "/work/notes" });
+  });
+
+  it("never passes an opaque ID as cwd when directory metadata is missing", async () => {
+    expect((await startPayloadFor({ project: { id: "abc123" } })).cwd).toBe(process.cwd());
+  });
+
+  it("accepts a legacy project ID that is an absolute path", async () => {
     expect(await projectFor({ project: { id: "/repo/beta" } })).toBe("beta");
   });
 

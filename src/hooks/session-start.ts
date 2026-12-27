@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { contextInjectionEnabled, hookAgentId, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 // Inlined from ./sdk-guard so each hook bundles to a single self-contained
@@ -9,8 +9,6 @@ function isSdkChildContext(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") return false;
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
-
-const INJECT_CONTEXT = process.env["AGENTMEMORY_INJECT_CONTEXT"] === "true";
 
 const ENDPOINT = resolveHookEndpoint();
 const REST_URL = ENDPOINT.url;
@@ -78,33 +76,43 @@ async function main() {
     `ses_${Date.now().toString(36)}`;
   const cwd = hookCwd(data) || process.cwd();
   const project = resolveProject(cwd);
+  const agentId = hookAgentId();
+  const scope = {
+    sessionId,
+    project,
+    // Tags the session without narrowing the recall that agents share.
+    ...(agentId ? { agentId, contextScope: "default" } : {}),
+  };
 
   const url = `${REST_URL}/agentmemory/session/start`;
+  const inject = contextInjectionEnabled();
   const init: RequestInit = {
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({ sessionId, project, cwd }),
+    redirect: "error",
+    signal: AbortSignal.timeout(inject ? INJECT_TIMEOUT_MS : REGISTER_TIMEOUT_MS),
+    body: JSON.stringify({ ...scope, cwd }),
   };
 
-  if (!INJECT_CONTEXT) {
+  if (!inject) {
     // Pure telemetry path: caller never reads the response, so don't
     // block on it. AbortSignal.timeout caps the wait the event loop
     // gives the pending socket before exit.
-    fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS),
-    }).catch(() => {});
+    fetch(url, init).then((res) => reportRejectedLogin(res.status)).catch(() => {});
     return;
   }
 
   try {
-    const res = await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(INJECT_TIMEOUT_MS),
-    });
+    let res = await fetch(url, init);
+    if (res.status === 409) {
+      // An imported session can have a different project name. Read context without claiming its ID.
+      await res.body?.cancel();
+      res = await fetch(`${REST_URL}/agentmemory/context`, { ...init, body: JSON.stringify(scope) });
+    }
+    reportRejectedLogin(res.status);
     if (res.ok) {
       const result = (await res.json()) as { context?: string };
-      if (result.context) {
+      if (typeof result.context === "string" && result.context) {
         process.stdout.write(contextPayload(data, result.context));
       }
     }

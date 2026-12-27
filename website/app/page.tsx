@@ -1,48 +1,43 @@
 import { Nav } from "@/components/site/Nav";
+import { NoScriptFilm } from "@/components/site/DemoFilm";
 import { Hero } from "@/components/site/Hero";
+import { AgentMarquee } from "@/components/site/AgentMarquee";
 import { Proof } from "@/components/site/Proof";
-import { Featured, InTheWild } from "@/components/site/InTheWild";
-import { Research } from "@/components/site/Research";
-import { UseCases } from "@/components/site/UseCases";
-import { ContextFunnel } from "@/components/site/ContextFunnel";
-import { InfraTiles } from "@/components/site/InfraTiles";
-import { MemoryScroll } from "@/components/site/MemoryScroll";
+import { Featured } from "@/components/site/InTheWild";
+import { MemoryWalkthrough } from "@/components/site/MemoryWalkthrough";
 import { Benchmarks } from "@/components/site/Benchmarks";
-import { Runtime } from "@/components/site/Runtime";
-import { Scale } from "@/components/site/Scale";
-import { Agents } from "@/components/site/Agents";
 import { LocalFirst } from "@/components/site/LocalFirst";
-import { Interfaces } from "@/components/site/Interfaces";
 import { Faq } from "@/components/site/Faq";
 import { Install } from "@/components/site/Install";
 import { Footer } from "@/components/site/Footer";
+import { publishedVersion } from "@/lib/meta";
+import { SITE_DESCRIPTION } from "@/lib/seo";
+import { homeJsonLd, jsonLdScript } from "@/lib/jsonld";
 
 export const revalidate = 3600;
 
-export default function Page() {
+export default async function Page() {
+  const version = await publishedVersion();
   return (
     <>
       <Nav />
       <main id="top">
         <Hero />
+        <NoScriptFilm />
+        <AgentMarquee />
         <Proof />
         <Featured />
-        <Interfaces />
-        <UseCases />
-        <Runtime />
-        <ContextFunnel />
-        <InfraTiles />
-        <MemoryScroll />
-        <InTheWild />
-        <Research />
-        <Scale />
         <Benchmarks />
-        <Agents />
+        <MemoryWalkthrough />
         <LocalFirst />
-        <Faq />
         <Install />
+        <Faq />
       </main>
       <Footer />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLdScript(homeJsonLd(version, SITE_DESCRIPTION)) }}
+      />
     </>
   );
 }

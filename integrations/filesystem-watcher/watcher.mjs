@@ -190,6 +190,16 @@ function isLoopbackUrl(url) {
   }
 }
 
+export function secretTransportAllowed(url) {
+  try {
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password &&
+      (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackUrl(url)));
+  } catch {
+    return false;
+  }
+}
+
 export function resolveSecret(url, explicit) {
   const configured = usableSecret(explicit);
   if (configured) return configured;
@@ -202,6 +212,13 @@ export class FilesystemWatcher {
     this.roots = (config.roots || []).map((r) => resolve(r));
     this.baseUrl = (config.baseUrl || "http://localhost:3111").replace(/\/+$/, "");
     this.secret = resolveSecret(this.baseUrl, config.secret);
+    if (!secretTransportAllowed(this.baseUrl)) {
+      throw new Error(
+        "Refusing to send memory data or credentials to an invalid or insecure URL. " +
+          "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
+          "(for example an SSH tunnel to http://localhost:3111).",
+      );
+    }
     this.project =
       config.project ||
       (this.roots[0] ? deriveProjectName(this.roots[0]) : "filesystem-watcher");
@@ -252,6 +269,7 @@ export class FilesystemWatcher {
     try {
       const res = await fetch(`${this.baseUrl}/agentmemory/observe`, {
         method: "POST",
+        redirect: "error",
         headers,
         body: JSON.stringify(event),
         signal: AbortSignal.timeout(5000),

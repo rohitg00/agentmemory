@@ -33,8 +33,12 @@ function encodeStateIndexSegment(index: string): string {
   return out;
 }
 
+export function stateScopeFilePath(dataDir: string, scope: string): string {
+  return join(dataDir, STATE_STORE_DIR_NAME, `${encodeStateIndexSegment(scope)}.bin`);
+}
+
 function legacyAuditStateFilePath(dataDir: string): string {
-  return join(dataDir, STATE_STORE_DIR_NAME, `${encodeStateIndexSegment(KV.audit)}.bin`);
+  return stateScopeFilePath(dataDir, KV.audit);
 }
 
 export type LegacyAuditProbe =
@@ -114,6 +118,21 @@ export function auditMonthOf(timestamp: string): string {
     ? new Date().toISOString()
     : parsed.toISOString();
   return iso.slice(0, 7);
+}
+
+const AUDIT_QUERY_MAX_CHARS = 500;
+
+// Recall callers can pass a whole prompt, injected context included, as the
+// query. Every audit row lands in the current month's scope, which the file
+// backend rewrites on each write and which has to fit in one engine frame, so
+// keep a prefix plus the original length instead of the full text.
+export function auditQueryDetails(query: string): { query: string; queryLength?: number } {
+  if (query.length <= AUDIT_QUERY_MAX_CHARS) return { query };
+  const head = query.slice(0, AUDIT_QUERY_MAX_CHARS);
+  return {
+    query: /[\uD800-\uDBFF]$/.test(head) ? head.slice(0, -1) : head,
+    queryLength: query.length,
+  };
 }
 
 function monthStartMs(month: string): number {

@@ -4,11 +4,15 @@ import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
+import { bearerHeaders, isLoopbackUrl } from "../src/secret-store.js";
 import { pXX } from "./lib/percentiles.js";
 import { buildContent, mulberry32 } from "./lib/corpus.js";
 
+type LoadRequest = (path: string, init: RequestInit) => Promise<Response>;
+
 interface RunConfig {
   baseUrl: string;
+  request: LoadRequest;
   Ns: number[];
   Cs: number[];
   opsPerCell: number;
@@ -27,11 +31,30 @@ function parseIntList(raw: string | undefined, fallback: number[]): number[] {
 }
 
 function loadConfig(): RunConfig {
+  const target = process.env.AGENTMEMORY_URL;
+  const secret = process.env.AGENTMEMORY_SECRET?.trim();
+  const raw = target || "http://localhost:3111";
+  if (!URL.canParse(raw)) throw new Error("Invalid AGENTMEMORY_URL");
+  const url = new URL(raw);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("AGENTMEMORY_URL must be an HTTP(S) URL without credentials, query or fragment");
+  }
+  if (secret && (!target || !isLoopbackUrl(raw) || url.pathname !== "/")) {
+    throw new Error("With AGENTMEMORY_SECRET, set AGENTMEMORY_URL to a disposable loopback origin");
+  }
+  const baseUrl = url.href.replace(/\/+$/, "");
+  // A load test writes thousands of records. Never pick up a personal daemon's stored secret.
+  const auth = secret ? bearerHeaders(baseUrl, {
+    AGENTMEMORY_SECRET: secret,
+    AGENTMEMORY_CREDENTIAL_MODE: "explicit",
+  }) : {};
   return {
-    baseUrl: (process.env["AGENTMEMORY_URL"] || "http://localhost:3111").replace(
-      /\/+$/,
-      "",
-    ),
+    baseUrl,
+    request(path, init) {
+      const headers = new Headers(init.headers);
+      if (auth.Authorization) headers.set("Authorization", auth.Authorization);
+      return fetch(baseUrl + path, { ...init, headers, redirect: "error" });
+    },
     Ns: parseIntList(process.env["BENCH_N"], [1000, 10000, 100000]),
     Cs: parseIntList(process.env["BENCH_C"], [1, 10, 100]),
     opsPerCell: parseInt(process.env["BENCH_OPS"] || "200", 10) || 200,
@@ -43,25 +66,25 @@ function loadConfig(): RunConfig {
   };
 }
 
-async function waitForLivez(baseUrl: string, timeoutMs: number): Promise<void> {
+async function waitForLivez(request: LoadRequest, timeoutMs: number): Promise<void> {
   const start = Date.now();
   let lastErr: unknown = null;
   while (Date.now() - start < timeoutMs) {
     try {
-      const res = await fetch(`${baseUrl}/agentmemory/livez`, {
+      const res = await request("/agentmemory/livez", {
         signal: AbortSignal.timeout(2000),
       });
       if (res.ok) return;
       lastErr = new Error(`livez HTTP ${res.status}`);
-    } catch (err) {
-      lastErr = err;
+    } catch {
+      lastErr = new Error("liveness request failed");
     }
     await new Promise((r) => setTimeout(r, 500));
   }
   const reason =
     lastErr instanceof Error ? lastErr.message : String(lastErr ?? "unknown");
   throw new Error(
-    `daemon at ${baseUrl} did not become ready within ${timeoutMs} ms: ${reason}`,
+    `daemon did not become ready within ${timeoutMs} ms: ${reason}`,
   );
 }
 
@@ -180,7 +203,7 @@ function summarize(
 }
 
 async function seedMemories(
-  baseUrl: string,
+  request: LoadRequest,
   count: number,
   rng: () => number,
   seedConcurrency = 32,
@@ -198,7 +221,7 @@ async function seedMemories(
         type: "observation",
       });
       try {
-        const res = await fetch(`${baseUrl}/agentmemory/remember`, {
+        const res = await request("/agentmemory/remember", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body,
@@ -223,7 +246,7 @@ async function seedMemories(
 }
 
 async function measureRemember(
-  baseUrl: string,
+  request: LoadRequest,
   rng: () => number,
   N: number,
   C: number,
@@ -234,7 +257,7 @@ async function measureRemember(
       content: buildContent(rng, N + i),
       type: "observation",
     });
-    const res = await fetch(`${baseUrl}/agentmemory/remember`, {
+    const res = await request("/agentmemory/remember", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
@@ -247,7 +270,7 @@ async function measureRemember(
 }
 
 async function measureSmartSearch(
-  baseUrl: string,
+  request: LoadRequest,
   rng: () => number,
   N: number,
   C: number,
@@ -259,7 +282,7 @@ async function measureSmartSearch(
       query: queries[i % queries.length],
       limit: 5,
     });
-    const res = await fetch(`${baseUrl}/agentmemory/smart-search`, {
+    const res = await request("/agentmemory/smart-search", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
@@ -279,13 +302,13 @@ async function measureSmartSearch(
 }
 
 async function measureMemoriesLatest(
-  baseUrl: string,
+  request: LoadRequest,
   N: number,
   C: number,
   ops: number,
 ): Promise<CellResult> {
   const { latencies, errors, wallMs } = await driveLoad(C, ops, async () => {
-    const res = await fetch(`${baseUrl}/agentmemory/memories?latest=true`, {
+    const res = await request("/agentmemory/memories?latest=true", {
       method: "GET",
       signal: AbortSignal.timeout(30_000),
     });
@@ -328,7 +351,7 @@ async function main(): Promise<void> {
 
   try {
     console.log("[load-100k] waiting for /agentmemory/livez (timeout 30s)");
-    await waitForLivez(cfg.baseUrl, 30_000);
+    await waitForLivez(cfg.request, 30_000);
 
     const cells: CellResult[] = [];
     // N sorted ascending so each cell builds on the previous seed work.
@@ -341,7 +364,7 @@ async function main(): Promise<void> {
           `[load-100k] seeding ${delta} memories (target N=${N})`,
         );
         const rng = mulberry32(cfg.seed + seededSoFar);
-        const seedRes = await seedMemories(cfg.baseUrl, delta, rng);
+        const seedRes = await seedMemories(cfg.request, delta, rng);
         seededSoFar += seedRes.seeded;
         console.log(
           `[load-100k]   seeded=${seedRes.seeded} errors=${seedRes.errors} wall=${(
@@ -360,7 +383,7 @@ async function main(): Promise<void> {
 
         console.log(`[load-100k] cell N=${N} C=${C} remember`);
         const remember = await measureRemember(
-          cfg.baseUrl,
+          cfg.request,
           probeRng,
           N,
           C,
@@ -370,7 +393,7 @@ async function main(): Promise<void> {
 
         console.log(`[load-100k] cell N=${N} C=${C} smart-search`);
         const search = await measureSmartSearch(
-          cfg.baseUrl,
+          cfg.request,
           mulberry32(cfg.seed ^ (N * 0x85ebca77) ^ C),
           N,
           C,
@@ -380,7 +403,7 @@ async function main(): Promise<void> {
 
         console.log(`[load-100k] cell N=${N} C=${C} memories?latest=true`);
         const memories = await measureMemoriesLatest(
-          cfg.baseUrl,
+          cfg.request,
           N,
           C,
           cfg.opsPerCell,

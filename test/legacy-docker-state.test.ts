@@ -13,7 +13,7 @@ const state = {
   restPort: 3111,
 };
 
-const command = `docker compose -p 'agentmemory-3111' -f '/tmp/old project'"'"'s/docker-compose.yml' stop`;
+const command = `docker compose -p 'agentmemory-3111' -f '/tmp/old project'"'"'s/docker-compose.yml' stop iii-engine`;
 
 async function freePort(): Promise<number> {
   const server = createServer();
@@ -38,10 +38,12 @@ describe("legacy Docker state migration notice", () => {
     expect(message).toContain("older Docker-based agentmemory CLI (REST port 3111)");
     expect(message).toContain(command);
     expect(message).toContain("no container or data was changed");
+    expect(message).toContain("stops only the iii-engine service");
   });
 
   it("falls back to the saved container ID only when Compose metadata is absent", () => {
     expect(legacyDockerStopCommand({ kind: "docker", containerId: "old-engine-1" })).toBe("docker stop 'old-engine-1'");
+    expect(legacyDockerStateMessage({ kind: "docker", containerId: "old-engine-1" })).not.toContain("iii-engine service");
   });
 });
 

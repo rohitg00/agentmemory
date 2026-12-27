@@ -4,34 +4,72 @@ description: How agentmemory is built, the iii engine primitives it runs on, its
 user-invocable: false
 ---
 
-agentmemory is a memory server for coding agents. It runs locally, captures observations, indexes them for hybrid retrieval, and serves them back over REST and MCP. Worker Compose runs the pinned iii engine with AgentMemory and the registry `state` and `http` workers. The state worker uses a file-backed KV store by default, with Redis available by configuration; it is not SQLite.
+## Quick start
 
-## iii primitives
+When a saved decision is missing, identify the running instance with
+`agentmemory status`. Check its address and tool inventory, then trace the
+same project through the appropriate read.
 
-Everything is a function, a trigger, or worker state on the iii engine. There is no separate plugin system; the worker registers functions (`mem::*`) and HTTP triggers (`api::*`) and the engine routes calls. agentmemory does not bypass iii; new capability is a new function plus a trigger.
+```text
+memory_smart_search {"project":"app","query":"billing interval","targetLayer":"memory"}
+```
 
-## Retrieval model
+## Why
 
-Recall combines BM25 keyword search with configured vector similarity and graph expansion. A clean installation has no embedding provider and uses BM25 without an API key. Set `EMBEDDING_PROVIDER=local` to enable on-device embeddings, which download a model once. A remote embedding provider runs only when `EMBEDDING_PROVIDER` names it. LLM summaries, consolidation and reflection run only when `AGENTMEMORY_LLM_PROVIDER` selects a provider or `AGENTMEMORY_ALLOW_AGENT_SDK=true` turns on the Claude Agent SDK fallback; a key in the environment alone does not turn them on. Per-observation LLM compression also needs `AGENTMEMORY_AUTO_COMPRESS=true`.
+A local coding agent, a remote service and a scheduled bot can use different
+stores on the same server. First identify the path that accepted the write.
+
+## Workflow
+
+1. **Locate the client.** A hook sends observations to the daemon. A personal
+   client can save a durable memory explicitly. A workspace client writes
+   message batches in its private or team scope. A standalone MCP process in
+   fallback mode can write to a separate local store invisible to the daemon.
+2. **Trace the request.** Worker Compose runs the pinned iii engine with the
+   AgentMemory worker and the state and HTTP workers. HTTP triggers route to
+   registered functions. The state worker uses file-backed KV by default.
+   Configured installations can use Redis. Check the active data directory
+   before diagnosing an empty store.
+3. **Match the read.** Use `memory_smart_search` for compact hits and expansion,
+   `memory_recall` for a fixed context budget, and `memory_lesson_recall` for a
+   correction. Hooks and session summaries are independent of explicit writes.
+   Use `workspace_search` and `workspace_get` with the original workspace scope
+   for message batches. Team grants apply per operation.
+4. **Inspect ranking.** Personal keyword retrieval works without an API key.
+   Personal semantic recall needs an embedding provider. `EMBEDDING_PROVIDER=local`
+   uses a one-time model download. Workspace hybrid ranking instead needs a
+   trusted worker registered as `workspace::embed`. A worker can implement
+   the contract in any language with a compatible iii SDK.
+5. **Verify deployment.** Default REST, viewer and internal engine ports are
+   `3111`, `3113` and `49134`. Check `--port` or `--instance` overrides. The
+   viewer uses the REST service for authenticated updates. Keep the engine,
+   viewer and administrator credentials private. Expose only required routes
+   through HTTPS to remote clients.
 
 ## Data boundary
 
-Captured prompts, tool inputs and outputs, and memories stay in the local store. They leave the machine only through options the user turns on: a selected LLM provider, the Agent SDK fallback (`AGENTMEMORY_ALLOW_AGENT_SDK=true`), a remote embedding provider, a Redis state backend, or mesh sync to peer servers the user registers.
+On a local installation, capture and keyword search require no hosted model.
+Check the daemon address, enabled providers, Agent SDK fallback, storage
+backend, sync peers and receiving host before describing where text travels.
+External models can receive selected data. Workspace workers may read private
+text, and a registered embedding worker must be trusted for the whole instance.
 
-## Storage and lifecycle
+## Anti-patterns
 
-Memories carry content, concepts, files, importance, and timestamps, grouped into sessions and optionally linked to commits. A lifecycle of capture, compress, consolidate, and forget keeps the store useful over time rather than letting it grow unbounded.
+WRONG: Enable a remote model because the viewer is missing a workspace message.
 
-## Ports
+RIGHT: Read the batch with its workspace token, project, team and source ID.
 
-REST defaults to port `3111`, the viewer to `3113`, and the internal engine WebSocket to `49134`. Use `--port <N>` or `--instance <N>` to select another local runtime.
+## Checklist
 
-## Viewer
-
-A real-time web viewer at `http://localhost:3113` shows memory building as sessions run, with authenticated SSE updates over the REST port. Useful for demos and for confirming capture is working.
+- The write and read used the same store and authorized scope.
+- The active runtime, model settings and data destinations are identified.
 
 ## See also
 
-- agentmemory-mcp-tools and agentmemory-rest-api for the surfaces.
-- agentmemory-hooks for automatic capture.
-- agentmemory-config for ports and feature flags.
+Use `agentmemory-config` for ports and features, `agentmemory-hooks` for
+capture and `agentmemory-workspaces` for private and team workflows.
+
+## Troubleshooting
+
+[Connection and credential checks](TROUBLESHOOTING.md).

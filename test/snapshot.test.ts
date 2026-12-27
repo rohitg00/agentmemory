@@ -54,6 +54,11 @@ function mockKV() {
       store.get(scope)!.set(key, data);
       return data;
     },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>): Promise<void> => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
+    },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
@@ -156,7 +161,7 @@ describe("Snapshot Functions", () => {
 
     expect(result).toEqual({ success: false, error: "State read failed" });
     expect(writeFileSync).not.toHaveBeenCalled();
-    expect(gitCalls).not.toHaveBeenCalledWith(["add", "."]);
+    expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["add"]));
     expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["commit"]));
     expect(await kv.get(KV.observations("ses_1"), observation.id)).toEqual(observation);
 
@@ -232,6 +237,14 @@ describe("Snapshot Functions", () => {
     expect(result.success).toBe(true);
     const index = await getProjectSessionIndex(kv as never, "proj-restored");
     expect(index?.map((e) => e.id)).toEqual(["ses_restored"]);
+  });
+
+  it("names the restored sessions that had no title when the snapshot was made", async () => {
+    const session = { id: "ses_old", project: "test", cwd: "/tmp", startedAt: "2026-02-01T00:00:00Z", status: "completed", observationCount: 1, firstPrompt: "status?" };
+    const prompt = { id: "obs_old", sessionId: "ses_old", timestamp: "2026-02-01T00:01:00Z", type: "conversation", title: "prompt_submit", facts: [], narrative: "fix the login redirect", concepts: [], files: [], importance: 5 };
+    snapshotContent.mockReturnValueOnce(JSON.stringify({ version: "0.9.38", sessions: [session], memories: [], observations: { ses_old: [prompt] } }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, "ses_old")).toMatchObject({ ...session, title: "fix the login redirect" });
   });
 
   it("waits for summary publication before replacing restored observation content", async () => {

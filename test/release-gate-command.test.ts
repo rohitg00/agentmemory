@@ -18,6 +18,7 @@ describe.skipIf(process.platform === "win32")("release gate validator outcomes",
   it("accepts an actual validator failure and retains both diagnostic streams", async () => {
     const result = await runCommand(process.execPath, ["-e", 'console.log("validation started"); console.error("invalid min_confidence"); process.exitCode = 2;']);
     expect(result).toMatchObject({ code: 2, signal: null, timedOut: false });
+    expect(result.stdout).toBe("validation started\n");
     expect(result.output).toContain("validation started");
     expect(result.output).toContain("invalid min_confidence");
     expect(() => assertValidationRejected(result)).not.toThrow();

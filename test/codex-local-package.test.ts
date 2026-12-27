@@ -24,6 +24,23 @@ const validResources = { resources: [
 ] };
 let resourcesResponse: unknown = validResources;
 
+const zipTar = process.platform === "win32"
+  ? join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")
+  : process.platform === "darwin" ? "/usr/bin/tar" : undefined;
+
+function extractZip(archive: string, directory: string) {
+  if (zipTar) execFileSync(zipTar, ["-xf", archive, "-C", directory]);
+  else execFileSync("unzip", ["-q", archive, "-d", directory]);
+}
+
+function readZip(archive: string, entry?: string) {
+  if (zipTar) {
+    if (entry) return execFileSync(zipTar, ["-xOf", archive, entry], { encoding: "utf8" });
+    return execFileSync(zipTar, ["-tf", archive], { encoding: "utf8" }).replaceAll("\\", "/");
+  }
+  return execFileSync("unzip", entry ? ["-p", archive, entry] : ["-Z1", archive], { encoding: "utf8" });
+}
+
 function startBridge() {
   const config = JSON.parse(readFileSync(join(extracted, ".mcp.json"), "utf8")).mcpServers.agentmemory;
   child = spawn(config.command, config.args, {
@@ -72,7 +89,7 @@ beforeAll(async () => {
   execFileSync(process.execPath, ["scripts/plugins/package-codex.mjs"], { cwd: root, env: { ...process.env, AGENTMEMORY_PLUGIN_OUT_DIR: pluginOut } });
   const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
   extracted = mkdtempSync(join(tmpdir(), "agentmemory plugin with spaces "));
-  execFileSync("unzip", ["-q", join(pluginOut, `agentmemory-codex-local-${version}.zip`), "-d", extracted]);
+  extractZip(join(pluginOut, `agentmemory-codex-local-${version}.zip`), extracted);
   server = createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) text += chunk;
@@ -106,7 +123,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (pluginOut) rmSync(pluginOut, { recursive: true, force: true });
-  child?.kill();
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.kill();
+    await exited;
+  }
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   if (extracted) rmSync(extracted, { recursive: true, force: true });
 });
@@ -252,13 +273,13 @@ describe("Codex release packaging", () => {
   it("excludes lifecycle hooks from the review ZIP but retains MCP and skills", () => {
     const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
     const archive = join(pluginOut, `agentmemory-codex-review-${version}.zip`);
-    const listing = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8" });
+    const listing = readZip(archive);
     expect(listing).not.toMatch(/^hooks\//m);
     expect(listing).not.toContain("scripts/session-start.mjs");
     expect(listing).not.toContain("scripts/_capture.mjs");
     expect(listing).toContain(".mcp.json");
     expect(listing).toContain("skills/agentmemory-config/SKILL.md");
-    const manifest = JSON.parse(execFileSync("unzip", ["-p", archive, ".codex-plugin/plugin.json"], { encoding: "utf8" }));
+    const manifest = JSON.parse(readZip(archive, ".codex-plugin/plugin.json"));
     expect(manifest.hooks).toBeUndefined();
     expect(manifest.mcpServers).toBe("./.mcp.json");
   });
@@ -266,17 +287,17 @@ describe("Codex release packaging", () => {
   it("builds a skills-only ZIP with no MCP server, hooks, or scripts for the directory's skills path", () => {
     const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
     const archive = join(pluginOut, `agentmemory-codex-skills-${version}.zip`);
-    const listing = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8" });
+    const listing = readZip(archive);
     expect(listing).not.toContain(".mcp.json");
     expect(listing).not.toMatch(/^(hooks|scripts)\//m);
     expect(listing).toContain("skills/agentmemory-config/SKILL.md");
     expect(listing).toContain("README.md");
-    const manifest = JSON.parse(execFileSync("unzip", ["-p", archive, ".codex-plugin/plugin.json"], { encoding: "utf8" }));
+    const manifest = JSON.parse(readZip(archive, ".codex-plugin/plugin.json"));
     expect(manifest.mcpServers).toBeUndefined();
     expect(manifest.hooks).toBeUndefined();
     expect(manifest.author.name).toBe(manifest.interface.developerName);
     expect(manifest.interface.longDescription).toContain("agentmemory connect codex");
-    const agents = execFileSync("unzip", ["-p", archive, "skills/agentmemory-agents/SKILL.md"], { encoding: "utf8" });
+    const agents = readZip(archive, "skills/agentmemory-agents/SKILL.md");
     expect(agents).toContain("default to `codex`");
     expect(agents).not.toContain("default to `claude-code`");
     const shared = readFileSync(join(root, "plugin/skills/agentmemory-agents/SKILL.md"), "utf8");
@@ -297,15 +318,15 @@ describe("authenticated bridge URL policy", () => {
 
   it.each([
     "http://memory.example", "http://192.168.1.2:3111", "http://[::2]:3111",
-    "http://localhost.example", "http://127.0.0.1.example",
+    "http://localhost.example", "http://127.0.0.1.example", "http://localhost.:3111",
   ])("rejects credentials over non-loopback HTTP before any request: %s", (base) => {
     vi.stubEnv("AGENTMEMORY_URL", base);
-    expect(() => createPluginBridge()).toThrow("requires HTTPS");
+    expect(() => createPluginBridge()).toThrow("Refusing to send memory data or credentials over plain HTTP");
     expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
-    "http://localhost:3111", "http://localhost.:3111", "http://127.0.0.1:3111",
+    "http://localhost:3111", "http://127.0.0.1:3111",
     "http://127.2.3.4:3111", "http://127.1:3111", "http://[::1]:3111", "https://memory.example",
   ])("allows authenticated loopback HTTP and remote HTTPS: %s", async (base) => {
     vi.stubEnv("AGENTMEMORY_URL", base);
@@ -315,10 +336,10 @@ describe("authenticated bridge URL policy", () => {
     }));
   });
 
-  it("preserves unauthenticated remote HTTP without sending an authorization header", async () => {
+  it("rejects remote HTTP even without a bearer token", async () => {
     vi.stubEnv("AGENTMEMORY_URL", "http://memory.example");
     vi.stubEnv("AGENTMEMORY_SECRET", "");
-    await createPluginBridge()("tools/list", {});
-    expect(vi.mocked(fetch).mock.calls[0][1]?.headers).not.toHaveProperty("authorization");
+    expect(() => createPluginBridge()).toThrow("https://");
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

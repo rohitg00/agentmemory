@@ -38,14 +38,20 @@ const CASES = [
   { name: "padded provider", flags: { embeddingProvider: "  local (384 dims)  " }, label: "local (384 dims)" },
   { name: "none", flags: { embeddingProvider: "none" }, label: null },
   { name: "padded none", flags: { embeddingProvider: "  none  " }, label: null },
-  { name: "empty", flags: { embeddingProvider: "" }, label: null },
-  { name: "whitespace", flags: { embeddingProvider: "  \t  " }, label: null },
-  { name: "missing", flags: {}, label: null },
-  { name: "non-string", flags: { embeddingProvider: 1536 }, label: null },
+  { name: "empty", flags: { embeddingProvider: "" }, label: null, unknown: true },
+  { name: "whitespace", flags: { embeddingProvider: "  \t  " }, label: null, unknown: true },
+  { name: "missing", flags: {}, label: null, unknown: true },
+  { name: "denied", denied: true, label: null, unknown: true },
+  { name: "non-string", flags: { embeddingProvider: 1536 }, label: null, unknown: true },
 ];
 let current = CASES[0];
 const server = http.createServer((request, response) => {
   const path = new URL(request.url, "http://loopback").pathname;
+  if (path === "/agentmemory/config/flags" && current.denied) {
+    response.writeHead(401, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: "unauthorized" }));
+    return;
+  }
   const bodies = {
     "/agentmemory/health": { status: "healthy", version: "gate", health: { memory: { heapUsed: 0 }, uptimeSeconds: 1 } },
     "/agentmemory/sessions": { sessions: [] },
@@ -111,10 +117,17 @@ try {
       const status = await command(process.execPath, [cli, "status"], { name: `status-${slug}`, env: cleanEnv(url) });
       const embeddings = status.split("\n").find((line) => line.includes("Embeddings:")) ?? "";
       if (entry.label) assert(embeddings.includes(`✓ ${entry.label}`), `status must name the provider, got: ${embeddings}`);
+      else if (entry.unknown) assert(embeddings.includes("unknown") && !embeddings.includes("bm25-only"), `status must report unknown, got: ${embeddings}`);
       else assert(embeddings.includes("bm25-only") && !embeddings.includes("✓"), `status must report bm25-only, got: ${embeddings}`);
+      if (entry.denied) {
+        results.push({ name: entry.name, status: "pass", statusLine: embeddings.trim() });
+        console.log(`PASS ${entry.name}`);
+        continue;
+      }
       const doctor = await command(process.execPath, [cli, "doctor", "--dry-run"], { name: `doctor-${slug}`, env: cleanEnv(url) });
       const check = doctor.split("\n").find((line) => line.includes("Embedding provider")) ?? "";
-      assert(check.includes(entry.label ? "✓" : "✗"), `doctor must ${entry.label ? "pass" : "fail"} the embedding check, got: ${check}`);
+      if (entry.label) assert(check.includes("✓"), `doctor must pass the embedding check, got: ${check}`);
+      else assert(check.includes("○") && doctor.split(check)[0].includes("Optional, and off:"), `doctor must list embeddings as off, got: ${check}`);
       results.push({ name: entry.name, status: "pass", statusLine: embeddings.trim(), doctorLine: check.trim() });
       console.log(`PASS ${entry.name}`);
     } catch (error) {

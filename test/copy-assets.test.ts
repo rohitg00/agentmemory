@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ const roots: string[] = [];
 function fixtureRoot(withEnvExample: boolean): string {
   const root = mkdtempSync(join(tmpdir(), "copy-assets-"));
   roots.push(root);
+  cpSync("plugin/skills", join(root, "plugin", "skills"), { recursive: true });
   mkdirSync(join(root, "src", "viewer"), { recursive: true });
   writeFileSync(join(root, "src", "viewer", "index.html"), "<html></html>");
   writeFileSync(join(root, "src", "viewer", "favicon.svg"), "<svg/>");
@@ -38,6 +39,19 @@ describe("build asset copy", () => {
     for (const stale of ["iii-config.yaml", "iii-config.docker.yaml", "docker-compose.yml"]) {
       expect(existsSync(join(root, "dist", stale))).toBe(false);
     }
+  });
+
+  it("copies only reviewed skill files and fails when one is missing", () => {
+    const root = fixtureRoot(true);
+    const source = join(root, "plugin", "skills", "recall");
+    const dest = join(root, "dist", "skills", "recall");
+    writeFileSync(join(source, "private.md"), "unlisted");
+    expect(copyAssets(root).status).toBe(0);
+    expect(readFileSync(join(dest, "SKILL.md"))).toEqual(readFileSync(join(source, "SKILL.md")));
+    expect(existsSync(join(dest, "private.md"))).toBe(false);
+    expect(existsSync(join(dest, "..", "_shared"))).toBe(false);
+    rmSync(join(source, "EXAMPLES.md"));
+    expect(copyAssets(root).status).not.toBe(0);
   });
 
   it("works without an env example", () => {

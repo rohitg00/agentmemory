@@ -1,115 +1,66 @@
 import { INSTALL_CMD } from "@/lib/site";
-import { Reveal } from "./client";
+import { CopyButton } from "./client";
 import s from "./Runtime.module.css";
 
-const SESSION = [
-  { cmd: INSTALL_CMD, out: "installs the pinned iii engine on macOS, Linux or Windows, then starts Worker Compose" },
-  { cmd: "agentmemory connect claude-code", out: "wires MCP and capture hooks into the agent you pick" },
-  { cmd: "agentmemory demo --serve", out: "seeds sample sessions, shows recall, then stops the server it started" },
-  { cmd: "agentmemory doctor", out: "finds config problems and offers a fix for each one" },
-  { cmd: "agentmemory status", out: "health, memory count, feature flags and anything that needs attention" },
+const COMMANDS = [
+  { cmd: INSTALL_CMD, note: "Run setup with Node.js 20 or newer. Choose the global CLI for the commands below." },
+  { cmd: "agentmemory connect claude-code --with-hooks", note: "Connect Claude Code over MCP and install capture hooks." },
+  { cmd: "agentmemory status", note: "Check server health, memory count and active providers." },
+  { cmd: "agentmemory doctor", note: "Find configuration problems and suggested fixes." },
+  { cmd: "agentmemory demo --serve", note: "Optional. Add sample sessions and test recall. The demo stops any server it starts." },
 ];
 
 const STACK = [
-  { name: "iii engine", sub: "127.0.0.1:49134", note: "pinned version, checksum verified" },
-  { name: "state worker", sub: "file state", note: "your data directory" },
-  { name: "http worker", sub: "REST :3111", note: "bearer secret made on first start" },
-  { name: "agentmemory worker", sub: "capture, search, graph", note: "viewer on :3113" },
-];
-
-const FACTS = [
-  {
-    key: "keys",
-    text: "None needed. Capture, keyword and graph search run on your machine. LLM features and cloud embeddings start only when you name a provider.",
-  },
-  {
-    key: "service",
-    text: "Keep it running after logout with the systemd and launchd recipes, or one Docker Compose file.",
-    href: "/docs/deployment",
-    link: "deployment guide",
-  },
-  {
-    key: "undo",
-    text: "agentmemory remove shows a plan, unwires every agent it connected and keeps your memory data unless you say otherwise.",
-  },
+  { name: "iii engine", address: "127.0.0.1:49134", note: "Runs the workers. Setup verifies the engine checksum." },
+  { name: "State worker", address: "File storage", note: "Keeps memories in the local data directory by default." },
+  { name: "HTTP worker", address: ":3111", note: "Serves the REST API. Setup creates a bearer secret on first start." },
+  { name: "AgentMemory worker", address: "Viewer :3113", note: "Handles capture, search and the knowledge graph." },
 ];
 
 export function Runtime() {
   return (
-    <section id="devex" className="section" aria-labelledby="devex-title">
-      <div className="wrap">
-        <div className="section-head">
-          <span className="eyebrow">Developer experience</span>
-          <h2 id="devex-title">One command runs the whole memory stack.</h2>
-          <p>
-            No database to provision, no account, no Docker required. The CLI installs the runtime it needs, starts it on
-            loopback, wires your agents and tells you in plain words when something is off.
-          </p>
+    <section id="devex" className={`wrap ${s.runtime}`} aria-labelledby="devex-title">
+      <div className={s.figure}>
+        <div>
+          <h2 id="devex-title">Run it locally</h2>
+          <ol className={s.commands}>
+            {COMMANDS.map(({ cmd, note }) => (
+              <li key={cmd}>
+                <CopyButton text={cmd} label={`Copy ${cmd}`} className={s.command}>
+                  <code>{cmd}</code>
+                </CopyButton>
+                <p>{note}</p>
+              </li>
+            ))}
+          </ol>
         </div>
-
-        <Reveal className={s.figure}>
-          <div className={s.term} role="img" aria-label="A terminal session that starts agentmemory, connects an agent, runs the demo, the doctor and the status check">
-            <div className={s.termHead}>
-              <span className={s.lights} aria-hidden="true">
-                <span />
-                <span />
-                <span />
-              </span>
-              <span className="mono">~/project</span>
-            </div>
-            <ol className={s.lines}>
-              {SESSION.map((l, i) => (
-                <li key={l.cmd} className={s.line} style={{ ["--i" as string]: i }}>
-                  <code className={s.cmd}>
-                    <span className={s.dollar} aria-hidden="true">
-                      $
-                    </span>
-                    {l.cmd}
-                  </code>
-                  <span className={`mono ${s.out}`}>{l.out}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-
-          <div className={s.stack}>
-            <div className={s.stackHead}>
-              <span className="mono">started by that first command</span>
-            </div>
-            <ol className={s.layers}>
-              {STACK.map((w, i) => (
-                <li key={w.name} className={s.layer} style={{ ["--i" as string]: i }}>
-                  <span className={s.layerName}>{w.name}</span>
-                  <span className={`mono ${s.layerSub}`}>{w.sub}</span>
-                  <span className={`mono ${s.layerNote}`}>{w.note}</span>
-                </li>
-              ))}
-            </ol>
-            <p className={`mono ${s.stackFoot}`}>
-              one Worker Compose project per instance; <span className={s.nowrap}>--instance 1</span> runs a second one beside it
-            </p>
-          </div>
-        </Reveal>
-
-        <ul className={s.facts}>
-          {FACTS.map((f) => (
-            <li key={f.key}>
-              <span className="mono">{f.key}</span>
-              <span>
-                {f.text}
-                {f.href ? (
-                  <>
-                    {" "}
-                    <a className="src" href={f.href}>
-                      {f.link}
-                    </a>
-                  </>
-                ) : null}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <div className={s.stack}>
+          <h2>What starts on your machine</h2>
+          <dl>
+            {STACK.map(({ name, address, note }) => (
+              <div key={name}>
+                <dt>{name}<span className="mono">{address}</span></dt>
+                <dd>{note}</dd>
+              </div>
+            ))}
+          </dl>
+          <p>Use <code>--instance 1</code> to run a second Worker Compose project with its own data and ports.</p>
+        </div>
       </div>
+      <ul className={s.facts}>
+        <li>
+          <h3>API keys</h3>
+          <p>Capture, keyword search and graph search work locally without a key. Model providers are optional.</p>
+        </li>
+        <li>
+          <h3>Background service</h3>
+          <p>Follow the <a href="/docs/deployment">deployment guide</a> to keep the server running with systemd, launchd or Docker Compose.</p>
+        </li>
+        <li>
+          <h3>Removal</h3>
+          <p>Run <code>agentmemory stop</code> first. Then use <code>agentmemory remove --keep-data</code> to disconnect agents and keep your memories.</p>
+        </li>
+      </ul>
     </section>
   );
 }

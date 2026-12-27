@@ -11,7 +11,7 @@ export function mcpOnlyCaptureNotice(
 ): string | null {
   if (result.kind !== "installed" && result.kind !== "already-wired") return null;
   const mode = adapter.autoCapture;
-  if (mode === "built-in" || result.hooks === "installed") return null;
+  if (mode === "built-in" || mode === "by-agent" || result.hooks === "installed") return null;
   const lead = `${adapter.displayName}: MCP only. Nothing is captured automatically`;
   if (opts.withHooks && mode === "with-hooks") {
     return `${lead} because the hooks were not installed. Fix the problem reported above, then rerun with --with-hooks.`;

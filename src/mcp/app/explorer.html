@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>agentmemory · Memory explorer</title>
+  <!-- styles -->
+</head>
+<body data-tool="">
+<main>
+  <header>
+    <svg class="horizon" aria-hidden="true" viewBox="0 0 300 126">
+      <defs>
+        <pattern id="grain" width="3" height="3" patternUnits="userSpaceOnUse">
+          <path fill="currentColor" d="M0 0h1v1H0zM1.5 1.5h1v1h-1z"/>
+        </pattern>
+        <pattern id="hatch" width="4" height="4" patternUnits="userSpaceOnUse">
+          <path stroke="currentColor" stroke-width=".8" d="M-1 1l2-2M0 4l4-4M3 5l2-2"/>
+        </pattern>
+        <linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ff6100"/><stop offset="1" stop-color="#ffad54"/></linearGradient>
+        <path id="fir" d="M0 0v-4l-7 2 5-7-4 2 5-8-3 1 4-8 1-6 1 7 3 6-2-1 4 8-4-1 5 7-6-2v4z"/>
+        <g id="trees">
+          <use href="#fir"/><use href="#fir" transform="translate(7 3) scale(.65)"/>
+          <use href="#fir" transform="translate(15 1) scale(1.2)"/><use href="#fir" transform="translate(24 1) scale(.8)"/>
+        </g>
+        <path id="ridge" d="M0 100l61-33 13 3 32-23 20 14 12-4 56 29 30-12 49-29 27 6v75H0z"/>
+        <path id="peak" d="M0 117l60-28 9 2 46-18 34-24 11 4 19-13 18 15 11-2 45 28 47 10v35H0z"/>
+      </defs>
+      <path stroke="var(--orange)" stroke-dasharray="1 4" d="M82 32H300M119 16v45M264 7v65"/>
+      <circle cx="217" cy="53" r="38" fill="url(#sun)"/>
+      <circle cx="217" cy="53" r="38" fill="url(#grain)" opacity=".38"/>
+      <path stroke="var(--bg)" stroke-width="1.5" d="M167 43h38m18-10h39m-20 16h32m-68 10h46"/>
+      <path d="M90 28q5-2 8 3 2-5 8-5m1-8q3-1 5 2 1-3 6-3m9 14q4-2 6 2 2-4 6-4" stroke="currentColor" fill="none"/>
+      <use href="#ridge" fill="var(--bg)"/><use href="#ridge" fill="url(#grain)" opacity=".8"/>
+      <use href="#peak" fill="var(--bg)"/><use href="#peak" fill="url(#hatch)"/>
+      <path fill="var(--bg)" d="M179 40l-30 30 17-8-7 14 17-22 11 6-4-9 12 6zM149 49l-23 29 18-13 7-12z"/>
+      <path fill="currentColor" opacity=".55" d="M0 119l69-28 27-1 17-5 30 5 53 14 53-37 51-12v71H0z"/>
+      <g fill="currentColor">
+        <path d="M0 126l74-19 46-5 28 6 15-1 42-11 30-8 65-24v62z"/>
+        <use href="#trees" transform="translate(95 105) scale(.7)"/>
+        <use href="#trees" transform="translate(122 107) scale(.45)"/>
+        <use href="#trees" transform="translate(172 106) scale(.6)"/>
+        <use href="#trees" transform="translate(205 99) scale(.75)"/>
+        <use href="#trees" transform="translate(233 92) rotate(-20)"/>
+        <use href="#trees" transform="translate(268 81) rotate(-12) scale(1.25)"/>
+      </g>
+      <path fill="var(--bg)" d="M175 126q9-7 35-12t-7-7q-16-2 14-9-18 6-7 7 41 3 2 12l-18 9z"/>
+      <path stroke="var(--bg)" stroke-dasharray="1 3" opacity=".55" d="M44 122h99m-19-6h52m44 8h80m-55-7h43m-32-6h44"/>
+    </svg>
+    <div class="brand"><span aria-hidden="true"><!-- logo --></span>agentmemory<span id="scope"></span></div>
+    <h2 id="heading">Loading result…</h2>
+    <p id="count" role="status"></p>
+  </header>
+  <dl id="metrics"></dl>
+  <div class="toolbar">
+    <nav id="controls" aria-label="Result view" hidden>
+      <button id="map" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="2.5"/><circle cx="15" cy="4" r="2.5"/><circle cx="15" cy="16" r="2.5"/><path d="M6 9l7-4M6 11l7 4"/></svg>Map</button>
+      <button id="list"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h1m3 0h10M3 10h1m3 0h10M3 16h1m3 0h10"/></svg>List</button>
+      <button id="timeline"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>Timeline</button>
+      <button id="compare"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M10 3v14"/></svg>Compare</button>
+    </nav>
+    <button id="search" aria-label="Filter results" aria-controls="find" aria-expanded="false" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/></svg>
+    </button>
+    <button id="expand" aria-label="Expand to fullscreen" hidden>
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4m6 0h4v4m0 6v4h-4m-6 0H3v-4"/></svg>
+    </button>
+  </div>
+  <div id="find" hidden>
+    <input type="search" id="filter" placeholder="Filter by text, file or source ID" aria-label="Filter these results" maxlength="256">
+    <button id="clear">Clear</button>
+  </div>
+  <div id="groups" role="group" aria-label="Filter by category"></div>
+  <p id="notice"></p>
+  <p id="message" role="status"></p>
+  <section id="results" aria-label="Memory results"></section>
+  <button id="more" hidden>Show more</button>
+</main>
+<!-- app -->
+</body>
+</html>

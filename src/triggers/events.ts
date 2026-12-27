@@ -1,5 +1,6 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import type { CompressedObservation, Memory, Session } from "../types.js";
+import type { Memory, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
 import { emitLiveEvent } from "../viewer/live-events.js";
@@ -12,6 +13,7 @@ import {
   isConsolidationEnabled,
 } from "../config.js";
 import { logger } from "../logger.js";
+import { nameSession } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs } from "../functions/summary-state.js";
 import { noteMemoryChange, noteSessionChange } from "../state/viewer-counts.js";
 
@@ -66,16 +68,11 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       fireVoid("mem::slot-reflect", { sessionId: data.sessionId });
     }
     // Unconditional: mem::graph-extract gates its LLM pass internally.
+    fireVoid("mem::graph-extract", { sessionId: data.sessionId });
     try {
-      const observations = await kv.list<CompressedObservation>(
-        KV.observations(data.sessionId),
-      );
-      const compressed = observations.filter((o) => o.title);
-      if (compressed.length > 0) {
-        fireVoid("mem::graph-extract", { observations: compressed });
-      }
+      await nameSession(kv, data.sessionId);
     } catch (err) {
-      logger.warn("graph-extract trigger failed", {
+      logger.warn("Session naming failed", {
         sessionId: data.sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
@@ -128,7 +125,7 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       }
       if (payload.new_value) {
         await sendViewerEvent(sdk, `session-updated-${payload.key}-${Date.now()}`, "session.updated", {
-          session: payload.new_value,
+          session: publicSession(payload.new_value),
         });
       }
       const oldCount = payload.old_value?.observationCount ?? 0;
@@ -159,6 +156,8 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
       old_value?: Memory;
       new_value?: Memory;
     }) => {
+      // The state worker can also receive writes from another SDK client.
+      kv.noteMemoryChange?.();
       const deleted = isStateDelete(payload);
       noteMemoryChange(payload.old_value, deleted ? null : payload.new_value);
       if (isOutOfAgentScope(payload.new_value ?? payload.old_value)) {

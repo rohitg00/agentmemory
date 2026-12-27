@@ -1,0 +1,16 @@
+[
+  {
+    "conversation_id": "smoke",
+    "chat": [
+      [
+        {"role": "user", "content": "The observatory access badge is turquoise."},
+        {"role": "assistant", "content": "I have noted the observatory badge color."}
+      ],
+      [
+        {"role": "user", "content": "The greenhouse entrance sign is orange."},
+        {"role": "assistant", "content": "I have noted the greenhouse sign color."}
+      ]
+    ],
+    "probing_questions": "{\"information_extraction\":[{\"question\":\"What color is the observatory access badge?\",\"ideal_answer\":\"Turquoise.\",\"rubric\":[\"turquoise\",\"observatory\"]}],\"event_ordering\":[{\"question\":\"What color details were discussed about the observatory and greenhouse, in order?\",\"ideal_answer\":[\"The observatory access badge is turquoise.\",\"The greenhouse entrance sign is orange.\"],\"rubric\":[\"The observatory access badge is turquoise.\",\"The greenhouse entrance sign is orange.\"]}]}"
+  }
+]

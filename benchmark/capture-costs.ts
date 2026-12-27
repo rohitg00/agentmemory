@@ -18,8 +18,12 @@ import { createConnection } from "node:net";
 import { cpus, homedir, platform, release, tmpdir, totalmem, arch } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+import { classifyComposeProcess, readUnixProcessExecutable } from "../src/cli/compose-process.js";
+import { composeNamespace, composeProjectPaths } from "../src/cli/compose-project.js";
+import type { IndexPersistenceStatus } from "../src/state/index-persistence.js";
 import { pXX } from "./lib/percentiles.js";
 import { CONCEPTS, NOUNS, buildToolCapture, mulberry32, type ToolCapture } from "./lib/corpus.js";
 
@@ -47,14 +51,14 @@ const PROFILES: Record<ProfileName, Profile> = {
   },
   embed: {
     name: "embed",
-    description: "Deterministic fake OpenAI-compatible embeddings, LLM disabled, automatic compression off.",
+    description: "OpenAI-compatible embeddings through the local benchmark endpoint. Chat and automatic compression are disabled.",
     embeddings: true,
     llm: false,
     autoCompress: false,
   },
   "embed-llm": {
     name: "embed-llm",
-    description: "Fake embeddings plus a fake OpenAI-compatible chat model with AGENTMEMORY_AUTO_COMPRESS=true.",
+    description: "OpenAI-compatible embeddings and chat through the local benchmark endpoint with automatic compression enabled.",
     embeddings: true,
     llm: true,
     autoCompress: true,
@@ -146,7 +150,7 @@ function resolveIii(distDir: string): string {
   throw new Error(`no iii binary matching the pinned version ${pinned ?? "?"}; set AGENTMEMORY_BENCH_III`);
 }
 
-function loadConfig(): Config {
+export function loadConfig(): Config {
   const distDir = resolve(process.cwd(), "dist");
   const names = (process.env["BENCH_PROFILES"] || "keyless,embed,embed-llm")
     .split(",")
@@ -919,9 +923,9 @@ interface Instance {
   base: string;
 }
 
-class Harness {
+export class Harness {
   private instance: Instance | null = null;
-  private knownPids = new Set<number>();
+  private composePid: number | null = null;
   private lastLogPath: string | null = null;
   readonly sampler: RssSampler;
   readonly home: string;
@@ -939,7 +943,7 @@ class Harness {
   }
 
   roots(): number[] {
-    return [...this.knownPids];
+    return this.composePid === null ? [] : [this.composePid];
   }
 
   prepare(): void {
@@ -953,6 +957,8 @@ class Harness {
     const keep = ["PATH", "TMPDIR", "LANG", "TERM", "SHELL", "USER", "LOGNAME"];
     const env: NodeJS.ProcessEnv = {};
     for (const k of keep) if (process.env[k] !== undefined) env[k] = process.env[k];
+    const workerBinDir = process.env["AGENTMEMORY_WORKER_BIN_DIR"]?.trim();
+    if (workerBinDir) env["AGENTMEMORY_WORKER_BIN_DIR"] = resolve(workerBinDir);
     env["PATH"] = `${join(this.home, ".agentmemory", "bin")}:${process.env["PATH"] ?? ""}`;
     Object.assign(env, {
       HOME: this.home,
@@ -961,20 +967,22 @@ class Harness {
       XDG_CONFIG_HOME: join(this.home, ".config"),
       XDG_DATA_HOME: join(this.home, ".local", "share"),
       III_ENGINE_PORT: String(this.cfg.enginePort),
-      AGENTMEMORY_METRICS_PORT: String(this.cfg.restPort + 3),
       AGENTMEMORY_PROJECT_NAME: PROJECT,
       AGENTMEMORY_AUTO_COMPRESS: this.profile.autoCompress ? "true" : "false",
       AGENTMEMORY_INJECT_CONTEXT: "false",
     });
     if (this.profile.embeddings) {
       Object.assign(env, {
+        EMBEDDING_PROVIDER: "openai",
         OPENAI_API_KEY: "bench-fake-key",
         OPENAI_BASE_URL: `http://127.0.0.1:${this.cfg.fakePort}`,
         OPENAI_EMBEDDING_DIMENSIONS: String(this.cfg.dims),
         OPENAI_EMBEDDING_MODEL: this.cfg.embedModel,
-        OPENAI_API_KEY_FOR_LLM: this.profile.llm ? "true" : "false",
       });
-      if (this.profile.llm) env["OPENAI_MODEL"] = this.cfg.chatModel;
+      if (this.profile.llm) {
+        env["AGENTMEMORY_LLM_PROVIDER"] = "openai";
+        env["OPENAI_MODEL"] = this.cfg.chatModel;
+      }
     }
     if (this.cfg.stateBackend === "redis") {
       env["AGENTMEMORY_STATE_BACKEND"] = "redis";
@@ -1007,11 +1015,13 @@ class Harness {
       { cwd: this.cwd, env: this.env(), stdio: ["ignore", fd, fd] },
     );
     closeSync(fd);
-    this.knownPids.add(child.pid!);
     this.instance = { child, logPath, logOffset: 0, base: this.base };
     let readyMs = -1;
     while (performance.now() - t0 < this.cfg.readyTimeoutMs) {
-      if (child.exitCode !== null) throw new Error(`cli exited with ${child.exitCode} during ${label}; see ${logPath}`);
+      // The launcher exits successfully once the detached Compose project is ready.
+      if (child.signalCode || (child.exitCode !== null && child.exitCode !== 0)) {
+        throw new Error(`cli exited with ${child.signalCode ?? child.exitCode} during ${label}; see ${logPath}`);
+      }
       try {
         const r = await http(this.base, "GET", "/livez", undefined, 2000);
         if (r.status === 200) {
@@ -1038,7 +1048,7 @@ class Harness {
       } catch {}
       await sleep(100);
     }
-    await this.adoptTree();
+    this.composePid = (await this.ownedTree())[0]!.pid;
     return { readyMs: Math.round(readyMs), indexReadyMs: indexReadyMs === null ? null : Math.round(indexReadyMs), boot: parseBootLog(`${readFileSync(logPath, "utf8")}\n${this.composeWorkerLogText()}`) };
   }
 
@@ -1079,10 +1089,17 @@ class Harness {
     return files;
   }
 
-  spoolRecords(): number {
+  spoolRecords(includeRetained = true): number {
     return this.spoolFiles()
-      .filter((p) => p.endsWith(".jsonl"))
-      .reduce((n, p) => n + readFileSync(p, "utf8").split("\n").filter((l) => l.trim()).length, 0);
+      .filter((p) => p.endsWith(".jsonl") && (includeRetained || !basename(p).includes(".sent-")))
+      .reduce((n, p) => {
+        try {
+          return n + readFileSync(p, "utf8").split("\n").filter((l) => l.trim()).length;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return n;
+          throw error;
+        }
+      }, 0);
   }
 
   spoolStats(): Record<string, number> {
@@ -1097,20 +1114,27 @@ class Harness {
     return out;
   }
 
-  async adoptTree(): Promise<void> {
+  private async ownedTree(): Promise<ProcRow[]> {
     const rows = await psRows();
-    for (const r of treeOf(rows, this.roots())) this.knownPids.add(r.pid);
-    const pidfile = join(this.home, ".agentmemory", "iii.pid");
-    if (existsSync(pidfile)) {
-      const pid = parseInt(readFileSync(pidfile, "utf8").trim(), 10);
-      if (Number.isFinite(pid) && rows.some((r) => r.pid === pid && roleOf(r) === "engine")) this.knownPids.add(pid);
+    const runtime = join(this.home, ".agentmemory");
+    const state = JSON.parse(readFileSync(join(runtime, "engine-state.json"), "utf8"));
+    const expected = {
+      namespace: composeNamespace(this.cfg.restPort),
+      file: composeProjectPaths(this.dataDir).file,
+      binPath: join(runtime, "bin", "iii"),
+    };
+    const owner = rows.find((row) => row.pid === state.composePid);
+    if (!owner || owner.pid <= 1 || owner.pid === process.pid ||
+        (this.composePid !== null && this.composePid !== owner.pid) ||
+        state.kind !== "compose" || state.restPort !== this.cfg.restPort || state.enginePort !== this.cfg.enginePort ||
+        state.file !== expected.file || state.namespace !== expected.namespace || state.binPath !== expected.binPath ||
+        classifyComposeProcess({
+          command: owner.args,
+          executable: readUnixProcessExecutable(owner.pid, process.platform === "darwin" ? "darwin" : "linux"),
+        }, expected) !== "match") {
+      throw new Error(`Cannot verify the benchmark Compose owner for ${this.dataDir}`);
     }
-  }
-
-  private async alive(): Promise<number[]> {
-    const rows = await psRows();
-    const live = new Set(rows.map((r) => r.pid));
-    return this.roots().filter((p) => live.has(p));
+    return treeOf(rows, [owner.pid]);
   }
 
   private async waitPortsFree(timeoutMs: number): Promise<void> {
@@ -1120,48 +1144,35 @@ class Harness {
       if (!busy.some(Boolean)) return;
       await sleep(250);
     }
+    throw new Error(`Benchmark ports still in use after ${timeoutMs} ms`);
   }
 
   async forceKill(): Promise<void> {
-    await this.adoptTree();
-    for (const pid of await this.alive()) {
+    // Revalidate ownership just before the crash. Stop the supervisor first to prevent restarts.
+    for (const { pid } of await this.ownedTree()) {
       try {
         process.kill(pid, "SIGKILL");
-      } catch {}
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
     }
     await sleep(500);
-    this.knownPids.clear();
+    this.composePid = null;
     this.instance = null;
     await this.waitPortsFree(15000);
   }
 
   async stop(): Promise<void> {
-    await this.adoptTree();
-    const cli = this.instance?.child.pid;
-    if (cli) {
-      try {
-        process.kill(cli, "SIGTERM");
-      } catch {}
+    if (!this.instance) return;
+    if (this.composePid === null && this.instance.child.exitCode === null) this.instance.child.kill("SIGTERM");
+    if (existsSync(join(this.home, ".agentmemory", "engine-state.json"))) {
+      await this.ownedTree();
+      await execFileAsync(process.execPath,
+        [join(this.cfg.distDir, "cli.mjs"), "stop", "--port", String(this.cfg.restPort), "--data-dir", this.dataDir],
+        { cwd: this.cwd, env: this.env(), timeout: 150000 },
+      );
     }
-    const deadline = Date.now() + 20000;
-    while (Date.now() < deadline) {
-      const left = await this.alive();
-      if (left.length === 0) break;
-      if (Date.now() > deadline - 12000) {
-        for (const pid of left) {
-          try {
-            process.kill(pid, "SIGTERM");
-          } catch {}
-        }
-      }
-      await sleep(500);
-    }
-    for (const pid of await this.alive()) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {}
-    }
-    this.knownPids.clear();
+    this.composePid = null;
     this.instance = null;
     await this.waitPortsFree(15000);
   }
@@ -1384,7 +1395,7 @@ async function providerProcessRssKiB(): Promise<number> {
 
 async function prepareRun(cfg: Config, profile: Profile, n: number): Promise<{ runDir: string; variant: string; out: Record<string, unknown> }> {
   const variant = variantName(profile, cfg);
-  const runDir = join(cfg.root, `${variant.replace(/[^a-z0-9-]+/gi, "_")}-${n}`);
+  const runDir = resolve(cfg.root, `${variant.replace(/[^a-z0-9-]+/gi, "_")}-${n}`);
   rmSync(runDir, { recursive: true, force: true });
   mkdirSync(runDir, { recursive: true });
   if (cfg.stateBackend === "redis") await redisCli(cfg.redisUrl!, ["FLUSHALL"]);
@@ -1407,10 +1418,24 @@ async function waitDrained(h: Harness, fake: FakeProvider, embeddings: boolean, 
     const status = await http(h.base, "GET", "/status", undefined, 120000).catch(() => null);
     const index = (status?.body as { index?: Record<string, unknown> } | undefined)?.index ?? {};
     const vectors = typeof index["vectorDocuments"] === "number" ? (index["vectorDocuments"] as number) : 0;
-    if (h.spoolRecords() === 0 && (!embeddings || vectors >= n)) break;
+    if (h.spoolRecords() === 0 && (!embeddings || vectors >= n)) {
+      await quiesce(h, fake, Math.max(10000, timeoutMs - (Date.now() - t0)));
+      return;
+    }
     await sleep(1000);
   }
-  await quiesce(h, fake, Math.max(10000, timeoutMs - (Date.now() - t0)));
+  throw new Error(`Recovery did not drain the spool${embeddings ? ` and restore ${n} vectors` : ""} within ${timeoutMs} ms`);
+}
+
+export function vectorCheckpointBeforeKill(status: IndexPersistenceStatus | null): number | null {
+  if (!status?.vector) return null;
+  // Neither metadata-only saves nor allocated buckets prove that a vector was saved.
+  if (status.hasVectorCheckpoint === true) return 1;
+  // Only older workers need the bucket count as a proxy for the first checkpoint.
+  if (status.hasVectorCheckpoint !== false && status.buckets !== 0) return null;
+  if (status.saving !== false || status.vector.lastError || status.firstCheckpointPending !== true ||
+      !(status.pendingChanges > 0) || !((status.pendingLogAcknowledged ?? 0) > 0) || status.pendingLogError) return null;
+  return 0;
 }
 
 async function runCrashOffline(cfg: Config, profile: Profile, n: number, fake: FakeProvider) {
@@ -1446,19 +1471,18 @@ async function runCrashOffline(cfg: Config, profile: Profile, n: number, fake: F
     log(`capture through hooks, kill after ${killCount} hooks or ${cfg.killAfterMs} ms, settle ${cfg.killSettleMs} ms`);
     const killer = (async () => {
       while (done < killCount && performance.now() - t0 < cfg.killAfterMs) await sleep(10);
+      gate = new Promise<void>((ok) => (openGate = ok));
       if (cfg.killSettleMs > 0) {
-        gate = new Promise<void>((ok) => (openGate = ok));
         while (inFlight > 0) await sleep(10);
         await sleep(cfg.killSettleMs);
       }
       const status = await http(h.base, "GET", "/status", undefined, 5000).catch(() => null);
-      const persistence = (status?.body as { indexPersistence?: { vector?: { lastSavedAt?: string | null } | null } } | undefined)?.indexPersistence ?? null;
+      const persistence = (status?.body as { indexPersistence?: IndexPersistenceStatus } | undefined)?.indexPersistence ?? null;
       const embedded = fake.snapshot();
       const completed = done;
       killedAtMs = performance.now() - t0;
       await h.forceKill();
-      openGate();
-      const accepted = (readFileSync(join(runDir, "cli-cold.log"), "utf8").match(/Observation captured/g) ?? []).length;
+      const accepted = numberAt(status?.body, "capture.sinceStart.accepted");
       out["crash"] = {
         killAfterMs: Math.round(killedAtMs),
         settleMs: cfg.killSettleMs,
@@ -1466,12 +1490,15 @@ async function runCrashOffline(cfg: Config, profile: Profile, n: number, fake: F
         observationsAcceptedBeforeKill: accepted,
         embeddedInputsBeforeKill: embedded.embedInputs,
         chatRequestsBeforeKill: embedded.chatRequests,
-        vectorCheckpointBeforeKill: persistence?.vector?.lastSavedAt ? 1 : 0,
+        vectorCheckpointBeforeKill: vectorCheckpointBeforeKill(persistence),
         indexPersistenceBeforeKill: persistence,
       };
-    })();
+    })().finally(() => openGate());
+    let crashError: unknown;
+    const crash = killer.catch((error) => { crashError = error; });
     await drive(cfg.concurrency, n, async (i) => {
       if (gate) await gate;
+      if (crashError) return;
       inFlight++;
       const start = performance.now() - t0;
       const r = await runHook(hookScript, hookBody(sessionIdFor(profile, n, Math.floor(i / cfg.perSession)), h.cwd, caps.get(i)!), h.hookEnv(false), 15000, h.cwd);
@@ -1480,9 +1507,11 @@ async function runCrashOffline(cfg: Config, profile: Profile, n: number, fake: F
       done++;
       inFlight--;
     });
-    await killer;
-    const spooled = h.spoolRecords();
+    await crash;
+    if (crashError) throw crashError;
+    const spooled = h.spoolRecords(false);
     Object.assign(out["crash"] as Record<string, unknown>, {
+      retainedAcknowledgements: h.spoolRecords() - spooled,
       captureWallMs: Math.round(performance.now() - t0),
       hookLatencyOnlineMs: dist(online),
       hookLatencyOfflineMs: dist(offline),
@@ -1752,7 +1781,8 @@ function markdown(report: Record<string, unknown>): string {
     lines.push("| profile | N | killed at ms | hooks before kill | embedded before kill | checkpoint before kill | spooled while down | offline hook p95 ms | spool recovered (dup) | pending-log vectors | recovery embed inputs (repeats) | logical obs after | vectors after | spool left |");
     lines.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     for (const r of crashes) {
-      lines.push(`| ${r["profile"]} | ${r["observations"]} | ${get(r, "crash.killAfterMs")} | ${get(r, "crash.hooksCompletedBeforeKill")} | ${get(r, "crash.embeddedInputsBeforeKill")} | ${get(r, "crash.vectorCheckpointBeforeKill") ? "yes" : "no"} | ${get(r, "crash.spoolRecordsWhileDown")} | ${get(r, "crash.hookLatencyOfflineMs.p95")} | ${get(r, "recovery.boot.spoolRecovered")} (${get(r, "recovery.boot.spoolAlreadyStored")}) | ${get(r, "recovery.boot.pendingLogRecoveredVectors")} | ${get(r, "recovery.provider.embedInputs")} (${get(r, "recovery.provider.embedRepeatInputs")}) | ${get(r, "evidenceAfterRecovery.logicalObservations")} | ${get(r, "evidenceAfterRecovery.vectorDocuments")} | ${get(r, "recovery.spoolRecordsAfter")} |`);
+      const checkpoint = numberAt(r, "crash.vectorCheckpointBeforeKill");
+      lines.push(`| ${r["profile"]} | ${r["observations"]} | ${get(r, "crash.killAfterMs")} | ${get(r, "crash.hooksCompletedBeforeKill")} | ${get(r, "crash.embeddedInputsBeforeKill")} | ${checkpoint === null ? "unknown" : checkpoint ? "yes" : "no"} | ${get(r, "crash.spoolRecordsWhileDown")} | ${get(r, "crash.hookLatencyOfflineMs.p95")} | ${get(r, "recovery.boot.spoolRecovered")} (${get(r, "recovery.boot.spoolAlreadyStored")}) | ${get(r, "recovery.boot.pendingLogRecoveredVectors")} | ${get(r, "recovery.provider.embedInputs")} (${get(r, "recovery.provider.embedRepeatInputs")}) | ${get(r, "evidenceAfterRecovery.logicalObservations")} | ${get(r, "evidenceAfterRecovery.vectorDocuments")} | ${get(r, "recovery.spoolRecordsAfter")} |`);
     }
   }
   lines.push("", "### Agent-visible context (server token estimate, not provider billing)", "");
@@ -1901,7 +1931,7 @@ async function main(): Promise<void> {
   if (failedBudgets && cfg.enforceBudgets) process.exitCode = 2;
 }
 
-main().catch((err) => {
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main().catch((err) => {
   process.stderr.write(`[capture-costs] ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
   process.exit(1);
 });

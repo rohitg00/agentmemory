@@ -15,15 +15,22 @@ const connected: ServerStatus = {
 const recentItem: MemoryItem = { id: 'mem_1', title: 'Deploy notes', type: 'fact', text: 'Deploys run from main.', files: ['deploy/README.md'], at: null, score: null }
 const foundItem: MemoryItem = { id: 'obs_1', title: 'Use pnpm', type: 'decision', text: 'The repo uses pnpm workspaces.', files: [], at: null, score: 0.8 }
 
-function server(status: ServerStatus = connected) {
+let statusAnswer: (() => ServerStatus | Promise<ServerStatus>) | null = null
+
+function server(
+  status: ServerStatus = connected,
+  recent: MemoryItem = recentItem,
+  start: () => Promise<{ ok: boolean; message: string | null }> = async () => ({ ok: true, message: null })
+) {
+  statusAnswer = null
   const calls: Array<{ name: string; input: unknown }> = []
   const saved: string[] = []
   const host = mockHost({
     requests: {
-      'memory.status': () => status,
+      'memory.status': () => statusAnswer?.() ?? status,
       'memory.recent': (input) => {
         calls.push({ name: 'memory.recent', input })
-        const items = saved.length ? [{ ...recentItem, id: 'mem_new', title: saved[saved.length - 1], files: [] }, recentItem] : [recentItem]
+        const items = saved.length ? [{ ...recent, id: 'mem_new', title: saved[saved.length - 1], files: [] }, recent] : [recent]
         return { items, project: input.scope === 'project' ? 'myrepo' : null, error: null }
       },
       'memory.search': (input) => {
@@ -47,6 +54,10 @@ function server(status: ServerStatus = connected) {
       'memory.openViewer': () => {
         calls.push({ name: 'memory.openViewer', input: null })
         return { ok: true, message: null }
+      },
+      'memory.startServer': () => {
+        calls.push({ name: 'memory.startServer', input: null })
+        return start()
       }
     }
   })
@@ -139,13 +150,83 @@ test('refreshes when the panel is shown again', async () => {
   await view.unmount()
 })
 
-test('explains how to start agentmemory when it is offline', async () => {
-  const { host } = server({ state: 'unreachable', url: 'http://localhost:3111', viewerUrl: 'http://localhost:3113', project: null, message: 'agentmemory is not running at this URL. Start it with: npx @agentmemory/agentmemory' })
+test('shows and sends a memory once when its title is its first line', async () => {
+  const text = 'Prices are integer cents. Only checkout formats them.'
+  const { host, calls } = server(connected, { ...recentItem, title: 'Prices are integer cents.', text })
+  const view = await mount(panel, { host })
+  await view.settled()
+  await view.press({ label: 'Prices are integer cents.' })
+  assert.ok(view.find({ text }))
+  assert.equal(view.findAll({ type: 'Card' })[0]?.props.title, 'fact')
+  await view.press({ text: 'Send to agent' })
+  assert.deepEqual(calls.at(-1), { name: 'memory.sendToAgent', input: { terminalId: 't1', text } })
+  await view.unmount()
+})
+
+const offline: ServerStatus = {
+  state: 'unreachable',
+  url: 'http://localhost:3111',
+  viewerUrl: 'http://localhost:3113',
+  project: null,
+  message: 'agentmemory is not running at this URL. Start it with: npx -y @agentmemory/agentmemory@latest',
+  startable: true
+}
+
+test('offers to start agentmemory when it is offline', async () => {
+  const { host, calls } = server(offline)
   const view = await mount(panel, { host })
   await view.settled()
   assert.ok(view.find({ text: 'offline' }))
   assert.ok(view.find({ label: "Can't reach agentmemory" }))
-  assert.ok(view.find({ text: 'agentmemory is not running at this URL. Start it with: npx @agentmemory/agentmemory' }))
+  assert.ok(view.find({ text: offline.message }))
+  assert.equal(view.find({ label: 'Search memories' }), null)
+  await view.press({ text: 'Start agentmemory' })
+  assert.deepEqual(calls.at(-1), { name: 'memory.startServer', input: null })
+  assert.ok(view.find({ label: 'Starting agentmemory' }))
+  assert.equal(view.find({ label: "Can't reach agentmemory" }), null)
+  await view.press({ label: 'Refresh' })
+  assert.ok(view.find({ text: 'Start agentmemory' }))
   assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('ignores a start that Refresh cancelled', async () => {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  const { host, calls } = server(offline, recentItem, async () => {
+    await pause(60)
+    return { ok: true, message: null }
+  })
+  const view = await mount(panel, { host })
+  await view.settled()
+  const started = view.press({ text: 'Start agentmemory' })
+  await pause(20)
+  assert.equal(calls.at(-1)?.name, 'memory.startServer')
+  await Promise.all([started, view.press({ label: 'Refresh' })])
+  assert.equal(view.find({ label: 'Starting agentmemory' }), null)
+  assert.ok(view.find({ text: 'Start agentmemory' }))
+  await view.unmount()
+})
+
+test('keeps the newest status when an older answer arrives late', async () => {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  const { host } = server()
+  const view = await mount(panel, { host })
+  await view.settled()
+  const answers = [async () => { await pause(60); return offline }, async () => connected]
+  statusAnswer = () => answers.shift()?.() ?? connected
+  const late = view.press({ label: 'Refresh' })
+  await pause(20)
+  await Promise.all([late, view.press({ label: 'Refresh' })])
+  assert.equal(view.find({ text: 'offline' }), null)
+  assert.ok(view.find({ text: 'v0.9.33' }))
+  await view.unmount()
+})
+
+test('does not offer to start a server at another address', async () => {
+  const { host } = server({ ...offline, url: 'https://memory.example.com', startable: false })
+  const view = await mount(panel, { host })
+  await view.settled()
+  assert.ok(view.find({ text: 'Try again' }))
+  assert.equal(view.find({ text: 'Start agentmemory' }), null)
   await view.unmount()
 })

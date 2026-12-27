@@ -152,7 +152,7 @@ export async function waitForReadiness(
 
 export async function probeEngine(base: string, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return false;
-  const response = await fetch(`${base}/`, { signal });
+  const response = await fetch(`${base}/`, { signal, redirect: "manual" });
   // The engine's root path is normally 404 until the worker registers routes;
   // a response of any HTTP status proves the listener is reachable. Canceling
   // the body prevents a slow/streaming route from holding a probe open.
@@ -166,7 +166,7 @@ export async function probeWorker(
   onViewerPort?: (port: number) => void,
 ): Promise<boolean> {
   if (signal.aborted) return false;
-  const response = await fetch(`${base}/agentmemory/livez`, { signal });
+  const response = await fetch(`${base}/agentmemory/livez`, { signal, redirect: "manual" });
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     return false;

@@ -476,7 +476,8 @@ describe("MCP graph/stats resource over live graph state", () => {
     });
   });
 
-  it("returns the restored counts after a snapshot restore that follows a reset", async () => {
+  // Runs git several times, which is slow on Windows.
+  it("returns the restored counts after a snapshot restore that follows a reset", { timeout: 30_000 }, async () => {
     const r = await rig();
     await persistGraphDelta(r.kv, [node("a"), node("b")], [edge("ab", "a", "b")]);
     const created = await r.call("mem::snapshot-create");

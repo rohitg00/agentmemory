@@ -59,6 +59,15 @@ describe("StateKV paged reads", () => {
     expect(await new StateKV(bare as never).listKeys(KV.insights)).toEqual(["a", "b"]);
   });
 
+  it("rejects a malformed inventory instead of caching an empty or incomplete scope", async () => {
+    for (const result of [undefined, null, {}, { keys: "abc" }, { keys: ["a", 0] }, ["a", null]]) {
+      const kv = new StateKV({ trigger: async () => result } as never);
+      await expect(kv.iterate("jobs").next()).rejects.toThrow("state::list_keys");
+    }
+    const empty = new StateKV({ trigger: async () => ({ keys: [] }) } as never);
+    expect((await empty.iterate("jobs").next()).done).toBe(true);
+  });
+
   it("getMany preserves input key order and reports null holes", async () => {
     const store = new Map();
     seed(store, KV.semantic, { a: { id: "a", v: 1 }, c: { id: "c", v: 3 } });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanCapture, createCapture } from "../integrations/omp/capture.js";
@@ -21,10 +21,21 @@ describe("OMP capture recovery", () => {
     expect(send).toHaveBeenCalledWith(body);
     expect(online.status().records).toBe(0);
   });
-  it.each([400, 401, 403])("does not endlessly retry a rejected capture (%i)", async status => {
-    const capture = createCapture(url, async () => ({ status, body: null }));
+  it.each([400, 422])("does not retry an agentmemory rejection (%i)", async status => {
+    const capture = createCapture(url, async () => ({ status, body: { status: "rejected", error: "invalid" } }));
     capture.enqueue(body); await capture.flush(); capture.stop();
     expect(capture.status().records).toBe(0); expect(capture.status().error).toContain("rejected");
+  });
+  it.each([401, 403, 404])("keeps a capture the server did not reject itself (%i) and replays it one request at a time", async status => {
+    const send = vi.fn(async () => ({ status, body: null }));
+    const capture = createCapture(url, send);
+    capture.enqueue(body); await capture.flush();
+    capture.enqueue({ ...body, eventId: "event-34567890" }); await capture.flush();
+    expect(capture.status().records).toBe(2);
+    send.mockClear();
+    await capture.replay(); capture.stop();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(capture.status().records).toBe(2);
   });
   it("bounds replay of slow successful requests and leaves the remaining events queued", async () => {
     for (let i = 0; i < 10; i++) appendSpool(url, `event-${i}`, { ...body, eventId: `event-${i}` }, "offline");
@@ -47,6 +58,20 @@ describe("OMP capture recovery", () => {
     capture.enqueue({ ...body, eventId: "event-23456789" }); await capture.flush(); capture.stop();
     expect(send.mock.calls.filter(([event]) => event.eventId === body.eventId)).toHaveLength(2);
     expect(capture.status().records).toBe(0);
+  });
+  it.each(["true", "false"])("reports failed recovery writes only when retention is enabled (%s)", async enabled => {
+    const blocked = join(dir, "not-a-directory");
+    writeFileSync(blocked, "");
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", blocked);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL", enabled);
+    const post = vi.fn(async () => ({ status: 202, body: { bootId: "currentBoot", durableAfterMs: 60_000 } }));
+    const capture = createCapture(url, post);
+    capture.enqueue(body);
+    await capture.flush();
+    capture.stop();
+    expect(post).toHaveBeenCalledTimes(1);
+    if (enabled === "true") expect(capture.status().error).toMatch(/recovery copy/i);
+    else expect(capture.status().error).toBeUndefined();
   });
   it("redacts private blocks and structured secrets before serialization, including JSON tool output", () => {
     const keys = ["secret_key", "private_key", "accessKey", "aws_secret_access_key", "passwd", "secret-key"];

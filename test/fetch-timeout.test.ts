@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
+import { AnthropicProvider } from "../src/providers/anthropic.js";
 import { fetchWithTimeout } from "../src/providers/_fetch.js";
 import { MinimaxProvider } from "../src/providers/minimax.js";
 import { OpenRouterProvider } from "../src/providers/openrouter.js";
@@ -160,45 +161,69 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     expect(q.calls()).toBe(2);
   });
 
-  // 2. 429 with a hostile Retry-After (100000s) must NOT wait that long. The
-  //    delay collapses to the low per-delay cap (5000ms) so the retry fires
-  //    quickly and total elapsed stays nowhere near 100000s.
-  it("does not honour a hostile Retry-After literally — caps it and stays within budget", async () => {
-    const q = queuedFetch([
-      { status: 429, headers: { "Retry-After": "100000" } }, // 100000s
-      { status: 200 },
-    ]);
+  // 2. A server that asks for a longer wait than the per-delay cap would refuse an
+  //    earlier retry too, so the first response comes back at once.
+  it.each([
+    [429, "100000"],
+    [503, "60"],
+  ])("does not retry a %i while the server still asks to wait %s s", async (status, retryAfter) => {
+    const q = queuedFetch([{ status, headers: { "Retry-After": retryAfter } }, { status: 200 }]);
     vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
     vi.useFakeTimers();
     const start = Date.now();
 
     const p = fetchWithTimeout("https://example.com", {}, 60000);
-    // runAllTimers drains every scheduled sleep; if the code honored 100000s
-    // literally this would advance 100_000_000ms of simulated time.
     await vi.runAllTimersAsync();
-    const res = await p;
-    const elapsed = Date.now() - start;
 
-    expect(res.status).toBe(200);
-    expect(q.calls()).toBe(2);
-    // The only sleep was the capped 5000ms delay — total elapsed is bounded to
-    // the cap, nowhere near the 100_000_000ms the header requested.
-    expect(elapsed).toBeLessThanOrEqual(5000);
-    expect(elapsed).toBeLessThan(60000);
+    expect((await p).status).toBe(status);
+    expect(q.calls()).toBe(1);
+    expect(Date.now() - start).toBe(0);
   });
 
-  // 2c. When the capped delay still cannot fit inside a small budget, we do NOT
-  //     retry and return the last 429 within bound.
-  it("returns the last 429 without retrying when even the capped delay overruns a small budget", async () => {
+  it("waits a short Retry-After in full before the retry", async () => {
+    const q = queuedFetch([{ status: 429, headers: { "Retry-After": "3" } }, { status: 200 }]);
+    vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
+    vi.useFakeTimers();
+
+    const p = fetchWithTimeout("https://example.com", {}, 60000);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(q.calls()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect((await p).status).toBe(200);
+    expect(q.calls()).toBe(2);
+  });
+
+  it.each([408, 429, 500, 502, 504])("sends a persistent %i twice, never three times", async (status) => {
+    const q = queuedFetch([{ status }]);
+    vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
+    vi.useFakeTimers();
+
+    const p = fetchWithTimeout("https://example.com", {}, 60000);
+    await vi.runAllTimersAsync();
+
+    expect((await p).status).toBe(status);
+    expect(q.calls()).toBe(2);
+  });
+
+  it.each([400, 401, 404, 501])("does not retry a %i", async (status) => {
+    const q = queuedFetch([{ status }, { status: 200 }]);
+    vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
+
+    expect((await fetchWithTimeout("https://example.com", {}, 60000)).status).toBe(status);
+    expect(q.calls()).toBe(1);
+  });
+
+  // 2b. A wait that cannot fit inside a small budget returns the last 429 in bound.
+  it("returns the last 429 without retrying when the requested wait overruns a small budget", async () => {
     const q = queuedFetch([
-      { status: 429, headers: { "Retry-After": "100000" } },
+      { status: 429, headers: { "Retry-After": "2" } },
       { status: 200 },
     ]);
     vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
     vi.useFakeTimers();
     const start = Date.now();
 
-    // Budget 1000ms: capped delay 5000ms + floor 100ms > remaining, no retry.
     const p = fetchWithTimeout("https://example.com", {}, 1000);
     await vi.runAllTimersAsync();
     const res = await p;
@@ -207,26 +232,6 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     expect(res.status).toBe(429);
     expect(q.calls()).toBe(1);
     expect(elapsed).toBeLessThan(1000);
-  });
-
-  // 2b. Retry-After present but LARGER than the low per-delay cap collapses to
-  //     MAX_RETRY_DELAY_MS (5000), still bounded, still retries when budget
-  //     allows.
-  it("caps an oversized Retry-After to the max delay and still retries within budget", async () => {
-    const q = queuedFetch([
-      { status: 503, headers: { "Retry-After": "60" } }, // 60s requested
-      { status: 200 },
-    ]);
-    vi.spyOn(globalThis, "fetch").mockImplementation(q.fetch);
-    vi.useFakeTimers();
-
-    const p = fetchWithTimeout("https://example.com", {}, 60000);
-    // Requested 60s, but the honored delay is capped at 5000ms.
-    await vi.advanceTimersByTimeAsync(5000);
-    const res = await p;
-
-    expect(res.status).toBe(200);
-    expect(q.calls()).toBe(2);
   });
 
   // 3. Persistent 503 → stops after the bounded attempts AND within the total
@@ -270,9 +275,8 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     expect(q.calls()).toBe(1);
   });
 
-  // 5. Retry-After as an HTTP-date is parsed, capped to the max delay, and the
-  //    retry fires within budget.
-  it("parses an HTTP-date Retry-After and caps the honored delay", async () => {
+  // 5. Retry-After as an HTTP-date is parsed and the retry fires within budget.
+  it("parses an HTTP-date Retry-After", async () => {
     // 2s in the future — under the max delay cap, so honored as-is.
     const future = new Date(Date.now() + 2000).toUTCString();
     const q = queuedFetch([
@@ -290,9 +294,8 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     expect(q.calls()).toBe(2);
   });
 
-  // 5b. A far-future HTTP-date collapses to the capped delay (5000ms), which
-  //     still exceeds a small budget → no retry, last 503 returned in bound.
-  it("does not retry on a far-future HTTP-date Retry-After that overruns a small budget", async () => {
+  // 5b. A far-future HTTP-date ends the retries, so the last 503 comes back at once.
+  it("does not retry on a far-future HTTP-date Retry-After", async () => {
     const farFuture = new Date(Date.now() + 3600_000).toUTCString(); // 1h out
     const q = queuedFetch([
       { status: 503, headers: { "Retry-After": farFuture } },
@@ -302,8 +305,7 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     vi.useFakeTimers();
     const start = Date.now();
 
-    // Budget 1000ms: capped delay 5000ms + floor > remaining, so no retry.
-    const p = fetchWithTimeout("https://example.com", {}, 1000);
+    const p = fetchWithTimeout("https://example.com", {}, 60000);
     await vi.runAllTimersAsync();
     const res = await p;
     const elapsed = Date.now() - start;
@@ -311,6 +313,69 @@ describe("fetchWithTimeout bounded retry (total deadline)", () => {
     expect(res.status).toBe(503);
     expect(q.calls()).toBe(1);
     expect(elapsed).toBeLessThan(1000);
+  });
+});
+
+describe("header text that HTTP cannot send", () => {
+  it.each([
+    ["fetch-based providers", () => fetchWithTimeout("https://example.com", { headers: { Authorization: "Bearer sk-secret — work" } })],
+    ["the Anthropic SDK", () => new AnthropicProvider("sk-secret — work", "m", 100).compress("s", "p")],
+    ["an Anthropic image call", () => new AnthropicProvider("sk-secret — work", "m", 100).describeImage("", "image/png", "p")],
+  ])("names the header and the cause for %s, without the key", async (_name, call) => {
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const error = await call().then(() => null, (err: Error) => err);
+    expect(error?.message).toMatch(/header has a character that HTTP cannot send \(U\+2014 at position \d+\)/);
+    expect(error?.message).toContain(".env");
+    expect(error?.message).not.toContain("sk-secret");
+    expect(fetch).not.toHaveBeenCalled();
+    fetch.mockRestore();
+  });
+
+  it("returns an Anthropic refusal at once when the server asks for a long wait", async () => {
+    for (const wait of ["6", "3600"]) {
+      const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 503, headers: { "Retry-After": wait } }));
+      await expect(new AnthropicProvider("key", "m", 100).compress("s", "p")).rejects.toMatchObject({ status: 503 });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      fetch.mockRestore();
+    }
+  });
+
+  it.each([[{ "retry-after-ms": "1", "Retry-After": "60" }, 3], [{ "retry-after-ms": "60000", "Retry-After": "1" }, 1]])("goes by the wait that the SDK uses: %j", async (headers, attempts) => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 503, headers }));
+    await expect(new AnthropicProvider("key", "m", 100).compress("s", "p")).rejects.toMatchObject({ status: 503 });
+    expect(fetch).toHaveBeenCalledTimes(attempts);
+    fetch.mockRestore();
+  });
+
+  it("ends an Anthropic call on time while it waits for a retry", async () => {
+    vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "300");
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 429, headers: { "Retry-After": "5" } }));
+    await expect(new AnthropicProvider("key", "m", 100).compress("s", "p")).rejects.toThrow("ran past its deadline");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    fetch.mockRestore();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([[429, 2], [500, 2], [503, 3], [529, 3]])("sends an Anthropic call that keeps getting a %i %i times", async (status, attempts) => {
+    const answer = { id: "m", type: "message", role: "assistant", model: "m", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } };
+    let calls = 0;
+    let failures = Infinity;
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => ++calls <= failures
+      ? new Response("{}", { status, headers: { "retry-after-ms": "1" } })
+      : new Response(JSON.stringify(answer), { headers: { "Content-Type": "application/json" } }));
+    const provider = new AnthropicProvider("key", "m", 100);
+    await expect(provider.compress("s", "p")).rejects.toMatchObject({ status });
+    expect(calls).toBe(attempts);
+    calls = 0;
+    failures = attempts - 1;
+    expect(await provider.compress("s", "p")).toBe("ok");
+    fetch.mockRestore();
+  });
+
+  it("does not limit the request body", async () => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}"));
+    await expect(fetchWithTimeout("https://example.com", { method: "POST", headers: { "X-Key": "abc" }, body: "em dash — 日本語 🎉" })).resolves.toBeInstanceOf(Response);
+    fetch.mockRestore();
   });
 });
 

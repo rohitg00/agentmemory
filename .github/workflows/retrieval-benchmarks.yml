@@ -1,0 +1,113 @@
+name: Retrieval benchmarks
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/retrieval-benchmarks.yml"
+      - "scripts/benchmark-*.ts"
+      - "eval/runner/**"
+      - "eval/data/**"
+      - "website/public/comparison-runs.json"
+      - "package*.json"
+      - ".npmrc"
+      - "tsconfig.json"
+      - "src/auth.ts"
+      - "src/config.ts"
+      - "src/capture/event-id.ts"
+      - "src/capture/event-record.ts"
+      - "src/capture/vector-receipts.ts"
+      - "src/mcp/search-arguments.ts"
+      - "src/providers/_openai-shared.ts"
+      - "src/types.ts"
+      - "src/version.ts"
+      - "src/logger.ts"
+      - "src/runtime-paths.ts"
+      - "src/cli-data-dir.ts"
+      - "src/cli/compose-project.ts"
+      - "src/cli/engine-config.ts"
+      - "src/cli/engine-launch.ts"
+      - "src/cli/readiness.ts"
+      - "src/functions/access-tracker.ts"
+      - "src/functions/audit.ts"
+      - "src/functions/cascade.ts"
+      - "src/functions/consolidat*.ts"
+      - "src/functions/context.ts"
+      - "src/functions/reflect.ts"
+      - "src/functions/skill-extract.ts"
+      - "src/functions/slots.ts"
+      - "src/functions/smart-search.ts"
+      - "src/prompts/consolidation.ts"
+      - "src/prompts/reflect.ts"
+      - "src/prompts/xml.ts"
+      - "src/providers/_fetch.ts"
+      - "src/telemetry/setup.ts"
+      - "src/functions/evidence.ts"
+      - "src/functions/graph-retrieval.ts"
+      - "src/functions/linked-memories.ts"
+      - "src/functions/observation-source.ts"
+      - "src/functions/privacy.ts"
+      - "src/functions/query-expansion.ts"
+      - "src/functions/recall-*.ts"
+      - "src/functions/search*.ts"
+      - "src/functions/workspace-vectors.ts"
+      - "src/providers/embedding/**"
+      - "src/state/**"
+      - "src/utils/**"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retrieval-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - name: Check retrieval against the pull request base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: node --import tsx scripts/benchmark-ci.ts --base "$BASE_SHA"
+      - name: Compare the full suite against the preceding stable tag
+        if: github.event_name != 'pull_request'
+        run: node --import tsx scripts/benchmark-ci.ts --full
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('eval/reports/ci/summary.md') != ''
+        id: charts
+        with:
+          name: retrieval-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            eval/reports/ci/summary.md
+            eval/reports/ci/benchmarks.svg
+            eval/reports/ci/history.svg
+            eval/reports/ci/passages.json
+            eval/reports/ci/comparison-runs.json
+            eval/reports/ci/*/manifest.json
+            eval/reports/ci/*/paired.json
+            eval/reports/ci/*/summary.json
+            eval/reports/ci/*/evidence.ndjson
+            eval/reports/ci/*/scores.ndjson
+          if-no-files-found: error
+          retention-days: 30
+      - name: Show charts and paired results
+        if: always() && steps.charts.outcome == 'success'
+        env:
+          ARTIFACT_URL: ${{ steps.charts.outputs.artifact-url }}
+        run: |
+          cat eval/reports/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+          printf '\n[Download chart and evidence](%s)\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"

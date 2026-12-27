@@ -1,3 +1,4 @@
+import type { CaptureVectors } from "../capture/vector-receipts.js";
 import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver } from "./search-layer.js";
 
 export function float32ToBase64(arr: Float32Array): string {
@@ -34,6 +35,7 @@ export type VectorEntry = { embedding: Float32Array; sessionId: string };
 export type VectorChangeListener = (obsId: string | null, entry: VectorEntry | null) => void;
 
 export class VectorIndex {
+  captureVectors?: CaptureVectors;
   private vectors: Map<string, VectorEntry> = new Map();
   private changes: Map<string, boolean> = new Map();
   private listener: VectorChangeListener | null = null;
@@ -43,6 +45,7 @@ export class VectorIndex {
   }
 
   add(obsId: string, sessionId: string, embedding: Float32Array): void {
+    if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
     const entry = { embedding, sessionId };
     this.vectors.set(obsId, entry);
     this.changes.set(obsId, true);
@@ -50,6 +53,7 @@ export class VectorIndex {
   }
 
   remove(obsId: string): void {
+    this.captureVectors?.remove(obsId);
     if (this.vectors.delete(obsId)) {
       this.changes.set(obsId, false);
       this.listener?.(obsId, null);
@@ -101,6 +105,7 @@ export class VectorIndex {
     limit = 20,
     targetLayer: SearchLayer = "all",
     resolveLayer?: SearchLayerResolver,
+    accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const results: Array<{
       obsId: string;
@@ -110,6 +115,7 @@ export class VectorIndex {
     let minScore = -Infinity;
 
     for (const [obsId, entry] of this.vectors) {
+      if (accepts && !accepts(obsId)) continue;
       if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, resolveLayer?.(obsId, entry.sessionId))) continue;
       const score = cosineSimilarity(query, entry.embedding);
       if (results.length < limit) {
@@ -157,6 +163,7 @@ export class VectorIndex {
   }
 
   clear(): void {
+    this.captureVectors?.clear();
     const hadVectors = this.vectors.size > 0;
     for (const obsId of this.vectors.keys()) this.changes.set(obsId, false);
     this.vectors.clear();

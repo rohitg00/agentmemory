@@ -62,7 +62,8 @@ export async function describeGraphNode(
   const edges: GraphEdge[] = [];
   for (const id of page.ids) {
     const edge = await reader.getEdge(id);
-    if (edge && !edge.stale && edge.isLatest !== false && (edge.sourceNodeId === nodeId || edge.targetNodeId === nodeId)) edges.push(edge);
+    if (!edge || edge.stale || edge.isLatest === false || edge.sourceNodeId === edge.targetNodeId) continue;
+    if (edge.sourceNodeId === nodeId || edge.targetNodeId === nodeId) edges.push(edge);
   }
   edges.sort((a, b) => b.weight - a.weight || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const relations: GraphNodeRelation[] = [];
@@ -136,9 +137,10 @@ export async function describeGraphNode(
     ? { source: props.source, ...(typeof props.sourceFile === "string" ? { sourceFile: props.sourceFile } : {}) } : null;
   const truncated = Boolean(page.cursor || options.cursor || reader.exhausted || node.indexIncomplete);
   if (!await reader.finish()) return { graphIndex: { status: "changed" }, error: "Graph changed during retrieval; retry the request." };
+  const degree = truncated ? page.total : relations.length;
   return {
     node: { ...node, sourceObservationIds: observationIds.filter((id) => node.sourceObservationIds.includes(id)) },
-    degree: page.total, relations, relationsTotal: truncated ? page.total : relations.length,
+    degree, relations, relationsTotal: degree,
     relationsTotalExact: !truncated, relationsCursor: page.cursor, relationsTruncated: truncated,
     ...(truncated ? { relationsWarning: "Relations are a bounded page; counts include unfiltered adjacency entries when truncated." } : {}),
     provenance: { truncated: true, observationIds, observations, sessions, projects, memories, structural },

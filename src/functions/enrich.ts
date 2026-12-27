@@ -4,11 +4,71 @@ import { KV } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
 import { logger } from "../logger.js";
 import { escapeXml } from "../prompts/xml.js";
+import { getEnvVar } from "../config.js";
+import { isLoopbackUrl } from "../secret-store.js";
 
 const MAX_CONTEXT_LENGTH = 4000;
 
+function currentBug(row: Memory | null): row is Memory {
+  return row?.type === "bug" && Boolean(row.isLatest);
+}
+
+async function stateWorkerId(sdk: IIIClient): Promise<string | undefined> {
+  try {
+    const { workers } = await sdk.trigger<unknown, { workers: { name: string; id: string }[] }>({
+      function_id: "engine::workers::list", payload: {}, timeoutMs: 250,
+    });
+    const states = workers.filter((worker) => worker.name === "state");
+    if (states.length !== 1 || workers.filter((worker) => worker.name === "agentmemory").length !== 1) return;
+    return states[0].id;
+  } catch {
+    return undefined;
+  }
+}
+
+function bugReader(sdk: IIIClient, kv: StateKV) {
+  const scan = async () => (await collectAll<Memory>(kv, KV.memories)).filter(currentBug);
+  // Shared stores can have writers outside this worker.
+  if (kv.backend !== "file" || !process.env.III_COMPOSE_FILE) return scan;
+  const engine = getEnvVar("III_ENGINE_URL") || getEnvVar("III_URL");
+  if (engine && !isLoopbackUrl(engine)) return scan;
+  let candidates: { revision: number; worker: string; keys: string[] } | undefined;
+  let pending: { revision: number; result: Promise<Memory[]> } | undefined;
+
+  async function read(revision: number): Promise<Memory[]> {
+    const cached = candidates?.revision === revision ? candidates : undefined;
+    const worker = cached?.worker ?? await stateWorkerId(sdk);
+    if (!worker) return scan();
+    const keys = cached?.keys ?? await kv.listKeys(KV.memories);
+    const rows = await kv.getMany<Memory>(KV.memories, keys).catch(() => null);
+    // Compose can restore a different set of rows while a shared read is in flight.
+    const currentWorker = await stateWorkerId(sdk);
+    if (currentWorker !== worker || kv.memoryRevision !== revision) {
+      if (currentWorker !== worker && candidates === cached) candidates = undefined;
+      return scan();
+    }
+    if (!rows) return [];
+    // Retain only keys. A partial read must never exclude a memory from later calls.
+    if (!cached && !rows.includes(null)) {
+      candidates = { revision, worker, keys: keys.filter((_, i) => currentBug(rows[i])) };
+    }
+    return rows.filter(currentBug);
+  }
+
+  return () => {
+    const revision = kv.memoryRevision;
+    if (revision === undefined) return scan();
+    if (pending?.revision === revision) return pending.result;
+    const result = read(revision).finally(() => {
+      if (pending?.result === result) pending = undefined;
+    });
+    pending = { revision, result };
+    return result;
+  };
+}
 
 export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
+  const readBugs = bugReader(sdk, kv);
   sdk.registerFunction("mem::enrich",
     async (data: {
       sessionId: string;
@@ -57,13 +117,11 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
               .catch(() => ({ results: [] }))
           : Promise.resolve({ results: [] });
 
-      const bugMemoriesPromise = collectAll<Memory>(kv, KV.memories)
+      const bugMemoriesPromise = (data.files.length ? readBugs() : Promise.resolve([]))
         .then((memories) =>
           memories
             .filter(
               (m) =>
-                m.type === "bug" &&
-                m.isLatest &&
                 // Guard only when both sides have an explicit project; unscoped memories pass through.
                 (!project || !m.project || m.project === project) &&
                 m.files.some((f) =>

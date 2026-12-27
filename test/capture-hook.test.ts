@@ -1,9 +1,10 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { spawn } from "node:child_process";
 import { createServer, type Server } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const HOOKS_DIR = join(import.meta.dirname, "..", "plugin", "scripts");
 
@@ -11,15 +12,17 @@ function runHook(
   scriptName: string,
   stdin: string,
   env: Record<string, string>,
-): Promise<{ exitCode: number | null; ms: number }> {
+): Promise<{ exitCode: number | null; ms: number; stderr: string }> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(HOOKS_DIR, scriptName)], {
       env: { PATH: process.env["PATH"] ?? "", HOME: env["HOME"] ?? tmpdir(), ...env },
-      stdio: ["pipe", "ignore", "ignore"],
+      stdio: ["pipe", "ignore", "pipe"],
     });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk; });
     child.on("error", reject);
-    child.on("close", (exitCode) => resolve({ exitCode, ms: Date.now() - started }));
+    child.on("close", (exitCode) => resolve({ exitCode, ms: Date.now() - started, stderr }));
     child.stdin.write(stdin);
     child.stdin.end();
   });
@@ -63,7 +66,7 @@ describe("hooks capture when the server is unavailable", () => {
     server = undefined;
   });
 
-  async function startServer(status: number, received: Array<Record<string, unknown>>): Promise<number> {
+  async function startServer(status: number, received: Array<Record<string, unknown>>, reply?: string): Promise<number> {
     server = createServer((req, res) => {
       let body = "";
       req.on("data", (c) => (body += c));
@@ -72,7 +75,7 @@ describe("hooks capture when the server is unavailable", () => {
           received.push(JSON.parse(body));
         } catch {}
         res.writeHead(status, { "content-type": "application/json" });
-        res.end(JSON.stringify({ status: status === 201 ? "accepted" : "x" }));
+        res.end(reply ?? JSON.stringify({ status: status === 201 ? "accepted" : "x" }));
       });
     });
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", () => resolve()));
@@ -117,7 +120,7 @@ describe("hooks capture when the server is unavailable", () => {
     expect(recs[0]!.eventId).not.toBe(recs[1]!.eventId);
   });
 
-  it("spools on a 5xx answer but not on a 4xx rejection", async () => {
+  it("spools on a 5xx answer but not on agentmemory's own rejection", async () => {
     const dir = mkdtempSync(join(tmpdir(), "am-hook-spool-"));
     const received: Array<Record<string, unknown>> = [];
     const port = await startServer(500, received);
@@ -129,10 +132,18 @@ describe("hooks capture when the server is unavailable", () => {
     server = undefined;
 
     const dir2 = mkdtempSync(join(tmpdir(), "am-hook-spool-"));
-    const port2 = await startServer(400, []);
+    const port2 = await startServer(400, [], JSON.stringify({ status: "rejected", error: "invalid eventId" }));
     const env2 = { AGENTMEMORY_URL: `http://127.0.0.1:${port2}`, AGENTMEMORY_CAPTURE_SPOOL_DIR: dir2 };
     expect((await runHook("post-tool-use.mjs", toolPayload("four-hundred"), env2)).exitCode).toBe(0);
     expect(spoolLines(dir2, port2)).toHaveLength(0);
+  });
+
+  it("spools when the HTTP worker answers 404 because the route is not registered", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "am-hook-spool-"));
+    const port = await startServer(404, [], "<no route>");
+    const env = { AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_CAPTURE_SPOOL_DIR: dir };
+    expect((await runHook("post-tool-use.mjs", toolPayload("no-route"), env)).exitCode).toBe(0);
+    expect(spoolLines(dir, port)).toHaveLength(1);
   });
 
   it("does not spool when the spool is turned off", async () => {
@@ -251,12 +262,54 @@ describe("hooks keep accepted observations until the server saved them", () => {
     expect(spoolLines(dir, port)).toHaveLength(0);
   });
 
+  it("retries only the local recovery write and warns safely if the spool stays locked", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "am-hook-keep-"));
+    const received: Array<Record<string, unknown>> = [];
+    const port = await markServer(received, () => ({ bootId: "originalBoot", durableAfterMs: 60_000 }));
+    const lock = join(dir, `local-${port}.lock`);
+    const env = { AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_CAPTURE_SPOOL_DIR: dir };
+
+    // Fail the first append in the child instead of racing the hook's deadline with a parent timer.
+    const preload = join(dir, "busy-once.mjs");
+    writeFileSync(preload, `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const open = fs.openSync;
+      let attempts = 0;
+      fs.openSync = (path, flags, mode) => {
+        if (flags === "a" && String(path).includes(".sent-")) {
+          fs.writeFileSync(new URL("./attempts", import.meta.url), String(++attempts));
+          if (attempts === 1) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        }
+        return open(path, flags, mode);
+      };
+      syncBuiltinESMExports();
+    `);
+    const recovered = await runHook("post-tool-use.mjs", toolPayload("transient"), {
+      ...env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    });
+    expect(recovered).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(readFileSync(join(dir, "attempts"), "utf8")).toBe("2");
+    expect(received).toHaveLength(1);
+    expect(sentRecords(dir).map(r => r.eventId)).toEqual([received[0]!.eventId]);
+
+    writeFileSync(lock, "busy");
+    const blocked = await runHook("post-tool-use.mjs", toolPayload("private-marker"), env);
+    expect(blocked.exitCode).toBe(0);
+    expect(blocked.ms).toBeLessThan(3000);
+    expect(blocked.stderr).toMatch(/recovery copy/i);
+    expect(blocked.stderr).not.toContain("private-marker");
+    expect(received).toHaveLength(2);
+    expect(sentRecords(dir)).toHaveLength(1);
+    expect(spoolLines(dir, port)).toHaveLength(0);
+  });
+
   it("keeps nothing when the server sends no boot id", async () => {
     const dir = mkdtempSync(join(tmpdir(), "am-hook-keep-"));
     const received: Array<Record<string, unknown>> = [];
     const port = await markServer(received, () => ({}));
     const env = { AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_CAPTURE_SPOOL_DIR: dir };
-    expect((await runHook("post-tool-use.mjs", toolPayload("old-server"), env)).exitCode).toBe(0);
+    expect(await runHook("post-tool-use.mjs", toolPayload("old-server"), env)).toMatchObject({ exitCode: 0, stderr: "" });
     expect(received).toHaveLength(1);
     expect(sentRecords(dir)).toHaveLength(0);
     expect(spoolLines(dir, port)).toHaveLength(0);
@@ -267,7 +320,7 @@ describe("hooks keep accepted observations until the server saved them", () => {
     const received: Array<Record<string, unknown>> = [];
     const port = await markServer(received, () => ({ bootId: "aaaaaaaaaaaaaaaaaaaaaaaa", durableAfterMs: 60_000 }));
     const env = { AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_CAPTURE_SPOOL_DIR: dir, AGENTMEMORY_CAPTURE_SPOOL: "false" };
-    expect((await runHook("post-tool-use.mjs", toolPayload("spool-off"), env)).exitCode).toBe(0);
+    expect(await runHook("post-tool-use.mjs", toolPayload("spool-off"), env)).toMatchObject({ exitCode: 0, stderr: "" });
     expect(received).toHaveLength(1);
     expect(existsSync(dir) ? readdirSync(dir) : []).toHaveLength(0);
   });

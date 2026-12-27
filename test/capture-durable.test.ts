@@ -192,6 +192,48 @@ describe("durable capture", () => {
     expect(other.status).toBe("accepted");
   });
 
+  it.each(["post_tool_use", "post_tool_failure"])("keeps %s from different subagents when clients send no event id", async (hookType) => {
+    const kv = mockKV();
+    const { capture, dedup } = await boot(kv);
+    const body = {
+      ...payload("identity"), hookType,
+      data: {
+        tool_name: "Bash", tool_input: { command: "echo identity" },
+        ...(hookType === "post_tool_failure" ? { error: "exit 1" } : { tool_output: "identity" }),
+      },
+    };
+    const identities = [
+      {},
+      { agent_id: "agent-a", agent_type: "Explore" },
+      { agent_id: "agent-b", agent_type: "Explore" },
+      { agent_id: "agent-a", agent_type: "Plan" },
+      { agent_type: "Explore" },
+      { agent_id: `${"a".repeat(600)}1` },
+      { agent_id: `${"a".repeat(600)}2` },
+    ];
+    try {
+      for (const identity of identities) {
+        const event = { ...body, data: { ...body.data, ...identity } };
+        expect((await capture(event)).status).toBe("accepted");
+        expect((await capture(event)).status).toBe("duplicate");
+      }
+      for (const invalid of [
+        { agent_id: 42, agent_type: {} }, { agent_id: "", agent_type: "" },
+        { agent_id: "", agent_type: "Explore" }, { agent_id: 42, agent_type: "Explore" },
+      ]) {
+        expect((await capture({ ...body, data: { ...body.data, ...invalid } })).status).toBe("duplicate");
+      }
+      expect(observations(kv)).toHaveLength(identities.length);
+      const identified = { ...body, data: { ...body.data, ...identities[1] } };
+      expect((await capture(identified, "evc_subagent000001")).status).toBe("accepted");
+      expect((await capture(identified, "evc_subagent000002")).status).toBe("accepted");
+      expect((await capture(identified, "evc_subagent000001")).status).toBe("duplicate");
+      expect(observations(kv)).toHaveLength(identities.length + 2);
+    } finally {
+      dedup.stop();
+    }
+  });
+
   it("keeps the 5-minute content dedup for clients that send no event id", async () => {
     const kv = mockKV();
     const { capture } = await boot(kv);
@@ -352,13 +394,67 @@ describe("durable capture", () => {
     const { capture, controller } = await boot(kv, { restPort: 4811 });
     await capture(payload("arrived"), "evc_000000000017");
     appendSpool("http://127.0.0.1:4811", "evc_000000000017", payload("arrived"), "timeout", { dir });
-    appendSpool("http://127.0.0.1:4811", "evc_000000000018", payload("offline"), "unreachable", { dir });
+    appendSpool("http://127.0.0.1:4811", "evc_000000000018", { ...payload("offline"), agentId: "alice" }, "unreachable", { dir });
     const results = await controller.drainLocalSpool();
     expect(results[0]).toMatchObject({ claimed: 2, delivered: 1, duplicates: 1, remaining: 0 });
     expect(observations(kv)).toHaveLength(2);
+    expect(observations(kv)[1]).toMatchObject({ agentId: "alice" });
     const status = await controller.status();
     expect(status.spool[0]).toMatchObject({ records: 0 });
     expect(status.lastBootDrain).toMatchObject({ delivered: 1, duplicates: 1 });
+  });
+
+  it("retries a spooled record that boot left pending without waiting for a hook", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-cap-"));
+    const dir = join(root, "capture-spool");
+    const legacy = join(root, "legacy", "data", "capture-spool");
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+    vi.stubEnv("AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__", legacy);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "1");
+    const { appendSpool, spoolHasRecords } = await import("../src/capture/spool.js");
+    const kv = mockKV();
+    const { sdk, capture, controller } = await boot(kv, { restPort: 4815 });
+    const observe = sdk.fns.get("mem::observe")!;
+    sdk.fns.set("mem::observe", async () => {
+      throw new Error("down");
+    });
+    await capture(payload("blocker"), "evc_000000000021");
+    appendSpool("http://127.0.0.1:4815", "evc_000000000022", payload("waiting"), "unreachable", { dir: legacy });
+    const boot1 = await controller.drainLocalSpool();
+    expect(boot1.reduce((n, r) => n + r.delivered, 0)).toBe(0);
+    expect(spoolHasRecords("http://127.0.0.1:4815", legacy)).toBe(true);
+    sdk.fns.set("mem::observe", observe);
+    controller.start();
+    try {
+      const deadline = Date.now() + 8000;
+      while (Date.now() < deadline && spoolHasRecords("http://127.0.0.1:4815", legacy)) {
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    } finally {
+      controller.stop();
+    }
+    expect(spoolHasRecords("http://127.0.0.1:4815", legacy)).toBe(false);
+  }, 15000);
+
+  it("drains a legacy spool the CLI handed over when the platform store won", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-cap-"));
+    const dir = join(root, "capture-spool");
+    const legacy = join(root, "legacy", "data", "capture-spool");
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+    vi.stubEnv("AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__", legacy);
+    const { appendSpool } = await import("../src/capture/spool.js");
+    const kv = mockKV();
+    const { capture, controller } = await boot(kv, { restPort: 4814 });
+    await capture(payload("seen"), "evc_000000000019");
+    appendSpool("http://127.0.0.1:4814", "evc_000000000019", payload("seen"), "timeout", { dir: legacy });
+    appendSpool("http://127.0.0.1:4814", "evc_000000000020", payload("queued"), "unreachable", { dir: legacy });
+    const results = await controller.drainLocalSpool();
+    expect(results.reduce((n, r) => n + r.delivered, 0)).toBe(1);
+    expect(results.reduce((n, r) => n + r.duplicates, 0)).toBe(1);
+    expect(observations(kv)).toHaveLength(2);
+    const again = await controller.drainLocalSpool();
+    expect(again.reduce((n, r) => n + r.delivered + r.duplicates, 0)).toBe(0);
+    expect(observations(kv)).toHaveLength(2);
   });
 });
 
@@ -484,6 +580,96 @@ describe("acceptance durability across a restart", () => {
       expect(serverDurableAfterMs()).toBe(31500);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers every capture when both the endpoint queue and an individual record reach their byte limits", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-capacity-"));
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+    const { appendSpool, endpointSpoolDir, spoolSummary } = await import("../src/capture/spool.js");
+    const url = "http://127.0.0.1:4817";
+    const dir = endpointSpoolDir(url);
+    const options = { restPort: 4817, durableAfterMs: 60000 };
+    const ids = Array.from({ length: 5 }, (_, i) => "evc_capacity000" + i);
+    try {
+      for (const [i, eventId] of ids.entries()) {
+        const body = { ...payload("kept" + i), eventId, pad: "" };
+        const line = { v: 1, eventId, spooledAt: body.timestamp, reason: "unreachable", attempts: 0, body };
+        body.pad = "x".repeat((i ? 12288 : 16384) - Buffer.byteLength(JSON.stringify(line)) - 1);
+        expect(appendSpool(url, eventId, body, line.reason, { dir }).spooled).toBe(true);
+      }
+      expect(spoolSummary(url, { dir }).bytes).toBe(65536);
+      // A fresh store on the second boot simulates a crash before checkpointing.
+      for (let bootNumber = 0; bootNumber < 2; bootNumber++) {
+        const kv = mockKV();
+        const { controller } = await boot(kv, options);
+        await controller.drainLocalSpool();
+        expect(observations(kv)).toHaveLength(ids.length);
+        expect(sentRecords(dir).map(r => r.eventId).sort()).toEqual(ids);
+        expect(spoolSummary(url, { dir }).retainedBytes).toBeLessThanOrEqual(65536);
+        expect((await controller.drainLocalSpool()).every(result => !result.claimed)).toBe(true);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("replaces a batch admitted under a larger budget without increasing its size", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-budget-"));
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "131072");
+    const { appendSpool, endpointSpoolDir, spoolSummary } = await import("../src/capture/spool.js");
+    const url = "http://127.0.0.1:4818";
+    const dir = endpointSpoolDir(url);
+    const kv = mockKV();
+    try {
+      const oversized = { ...payload("oversized"), pad: "x".repeat(17000) };
+      expect(appendSpool(url, "evc_oversized001", oversized, "unreachable", { dir }).spooled).toBe(true);
+      for (let i = 0; i < 5; i++) {
+        const body = { ...payload("kept" + i), pad: "x".repeat(14000) };
+        expect(appendSpool(url, "evc_budget00000" + i, body, "unreachable", { dir }).spooled).toBe(true);
+      }
+      const admitted = spoolSummary(url, { dir }).bytes;
+      expect(admitted).toBeGreaterThan(65536);
+      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+      const { controller } = await boot(kv, { restPort: 4818, durableAfterMs: 60000 });
+      await controller.drainLocalSpool();
+      expect(observations(kv)).toHaveLength(6);
+      const after = spoolSummary(url, { dir });
+      expect(after).toMatchObject({ records: 0, retained: 6 });
+      expect(after.retainedBytes).toBeLessThanOrEqual(admitted);
+      const empty = mockKV();
+      const restarted = await boot(empty, { restPort: 4818, durableAfterMs: 60000 });
+      await restarted.controller.drainLocalSpool();
+      expect(observations(empty)).toHaveLength(6);
+      expect(spoolSummary(url, { dir }).retainedBytes).toBeLessThanOrEqual(after.retainedBytes);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers only the HTTP worker's exact endpoint after a crash, even without a new client request", async () => {
+    const root = mkdtempSync(join(tmpdir(), "am-endpoint-"));
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", root);
+    const { endpointSpoolDir, retainSent } = await import("../src/capture/spool.js");
+    const url = "http://127.0.0.1:4816";
+    const others = ["http://[::1]:4816", "http://localhost:4816", "https://127.0.0.1:4816", url + "/path"];
+    const old = { bootId: "previousBoot", durableAfterMs: 60000 };
+    const kv = mockKV();
+    const { controller } = await boot(kv, { restPort: 4816, durableAfterMs: 60000 });
+    try {
+      for (const [i, target] of [url, ...others].entries()) {
+        retainSent(target, "evc_endpoints000" + i, payload("kept" + i), old, { dir: endpointSpoolDir(target) });
+      }
+      await controller.drainLocalSpool();
+      expect(observations(kv)).toMatchObject([{ source: { toolOutput: "kept0" } }]);
+      expect(sentRecords(endpointSpoolDir(url))).toMatchObject([{ eventId: "evc_endpoints0000", bootId: controller.durability().bootId }]);
+      for (const target of others) expect(sentRecords(endpointSpoolDir(target))).toMatchObject([{ bootId: old.bootId }]);
+      expect((await controller.status()).durability).toEqual(controller.durability());
+      expect((await controller.drainLocalSpool()).every(result => !result.claimed)).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

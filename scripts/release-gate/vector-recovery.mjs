@@ -167,16 +167,11 @@ async function stop(graceful = false) {
   engineProcess = undefined;
   await poll("ports closed", async () => (await Promise.all(ports.map(free))).every(Boolean), 5_000);
 }
-async function start(name, extra = {}, failure = false) {
+async function start(name, extra = {}) {
   inputs = 0;
   engineProcess = launch(engine, ["compose", "--namespace", namespace, "--up", "--file", configPath], extra, `${name}-compose`);
   await poll("Compose REST", async () => (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(500) })).status > 0);
   workerProcess = launch(process.execPath, [cli, "--no-engine", "--port", String(port), "--data-dir", data], extra, name);
-  if (failure) {
-    const result = await Promise.race([workerProcess.done, sleep(10_000).then(() => ({ timeout: true }))]);
-    assert.equal(result.code, 1, JSON.stringify(result)); assert(workerProcess.text.includes("wrong dimension"));
-    assert.equal(inputs, 0); await stop(); return;
-  }
   await poll("packaged CLI", async () => { if (!workerProcess.text.includes("REST API")) return false; const live = await rest("/livez"); return live.viewerPort || live.viewerSkipped; });
   secret = readFileSync(join(runtime, "secret"), "utf8").trim();
 }
@@ -211,8 +206,25 @@ try {
   await stop();
   await start("opt-in-withdrawn"); await check("opt-in-withdrawn", 2, 1, "waiting-for-opt-in", 0); await stop();
   await start("resume-cap", { AGENTMEMORY_VECTOR_BACKFILL: "all" }); await check("resume-cap", 3, 0, "idle", 1); await stop();
+  // Another embedding width must not keep the server down, embed anything or touch the saved vectors.
+  // The backfill marker is not one of them: opting in writes it, and the next matching start clears it.
+  const savedVectors = () => Object.fromEntries(Object.entries(persisted()).filter(([key]) => key.startsWith("vectors") && key !== "vectors:backfill"));
+  const beforeMismatch = savedVectors();
+  assert.equal(beforeMismatch["vectors:meta"].count, 3);
   dimensions = 4;
-  await start("dimension-refusal", {}, true);
+  await start("dimension-mismatch", { AGENTMEMORY_VECTOR_BACKFILL: "all" });
+  await poll("mismatch reported with ready keywords", async () => {
+    const status = await rest("/status");
+    return status.index?.keywordRebuildRunning === false && status.problems.some(({ code }) => code === "vector-width-mismatch");
+  });
+  assert((await rest("/search", { query: "Cobalt", limit: 3 })).results.length > 0);
+  await sleep(3_000); await stop(true);
+  assert.equal(inputs, 0, "dimension-mismatch embedding inputs");
+  assert.deepEqual(savedVectors(), beforeMismatch, "a mismatched start must not change the saved vectors");
+  results.push({ name: "dimension-mismatch", keywordsAvailable: true, embeddingInputs: 0, checkpointUnchanged: true });
+  dimensions = 3;
+  await start("dimension-returned"); await check("dimension-returned", 3, 0, "idle", 0); await stop();
+  dimensions = 4;
   await start("dimension-reset", { AGENTMEMORY_DROP_STALE_INDEX: "true" }); await check("dimension-reset", 0, 3, "waiting-for-opt-in", 0); await stop(true);
   assert.equal(persisted()["vectors:meta"].count, 0); assert.equal(persisted()["vectors:backfill"].since, null);
   await start("empty-checkpoint"); await check("empty-checkpoint", 0, 3, "waiting-for-opt-in", 0); await stop();

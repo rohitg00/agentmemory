@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { withEventId, type ObserveBody } from "../src/hooks/_capture.js";
+import { legacyPromptEventId } from "../src/capture/event-id.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -163,11 +164,222 @@ describe("prompts with a host prompt id", () => {
     const host = { session_id: SESSION, prompt_id: "prompt_0123456789", prompt: "continue" };
     const live = withEventId(base("2026-10-03T10:00:00.000Z", { prompt: "continue" }), host);
     const replay = withEventId(base("2026-10-03T12:00:00.000Z", { prompt: "continue" }), host, undefined, { stable: true });
-    expect(live.eventId).toMatch(/^evh_/);
+    expect(live.eventId).toMatch(/^evm_/);
     expect(replay.eventId).toBe(live.eventId);
     await send(live);
     expect(await send(replay)).toMatchObject({ status: "duplicate" });
     expect(prompts(kv)).toHaveLength(1);
+  });
+});
+
+describe("distinct prompts that share a host prompt id", () => {
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  const PROMPT_ID = "11111111-2222-4333-8444-555555555555";
+  const OTHER_PROMPT_ID = "22222222-3333-4444-8555-666666666666";
+  const live = (prompt: string, timestamp: string) =>
+    withEventId(base(timestamp, { prompt }), { session_id: SESSION, prompt_id: PROMPT_ID, prompt });
+  const transcriptFill = (prompt: string, index: number, { promptId = PROMPT_ID, truncated = false } = {}) =>
+    withEventId(
+      base("2026-10-03T12:00:00.000Z", { prompt, backfill: true, prompt_id: promptId, ...(truncated ? { prompt_truncated: true } : {}) }),
+      { prompt_id: promptId, prompt },
+      { source: "transcript", transcript: TRANSCRIPT, index, prompt },
+      { stable: true },
+    );
+
+  it("stores both messages, and drops a redelivery and the transcript back-fill of each", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    expect(await send(live("Refactor the parser module.", "2026-10-03T10:00:00.000Z"))).toMatchObject({ status: "accepted" });
+    expect(await send(live("Also keep the public API unchanged.", "2026-10-03T10:00:05.000Z"))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+    expect(await send(live("Refactor the parser module.", "2026-10-03T10:00:09.000Z"))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("Refactor the parser module.", 0))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("Also keep the public API unchanged.", 1))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  const legacy = (data: Record<string, unknown>) =>
+    ({ ...base("2026-10-02T10:00:00.000Z", data), eventId: legacyPromptEventId(SESSION, PROMPT_ID) });
+
+  it("matches a back-fill against a prompt stored under the legacy prompt id before the upgrade", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    expect(await send(legacy({ prompt: "Review the parser", backfill: true }))).toMatchObject({ status: "accepted" });
+    expect(await send(transcriptFill("Review the parser", 0))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("Also keep the public API unchanged.", 1))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("matches a truncated back-fill against a long live prompt stored under the legacy prompt id", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const long = Array.from({ length: 1500 }, (_, i) => `word${i}`).join(" ");
+    expect(long.length).toBeGreaterThan(8000);
+    expect(await send(legacy({ prompt: long }))).toMatchObject({ status: "accepted" });
+    expect(await send(transcriptFill(long.slice(0, 8000), 0, { truncated: true }))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(1);
+  });
+
+  it("does not match a back-fill against a legacy prompt that only shares a short prefix", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    await send(legacy({ prompt: "continue", backfill: true }));
+    expect(await send(transcriptFill("continue with the tests", 0))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("stores an untruncated back-fill that only extends a long legacy prompt", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const long = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
+    expect(long.length).toBeGreaterThan(1000);
+    await send(legacy({ prompt: long, backfill: true }));
+    expect(await send(transcriptFill(`${long} and also update the docs`, 0))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("uses the live slot of a legacy match so an identical later turn is still stored", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    expect(await send(legacy({ prompt: "continue" }))).toMatchObject({ status: "accepted" });
+    expect(await send(transcriptFill("continue", 0))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("continue", 1, { promptId: OTHER_PROMPT_ID }))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("does not prefix-match a back-fill whose length only looks truncated", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const head = Array.from({ length: 250 }, (_, i) => `word${i}`).join(" ");
+    const complete = `${head} ${"tail ".repeat(2000)}`.slice(0, 7999);
+    expect(complete.length).toBe(7999);
+    await send(legacy({ prompt: head, backfill: true }));
+    expect(await send(transcriptFill(complete, 0))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("does not let a short legacy prompt absorb a truncated back-fill that starts with it", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    await send(legacy({ prompt: "continue", backfill: true }));
+    expect(await send(transcriptFill(`continue ${"more text ".repeat(800)}`.slice(0, 8000), 0, { truncated: true }))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("matches a back-fill against a legacy prompt whose stored source was cut at its byte limit", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const wide = "\u8a9e".repeat(6000);
+    await send(legacy({ prompt: wide, backfill: true }));
+    const stored = prompts(kv)[0] as { source?: { truncated?: boolean; userPrompt?: string } };
+    expect(stored.source?.truncated).toBe(true);
+    expect(stored.source?.userPrompt?.length).toBeLessThan(wide.length);
+    expect(await send(transcriptFill(wide, 0))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(1);
+  });
+
+  it("retires the live slot of a deleted legacy prompt", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const { captureKey } = await import("../src/functions/capture.js");
+    const { captureEventScope } = await import("../src/capture/event-record.js");
+    await send(legacy({ prompt: "continue" }));
+    const key = captureKey("proj", SESSION, legacyPromptEventId(SESSION, PROMPT_ID));
+    const done = kv.store.get(captureEventScope(key))!.get(key) as Record<string, unknown>;
+    kv.store.get(captureEventScope(key))!.set(key, { ...done, state: "deleted" });
+    expect(await send(transcriptFill("continue", 0))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("continue", 1, { promptId: OTHER_PROMPT_ID }))).toMatchObject({ status: "accepted" });
+  });
+
+  it("keeps a matched back-fill a duplicate after the legacy record expires", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const { captureKey } = await import("../src/functions/capture.js");
+    const { captureEventScope } = await import("../src/capture/event-record.js");
+    await send(legacy({ prompt: "continue" }));
+    expect(await send(transcriptFill("continue", 0))).toMatchObject({ status: "duplicate" });
+    const key = captureKey("proj", SESSION, legacyPromptEventId(SESSION, PROMPT_ID));
+    kv.store.get(captureEventScope(key))!.delete(key);
+    expect(await send(transcriptFill("continue", 0))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(1);
+  });
+
+  it("does not treat a complete stored prompt as cut because its record is flagged truncated", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const long = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
+    await send(legacy({ prompt: long, backfill: true }));
+    const stored = prompts(kv)[0] as { id: string; source: Record<string, unknown> };
+    kv.store.get(KV.observations(SESSION))!.set(stored.id, { ...stored, source: { ...stored.source, truncated: true } });
+    expect(await send(transcriptFill(`${long} and also update the docs`, 0))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("matches a back-fill-only legacy prompt after its legacy record is pruned", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const { captureKey } = await import("../src/functions/capture.js");
+    const { captureEventScope } = await import("../src/capture/event-record.js");
+    await send({ ...transcriptFill("Review the parser", 0), eventId: legacyPromptEventId(SESSION, PROMPT_ID) });
+    const key = captureKey("proj", SESSION, legacyPromptEventId(SESSION, PROMPT_ID));
+    kv.store.get(captureEventScope(key))!.delete(key);
+    expect(await send(transcriptFill("Review the parser", 0))).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("Review the parser", 0))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(1);
+  });
+
+  it("does not match a distinct back-fill against a short prefix left by a small source budget", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const { normalizeObservationSource } = await import("../src/functions/observation-source.js");
+    const original = Array.from({ length: 180 }, (_, i) => `word${i}`).join(" ");
+    await send(legacy({ prompt: original, backfill: true }));
+    const stored = prompts(kv)[0] as { id: string; source: Record<string, unknown> };
+    const cut = normalizeObservationSource(stored.source, 900)!;
+    expect(cut.userPrompt!.length).toBeGreaterThan(original.length / 2);
+    expect(cut.userPrompt!.length).toBeLessThan(1000);
+    kv.store.get(KV.observations(SESSION))!.set(stored.id, { ...stored, source: cut });
+    expect(await send(transcriptFill(`${cut.userPrompt} but take a different approach`, 0))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("fails the capture instead of storing a back-fill when the legacy lookup cannot be read", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    await send(legacy({ prompt: "Review the parser", backfill: true }));
+    const get = kv.get.bind(kv);
+    kv.get = (async (scope: string, key: string) => {
+      if (scope === KV.observations(SESSION)) throw new Error("state read timed out");
+      return get(scope, key);
+    }) as typeof kv.get;
+    await expect(send(transcriptFill("Review the parser", 0))).rejects.toThrow("state read timed out");
+    kv.get = get as typeof kv.get;
+    expect(prompts(kv)).toHaveLength(1);
+    expect(await send(transcriptFill("Review the parser", 0))).toMatchObject({ status: "duplicate" });
+  });
+
+  it("claims the same ledger slot when a matched back-fill with an unparseable timestamp is replayed", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    await send(legacy({ prompt: "continue" }));
+    await send(withEventId(base("2026-10-02T10:05:00.000Z", { prompt: "continue" }), { session_id: SESSION, prompt_id: "33333333-4444-4555-8666-777777777777", prompt: "continue" }));
+    const replay = () => ({ ...transcriptFill("continue", 0), timestamp: "not-a-date" });
+    expect(await send(replay())).toMatchObject({ status: "duplicate" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(await send(replay())).toMatchObject({ status: "duplicate" });
+    expect(await send(transcriptFill("continue", 1, { promptId: OTHER_PROMPT_ID }))).toMatchObject({ status: "duplicate" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("stores two back-filled messages under one prompt id that were never captured live", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    await send(transcriptFill("Refactor the parser module.", 0));
+    await send(transcriptFill("Also keep the public API unchanged.", 1));
+    expect(prompts(kv)).toHaveLength(2);
   });
 });
 

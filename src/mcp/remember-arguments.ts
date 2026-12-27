@@ -1,3 +1,7 @@
+import type { Memory } from "../types.js";
+
+export const MEMORY_TYPES = ["pattern", "preference", "architecture", "bug", "workflow", "fact"] as const satisfies readonly Memory["type"][];
+
 export interface RememberFields {
   concepts: string[];
   files: string[];

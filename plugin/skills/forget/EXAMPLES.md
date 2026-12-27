@@ -4,7 +4,7 @@
 
 User: "Forget that note where I pasted the API key."
 
-```json
+```text
 memory_smart_search { "query": "api key", "targetLayer": "memory", "project": "app", "limit": 20 }
 ```
 
@@ -15,7 +15,7 @@ Show the returned memory ID and title without displaying the secret value:
 
 After explicit confirmation:
 
-```json
+```text
 memory_governance_delete { "memoryIds": "abc12345", "reason": "user privacy request" }
 ```
 
@@ -27,11 +27,40 @@ For mixed results, state the actual count and any failed or missing IDs.
 
 User: "Delete everything from the throwaway spike session."
 
-Explain that this tool deletes selected durable memories only. A relevance
-search limited to 20 results cannot enumerate all session data, and observation
-IDs are not accepted as durable-memory IDs. Do not claim complete erasure.
-Offer a review of matching durable memories with the scope clearly stated.
-Lessons have a separate `memory_lesson_delete` operation.
+A session may contain records from multiple agents. Only with authorization
+to inspect all agents in personal REST, verify the session and fetch its
+complete inventory.
+
+```text
+GET /agentmemory/sessions?q=7f3a9c21&agentId=*
+GET /agentmemory/observations?sessionId=7f3a9c21&agentId=*
+```
+
+Stop if either lookup is unavailable or the observation list is incomplete.
+If the response contains three observations and `total: 3`, ask for
+confirmation using the actual returned IDs and redacted titles.
+
+> Session `7f3a9c21` in project `app` can still receive observations.
+> A whole-session deletion could erase new records before you review them.
+> Should I delete only these three observations?
+>
+> - Codex (1) · `obs_a` “Start spike”
+> - Claude Code (1) · `obs_b` “Run tests”
+> - Unassigned (1) · `obs_c` “Record results”
+>
+> The session, its summary “Spike results”, later observations, saved
+> memories and lessons will remain.
+
+Only if the user confirms this narrower scope, send the approved IDs to
+`POST /agentmemory/forget`.
+
+```json
+{"sessionId":"7f3a9c21","observationIds":["obs_a","obs_b","obs_c"]}
+```
+
+Never omit `observationIds` or send an empty array. If a new observation
+arrives, leave it untouched. Report the actual deletion count and what
+remains. Do not report that the session was erased.
 
 ## User declines
 

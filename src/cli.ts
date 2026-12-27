@@ -9,9 +9,7 @@ import {
 import {
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
-  readlinkSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -19,7 +17,7 @@ import {
 } from "node:fs";
 import { join, dirname, resolve, delimiter as PATH_DELIMITER } from "node:path";
 import { fileURLToPath } from "node:url";
-import { homedir, platform } from "node:os";
+import { homedir, platform, uptime } from "node:os";
 import * as p from "@clack/prompts";
 import pc from "picocolors";
 
@@ -84,29 +82,36 @@ import {
   engineFlushWaitMs,
   engineStateConfigPaths,
 } from "./cli/engine-config.js";
+import { inspectStateStore, stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./cli/state-store-check.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
-import { classifyComposeProcess, readUnixProcessExecutable, type ComposeProcessIdentity } from "./cli/compose-process.js";
+import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
+import { hasAgentmemoryCommand, isOlder, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
-import { runOnboarding } from "./cli/onboarding.js";
+import { runOnboarding, shouldSkipInteractiveOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
-import { getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
+import { claudeHooks, installClaudeHooks } from "./cli/connect/claude-code.js";
 
 const ALL_TOOLS_COUNT = getAllTools().length;
 const CORE_TOOLS_COUNT = getAllTools().filter((t) => ESSENTIAL_TOOLS.has(t.name)).length;
 import { resolveDataDir } from "./cli-data-dir.js";
 import { runCaptureCommand } from "./cli/capture.js";
+import { spoolDir, spoolReadDirs } from "./capture/spool.js";
 import { runCompressionCommand } from "./cli/compression.js";
 import { runGraphIndexCommand } from "./cli/graph-index.js";
-import { bearerHeaders, resolveClientSecret } from "./secret-store.js";
+import { ENTIRE_IMPORT_HELP, runEntireImport } from "./cli/import-entire.js";
+import { IMPORT_HELP, runFileImport } from "./cli/import-files.js";
+import { bearerHeaders, cliClientEnv, isLoopbackUrl, resolveClientSecret } from "./secret-store.js";
 import { assertComposePortsFree, composeCall, composeRegistryFailureMessage, composeStateRegistryFailure, composeWorkerFailureSummary, ownedComposeProject, readComposeLogFromOffset, startComposeDaemon, writeComposeState, type ComposeStatus } from "./cli/compose-control.js";
 import { COMPOSE_WORKER_VERSIONS, composeDownTimeoutMs, composeNamespace } from "./cli/compose-project.js";
 import { legacyDockerStateMessage, type LegacyDockerEngineState } from "./cli/legacy-docker-state.js";
-import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
+import { classifyEngineProcess, describeRefusedTargets, planSignalTargets as planProcessSignals, recheckEngine, type EngineRecheck, type InspectedProcess, type ProcessIdentity, type SignalPlan, type SignalTarget } from "./cli/process-identity.js";
+import { DEFAULT_START_COMMAND, engineOnlyLines, probeWorkerConnection, REDIRECT_FIX, shellArg, tcpPortOpen, unrecognizedServiceLines, type WorkerConnection } from "./cli/worker-connection.js";
 import { NO_HOOK_CAPTURE, hookCaptureMissing } from "./functions/status.js";
 import type { CaptureStatus } from "./functions/capture.js";
 
@@ -206,6 +211,10 @@ function wrapList(items: readonly string[], indent: number, width = 78): string 
 }
 
 if (args.includes("--help") || args.includes("-h")) {
+  if (args[0] === "import") {
+    console.log(args[1] === "entire" ? ENTIRE_IMPORT_HELP : IMPORT_HELP);
+    process.exit(0);
+  }
   console.log(`
 agentmemory — persistent memory for AI coding agents
 
@@ -230,13 +239,17 @@ Commands:
                      in one command (no second terminal).
   upgrade            Upgrade local deps + iii runtime (best effort)
   stop [--force]     Stop the running iii-engine started by this CLI.
-                     --force bypasses the native engine PID identity guard
-                     (use when the engine was started natively but state file is missing).
+                     Only processes verified as the iii engine or the agentmemory
+                     worker are signalled. --force also signals a PID whose identity
+                     cannot be read; a process known to be something else (e.g.
+                     Docker's port proxy) is never signalled.
   mcp                Start standalone MCP shim — opt-in surface for MCP-only clients
                      (Cursor, Gemini CLI, etc). REST always available at :3111.
   capture [--drain]  Show capture health: the local offline spool and the server
                      inbox (pending, retrying, dead letters). --drain sends
                      spooled observations now. --json for machine output.
+                     --from-url <old-http-url> selects a previous local spool
+                     after moving the same server to a secure AGENTMEMORY_URL.
   compression        Inspect pending or failed observation compression.
                      --session <id> or --project <name> selects the scope.
                      --agent-id <id> narrows it; --limit <N> bounds the batch.
@@ -244,6 +257,9 @@ Commands:
   graph-index       Inspect bounded graph index status. --json for machine output.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
+  import <source>    Import project memories from notes, exports or user messages.
+                     Use import --help for formats and --dry-run for a private preview.
+  import entire      Import Entire checkpoints from the current repository.
   import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects)
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
@@ -252,7 +268,8 @@ Options:
   --help, -h         Show this help
   --verbose, -v      Show engine stderr, boot log, and diagnostic info
   --reset            Wipe ~/.agentmemory/preferences.json and re-run onboarding
-  --tools all|core   Tool visibility (default: all = ${ALL_TOOLS_COUNT} tools; core = ${CORE_TOOLS_COUNT} essentials)
+  --tools all|core   all (default) lists up to ${ALL_TOOLS_COUNT} tools with AGENTMEMORY_SLOTS=true.
+                     core lists ${CORE_TOOLS_COUNT} essentials.
   --no-engine        Skip auto-starting iii-engine
   --port <N>         Override REST port (default: 3111). Viewer (N+2) and
                      iii engine (N+46023) derive from N for side-by-side instances.
@@ -279,13 +296,13 @@ Environment:
                                (default 30). Long values overcount, short values undercount.
 
 Quick start:
-  npx @agentmemory/agentmemory          # start pinned iii Worker Compose runtime
-  npx @agentmemory/agentmemory demo     # see semantic recall in 30 seconds
-  npx @agentmemory/agentmemory doctor   # diagnose config + feature flags
-  npx @agentmemory/agentmemory status   # health + memory count + flags
-  npx @agentmemory/agentmemory upgrade  # upgrade agentmemory + iii runtime
-  npx @agentmemory/agentmemory mcp      # standalone MCP server (no engine)
-  npx @agentmemory/mcp                  # same as above (shim package)
+  npx -y @agentmemory/agentmemory@latest          # start pinned iii Worker Compose runtime
+  npx -y @agentmemory/agentmemory@latest demo     # see semantic recall in 30 seconds
+  npx -y @agentmemory/agentmemory@latest doctor   # diagnose config + feature flags
+  npx -y @agentmemory/agentmemory@latest status   # health + memory count + flags
+  npx -y @agentmemory/agentmemory@latest upgrade  # upgrade agentmemory + iii runtime
+  npx -y @agentmemory/agentmemory@latest mcp      # standalone MCP server (no engine)
+  npx -y @agentmemory/mcp                         # same as above (shim package)
 `);
   process.exit(0);
 }
@@ -409,6 +426,7 @@ export async function discoverViewerPort(): Promise<void> {
   if (discoveredViewerPort !== null) return;
   try {
     const res = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1000),
     });
     if (res.ok) {
@@ -479,38 +497,36 @@ function workerReadinessProbe(signal: AbortSignal): Promise<boolean> {
   return probeWorker(getBaseUrl(), signal, (port) => { discoveredViewerPort = port; });
 }
 
-function warnIfRelocatedDataDir(): void {
-  if (!dataDirResolution.relocatedFrom) return;
-
+function warnOnceInDataDir(marker: string, message: string): void {
   try {
     mkdirSync(dataDirResolution.dataDir, { recursive: true });
-    const marker = join(dataDirResolution.dataDir, ".cwd-relocation-warning");
-    if (existsSync(marker)) return;
-    p.log.warn(
-      `Default data dir ${dataDirResolution.relocatedFrom} is inside a git worktree; using ${dataDirResolution.dataDir} instead.`,
-    );
-    writeFileSync(marker, new Date().toISOString());
+    const markerPath = join(dataDirResolution.dataDir, marker);
+    if (existsSync(markerPath)) return;
+    p.log.warn(message);
+    writeFileSync(markerPath, new Date().toISOString());
   } catch {
-    p.log.warn(
-      `Default data dir ${dataDirResolution.relocatedFrom} is inside a git worktree; using ${dataDirResolution.dataDir} instead.`,
-    );
+    p.log.warn(message);
   }
 }
 
-function whichBinary(name: string): string | null {
-  const cmd = IS_WINDOWS ? "where" : "which";
-  try {
-    const out = execFileSync(cmd, [name], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const first = out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0);
-    return first ?? null;
-  } catch {
-    return null;
+function warnDataDirResolution(): void {
+  const { dataDir, relocatedFrom, ignoredLegacy, source } = dataDirResolution;
+  if (relocatedFrom) {
+    warnOnceInDataDir(
+      ".cwd-relocation-warning",
+      `Default data dir ${relocatedFrom} is inside a git worktree; using ${dataDir} instead.`,
+    );
+  }
+  if (ignoredLegacy) {
+    p.log.warn(
+      `Two agentmemory stores found. Using ${dataDir}; ignoring legacy store ${ignoredLegacy} in the current directory. Pass --data-dir or set AGENTMEMORY_DATA_DIR to pick one explicitly.`,
+    );
+  }
+  if (source === "legacy") {
+    warnOnceInDataDir(
+      ".legacy-adoption-warning",
+      `Using legacy store ${dataDir} because it is in the current directory. Pass --data-dir or set AGENTMEMORY_DATA_DIR to pin it.`,
+    );
   }
 }
 
@@ -867,7 +883,7 @@ async function assertRuntimePortOwnership(): Promise<void> {
   let active = Boolean(
     (enginePid &&
       pidAlive(enginePid) &&
-      !isForeignPortHolder(pidCommand(enginePid))) ||
+      engineIdentity(enginePid) !== "foreign") ||
     (workerPid && pidAlive(workerPid)),
   );
   if (!active) {
@@ -898,39 +914,52 @@ function isInvokedViaNpx(): boolean {
   return false;
 }
 
+function cliInvocation(): string {
+  return isInvokedViaNpx() ? DEFAULT_START_COMMAND : "agentmemory";
+}
+
 // First-run global-install prompt. Replaces the previous passive
 // `p.log.info` hint that users ignored — typing `agentmemory stop`
 // in a new shell would then 404 with `command not found`. We now
 // ask once, persist the answer in preferences, and never ask again.
+// A global copy older than this release gets its own question, once per
+// release: nothing else updates it, and `agentmemory` and npx without a
+// version keep running it.
 async function maybeOfferGlobalInstall(): Promise<void> {
   if (!isInvokedViaNpx()) return;
-  if (!process.stdin.isTTY) return;
+  // With the output in a file, nobody would see the question that the start waits for.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
   if (process.env["CI"]) return;
   const prefs = readPrefs();
-  if (prefs.skipGlobalInstall || prefs.skipNpxHint) return;
+  const outdated = outdatedGlobalInstall(VERSION);
+  // The command works already, with a copy that is as new as this one or newer.
+  if (!outdated && hasAgentmemoryCommand()) return;
+  const askedFor = prefs.skipGlobalUpdate;
+  const declined = outdated ? askedFor && !isOlder(askedFor, VERSION) : prefs.skipGlobalInstall || prefs.skipNpxHint;
+  if (declined) return;
 
+  const manual = `npm install -g @agentmemory/agentmemory@${VERSION}`;
   const answer = await p.confirm({
-    message:
-      "Install agentmemory globally so the bare `agentmemory` command works in any shell? [Y/n]",
+    message: outdated
+      ? `Your global agentmemory is ${outdated}, and \`agentmemory\` still runs that one. Update it to ${VERSION}? [Y/n]`
+      : "Install agentmemory globally so the bare `agentmemory` command works in any shell? [Y/n]",
     initialValue: true,
   });
   if (p.isCancel(answer)) {
     // Treat Ctrl+C as "not now" rather than "never". Don't persist.
     return;
   }
+  // An update is asked about once per release, whatever the answer and however npm does.
+  if (outdated) writePrefs({ skipGlobalUpdate: VERSION });
   if (answer === false) {
-    writePrefs({ skipGlobalInstall: true });
-    p.log.info(
-      "Skipped. Re-run via `npx @agentmemory/agentmemory` or install later with: npm install -g @agentmemory/agentmemory",
-    );
+    if (!outdated) writePrefs({ skipGlobalInstall: true });
+    p.log.info(`Skipped. Use \`${DEFAULT_START_COMMAND}\` for every command, or run later: ${manual}`);
     return;
   }
 
   const npmBin = whichBinary("npm");
   if (!npmBin) {
-    p.log.warn(
-      "npm not found on PATH. Install manually: npm install -g @agentmemory/agentmemory",
-    );
+    p.log.warn(`npm not found on PATH. Install manually: ${manual}`);
     return;
   }
   const ok = runCommand(
@@ -938,18 +967,25 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     ["install", "-g", `@agentmemory/agentmemory@${VERSION}`],
     { label: `Installing @agentmemory/agentmemory@${VERSION} globally` },
   );
-  if (ok) {
-    p.log.success(
-      "Installed globally. `agentmemory stop` etc. will now work in new shells.",
-    );
-    // Persist so we never re-prompt even if the user happens to npx
-    // again from a CI-less TTY.
-    writePrefs({ skipGlobalInstall: true });
-  } else {
-    p.log.warn(
-      "Global install failed. Try manually: npm install -g @agentmemory/agentmemory",
-    );
+  if (!ok) {
+    p.log.warn(`Global install failed. Try manually: ${manual}`);
+    return;
   }
+  // Persist so we never re-prompt even if the user happens to npx
+  // again from a CI-less TTY.
+  writePrefs({ skipGlobalInstall: true });
+  const stillFirst = outdatedGlobalInstall(VERSION);
+  if (stillFirst) {
+    p.log.warn(
+      `npm installed ${VERSION}, but \`agentmemory\` still runs ${stillFirst}: the folder of another npm comes first on your PATH. Remove that copy with that npm, or use \`${DEFAULT_START_COMMAND}\`.`,
+    );
+    return;
+  }
+  p.log.success(
+    outdated
+      ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
+      : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
+  );
 }
 
 async function runIiiInstaller(): Promise<{ ok: boolean; binPath: string | null }> {
@@ -1151,32 +1187,34 @@ function composePidMatches(pid: number, state: ComposeEngineState): boolean {
 }
 
 function composePidIdentity(pid: number, state: ComposeEngineState): ComposeProcessIdentity {
-  return classifyComposeProcess(inspectComposeProcess(pid), state, IS_WINDOWS);
+  return classifyComposeProcess(inspectProcess(pid), state, IS_WINDOWS);
 }
 
-function inspectComposeProcess(pid: number): { command: string; executable: string } | null {
-  try {
-    let command = "";
-    let executable = "";
-    if (IS_WINDOWS) {
+function inspectProcess(pid: number): InspectedProcess | null {
+  if (IS_WINDOWS) {
+    try {
       // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
       // if CIM does not provide a path, the process is not considered owned.
-      const script = `$process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
+      // Search only Windows' own modules: a short-lived PowerShell otherwise reads
+      // every installed one each time, over 20 s with Az or AWS Tools present.
+      const script = `$env:PSModulePath = $PSHOME + '\\Modules'; $process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
       const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
       const processInfo = JSON.parse(result) as { command?: string; executable?: string };
-      command = processInfo.command ?? "";
-      executable = processInfo.executable ?? "";
-    } else if (platform() === "darwin") {
-      command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      executable = readUnixProcessExecutable(pid, "darwin");
-    } else {
-      command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      executable = readUnixProcessExecutable(pid, "linux");
+      return { command: processInfo.command ?? "", executable: processInfo.executable ?? "" };
+    } catch {
+      return null;
     }
-    return { command, executable };
-  } catch {
-    return null;
   }
+  const os = platform() === "darwin" ? "darwin" : "linux";
+  const executable = readUnixProcessExecutable(pid, os);
+  const cwd = readUnixProcessCwd(pid, os);
+  const argv = os === "linux" ? readLinuxProcessArgv(pid) : undefined;
+  let command = argv?.join(" ") ?? "";
+  try {
+    command = execFileSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || command;
+  } catch {}
+  if (!command && !executable) return null;
+  return { command, executable, cwd, argv, flattened: !argv };
 }
 
 function composeChildProcesses(state: ComposeEngineState): Array<{ pid: number; pgid: number; args: string }> {
@@ -1244,7 +1282,7 @@ async function startIiiBin(iiiBin: string): Promise<boolean> {
     !["state", "http"].every((name) => existsSync(join(resolve(process.cwd(), workerBinDir), name))))) {
     throw new Error(`AGENTMEMORY_WORKER_BIN_DIR must contain executable state and http binaries: ${workerBinDir}`);
   }
-  const envPath = process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  const envPath = envFilePath();
   const namespace = composeNamespace(getRestPort());
   const projectRoot = resolve(__dirname, "..");
   const ports = { restPort: getRestPort(), viewerPort: getConfiguredViewerPort(), enginePort: getEnginePort() };
@@ -1264,6 +1302,7 @@ async function startIiiBin(iiiBin: string): Promise<boolean> {
       ),
     } : {}),
     ...(workerBinDir ? { workerBinDir } : {}),
+    ...(dataDirResolution.ignoredLegacy ? { legacySpoolDir: join(dataDirResolution.ignoredLegacy, "capture-spool") } : {}),
     cwd: process.cwd(),
     stateBackend: { kind: getStateBackend() },
     ...(getStateBackend() === "redis" && getRedisUrl() ? { redisUrl: getRedisUrl() } : {}),
@@ -1378,7 +1417,7 @@ async function scanAndStartEngine(): Promise<boolean> {
       clearEngineState();
     }
   }
-  warnIfRelocatedDataDir();
+  warnDataDirResolution();
   const pathIii = whichBinary("iii");
   vlog(`iii binary: ${pathIii ?? "(not on PATH)"}`);
 
@@ -1492,7 +1531,7 @@ async function waitForEngine(timeoutMs = startupTimeouts().engineMs): Promise<bo
 async function waitForPersistedNativeEngine(): Promise<boolean> {
   const state = readEngineState();
   const pid = readEnginePidfile();
-  if (state?.kind !== "native" || !pid || !pidAlive(pid) || isForeignPortHolder(pidCommand(pid))) return false;
+  if (state?.kind !== "native" || !pid || !pidAlive(pid) || engineIdentity(pid) === "foreign") return false;
   if (!(await waitForEngine())) throw new Error(startupTimeoutMessage("engine", startupTimeouts().engineMs));
   return true;
 }
@@ -1513,9 +1552,9 @@ function installInstructions(): string[] {
       `     2. Download iii-x86_64-pc-windows-msvc.zip (or iii-aarch64-pc-windows-msvc.zip on ARM)`,
       verify,
       "     3. Extract iii.exe to %USERPROFILE%\\.agentmemory\\bin\\iii.exe (or add to PATH)",
-      "     4. Re-run: npx @agentmemory/agentmemory",
+      "     4. Re-run: npx -y @agentmemory/agentmemory@latest",
       "",
-      "Or skip the engine entirely (standalone MCP):  npx @agentmemory/agentmemory mcp",
+      "Or skip the engine entirely (standalone MCP):  npx -y @agentmemory/agentmemory@latest mcp",
       "",
       "Docs: https://iii.dev/docs",
     ];
@@ -1527,9 +1566,9 @@ function installInstructions(): string[] {
     `agentmemory needs iii-engine v${IIPINNED_VERSION}. Pick one:`,
     "",
     linuxInstall,
-    "     Then re-run: npx @agentmemory/agentmemory",
+    "     Then re-run: npx -y @agentmemory/agentmemory@latest",
     "",
-    "Or skip the engine entirely (standalone MCP):  npx @agentmemory/agentmemory mcp",
+    "Or skip the engine entirely (standalone MCP):  npx -y @agentmemory/agentmemory@latest mcp",
     "",
     "Docs: https://iii.dev/docs",
   ];
@@ -1545,7 +1584,6 @@ function printReadyHint(): void {
   const restUrl = getBaseUrl();
   const viewerUrl = getViewerUrl();
   const engineUrl = process.env["III_ENGINE_URL"] || `ws://localhost:${getEnginePort()}`;
-  const invocation = isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory";
   const portFlags = portFlagSuffix(getRestPort(), selectedInstance);
 
   const lines = [
@@ -1563,15 +1601,24 @@ function printReadyHint(): void {
   // (unless they accepted the global-install prompt and the npm bin
   // dir was already on PATH in this shell), so we suggest the npx
   // form for them; everyone else gets the global form.
-  const demoCommand = `${invocation} demo${portFlags}`;
+  const demoCommand = `${cliInvocation()} demo${portFlags}`;
   process.stdout.write(`\n${c.dim("Try:")} ${c.cmd(demoCommand)}\n`);
+}
+
+function engineStateFromPreviousBoot(): boolean {
+  try {
+    return writtenBeforeBoot(statSync(engineStatePath()).mtimeMs, Date.now(), uptime());
+  } catch {
+    return false;
+  }
 }
 
 async function reconcilePersistedComposeEngine(): Promise<boolean> {
   const state = readEngineState();
   if (state?.kind !== "compose") return false;
   if (!(await isEngineRunning())) {
-    if (state.composePid && pidAlive(state.composePid) && composePidIdentity(state.composePid, state) !== "foreign") {
+    const identity = state.composePid && pidAlive(state.composePid) ? composePidIdentity(state.composePid, state) : "foreign";
+    if (identity === "match" || (identity === "unknown" && !engineStateFromPreviousBoot())) {
       p.log.error(`Worker Compose daemon ${state.composePid} is alive but REST ${state.restPort} is not ready. Inspect ${state.logFile}; use agentmemory stop to reconcile.`);
       process.exit(1);
     }
@@ -1613,6 +1660,7 @@ async function main() {
   // setups are unaffected.
   try {
     const probe = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(1500),
     });
     if (probe.ok && readEngineState()?.kind !== "compose") {
@@ -1664,6 +1712,12 @@ async function main() {
 
   if (await reconcilePersistedComposeEngine()) {
     await startWorkerForEngineState();
+    if ((firstRun || IS_RESET) && !shouldSkipInteractiveOnboarding()) {
+      const target = recoveryTargetArgs();
+      p.log.warn(
+        `agentmemory was already running and keeps the settings it started with. To use the new ones, run \`${cliInvocation()} stop${target}\`, then \`${cliInvocation()}${target}\`.`,
+      );
+    }
     await maybeOfferGlobalInstall();
     printReadyHint();
     return;
@@ -1706,7 +1760,7 @@ async function main() {
     // never sees this; only someone running their own iii does, and for them
     // "stop it, then run normally" is the fix. We do not suggest a different
     // engine version: agentmemory only supports v${IIPINNED_VERSION}.
-    const base = isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory";
+    const base = cliInvocation();
     p.log.error(
       `Another iii-engine (${detectedLabel}) is running on port ${getEnginePort()}, and agentmemory needs its own pinned v${IIPINNED_VERSION}.`,
     );
@@ -1837,13 +1891,19 @@ async function main() {
   }
 }
 
+function diagnosticHeaders(base: string): Record<string, string> {
+  return bearerHeaders(base, args[0] === "status" ? cliClientEnv(base, shellEnv) : process.env);
+}
+
 async function apiFetch<T = unknown>(base: string, path: string, timeoutMs = 5000): Promise<T | null> {
   try {
-    const headers: Record<string, string> = bearerHeaders(base);
+    const headers = diagnosticHeaders(base);
     const res = await fetch(`${base}/agentmemory/${path}`, {
+      redirect: "error",
       signal: AbortSignal.timeout(timeoutMs),
       headers,
     });
+    if (path === "config/flags" && !res.ok) return null;
     return (await res.json()) as T;
   } catch {
     return null;
@@ -1876,7 +1936,7 @@ function workerEnginePort(): number {
 
 function probeTargetWorker(base: string): Promise<WorkerConnection> {
   return probeWorkerConnection(base, {
-    headers: bearerHeaders(base),
+    headers: diagnosticHeaders(base),
     engineBusReachable: async () => tcpPortOpen(new URL(base).hostname.replace(/^\[|\]$/g, ""), workerEnginePort()),
   });
 }
@@ -1922,7 +1982,7 @@ async function runStatus() {
       if (failure) exitWithComposeFailure(savedState, failure, `REST is unavailable at ${base}`);
     }
     p.log.error(`Not running — no response at ${base}`);
-    p.log.info("Start with: npx @agentmemory/agentmemory");
+    p.log.info("Start with: npx -y @agentmemory/agentmemory@latest");
     process.exit(1);
   }
 
@@ -1934,6 +1994,7 @@ async function runStatus() {
   if (workerMissing && !composeExplainsMissingRoutes) {
     let lines: string[];
     if (connection === "engine-only") lines = engineOnlyLines(base, recoveryStartCommand());
+    else if (connection === "redirected") lines = ["AgentMemory refused a redirect while checking worker health.", REDIRECT_FIX];
     else if (connection === "unrecognized") lines = unrecognizedServiceLines(base);
     else lines = [`A server answers at ${base}, but /agentmemory/livez and /agentmemory/health did not respond.`, "Check the agentmemory logs, then run status again."];
     p.log.error(lines.join("\n"));
@@ -1974,6 +2035,8 @@ async function runStatus() {
     const tokensSaved = estFullTokens - estInjectedTokens;
     const pctSaved = estFullTokens > 0 ? Math.round((tokensSaved / estFullTokens) * 100) : 0;
 
+    const store = savedState?.kind === "compose" ? await inspectManagedStateStore(savedState, base, uptime) : null;
+
     p.log.success(`Connected — v${version} at ${base}`);
 
     const lines = [
@@ -1985,6 +2048,7 @@ async function runStatus() {
       `Circuit:      ${cb}`,
       `Heap:         ${heapMB} MB`,
       `Uptime:       ${uptime}s`,
+      ...(store?.ok ? [`State store:  ${stateStoreLabel(store)}`] : []),
       `Viewer:       ${c.url(getViewerUrl())}`,
     ];
 
@@ -1995,11 +2059,12 @@ async function runStatus() {
       lines.push(`  Injected:     ~${estInjectedTokens.toLocaleString()} tokens`);
     }
 
-    if (flagsRes) {
+    if (Array.isArray(flagsRes?.flags) && !flagsRes.error) {
       const provider = flagsRes.provider === "llm" ? pc.green("✓ llm") : pc.yellow("✗ noop (LLM features off)");
       const embedding = embeddingStatusLabel(flagsRes.embeddingProvider);
-      const embed = embedding ? pc.green(`✓ ${embedding}`) : pc.dim("bm25-only");
-      const flagRows = (flagsRes.flags || []).map((f: { key: string; enabled: boolean; label: string }) =>
+      const embed = embedding === undefined ? pc.yellow("unknown")
+        : embedding === null ? pc.dim("bm25-only") : pc.green(`✓ ${embedding}`);
+      const flagRows = flagsRes.flags.map((f: { key: string; enabled: boolean; label: string }) =>
         `  ${f.enabled ? pc.green("✓") : pc.dim("✗")} ${pc.bold(f.key.padEnd(32))} ${f.label}`
       );
       lines.push("");
@@ -2009,6 +2074,8 @@ async function runStatus() {
       if (typeof flagsRes.embeddingHint === "string") lines.push(pc.yellow(`  ${flagsRes.embeddingHint}`));
       lines.push(`Flags:`);
       flagRows.forEach((r: string) => lines.push(r));
+    } else {
+      lines.push("", `Embeddings:   ${pc.yellow("unknown (configuration unavailable)")}`);
     }
 
     if (followupRes && Number.isFinite(followupRes.agentInitiatedSearches)) {
@@ -2035,6 +2102,10 @@ async function runStatus() {
       }
     }
     p.note(lines.join("\n"), "agentmemory");
+    if (store && !store.ok) {
+      p.log.error(`State store is not persistent: ${store.problem}.\n${stateStoreFix(store, { baseUrl: base, targetArgs: recoveryTargetArgs(), startCommand: recoveryStartCommand() })}`);
+      process.exitCode = 1;
+    }
     if (Array.isArray(sessionsRes?.sessions) && sessions === 0) {
       const [allSessions, captureRes] = await Promise.all([
         apiFetch<{ sessions?: unknown }>(base, "sessions?agentId=*&limit=1"),
@@ -2053,75 +2124,35 @@ async function runStatus() {
   }
 }
 
-type DoctorCheck = { name: string; ok: boolean; hint?: string };
+type DoctorCheck = { name: string; state: "ok" | "problem" | "off"; hint?: string };
 
 function formatChecks(checks: DoctorCheck[]): string {
-  return checks
-    .map((c) => `${c.ok ? pc.green("✓") : pc.red("✗")} ${c.name}${c.hint ? `\n   ${c.hint}` : ""}`)
-    .join("\n");
+  const marks = { ok: pc.green("✓"), problem: pc.red("✗"), off: pc.dim("○") };
+  const lines = (list: DoctorCheck[]) => list.map((c) => `${marks[c.state]} ${c.name}${c.hint ? `\n   ${c.hint}` : ""}`);
+  const off = checks.filter((c) => c.state === "off");
+  return [
+    ...lines(checks.filter((c) => c.state !== "off")),
+    ...(off.length > 0 ? ["", "Optional, and off:", ...lines(off)] : []),
+  ].join("\n");
 }
 
-type CCHooksCheck =
-  | { state: "loaded"; manifestPath?: string }
-  | { state: "not-loaded" }
-  | { state: "no-debug-log" }
-  | { state: "no-cc-dir" };
-
-function findLatestDebugLog(debugDir: string): string | undefined {
-  const latestLink = join(debugDir, "latest");
-  try {
-    if (existsSync(latestLink)) {
-      const target = readlinkSync(latestLink);
-      const resolved = target.startsWith("/") ? target : join(debugDir, target);
-      if (existsSync(resolved)) return resolved;
-    }
-  } catch {}
-
-  try {
-    const newest = readdirSync(debugDir)
-      .filter((f) => f.endsWith(".txt"))
-      .map((f) => ({ f, m: statSync(join(debugDir, f)).mtimeMs }))
-      .sort((a, b) => b.m - a.m)[0];
-    if (newest) return join(debugDir, newest.f);
-  } catch {}
-
-  return undefined;
-}
-
-function checkClaudeCodeHooks(): CCHooksCheck {
-  const debugDir = join(homedir(), ".claude", "debug");
-  if (!existsSync(debugDir)) return { state: "no-cc-dir" };
-
-  const logPath = findLatestDebugLog(debugDir);
-  if (!logPath) return { state: "no-debug-log" };
-
-  let content: string;
-  try {
-    content = readFileSync(logPath, "utf8");
-  } catch {
-    return { state: "no-debug-log" };
-  }
-
-  const match = content.match(
-    /Loaded hooks from standard location for plugin agentmemory:\s*(\S+)/
-  );
-  if (match) return { state: "loaded", manifestPath: match[1] };
-  if (content.includes("Loading hooks from plugin: agentmemory")) return { state: "loaded" };
-  return { state: "not-loaded" };
+function checksTitle(checks: DoctorCheck[]): string {
+  const problems = checks.filter((c) => c.state === "problem").length;
+  return `server: ${problems === 0 ? "no problems" : `${problems} problem${problems === 1 ? "" : "s"}`}`;
 }
 
 // ---------------------------------------------------------------------------
 // Doctor v2 — interactive fixer.
 //
-// The legacy passive check-list (server reachable, flags, knowledge-graph,
-// Claude Code hooks) still runs first as an informational summary because
-// those checks need a live engine and don't have a one-shot inline fix.
+// The passive check-list (server reachable, flags, knowledge graph) runs
+// first as an informational summary because those checks need a live engine
+// and don't have a one-shot inline fix.
 // Then we drive the new diagnostic catalog (see src/cli/doctor-diagnostics.ts)
 // which prompts Fix/Skip/More/Quit per failing check, applies the fix
 // inline, and re-checks only the affected diagnostic.
 
 function doctorEnvPath(): string {
-  return process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  return envFilePath();
 }
 
 function buildDoctorContext(): DoctorContext {
@@ -2134,7 +2165,26 @@ function buildDoctorContext(): DoctorContext {
     pinnedVersion: IIPINNED_VERSION,
     startCommand: recoveryStartCommand(),
     targetArgs: recoveryTargetArgs(),
+    command: cliInvocation(),
   };
+}
+
+async function inspectManagedStateStore(state: ComposeEngineState, base: string, snapshotUptimeSeconds: number): Promise<StateStoreCheck> {
+  const check = managedStateStore(state, snapshotUptimeSeconds);
+  if (!check.ok || check.kind !== "file" || check.flushed) return check;
+  const report = await apiFetch<any>(base, "status", 10_000);
+  const live = Number(report?.service?.uptimeSeconds);
+  return Number.isFinite(live) && live > snapshotUptimeSeconds ? managedStateStore(state, live) : check;
+}
+
+function managedStateStore(state: ComposeEngineState, workerUptimeSeconds: number): StateStoreCheck {
+  let text: string;
+  try {
+    text = readFileSync(state.file, "utf-8");
+  } catch (error) {
+    return { ok: true, kind: "unverified", reason: `could not read the Worker Compose file ${state.file}: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  return inspectStateStore(text, { workerUptimeMs: workerUptimeSeconds * 1000, exists: existsSync });
 }
 
 function doctorTargetsManagedCompose(): boolean {
@@ -2178,9 +2228,17 @@ function buildDoctorEffects(): DoctorEffects {
     },
     iiiBinaryVersion: (binPath: string) => iiiBinVersion(binPath),
     externalEngineRunning: async () => !doctorTargetsManagedCompose() && await isEngineRunning(),
+    stateStore: async () => {
+      const state = readEngineState();
+      if (!doctorTargetsManagedCompose() || state?.kind !== "compose") return null;
+      const base = getBaseUrl();
+      const health = await apiFetch<any>(base, "health");
+      if (!health) return { ok: true, kind: "unverified", reason: `the health endpoint at ${base} did not answer` };
+      return inspectManagedStateStore(state, base, Number(health.health?.uptimeSeconds) || 0);
+    },
     workerConnection: async () => {
       const connection = await probeTargetWorker(getBaseUrl());
-      if (connection === "connected" || connection === "unreachable") return connection;
+      if (connection === "connected" || connection === "unreachable" || connection === "redirected") return connection;
       return doctorTargetsManagedCompose() ? "managed-worker-down" : connection;
     },
     viewerReachable: async (timeoutMs = 2000) => {
@@ -2260,8 +2318,23 @@ function buildDoctorEffects(): DoctorEffects {
         const candidates = new Set<number>();
         if (pidfilePid) candidates.add(pidfilePid);
         for (const pid of portPids) candidates.add(pid);
+        const plan = planSignalTargets(candidates, [], false);
+        if (plan.refused.length > 0) {
+          return {
+            ok: false,
+            message: `Refusing to signal process(es) not verified as the agentmemory iii-engine:\n${describeRefusedTargets(plan.refused)}`,
+          };
+        }
         let allStopped = true;
-        for (const pid of candidates) {
+        for (const pid of plan.engines) {
+          const recheck = recheckEngineBeforeSignal(pid, false);
+          if (recheck.kind === "gone") continue;
+          if (recheck.kind === "refused") {
+            return {
+              ok: false,
+              message: `Refusing to signal a process that is no longer verified as the agentmemory iii-engine:\n${describeRefusedTargets([recheck.target])}`,
+            };
+          }
           const ok = await signalAndWait(pid, "SIGTERM", 3000);
           if (!ok) allStopped = false;
         }
@@ -2300,6 +2373,17 @@ function buildDoctorEffects(): DoctorEffects {
       clearEnginePidfile();
       clearEngineState();
     },
+    claudeHooks,
+    installClaudeHooks: async () => {
+      try {
+        const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+        return result.kind === "skipped"
+          ? { ok: false, message: result.reason }
+          : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
+    },
   };
 }
 
@@ -2310,10 +2394,10 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
   const serverUp = await isEngineRunning();
   checks.push({
     name: "Server reachable",
-    ok: serverUp,
+    state: serverUp ? "ok" : "problem",
     hint: serverUp
       ? undefined
-      : `Start with: npx @agentmemory/agentmemory (tried ${base})`,
+      : `Start with: npx -y @agentmemory/agentmemory@latest (tried ${base})`,
   });
   if (!serverUp) return checks;
 
@@ -2323,87 +2407,56 @@ async function passiveServerChecks(): Promise<DoctorCheck[]> {
     apiFetch<any>(base, "graph/stats", 3000),
   ]);
 
-  const hasLlm = flags?.provider === "llm";
-  const hasEmbed = embeddingStatusLabel(flags?.embeddingProvider) !== null;
-  const graphNodeCount = graph?.available === false ? null : graph?.totalNodes ?? graph?.nodes ?? graph?.nodeCount ?? null;
-  const graphHas = typeof graphNodeCount === "number" && graphNodeCount > 0;
+  const healthy = health?.status === "healthy";
+  checks.push({
+    name: "Health status",
+    state: healthy ? "ok" : "problem",
+    hint: healthy ? undefined : `Status: ${health?.status || "unknown"}`,
+  });
 
-  checks.push(
-    {
-      name: "Health status",
-      ok: health?.status === "healthy",
-      hint:
-        health?.status === "healthy"
-          ? undefined
-          : `Status: ${health?.status || "unknown"}`,
-    },
-    {
-      name: "LLM provider",
-      ok: hasLlm,
-      hint: hasLlm
-        ? undefined
-        : typeof flags?.providerHint === "string"
-          ? flags.providerHint
-          : "set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY) in ~/.agentmemory/.env",
-    },
-    {
-      name: "Embedding provider",
-      ok: hasEmbed,
-      hint: hasEmbed
-        ? undefined
-        : typeof flags?.embeddingHint === "string"
-          ? flags.embeddingHint
-          : "Running BM25-only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
-    },
-  );
-
-  for (const f of (flags?.flags || []) as {
-    label: string;
-    enabled: boolean;
-    enableHow: string;
-  }[]) {
+  const nodes = graph?.available === false ? null : graph?.totalNodes ?? graph?.nodes ?? graph?.nodeCount ?? null;
+  if (typeof nodes !== "number") {
     checks.push({
-      name: f.label,
-      ok: f.enabled,
-      hint: f.enabled ? undefined : f.enableHow,
+      name: "Knowledge graph",
+      state: "problem",
+      hint: `Its counts are unavailable. Run ${cliInvocation()} graph-index status.`,
+    });
+  } else {
+    checks.push({
+      name: "Knowledge graph",
+      state: "ok",
+      hint: nodes === 0 ? "Empty. Files and concepts are added when a session ends." : undefined,
     });
   }
 
-  const cc = checkClaudeCodeHooks();
-  const ccCheck = (() => {
-    switch (cc.state) {
-      case "loaded":
-        return {
-          ok: true,
-          hint: cc.manifestPath ? `manifest: ${cc.manifestPath}` : undefined,
-        };
-      case "not-loaded":
-        return {
-          ok: false,
-          hint:
-            "Plugin enabled but hooks not loaded by Claude Code. Try: /plugin uninstall agentmemory@agentmemory && /plugin install agentmemory@agentmemory, then restart the session.",
-        };
-      case "no-debug-log":
-        return {
-          ok: false,
-          hint:
-            'Cannot verify — no Claude Code debug log found. Run once with `claude --debug -p "x"`, then re-run doctor.',
-        };
-      case "no-cc-dir":
-        return undefined;
-    }
-  })();
-  if (ccCheck) checks.push({ name: "Claude Code plugin hooks registered", ...ccCheck });
+  if (!Array.isArray(flags?.flags)) {
+    checks.push({
+      name: "Optional features",
+      state: "problem",
+      hint: `The server did not say which ones are on (GET /agentmemory/config/flags). Run ${cliInvocation()} doctor again.`,
+    });
+    return checks;
+  }
+  const optional = (name: string, on: boolean, how: string) =>
+    checks.push({ name, state: on ? "ok" : "off", hint: on ? undefined : how });
 
-  checks.push({
-    name: "Knowledge graph populated",
-    ok: graphHas,
-    hint: graphHas
-      ? undefined
-      : graphNodeCount === null
-        ? "Graph counts are unavailable. Run agentmemory graph-index status."
-        : "Graph is empty. Run a session with GRAPH_EXTRACTION_ENABLED=true.",
-  });
+  optional(
+    "LLM provider",
+    flags.provider === "llm",
+    typeof flags.providerHint === "string"
+      ? flags.providerHint
+      : "Set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY) in ~/.agentmemory/.env",
+  );
+  optional(
+    "Embedding provider",
+    typeof embeddingStatusLabel(flags.embeddingProvider) === "string",
+    typeof flags.embeddingHint === "string"
+      ? flags.embeddingHint
+      : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
+  );
+  for (const f of flags.flags as { label: string; enabled: boolean; enableHow: string }[]) {
+    optional(f.label, f.enabled, f.enableHow);
+  }
 
   return checks;
 }
@@ -2454,8 +2507,7 @@ async function runDoctor() {
 
   // Passive server checks (informational).
   const passive = await passiveServerChecks();
-  const passivePassed = passive.filter((c) => c.ok).length;
-  p.note(formatChecks(passive), `server: ${passivePassed}/${passive.length} passing`);
+  p.note(formatChecks(passive), checksTitle(passive));
 
   // Doctor v2 interactive catalog.
   const ctx = buildDoctorContext();
@@ -2511,7 +2563,7 @@ async function runDoctor() {
       skipped++;
       if (!autoFixHintShown) {
         autoFixHintShown = true;
-        p.log.info("Not prompting in a non-interactive shell. Run `agentmemory doctor --all` to apply the fixes.");
+        p.log.info(`Not prompting in a non-interactive shell. Run \`${cliInvocation()} doctor --all${recoveryTargetArgs()}\` to apply the fixes.`);
       }
       continue;
     }
@@ -2639,6 +2691,7 @@ async function postJsonStrict<T = unknown>(
   timeoutMs = 5000,
 ): Promise<T | null> {
   const res = await fetch(url, {
+    redirect: "error",
     method: "POST",
     headers: { "Content-Type": "application/json", ...bearerHeaders(url) },
     body: JSON.stringify(body),
@@ -2681,6 +2734,7 @@ async function seedDemoSession(
 
     try {
       const res = await fetch(url, {
+        redirect: "error",
         method: "POST",
         headers: { "Content-Type": "application/json", ...bearerHeaders(url) },
         body: JSON.stringify(payload),
@@ -2721,7 +2775,7 @@ function findEnvExample(): string | null {
 
 async function runInit() {
   p.intro("agentmemory init");
-  const target = join(homedir(), ".agentmemory", ".env");
+  const target = envFilePath();
   const template = findEnvExample();
   if (!template) {
     p.log.error(
@@ -2762,8 +2816,8 @@ async function runInit() {
       "",
       "Common next steps:",
       "  1. Optional: to send session content to an LLM for summaries, set AGENTMEMORY_LLM_PROVIDER and that provider's key (for example ANTHROPIC_API_KEY)",
-      "  2. Run `npx @agentmemory/agentmemory doctor` to verify the daemon sees them",
-      "  3. Run `npx @agentmemory/agentmemory` to start the worker",
+      "  2. Run `npx -y @agentmemory/agentmemory@latest doctor` to verify the daemon sees them",
+      "  3. Run `npx -y @agentmemory/agentmemory@latest` to start the worker",
     ].join("\n"),
     "Next steps",
   );
@@ -2824,8 +2878,8 @@ async function runDemo() {
     p.log.error(
       `agentmemory worker not reachable on port ${port} (livez probe failed). Something may be on the port but it isn't serving /agentmemory/*.`,
     );
-    p.log.info("Start it with: npx @agentmemory/agentmemory");
-    p.log.info("Or run a one-command demo with: npx @agentmemory/agentmemory demo --serve");
+    p.log.info("Start it with: npx -y @agentmemory/agentmemory@latest");
+    p.log.info("Or run a one-command demo with: npx -y @agentmemory/agentmemory@latest demo --serve");
     process.exit(1);
   }
 
@@ -2891,7 +2945,7 @@ async function runDemoBody(base: string) {
         wait,
         searchErrors,
         status: await readDemoStatus(base, deps),
-        invocation: isInvokedViaNpx() ? "npx @agentmemory/agentmemory" : "agentmemory",
+        invocation: cliInvocation(),
       })
     : null;
 
@@ -2940,7 +2994,7 @@ function runCommand(
 ): boolean {
   const spinner = p.spinner();
   spinner.start(options.label);
-  const result = spawnSync(command, commandArgs, {
+  const result = runProgram(command, commandArgs, {
     cwd: options.cwd || process.cwd(),
     stdio: "pipe",
     encoding: "utf-8",
@@ -2967,15 +3021,40 @@ function runCommand(
   return false;
 }
 
+function upgradeDependencySkipReason(cwd: string): string | null {
+  let manifest: {
+    name?: string;
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
+  } | null;
+  try {
+    manifest = JSON.parse(readFileSync(join(cwd, "package.json"), "utf-8").replace(/^\uFEFF/, ""));
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT"
+      ? "No package.json in current directory."
+      : "Could not read or parse package.json in current directory.";
+  }
+
+  const hasDependency = (name: string): boolean =>
+    [manifest?.dependencies, manifest?.devDependencies, manifest?.optionalDependencies, manifest?.peerDependencies]
+      .some((dependencies) => typeof dependencies?.[name] === "string");
+  if (
+    manifest?.name === "@agentmemory/agentmemory" ||
+    hasDependency("@agentmemory/agentmemory") ||
+    (hasDependency("iii-sdk") && hasDependency("@iii-dev/helpers"))
+  ) {
+    return null;
+  }
+  return "package.json in current directory does not identify an agentmemory project.";
+}
+
 async function runUpgrade() {
   p.intro("agentmemory upgrade");
 
   const cwd = process.cwd();
-  const hasPackageJson = existsSync(join(cwd, "package.json"));
-  const hasPnpmLock = existsSync(join(cwd, "pnpm-lock.yaml"));
-
-  const pnpmBin = whichBinary("pnpm");
-  const npmBin = whichBinary("npm");
+  const skipReason = upgradeDependencySkipReason(cwd);
 
   p.log.info(`Working directory: ${cwd}`);
   const requireSuccess = (ok: boolean, label: string): void => {
@@ -2985,7 +3064,10 @@ async function runUpgrade() {
     }
   };
 
-  if (hasPackageJson) {
+  if (skipReason === null) {
+    const hasPnpmLock = existsSync(join(cwd, "pnpm-lock.yaml"));
+    const pnpmBin = whichBinary("pnpm");
+    const npmBin = whichBinary("npm");
     const usePnpm = !!pnpmBin && hasPnpmLock;
     if (usePnpm && pnpmBin) {
       const installOk = runCommand(pnpmBin, ["install"], {
@@ -3025,7 +3107,7 @@ async function runUpgrade() {
       p.log.warn("No package manager found (pnpm/npm). Skipping JS dependency upgrade.");
     }
   } else {
-    p.log.warn("No package.json in current directory. Skipping JS dependency upgrade.");
+    p.log.warn(`${skipReason} Skipping JS dependency upgrade.`);
   }
 
   const upgradeEngine = await p.confirm({
@@ -3148,35 +3230,40 @@ type NativeRemovalStopResult =
   | { ok: true; stoppedEnginePids: number }
   | { ok: false; reason: string };
 
-async function stopNativeEngineForRemoval(): Promise<NativeRemovalStopResult> {
+async function stopNativeEngineForRemoval(force: boolean): Promise<NativeRemovalStopResult> {
   const port = getRestPort();
   const workerPid = readWorkerPidfile();
   const enginePids = new Set<number>(findEnginePidsByPort(port));
   const pidfilePid = readEnginePidfile();
   if (pidfilePid) enginePids.add(pidfilePid);
-  if (workerPid) enginePids.delete(workerPid);
 
-  const foreign = [...enginePids]
-    .map((pid) => ({ pid, comm: pidCommand(pid) }))
-    .filter(({ comm }) => isForeignPortHolder(comm));
-  if (foreign.length > 0) {
+  const plan = planSignalTargets(enginePids, workerPid ? [workerPid] : [], force);
+  if (plan.refused.length > 0) {
     return {
       ok: false,
-      reason: `refusing to signal non-iii process(es): ${foreign.map(({ pid, comm }) => `${pid} (${comm})`).join(", ")}`,
+      reason: `refusing to signal process(es) not verified as agentmemory's own:\n${describeRefusedTargets(plan.refused)}`,
     };
   }
 
-  if (workerPid) {
-    if (!(await stopWorkerPid(workerPid, 5000))) {
+  for (const pid of plan.workers) {
+    if (!(await stopWorkerPid(pid, 5000))) {
       return {
         ok: false,
-        reason: `worker pid ${workerPid} could not be stopped; no engine or files were removed`,
+        reason: `worker pid ${pid} could not be stopped; no engine or files were removed`,
       };
     }
-    clearWorkerPidfile();
   }
+  if (workerPid) clearWorkerPidfile();
 
-  for (const pid of enginePids) {
+  for (const pid of plan.engines) {
+    const recheck = recheckEngineBeforeSignal(pid, force);
+    if (recheck.kind === "gone") continue;
+    if (recheck.kind === "refused") {
+      return {
+        ok: false,
+        reason: `refusing to signal a process that is no longer verified as the iii engine:\n${describeRefusedTargets([recheck.target])}`,
+      };
+    }
     const s = p.spinner();
     s.start(`Stopping iii-engine (pid ${pid})...`);
     const ok = await signalAndWait(pid, "SIGTERM", 3000);
@@ -3192,30 +3279,36 @@ async function stopNativeEngineForRemoval(): Promise<NativeRemovalStopResult> {
   clearEnginePidfile();
   clearEngineState();
   clearWorkerPidfile();
-  return { ok: true, stoppedEnginePids: enginePids.size };
+  return { ok: true, stoppedEnginePids: plan.engines.length };
 }
 
-function pidCommand(pid: number): string {
-  if (IS_WINDOWS) return "";
-  try {
-    return execFileSync("ps", ["-p", String(pid), "-o", "comm="], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return "";
-  }
+const WORKER_ENTRY_PATHS = ["index.mjs", "cli.mjs", "index.ts", "cli.ts"].map((file) => join(__dirname, file));
+
+function engineIdentity(pid: number): ProcessIdentity {
+  return classifyEngineProcess(inspectProcess(pid));
 }
 
-// Positive identity beats a denylist: the engine is always the `iii`
-// binary (spawned from PATH or ~/.agentmemory/bin), so any other process
-// holding the port — an SSH forward or a stray dev server, for example —
-// must not be adopted or signaled. A denylist failed open for every name
-// it did not know.
-function isForeignPortHolder(comm: string): boolean {
-  if (!comm) return false;
-  const base = comm.split("/").pop() || comm;
-  return base !== "iii" && !base.startsWith("iii-");
+function recheckEngineBeforeSignal(pid: number, force: boolean): EngineRecheck {
+  return recheckEngine(pid, force, { alive: pidAlive, inspect: inspectProcess });
+}
+
+function planSignalTargets(enginePids: Iterable<number>, workerPids: Iterable<number>, force: boolean): SignalPlan {
+  return planProcessSignals(enginePids, workerPids, force, {
+    alive: pidAlive,
+    inspect: inspectProcess,
+    workerEntryPaths: WORKER_ENTRY_PATHS,
+  });
+}
+
+function refusedTargetsMessage(refused: readonly SignalTarget[], port: number): string {
+  const unverified = refused.some((target) => target.identity === "unknown");
+  return [
+    `Refused to signal process(es) on :${port} or in the pidfiles that are not verified as agentmemory's own:`,
+    describeRefusedTargets(refused),
+    "",
+    "A port published by Docker or another container runtime is held by that runtime's proxy (for example com.docker.backend, vpnkit or docker-proxy). Stop that container with the tool that started it; agentmemory never signals it.",
+    ...(unverified ? ["If you are certain an unverified process above is the agentmemory engine or worker, re-run with --force."] : []),
+  ].join("\n");
 }
 
 function findEnginePidsByPort(port: number): number[] {
@@ -3303,7 +3396,8 @@ async function runStop(): Promise<void> {
   }
 
   const portPids = findEnginePidsByPort(port);
-  const pidfilePid = readEnginePidfile();
+  const recordedEnginePid = readEnginePidfile();
+  const pidfilePid = recordedEnginePid !== null && pidAlive(recordedEnginePid) ? recordedEnginePid : null;
   // read the worker pid up front so the engine-down branch
   // can still reap an orphaned worker process (the common failure mode
   // where a wrapper script kept the worker alive across engine restarts).
@@ -3320,10 +3414,19 @@ async function runStop(): Promise<void> {
     if (workerPid !== null && portPids.length === 0 && pidfilePid === null) {
       // Engine already gone but worker is lingering — reap it directly
       // instead of preserving for manual cleanup.
-      const s = p.spinner();
-      s.start(`Stopping orphaned agentmemory worker (pid ${workerPid})...`);
-      const ok = await signalAndWait(workerPid, "SIGTERM", SHUTDOWN_HARD_EXIT_MS + 1000);
-      s.stop(ok ? `Stopped worker pid ${workerPid}` : `Failed to stop worker pid ${workerPid}`);
+      const orphanPlan = planSignalTargets([], [workerPid], force);
+      if (orphanPlan.refused.length > 0) {
+        if (orphanPlan.refused.every((target) => target.identity === "foreign")) clearWorkerPidfile();
+        p.log.error(refusedTargetsMessage(orphanPlan.refused, port));
+        process.exit(1);
+      }
+      let ok = true;
+      if (orphanPlan.workers.length > 0) {
+        const s = p.spinner();
+        s.start(`Stopping orphaned agentmemory worker (pid ${workerPid})...`);
+        ok = await signalAndWait(workerPid, "SIGTERM", SHUTDOWN_HARD_EXIT_MS + 1000);
+        s.stop(ok ? `Stopped worker pid ${workerPid}` : `Failed to stop worker pid ${workerPid}`);
+      }
       clearEnginePidfile();
       clearEngineState();
       clearWorkerPidfile();
@@ -3360,11 +3463,12 @@ async function runStop(): Promise<void> {
 
   if (candidates.size === 0 && workerCandidates.size === 0) {
     p.log.error(
-      `Could not locate engine process. Try:\n  ${IS_WINDOWS ? "netstat -ano | findstr :" + port : "lsof -i :" + port + " -t | xargs kill -9"}`,
+      `Could not locate engine process. Inspect what holds the port before stopping anything:\n  ${IS_WINDOWS ? "netstat -ano | findstr :" + port : "lsof -nP -i :" + port + " -sTCP:LISTEN"}`,
     );
     process.exit(1);
   }
 
+  const plan = planSignalTargets(candidates, workerCandidates, force);
   let allStopped = true;
   // stop worker first, then engine. The worker's shutdown
   // handler calls indexPersistence.save() -> kv.set() -> iii state::set
@@ -3373,20 +3477,19 @@ async function runStop(): Promise<void> {
   // observations end up as in-memory state the iii process never
   // persists. Worker SIGTERM grace bumped 3s -> 5s to give a large
   // index a real chance to commit before the engine goes away.
-  for (const pid of workerCandidates) {
+  for (const pid of plan.workers) {
     if (!(await stopWorkerPid(pid, SHUTDOWN_HARD_EXIT_MS + 1000))) allStopped = false;
   }
-  if (workerCandidates.size > 0 && [...candidates].some((pid) => !workerCandidates.has(pid))) {
+  const unverifiedEngine = plan.refused.some((target) => target.role === "engine" && target.identity === "unknown");
+  if (plan.workers.length > 0 && (plan.engines.length > 0 || unverifiedEngine)) {
     await waitForEngineFlush();
   }
-  const skippedForeign: Array<{ pid: number; comm: string }> = [];
-  for (const pid of candidates) {
-    if (workerCandidates.has(pid)) continue;
-    // Last-line guard against a stale/poisoned pidfile or a port-forward
-    // holding :port — signaling its process could stop unrelated services.
-    const comm = pidCommand(pid);
-    if (!force && isForeignPortHolder(comm)) {
-      skippedForeign.push({ pid, comm });
+  const unverifiedWorker = plan.refused.some((target) => target.role === "worker" && target.identity === "unknown");
+  for (const pid of unverifiedWorker ? [] : plan.engines) {
+    const recheck = recheckEngineBeforeSignal(pid, force);
+    if (recheck.kind === "gone") continue;
+    if (recheck.kind === "refused") {
+      plan.refused.push(recheck.target);
       continue;
     }
     const s = p.spinner();
@@ -3396,23 +3499,20 @@ async function runStop(): Promise<void> {
     if (!ok) allStopped = false;
   }
 
-  clearEnginePidfile();
-  clearEngineState();
-  clearWorkerPidfile();
-  if (skippedForeign.length > 0) {
-    const list = skippedForeign
-      .map((sf) => `  pid ${sf.pid}  ${sf.comm}`)
-      .join("\n");
-    p.log.error(
-      `Refused to signal process(es) holding :${port} that are not the iii engine:\n${list}\n\nInspect those processes and stop the engine with its owning runtime.\nOr re-run with --force to signal them anyway.`,
-    );
+  if (!plan.refused.some((target) => target.identity === "unknown")) {
+    clearEnginePidfile();
+    clearEngineState();
+    clearWorkerPidfile();
+  }
+  if (plan.refused.length > 0) {
+    p.log.error(refusedTargetsMessage(plan.refused, port));
     process.exit(1);
   }
   if (!allStopped) {
     p.log.error("One or more processes survived SIGKILL. Investigate with `ps`.");
     process.exit(1);
   }
-  p.outro("Stopped. Memories persisted to disk; restart anytime with: npx @agentmemory/agentmemory");
+  p.outro("Stopped. Memories persisted to disk; restart anytime with: npx -y @agentmemory/agentmemory@latest");
 }
 
 async function runMcp(): Promise<void> {
@@ -3472,6 +3572,7 @@ async function runImportJsonl(): Promise<void> {
   let probeDetail = "";
   try {
     const probe = await fetch(`${base}/agentmemory/livez`, {
+      redirect: "error",
       signal: AbortSignal.timeout(2000),
     });
     probeOk = probe.ok;
@@ -3486,7 +3587,7 @@ async function runImportJsonl(): Promise<void> {
   }
   if (!probeOk) {
     p.log.error(
-      `agentmemory livez probe failed on port ${port}: ${probeDetail}. Start it with \`npx @agentmemory/agentmemory\` in another terminal, then re-run this command.`,
+      `agentmemory livez probe failed on port ${port}: ${probeDetail}. Start it with \`npx -y @agentmemory/agentmemory@latest\` in another terminal, then re-run this command.`,
     );
     process.exit(1);
   }
@@ -3503,6 +3604,7 @@ async function runImportJsonl(): Promise<void> {
 
   try {
     const res = await fetch(`${base}/agentmemory/replay/import-jsonl`, {
+      redirect: "error",
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -3557,6 +3659,12 @@ async function runImportJsonl(): Promise<void> {
     spinner.stop(
       `imported ${json.imported ?? 0} file(s), ${json.observations ?? 0} observation(s) across ${json.sessionIds?.length || 0} session(s)`,
     );
+    if(!json.imported || json.imported === 0) {
+      p.log.warn('\n Warning: No valid JSONL session logs were imported.');
+      p.log.info(`Note: Claude Code's default 'cleanupPeriodDays' setting auto-purges logs older than 30 days.`);
+      p.log.info(`If your historical logs were cleaned up by Claude, use the recommended live auto-capture hooks instead:`);
+      p.log.info(`agentmemory connect claude-code --with-hooks\n`);
+    }
     if (json.truncated) {
       const cap = json.maxFiles ?? 200;
       const upper = json.maxFilesUpperBound ?? 1000;
@@ -3728,7 +3836,7 @@ async function runRemove(): Promise<void> {
     }
 
     if (item.id === "stop-engine") {
-      const stopped = await stopNativeEngineForRemoval();
+      const stopped = await stopNativeEngineForRemoval(force);
       if (!stopped.ok) {
         p.log.error(`Removal aborted: ${stopped.reason}.`);
         process.exit(1);
@@ -3762,11 +3870,20 @@ async function runConsole(): Promise<void> {
   ].join("\n"), "Console migration");
 }
 
+function captureSpoolDirs(): string[] {
+  if (dataDirResolution.source === "flag" || dataDirResolution.source === "env") return [spoolDir()];
+  const { AGENTMEMORY_DATA_DIR: _adopted, ...hookEnv } = process.env;
+  const dirs = spoolReadDirs(hookEnv);
+  const resolved = spoolDir();
+  return dirs.includes(resolved) || !existsSync(resolved) ? dirs : [...dirs, resolved];
+}
+
 async function runCapture(): Promise<void> {
   const code = await runCaptureCommand({
     base: getBaseUrl(),
     args: args.slice(1),
     secret: resolveClientSecret(getBaseUrl()),
+    dirs: captureSpoolDirs(),
   });
   process.exit(code);
 }
@@ -3786,6 +3903,22 @@ async function runGraphIndex(): Promise<void> {
   process.exit(await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) }));
 }
 
+async function runImport(): Promise<void> {
+  const source = args[1];
+  if (!source) {
+    console.error(IMPORT_HELP);
+    process.exitCode = 2;
+    return;
+  }
+  const url = process.env["AGENTMEMORY_URL"];
+  const base = url && !hasExplicitLocalPortOverride ? url.replace(/\/+$/, "") : getBaseUrl();
+  const secret = !args.includes("--dry-run") && isLoopbackUrl(base)
+    ? resolveClientSecret(base, cliClientEnv(base, shellEnv))
+    : undefined;
+  const options = { base, args: args.slice(2), secret, shellEnv };
+  process.exitCode = source === "entire" ? await runEntireImport(options) : await runFileImport({ ...options, source });
+}
+
 const commands: Record<string, () => Promise<void>> = {
   init: runInit,
   connect: runConnectCmd,
@@ -3797,6 +3930,7 @@ const commands: Record<string, () => Promise<void>> = {
   stop: runStop,
   remove: runRemove,
   mcp: runMcp,
+  import: runImport,
   "import-jsonl": runImportJsonl,
   capture: runCapture,
   compression: runCompression,
@@ -3815,7 +3949,11 @@ async function unknownCommand(): Promise<void> {
 // `agentmemory consolidate`) fell through to the full server boot and could
 // break a running daemon.
 const handler = commands[first] ?? (first && !first.startsWith("-") ? unknownCommand : main);
-handler().catch(async (err) => {
+async function runSelected(): Promise<void> {
+  if (first !== "mcp" && shouldUseAgentmemoryUrl()) resolveClientSecret(getBaseUrl());
+  await handler();
+}
+runSelected().catch(async (err) => {
   p.log.error(err instanceof Error ? err.message : String(err));
   const exitCode = await runStartupCleanup(1).catch(() => 1);
   process.exit(exitCode);

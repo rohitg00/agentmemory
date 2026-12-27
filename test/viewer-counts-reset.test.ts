@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { KV } from "../src/state/schema.js";
 import type { StateKV } from "../src/state/kv.js";
 import {
-  getViewerCounts, invalidateViewerCounts, noteGraphStats,
+  getViewerCounts, invalidateViewerCounts, noteGraphStats, noteRowChange,
   readViewerGraphMetadata, resetViewerCounts, setViewerCountsEmitter,
 } from "../src/state/viewer-counts.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
@@ -20,6 +20,42 @@ function deferred() {
 afterEach(() => { resetViewerCounts(); vi.useRealTimers(); });
 
 describe("viewer count invalidation", () => {
+  it("counts unfiltered scopes by key and applies writes without rescanning", async () => {
+    const { kv, store, calls } = createGraphIndexState();
+    const scopes: string[] = [KV.actions, KV.crystals, KV.semantic, KV.procedural];
+    const row = { content: "x".repeat(8192) };
+    store.set(KV.actions, new Map(Array.from({ length: 2048 }, (_, i) => [String(i), row])));
+    store.set(KV.crystals, new Map([["c", row]]));
+    store.set(KV.semantic, new Map([["a", row], ["b", null]]));
+    store.set(KV.lessons, new Map([["a", { deleted: true }], ["b", { deleted: false }]]));
+
+    expect(await getViewerCounts(kv)).toMatchObject({ actions: 2048, crystals: 1, semantic: 2, procedural: 0, lessons: 1 });
+    for (const scope of scopes) {
+      expect(calls.filter(call => call.scope === scope).map(call => call.id)).toEqual(["state::list_keys"]);
+    }
+
+    await kv.set(KV.procedural, "p", row);
+    noteRowChange("procedural", null, row);
+    calls.length = 0;
+    expect((await getViewerCounts(kv)).procedural).toBe(1);
+    expect(calls.some(call => scopes.includes(call.scope))).toBe(false);
+    invalidateViewerCounts();
+    expect((await getViewerCounts(kv)).procedural).toBe(1);
+  });
+
+  it("falls back to values without caching a zero when both reads fail", async () => {
+    const { kv, store, calls, intercept } = createGraphIndexState();
+    store.set(KV.actions, new Map([["a", { id: "a" }]]));
+    let unavailable = true;
+    intercept(async (id, { scope }) => {
+      if (scope === KV.actions && (id === "state::list_keys" || unavailable)) throw new Error("unavailable");
+    });
+    expect((await getViewerCounts(kv)).actions).toBe(0);
+    expect(calls.filter(call => call.scope === KV.actions).map(call => call.id)).toEqual(["state::list_keys", "state::list"]);
+    unavailable = false;
+    expect((await getViewerCounts(kv)).actions).toBe(1);
+  });
+
   it.each([null, { status: "building" }, { status: "paused" }, { pending: { kind: "node", id: "a" } }, { batchPending: true }, { revision: -1 }])(
     "keeps unknown or unavailable graph counts unknown without touching the legacy snapshot: %j", async (overrides) => {
       const { kv, store, calls } = createGraphIndexState();
@@ -37,7 +73,7 @@ describe("viewer count invalidation", () => {
     calls.length = 0;
     store.get(KV.graphRetrievalControl)!.set("current", control(3));
     expect((await getViewerCounts(kv)).graphNodes).toBe(3);
-    expect(calls.every((call) => call.id === "state::get" && [KV.graphControl, KV.graphRetrievalControl].includes(call.scope))).toBe(true);
+    expect(calls.every(call => call.id === "state::get" && (call.scope === KV.graphControl || call.scope === KV.graphRetrievalControl))).toBe(true);
     expect(await readViewerGraphMetadata(kv)).toMatchObject({ stats: { totalNodes: 3 }, graphIndex: { status: "ready" } });
   });
 

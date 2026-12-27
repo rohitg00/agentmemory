@@ -126,6 +126,13 @@ describe("Claude Bridge Functions", () => {
     });
   });
 
+  it("takes the project from its own path, not from the session that the server was started in", async () => {
+    vi.stubEnv("CLAUDE_PROJECT_DIR", join(root, "another-project"));
+    await kv.set(KV.memories, "mem_1", memory());
+    await sync();
+    expect(readFileSync(config.memoryFilePath, "utf8")).toContain("Always validate tokens");
+  });
+
   it("creates a missing file and its parent directories", async () => {
     await kv.set(KV.memories, "mem_1", memory());
     const result = await sync();
