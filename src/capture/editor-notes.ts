@@ -1,7 +1,9 @@
 // The VS Code extension of Claude Code puts the open file, the selected text and its browser instructions in front of a prompt.
-// Check the start even for closed notes. A space or punctuation can introduce
-// a question about the tags themselves. Line breaks also occur in cut-off notes.
-const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>(?=[#\p{L}\p{N}_\r\n]|<\/\1>|$)[\s\S]*?(?:<\/\1>|$))+/u;
+// An opening tag on its own line can introduce a question about the tag.
+// A cut-off note after whitespace needs a recognizable editor heading, even
+// in older excerpts where line breaks became spaces.
+const EDITOR_TAG = /^\s*<(ide_[a-z_]+|browser_instruction)>/;
+const NOTE_BODY = /^(?:[#\p{L}\p{N}_]|$|\s+(?:(?:# )?Browser tools\b|The user (?:opened|selected)\b))/u;
 // An excerpt has a space for a line break. Behind the tag of a note that is cut off it would look like the person's own words.
 export const NOTE_START = /(<(?:ide_[a-z_]+|browser_instruction)>)\s+/g;
 // "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
@@ -12,8 +14,18 @@ const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})
 
 function splitNotes(prompt: string): { before: string; notes: string; own: string } {
   const before = BEFORE_NOTES.exec(prompt)?.[0] ?? "";
-  const notes = EDITOR_NOTES.exec(prompt.slice(before.length))?.[0] ?? "";
-  return { before, notes, own: prompt.slice(before.length + notes.length) };
+  let offset = before.length;
+  while (offset < prompt.length) {
+    const tag = EDITOR_TAG.exec(prompt.slice(offset));
+    if (!tag) break;
+    const start = offset + tag[0].length;
+    const close = `</${tag[1]}>`;
+    const end = prompt.indexOf(close, start);
+    const multiline = end >= 0 && (prompt[start] === "\n" || prompt[start] === "\r");
+    if (end !== start && !multiline && !NOTE_BODY.test(prompt.slice(start))) break;
+    offset = end < 0 ? prompt.length : end + close.length;
+  }
+  return { before, notes: prompt.slice(before.length, offset), own: prompt.slice(offset) };
 }
 
 export function withoutEditorNotes(prompt: string): string {

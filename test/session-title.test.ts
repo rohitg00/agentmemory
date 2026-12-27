@@ -69,6 +69,17 @@ describe("a title from a prompt", () => {
       const opening = `<${tag}> shows up in my requests, why?`;
       const pair = `<${tag}> is paired with </${tag}> why?`;
       const comma = `<${tag}>, then </${tag}> in what order?`;
+      for (const eol of ["\n", "\r\n"]) {
+        const quoted = `<${tag}>${eol}Why does this appear in my prompt?`;
+        const preview = quoted.replace(eol, " ");
+        for (const sent of [quoted, `${note}\n${quoted}`]) {
+          expect(promptPreview(sent), sent).toBe(preview);
+          expect(title(sent), sent).toContain("Why does this appear");
+          const kept = nextFirstPrompt({}, sent, "2026-12-19T10:00:00Z");
+          expect(kept?.firstPrompt).toBe(preview);
+          expect(nextFirstPrompt(kept ?? {}, "later prompt", "2026-12-19T11:00:00Z")).toBeNull();
+        }
+      }
       expect(ownWordsFirst(pair)).toBe(pair);
       expect(ownWordsFirst(`${note}\n${pair}`)).toBe(`${pair}\n${note}`);
       for (const [prompt, own] of [
@@ -87,6 +98,15 @@ describe("a title from a prompt", () => {
   });
 
   it("keeps a paste behind a long note of an editor as the first prompt", () => {
+    // Older excerpts collapsed the line break after a tag to a space.
+    for (const firstPrompt of [
+      "<ide_selection> The user selected lines 3 to 5 from /src/cart.ts. </ide_selection>",
+      "<ide_opened_file> The user opened the file /src/cart.ts in the IDE.</ide_opened_file>",
+      "<browser_instruction> # Browser tools Open a tab",
+    ]) {
+      const old = { firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" };
+      expect(nextFirstPrompt(old, "fix the login redirect", "2026-12-19T11:00:00Z")?.firstPrompt).toBe("fix the login redirect");
+    }
     const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
     for (const tag of ["browser_instruction", "ide_selection"]) {
       const note = `<${tag}>${"Browser tools are available. ".repeat(160)}</${tag}>`;
