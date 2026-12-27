@@ -952,16 +952,22 @@ it.each(["delete", "list"])("reclaims abandoned staging pages after failed %s cl
   expect(await kv.list(KV.turnPageCleanup)).toHaveLength(0);
 });
 
-it("drains abandoned generations without deleting live pages", async () => {
+it.each(["current", "legacy"])("cleans abandoned generations but keeps %s pages", async layout => {
   const { kv, send } = retained();
   const id = (await send("drain")).observationId!;
   const row = (await kv.get<CompressedObservation>(KV.observations("s"), id))!;
   const pages = KV.turnText("s", id);
+  if (layout === "legacy") {
+    await kv.set(pages, "0", { text: "same sentence" });
+    delete row.turnText!.gen;
+    await kv.set(KV.observations("s"), id, row);
+  }
   await kv.set(pages, "dead:0", { text: "stale" });
   await kv.set(KV.turnPageCleanup, KV.turnText("s", id), { sessionId: "s", obsId: id, failedAt: new Date().toISOString() });
   const { drainDeletedTurnPages } = await import("../src/capture/event-record.js");
   expect(await drainDeletedTurnPages(kv as never)).toEqual([]);
   expect(await kv.get(pages, "dead:0")).toBeNull();
+  expect(await kv.listKeys(pages)).toHaveLength(1);
   expect(await readTurnText(kv as never, row)).toBe("same sentence");
   expect(await kv.list(KV.turnPageCleanup)).toHaveLength(0);
 });
@@ -1067,6 +1073,37 @@ it.each([1, ""])("keeps cleanup pending for an unreadable manifest (%j)", async 
   expect(await drainDeletedTurnPages(kv as never)).toHaveLength(1);
   expect(await kv.listKeys(pages)).toEqual(original);
   expect(await kv.list(KV.turnPageCleanup)).toHaveLength(1);
+});
+
+it("keeps the same recovery pages through repeated failed reads until publication is verified", async () => {
+  const { kv, send } = retained();
+  const id = (await send("pending-cleanup")).observationId!;
+  const scope = KV.observations("s");
+  const row = (await kv.get<CompressedObservation>(scope, id))!;
+  const pages = KV.turnText("s", id);
+  const original = await kv.listKeys(pages);
+  await kv.set(pages, "dead:0", { text: "previous generation" });
+  const marker = { sessionId: "s", obsId: id };
+  await kv.set(KV.turnPageCleanup, pages, marker);
+  const { drainDeletedTurnPages } = await import("../src/capture/event-record.js");
+  const ref = row.turnText!;
+  for (const damage of [
+    { id: "other" }, { sessionId: "other" }, { turnText: null },
+    { turnText: { ...ref, gen: "a" } }, { turnText: { ...ref, gen: undefined } },
+    { turnText: { ...ref, count: 0 } }, { turnText: { ...ref, count: 2 } },
+    { turnText: { ...ref, bytes: 1 } }, { turnText: { ...ref, sha256: "0".repeat(64) } },
+  ]) {
+    await kv.set(scope, id, { ...row, ...damage });
+    expect(await drainDeletedTurnPages(kv as never), JSON.stringify(damage)).toHaveLength(1);
+    expect(await kv.listKeys(pages)).toEqual([...original, "dead:0"]);
+    expect(await kv.get(KV.turnPageCleanup, pages)).toEqual(marker);
+  }
+
+  await kv.set(scope, id, row);
+  expect(await drainDeletedTurnPages(kv as never)).toEqual([]);
+  expect(await kv.listKeys(pages)).toEqual(original);
+  expect(await kv.get(KV.turnPageCleanup, pages)).toBeNull();
+  expect(await readTurnText(kv as never, row)).toBe("same sentence");
 });
 
 it("reports a damaged live turn after indexing later valid observations", async () => {

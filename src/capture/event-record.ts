@@ -115,20 +115,25 @@ export async function reconcileTurnPages(kv: StateKV, session: string, obsId: st
   const pending = await kv.get<CleanupEntry>(KV.turnPageCleanup, key);
   if (!pending || pending.sessionId !== session || pending.obsId !== obsId) return;
   const live = await kv.get<CompressedObservation>(KV.observations(session), obsId);
-  if (!live?.turnText) {
+  if (live !== null && (live.id !== obsId || live.sessionId !== session)) {
+    throw new Error("Mismatched retained turn identity");
+  }
+  if (live?.turnText === undefined) {
     await clearTurnPages(kv, session, obsId);
-  } else if (live.turnText.gen !== undefined) {
-    const gen = live.turnText.gen;
-    if (typeof gen !== "string" || !/^[0-9a-f]{1,32}$/i.test(gen)) throw new Error("Invalid turn text generation");
-    if (pending.reindex?.includes(gen)) {
-      if (live.id !== obsId || live.sessionId !== session) throw new Error("Mismatched retained turn identity");
+  } else {
+    const gen = live.turnText?.gen;
+    if (gen !== undefined && pending.reindex?.includes(gen)) {
       if (!repair) return;
       await repair(kv, live);
+    } else {
+      // Index repair verifies the pages itself. Cleanup alone must also verify
+      // the published copy before discarding any recovery generation.
+      const { readTurnText } = await import("../functions/observation-source.js");
+      if (!await readTurnText(kv, live)) throw new Error("Invalid turn text manifest");
     }
-    await clearTurnPages(kv, session, obsId, page => !page.startsWith(gen + ":"));
-  } else {
-    // Legacy live rows still own their unprefixed numeric pages.
-    await clearTurnPages(kv, session, obsId, page => /^[0-9a-f]{1,32}:\d+$/i.test(page));
+    await clearTurnPages(kv, session, obsId, page => gen === undefined
+      ? /^[0-9a-f]{1,32}:\d+$/i.test(page)
+      : !page.startsWith(gen + ":"));
   }
   await kv.delete(KV.turnPageCleanup, key);
 }
