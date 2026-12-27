@@ -130,10 +130,13 @@ describe("a title from a prompt", () => {
 
   it.each([
     "<ide_selection>const line = 42; ",
+    "<ide_selection>const line = ready? 42 : 43; ",
     "[Image #1] <ide_selection>export function total() {} ",
     "<ide_opened_file>src/checkout.ts ",
     "[Image #1] [Image #2] <ide_opened_file> # Notes ",
     "<browser_instruction>Open the following browser tabs. ",
+    "<browser_instruction>Browser tools are available. Open a tab before you read a page. ",
+    "<browser_instruction> Browser tools are available. Open a tab before you read a page. ",
     "<user_query><ide_selection>return cart.total ",
   ])("lets the first request replace an old clipped note starting with %s", (start) => {
     const firstPrompt = (start + "more selected code ".repeat(20)).slice(0, 200);
@@ -141,6 +144,28 @@ describe("a title from a prompt", () => {
     expect(sessionTitle(old)).toBeUndefined();
     const request = "Fix the checkout total";
     expect(takeFromPrompt(old, request, "2026-12-19T11:00:00Z")).toMatchObject({ title: request, firstPrompt: request });
+  });
+
+  it.each([
+    "<ide_selection>const total = price * quantity;",
+    "<ide_selection> export function total() {}",
+    "<ide_selection>return cart.total",
+    "<ide_opened_file>src/checkout.ts",
+    "<ide_opened_file> # Notes",
+    "<browser_instruction>Open the following browser tabs.",
+    "<browser_instruction>Browser tools are available. Open a tab before you read a page.",
+    "<browser_instruction>Browser tools are available.",
+  ])("keeps a typed quotation that resembles a clipped note: %s", (start) => {
+    const sent = start + " Why is this expression selected? " + "More context. ".repeat(20);
+    const legacy = session({ firstPrompt: sent.slice(0, 200), firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(nextFirstPrompt(legacy, "Check the rounding logic", "2026-12-19T11:00:00Z")).toBeNull();
+    expect(sessionTitle(legacy)).toBeDefined();
+    const saved = takeFromPrompt({}, sent, "2026-12-19T10:00:00Z");
+    expect(saved.firstPrompt).toContain("Why is this expression selected?");
+    expect(nextFirstPrompt(saved, "Check the rounding logic", "2026-12-19T11:00:00Z")).toBeNull();
+    expect(sessionTitle(session({ firstPrompt: saved.firstPrompt }))).toBeDefined();
+    expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!)).toBe(true);
+    expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!.slice(0, 150))).toBe(false);
   });
 
   it.each(["<ide_selection>", "<browser_instruction>"])("keeps a long typed question starting with %s", (tag) => {
@@ -848,6 +873,20 @@ describe("a session after one of its observations is forgotten", () => {
     expect(await forget(kv, at(2))).toMatchObject({ deleted: 1 });
     expect(await read(kv)).toMatchObject(start);
     expect((await read(kv))?.firstPrompt).toBeUndefined();
+  });
+
+  it("forgets an untimed shortened quotation only with the matching prompt", async () => {
+    const sent = "<ide_selection>const total = 42; Explain this tag in my prompt. " + "More context. ".repeat(20);
+    const firstPrompt = takeFromPrompt({}, sent, at(0)).firstPrompt!;
+    expect(firstPrompt.length).toBeLessThan(200);
+    expect(nextFirstPrompt({ firstPrompt }, "Check the total", at(2))).toBeNull();
+    expect(isTypedPromptOf([prompt(sent, at(0))], firstPrompt)).toBe(true);
+    const other = await store({ s1: [prompt(sent.replace("42", "43"), at(2))] }, { firstPrompt });
+    await forget(other, at(2));
+    expect((await read(other))?.firstPrompt).toBe(firstPrompt);
+    const own = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt });
+    await forget(own, at(0));
+    expect((await read(own))?.firstPrompt).toBeUndefined();
   });
 
   it("does not identify an untimed first prompt by a shared editor note alone", async () => {
