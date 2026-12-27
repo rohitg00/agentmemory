@@ -58,8 +58,12 @@ function selectionProse(body: string): string {
     prose += comment || label ? " " : literal ? "x" : token;
     if (comment || !token.trim()) continue;
     const word: string = previous === "." ? "" : token;
-    words = /^\p{L}+$/u.test(word) && !DECLARATION_WORD.test(word) && !PREFIX_WORD.test(word) && !CONTROL.test(word)
-      ? words + 1 : 0;
+    // In "The return's type" the possessive completes a pair of words.
+    // In "else return'...'" neither keyword introduces prose.
+    const infixString = (word === "in" || word === "instanceof") && body.includes("'", 1);
+    const possessive: boolean = words === 1 && !infixString && /^['’]s?(?=\s|$)/u.test(body);
+    const keyword = DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
+    words = /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
     expressionStart = token === ")" || token === "}" ? statements.pop() === true :
       PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
     previous = word;
