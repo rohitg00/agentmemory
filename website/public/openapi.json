@@ -9056,9 +9056,15 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
                   "maxFiles": {},
                   "path": {
                     "type": "string"
+                  },
+                  "rebindProfile": {
+                    "type": "boolean"
                   }
                 },
                 "additionalProperties": true

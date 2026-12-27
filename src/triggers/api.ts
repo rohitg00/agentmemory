@@ -1206,14 +1206,23 @@ export function registerApiTriggers(
     config: { api_path: "/agentmemory/replay/sessions", http_method: "GET" },
   });
 
+  type ReplayImportRequest = { path?: string; maxFiles?: number; rebindProfile?: boolean; agentId?: string };
   sdk.registerFunction("api::replay::import",
     async (
-      req: HttpRequest<{ path?: string; maxFiles?: number }>,
+      req: HttpRequest<ReplayImportRequest>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const payload: { path?: string; maxFiles?: number } = {};
+      const payload: ReplayImportRequest = {};
+      if (body.agentId !== undefined) {
+        const agentId = asNonEmptyString(body.agentId);
+        if (!agentId || agentId.length > 128) {
+          return { status_code: 400, body: { error: "agentId must be a non-empty string of at most 128 characters" } };
+        }
+        // Without a configured bearer, only the daemon can supply the agent identity.
+        if (secret) payload.agentId = agentId;
+      }
       if (body.path !== undefined) {
         if (typeof body.path !== "string" || body.path.trim().length === 0) {
           return {
@@ -1222,6 +1231,15 @@ export function registerApiTriggers(
           };
         }
         payload.path = body.path.trim();
+      }
+      if (body.rebindProfile !== undefined && typeof body.rebindProfile !== "boolean") {
+        return { status_code: 400, body: { error: "rebindProfile must be a boolean" } };
+      }
+      if (body.rebindProfile === true) {
+        if (!payload.path) {
+          return { status_code: 400, body: { error: "rebindProfile requires an explicit file path" } };
+        }
+        payload.rebindProfile = true;
       }
       if (body.maxFiles !== undefined) {
         const n = body.maxFiles as number;

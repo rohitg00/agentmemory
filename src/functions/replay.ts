@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { claudeConfigDir } from "../config.js";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { claudeConfigDir, getAgentId } from "../config.js";
+import { stableStringify } from "../capture/event-id.js";
 import { allowedFileRoots, confinePath } from "./path-guard.js";
 import { scrubRecord } from "./privacy.js";
 import type { IIIClient } from "iii-sdk";
@@ -251,6 +252,50 @@ function profileForFile(file: string, roots: string[]): string | undefined {
   return root && fingerprintId("profile", root);
 }
 
+// A different file can extend a session, but it cannot rewrite a shared event
+// while establishing ownership. Unrelated event IDs prove nothing either way.
+function historyMatch(prior: Map<string, CompressedObservation>, rows: CompressedObservation[]) {
+  let matched = false;
+  for (const row of rows) {
+    const saved = prior.get(row.id);
+    if (!saved) continue;
+    if (saved.timestamp !== row.timestamp || saved.narrative !== row.narrative || saved.type !== row.type) {
+      return "conflict";
+    }
+    // Narratives are previews. Compare the full event whenever it was retained.
+    if (saved.source && !saved.source.truncated && stableStringify(saved.source) !== stableStringify(row.source)) {
+      return "conflict";
+    }
+    matched = true;
+  }
+  return matched ? "match" : "disjoint";
+}
+
+async function matchesParent(
+  file: string, sessionId: string, profileId: string, roots: string[], prior: Map<string, CompressedObservation>,
+): Promise<boolean> {
+  // Claude stores <id>.jsonl alongside <id>/subagents/*.jsonl. Derive the
+  // candidate from the canonical file, never from untrusted transcript text.
+  const agents = dirname(file);
+  const sessionDir = dirname(agents);
+  if (basename(agents) !== "subagents" || basename(sessionDir) !== sessionId) return false;
+  const parent = sessionDir + ".jsonl";
+  try {
+    if (isSensitive(parent) || !(await lstat(parent)).isFile()) return false;
+    const real = await realpath(parent);
+    if (isSensitive(real) || profileForFile(real, roots) !== profileId) return false;
+    const parsed = parseJsonlText(await readFile(real, "utf-8"));
+    if (parsed.sessionId !== sessionId) return false;
+    return historyMatch(prior, parsed.observations.map(obs => buildSyntheticCompression(scrubRecord(obs)))) === "match";
+  } catch {
+    return false;
+  }
+}
+
+const profileConflict = {
+  success: false, error: "Transcript session ID belongs to a different profile, project or agent.", conflicts: 1,
+} as const;
+
 async function findJsonlFiles(
   root: string,
   limit = 200,
@@ -351,11 +396,12 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction(
     "mem::replay::import-jsonl",
     async (
-      data: { path?: string; maxFiles?: number } = {},
+      data: { path?: string; maxFiles?: number; rebindProfile?: boolean; agentId?: string } = {},
     ): Promise<
       | {
           success: true;
           imported: number;
+          conflicts?: number;
           sessionIds: string[];
           observations: number;
           discovered: number;
@@ -366,8 +412,10 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           sourceTruncated: number;
           sourceOmitted: number;
         }
-      | { success: false; error: string; imported?: number; sessionIds?: string[]; observations?: number }
+      | { success: false; error: string; imported?: number; conflicts?: number; sessionIds?: string[]; observations?: number }
     > => {
+      const rebind = data.rebindProfile === true;
+      const requestAgentId = typeof data.agentId === "string" ? data.agentId.trim().slice(0, 128) || undefined : undefined;
       const defaultRoot = resolve(claudeConfigDir(), "projects");
       const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
       const rawPath = data.path || defaultRoot;
@@ -405,6 +453,10 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         stat = await lstat(abs);
       } catch {
         return { success: false, error: "path not found" };
+      }
+
+      if (rebind && (!data.path || !stat.isFile() || !abs.endsWith(".jsonl"))) {
+        return { success: false, error: "Rebinding requires one explicit .jsonl file in a Claude profile." };
       }
 
       // Valid integer requests are clamped to MAX_FILES_UPPER_BOUND so
@@ -448,8 +500,10 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         };
       }
 
-      const sessionIds: string[] = [];
+      const sessionIds = new Set<string>();
+      let imported = 0;
       let observationCount = 0;
+      let conflicts = 0;
       let sourceTruncated = 0;
       let sourceOmitted = 0;
 
@@ -457,10 +511,10 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         if (isSensitive(file)) continue;
         if (await isSymlink(file)) continue;
         let text: string;
-        let replayProfileId: string | undefined;
+        let canonicalFile: string;
         try {
-          if (projectRoots.length) replayProfileId = profileForFile(await realpath(file), projectRoots);
-          text = await readFile(file, "utf-8");
+          canonicalFile = projectRoots.length ? await realpath(file) : file;
+          text = await readFile(canonicalFile, "utf-8");
         } catch (err) {
           logger.warn("replay: failed to read jsonl", {
             file,
@@ -469,6 +523,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           continue;
         }
 
+        const replayProfileId = profileForFile(canonicalFile, projectRoots);
         const parsed = parseJsonlText(text, fingerprintId("sess", file));
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
@@ -480,29 +535,36 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         });
         const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
           const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
-          const conflict = { success: false, error: "Transcript session ID belongs to a different profile, project or agent." } as const;
           if (existing) {
-            if (existing.id && existing.id !== parsed.sessionId) return conflict;
-            if (sessionOwnerConflict(existing, parsed.project, undefined)) return conflict;
-            if (existing.replayProfileId && existing.replayProfileId !== replayProfileId) return conflict;
-            if (replayProfileId && existing.cwd !== parsed.cwd && existing.firstCwd !== parsed.cwd &&
-                (parsed.project === "unknown" || existing.project !== parsed.project)) return conflict;
+            const sameCwd = parsed.project !== "unknown" && (existing.cwd === parsed.cwd || existing.firstCwd === parsed.cwd);
+            const project = sameCwd ? existing.project : parsed.project;
+            if (existing.id && existing.id !== parsed.sessionId) return profileConflict;
+            if (sessionOwnerConflict(existing, project, requestAgentId)) return profileConflict;
+            if (replayProfileId && existing.project !== project) return profileConflict;
+            if (existing.replayProfileId && existing.replayProfileId !== replayProfileId && !rebind) return profileConflict;
           }
+          if (rebind && (!existing || !replayProfileId)) return profileConflict;
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
           // A native resume can drop the import tag on sessions created before profile binding.
-          if (replayProfileId && !existing?.replayProfileId) {
-            const imported = existingRows.filter(({ origin }) =>
+          if (replayProfileId && (rebind || !existing?.replayProfileId)) {
+            const replayRows = existingRows.filter(({ origin }) =>
               origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT),
             );
-            if (imported.length || existing?.tags?.includes("jsonl-import")) {
-              const prior = new Map((imported.length ? imported : existingRows).map(row => [row.id, row]));
-              const sharedEvent = incoming.some(row => {
-                const saved = prior.get(row.id);
-                return saved && saved.timestamp === row.timestamp && saved.narrative === row.narrative;
-              });
-              if (!sharedEvent) return conflict;
+            if (rebind || replayRows.length || existing?.tags?.includes("jsonl-import")) {
+              const prior = new Map((replayRows.length ? replayRows : existingRows).map(row => [row.id, row]));
+              const match = historyMatch(prior, incoming);
+              if (match === "conflict") return profileConflict;
+              if (match === "disjoint" && (rebind ||
+                  !await matchesParent(canonicalFile, parsed.sessionId, replayProfileId, projectRoots, prior))) {
+                return profileConflict;
+              }
+            } else if (existing && parsed.project === "unknown") {
+              // The parser falls back to process.cwd() when a transcript has no directory.
+              return profileConflict;
             }
           }
+          const agentId = existing ? existing.agentId : requestAgentId ?? getAgentId();
+          if (agentId) for (const row of incoming) row.agentId = agentId;
           const planned = budgetImportedObservationSources(incoming, existingRows);
           if (!planned.success) return planned;
           const sessionRow: Session = existing ? { ...existing } : {
@@ -514,6 +576,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             status: "completed",
             observationCount: 0,
             tags: ["jsonl-import"],
+            ...(agentId ? { agentId } : {}),
           };
           sessionRow.id ||= parsed.sessionId;
           if (replayProfileId) sessionRow.replayProfileId = replayProfileId;
@@ -535,7 +598,13 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           }
           return { ...planned, sessionRow, added };
         });
-        if (!committed.success) return { ...committed, imported: sessionIds.length, sessionIds, observations: observationCount };
+        if (!committed.success) {
+          if (stat.isDirectory() && "conflicts" in committed) {
+            conflicts++;
+            continue;
+          }
+          return { ...committed, imported, sessionIds: [...sessionIds], observations: observationCount };
+        }
         const { sessionRow, observations: compressed } = committed;
         // Prompts that say too little leave a session without a title. It is then named after the files it edited.
         await nameSession(kv, parsed.sessionId);
@@ -557,7 +626,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           });
         }
         observationCount += committed.added;
-        sessionIds.push(parsed.sessionId);
+        imported++;
+        sessionIds.add(parsed.sessionId);
 
         await deriveCrystalAndLessons(
           kv,
@@ -568,17 +638,12 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         );
       }
 
-      await safeAudit(kv, "import", "mem::replay::import-jsonl", sessionIds, {
-        source: "jsonl",
-        path: abs,
-        files: files.length,
-        observations: observationCount,
-      });
-
-      return {
-        success: true,
-        imported: files.length,
-        sessionIds,
+      if (rebind && !imported) {
+        return { success: false, error: "Could not verify the moved transcript against saved events." };
+      }
+      const counts = {
+        imported,
+        sessionIds: [...sessionIds],
         observations: observationCount,
         discovered,
         truncated,
@@ -587,7 +652,18 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         maxFilesUpperBound: MAX_FILES_UPPER_BOUND,
         sourceTruncated,
         sourceOmitted,
+        ...(conflicts ? { conflicts } : {}),
       };
+      if (conflicts && !imported) return { ...profileConflict, ...counts };
+      await safeAudit(kv, "import", "mem::replay::import-jsonl", counts.sessionIds, {
+        source: "jsonl",
+        path: abs,
+        files: imported,
+        ...(conflicts ? { conflicts } : {}),
+        ...(rebind ? { rebindProfile: true } : {}),
+        observations: observationCount,
+      });
+      return { success: true, ...counts };
     },
   );
 }

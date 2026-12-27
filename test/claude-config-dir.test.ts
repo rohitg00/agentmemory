@@ -135,16 +135,18 @@ describe("mem::replay::import-jsonl with CLAUDE_CONFIG_DIR", () => {
 describe("CLI with CLAUDE_CONFIG_DIR", () => {
   let server: Server;
   let imports: unknown[];
+  let result: Record<string, unknown>;
 
   beforeEach(async () => {
     imports = [];
+    result = { success: true, imported: 0, discovered: 1001, truncated: true, maxFilesUpperBound: 1000 };
     server = createServer((req, res) => {
       let body = "";
       req.on("data", (chunk) => { body += chunk; });
       req.on("end", () => {
         if (req.url === "/agentmemory/replay/import-jsonl") imports.push(JSON.parse(body));
         res.setHeader("content-type", "application/json");
-        res.end(JSON.stringify({ success: true, imported: 0, discovered: 1001, truncated: true, maxFilesUpperBound: 1000 }));
+        res.end(JSON.stringify(req.url === "/agentmemory/livez" ? { ok: true } : result));
       });
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -152,8 +154,8 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
 
   afterEach(() => new Promise<void>((done) => { server.close(() => done()); }));
 
-  function runCli(args: string[], configDir?: string): Promise<string> {
-    return new Promise((done, reject) => {
+  async function runCli(args: string[], env: NodeJS.ProcessEnv = {}, expectedCode = 0): Promise<string> {
+    const { code, output } = await new Promise<{ code: number | null; output: string }>((done, reject) => {
       const child = spawn(process.execPath, [resolve("dist/cli.mjs"), ...args], {
         cwd: base,
         env: {
@@ -164,7 +166,7 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
           III_REST_PORT: String((server.address() as AddressInfo).port),
           NO_COLOR: "1",
           CI: "1",
-          ...(configDir && { CLAUDE_CONFIG_DIR: configDir }),
+          ...env,
         },
         timeout: 30000,
       });
@@ -172,12 +174,14 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
       child.stdout.on("data", (data) => { output += data; });
       child.stderr.on("data", (data) => { output += data; });
       child.on("error", reject);
-      child.on("close", () => done(output));
+      child.on("close", (code) => done({ code, output }));
     });
+    expect(code, output).toBe(expectedCode);
+    return output;
   }
 
   it("asks the daemon to import the relocated projects directory and names it in the output", async () => {
-    const output = await runCli(["import-jsonl"], custom);
+    const output = await runCli(["import-jsonl"], { CLAUDE_CONFIG_DIR: custom });
     expect(imports, output).toEqual([{ path: join(custom, "projects") }]);
     expect(output).toContain(`Importing JSONL from ${join(custom, "projects")}`);
     expect(output).not.toContain("~/.claude/projects");
@@ -194,10 +198,58 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
   it("uses the explicit path for both the import and batching advice on a selected instance", async () => {
     const path = join(home, ".claude", "projects");
     const port = String((server.address() as AddressInfo).port);
-    const output = await runCli(["import-jsonl", "--instance", "1", "--port", port, path], custom);
+    const output = await runCli(["import-jsonl", "--instance", "1", "--port", port, path], { CLAUDE_CONFIG_DIR: custom });
     expect(imports, output).toEqual([{ path }]);
     expect(output).toContain(`Importing JSONL from ${path}`);
     expect(output).toContain(`under ${path}`);
     expect(output).not.toContain(join(custom, "projects"));
+  }, 30000);
+
+  it("forwards the native hook identity without overriding the daemon's profile", async () => {
+    await runCli(["import-jsonl"], { AGENT_ID: "fallback", CLAUDE_PLUGIN_OPTION_AGENT_ID: " agent-a " });
+    expect(imports).toEqual([{ agentId: "agent-a" }]);
+  }, 30000);
+
+  it("requests a profile change only for the named transcript", async () => {
+    const path = join(custom, "projects", "-work-app", "moved.jsonl");
+    result = { success: true, imported: 1, observations: 2, sessionIds: ["moved"] };
+    await runCli(["import-jsonl", "--rebind-profile", path]);
+    expect(imports).toEqual([{ path, rebindProfile: true }]);
+  }, 30000);
+
+  it.each([[], ["projects"], ["a.jsonl", "b.jsonl"]])(
+    "rejects a profile change without exactly one explicit transcript (case %#)",
+    async (...paths) => {
+      const output = await runCli(["import-jsonl", "--rebind-profile", ...paths], { CLAUDE_CONFIG_DIR: custom }, 1);
+      expect(output).toContain("--rebind-profile requires one explicit .jsonl file");
+      expect(imports).toEqual([]);
+    },
+    30000,
+  );
+
+  it("reports partial imports and fails automation without counting conflicts as scan skips", async () => {
+    result = {
+      success: true, imported: 1, observations: 3, sessionIds: ["saved"], conflicts: 2,
+      discovered: 7, maxFiles: 4, truncated: true,
+    };
+    const output = await runCli(["import-jsonl", "--max-files=4"], {}, 1);
+    expect(imports).toEqual([{ maxFiles: 4 }]);
+    expect(output).toContain("imported 1 file(s), 3 observation(s)");
+    expect(output).toContain("Skipped 2 file(s) due to session conflicts");
+    expect(output).toContain("--rebind-profile");
+    expect(output).toContain("3 of 7 discovered file(s) were skipped by the cap");
+  }, 30000);
+
+  it("reports all-conflict results without suggesting expired logs or an exhausted file limit", async () => {
+    result = {
+      success: false, error: "Session belongs to another profile.", imported: 0, observations: 0,
+      conflicts: 1, discovered: 1, truncated: true, traversalCapped: true,
+    };
+    const output = await runCli(["import-jsonl"], {}, 1);
+    expect(output).toContain("imported 0 file(s), 0 observation(s)");
+    expect(output).toContain("Skipped 1 file(s) due to session conflicts");
+    expect(output).toContain("Session belongs to another profile.");
+    expect(output).toContain("Traversal stopped at the safety cap");
+    expect(output).not.toMatch(/cleanupPeriodDays|scan cap|exceeds the server's --max-files limit/);
   }, 30000);
 });

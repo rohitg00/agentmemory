@@ -141,6 +141,69 @@ describe("REST request validation", () => {
     return sdk._fns.get("middleware::api-auth")!({ request });
   }
 
+  async function replayImport(body: Record<string, unknown>, authorization: string | null = BEARER) {
+    return sdk._fns.get("api::replay::import")!({
+      method: "POST",
+      headers: { ...(authorization ? { authorization } : {}), "content-type": "application/json" },
+      body,
+    });
+  }
+
+  function mockImporter() {
+    const importer = vi.fn(async (_payload: unknown) => ({ success: true }));
+    sdk.registerFunction("mem::replay::import-jsonl", importer);
+    return importer;
+  }
+
+  it.each([
+    { path: "session.jsonl", rebindProfile: "true" },
+    { path: "session.jsonl", rebindProfile: 1 },
+    { path: "session.jsonl", rebindProfile: null },
+    { rebindProfile: true },
+    { path: "  ", rebindProfile: true },
+    { agentId: " " },
+    { agentId: "a".repeat(129) },
+    { agentId: 7 },
+    { agentId: null },
+  ])("rejects invalid replay options before dispatch for %j", async body => {
+    const importer = mockImporter();
+    expect(await replayImport(body)).toMatchObject({ status_code: 400 });
+    expect(importer).not.toHaveBeenCalled();
+  });
+
+  it("forwards an authenticated replay agent and explicit rebinding while ignoring project and profile overrides", async () => {
+    const importer = mockImporter();
+    const response = await replayImport({
+      path: " session.jsonl ", maxFiles: 1, rebindProfile: true,
+      agentId: " hook-agent ", project: "foreign", replayProfileId: "foreign",
+    });
+    expect(response).toEqual({ status_code: 202, body: { success: true } });
+    expect(importer).toHaveBeenCalledWith({ path: "session.jsonl", maxFiles: 1, rebindProfile: true, agentId: "hook-agent" });
+  });
+
+  it("requires the configured bearer before dispatching replay", async () => {
+    const importer = mockImporter();
+    expect(await replayImport({ agentId: "hook-agent" }, null)).toMatchObject({ status_code: 401 });
+    expect(await replayImport({ agentId: "hook-agent" }, "Bearer invalid")).toMatchObject({ status_code: 401 });
+    expect(importer).not.toHaveBeenCalled();
+  });
+
+  it("leaves agent identity to the daemon when it has no configured bearer", async () => {
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const importer = mockImporter();
+    const body = { path: "session.jsonl", agentId: "hook-agent" };
+    expect(await replayImport(body, null)).toMatchObject({ status_code: 202 });
+    expect(await replayImport(body)).toMatchObject({ status_code: 202 });
+    expect(importer.mock.calls).toEqual([[{ path: "session.jsonl" }], [{ path: "session.jsonl" }]]);
+  });
+
+  it("keeps ordinary replay imports unchanged when rebinding is absent or false", async () => {
+    const importer = mockImporter();
+    expect(await replayImport({ rebindProfile: false })).toMatchObject({ status_code: 202 });
+    expect(await replayImport({ path: "sessions" })).toMatchObject({ status_code: 202 });
+    expect(importer.mock.calls).toEqual([[{}], [{ path: "sessions" }]]);
+  });
+
   it("middleware rejects a disallowed origin even with a valid bearer", async () => {
     const out = await middleware({
       method: "POST",

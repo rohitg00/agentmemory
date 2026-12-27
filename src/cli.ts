@@ -93,6 +93,7 @@ import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences
 import { runOnboarding, shouldSkipInteractiveOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
 import { customClaudeConfigDir, envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { hookAgentId } from "./hooks/_endpoint.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
@@ -269,6 +270,9 @@ Commands:
   import-jsonl [p]   Import Claude Code JSONL transcripts from the given path.
                      Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
                      otherwise use the daemon's Claude Code projects directory.
+                     --rebind-profile lets one explicitly named .jsonl file move
+                     between profiles if its saved events match.
+                     Session conflicts skip affected files and exit with status 1.
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
 
@@ -3519,10 +3523,19 @@ async function runImportJsonl(): Promise<void> {
   // 3114 into pathArg).
   const VALUE_FLAGS = new Set(["--port", "--instance", "--tools", "--data-dir"]);
   let maxFiles: number | undefined;
+  let rebindProfile = false;
   const tail = args.slice(1);
   const positional: string[] = [];
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]!;
+    if (a === "--rebind-profile") {
+      rebindProfile = true;
+      continue;
+    }
+    if (a.startsWith("--rebind-profile=")) {
+      p.log.error("--rebind-profile takes no value. Pass the .jsonl file as a separate argument.");
+      process.exit(1);
+    }
     if (a === "--max-files" || a.startsWith("--max-files=")) {
       const raw = a === "--max-files" ? tail[++i] : a.slice("--max-files=".length);
       const limit = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
@@ -3541,6 +3554,10 @@ async function runImportJsonl(): Promise<void> {
     positional.push(a);
   }
   const pathArg = positional[0];
+  if (rebindProfile && (positional.length !== 1 || !pathArg?.endsWith(".jsonl"))) {
+    p.log.error("--rebind-profile requires one explicit .jsonl file path.");
+    process.exit(1);
+  }
   const customConfigDir = customClaudeConfigDir();
   const customProjectsDir = customConfigDir && resolve(customConfigDir, "projects");
   const source = pathArg || customProjectsDir || "the daemon's Claude Code projects directory";
@@ -3576,6 +3593,9 @@ async function runImportJsonl(): Promise<void> {
   if (pathArg) body["path"] = resolve(pathArg.startsWith("~") ? join(homedir(), pathArg.slice(1)) : pathArg);
   else if (customProjectsDir) body["path"] = customProjectsDir;
   if (maxFiles !== undefined) body["maxFiles"] = maxFiles;
+  if (rebindProfile) body["rebindProfile"] = true;
+  const agentId = hookAgentId();
+  if (agentId) body["agentId"] = agentId;
 
   const headers: Record<string, string> = { "content-type": "application/json", ...bearerHeaders(base) };
 
@@ -3596,6 +3616,7 @@ async function runImportJsonl(): Promise<void> {
       success?: boolean;
       error?: string;
       imported?: number;
+      conflicts?: number;
       sessionIds?: string[];
       observations?: number;
       discovered?: number;
@@ -3615,7 +3636,9 @@ async function runImportJsonl(): Promise<void> {
         process.exit(1);
       }
     }
-    if (!res.ok || json.success !== true) {
+    const conflicts = json.conflicts ?? 0;
+    const allConflicted = json.success === false && conflicts > 0;
+    if ((!res.ok || json.success !== true) && !allConflicted) {
       spinner.stop("failed");
       const detail =
         json.error ||
@@ -3640,7 +3663,13 @@ async function runImportJsonl(): Promise<void> {
     spinner.stop(
       `imported ${json.imported ?? 0} file(s), ${json.observations ?? 0} observation(s) across ${json.sessionIds?.length || 0} session(s)`,
     );
-    if(!json.imported || json.imported === 0) {
+    if (conflicts > 0) {
+      p.log.error(`Skipped ${conflicts} file(s) due to session conflicts.${json.error ? ` ${json.error}` : ""}`);
+      p.log.info(rebindProfile
+        ? "Check that this transcript has the same saved events, project and agent as the original session."
+        : "Check the source profile, project and agent. Only for a moved transcript with matching history, run import-jsonl <file.jsonl> --rebind-profile.");
+      process.exitCode = 1;
+    } else if (!json.imported) {
       p.log.warn('\n Warning: No valid JSONL session logs were imported.');
       p.log.info(`Note: Claude Code's default 'cleanupPeriodDays' setting auto-purges logs older than 30 days.`);
       p.log.info(`If your historical logs were cleaned up by Claude, use the recommended live auto-capture hooks instead:`);
@@ -3650,19 +3679,18 @@ async function runImportJsonl(): Promise<void> {
       const cap = json.maxFiles ?? 200;
       const upper = json.maxFilesUpperBound ?? 1000;
       const discovered = json.discovered ?? 0;
-      const skipped = discovered - (json.imported ?? 0);
-      const discoveredLabel = json.traversalCapped
-        ? `${discovered}+ (traversal halted at safety cap)`
-        : String(discovered);
-      const baseMsg = `Hit the ${cap}-file scan cap; ${skipped} of ${discoveredLabel} discovered file(s) were skipped.`;
+      const skipped = Math.max(0, discovered - cap);
+      const baseMsg = skipped
+        ? `Hit the ${cap}-file scan cap. ${skipped} of ${discovered} discovered file(s) were skipped by the cap.`
+        : `Discovered ${discovered} file(s).`;
       // If we already saw more than the server's hard cap (or the
       // walker stopped early), bumping --max-files won't help on its
       // own — recommend batching by subdirectory.
       if (discovered > upper || json.traversalCapped) {
-        p.log.warn(
-          `${baseMsg} Tree exceeds the server's --max-files limit of ${upper}; ` +
-            `batch by subdirectory (run import-jsonl once per project under ${source}).`,
-        );
+        const reason = json.traversalCapped
+          ? "Traversal stopped at the safety cap. More files may remain."
+          : `Tree exceeds the server's --max-files limit of ${upper}.`;
+        p.log.warn(`${baseMsg} ${reason} Batch by subdirectory (run import-jsonl once per project under ${source}).`);
       } else {
         const suggested = Math.min(
           Math.max((discovered || cap) + 100, cap * 2),

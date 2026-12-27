@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -50,12 +50,14 @@ function setup() {
   registerApiTriggers(sdk as never, kv as never);
   registerReplayFunctions(sdk as never, kv as never);
   registerSessionFinalizeFunction(sdk as never, kv as never);
-  const replay = (path?: string) => sdk.trigger("mem::replay::import-jsonl", { path });
+  const send = (payload: { path?: string; maxFiles?: number; rebindProfile?: boolean; agentId?: string }) =>
+    sdk.trigger("mem::replay::import-jsonl", payload);
+  const replay = (path?: string) => send({ path });
   const session = () => kv.get<Session>(KV.sessions, sessionId);
   const start = (project = "app", dir = cwd) =>
     sdk.trigger("api::session::start", { body: { sessionId, project, cwd: dir } });
   const end = (final: boolean) => sdk.trigger("api::session::end", { body: { sessionId, final } });
-  return { kv, sdk, replay, session, start, end, stopped };
+  return { kv, sdk, send, replay, session, start, end, stopped };
 }
 
 it.each(["explicit", "idle"])("leaves a live session for %s finalization after replay", async mode => {
@@ -139,4 +141,111 @@ it("rejects a different live project or isolated agent before writing anything",
   const isolated = structuredClone(kv.store);
   expect(await replay()).toMatchObject({ success: false });
   expect(kv.store).toEqual(isolated);
+});
+
+it("requires an explicit file and consistent history to rebind a moved profile", async () => {
+  const { kv, send, replay, session } = setup();
+  const second = "same prefix ".repeat(60);
+  const original = transcript(".claude", ["one", second + "a"]);
+  await replay(original);
+  const before = structuredClone(kv.store);
+  const moved = transcript("custom", ["one", "altered", "three"]);
+  expect(await send({ rebindProfile: true })).toMatchObject({ success: false });
+  expect(await send({ path: join(home, "custom", "projects"), rebindProfile: true })).toMatchObject({ success: false });
+  expect(await send({ path: moved, rebindProfile: true })).toMatchObject({ success: false });
+  transcript("custom", ["one", second + "b", "three"]);
+  expect(await send({ path: moved, rebindProfile: true })).toMatchObject({ success: false });
+  transcript("custom", ["one", second + "a", "three"]);
+  expect(await replay(moved)).toMatchObject({ success: false });
+  expect(kv.store).toEqual(before);
+  expect(await send({ path: moved, rebindProfile: true })).toMatchObject({ success: true, observations: 1 });
+  expect(await replay(original)).toMatchObject({ success: false });
+  expect(await replay(transcript("custom", ["one", second + "a", "three", "four"]))).toMatchObject({ success: true, observations: 1 });
+  expect((await session())?.observationCount).toBe(4);
+});
+
+async function legacyParent() {
+  const tools = setup();
+  const parent = transcript("custom", ["original"], sessionId);
+  await tools.replay(parent);
+  const legacy = { ...(await tools.session())! };
+  delete legacy.replayProfileId;
+  await tools.kv.set(KV.sessions, sessionId, legacy);
+  const dir = join(home, "custom", "projects", "work-app", sessionId, "subagents");
+  mkdirSync(dir, { recursive: true });
+  const child = join(dir, "agent-one.jsonl");
+  renameSync(transcript("custom", ["new task"], "other"), child);
+  return { ...tools, parent, child };
+}
+
+it.each(["file", "directory"])("verifies an upgraded subagent via its parent on %s import", async mode => {
+  const { replay, session, child } = await legacyParent();
+  expect(await replay(mode === "file" ? child : undefined)).toMatchObject({
+    success: true, observations: 1, imported: mode === "file" ? 1 : 2, sessionIds: [sessionId],
+  });
+  expect((await session())?.replayProfileId).toBeTruthy();
+  expect((await session())?.observationCount).toBe(2);
+});
+
+it.skipIf(process.platform === "win32")("does not trust a mismatched or linked parent for a new subagent", async () => {
+  const { kv, replay, parent, child } = await legacyParent();
+  const before = structuredClone(kv.store);
+  const outside = transcript(".claude", ["original"], sessionId);
+  transcript("custom", ["different"], sessionId);
+  expect(await replay(child)).toMatchObject({ success: false });
+  rmSync(parent);
+  symlinkSync(outside, parent, "file");
+  expect(await replay(child)).toMatchObject({ success: false });
+  expect(kv.store).toEqual(before);
+});
+
+it("keeps the isolated hook owner and alias for an authenticated import from its directory", async () => {
+  vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+  vi.stubEnv("AGENT_ID", "daemon");
+  const { kv, sdk, send, session } = setup();
+  const path = transcript("custom", ["alias"]);
+  await sdk.trigger("api::session::start", { body: { sessionId, project: "billing", cwd, agentId: "hook" } });
+  expect(await send({ path })).toMatchObject({ success: false });
+  expect(await send({ path, agentId: "unrelated" })).toMatchObject({ success: false });
+  expect(await send({ path, agentId: "hook" })).toMatchObject({ success: true, observations: 1 });
+  expect(await session()).toMatchObject({ agentId: "hook", project: "billing", status: "active" });
+  expect(await kv.list(KV.observations(sessionId))).toMatchObject([{ agentId: "hook" }]);
+  expect(await kv.list(KV.crystals)).toMatchObject([{ project: "billing" }]);
+});
+
+it("skips a conflicting file and still commits and reports both valid neighbors", async () => {
+  const { kv, replay, session } = setup();
+  await replay(transcript(".claude", ["existing"]));
+  const before = await session();
+  transcript("custom", ["conflict"], "b");
+  for (const id of ["a", "c"]) {
+    const file = transcript("custom", [], id);
+    writeFileSync(file, JSON.stringify({ type: "user", sessionId: id, cwd, uuid: id, message: { role: "user", content: id } }));
+  }
+  for (const observations of [2, 0]) {
+    expect(await replay()).toMatchObject({ success: true, imported: 2, observations, conflicts: 1, discovered: 3 });
+    expect(await session()).toEqual(before);
+    expect(await kv.list(KV.observations(sessionId))).toHaveLength(1);
+    for (const id of ["a", "c"]) expect(await kv.list(KV.observations(id))).toHaveLength(1);
+  }
+});
+
+it("keeps scans resumable when the first batch is entirely conflicted", async () => {
+  const { send, replay } = setup();
+  await replay(transcript(".claude", ["stored"]));
+  transcript("custom", ["collision"], "a");
+  transcript("custom", ["collision"], "b");
+  expect(await send({ maxFiles: 1 })).toMatchObject({
+    success: false, imported: 0, conflicts: 1, maxFiles: 1, discovered: 2, truncated: true,
+  });
+});
+
+it("can retry a bound transcript without cwd but cannot claim a native session via a fallback directory", async () => {
+  const { start, replay } = setup();
+  const file = transcript("custom", []);
+  writeFileSync(file, JSON.stringify({ sessionId, type: "user", uuid: "first", message: { role: "user", content: "first" } }));
+  expect(await replay(file)).toMatchObject({ success: true, observations: 1 });
+  expect(await replay(file)).toMatchObject({ success: true, observations: 0 });
+  await start("billing", process.cwd());
+  expect(await replay(file)).toMatchObject({ success: false });
 });

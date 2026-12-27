@@ -217,6 +217,9 @@ Commands:
   import-jsonl [p]   Import Claude Code JSONL transcripts from the given path.
                      Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
                      otherwise use the daemon's Claude Code projects directory.
+                     --rebind-profile lets one explicitly named .jsonl file move
+                     between profiles if its saved events match.
+                     Session conflicts skip affected files and exit with status 1.
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
 
