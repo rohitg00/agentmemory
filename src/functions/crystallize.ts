@@ -1,6 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { supersededAt } from "../state/memory-utils.js";
 import { KV, generateId } from "../state/schema.js";
 import type { Action, ActionEdge, Crystal, MemoryProvider } from "../types.js";
 import { scrubRecord } from "./privacy.js";
@@ -99,6 +100,7 @@ export function registerCrystallizeFunction(
             await kv.set(KV.actions, id, {
               ...latest,
               crystallizedInto: crystal.id,
+              updatedAt: supersededAt(latest.updatedAt, new Date().toISOString()),
             });
           });
         }
