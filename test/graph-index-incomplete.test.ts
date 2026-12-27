@@ -96,6 +96,40 @@ describe("incomplete index records", () => {
     expect(store.get(KV.graphNodes)!.has("a")).toBe(true);
   });
 
+  it.each([1, 2])("fails closed when snapshot read %i fails, even with an empty inventory", async failedRead => {
+    const { inspect, calls, intercept } = await setup();
+    let reads = 0;
+    calls.length = 0;
+    intercept(async (_, payload) => {
+      if (payload.scope === KV.graphSnapshot && ++reads === failedRead) throw new Error("private backend message");
+    });
+    const response = await inspect({ limit: 1 });
+    expect(response).toMatchObject({ success: false, code: "storage-unavailable" });
+    expect(response.error).not.toMatch(/smaller|private/i);
+    expect(response).not.toHaveProperty("records");
+    expect(response).not.toHaveProperty("nextCursor");
+    expect(calls.every(call => call.id === "state::get")).toBe(true);
+  });
+
+  it("reports an exhausted page budget separately and allows a smaller page", async () => {
+    const { kv, inspect, store } = await setup();
+    const padding = "x".repeat(4 * 1024 * 1024);
+    for (const id of ["a", "b"]) {
+      const value = { ...node(id), name: "private".repeat(100) };
+      await kv.set(KV.graphNodes, id, value);
+      store.get(KV.graphNodes)!.set(id, { ...value, padding });
+    }
+    const response = await inspect({ limit: 2 });
+    expect(response).toMatchObject({ success: false, code: "read-budget-exceeded", error: expect.stringContaining("smaller limit") });
+    expect(response).not.toHaveProperty("records");
+    expect(response).not.toHaveProperty("nextCursor");
+    const first = await inspect({ limit: 1 });
+    expect(first).toMatchObject({ success: true, scanned: 1, nextCursor: expect.any(String) });
+    const id = first.records[0].id;
+    store.get(KV.graphNodes)!.set(id, { ...node(id), padding: padding.repeat(2) });
+    expect(await inspect({ limit: 1 })).toMatchObject({ code: "read-budget-exceeded", error: expect.stringContaining("minimum page size") });
+  });
+
   it.each(["generation", "revision", "storage"] as const)("discards a partial page on %s change or failure", async cause => {
     const { kv, inspect, store, intercept } = await setup();
     await kv.set(KV.graphNodes, "a", { ...node("a"), name: "private".repeat(100) });

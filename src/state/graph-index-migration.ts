@@ -15,6 +15,7 @@ import {
   GRAPH_INDEX_MAX_ID_BYTES,
   GraphIndexError,
   type GraphIndexBuild,
+  type GraphIndexReader,
   createGraphIndexReader,
   finishGraphIndexBuild,
   getGraphIndexStatus,
@@ -472,13 +473,17 @@ async function inspectIncomplete(kv: StateKV, data: { limit?: number; cursor?: s
     ? /^(nodes|edges|history):([a-z0-9-]+):([\w-]{1,128}\.\d{1,16})(\.[\w-]{22}\.(?:@[0-9]{1,2}|[\w-]{22}))?$/.exec(cursor) : null;
   if (cursor !== undefined && !position) return invalid;
 
-  try {
-    return await withoutGraphRecovery(async () => {
+  const overBudget = { success: false, code: "read-budget-exceeded", error: limit === 1
+    ? "Graph diagnostic read budget exceeded at the minimum page size. Check the original export."
+    : "Graph diagnostic read budget exceeded. Retry with a smaller limit." };
+  return withoutGraphRecovery(async () => {
+    let reader: GraphIndexReader | null = null;
+    try {
       const state = await pinGraphState(kv);
       const status = await getGraphIndexMigrationStatus(state);
       if (status.state === "unavailable") throw new GraphIndexError("Status unavailable");
       if (!status.ready || status.schema !== CURRENT_SCHEMA) return changed;
-      const reader = await createGraphIndexReader(state, { maxBytes: 8 * 1024 * 1024 });
+      reader = await createGraphIndexReader(state, { maxBytes: 8 * 1024 * 1024 });
       const pending = async () => (await state.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.pendingMutation;
       if (!reader || reader.status.buildId !== status.buildId || await pending()) return changed;
       const { buildId, revision, incompleteRecords } = reader.status;
@@ -498,7 +503,7 @@ async function inspectIncomplete(kv: StateKV, data: { limit?: number; cursor?: s
         if (scanned === limit) { nextCursor = prefix + stamp; break; }
         const kind = KINDS[phase];
         const page = await reader.posting(phase === "history" ? "historyEdges" : phase, "", { cursor: from, limit: limit - scanned });
-        const reasons = await Promise.all(page.ids.map(id => reader.incompleteReasons(kind, id)));
+        const reasons = await Promise.all(page.ids.map(reader.incompleteReasons.bind(reader, kind)));
         page.ids.forEach((id, i) => {
           if (reasons[i].length) records.push({ kind, id, reasons: reasons[i] });
         });
@@ -506,14 +511,16 @@ async function inspectIncomplete(kv: StateKV, data: { limit?: number; cursor?: s
         if (page.cursor) { nextCursor = prefix + page.cursor; break; }
         from = undefined;
       }
-      if (reader.exhausted) throw new GraphIndexError("Diagnostic read budget exceeded");
-      if (await pending() || !await reader.finish()) return changed;
+      if (reader.exhausted) return overBudget;
+      if (await pending()) return changed;
+      if (!await reader.finish()) return reader.exhausted ? overBudget : changed;
       return { success: true, buildId, revision, incompleteRecords, scanned, records, nextCursor };
-    });
-  } catch (error) {
-    if (error instanceof GraphIndexError && error.message === "Invalid or expired graph posting cursor") return changed;
-    return { success: false, code: "storage-unavailable", error: "Graph diagnostic unavailable. Check the store or retry with a smaller limit." };
-  }
+    } catch (error) {
+      if (reader?.exhausted) return overBudget;
+      if (error instanceof GraphIndexError && error.message === "Invalid or expired graph posting cursor") return changed;
+      return { success: false, code: "storage-unavailable", error: "Graph diagnostic unavailable. Check the graph state store." };
+    }
+  });
 }
 
 export function registerGraphIndexMigrationFunctions(sdk: IIIClient, kv: StateKV): GraphIndexMigrationController {

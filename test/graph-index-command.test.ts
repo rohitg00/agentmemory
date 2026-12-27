@@ -52,6 +52,31 @@ describe("graph-index CLI", () => {
     expect(log).toHaveBeenLastCalledWith("Next page: agentmemory graph-index incomplete " + expected + " --limit 3 --cursor edges:legacy:b.1");
   });
 
+  it.each([
+    ["--data-dir", "private dir $(unsafe)", "incomplete"],
+    ["incomplete", "--cursor", "nodes:legacy:b.1", "--data-dir=private dir $(unsafe)"],
+  ].map(args => ({ args })))("keeps credential context without printing a path or a misleading command ($args)", async ({ args }) => {
+    const data = { scanned: 1, records: [], incompleteRecords: 1, nextCursor: "edges:legacy:b.1" };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(data))));
+    const log = vi.fn();
+    expect(await runGraphIndexCommand({ base: "http://localhost", args, log })).toBe(0);
+    expect(log.mock.calls.at(-1)?.[0]).toMatch(/same --data-dir.*--cursor edges:legacy:b\.1$/);
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/private dir|unsafe|agentmemory graph-index/);
+  });
+
+  it.each([
+    { action: [], path: "", method: "GET" },
+    { action: ["status"], path: "", method: "GET" },
+    { action: ["migrate", "--allow-legacy-scan"], path: "/migrate", method: "POST" },
+    { action: ["resume"], path: "/resume", method: "POST" },
+  ])("uses the already selected daemon for maintenance with repeated wrapper flags ($action)", async ({ action, path, method }) => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ state: "ready" })));
+    vi.stubGlobal("fetch", fetch);
+    const args = ["--port", "3111", "--instance=2", ...action, "--port=4111", "--instance", "1"];
+    expect(await runGraphIndexCommand({ base: "http://localhost:4111", args, log: vi.fn() })).toBe(0);
+    expect(fetch).toHaveBeenCalledWith("http://localhost:4111/agentmemory/graph/index" + path, expect.objectContaining({ method }));
+  });
+
   it("flushes an entire JSON page to a pipe before exiting", async () => {
     const home = mkdtempSync(join(tmpdir(), "graph-index-pipe-"));
     const records = Array.from({ length: 100 }, (_, n) => ({ id: String(n) + "\u0001".repeat(1000), reasons: ["name"] }));
@@ -74,7 +99,7 @@ describe("graph-index CLI", () => {
 
   it.each([["incomplete", "--limit", "0"], ["incomplete", "--limit", "101"], ["incomplete", "--allow-legacy-scan"],
     ["resume", "--cursor", "page"], ["status", "--limit", "4"], ["incomplete", "--cursor"], ["incomplete", "--port", "abc"],
-    ["incomplete", "--instance=2", "--instance", "3"]].map(args => ({ args })))(
+    ["incomplete", "--instance=2", "--instance", "3"], ["--port=3111", "--port", "3211", "incomplete"]].map(args => ({ args })))(
     "rejects invalid diagnostic arguments ($args)", async ({ args }) => {
       const fetch = vi.fn();
       vi.stubGlobal("fetch", fetch);

@@ -11,6 +11,8 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
   const log = options.log ?? console.log;
   const json = options.args.includes("--json");
   const endpoint = new Map<string, string>();
+  let invalidSelector: string | undefined;
+  let hasDataDir = false;
   const output = (value: Record<string, unknown>): void => {
     if (json) { log(JSON.stringify(value, null, 2)); return; }
     if (value.error) { log(String(value.error)); return; }
@@ -18,6 +20,10 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
       log(`Scanned ${value.scanned} records. Found ${value.records.length} here, ${value.incompleteRecords} incomplete in the index.`);
       for (const record of value.records) log(JSON.stringify(record));
       if (typeof value.nextCursor === "string" && /^[\w.:@-]{1,320}$/.test(value.nextCursor)) {
+        if (hasDataDir) {
+          log("For the next page, keep the same --data-dir and other options. Add or replace --cursor " + value.nextCursor);
+          return;
+        }
         const next = ["agentmemory", "graph-index", "incomplete"];
         for (const [flag, value] of endpoint) next.push(flag, value);
         if (page.has("limit")) next.push("--limit", page.get("limit")!);
@@ -51,9 +57,10 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
       if (VALUE_FLAGS.has(flag)) {
         const value = arg === flag ? options.args[++i] : arg.slice(flag.length + 1);
         if (!value || value.startsWith("--")) throw new Error("Missing value for " + flag);
+        if (flag === "--data-dir") hasDataDir = true;
         if (flag === "--port" || flag === "--instance") {
-          if (!/^\d+$/.test(value) || endpoint.has(flag)) throw new Error("Supply one numeric value for " + flag);
-          endpoint.set(flag, value);
+          if (!/^\d+$/.test(value) || endpoint.has(flag)) invalidSelector = flag;
+          else endpoint.set(flag, value);
         }
         continue;
       }
@@ -62,6 +69,8 @@ export async function runGraphIndexCommand(options: GraphIndexCommandOptions): P
       throw new Error(`Unknown graph-index argument: ${arg}`);
     }
     command ??= "status";
+    // Only the paged command reconstructs selectors. Maintenance uses the daemon already resolved by the CLI.
+    if (command === "incomplete" && invalidSelector) throw new Error("Supply one numeric value for " + invalidSelector);
     if (page.size && command !== "incomplete") throw new Error("Only incomplete accepts --limit and --cursor");
     if ((command === "status" || command === "incomplete") && allowLegacyScan) throw new Error(`${command} does not accept --allow-legacy-scan`);
     if (command === "migrate" && !allowLegacyScan) {
