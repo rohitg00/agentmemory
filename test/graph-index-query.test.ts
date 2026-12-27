@@ -404,6 +404,7 @@ describe("bounded graph query surfaces", () => {
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
   });
 
+  // Setup makes over 100,000 state calls. The query has a separate read budget.
   it.each([
     { staleEdges: 150, staleSource: true, dangling: 0 },
     { staleEdges: 150, staleSource: false, dangling: 0 },
@@ -440,7 +441,7 @@ describe("bounded graph query surfaces", () => {
       expect(result.edges.every(row => ids.has(row.sourceNodeId) && ids.has(row.targetNodeId))).toBe(true);
     }
     expect(calls.filter(call => call.id === "state::get").length).toBeLessThanOrEqual(2048);
-  });
+  }, 20_000);
 
   it.each(["one node", "distinct nodes"])("resumes the edge sample after dangling links from %s", async source => {
     const { kv, calls } = await setup();

@@ -10,10 +10,11 @@ vi.mock("../src/logger.js", () => ({
 
 import { parseGraphifyGraph, registerGraphImportFunction, type GraphifyImportResult } from "../src/functions/graph-import.js";
 import { KV } from "../src/state/schema.js";
-import type { GraphNode, GraphEdge } from "../src/types.js";
+import type { GraphNode, GraphEdge, GraphSnapshot } from "../src/types.js";
 import { logger } from "../src/logger.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
-import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { GraphIndexError, initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { GraphIndexMigrationController } from "../src/state/graph-index-migration.js";
 import { queryGraphIndex } from "../src/functions/graph-index-query.js";
 
 // graphify's clustered graph.json is NetworkX node_link: nodes carry
@@ -203,6 +204,63 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
       payload,
     })) as GraphifyImportResult;
   }
+
+  it("explains an interrupted index journal without authorizing a scan or duplicating records", async () => {
+    const { kv, store, intercept, calls } = createGraphIndexState();
+    const original = new GraphIndexMigrationController(kv);
+    await original.start({ allowLegacyScan: true });
+    await original.waitForIdle();
+    expect(await original.status()).toMatchObject({ ready: true, sealed: true });
+    calls.length = 0;
+    const interrupt = async (id: string, { scope }: { scope: string }) => {
+      const snapshot = store.get(KV.graphSnapshot)?.get("current") as GraphSnapshot | undefined;
+      if (snapshot?.pendingMutation && id === "state::get" && scope.startsWith(KV.graphRetrievalData)) {
+        throw new GraphIndexError("Missing graph posting head");
+      }
+    };
+    intercept(interrupt);
+    const result = await runImport(kv, { cwd: tmp });
+    expect(result).toMatchObject({
+      success: false,
+      error: expect.stringContaining("Missing graph posting head"),
+      graphIndex: { ready: false, state: "paused", action: expect.stringContaining("graph-index resume") },
+    });
+    expect(result.error).toContain("graph-index status");
+    expect(store.get(KV.graphSnapshot)?.get("current")).toHaveProperty("pendingMutation");
+    expect(calls.some(call => call.id.startsWith("state::list"))).toBe(false);
+
+    const restarted = createGraphIndexState(store);
+    const controller = new GraphIndexMigrationController(restarted.kv);
+    restarted.intercept(async (id, { scope }) => {
+      if (id === "state::get" && scope === KV.graphSnapshot) throw new Error("storage offline");
+    });
+    await controller.start({ resume: true });
+    await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({
+      ready: false, state: "paused", action: expect.stringContaining("graph-index resume"),
+    });
+
+    restarted.intercept(interrupt);
+    await controller.start({ resume: true });
+    await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({
+      ready: false, state: "paused", action: expect.stringContaining("graph-index migrate --allow-legacy-scan"),
+    });
+    expect(restarted.calls.some(call => call.id.startsWith("state::list"))).toBe(false);
+
+    const rebooted = new GraphIndexMigrationController(restarted.kv);
+    await rebooted.resumeOnBoot();
+    await rebooted.waitForIdle();
+    expect((await rebooted.status()).action).toContain("graph-index migrate --allow-legacy-scan");
+    await expect(controller.start({ resume: true })).rejects.toThrow("requires a new build");
+    await expect(controller.start()).rejects.toThrow("allowLegacyScan");
+    restarted.intercept();
+    await controller.start({ allowLegacyScan: true });
+    await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, nodes: 4, edges: 2 });
+    expect(await runImport(restarted.kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 0 });
+    expect(store.get(KV.graphSnapshot)?.get("current")).not.toHaveProperty("pendingMutation");
+  });
 
   it("imports and replays the default Graphify limits in bounded journals", async () => {
     const graph = {
@@ -520,6 +578,39 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     await kv.set(KV.graphNameIndex, key, id);
     expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 1 });
   });
+
+  it("returns a committed checkpoint before slow indexed writes exhaust the HTTP deadline", async () => {
+    const nodes = numberedNodes(240);
+    const links = nodes.slice(1).map(({ id }) => ({ source: 0, target: id, relation: "imports" }));
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({ nodes, links }));
+    const { kv, store } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let committed = 0;
+    try {
+      for (let request = 0; request < 5; request++) {
+        const state = createGraphIndexState(store);
+        state.intercept(async (id, { scope }) => {
+          if (id === "state::set" && (scope === KV.graphNodes || scope === KV.graphEdges)) now += 500;
+        });
+        const start = now;
+        const result = await runImport(state.kv, { cwd: tmp });
+        expect(now - start).toBeLessThan(180_000);
+        expect(result.nodesImported! + result.edgesImported!).toBeGreaterThan(committed);
+        committed += result.newNodes! + result.newEdges!;
+        expect(result.nodesImported! + result.edgesImported!).toBe(committed);
+        if (result.success) break;
+        expect(result).toMatchObject({ paused: true, graphIndex: { ready: true } });
+        expect(await state.kv.get(KV.graphSnapshot, "current")).toMatchObject({ dirty: false });
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    expect(committed).toBe(nodes.length + links.length);
+    expect(await kv.list(KV.graphControl)).toEqual([]);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 0 });
+  }, 20_000);
 
   it.each([1, 512])("resumes a read-only pass at %i after reopening unless the revision changed", async offset => {
     const nodes = numberedNodes(540);

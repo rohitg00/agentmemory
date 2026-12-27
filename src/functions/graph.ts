@@ -47,6 +47,9 @@ const REBUILD_BATCH_SIZE = 64;
 // Each record in an indexed graph can require many engine round trips.
 // Commit regularly enough to check a caller's deadline between journals.
 const MAX_DELTA_RECORDS = 512;
+// Publishing an indexed journal makes many state calls per record and cannot be
+// interrupted. Leave room to seal the snapshot and save the resume point.
+const MAX_INDEXED_IMPORT_RECORDS = 64;
 // On slow stores, commit a shorter prefix instead of spending the request
 // resolving endpoint IDs that would be lost again on the next retry.
 const ENDPOINT_SLICE_MS = 5_000;
@@ -570,6 +573,8 @@ export async function persistGraphDelta(
     // and endpoint remaps have been resolved by the time a link is persisted.
     const total = nodes.length + edges.length;
     const { importKey, deadline = Infinity } = options;
+    const chunkSize = importKey && await getGraphIndexStatus(kv)
+      ? MAX_INDEXED_IMPORT_RECORDS : MAX_DELTA_RECORDS;
     const saved = importKey ? await kv.get<ImportCheckpoint>(KV.graphControl, GRAPHIFY_CHECKPOINT) : null;
     let completed = 0;
     if (importKey && saved && Number.isSafeInteger(saved.offset) && saved.offset > 0 && saved.offset < total &&
@@ -596,7 +601,7 @@ export async function persistGraphDelta(
       }
     };
     while (completed < total && Date.now() < deadline) {
-      let end = Math.min(total, completed + MAX_DELTA_RECORDS);
+      let end = Math.min(total, completed + chunkSize);
       if (earlier.size && end > nodes.length) {
         const first = Math.max(nodes.length, completed);
         const links = edges.slice(first - nodes.length, end - nodes.length);

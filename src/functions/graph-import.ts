@@ -12,6 +12,7 @@ import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
 import { getGraphImportMaxEdges, getGraphImportMaxNodes } from "../config.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
+import { GraphIndexError } from "../state/graph-retrieval-index.js";
 
 // Import graphify's structural knowledge graph (graphify-out/graph.json) into
 // the memory graph, so context injection and graph retrieval see codebase
@@ -216,6 +217,11 @@ export function parseGraphifyGraph(
   };
 }
 
+async function importIndexStatus(kv: StateKV) {
+  const { state, ready, action } = await getGraphIndexMigrationStatus(kv);
+  return { state, ready, ...(action ? { action } : {}) };
+}
+
 export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): void {
   sdk.registerFunction(
     "mem::graph::import-graphify",
@@ -293,19 +299,14 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
           });
         }
 
-        const index = await getGraphIndexMigrationStatus(state);
-        const graphIndex = {
-          state: index.state,
-          ready: index.ready,
-          ...(index.action ? { action: index.action } : {}),
-        };
-        if (!index.ready) {
+        const graphIndex = await importIndexStatus(state);
+        if (!graphIndex.ready) {
           warnings.push(
-            `Imported records are stored, but the graph index is not ready (${index.state}), so the viewer and graph queries cannot show them yet. ${index.action ?? "Run agentmemory graph-index status."}`,
+            `Imported records are stored, but the graph index is not ready (${graphIndex.state}), so the viewer and graph queries cannot show them yet. ${graphIndex.action ?? "Run agentmemory graph-index status."}`,
           );
           logger.warn("graphify import stored but graph index is not ready", {
             path,
-            graphIndex: index.state,
+            graphIndex: graphIndex.state,
           });
         }
 
@@ -343,6 +344,11 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("graphify import failed", { path, error: msg });
+        if (err instanceof GraphIndexError) {
+          const graphIndex = await importIndexStatus(state);
+          const error = `${msg}. Run agentmemory graph-index status before retrying the import.`;
+          return { success: false, error, path, graphIndex };
+        }
         return { success: false, error: msg, path };
       }
     },
