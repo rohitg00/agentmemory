@@ -33,6 +33,7 @@ const CONDITIONAL = new RegExp(/(^|[=(:,;{}!?&|)\[])\s*/.source + CONDITION.sour
 function selectionProse(body: string): string {
   let prose = "";
   let expressionStart = true;
+  let operand = false;
   let previous = "";
   let words = 0;
   // Closing a control condition or a statement block permits a new
@@ -60,12 +61,13 @@ function selectionProse(body: string): string {
     const word: string = previous === "." ? "" : token;
     // The value in "= index in'...'" is an operand, even if the closing
     // quote was cut off. Only a prose word can introduce "The return's".
-    const operand: boolean = expressionStart && !BLOCK.test(previous) && previous !== "}";
     const possessive: boolean = words === 1 && /^['’]s?(?=\s|$)/u.test(body);
     const keyword = DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
     words = !operand && /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
     expressionStart = token === ")" || token === "}" ? statements.pop() === true :
       PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
+    // A label permits a new statement, but its first word may be prose.
+    operand = expressionStart && !label && !BLOCK.test(word) && word !== "}";
     previous = word;
   }
   // Only mask a conditional at an expression boundary with both branches
