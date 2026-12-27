@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- The server honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`, also from `~/.agentmemory/.env`, on Node 24.14 or later, or 25.4 or later on the 25 line. Older versions print how to turn the proxy on (#220, #594).
+- Azure OpenAI resources on `*.services.ai.azure.com` and `*.cognitiveservices.azure.com` get the `api-key` header and Azure URL paths. Other APIs on those hosts, such as `/models`, are unchanged.
+
 ## [0.9.40] — 2026-12-23
 
 ### Added

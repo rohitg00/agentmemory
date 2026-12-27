@@ -12,6 +12,11 @@ vi.mock("node:dns/promises", () => ({
   },
 }));
 
+const proxied = new Set<string>();
+vi.mock("../src/outbound-proxy.js", () => ({
+  routesThroughAppliedProxy: (url: string) => proxied.has(url),
+}));
+
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { KV } from "../src/state/schema.js";
 import type {
@@ -72,7 +77,21 @@ describe("Mesh Functions", () => {
     sdk = mockSdk();
     kv = mockKV();
     vi.clearAllMocks();
+    proxied.clear();
     registerMeshFunction(sdk as never, kv as never);
+  });
+
+  it("does not send to a peer that the applied proxy would carry", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    proxied.add("https://peer.example.com");
+    registerMeshFunction(sdk as never, kv as never, "mesh-secret");
+    const peer = { id: "p1", name: "p", url: "https://peer.example.com", status: "disconnected", sharedScopes: ["memories"] };
+    await kv.set(KV.mesh, peer.id, peer);
+    const outcome = (await sdk.trigger("mem::mesh-sync", { peerId: "p1" })) as { results: { errors: string[] }[] };
+    expect(outcome.results[0]!.errors[0]).toContain("NO_PROXY");
+    expect(fetchMock).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   describe("mesh-register", () => {

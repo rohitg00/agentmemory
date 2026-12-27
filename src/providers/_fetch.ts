@@ -135,6 +135,8 @@ export async function fetchWithTimeout(
   if (init.headers && !(init.headers instanceof Headers)) {
     for (const [name, value] of Object.entries(init.headers)) assertHeaderText(name, String(value));
   }
+  // fetch drops Authorization on a cross-origin redirect, but not api-key.
+  if (init.headers && "api-key" in init.headers) init = { redirect: "error", ...init };
   const start = Date.now();
   // Fetch resolves at headers. Keep this same signal alive through retries
   // and the caller's response-body reads, including non-success responses.
