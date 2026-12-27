@@ -2,6 +2,7 @@
 import { readHookInput } from "./_input.js";
 import { codexEvent, codexHost, hookSessionId, internalCodexHost } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 import { codexHookEnabled, hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
 
@@ -34,7 +35,7 @@ async function main() {
   const payload = await readHookInput();
   if (!payload) return;
   const { data } = payload;
-  if (isSdkChildContext(data)) {
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) {
     // Do not summarize from inside a Claude Agent SDK child session;
     // would re-enter agent-sdk provider and loop (see sdk-guard.ts).
     return;

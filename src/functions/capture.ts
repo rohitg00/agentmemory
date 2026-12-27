@@ -68,6 +68,7 @@ export interface InboxRecord {
 
 export type { CompletedEvent } from "../capture/event-record.js";
 export { captureEventShard } from "../capture/event-record.js";
+export { captureKey };
 
 export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
@@ -133,8 +134,6 @@ export function capturePolicy(): CapturePolicy {
     eventsMax: positiveInt("AGENTMEMORY_CAPTURE_EVENTS_MAX", 100_000),
   };
 }
-
-export { captureKey };
 
 const MIN_ID_TIME = Date.UTC(2020, 0, 1);
 const MAX_ID_TIME = Date.UTC(2100, 0, 1);

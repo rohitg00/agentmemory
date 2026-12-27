@@ -12,6 +12,7 @@ import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLay
 import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
 import { VectorIndex } from '../state/vector-index.js'
 import type { EmbeddingProvider } from '../types.js'
+import { embedIndexBatch } from '../providers/embedding/index.js'
 import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
 import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "./linked-memories.js";
 import { buildRecallResponse, MAX_RECALL_LIMIT, type RecallFormat } from "./recall-response.js";
@@ -288,9 +289,9 @@ export async function vectorIndexAddGuarded(
   if (!vi || !ep) return false
   const keyword = getSearchIndex()
   const revision = keyword.watchRevision(id)
-  const previous = vi.get(id)
+  const vectorIsCurrent = vi.watchEntry(id)
   const isCurrent = () => vectorIndex === vi && currentEmbeddingProvider === ep &&
-    revision.isCurrent() && vi.get(id) === previous
+    revision.isCurrent() && vectorIsCurrent()
   try {
     let embedding: Float32Array
     try {
@@ -355,9 +356,11 @@ export async function vectorIndexAddBatchGuarded(
   const ep = currentEmbeddingProvider
   if (!vi || !ep || items.length === 0) return { ok: 0, fail: 0, skipped: 0 }
   const keyword = getSearchIndex()
-  const guarded = items.map((item) => ({ item, revision: item.revision ?? keyword.watchRevision(item.id), previous: vi.get(item.id) }))
+  const guarded = items.map((item) => ({
+    item, revision: item.revision ?? keyword.watchRevision(item.id), vectorIsCurrent: vi.watchEntry(item.id),
+  }))
   const isCurrent = (job: typeof guarded[number]) => vectorIndex === vi && currentEmbeddingProvider === ep &&
-    job.revision.isCurrent() && vi.get(job.item.id) === job.previous
+    job.revision.isCurrent() && job.vectorIsCurrent()
   try {
     const active = guarded.filter(isCurrent)
     let skipped = items.length - active.length
@@ -367,9 +370,9 @@ export async function vectorIndexAddBatchGuarded(
       return { ok: 0, fail, skipped: items.length - fail }
     }
 
-    let embeddings: Float32Array[]
+    let batch
     try {
-      embeddings = await ep.embedBatch(active.map(({ item }) => clipEmbedInput(item.text)))
+      batch = await embedIndexBatch(vi, ep, active.map(({ item }) => clipEmbedInput(item.text)))
     } catch (err) {
       logger.warn("vector-index add batch: embed failed — skipping batch", {
         batchSize: active.length,
@@ -378,6 +381,7 @@ export async function vectorIndexAddBatchGuarded(
       })
       return failedBatch()
     }
+    const { embeddings, add } = batch
     if (embeddings.length !== active.length) {
       logger.warn("vector-index add batch: provider returned wrong length — skipping batch", {
         batchSize: active.length, returned: embeddings.length, provider: ep.name,
@@ -401,7 +405,7 @@ export async function vectorIndexAddBatchGuarded(
         continue
       }
       try {
-        vi.add(item.id, item.sessionId, embedding)
+        add(item.id, item.sessionId, embedding)
         ok++
       } catch (err) {
         logger.warn("vector-index add batch: index write failed — skipping item", {

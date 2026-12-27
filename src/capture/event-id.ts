@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 export const EVENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/;
+export const BACKFILL_PROMPT_LIMIT = 8000;
 
 const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
 
@@ -58,6 +59,15 @@ function promptText(host: Record<string, unknown>): string {
   return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
 }
 
+export function captureKey(project: string, sessionId: string, eventId: string): string {
+  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
+  return `cap_${hash.slice(0, 40)}`;
+}
+
+export function backfillPromptProof(scrubbedPrompt: string): string {
+  return `backfill:${digest(["session-end", promptText({ prompt: scrubbedPrompt })])}`;
+}
+
 export function legacyPromptEventId(sessionId: string, promptId: string): string {
   return `evh_${digest(["host", sessionId, "prompt_submit", promptId.trim()])}`;
 }
@@ -112,9 +122,4 @@ export function codexEvent(project: string, sessionId: string, event: string, ho
   const role = event === "stop" ? "assistant" : "user";
   const eventId = "evc_" + digest([JSON.stringify([project, sessionId, turnId, role, event])]);
   return { eventId, turn: { turnId, role, event } };
-}
-
-export function captureKey(project: string, sessionId: string, eventId: string): string {
-  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
-  return `cap_${hash.slice(0, 40)}`;
 }

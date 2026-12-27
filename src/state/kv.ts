@@ -151,6 +151,8 @@ export class StateKV {
   private memoryWrites = 0
   private inboxVersion = 0
   private inboxWrites = 0
+  private graphVersion = 0
+  private graphWrites = 0
   private slotSequence = 0
   private readonly pendingSlots = new Map<string, PendingSlot>()
 
@@ -180,6 +182,11 @@ export class StateKV {
   // must invalidate the controller's view of all three capture queues.
   get captureInboxRevision(): number | undefined {
     return this.backend === 'file' && this.inboxWrites === 0 ? this.inboxVersion : undefined
+  }
+
+  // A missing or paused retrieval index has no revision that tracks graph writes.
+  get graphRevision(): number | null {
+    return this.graphWrites === 0 ? this.graphVersion : null
   }
 
   noteMemoryChange(): void {
@@ -226,6 +233,8 @@ export class StateKV {
       if (scope === KV.memories) this.memoryWrites++
       const inbox = scope === KV.captureInbox || scope === KV.captureCodexInbox || scope === KV.captureRecoveryInbox
       if (inbox) this.inboxWrites++
+      const graphWrite = scope.startsWith('mem:graph:')
+      if (graphWrite) this.graphWrites++
       // Undo can read a slot before the engine acknowledges its mutation.
       const edit: PendingSlot | undefined = (scope === KV.slots || scope === KV.globalSlots) && isKeyedLockHeld(`slot:${key}`)
         ? { scope, value: change === 'delete' ? null : knownValue?.value } : undefined
@@ -249,6 +258,10 @@ export class StateKV {
         if (scope === KV.memories) {
           this.memoryWrites--
           this.noteMemoryChange()
+        }
+        if (graphWrite) {
+          this.graphWrites--
+          this.graphVersion++
         }
         noteGraphSnapshotWrite(this, scope, key)
       }

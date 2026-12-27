@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveWorkspace } from "./workspace.js";
+import { isCaptureDeniedHere, physicalPath } from "../_capture-paths.js";
+import { reportedWorkspacePaths, resolveWorkspace } from "./workspace.js";
 
 // Cursor fires camelCase lifecycle events; each one maps to the canonical
 // hook compiled from src/hooks/*.ts. Keep this table the only place that
@@ -61,6 +62,21 @@ export function enrichPayload(data: HookPayload): {
   };
 }
 
+// The hook checks the resolved workspace. That is a placeholder when Cursor has no workspace, and a parent folder
+// when the session's own folder was deleted, so in both cases the folder Cursor reported is checked here.
+function isReportedFolderDenied(data: HookPayload, resolvedCwd: unknown): boolean {
+  const paths = reportedWorkspacePaths(data).filter((path): path is string => typeof path === "string" && isAbsolute(path));
+  if (typeof resolvedCwd !== "string" || !isAbsolute(resolvedCwd)) {
+    return paths.length ? paths.some(cwd => isCaptureDeniedHere({ cwd })) : isCaptureDeniedHere(data);
+  }
+  return paths.some(reported => {
+    if (reported === resolvedCwd || existsSync(reported)) return false;
+    // Ignore stale paths outside the recovered workspace.
+    const inside = relative(physicalPath(resolvedCwd), physicalPath(reported));
+    return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
+  });
+}
+
 export function delegateHook(
   hookKey: CursorHookKey,
   data: HookPayload,
@@ -85,6 +101,7 @@ export function delegateHook(
   }
 
   const { project, payload } = enrichPayload(data);
+  if (isReportedFolderDenied(data, payload.cwd)) return 0;
   if (hookKey === "subagentStop") {
     payload.agent_type ||= data.agentType || data.agentDisplayName || data.agentName || data.subagent_type;
     payload.last_assistant_message ??= data.response ?? data.summary;

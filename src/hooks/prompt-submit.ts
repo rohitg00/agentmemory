@@ -3,6 +3,7 @@ import { readHookInput } from "./_input.js";
 import { codexHookEnabled } from "./_endpoint.js";
 import { codexEvent, codexHost, hookSessionId } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 import { stripPrivateData, captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.js";
 
 function isSdkChildContext(payload: unknown): boolean {
@@ -19,7 +20,7 @@ async function main() {
   const payload = await readHookInput();
   if (!payload) return;
   const { data } = payload;
-  if (isSdkChildContext(data)) return;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
 
   const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
   const sessionId = hookSessionId(data, enabled);

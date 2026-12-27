@@ -2,7 +2,7 @@ import { chmodSync, existsSync, readFileSync, mkdirSync, renameSync, writeFileSy
 import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { parse, stringify } from "yaml";
 import { MAX_STARTUP_TIMEOUT_MS } from "./readiness.js";
-import { getStateSaveIntervalMs } from "../config.js";
+import { claudeConfigDirValue, getStateSaveIntervalMs } from "../config.js";
 import { parseOriginList } from "../auth.js";
 
 export interface EngineRuntimePorts {
@@ -72,7 +72,7 @@ const AGENTMEMORY_WORKER_ENV_ALLOWLIST = new Set([
   "VIEWER_ALLOWED_HOSTS", "VIEWER_ALLOWED_ORIGINS", "AGENTMEMORY_SECRET", "AGENT_ID", "TEAM_ID",
   "TEAM_MODE", "USER_ID", "AGENTMEMORY_AGENT_SCOPE", "SNAPSHOT_DIR", "SNAPSHOT_ENABLED",
   "SNAPSHOT_INTERVAL", "STANDALONE_PERSIST_PATH", "CLAUDE_MEMORY_BRIDGE",
-  "CLAUDE_MEMORY_LINE_BUDGET", "CLAUDE_PROJECT_PATH", "AGENTMEMORY_SUPPRESS_COST_WARNING",
+  "CLAUDE_MEMORY_LINE_BUDGET", "CLAUDE_PROJECT_PATH", "CLAUDE_CONFIG_DIR", "AGENTMEMORY_SUPPRESS_COST_WARNING",
   "FALLBACK_PROVIDERS", "OPENAI_API_VERSION", "OPENAI_REASONING_EFFORT", "OPENAI_TIMEOUT_MS",
   "MINIMAX_BASE_URL", "OPENROUTER_EMBEDDING_MODEL", "OPENROUTER_EMBEDDING_DIMENSIONS",
   "AGENTMEMORY_LLM_TIMEOUT_MS", "AGENTMEMORY_CAPTURE_MAX_ATTEMPTS", "AGENTMEMORY_RELEASE_GATE_FAIL_OBSERVE__",
@@ -425,7 +425,14 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     `      run: ${yamlString(workerCommand)}`,
   );
   if (filteredEnvFile) lines.push(`    env_file: [${yamlString(filteredEnvFile)}]`);
-  const explicitWorkerEnvironment = Object.entries(options.workerEnvironmentOverrides ?? options.workerEnvironment ?? {})
+  const overrides = options.workerEnvironmentOverrides;
+  const workerEnv = options.workerEnvironment ?? {};
+  // The worker can start in a different directory from the CLI that selected the profile.
+  const profile = (overrides && claudeConfigDirValue(overrides, windows)) ?? claudeConfigDirValue(workerEnv, windows);
+  const explicitWorkerEnvironment = Object.entries({
+    ...(overrides ?? workerEnv),
+    CLAUDE_CONFIG_DIR: profile?.trim() ? (windows ? win32.resolve : resolve)(options.cwd ?? process.cwd(), profile) : profile,
+  })
     .filter(([key, value]) => value !== undefined && AGENTMEMORY_WORKER_ENV_ALLOWLIST.has(key) && !COMPOSE_RESERVED_ENV.has(key))
     .sort(([left], [right]) => left.localeCompare(right));
   const dataRootKey = windows ? "APPDATA" : "XDG_DATA_HOME";

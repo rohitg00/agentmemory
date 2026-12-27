@@ -4323,6 +4323,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "dryRun": {},
                   "limit": {},
                   "offset": {},
                   "scope": {}
@@ -4365,6 +4366,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -9097,8 +9108,17 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
                   "maxFiles": {},
                   "path": {
+                    "type": "string"
+                  },
+                  "rebindProfile": {
+                    "type": "boolean"
+                  },
+                  "rebindSessionId": {
                     "type": "string"
                   }
                 },
@@ -9150,6 +9170,58 @@
           },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agentmemory/replay/import-source": {
+      "get": {
+        "operationId": "getReplayImportSource",
+        "summary": "GET /agentmemory/replay/import-source",
+        "description": "GET /agentmemory/replay/import-source. Handled by the iii function `api::replay::import-source`. Requires the bearer secret.",
+        "tags": [
+          "replay"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable or feature disabled",
             "content": {
               "application/json": {
                 "schema": {

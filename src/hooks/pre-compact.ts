@@ -3,6 +3,7 @@ import { readHookInput } from "./_input.js";
 import { preCompactBudget } from "./_capture-filter.js";
 import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -21,7 +22,7 @@ async function main() {
   const payload = await readHookInput();
   if (!payload) return;
   const { data } = payload;
-  if (isSdkChildContext(data)) return;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";

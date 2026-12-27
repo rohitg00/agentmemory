@@ -295,6 +295,11 @@ export function registerObserveFunction(
         }
         if (payload.hookType === "prompt_submit") {
           raw.userPrompt = (d["prompt"] ?? d["userPrompt"]) as string | undefined;
+          const proof = d["prompt_proof"];
+          if (raw.origin && isBackfillPrompt(d) && d["prompt_truncated"] === true &&
+              typeof proof === "string" && /^backfill:[0-9a-f]{32}$/.test(proof)) {
+            raw.origin.detail = proof;
+          }
         }
         if (payload.hookType === "stop") {
           const response = d["assistant_response"] ?? d["last_assistant_message"] ?? d["response"];
