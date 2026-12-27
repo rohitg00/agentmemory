@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { isCaptureDeniedHere } from "./_capture-paths.js";
 import { hookAgentId } from "./_endpoint.js";
@@ -30,19 +31,9 @@ function boundReply(reply: string): { text: string; bytes?: number } {
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data) || isCaptureDeniedHere(data)) {
     // Do not summarize from inside a Claude Agent SDK child session;
     // would re-enter agent-sdk provider and loop (see sdk-guard.ts).

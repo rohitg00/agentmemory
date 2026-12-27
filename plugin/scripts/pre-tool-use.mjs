@@ -1,8 +1,24 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { existsSync, opendirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execSync } from "node:child_process";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/cli-data-dir.ts
 function argValue(args, name) {
 	const equals = `${name}=`;
@@ -500,15 +516,9 @@ function contextPayload(data, context) {
 async function main() {
 	if (!contextInjectionEnabled()) return;
 	if (reportBlockedTransport(ENDPOINT)) return;
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data } = payload;
 	if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
 	if (typeof data.cursor_version === "string") return;
 	const toolName = typeof data.tool_name === "string" ? data.tool_name : typeof data.toolName === "string" ? data.toolName : void 0;

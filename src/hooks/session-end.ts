@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { truncateText } from "./_capture-filter.js";
@@ -154,19 +155,9 @@ function handOff(input: string): Promise<boolean> {
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data, input } = payload;
   if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (data.hook_event_name === "SessionEnd" && (await handOff(input))) return;
 

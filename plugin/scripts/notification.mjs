@@ -1,9 +1,25 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { execSync } from "node:child_process";
 import { opendirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.mjs";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/hooks/_project.ts
 function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
@@ -192,15 +208,9 @@ const OBSERVE_TIMEOUT_MS = 2e3;
 const EXIT_CAP_MS = 2500;
 async function main() {
 	if (isDrainChild()) return runDrainChild();
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data } = payload;
 	if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
 	const notificationType = data.notification_type ?? data.notificationType;
 	if (notificationType !== "permission_prompt") return;

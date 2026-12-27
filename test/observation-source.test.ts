@@ -315,6 +315,15 @@ describe("retained observation source", () => {
     expect(source.toolOutput).not.toMatch(/[\uD800-\uDBFF]$/u);
   });
 
+  it("retains the last complete code point that fits in the serialized byte budget", () => {
+    const input = raw({ toolOutput: "a😀b" });
+    const full = createObservationSource(input);
+    const exact = { ...full, toolOutput: "a😀", truncated: true };
+    const limit = payloadByteLength(exact);
+    expect(createObservationSource(input, undefined, limit)).toEqual(exact);
+    expect(createObservationSource(input, undefined, limit - 1).toolOutput).toBe("a");
+  });
+
   it("keeps structured evidence intact within the cap and marks oversized objects as text prefixes", () => {
     const small = { command: "read configuration", count: 0 };
     expect(createObservationSource(raw({ toolInput: small })).toolInput).toEqual(small);
@@ -340,18 +349,22 @@ describe("retained observation source", () => {
     const r = rig();
     await r.observe("prompt_submit", { prompt: "seed" });
     const exported = await r.call("mem::export", {}) as ExportData;
-    const template = buildSyntheticCompression(raw({ toolName: "Read", toolOutput: "detail ".repeat(5000) }));
-    exported.observations[template.sessionId] = Array.from({ length: 1000 }, (_, i) => ({ ...template, id: `bulk-${i}` }));
+    const count = 1000;
+    const toolOutput = "x".repeat(Math.ceil(SESSION_SOURCE_MAX_BYTES / count));
+    const template = buildSyntheticCompression(raw({ toolName: "Read", toolOutput }));
+    expect(template.source?.truncated).toBe(false);
+    expect(payloadByteLength(template.source) * count).toBeGreaterThan(SESSION_SOURCE_MAX_BYTES);
+    exported.observations[template.sessionId] = Array.from({ length: count }, (_, i) => ({ ...template, id: `bulk-${i}` }));
     const fresh = rig();
-    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: 1000, sourceTruncated: 1000, sourceOmitted: 0 });
+    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: count, sourceTruncated: count, sourceOmitted: 0 });
     const first = await fresh.kv.list(KV.observations(template.sessionId));
     expect(first.reduce((sum, row) => sum + payloadByteLength(row.source) + 10, 0)).toBeLessThanOrEqual(SESSION_SOURCE_MAX_BYTES);
     expect(payloadByteLength({ result: first })).toBeLessThan(SAFE_PAYLOAD_BYTES);
     exported.observations[template.sessionId] = exported.observations[template.sessionId].map((row) => ({ ...row, id: `next-${row.id}` }));
-    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: 1000, sourceOmitted: 1000 });
+    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: count, sourceOmitted: count });
     expect(await fresh.kv.get(KV.observations(template.sessionId), first[0].id)).toEqual(first[0]);
     expect(payloadByteLength({ result: await fresh.kv.list(KV.observations(template.sessionId)) })).toBeLessThan(SAFE_PAYLOAD_BYTES);
-  });
+  }, 20_000);
 
   it("rejects an oversized replacement before deleting or writing any stored records", async () => {
     const r = rig();

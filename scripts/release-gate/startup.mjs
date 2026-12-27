@@ -23,7 +23,6 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (arg === "--keep") options.keep = true;
   else if (arg === "--skip-build") options.skipBuild = true;
   else if (arg === "--worker-bin-dir") options.workerBinDir = resolve(process.argv[++i]);
-  else if (arg === "--worker-bin-dir") options.workerBinDir = resolve(process.argv[++i]);
   else if (arg === "--help") {
     console.log("Usage: node scripts/release-gate/startup.mjs [--tarball file.tgz] [--out dir] [--only names] [--delay-ms 48000] [--skip-build] [--worker-bin-dir directory] [--keep] [--repeat N]");
     process.exit(0);

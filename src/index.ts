@@ -10,6 +10,7 @@ import {
   loadAgentScope,
   loadTeamConfig,
   loadSnapshotConfig,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isAutoCompressEnabled,
   isConsolidationEnabled,
@@ -363,7 +364,7 @@ async function main() {
   const graphIndexMigration = registerGraphIndexMigrationFunctions(sdk, kv);
   registerGraphImportFunction(sdk, kv);
   bootLog(
-    `Knowledge graph: structural extraction on (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
+    `Knowledge graph: ${isGraphAutoExtractEnabled() ? "automatic extraction on" : "manual extraction only"} (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
   );
 
   const teamConfig = loadTeamConfig();

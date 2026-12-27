@@ -7,6 +7,29 @@ import { GeminiEmbeddingProvider } from "../src/providers/embedding/gemini.js";
 import { OpenAIEmbeddingProvider } from "../src/providers/embedding/openai.js";
 import type { EmbeddingProvider } from "../src/types.js";
 
+it("uses the requested Gemini dimensions and normalizes reduced vectors", async () => {
+  const provider = new GeminiEmbeddingProvider("fixture");
+  const values = Array(provider.dimensions).fill(0);
+  values[0] = 3;
+  values[1] = 4;
+  const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ embeddings: [{ values }] }),
+  );
+  try {
+    const vector = await provider.embed("sample");
+    const [url, init] = request.mock.calls[0];
+    const { requests } = JSON.parse(String(init?.body));
+    expect(requests).toHaveLength(1);
+    expect(requests[0].outputDimensionality).toBe(provider.dimensions);
+    expect(new URL(String(url)).pathname.endsWith(`/${requests[0].model}:batchEmbedContents`)).toBe(true);
+    expect(vector).toHaveLength(provider.dimensions);
+    expect(vector[0]).toBeCloseTo(0.6);
+    expect(vector[1]).toBeCloseTo(0.8);
+  } finally {
+    request.mockRestore();
+  }
+});
+
 describe("createEmbeddingProvider", () => {
   const originalEnv = { ...process.env };
 

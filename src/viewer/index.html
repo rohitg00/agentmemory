@@ -2716,22 +2716,27 @@
       };
     }
 
-    // IME_SAFE_SEARCH_V2
     function bindImeSafeSearch(input, ms, onSearch) {
       var composing = false;
-      var justCommitted = false;
-      var run = debounce(function(value) { onSearch(value); }, ms);
-      input.addEventListener('compositionstart', function() { composing = true; });
+      var committed = null;
+      var timer;
+      input.addEventListener('compositionstart', function() {
+        clearTimeout(timer);
+        composing = true;
+      });
       input.addEventListener('compositionend', function() {
+        clearTimeout(timer);
         composing = false;
-        justCommitted = true;
-        onSearch(input.value);
-        setTimeout(function() { justCommitted = false; }, 0);
+        committed = input.value;
+        onSearch(committed);
       });
       input.addEventListener('input', function(e) {
+        clearTimeout(timer);
         if (composing || e.isComposing) return;
-        if (justCommitted) return;
-        run(input.value);
+        var value = input.value;
+        // Some browsers emit a second input event for the same commit.
+        if (value !== committed) timer = setTimeout(function() { onSearch(value); }, ms);
+        committed = null;
       });
     }
     function captureSearchFocus(ids) {

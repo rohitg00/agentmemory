@@ -24,7 +24,7 @@ agentmemory is a persistent memory system for AI coding agents, built on iii-eng
 1. `src/triggers/api.ts` — endpoint registration
 2. Run `npm run docs:sync` — it regenerates `website/public/openapi.json` from the route registrations (`scripts/openapi.ts`)
 
-**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts`, the `src/types.ts` ExportData union, the `supportedVersions` set in `src/functions/export-import.ts`, every plugin and package manifest, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link). Only the manifests in `OWN_VERSION` (`scripts/release/surfaces.mjs`) keep their own version.
+**When bumping version, change only `package.json`.** `npm run docs:sync` carries the new version into `src/version.ts` (including the export history shared by the type, importer and evaluation schema), every plugin and package manifest, the AGENTS.md stats heading, and CHANGELOG.md (the Unreleased section becomes the new version with today's date, plus its compare link). Only the manifests in `OWN_VERSION` (`scripts/release/surfaces.mjs`) keep their own version.
 
 **Do not write a version that the next release makes wrong.** Install commands carry no version or `@latest`. To say when something arrived, name the release ("From 0.9.38"), never "on main" or "after 0.9.37". Benchmark results keep the version they measured.
 
@@ -108,7 +108,9 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 
 ## Testing
 
-- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (7,600+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
+- Use `kv.iterate` for collections that can grow. Keep a concrete scope type through wrappers. The `SingleFrameScope` list in `src/state/schema.ts` is for collections that can fit in one engine response.
+- Run `npm run typecheck`, `npm run typecheck:hooks`, and `npm run typecheck:contracts` for state, schema, or hook changes. Keep negative type tests in `test/types/`. Name runtime contract tests `*-contract.test.ts` or `*-contracts.test.ts` so both TypeScript and Vitest check them. Exercise runtime behavior through the published entry point.
+- Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (7,800+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
 - Before any npm publish: `npm run release:gate` must pass. It installs the packed tarballs into a clean home and runs capture, recovery, restart, export/import, MCP and status checks against the installed CLI (see CONTRIBUTING.md, Release process)
 - Mock pattern: `vi.mock("iii-sdk")` with mock `sdk.trigger`, `kv.get/set/list`
 - Test files go in `test/` with `.test.ts` extension
@@ -122,4 +124,4 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 - 6 MCP resources, 3 MCP prompts
 - 12 hooks, 18 skills
 - 329 iii functions
-- 7,600+ tests
+- 7,800+ tests
