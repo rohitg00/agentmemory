@@ -426,7 +426,15 @@ function fromPrompts(observations: StoredObservation[]): Titled {
     const prompt = isUntyped(observation) ? undefined : storedPrompt(observation);
     if (!prompt) continue;
     const request = "hookType" in observation ? undefined : retainedRequest(observation.source);
-    Object.assign(found, takeFromPrompt(found, request ?? prompt, observation.timestamp));
+    // The original can get past a paste that fills the shorter search copy.
+    // A prefix ending inside an editor note is not a request, however.
+    let text = prompt;
+    if (request) {
+      const original = readPrompt(withoutEditorNotes(prompt, { truncated: true }))?.own;
+      const copy = readPrompt(request)?.own;
+      if (!original || (copy && copy.length > original.length && copy.startsWith(original))) text = request;
+    }
+    Object.assign(found, takeFromPrompt(found, text, observation.timestamp));
   }
   return found;
 }

@@ -53,6 +53,21 @@ describe("loadEnvFile", () => {
     rmSync(sandboxHome, { recursive: true, force: true });
   });
 
+  it("defaults automatic graph extraction on and respects the daemon configuration", async () => {
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", undefined);
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(true);
+      writeEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT=false # avoid automatic writes");
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(false);
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "");
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(false);
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "true");
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("strips trailing inline # comments on unquoted values", async () => {
     writeEnv(
       [

@@ -20,13 +20,15 @@ const PREFIX_WORD = /^(?:return|throw|case|yield|typeof|void|await|delete|new|in
 const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
 const CONTROL = /^(?:if|while|for|with|switch|catch)$/;
 const BLOCK = /^(?:else|do|try|finally|catch|;)$/;
-const DECLARATION = /(?:^|[;{}])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*[$\p{ID_Continue}]*\s*$/u;
+const TYPE_PARAMETERS = /(?:\s*<[^;()]+>)?\s*/;
+const DECLARATION = new RegExp(/(?:^|[;{}])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*[$\p{ID_Continue}]*/u.source + TYPE_PARAMETERS.source + "$", "u");
 // A binding or a parameter list can introduce a type, e.g. "field: keyof
 // Config" or "(value): value is Field". Neither colon is a prose label.
-const BINDING = /\b(?:const|let|var)\s+[$\p{ID_Continue}]+(?:\s*!)?/u;
+const BINDING = /\b(?:const|let|var)\s+(?:[$\p{ID_Continue}]+(?:\s*!)?|\[[^;[\]]*\]|\{[^;{}]*\})/u;
 const TYPED_BINDING = new RegExp(BINDING.source + /\s*$/.source, "u");
 const SELECTED_BINDING = new RegExp(/^\s*(?:export\s+)?/.source + BINDING.source + /\s*[:=]/.source, "u");
-const PARAMETER_START = /(?:\bfunction\s*[$\p{ID_Continue}]*|=(?:\s*async)?)\s*$/u;
+const PARAMETER_START = new RegExp(/(?:\bfunction\s*[$\p{ID_Continue}]*|=(?:\s*async)?)/u.source + TYPE_PARAMETERS.source + "$", "u");
+const SELECTED_FUNCTION = new RegExp(/^\s*(?:export\s+)?function\s+[$\p{ID_Continue}]+/u.source + TYPE_PARAMETERS.source + "\\(", "u");
 // Declaration heads can also put words next to each other.
 const DECLARATION_WORD = /^(?:const|let|var|function|class|async|export|import|default|extends|implements|type|interface|enum|declare|as|satisfies|of)$/;
 const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}.]+/u;
@@ -73,15 +75,17 @@ function selectionProse(body: string): string {
     // The value in "= index in'...'" is an operand, even if the closing
     // quote was cut off. Only a prose word can introduce "The return's".
     const possessive: boolean = words === 1 && /^['’]s?(?=\s|$)/u.test(body);
-    // Narrow the special handling to type operators. "Display as dialog
-    // title" and "Why use { ... }" can both introduce a quoted question.
-    const typeOperator = (/^(?:as|satisfies|:)$/.test(previous) && /^(?:keyof|readonly|unique|infer)$/.test(word)) ||
-      (word === "is" && /\)\s*:\s*[$\p{ID_Continue}]+\s+is$/u.test(prose));
-    const keyword = typeOperator || DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
+    // A type can follow a value, but "Display as dialog title" starts with
+    // prose. Only a declaration colon, never a prose label, expects a type.
+    const cast = !words && !expressionStart && (word === "as" || word === "satisfies");
+    const typeOperator: boolean = operand && /^(?:as|satisfies|:)$/.test(previous) && /^(?:keyof|readonly|unique|infer)$/.test(word);
+    const predicate = word === "is" && /\)\s*:\s*[$\p{ID_Continue}]+\s+is$/u.test(prose);
+    const namespace = word === "namespace" && /^\s+[$\p{ID_Continue}.]+\s*\{/u.test(body);
+    const keyword = predicate || namespace || DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
     words = !operand && /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
     expressionStart = token === ")" || token === "}" ? statements.pop() === true :
       PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
-    operand = expressionStart && !label && !BLOCK.test(word) && word !== "}";
+    operand = cast || typeOperator || (expressionStart && !label && !BLOCK.test(word) && word !== "}");
     previous = word;
   }
   // Only mask a conditional at an expression boundary with both branches
@@ -102,8 +106,7 @@ function editorFragment(tag: string, body: string): boolean {
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") {
     // Use the same comment-free declaration prefix as the annotation check.
-    return SELECTED_BINDING.test(prose) ||
-      /^\s*(?:(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
+    return SELECTED_BINDING.test(prose) || SELECTED_FUNCTION.test(body) || /^\s*return\s+[\w$]+[.(]/.test(body);
   }
   if (tag === "ide_opened_file") return /^\s*(?:[\w.-]+[/\\])+[\w.-]+\.\w+\b/.test(body);
   return tag === "browser_instruction" &&

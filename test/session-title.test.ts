@@ -150,6 +150,15 @@ describe("a title from a prompt", () => {
     "<ide_selection>const field = key as keyof Settings // Why is this optional? ",
     "<ide_selection>const field = key satisfies keyof Settings /* Why is this optional? */ ",
     '<ide_selection>const field = (key: string): key is Field => key in settings; // Why is this optional? ',
+    '<ide_selection>const validate = function<T>(value: T): asserts value { throw new Error("Are you sure? Please try again."); } ',
+    '<ide_selection>const validate = <T,>(arg: T): asserts arg => { throw new Error("Is it valid? Try again."); } ',
+    '<ide_selection>const enabled = true; namespace Checkout { export const message = "Are you sure? Try again."; } ',
+    '<ide_selection>const config = input as Config console.log("Are you sure? Try again.") ',
+    '<ide_selection>const field = input as keyof Config console.log("Are you sure? Try again.") ',
+    '<ide_selection>const config = load() satisfies Config\nconsole.log("Are you sure? Try again.") ',
+    '<ide_selection>const choices: readonly Field[] = []; // Which fields are allowed? ',
+    '<ide_selection>const ready = 1; const [field]: readonly Field[] = []; // Which fields are allowed? ',
+    '<ide_selection>const ready = 1; const {field}: keyof Config = input; // Is that valid? ',
     "<ide_selection>const ready = prepare(); 'Are you sure? Continue'.trim(); ",
     '<ide_selection>const Dialog = class { constructor() {} get message() { return "Are you sure? Continue"; } }; ',
     "<ide_selection>const Dialog = class { close() {} get message() { return'Are you sure? Continue'; } }; ",
@@ -279,6 +288,9 @@ describe("a title from a prompt", () => {
       'const opts = load(); Why does { message: "Are you sure?" } fail?',
       'const value = load(); Why use = "Are you sure?"',
       'const title = read(); Display as dialog title "Are you sure?"',
+      'const settings = load(); Question: readonly field "What does this mean?"',
+      'const settings = load(); Question: unique field "What does this mean?"',
+      'const settings = load(); Question: namespace option "What does this mean?"',
       'const title = read(); Which satisfies this requirement "Are you sure?"',
       "const value = load(); Question: The return's type is wrong. Can you fix it?",
       "const files = list(); Problem: Why does src/* skip files?",
@@ -919,11 +931,19 @@ describe("a session after one of its observations is forgotten", () => {
     id: at(0), timestamp: at(0), type: "task", title: "Ask for a call", narrative: "Somebody wants a call.", facts: ["A call is needed"], ...over,
   });
 
-  it("recovers the next request behind a clipped note when forgetting the first", async () => {
+  it.each(["editor note", "pasted trace", "partial request"] as const)("recovers the request with a %s when forgetting the first prompt", async (kind) => {
     const request = "Fix the checkout total";
-    const sent = "<ide_selection>" + "ledger ".repeat(3000) + "</ide_selection>\n" + request;
+    const before = {
+      "editor note": "<ide_selection>" + "ledger ".repeat(3000) + "</ide_selection>",
+      "pasted trace": "<ide_opened_file>The user opened the file cart.ts</ide_opened_file>\n<pasted_content>" +
+        "trace ".repeat(510) + "</pasted_content>",
+      "partial request": "<ide_selection>" + "x".repeat(14245) + "</ide_selection>",
+    }[kind];
+    const sent = before + "\n" + request + "\n<pasted_content>" + "log ".repeat(5300) + "</pasted_content>";
     const next = buildSyntheticCompression(raw("prompt_submit", { prompt: sent }, at(2)));
-    expect(next.source?.userPrompt).not.toContain(request);
+    expect(next.source?.userPrompt?.includes(request)).toBe(kind === "pasted trace");
+    if (kind === "partial request") expect(next.source?.userPrompt).toContain("Fix");
+    expect(next.source?.searchPrompt?.includes(request)).toBe(kind !== "pasted trace");
     const first = "Check the latest invoices";
     const kv = await store({ s1: [prompt(first, at(0)), next] }, {
       title: first, titleAt: at(0), firstPrompt: first, firstPromptAt: at(0),

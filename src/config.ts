@@ -604,6 +604,12 @@ export function loadSnapshotConfig(): {
   };
 }
 
+export function isGraphAutoExtractEnabled(): boolean {
+  // Compose passes an empty string when the host has no override.
+  const key = "AGENTMEMORY_GRAPH_AUTO_EXTRACT";
+  return (process.env[key]?.trim() || loadEnvFile()[key]) !== "false";
+}
+
 export function isGraphExtractionEnabled(): boolean {
   return getMergedEnv()["GRAPH_EXTRACTION_ENABLED"] === "true";
 }
