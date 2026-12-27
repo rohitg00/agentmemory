@@ -86,7 +86,8 @@ function addWord(out: string[], raw: string, prefix = ""): void {
 }
 
 function slashKey(phrase: string): string {
-  return COMPONENT + phrase.split("/").map(stem).join("/");
+  // Stemming turns HTTPS into HTTP. A version belongs to the named protocol.
+  return COMPONENT + (SLASH_VERSION.test(phrase) ? phrase : phrase.split("/").map(stem).join("/"));
 }
 
 function addPathTerms(out: string[], word: string, prose: boolean): void {
@@ -135,13 +136,24 @@ export function foldArabicVowels(value: string): string {
 }
 
 export function queryKeywords(query: string, minimumTokens = 4): string[] {
-  const tokens = splitTokens(normalizeKeywordText(query))
-    .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
+  return selectKeywords(splitTokens(normalizeKeywordText(query)), minimumTokens);
+}
+
+function selectKeywords(words: string[], minimumTokens: number): string[] {
+  const tokens = words.filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
     if (/^[A-Z]{2,}$/.test(token)) return [token];
     return QUERY_STOP_WORDS.has(token.toLowerCase()) ? [] : [token];
   });
+}
+
+function queryFilenameKey(query: string): string | undefined {
+  // Keep hyphens, stop words and short fragments inside the filename.
+  const text = normalizeKeywordText(query).replace(TOKEN_SEPARATORS, " ").trim();
+  const words = text.split(/\s+/).map(stripTrailingPeriods);
+  const names = words.length === 1 ? words : selectKeywords(words, 1);
+  return names.length === 1 ? extensionlessKey(names[0]) : undefined;
 }
 
 export interface SearchIndexRevision {
@@ -406,14 +418,8 @@ export class SearchIndex {
       const focused = keywords.filter((term) => /^[A-Z]{2,}$/.test(term) || !QUESTION_FILLERS.has(term.toLowerCase()));
       if (focused.length >= 2) keywords = focused;
     }
-    // Keyword extraction splits hyphens. Keep the filename intact when
-    // the words were joined in the original query.
-    let text = keywords.length ? keywords.join(" ") : query;
-    if (keywords.length > 1 && query.includes("-")) {
-      const name = keywords.join("-");
-      if (query.includes(name)) text = name;
-    }
-    const results = this.searchTerms(text, limit, targetLayer, accepts);
+    const text = keywords.length ? keywords.join(" ") : query;
+    const results = this.searchTerms(text, limit, targetLayer, accepts, query);
     return keywords.length === 1 && results.length === 0 && limit > 0
       ? this.searchTerms(query, limit, targetLayer, accepts)
       : results;
@@ -434,9 +440,12 @@ export class SearchIndex {
     limit: number,
     targetLayer: SearchLayer,
     accepts?: (obsId: string) => boolean,
+    original = text,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const rawTerms = this.tokenize(text);
-    if (rawTerms.length === 0) return [];
+    const fileKey = queryFilenameKey(original);
+    const files = fileKey && this.invertedIndex.get(fileKey);
+    if (!rawTerms.length && !files) return [];
 
     const N = this.entries.size;
     if (N === 0) return [];
@@ -478,7 +487,7 @@ export class SearchIndex {
       }
 
       const partialFrequencies = new Map<string, number>();
-      if (slashPhrase) {
+      if (slashPhrase && !SLASH_VERSION.test(term)) {
         for (const id of this.slashWordMatches(term)) {
           if (!matchingDocs?.has(id)) partialFrequencies.set(id, 1);
         }
@@ -504,11 +513,10 @@ export class SearchIndex {
       }
     }
 
-    const literal = stripTrailingPeriods(normalizeKeywordText(text).replace(TOKEN_SEPARATORS, " ").trim());
-    const fileKey = extensionlessKey(literal);
-    const files = fileKey && this.invertedIndex.get(fileKey);
     if (files) {
-      const weight = idf(files.size);
+      // One file can tokenize into many words. Bound the whole query by
+      // the largest possible IDF per term, including synonyms.
+      const weight = idf(1) * Math.max(1, queryTerms.size);
       for (const id of files) scoreMatch(id, 1, weight, true);
     }
 

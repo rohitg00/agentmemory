@@ -93,6 +93,7 @@ describe("lesson recall through the lesson index", () => {
     const content = "Enable HTTP/2.0 on the proxy";
     await sdk.trigger("mem::lesson-save", { content });
     await sdk.trigger("mem::lesson-save", { content: "Proxies for HTTP/20.1" });
+    await sdk.trigger("mem::lesson-save", { content: "Enable HTTPS/2.0 on the other proxy" });
     const recall = () => sdk.trigger("mem::lesson-recall", { query: "HTTP/2" });
     const expected = { success: true, lessons: [{ content }] };
     expect(await recall()).toMatchObject(expected);

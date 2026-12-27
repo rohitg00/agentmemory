@@ -242,13 +242,25 @@ describe("SearchIndex", () => {
     }
   });
 
-  it.each(["Mémos", "설정", "Dockerfile-prod"])("retains exact rank for quoted and unquoted %s", (name) => {
+  it.each(["Mémos", "설정", "Dockerfile-prod", "Dockerfile-for-linux", "run-x-tests", "Ｍａｋｅfile-ｆｏｒ-ci"])("retains exact rank for quoted and unquoted %s", (name) => {
     index.add(makeObs({ id: "short", files: [name + ".dev"] }));
     index.add(makeObs({ id: "exact", files: [name], narrative: "Details ".repeat(100) }));
     for (const query of [name, '"' + name + '"', name + "?", "where is the " + name + "?"]) {
       expect(index.search(query, 1)[0]?.obsId).toBe("exact");
     }
   });
+
+  it.each(["Dockerfile", "A-B", "release-for-QA-x", "Ｐｌａｎ-for-CI"])(
+    "ranks the file %s above prose repeating its words", (name) => {
+      const words = name.replaceAll("-", " ") + " ";
+      index.add(makeObs({ id: "notes", narrative: words.repeat(40), files: [] }));
+      index.add(makeObs({ id: "exact", files: ["infra/" + name], narrative: "Details ".repeat(120) }));
+      for (const query of [name, 'where is "' + name + '"?', "where is the " + name + "?"]) {
+        expect(index.search(query, 1)[0]?.obsId).toBe("exact");
+        expect(index.search(query, 1, "all", id => id !== "exact").some(h => h.obsId === "exact")).toBe(false);
+      }
+    },
+  );
 
   it("reserves exact filename rank for the original spelling even when stems match", () => {
     index.add(makeObs({ id: "plural", files: ["Dockerfiles"] }));
@@ -262,6 +274,21 @@ describe("SearchIndex", () => {
     index.add(makeObs({ id: "path", files: ["build/Dockerfile"], narrative: "Build details ".repeat(100) }));
     expect(index.search("Dockerfile").map(hit => hit.obsId)).toEqual(["path", "part"]);
     expect(index.search("build/docker")).toEqual([]);
+  });
+
+  it("keeps protocol names intact instead of stemming them like words", () => {
+    index.add(makeObs({ id: "http", title: "Use HTTP/2.0.1", files: [] }));
+    index.add(makeObs({ id: "https", title: "Use HTTPS/2.0.1", files: [] }));
+    for (const protocol of ["http", "https"]) {
+      for (const version of ["2", "2.0", "2.0.1"]) {
+        expect(index.search(protocol + "/" + version).map(h => h.obsId)).toEqual([protocol]);
+      }
+    }
+  });
+
+  it.each(["1.1", "20"])("does not assemble a version from unrelated words and numbers (%s)", (version) => {
+    index.add(makeObs({ id: "timeout", title: "Set the HTTP timeout to " + version + " seconds", files: [] }));
+    expect(index.search("HTTP/" + version)).toEqual([]);
   });
 
   it("keeps versioned prose separate from explicit paths and other major versions", () => {
