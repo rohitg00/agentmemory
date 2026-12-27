@@ -8,14 +8,30 @@ const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SETUP = "Start Agent Memory, check `agentmemory status`, and verify AGENTMEMORY_URL and AGENTMEMORY_SECRET in the MCP host environment.";
 const FIRST_RECHECK_MS = 1_000;
 const MAX_RECHECK_MS = 30_000;
+type ListKind = "tools" | "prompts" | "resources";
+
+function validListEntry(kind: ListKind, item: Record<string, unknown>): boolean {
+  if (!item || typeof item.name !== "string" || !item.name) return false;
+  if (kind === "tools") {
+    const schema = item.inputSchema;
+    return !!schema && typeof schema === "object" && "type" in schema && schema.type === "object";
+  }
+  if (kind === "prompts") return true;
+  return typeof item.uri === "string" && item.uri.length > 0
+    && ["description", "mimeType", "title"].every((key) =>
+      item[key] === undefined || typeof item[key] === "string");
+}
 
 // This bridge owns no memory store. All operations use the same daemon as hooks.
-export function createPluginBridge(notify?: (method: string) => void): RequestHandler {
+export function createPluginBridge(notify?: (method: string) => void, shutdown?: AbortSignal): RequestHandler {
   resolveMcpEndpoint().resolveSecret();
-  const failedLists = new Set<string>();
-  let recheckTimer: NodeJS.Timeout | undefined;
+  const rechecks = new Map<ListKind, NodeJS.Timeout>();
+  shutdown?.addEventListener("abort", () => {
+    for (const timer of rechecks.values()) clearTimeout(timer);
+    rechecks.clear();
+  }, { once: true });
 
-  async function call(path: string, body?: Record<string, unknown>): Promise<any> {
+  async function call(path: string, body?: Record<string, unknown>, signal?: AbortSignal): Promise<any> {
     const { url, resolveSecret } = resolveMcpEndpoint();
     const secret = resolveSecret();
     let response: Response;
@@ -28,7 +44,7 @@ export function createPluginBridge(notify?: (method: string) => void): RequestHa
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: "error",
-        signal: AbortSignal.timeout(callTimeoutMs()),
+        signal: signal ?? AbortSignal.timeout(callTimeoutMs()),
       });
     } catch {
       throw new Error(`Agent Memory daemon is unreachable or timed out. ${SETUP} No fallback store was used; check state before retrying a write.`);
@@ -49,33 +65,39 @@ export function createPluginBridge(notify?: (method: string) => void): RequestHa
     }
   }
 
-  // Hosts ask for each list once, often before the daemon has finished starting.
-  // Keep checking a failed list and tell the host when it can be fetched.
-  async function list(kind: string): Promise<any> {
-    try {
-      return await call(kind);
-    } catch (error) {
-      failedLists.add(kind);
-      if (notify && !recheckTimer) scheduleRecheck(notify, FIRST_RECHECK_MS);
-      throw error;
+  async function readList(kind: ListKind, signal?: AbortSignal) {
+    const result = await call(kind, undefined, signal);
+    const items = result?.[kind];
+    if (!Array.isArray(items) || !items.every((item) => validListEntry(kind, item))) {
+      throw new Error(`Agent Memory daemon returned invalid ${kind}. Check the daemon version and URL. No fallback store was used.`);
     }
+    return result;
   }
 
-  function scheduleRecheck(notify: (method: string) => void, delayMs: number): void {
-    recheckTimer = setTimeout(async () => {
-      for (const kind of [...failedLists]) {
-        try {
-          await call(kind);
-        } catch {
-          continue;
-        }
-        failedLists.delete(kind);
-        notify(`notifications/${kind}/list_changed`);
+  // A stuck endpoint must not keep unrelated lists from recovering.
+  function scheduleRecheck(kind: ListKind, delayMs: number): void {
+    if (!notify || shutdown?.aborted) return;
+    const timer = setTimeout(async () => {
+      try {
+        const deadline = AbortSignal.timeout(Math.min(callTimeoutMs(), MAX_RECHECK_MS));
+        await readList(kind, shutdown ? AbortSignal.any([shutdown, deadline]) : deadline);
+      } catch {
+        scheduleRecheck(kind, Math.min(delayMs * 2, MAX_RECHECK_MS));
+        return;
       }
-      recheckTimer = undefined;
-      if (failedLists.size > 0) scheduleRecheck(notify, Math.min(delayMs * 2, MAX_RECHECK_MS));
+      rechecks.delete(kind);
+      if (!shutdown?.aborted) notify(`notifications/${kind}/list_changed`);
     }, delayMs);
-    recheckTimer.unref();
+    rechecks.set(kind, timer.unref());
+  }
+
+  async function list(kind: ListKind) {
+    try {
+      return await readList(kind);
+    } catch (error) {
+      if (!rechecks.has(kind)) scheduleRecheck(kind, FIRST_RECHECK_MS);
+      throw error;
+    }
   }
 
   function requireString(params: Record<string, unknown>, name: string): void {
@@ -107,16 +129,7 @@ export function createPluginBridge(notify?: (method: string) => void): RequestHa
         }
       case "resources/list":
       case "resources/templates/list": {
-        const response = await list("resources");
-        const resources = response?.resources;
-        if (!Array.isArray(resources) || !resources.every((resource) =>
-          resource && typeof resource === "object" && !Array.isArray(resource)
-          && typeof resource.uri === "string" && resource.uri.length > 0
-          && typeof resource.name === "string" && resource.name.length > 0
-          && ["description", "mimeType", "title"].every((key) =>
-            resource[key] === undefined || typeof resource[key] === "string"))) {
-          throw new Error("Agent Memory daemon returned invalid resources. Check the daemon version and URL. No fallback store was used.");
-        }
+        const { resources } = await list("resources");
         if (method === "resources/list") {
           return { resources: resources.filter((r: { uri: string }) => !r.uri.includes("{")) };
         }
@@ -139,7 +152,11 @@ export function createPluginBridge(notify?: (method: string) => void): RequestHa
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try {
-    const transport = createStdioTransport(createPluginBridge((method) => transport.notify(method)));
+    // EOF cancels background reads only. Already accepted calls still get their responses.
+    const shutdown = new AbortController();
+    const transport = createStdioTransport(createPluginBridge((method) => transport.notify(method), shutdown.signal));
+    process.stdin.once("end", () => shutdown.abort());
+    process.stdin.once("close", () => shutdown.abort());
     transport.start();
   } catch {
     process.stderr.write("[agentmemory] Invalid MCP configuration. Check AGENTMEMORY_URL. Set remote URLs explicitly in the MCP host using HTTPS.\n");
