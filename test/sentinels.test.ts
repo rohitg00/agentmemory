@@ -670,6 +670,87 @@ describe("Sentinels Functions", () => {
     );
   });
 
+  describe("interrupted create", () => {
+    afterEach(() => vi.useRealTimers());
+
+    async function blockedAction(title: string) {
+      const { action } = await sdk.trigger("mem::action-create", { title });
+      await sdk.trigger("mem::action-update", { actionId: action.id, status: "blocked" });
+      return action as Action;
+    }
+
+    const status = async (action: Action) => (await kv.get<Action>("mem:actions", action.id))?.status;
+
+    it.each([
+      { path: "mem::sentinel-trigger", type: "custom", config: {} },
+      { path: "mem::sentinel-check", type: "threshold", config: { metric: "api_calls", operator: "gt", value: 1 } },
+      { path: "mem::sentinel-check", type: "pattern", config: { pattern: "deployed" } },
+      { path: "mem::sentinel-check", type: "timer", config: { durationMs: 1000 } },
+    ])("$path releases only the actions a $type sentinel gated", async ({ path, type, config }) => {
+      vi.useFakeTimers();
+      const gated = await blockedAction("gated");
+      const ungated = await blockedAction("ungated");
+      const set = kv.set;
+      let edgeWrites = 0;
+      vi.spyOn(kv, "set").mockImplementation(async (scope, key, row) => {
+        if (scope === "mem:action-edges" && ++edgeWrites === 2) throw new Error("state offline");
+        return set(scope, key, row);
+      });
+      await expect(sdk.trigger("mem::sentinel-create", {
+        name: "partial", type, config, linkedActionIds: [gated.id, ungated.id],
+      })).rejects.toThrow("state offline");
+      const [sentinel] = await kv.list<Sentinel>("mem:sentinels");
+      await kv.set("mem:metrics", "api_calls", { totalCalls: 2 });
+      await kv.set("mem:sessions", "s1", { id: "s1" });
+      await kv.set("mem:obs:s1", "o1", { id: "o1", title: "deployed", timestamp: new Date().toISOString() });
+      await vi.advanceTimersByTimeAsync(1000);
+
+      await sdk.trigger(path, { sentinelId: sentinel.id });
+
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "triggered" });
+      expect(await status(gated)).toBe("pending");
+      expect(await status(ungated)).toBe("blocked");
+    });
+
+    it.each(["mem::sentinel-trigger", "mem::sentinel-check"])(
+      "does not release an ungated action when %s retries a pending release",
+      async (path) => {
+        const ungated = await blockedAction("ungated");
+        await kv.set("mem:sentinels", "partial", {
+          id: "partial", type: "custom", status: "triggered", config: {},
+          linkedActionIds: [ungated.id], unblockingPending: true,
+        });
+
+        await sdk.trigger(path, { sentinelId: "partial" });
+
+        expect(await status(ungated)).toBe("blocked");
+      },
+    );
+
+    it("holds a check that races a create until every gate is written", async () => {
+      const actions = [await blockedAction("first"), await blockedAction("second")];
+      await kv.set("mem:metrics", "api_calls", { totalCalls: 2 });
+      const set = kv.set;
+      let check: Promise<unknown> | undefined;
+      vi.spyOn(kv, "set").mockImplementation(async (scope, key, row) => {
+        if (scope === "mem:action-edges" && !check) {
+          check = sdk.trigger("mem::sentinel-check", {});
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        return set(scope, key, row);
+      });
+
+      await sdk.trigger("mem::sentinel-create", {
+        name: "racing", type: "threshold",
+        config: { metric: "api_calls", operator: "gt", value: 1 },
+        linkedActionIds: actions.map((action) => action.id),
+      });
+      await check;
+
+      expect(await Promise.all(actions.map(status))).toEqual(["pending", "pending"]);
+    });
+  });
+
   describe("mem::sentinel-cancel", () => {
     it("cancels a watching sentinel", async () => {
       const sentinel = (await sdk.trigger("mem::sentinel-create", {
