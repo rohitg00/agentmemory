@@ -505,9 +505,13 @@ describe("Sentinels Functions", () => {
       expect(await kv.get("mem:actions", surviving.id)).toMatchObject({ status: "pending" });
     });
 
-    it.each([undefined, "action-id", ["offline-action"]])(
-      "recovers later timers when linkedActionIds is %j",
-      async (linkedActionIds) => {
+    it.each([
+      { scenario: "linkedActionIds is missing", linkedActionIds: undefined, lookupFails: false },
+      { scenario: "linkedActionIds is malformed", linkedActionIds: "action-id", lookupFails: false },
+      { scenario: "linked-action lookup rejects", linkedActionIds: ["offline-action"], lookupFails: true },
+    ])(
+      "recovers later timers when $scenario",
+      async ({ linkedActionIds, lookupFails }) => {
         const first = { id: "first", name: "first", type: "timer", status: "watching",
           config: { durationMs: 1000 }, createdAt: new Date().toISOString() };
         const later = { ...first, id: "later", linkedActionIds: [] };
@@ -515,12 +519,13 @@ describe("Sentinels Functions", () => {
         await kv.set("mem:sentinels", later.id, later);
         const get = kv.get;
         const error = new Error("action lookup offline");
-        vi.spyOn(kv, "get").mockImplementation((scope, id) =>
-          id === "offline-action" ? Promise.reject(error) : get(scope, id));
+        const lookup = vi.spyOn(kv, "get").mockImplementation((scope, id) =>
+          scope === "mem:actions" && id === "offline-action" ? Promise.reject(error) : get(scope, id));
         const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
         try {
           await rearmTimerSentinels(kv as never);
-          if (Array.isArray(linkedActionIds)) {
+          if (lookupFails) {
+            expect(lookup).toHaveBeenCalledWith("mem:actions", "offline-action");
             expect(warn).toHaveBeenCalledWith("Timer sentinel recovery failed", first.id, error);
           } else {
             expect(warn).toHaveBeenCalledWith("Skipping timer sentinel with invalid linkedActionIds", first.id);
