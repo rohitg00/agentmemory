@@ -1313,10 +1313,11 @@ export function registerApiTriggers(
       });
       // Hook and daemon identities tag writes. Only an explicit read may opt
       // into recalling every agent, even when a legacy session belongs to "*".
-      if (agentId === "*" && (!requestAgentId || body.contextScope === "default")) {
+      const literalStar = agentId === "*" && (!requestAgentId || body.contextScope === "default");
+      if (literalStar && getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") {
         return { status_code: 200, body: { session: publicSession(session), context: "" } };
       }
-      const contextAgentId = contextAgentFilter(agentId, body.contextScope);
+      const contextAgentId = literalStar ? undefined : contextAgentFilter(agentId, body.contextScope);
       const contextResult = await sdk.trigger<
         { sessionId: string; project: string; agentId?: string },
         { context: string }

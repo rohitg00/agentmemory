@@ -245,6 +245,37 @@ describe("hooks on a machine with its own AGENT_ID", () => {
     expect(context).not.toHaveBeenCalled();
   });
 
+  it.each(["daemon", "hook"])("keeps shared recall for a literal star supplied by the %s", async origin => {
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "shared");
+    vi.stubEnv("AGENT_ID", origin === "daemon" ? "*" : "server");
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const context = vi.fn(async (_input: unknown) => ({ context: "project history" }));
+    sdk.fns.set("mem::context", context);
+    const request = {
+      sessionId: "shared-star", project: "p", cwd: "/p",
+      ...(origin === "hook" ? { agentId: "*", contextScope: "default" } : {}),
+    };
+    const start = sdk.fns.get("api::session::start")!;
+    const result = await start({ body: request, headers: {}, query_params: {} });
+    expect(result).toMatchObject({ status_code: 200, body: { context: "project history", session: { agentId: "*" } } });
+    expect(context).toHaveBeenCalledWith({ sessionId: "shared-star", project: "p" });
+  });
+
+  it("keeps literal star context closed on an isolated daemon without its own ID", async () => {
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    vi.stubEnv("AGENT_ID", undefined);
+    const sdk = mockSdk({ looseTrigger: true });
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const context = vi.fn(async () => ({ context: "all agents" }));
+    sdk.fns.set("mem::context", context);
+    const start = sdk.fns.get("api::session::start")!;
+    const request = { sessionId: "private-star", project: "p", cwd: "/p", agentId: "*", contextScope: "default" };
+    const result = await start({ body: request, headers: {}, query_params: {} });
+    expect(result).toMatchObject({ status_code: 200, body: { context: "" } });
+    expect(context).not.toHaveBeenCalled();
+  });
+
   it("does not treat a star inherited from the daemon as a wildcard context request", async () => {
     vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
     vi.stubEnv("AGENT_ID", "*");
