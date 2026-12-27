@@ -111,7 +111,7 @@ export function batchForGraphPrompt(
   return batches;
 }
 
-function textFingerprint(observation: CompressedObservation): string {
+export function textFingerprint(observation: CompressedObservation): string {
   return createHash("sha256")
     .update(JSON.stringify([
       observation.type, observation.title, observation.narrative,

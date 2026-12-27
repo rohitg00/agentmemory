@@ -22,7 +22,7 @@ import { REFLECT_SYSTEM, buildReflectPrompt } from "../prompts/reflect.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { OutOfTime, withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import { checkPayloadFrameSize, payloadByteLength } from "../state/frame-guard.js";
-import { answerText } from "../prompts/xml.js";
+import { answerText, decodeXmlText } from "../prompts/xml.js";
 
 export const INSIGHT_MAX_RESULTS = 500;
 export const INSIGHT_MAX_SOURCES = 20;
@@ -167,11 +167,6 @@ function clusterEvidence(cluster: ConceptCluster): string {
     cluster.lessonIds, cluster.lessons.map((l) => [l.content, level(l.confidence)]),
     cluster.crystalIds, cluster.crystalNarratives,
   ]));
-}
-
-function decodeXmlText(text: string): string {
-  const entities: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'" };
-  return text.replace(/&(amp|lt|gt|quot|apos);/g, (entity) => entities[entity]);
 }
 
 async function evidenceStillCurrent(
