@@ -20,11 +20,13 @@ const TOOL_OUTPUT_TERM_CAP = 1000;
 const TOKEN_SEPARATORS = /[^\p{L}\p{M}\p{N}\s/.\\_-]/gu;
 const FILE_TERM = /\.[a-zA-Z]\w*$/;
 const SLASH_WORDS = /^[\p{L}\p{M}\p{N}]+(?:\/[\p{L}\p{M}\p{N}]+)+$/u;
+const SLASH_VERSION = /^[\p{L}][\p{L}\p{N}]*\/\d+(?:\.\d+)*$/u;
 type TokenSource = "query" | "prose" | "files";
 
 // A slash may join words, but folding marks inside a literal path can change its identity.
 function isSlashPhrase(value: string): boolean {
-  return value.includes("/") && SLASH_WORDS.test(value) && foldArabicVowels(value) === value;
+  return value.includes("/") && foldArabicVowels(value) === value &&
+    (SLASH_WORDS.test(value) || SLASH_VERSION.test(value));
 }
 
 function isFileToken(term: string): boolean {
@@ -49,6 +51,14 @@ function normalizePath(word: string): string {
 // The tokenizer strips # from user input. A component shares the posting
 // lifecycle of a word without changing the word's document frequency.
 const COMPONENT = "#";
+
+// A full filename must stay distinct from the stem of a word, a path
+// component and the individual terms in a slash-separated phrase.
+function extensionlessKey(name: string): string | undefined {
+  return /^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_-]+$/u.test(name)
+    ? COMPONENT + COMPONENT + name.toLowerCase()
+    : undefined;
+}
 
 function splitTokens(text: string): string[] {
   const cleaned = text.replace(TOKEN_SEPARATORS, " ");
@@ -396,10 +406,16 @@ export class SearchIndex {
       const focused = keywords.filter((term) => /^[A-Z]{2,}$/.test(term) || !QUESTION_FILLERS.has(term.toLowerCase()));
       if (focused.length >= 2) keywords = focused;
     }
-    const terms = this.tokenize(keywords.length ? keywords.join(" ") : query);
-    const results = this.searchTerms(terms, limit, targetLayer, accepts);
+    // Keyword extraction splits hyphens. Keep the filename intact when
+    // the words were joined in the original query.
+    let text = keywords.length ? keywords.join(" ") : query;
+    if (keywords.length > 1 && query.includes("-")) {
+      const name = keywords.join("-");
+      if (query.includes(name)) text = name;
+    }
+    const results = this.searchTerms(text, limit, targetLayer, accepts);
     return keywords.length === 1 && results.length === 0 && limit > 0
-      ? this.searchTerms(this.tokenize(query), limit, targetLayer, accepts)
+      ? this.searchTerms(query, limit, targetLayer, accepts)
       : results;
   }
 
@@ -409,16 +425,17 @@ export class SearchIndex {
 
   searchLiteralFallback(query: string, limit: number, targetLayer: SearchLayer, accepts?: (obsId: string) => boolean) {
     return this.canSearchLiteralFallback(query)
-      ? this.searchTerms(this.tokenize(query), limit, targetLayer, accepts)
+      ? this.searchTerms(query, limit, targetLayer, accepts)
       : [];
   }
 
   private searchTerms(
-    rawTerms: string[],
+    text: string,
     limit: number,
     targetLayer: SearchLayer,
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
+    const rawTerms = this.tokenize(text);
     if (rawTerms.length === 0) return [];
 
     const N = this.entries.size;
@@ -485,6 +502,14 @@ export class SearchIndex {
       for (const [obsId, tf] of partialFrequencies) {
         scoreMatch(obsId, tf, partialWeight, basenameHits?.has(obsId));
       }
+    }
+
+    const literal = stripTrailingPeriods(normalizeKeywordText(text).replace(TOKEN_SEPARATORS, " ").trim());
+    const fileKey = extensionlessKey(literal);
+    const files = fileKey && this.invertedIndex.get(fileKey);
+    if (files) {
+      const weight = idf(files.size);
+      for (const id of files) scoreMatch(id, 1, weight, true);
     }
 
     if (accepts) {
@@ -614,7 +639,16 @@ export class SearchIndex {
       parts.push(obs.source.toolOutput.slice(0, TOOL_OUTPUT_TERM_CAP));
     }
     const terms = this.tokenize(parts.join(" "), "prose");
-    return obs.files.length ? terms.concat(this.tokenize(obs.files.join(" "), "files")) : terms;
+    if (!obs.files.length) return terms;
+    const files = this.tokenize(obs.files.join(" "), "files");
+    if (!this.legacyFileStems) {
+      for (const path of obs.files) {
+        if (typeof path !== "string") continue;
+        const key = extensionlessKey(normalizeKeywordText(fileName(path)));
+        if (key) files.push(key);
+      }
+    }
+    return terms.concat(files);
   }
 
   private tokenize(text: string, source: TokenSource = "query"): string[] {
@@ -689,8 +723,14 @@ export class SearchIndex {
         }
       }
     }
-    if (term.includes("/")) return;
+    const version = slashPhrase && SLASH_VERSION.test(term);
+    if (term.includes("/") && !version) return;
     this.vocabulary ??= new PrefixVocabulary(this.invertedIndex.keys());
+    // Only prose has slash aliases. A dot boundary keeps HTTP/2 apart from HTTP/20.
+    if (version) {
+      yield* this.vocabulary.completions(slashKey(term) + ".");
+      return;
+    }
     yield* this.vocabulary.completions(term);
     yield* this.vocabulary.completions(COMPONENT + term);
   }

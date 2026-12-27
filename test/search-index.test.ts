@@ -228,6 +228,56 @@ describe("SearchIndex", () => {
     }
   });
 
+  it.each(["Dockerfile", "Makefile", "LICENSE"])("ranks the exact file %s above a shorter completion", (name) => {
+    const content = { title: "", subtitle: "", concepts: [], facts: [], narrative: "" };
+    index.add(makeObs({ ...content, id: "short", files: [name + ".dev"] }), "memory", "local");
+    index.add(makeObs({
+      ...content, id: "exact", narrative: "Build details ".repeat(100), files: [name],
+    }), "memory", "main");
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search(name, 1).map(hit => hit.obsId)).toEqual(["exact"]);
+      expect(loaded.search(name, 1, "memory", loaded.scopeFilter("local"))[0]?.obsId).toBe("short");
+      loaded.remove("exact");
+      expect(loaded.search(name).map(hit => hit.obsId)).toEqual(["short"]);
+    }
+  });
+
+  it.each(["Mémos", "설정", "Dockerfile-prod"])("retains exact rank for quoted and unquoted %s", (name) => {
+    index.add(makeObs({ id: "short", files: [name + ".dev"] }));
+    index.add(makeObs({ id: "exact", files: [name], narrative: "Details ".repeat(100) }));
+    for (const query of [name, '"' + name + '"', name + "?", "where is the " + name + "?"]) {
+      expect(index.search(query, 1)[0]?.obsId).toBe("exact");
+    }
+  });
+
+  it("reserves exact filename rank for the original spelling even when stems match", () => {
+    index.add(makeObs({ id: "plural", files: ["Dockerfiles"] }));
+    index.add(makeObs({ id: "exact", files: ["Dockerfile"], narrative: "Details ".repeat(100) }));
+    expect(index.search("where is the Dockerfile?", 1)[0]?.obsId).toBe("exact");
+    expect(index.search("Dockerfiles", 1)[0]?.obsId).toBe("plural");
+  });
+
+  it("does not treat part of a hyphenated name as an exact filename", () => {
+    index.add(makeObs({ id: "part", files: ["local-Dockerfile"] }));
+    index.add(makeObs({ id: "path", files: ["build/Dockerfile"], narrative: "Build details ".repeat(100) }));
+    expect(index.search("Dockerfile").map(hit => hit.obsId)).toEqual(["path", "part"]);
+    expect(index.search("build/docker")).toEqual([]);
+  });
+
+  it("keeps versioned prose separate from explicit paths and other major versions", () => {
+    index.add(makeObs({ id: "http", title: "Use HTTP/2.0.1", files: [] }));
+    index.add(makeObs({ id: "other", title: "Use HTTP/20.1 or HTTP/2.ts", files: [] }));
+    index.add(makeObs({ id: "path", title: "Read ./HTTP/2.0 or HTTP\\2.0", files: ["HTTP/2.0"] }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of ["http/2", "HTTP/2.0"]) {
+        expect(loaded.search(query).map(h => h.obsId)).toContain("http");
+      }
+      expect(loaded.search("HTTP/2").map(h => h.obsId)).toEqual(["http"]);
+      expect(loaded.search("./HTTP/2")).toEqual([]);
+      expect(loaded.search("HTTP\\2")).toEqual([]);
+    }
+  });
+
   it("does not assemble a path from unrelated filenames", () => {
     index.add(makeObs({ files: ["bin", "setup"] }));
     expect(index.search("setup")).toHaveLength(1);

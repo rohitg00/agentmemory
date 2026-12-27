@@ -88,6 +88,18 @@ describe("lesson recall through the lesson index", () => {
     expect(res.lessons.map((lesson) => lesson.id)).toEqual([saved.lesson.id]);
   });
 
+  it("recalls a protocol by major version before and after rebuilding the lesson index", async () => {
+    const { sdk, resetLessonIndex } = await setup();
+    const content = "Enable HTTP/2.0 on the proxy";
+    await sdk.trigger("mem::lesson-save", { content });
+    await sdk.trigger("mem::lesson-save", { content: "Proxies for HTTP/20.1" });
+    const recall = () => sdk.trigger("mem::lesson-recall", { query: "HTTP/2" });
+    const expected = { success: true, lessons: [{ content }] };
+    expect(await recall()).toMatchObject(expected);
+    resetLessonIndex();
+    expect(await recall()).toMatchObject(expected);
+  });
+
   it("matches unspaced Chinese keywords within a longer lesson query before and after reindexing", async () => {
     const { sdk, resetLessonIndex } = await setup();
     const content = "处理会话日志时拒绝未注册的事件。";
