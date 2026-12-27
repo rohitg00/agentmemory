@@ -8,6 +8,7 @@ describe("generated REST endpoint methods", () => {
     const source = readFileSync(new URL("../src/triggers/api.ts", import.meta.url), "utf8");
     expect(collectRestEndpoints(source).filter(({ path }) => path.startsWith("/agentmemory/graph/index"))).toEqual([
       { path: "/agentmemory/graph/index", method: "GET" },
+      { path: "/agentmemory/graph/index/incomplete", method: "GET" },
       { path: "/agentmemory/graph/index/migrate", method: "POST" },
       { path: "/agentmemory/graph/index/resume", method: "POST" },
     ]);
@@ -15,7 +16,7 @@ describe("generated REST endpoint methods", () => {
 
   it("documents HTTP routes from every trigger module", () => {
     const rows = collectRestEndpointsInDirectory(fileURLToPath(new URL("../src/triggers", import.meta.url)));
-    expect(rows).toHaveLength(149);
+    expect(rows).toHaveLength(150);
     expect(rows).toContainEqual({ path: "/agentmemory/workspace", method: "POST" });
     expect(rows).toEqual(expect.arrayContaining([
       { path: "/agentmemory/viewer/events", method: "GET" },

@@ -259,6 +259,8 @@ Commands:
                      --agent-id <id> narrows it; --limit <N> bounds the batch.
                      --retry explicitly retries compression; --json for machine output.
   graph-index       Inspect bounded graph index status. --json for machine output.
+                     incomplete lists affected IDs and reasons, up to 100 records
+                     scanned per page. Use --limit <N> and --cursor <token>.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
   import <source>    Import project memories from notes, exports or user messages.
@@ -3873,7 +3875,10 @@ async function runCompression(): Promise<void> {
 
 async function runGraphIndex(): Promise<void> {
   const base = getBaseUrl();
-  process.exit(await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) }));
+  // Check the original environment before CLI defaults and flags populated the data directory and port.
+  const usesClientEnv = ["AGENTMEMORY_URL", "III_REST_PORT", "AGENTMEMORY_DATA_DIR", "AGENTMEMORY_SECRET", "AGENTMEMORY_CREDENTIAL_MODE"]
+    .some(key => shellEnv[key] !== undefined);
+  process.exitCode = await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base), usesClientEnv });
 }
 
 async function runImport(): Promise<void> {
