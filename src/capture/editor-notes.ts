@@ -18,7 +18,12 @@ const TOKEN = /^(?:\s+|[$\p{ID_Continue}]+|=>|\+\+|--|\.\.\.|.)/u;
 const PREFIX_WORD = /^(?:return|throw|case|yield|typeof|void|await|delete|new|in|instanceof|else|do)$/;
 const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
 const CONTROL = /^(?:if|while|for|with|switch|catch)$/;
-const BLOCK = /^(?:\)|else|do|try|finally|catch|;)$/;
+const BLOCK = /^(?:else|do|try|finally|catch|;)$/;
+const DECLARATION = /(?:^|[;{}])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*[$\p{ID_Continue}]*\s*$/u;
+// A label or adjacent prose words after a statement introduce the user's
+// explanation. From there "return" and "delete" are just words.
+const SENTENCE = /^\p{L}[\p{L}'’-]*(?::\s|\s+(?!(?:in|of|instanceof|as|satisfies)\b)\p{L})/u;
+const CODE_WORD = /^(?:const|let|var|function|class|async|export|import|default|break|continue|for|try|catch|finally|switch|if|while|with|as|satisfies|of)$/;
 const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}]+/u;
 const BRANCHES = /\?(?=\s*[^;?:\s][^;?:]*:\s*[^;\s}])/;
 const CONDITIONAL = new RegExp(/(^|[=(:,;{}!?&|)\[])\s*/.source + CONDITION.source + BRANCHES.source, "gu");
@@ -34,6 +39,12 @@ function selectionProse(body: string): string {
   // statement. Closing a call or an object leaves a value to divide.
   const statements: boolean[] = [];
   while (body) {
+    // A folded line break can leave only a space after the last value.
+    const afterValue = !statements.length && !expressionStart && previous !== "." && !CODE_WORD.test(previous) && /\s$/u.test(prose);
+    if ((previous === ";" || previous === "}" || afterValue) && SENTENCE.test(body)) {
+      const first = TOKEN.exec(body)![0];
+      if (!CODE_WORD.test(first) && !PREFIX_WORD.test(first)) break;
+    }
     const comment = COMMENT.exec(body)?.[0];
     // In prose an apostrophe can end a word or join two parts of one.
     // After an operator, even return'with no space' starts a string.
@@ -42,10 +53,10 @@ function selectionProse(body: string): string {
       STRING_LITERAL.exec(body)?.[0] ?? (expressionStart ? REGEXP_LITERAL.exec(body)?.[0] : undefined);
     const token: string = comment ?? literal ?? TOKEN.exec(body)![0];
     body = body.slice(token.length);
-    prose += comment ? " " : literal ? "0" : token;
+    if (token === "(") statements.push(CONTROL.test(previous) || DECLARATION.test(prose));
+    if (token === "{") statements.push(previous === ")" ? expressionStart : BLOCK.test(previous));
+    prose += comment ? " " : literal ? "\u0000" : token;
     if (comment || !token.trim()) continue;
-    if (token === "(") statements.push(CONTROL.test(previous));
-    if (token === "{") statements.push(BLOCK.test(previous));
     const word: string = previous === "." ? "" : token;
     expressionStart = token === ")" || token === "}" ? statements.pop() === true :
       PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
@@ -53,7 +64,7 @@ function selectionProse(body: string): string {
   }
   // Only mask a conditional at an expression boundary with both branches
   // visible. "How do I return this? Example: ..." is still a question.
-  return prose.replace(CONDITIONAL, "$1 ");
+  return prose.replace(CONDITIONAL, "$1 ").replaceAll("\u0000", " ") + body.replace(/["“”\x60]/g, "");
 }
 
 // A stored first prompt may be a literal quotation. Require a recognizable
