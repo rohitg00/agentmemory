@@ -131,6 +131,14 @@ describe("a title from a prompt", () => {
   it.each([
     "<ide_selection>const line = 42; ",
     "<ide_selection>const line = ready? 42 : 43; ",
+    "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
+    "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
+    "<ide_selection>function label() { return active? 'open' : 'closed'; } ",
+    "<ide_selection>const handle = () => { if (ready) { prepare(); } /Are you sure? Continue/.test(message); }; ",
+    "<ide_selection>const handle = () => { if (ready) /Are you sure? Continue/.test(message); }; ",
+    "<ide_selection>const handle = () => { if (ready) go(); else /Are you sure? Continue/.test(message); }; ",
+    "<ide_selection>const role = 'Are you sure? Continue'; ",
+    "<ide_selection>function label() { return'Are you sure? Continue'; } ",
     "<ide_selection>const ratio = total / count; // Is this needed? ",
     "<ide_selection>const ratio = total /* tax */ / count; // Is this needed? ",
     "<ide_selection>const ratio = timings.await / count; // Is this needed? ",
@@ -166,6 +174,8 @@ describe("a title from a prompt", () => {
     '<ide_selection>const pattern = /* a */ /* b */ /"/;',
     '<ide_selection>const pattern = await /* a */ /"/;',
     '<ide_selection>const pattern = selected ? /"/ : /a/;',
+    '<ide_selection>const value = read(); if (debug) { log(value); } /"/.test(value);',
+    '<ide_selection>const value = read(); if (debug) /"/.test(value);',
     '<ide_selection>const pattern = // match quotes\n/"/;',
     "<ide_selection>const pattern = /* match */ /'/;",
     "<ide_selection>const pattern = /['\"]/g;",
@@ -200,8 +210,16 @@ describe("a title from a prompt", () => {
     expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
   });
 
-  it("preserves question marks before paths and division after property names", () => {
+  it("preserves questions with possessives, paths and division in quoted selections", () => {
     for (const code of [
+      "const total = cart.total; Why does James' order fail?",
+      'const role = "admin"; The users\' roles change during sign-in. Why does this default to admin?',
+      "const total = cart.total; What is the users' total?",
+      "const total = cart.total; What is the users’ total?",
+      "const ratio = obj.if() / count; Why does this round down? Compare total / 100.",
+      "const result = ready; What does this return? Example: /src/index.ts",
+      "const result = ready; How do I return this? Example: myFile.ts",
+      "const ratio = { valueOf() { return 12; } } / count; Why does this round down? Compare total / 100.",
       "const path = configPath; Where is this used? /src/config.ts is another example.",
       "const a = path; Where is this used? /* compare */ /src/cart.ts",
       ...["timings.await", "timings?.return", "metrics. /* t */ await", "obj.throw", "values.$await", "obj.case", "obj['yield']"]

@@ -14,9 +14,14 @@ const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})
 const REGEXP_LITERAL = /^\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
 const STRING_LITERAL = /^(["'\x60])(?:\\.|(?!\1)[^\\])*(?:\1|$)/u;
 const COMMENT = /^(?:\/\*.*?(?:\*\/|$)|\/\/[^\r\n]*)/s;
-const TOKEN = /^(?:\s+|[$\p{ID_Continue}]+(?:['’]\p{L}+)*|=>|\+\+|--|\.\.\.|.)/u;
-const PREFIX_WORD = /^(?:return|throw|case|yield|typeof|void|await|delete|new|in|instanceof)$/;
+const TOKEN = /^(?:\s+|[$\p{ID_Continue}]+|=>|\+\+|--|\.\.\.|.)/u;
+const PREFIX_WORD = /^(?:return|throw|case|yield|typeof|void|await|delete|new|in|instanceof|else|do)$/;
 const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
+const CONTROL = /^(?:if|while|for|with|switch|catch)$/;
+const BLOCK = /^(?:\)|else|do|try|finally|catch|;)$/;
+const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}]+/u;
+const BRANCHES = /\?(?=\s*[^;?:\s][^;?:]*:\s*[^;\s}])/;
+const CONDITIONAL = new RegExp(/(^|[=(:,;{}!?&|)\[])\s*/.source + CONDITION.source + BRANCHES.source, "gu");
 
 // Only used on legacy excerpts (at most 200 characters). Track the last
 // significant token without consuming it as part of a pattern. In particular,
@@ -24,18 +29,31 @@ const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
 function selectionProse(body: string): string {
   let prose = "";
   let expressionStart = true;
-  let member = false;
+  let previous = "";
+  // Closing a control condition or a statement block permits a new
+  // statement. Closing a call or an object leaves a value to divide.
+  const statements: boolean[] = [];
   while (body) {
     const comment = COMMENT.exec(body)?.[0];
-    const literal: string | undefined = STRING_LITERAL.exec(body)?.[0] ?? (expressionStart ? REGEXP_LITERAL.exec(body)?.[0] : undefined);
+    // In prose an apostrophe can end a word or join two parts of one.
+    // After an operator, even return'with no space' starts a string.
+    const apostrophe: boolean = body.startsWith("'") && !expressionStart && /\p{L}$/u.test(prose);
+    const literal: string | undefined = apostrophe ? undefined :
+      STRING_LITERAL.exec(body)?.[0] ?? (expressionStart ? REGEXP_LITERAL.exec(body)?.[0] : undefined);
     const token: string = comment ?? literal ?? TOKEN.exec(body)![0];
     body = body.slice(token.length);
-    prose += comment || literal ? " " : token;
+    prose += comment ? " " : literal ? "0" : token;
     if (comment || !token.trim()) continue;
-    expressionStart = PREFIX_OPERATOR.test(token) || (!member && PREFIX_WORD.test(token));
-    member = token === ".";
+    if (token === "(") statements.push(CONTROL.test(previous));
+    if (token === "{") statements.push(BLOCK.test(previous));
+    const word: string = previous === "." ? "" : token;
+    expressionStart = token === ")" || token === "}" ? statements.pop() === true :
+      PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
+    previous = word;
   }
-  return prose;
+  // Only mask a conditional at an expression boundary with both branches
+  // visible. "How do I return this? Example: ..." is still a question.
+  return prose.replace(CONDITIONAL, "$1 ");
 }
 
 // A stored first prompt may be a literal quotation. Require a recognizable
@@ -45,7 +63,7 @@ function editorFragment(tag: string, body: string): boolean {
   // comment and a separate question can be identical. Prefer the code in
   // that case. Newly captured literal questions keep their typed attribution.
   const prose = tag === "ide_selection" ? selectionProse(body) : body;
-  if (/(?:\p{L}\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
+  if (/(?:\p{L}['’]?\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") return /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
   if (tag === "ide_opened_file") return /^\s*(?:[\w.-]+[/\\])+[\w.-]+\.\w+\b/.test(body);
