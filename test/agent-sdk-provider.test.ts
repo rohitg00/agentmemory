@@ -8,10 +8,12 @@ const state = vi.hoisted(() => ({
     systemPrompt: string;
     userPrompt: string;
     options: Record<string, unknown>;
+    childMarker?: string;
+    inheritsPath: boolean;
   }>,
   mockResult: "<result>ok</result>" as
     | string
-    | ((systemPrompt: string, userPrompt: string) => string),
+    | ((systemPrompt: string, userPrompt: string) => string | Promise<string>),
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -22,7 +24,12 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
     prompt: string;
     options: { systemPrompt: string } & Record<string, unknown>;
   }) => {
-    state.queryCalls.push({ systemPrompt: options.systemPrompt, userPrompt: prompt, options });
+    const { env, ...safeOptions } = options;
+    const child = env as NodeJS.ProcessEnv | undefined;
+    state.queryCalls.push({
+      systemPrompt: options.systemPrompt, userPrompt: prompt, options: safeOptions,
+      childMarker: child?.AGENTMEMORY_SDK_CHILD, inheritsPath: child?.PATH === process.env.PATH,
+    });
     async function* gen() {
       const value =
         typeof state.mockResult === "function"
@@ -37,11 +44,13 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 import { AgentSDKProvider } from "../src/providers/agent-sdk.js";
 import { createProvider } from "../src/providers/index.js";
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe("AgentSDKProvider child session isolation", () => {
   beforeEach(() => {
     state.queryCalls.length = 0;
     state.mockResult = "<result>ok</result>";
-    delete process.env.AGENTMEMORY_SDK_CHILD;
+    vi.stubEnv("AGENTMEMORY_SDK_CHILD", undefined);
   });
 
   it("runs the child without the host's settings, plugins, MCP servers, skills, tools or transcript", async () => {
@@ -104,11 +113,7 @@ describe("AgentSDKProvider recursion guard", () => {
   beforeEach(() => {
     state.queryCalls.length = 0;
     state.mockResult = "<result>ok</result>";
-    delete process.env.AGENTMEMORY_SDK_CHILD;
-  });
-
-  afterEach(() => {
-    delete process.env.AGENTMEMORY_SDK_CHILD;
+    vi.stubEnv("AGENTMEMORY_SDK_CHILD", undefined);
   });
 
   it("concurrent summarize calls each return the SDK result (no empty siblings)", async () => {
@@ -151,55 +156,40 @@ describe("AgentSDKProvider recursion guard", () => {
     expect(state.queryCalls.length).toBe(3);
   });
 
-  it("sets AGENTMEMORY_SDK_CHILD=1 while inside the SDK call (so spawned subprocesses inherit it)", async () => {
-    const provider = new AgentSDKProvider();
-    let observedEnv: string | undefined;
-
-    state.mockResult = (sysPrompt, _userPrompt) => {
-      observedEnv = process.env.AGENTMEMORY_SDK_CHILD;
-      return `<result>${sysPrompt}</result>`;
+  it("marks only the SDK child and preserves its inherited environment", async () => {
+    state.mockResult = () => {
+      expect(process.env.AGENTMEMORY_SDK_CHILD).toBeUndefined();
+      return "ok";
     };
-
-    expect(process.env.AGENTMEMORY_SDK_CHILD).toBeUndefined();
-    await provider.summarize("sys", "user");
-    expect(observedEnv).toBe("1");
+    await new AgentSDKProvider().summarize("sys", "user");
+    expect(state.queryCalls[0]).toMatchObject({ childMarker: "1", inheritsPath: true });
     expect(process.env.AGENTMEMORY_SDK_CHILD).toBeUndefined();
   });
 
-  it("restores AGENTMEMORY_SDK_CHILD to its prior value after the call", async () => {
-    const provider = new AgentSDKProvider();
-    process.env.AGENTMEMORY_SDK_CHILD = "prev-value";
-
-    await provider.summarize("sys", "user");
-
-    expect(process.env.AGENTMEMORY_SDK_CHILD).toBe("prev-value");
+  it("keeps a pre-existing parent marker unchanged even when the SDK fails", async () => {
+    vi.stubEnv("AGENTMEMORY_SDK_CHILD", "previous");
+    state.mockResult = () => {
+      expect(process.env.AGENTMEMORY_SDK_CHILD).toBe("previous");
+      throw new Error("provider unavailable");
+    };
+    await expect(new AgentSDKProvider().compress("sys", "user")).rejects.toThrow("provider unavailable");
+    expect(state.queryCalls[0].childMarker).toBe("1");
+    expect(process.env.AGENTMEMORY_SDK_CHILD).toBe("previous");
   });
 
-  it("keeps AGENTMEMORY_SDK_CHILD=1 for the full overlap of concurrent calls", async () => {
+  it("does not mark unrelated work while multiple SDK children are active", async () => {
     const provider = new AgentSDKProvider();
-    // Allow the calls to overlap: each call records the env value it
-    // saw, then a tick later records it again. With a refcounted guard
-    // both observations on both calls should see "1"; with the old
-    // per-call snapshot one call's restore would null the env while
-    // the sibling is still mid-flight.
-    const observations: Array<{ id: string; phase: string; env: string | undefined }> = [];
-
-    state.mockResult = async (sysPrompt, _user) => {
-      observations.push({ id: sysPrompt, phase: "enter", env: process.env.AGENTMEMORY_SDK_CHILD });
-      await new Promise((resolve) => setTimeout(resolve, 5));
-      observations.push({ id: sysPrompt, phase: "exit", env: process.env.AGENTMEMORY_SDK_CHILD });
-      return `<result>${sysPrompt}</result>`;
-    };
-
-    await Promise.all([
-      provider.summarize("a", "x"),
-      provider.summarize("b", "y"),
-      provider.summarize("c", "z"),
-    ]);
-
-    expect(observations.length).toBe(6);
-    for (const o of observations) {
-      expect(o.env).toBe("1");
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    state.mockResult = async () => { await barrier; return "ok"; };
+    const pending = Promise.all([provider.summarize("a", "x"), provider.compress("b", "y")]);
+    try {
+      await vi.waitFor(() => expect(state.queryCalls).toHaveLength(2));
+      expect(process.env.AGENTMEMORY_SDK_CHILD).toBeUndefined();
+      expect(state.queryCalls.map(call => call.childMarker)).toEqual(["1", "1"]);
+    } finally {
+      release();
+      await pending;
     }
     expect(process.env.AGENTMEMORY_SDK_CHILD).toBeUndefined();
   });
