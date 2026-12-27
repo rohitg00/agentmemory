@@ -38,10 +38,17 @@ function status(response: unknown): number {
   return response.status_code;
 }
 
-async function dispatchWrongBearer(sdk: ReturnType<typeof mockSdk>, route: TriggerRegistration) {
+async function dispatchWithoutAccess(
+  sdk: ReturnType<typeof mockSdk>,
+  route: TriggerRegistration,
+  credential: "missing" | "wrong",
+) {
   const request = { method: String(route.config.http_method ?? "GET"), path: route.config.api_path,
     path_params: {}, query_params: {}, body: {},
-    headers: { authorization: "Bearer wrong", "content-type": "application/json" } };
+    headers: {
+      "content-type": "application/json",
+      ...(credential === "wrong" ? { authorization: "Bearer wrong" } : {}),
+    } };
   const middleware = route.config.middleware_function_ids;
   if (middleware !== undefined) {
     if (!Array.isArray(middleware)) throw new Error("Expected middleware IDs to be an array");
@@ -66,7 +73,6 @@ describe("boot HTTP registration and authentication contract", () => {
       const h = await boot(configured ? secret : undefined);
       const actual = h.capture.snapshot();
       expect(actual).toEqual(oracle.map(({ registration }) => ({ transport: "trigger", registration })));
-      expect(actual).toHaveLength(153);
       for (const row of actual) {
         if (row.transport !== "trigger") throw new Error("Unexpected boot registration transport");
         expect(h.sdk.fns.has(row.registration.function_id), row.registration.function_id).toBe(true);
@@ -110,21 +116,20 @@ describe("boot HTTP registration and authentication contract", () => {
     });
   }
 
-  it("denies a wrong bearer on every protected route, including handlers without middleware", async () => {
+  it.each(["wrong", "missing"] as const)("checks every route with a %s bearer token", async (credential) => {
     const h = await boot(secret);
     const actual = h.capture.snapshot();
     expect(actual).toEqual(oracle.map(({ registration }) => ({ transport: "trigger", registration })));
-    const observations = [];
-    for (const row of actual) {
+    for (const [index, row] of actual.entries()) {
       if (row.transport !== "trigger") throw new Error("Unexpected boot registration transport");
-      const wrongBearerStatus = await dispatchWrongBearer(h.sdk, row.registration);
-      observations.push({ registration: row.registration, wrongBearerStatus,
-        authRequiredWhenSecretConfigured: wrongBearerStatus === 401 });
+      const { config, function_id } = row.registration;
+      const label = `${config.http_method} ${config.api_path} (${function_id})`;
+      const expected = oracle[index];
+      const isPublic = function_id === "api::liveness";
+      expect(expected.authRequiredWhenSecretConfigured, label).toBe(!isPublic);
+      expect(expected.wrongBearerStatus, label).toBe(isPublic ? 200 : 401);
+      expect(await dispatchWithoutAccess(h.sdk, row.registration, credential), label).toBe(expected.wrongBearerStatus);
     }
-    expect(observations).toEqual(oracle);
-    expect(observations.filter((row) => row.authRequiredWhenSecretConfigured)).toHaveLength(152);
-    expect(observations.filter((row) => !row.authRequiredWhenSecretConfigured).map((row) => row.registration.function_id))
-      .toEqual(["api::liveness"]);
     expect(h.kv.store.size).toBe(0);
   });
 });
