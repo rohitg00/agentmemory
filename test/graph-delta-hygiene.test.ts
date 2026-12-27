@@ -629,10 +629,10 @@ describe("Graph delta hygiene (#2092)", () => {
       const { kv } = createGraphIndexState();
       await initializeGraphIndex(kv, { status: "ready" });
       const sdk = mockSdk();
-      const response = `<entities><entity type="concept" name="open"/><entity type="file" name="a.ts"/>
-        <entity type="function" name="main"/></entities>
-        <relationships><relationship type="uses" source="open" target="a.ts"/>
-        <relationship type="imports" source="main" target="a.ts"/></relationships>`;
+      const response = `<entities><entity type="concept" name="open" source_refs="1,2"/><entity type="file" name="a.ts" source_refs="1,2"/>
+        <entity type="function" name="main" source_refs="1,2"/></entities>
+        <relationships><relationship type="uses" source="open" target="a.ts" source_refs="1,2"/>
+        <relationship type="imports" source="main" target="a.ts" source_refs="1,2"/></relationships>`;
       registerGraphFunction(sdk as never, kv, { name: "test", compress: vi.fn().mockResolvedValue(response), summarize: vi.fn() });
       const observations = [
         { ...baseObs, id: "a", concepts: ["OpEn", "open"] },

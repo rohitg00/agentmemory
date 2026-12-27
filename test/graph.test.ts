@@ -101,6 +101,376 @@ describe("Graph Functions", () => {
     expect(edges[0].type).toBe("uses");
   });
 
+  it.each([
+    { scenario: "known source", files: ["src/index.ts"], name: "src/index.ts", type: "file", refs: "1", reverse: true, keep: true },
+    { scenario: "known target", files: ["src/index.ts"], name: "src/index.ts", type: "file", refs: "1", keep: true },
+    { scenario: "unknown type", concepts: ["auth"], name: "auth", type: "class", refs: "1" },
+    { scenario: "wrong type", concepts: ["auth"], name: "auth", type: "function", refs: "1" },
+    { scenario: "unique typed match", files: ["auth"], concepts: ["auth"], name: "auth", type: "file", refs: "1", keep: true },
+    { scenario: "ambiguous name", files: ["auth"], concepts: ["auth"], name: "auth", refs: "1" },
+    { scenario: "unrelated observation", files: ["src/index.ts"], name: "src/index.ts", type: "file", refs: "2" },
+    { scenario: "shared file", files: ["src/index.ts"], shared: true, name: "src/index.ts", type: "file", refs: "1,2", keep: true },
+  ])("resolves cited heuristic endpoints: $scenario", async ({
+    name, type, files = [], concepts = [], shared, refs, reverse, keep,
+  }) => {
+    const observations = [
+      { ...testObs, files, concepts },
+      { ...testObs, id: "obs_2", files: shared ? [name] : ["other.ts"] },
+    ];
+    const [source, target] = reverse ? [name, "main"] : ["main", name];
+    // A valid sibling guards against passing rejection cases by discarding every edge.
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2"/>
+${type ? `<entity type="${type}" name="${name}"/>` : ""}
+</entities><relationships>
+<relationship type="uses" source="${source}" target="${target}" source_refs="${refs}"/>
+${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_refs="2"/>'}
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const main = nodes.find(n => n.name === "main")!;
+    const file = nodes.find(n => n.type === "file" && n.name === (keep ? name : "other.ts"))!;
+    expect(edges.filter(edge => edge.type === "uses")).toEqual([expect.objectContaining({
+      sourceNodeId: reverse ? file.id : main.id,
+      targetNodeId: reverse ? main.id : file.id,
+      sourceObservationIds: !keep ? ["obs_2"] : shared ? ["obs_1", "obs_2"] : ["obs_1"],
+    })]);
+  });
+
+  it.each([
+    {
+      scenario: "same name in another observation",
+      files: ["auth"], name: "auth", refs: "1", expected: "file",
+      entities: '<entity type="concept" name="auth" source_refs="2"/><entity type="file" name="auth"/>',
+    },
+    {
+      scenario: "second model node with the same name",
+      files: [], name: "foo", refs: "2", expected: "concept",
+      entities: '<entity type="function" name="foo" source_refs="1"/><entity type="concept" name="foo" source_refs="2"/>',
+    },
+    {
+      scenario: "ambiguous model nodes even with a unique file",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity type="function" name="auth" source_refs="1"/><entity type="concept" name="auth" source_refs="1"/>',
+    },
+    {
+      scenario: "a function cannot fall back to a file",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity type="function" name="auth" source_refs="2"/>',
+    },
+    {
+      scenario: "a file declaration cannot fall back to a concept",
+      files: [], concepts: ["auth"], name: "auth", refs: "2", expected: null,
+      entities: '<entity type="file" name="auth" source_refs="1"/>',
+    },
+    {
+      scenario: "conflicting uncited types even with just one heuristic match",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity type="file" name="auth"/><entity type="concept" name="auth"/>',
+    },
+    {
+      scenario: "an invalid citation without a type cannot select a file",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity name="auth" source_refs="99"/>',
+    },
+    {
+      scenario: "an invalid citation alone cannot select a file",
+      files: ["auth"], name: "auth", refs: "1", expected: null,
+      entities: '<entity type="file" name="auth" source_refs="99"/>',
+    },
+    {
+      scenario: "a bad citation cannot override a compatible file declaration",
+      files: ["auth"], name: "auth", refs: "1", expected: "file", allSources: true,
+      entities: '<entity type="file" name="auth" source_refs="2"/><entity type="concept" name="auth" source_refs="99"/>',
+    },
+    {
+      scenario: "the declared type also matches a file in the cited observation",
+      files: ["auth"], name: "auth", refs: "1", expected: "file", allSources: true,
+      entities: '<entity type="file" name="auth" source_refs="2"/>',
+    },
+  ])("resolves cited model endpoints: $scenario", async ({
+    files, concepts = [], name, refs, expected, entities, allSources,
+  }) => {
+    const observations = [
+      { ...testObs, files },
+      { ...testObs, id: "obs_2", concepts },
+    ];
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2"/>${entities}
+</entities><relationships>
+<relationship type="uses" source="main" target="${name}" source_refs="${refs}"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const uses = edges.filter(edge => edge.type === "uses");
+    expect(uses).toHaveLength(expected ? 1 : 0);
+    if (expected) {
+      const ids = [observations[Number(refs) - 1].id];
+      expect(uses[0].sourceObservationIds).toEqual(ids);
+      expect(nodes.find(node => node.id === uses[0].targetNodeId)).toMatchObject({
+        type: expected, name, sourceObservationIds: allSources ? ["obs_1", "obs_2"] : ids,
+      });
+    }
+  });
+
+  it.each(['source_refs="99"', 'source_refs=""', 'source_observation_ids="obs_1"'])(
+    "does not infer a type from an invalid citation (%s)",
+    async (invalid) => {
+      const observations = [{ ...testObs, concepts: ["auth"] }, { ...testObs, id: "obs_2" }];
+      mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2"/>
+<entity type="function" name="auth" source_refs="2"/>
+<entity type="concept" name="auth" ${invalid}/>
+</entities><relationships>
+<relationship type="uses" source="main" target="auth" source_refs="1"/>
+<relationship type="uses" source="main" target="auth" source_refs="2"/>
+</relationships>`);
+
+      await sdk.trigger("mem::graph-extract", { observations });
+      const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+      const edges = await kv.list<GraphEdge>("mem:graph:edges");
+      const auth = nodes.find(n => n.type === "function" && n.name === "auth")!;
+      expect(nodes.some(n => n.type === "concept" && n.name === "auth")).toBe(true);
+      expect(edges.filter(e => e.type === "uses")).toEqual([
+        expect.objectContaining({ targetNodeId: auth.id, sourceObservationIds: ["obs_2"] }),
+      ]);
+    },
+  );
+
+  it.each([
+    { main: "3", refs: "1,2,3", expected: [] },
+    { main: "2,3", refs: "3,2,1", expected: ["obs_2"] },
+    { main: "2,3", refs: "1,3", expected: [] },
+    { main: "2,3", refs: "3,2,1", file: true, expected: ["obs_3", "obs_2"] },
+  ])("requires both endpoints in each cited source: %j", async ({ main, refs, file, expected }) => {
+    const observations = [
+      testObs,
+      { ...testObs, id: "obs_2" },
+      { ...testObs, id: "obs_3", files: file ? ["SharedLedger"] : [] },
+    ];
+    const type = file ? "file" : "library";
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="${main}"/>
+<entity type="${type}" name="SharedLedger" source_refs="1"/>
+<entity type="${type}" name="SharedLedger" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="main" target="SharedLedger" source_refs="${refs}"/>
+<relationship type="uses" source="SharedLedger" target="main" source_refs="${refs}"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const uses = edges.filter(edge => edge.type === "uses");
+    expect(uses.map(edge => edge.sourceObservationIds)).toEqual(expected.length ? [expected, expected] : []);
+  });
+
+  it.each([
+    { first: "Parser.ts", refs: "2,3", expected: ["obs_2", "obs_3"] },
+    { first: "parser.ts", refs: "1,2,3", expected: ["obs_1", "obs_2"] },
+    { first: "Parser.ts", refs: "3", expected: ["obs_3"] },
+    { first: "parser.ts", refs: "3", expected: [] },
+    { first: "Parser.ts", refs: "2,3", entity: " parser.ts ", target: " parser.ts ", expected: ["obs_2", "obs_3"] },
+    { first: "Parser.ts", refs: "2,3", entity: " parser.ts ", expected: ["obs_2", "obs_3"] },
+    { first: "Parser.ts", refs: "2,3", target: " parser.ts ", expected: ["obs_2", "obs_3"] },
+    { first: "Parser.ts", refs: "2,3", source: " main ", expected: ["obs_2", "obs_3"] },
+  ])("keeps exact path evidence before display deduplication: %j", async ({
+    first, refs, expected, entity = "parser.ts", target = "parser.ts", source = "main",
+  }) => {
+    const last = first === "Parser.ts" ? "parser.ts" : "Parser.ts";
+    const observations = [first, "parser.ts", last].map((file, i) => ({
+      ...testObs, id: `obs_${i + 1}`, files: [` ${file} `],
+    }));
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2,3"/>
+<entity type="file" name="${entity}" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="${source}" target="${target}" source_refs="${refs}"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const file = nodes.find(n => n.type === "file" && n.name === "parser.ts")!;
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(edges.filter(e => e.type === "uses")).toEqual(expected.length
+      ? [expect.objectContaining({ targetNodeId: file.id, sourceObservationIds: expected })]
+      : []);
+  });
+
+  it.each([
+    { files: ["Parser.ts", null], concepts: [1, "auth"] },
+    { files: [false, "Parser.ts"], concepts: ["auth", null] },
+    { files: "Parser.ts", concepts: { name: "auth" } },
+  ])("isolates malformed imported metadata from valid citations: %j", async (metadata) => {
+    const observations = [
+      { ...testObs, ...metadata },
+      { ...testObs, id: "obs_2", files: ["App.ts"] },
+    ];
+    const before = structuredClone(observations);
+    const compress = vi.fn().mockResolvedValue(`<entities>
+<entity type="function" name="main" source_refs="2"/>
+<entity type="file" name="App.ts" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="main" target="App.ts" source_refs="2"/>
+</relationships>`);
+
+    const local = mockSdk();
+    registerGraphFunction(local as never, kv as never, { ...mockProvider, compress } as never);
+    expect(await local.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    expect(observations).toEqual(before);
+    expect(compress.mock.calls[0][1]).toContain("Source reference: 2");
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(nodes.filter(n => n.sourceObservationIds.includes("obs_1")).map(n => n.name).sort())
+      .toEqual(Array.isArray(metadata.files) ? ["Parser.ts", "auth"] : []);
+    expect(edges.filter(e => e.type === "uses")).toEqual([
+      expect.objectContaining({ sourceObservationIds: ["obs_2"] }),
+    ]);
+  });
+
+  it("keeps both directions when repeated declarations identify one node", async () => {
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main" source_refs="1,2"/>
+<entity type="library" name="SharedLedger" source_refs="1"/>
+<entity type="library" name="SharedLedger" source_refs="2"/>
+</entities><relationships>
+<relationship type="uses" source="main" target="SharedLedger" source_refs="1,2"/>
+<relationship type="uses" source="SharedLedger" target="main" source_refs="1,2"/>
+</relationships>`);
+
+    const observations = [testObs, { ...testObs, id: "obs_2" }];
+    expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true });
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const main = nodes.find(node => node.name === "main")!;
+    const ledger = nodes.filter(node => node.name === "SharedLedger");
+    expect(ledger).toHaveLength(1);
+    const sourceObservationIds = ["obs_1", "obs_2"];
+    expect(ledger[0]).toMatchObject({ type: "library", sourceObservationIds });
+    expect(edges).toEqual([
+      expect.objectContaining({ sourceNodeId: main.id, targetNodeId: ledger[0].id, sourceObservationIds }),
+      expect.objectContaining({ sourceNodeId: ledger[0].id, targetNodeId: main.id, sourceObservationIds }),
+    ]);
+  });
+
+  it("stores each graph record with only its cited observations", async () => {
+    const second = { ...testObs, id: "obs_2", narrative: "HarborMorrow imports MangoWeir. SharedBeacon uses SharedLedger." };
+    const first = { ...testObs, narrative: "Lumicairn uses QuartzRelay. SharedBeacon uses SharedLedger." };
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="Lumicairn" source_refs="1"/>
+<entity type="library" name="QuartzRelay" source_refs="1"/>
+<entity type="function" name="HarborMorrow" source_refs="2"/>
+<entity type="library" name="MangoWeir" source_refs="2"/>
+<entity type="function" name="SharedBeacon" source_refs="1,2"/>
+<entity type="library" name="SharedLedger" source_refs="1, 2, 1"><property key="usage">Shared</property></entity>
+<entity type="concept" name="Uncited"/>
+<entity type="concept" name="Foreign" source_refs="77"/>
+<entity type="concept" name="Mixed" source_refs="1,77"/>
+<entity type="concept" name="Empty" source_refs=""/>
+</entities>
+<relationships>
+<relationship type="uses" source="Lumicairn" target="QuartzRelay" source_refs="1"/>
+<relationship type="imports" source="HarborMorrow" target="MangoWeir" source_refs="2"/>
+<relationship type="uses" source="SharedBeacon" target="SharedLedger" source_refs="1,2"/>
+<relationship type="uses" source="Lumicairn" target="SharedLedger"/>
+<relationship type="related_to" source="HarborMorrow" target="SharedLedger" source_refs="2,77"/>
+<relationship type="related_to" source="SharedLedger" target="Foreign" source_refs="1"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations: [first, second] }))
+      .toMatchObject({ success: true, nodesAdded: 6, edgesAdded: 3 });
+    expect(mockProvider.compress.mock.calls[0][1]).toContain("Source reference: 1");
+    expect(mockProvider.compress.mock.calls[0][1]).toContain("Source reference: 2");
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    expect(Object.fromEntries(nodes.map(node => [node.name, node.sourceObservationIds]))).toEqual({
+      Lumicairn: ["obs_1"],
+      QuartzRelay: ["obs_1"],
+      HarborMorrow: ["obs_2"],
+      MangoWeir: ["obs_2"],
+      SharedBeacon: ["obs_1", "obs_2"],
+      SharedLedger: ["obs_1", "obs_2"],
+    });
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    const names = new Map(nodes.map(node => [node.id, node.name]));
+    expect(Object.fromEntries(edges.map(edge => [
+      `${names.get(edge.sourceNodeId)}→${names.get(edge.targetNodeId)}`,
+      edge.sourceObservationIds,
+    ]))).toEqual({
+      "Lumicairn→QuartzRelay": ["obs_1"],
+      "HarborMorrow→MangoWeir": ["obs_2"],
+      "SharedBeacon→SharedLedger": ["obs_1", "obs_2"],
+    });
+  });
+
+  it("infers an omitted citation only for a single input, and rejects explicit invalid references", async () => {
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="main"/>
+<entity type="file" name="src/index.ts" source_refs = '1'/>
+<entity type="concept" name="Foreign" source_refs = '2'/>
+<entity type="concept" name="Malformed" source_refs=2/>
+<entity type="concept" name="LegacyCitation" source_observation_ids="obs_other"/>
+<entity type="concept" name="Duplicate" source_refs="2" source_refs="1"/>
+</entities>
+<relationships>
+<relationship type="uses" source="main" target="src/index.ts"/>
+<relationship type="related_to" source="main" target="src/index.ts" source_refs="77"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations: [testObs] }))
+      .toMatchObject({ success: true, nodesAdded: 2, edgesAdded: 1 });
+    for (const node of await kv.list<GraphNode>("mem:graph:nodes")) {
+      expect(node.sourceObservationIds).toEqual(["obs_1"]);
+    }
+    const [edge] = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(edge.sourceObservationIds).toEqual(["obs_1"]);
+  });
+  it("keeps comma and whitespace IDs distinct when resolving node and edge sources", async () => {
+    const observations = ["obs_A", "obs_B", "obs_A,obs_B", "obs_X", " obs_X ", "obs_duplicate", "obs_duplicate"]
+      .map((id, index) => ({ ...testObs, id, sessionId: "session_" + index }));
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="function" name="CommaRecord" source_refs="3"/>
+<entity type="function" name="JointRecord" source_refs="1,2"/>
+<entity type="function" name="PlainRecord" source_refs="4"/>
+<entity type="function" name="SpaceRecord" source_refs="5"/>
+<entity type="library" name="Target" source_refs="1,2,3,4,5"/>
+<entity type="concept" name="Ambiguous" source_refs="6"/>
+<entity type="concept" name="MixedAmbiguous" source_refs="1,7"/>
+<entity type="concept" name="Noncanonical" source_refs="01"/>
+</entities><relationships>
+<relationship type="uses" source="CommaRecord" target="Target" source_refs="3"/>
+<relationship type="uses" source="JointRecord" target="Target" source_refs="1,2"/>
+<relationship type="uses" source="PlainRecord" target="Target" source_refs="4"/>
+<relationship type="uses" source="SpaceRecord" target="Target" source_refs="5"/>
+<relationship type="related_to" source="PlainRecord" target="Target" source_refs="6"/>
+<relationship type="fixes" source="CommaRecord" target="Target" source_observation_ids="obs_A,obs_B"/>
+</relationships>`);
+
+    expect(await sdk.trigger("mem::graph-extract", { observations }))
+      .toMatchObject({ success: true, nodesAdded: 5, edgesAdded: 4 });
+    const prompt = mockProvider.compress.mock.calls[0][1];
+    expect(prompt).toContain("Source reference: 3");
+    expect(prompt).toContain("Source reference: 5");
+    expect(prompt).not.toContain("obs_A,obs_B");
+
+    const expected = {
+      CommaRecord: ["obs_A,obs_B"],
+      JointRecord: ["obs_A", "obs_B"],
+      PlainRecord: ["obs_X"],
+      SpaceRecord: [" obs_X "],
+    };
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const names = new Map(nodes.map(node => [node.id, node.name]));
+    expect(Object.fromEntries(nodes.map(node => [node.name, node.sourceObservationIds]))).toEqual({
+      ...expected,
+      Target: ["obs_A", "obs_B", "obs_A,obs_B", "obs_X", " obs_X "],
+    });
+    const edges = await kv.list<GraphEdge>("mem:graph:edges");
+    expect(Object.fromEntries(edges.map(edge => [names.get(edge.sourceNodeId), edge.sourceObservationIds])))
+      .toEqual(expected);
+  });
   it("graph-extract accepts self-closing entity tags", async () => {
     mockProvider.compress.mockResolvedValueOnce(`<entities>
 <entity type="file" name="src/index.ts"/>

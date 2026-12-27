@@ -11,6 +11,9 @@ import {
   MAX_GRAPH_SOURCE_OBSERVATIONS,
 } from "../src/functions/graph.js";
 import type { GraphEdge, GraphNode } from "../src/types.js";
+import { initializeGraphIndex } from "../src/state/graph-retrieval-index.js";
+import { createGraphIndexState } from "./helpers/graph-index-state.js";
+import { KV as scopes } from "../src/state/schema.js";
 
 function mockKV(slowFirstNodeReadMs = 0) {
   const store = new Map<string, Map<string, unknown>>();
@@ -92,6 +95,71 @@ const node = (kv: KV, id: string) => kv.get<GraphNode>("mem:graph:nodes", id);
 const edge = (kv: KV, id: string) => kv.get<GraphEdge>("mem:graph:edges", id);
 
 describe("compactGraphProvenance", () => {
+  it("keeps a pending import intact during preview and permits normal recovery afterwards", async () => {
+    const { kv, store, calls } = createGraphIndexState();
+    const writes = [{ scope: scopes.graphNameIndex, key: "file|a.ts", value: "a" }];
+    const snapshot = { version: 1, topNodes: [], topEdges: [], dirty: false };
+    const journal = { ...snapshot, dirty: true, pendingMutation: { snapshot, writes } };
+    store.set(scopes.graphSnapshot, new Map([["current", journal]]));
+    await expect(compactGraphProvenance(kv, { scope: "nodes", dryRun: true })).rejects.toThrow(/pending/i);
+    expect(calls.filter((c) => ["state::set", "state::delete", "state::update"].includes(c.id))).toEqual([]);
+    expect(store.get(scopes.graphSnapshot)?.get("current")).toEqual(journal);
+    expect(await kv.get(scopes.graphNameIndex, "file|a.ts")).toBe("a");
+    expect(store.get(scopes.graphSnapshot)?.get("current")).toEqual(snapshot);
+  });
+
+  it("previews canonical slices without interpreting a newer snapshot schema", async () => {
+    const kv = mockKV();
+    await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    const e = await seedEdge(kv, "ge_1", "gn_1", "gn_2", ids("edge", 50));
+    await kv.set(scopes.graphEdgeHistory, e.id, e);
+    await kv.set(scopes.graphSnapshot, "current", { version: 2, cache: "opaque" });
+    kv.calls.set.length = 0;
+    for (const scope of ["nodes", "edges", "history"] as const) {
+      await expect(compactGraphProvenance(kv as never, { dryRun: true, scope })).resolves.toMatchObject({
+        idsRemoved: 18, snapshotTrimmed: false, total: 1,
+      });
+    }
+    for (const scope of ["snapshot", undefined] as const) {
+      await expect(compactGraphProvenance(kv as never, { dryRun: true, scope })).rejects.toThrow(/unknown schema/);
+    }
+    expect(kv.calls.set).toEqual([]);
+  });
+
+  it("refuses a canonical preview when the opaque snapshot changes mid-scan", async () => {
+    const { kv, store, intercept } = createGraphIndexState();
+    const snapshot = new Map([["current", { version: 2, cache: "before" }]]);
+    store.set(scopes.graphSnapshot, snapshot);
+    intercept(async (id, { scope }) => {
+      if (id === "state::list" && scope === scopes.graphNameIndex) {
+        snapshot.set("current", { version: 2, cache: "after" });
+      }
+    });
+    await expect(compactGraphProvenance(kv, { dryRun: true, scope: "nodes" }))
+      .rejects.toMatchObject({ code: "graph-changed" });
+  });
+
+  it("retries a failed snapshot read once and never treats a failed read as an absent journal", async () => {
+    const { kv, intercept } = createGraphIndexState();
+    let reads = 0;
+    intercept(async (id, { scope }) => {
+      if (id === "state::get" && scope === scopes.graphSnapshot) {
+        reads++;
+        throw new Error("snapshot unavailable");
+      }
+    });
+    await expect(compactGraphProvenance(kv, { dryRun: true, scope: "nodes" }))
+      .rejects.toThrow("snapshot unavailable");
+    expect(reads).toBe(2);
+  });
+
+  it("rejects non-boolean previews before scanning or trimming records", async () => {
+    const kv = mockKV();
+    await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    await expect(compactGraphProvenance(kv as never, { dryRun: "true" as never })).rejects.toThrow(/boolean/);
+    expect((await node(kv, "gn_1"))?.sourceObservationIds).toHaveLength(50);
+  });
+
   it("trims an oversized node to the newest ids and keeps every other field", async () => {
     const kv = mockKV();
     const many = ids("obs", 500);
@@ -552,6 +620,45 @@ describe("mem::graph-compact audit", () => {
     });
   });
 
+  it("a dry run reports the counts but writes no records and no audit entry", async () => {
+    const kv = mockKV();
+    await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    await seedEdge(kv, "ge_1", "gn_1", "gn_2", ids("eobs", 40));
+    const r = await registerCompact(kv)({ dryRun: true });
+    expect(r).toMatchObject({
+      success: true,
+      dryRun: true,
+      nodesTrimmed: 1,
+      edgesTrimmed: 1,
+      idsRemoved: 26,
+    });
+    expect(await auditEntries(kv)).toEqual([]);
+    const node = await kv.get<{ sourceObservationIds: string[] }>("mem:graph:nodes", "gn_1");
+    expect(node?.sourceObservationIds).toHaveLength(50);
+    // the same call without dryRun then really trims
+    const real = await registerCompact(kv)({});
+    expect(real).toMatchObject({ success: true, idsRemoved: 26 });
+    expect(real).not.toHaveProperty("dryRun");
+  });
+
+  it("audits a snapshot-only change once without counting cached IDs again", async () => {
+    const kv = mockKV();
+    const n = await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    await kv.set(scopes.graphSnapshot, "current", { version: 1, topNodes: [n], topEdges: [] });
+    const compact = registerCompact(kv);
+    const options = { scope: "snapshot" };
+    const result = { success: true, snapshotTrimmed: true, idsRemoved: 0 };
+    expect(await compact({ ...options, dryRun: true })).toMatchObject(result);
+    expect(await auditEntries(kv)).toEqual([]);
+    expect(await compact(options)).toMatchObject(result);
+    expect(await auditEntries(kv)).toMatchObject([{
+      operation: "graph_compact",
+      details: { scope: "snapshot", snapshotTrimmed: true, idsRemoved: 0 },
+    }]);
+    expect(await compact(options)).toMatchObject({ success: true, snapshotTrimmed: false });
+    expect(await auditEntries(kv)).toHaveLength(1);
+  });
+
   it("records nothing when there is nothing to trim", async () => {
     const kv = mockKV();
     await seedNode(kv, "gn_1", "hub", ids("obs", 5));
@@ -576,8 +683,8 @@ describe("api::graph-compact responses", () => {
       trigger,
     };
     registerApiTriggers(sdk as never, mockKV() as never);
-    return (body: unknown) =>
-      fns.get("api::graph-compact")!({ headers: {}, body }) as Promise<{
+    return (body: unknown, query_params = {}, headers = {}) =>
+      fns.get("api::graph-compact")!({ method: "POST", headers, body, query_params }) as Promise<{
         status_code: number;
         body: Record<string, unknown>;
       }>;
@@ -598,11 +705,116 @@ describe("api::graph-compact responses", () => {
       { scope: "nodes", offset: "5" },
       { scope: "nodes", limit: 0 },
       { scope: "nodes", limit: "5" },
+      { dryRun: "true" },
+      { dryRun: 1 },
     ]) {
       const r = await post(body);
       expect(r.status_code, JSON.stringify(body)).toBe(400);
     }
     expect(calls).toBe(0);
+  });
+
+  it("rejects ambiguous requests instead of silently running a full write", async () => {
+    const trigger = vi.fn(ok);
+    const post = await route(trigger);
+    for (const body of [null, [], "dryRun=true", { dry_run: true }, { dryRun: null }]) {
+      expect((await post(body)).status_code).toBe(400);
+    }
+    expect((await post({}, { dryRun: "true" })).status_code).toBe(400);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("rejects a framed POST without a JSON content type before body parsing", async () => {
+    const trigger = vi.fn(ok);
+    const post = await route(trigger);
+    const result = await post(null, {}, { "content-length": "4" });
+    expect(result.status_code).toBe(415);
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an omitted body from JSON null and malformed JSON parsed as null", async () => {
+    const trigger = vi.fn(ok);
+    const post = await route(trigger);
+    expect((await post(undefined)).status_code).toBe(200);
+    expect((await post(null, {}, { "content-length": "0" })).status_code).toBe(200);
+    const json = { "content-type": "application/json" };
+    expect((await post(null, {}, { ...json, "content-length": "4" })).status_code).toBe(400);
+    expect((await post(null, {}, { ...json, "content-length": "10" })).status_code).toBe(400);
+    expect((await post(null, {}, { ...json, "content-length": "0", "transfer-encoding": "chunked" })).status_code).toBe(400);
+    expect((await post(undefined, { dryRun: "true" })).status_code).toBe(400);
+    expect(trigger).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["generation", "revision", "snapshot", "pending"])("refuses mixed preview counts after a %s change", async (change) => {
+    const { kv, calls, store, intercept } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    await seedNode(kv as never, "gn_1", "hub", ids("obs", 50));
+    const compact = registerCompact(kv as never);
+    const post = await route(async ({ payload }) => compact(payload));
+    const index = store.get(scopes.graphRetrievalControl)!;
+    const initial = index.get("current") as { revision: number };
+    calls.length = 0;
+    intercept(async (id, { scope }) => {
+      if (id !== "state::get" || scope !== scopes.graphNodes) return;
+      if (change === "generation") store.set(scopes.graphControl, new Map([["generation", "ba6cebfe-e635-446f-93ed-c0aca55bb181"]]));
+      if (change === "revision") index.set("current", { ...initial, revision: initial.revision + 1 });
+      if (change === "pending") index.set("current", { ...initial, batchPending: true });
+      if (change === "snapshot") store.set(scopes.graphSnapshot, new Map([["current", { version: 1, updatedAt: "later" }]]));
+    });
+    const result = await post({ dryRun: true, scope: "nodes" });
+    expect(result.status_code).toBe(409);
+    expect(result.body.error).toMatch(/changed|retry/i);
+    expect(result.body).not.toHaveProperty("idsRemoved");
+    expect(calls.every(call => call.id === "state::get" || call.id === "state::list")).toBe(true);
+  });
+
+  it.each(["missing", "paused"])("rejects a concurrent compaction with a %s retrieval index", async (state) => {
+    const { kv, intercept } = createGraphIndexState();
+    if (state === "paused") {
+      const index = await initializeGraphIndex(kv, { status: "ready" });
+      await kv.set(scopes.graphRetrievalControl, "current", { ...index, status: "paused" });
+    }
+    await seedNode(kv as never, "gn_1", "hub", ids("obs", 50));
+    await seedEdge(kv as never, "ge_1", "gn_1", "gn_2", ids("edge", 40));
+    const compact = registerCompact(kv as never);
+    const post = await route(async ({ payload }) => compact(payload));
+    intercept(async (id, { scope }) => {
+      if (id !== "state::list" || scope !== scopes.graphEdgeKey) return;
+      intercept();
+      // The preview has counted the old nodes and is about to read the new edges.
+      const applied = await compactGraphProvenance(kv);
+      expect(applied).toMatchObject({ nodesTrimmed: 1, edgesTrimmed: 1 });
+    });
+    const result = await post({ dryRun: true });
+    expect(result.status_code).toBe(409);
+    expect(result.body).not.toHaveProperty("idsRemoved");
+    expect(await post({ dryRun: true })).toMatchObject({ status_code: 200, body: { idsRemoved: 0 } });
+  });
+
+  it("rejects a preview during an unacknowledged graph write and allows retry after failure", async () => {
+    const { kv, intercept } = createGraphIndexState();
+    intercept(async (id, { scope }) => {
+      if (id !== "state::set" || scope !== scopes.graphNodes) return;
+      await expect(compactGraphProvenance(kv, { dryRun: true })).rejects.toMatchObject({ code: "graph-changed" });
+      throw new Error("write failed");
+    });
+    await expect(kv.set(scopes.graphNodes, "gn_1", {})).rejects.toThrow("write failed");
+    await expect(compactGraphProvenance(kv, { dryRun: true })).resolves.toMatchObject({ nodesScanned: 0 });
+  });
+
+  it.each([1, 2])("reports a pending import on snapshot v%i without applying it or exposing records", async (version) => {
+    const kv = mockKV();
+    const journal = { version, pendingMutation: { writes: [{ key: "private" }] } };
+    await kv.set(scopes.graphSnapshot, "current", journal);
+    const compact = registerCompact(kv);
+    const post = await route(async ({ payload }) => compact(payload));
+    kv.calls.set.length = 0;
+    const result = await post({ dryRun: true, scope: "nodes" });
+    expect(result.status_code).toBe(409);
+    expect(result.body.error).toMatch(/import.*recovery/i);
+    expect(JSON.stringify(result.body)).not.toContain("private");
+    expect(kv.calls.set).toEqual([]);
+    expect(await kv.get(scopes.graphSnapshot, "current")).toEqual(journal);
   });
 
   it("passes valid parameters through and returns 200", async () => {
@@ -615,6 +827,18 @@ describe("api::graph-compact responses", () => {
     expect(r.status_code).toBe(200);
     expect(seen).toEqual({ scope: "edges", offset: 0, limit: 1000 });
     expect((await post({})).status_code).toBe(200);
+  });
+
+  it("passes dryRun through to mem::graph-compact", async () => {
+    let seen: unknown;
+    const post = await route(async (req) => {
+      seen = req.payload;
+      return ok();
+    });
+    expect((await post({ scope: "nodes", dryRun: true })).status_code).toBe(200);
+    expect(seen).toMatchObject({ scope: "nodes", dryRun: true });
+    expect((await post({ dryRun: false })).status_code).toBe(200);
+    expect(seen).toMatchObject({ dryRun: false });
   });
 
   it("returns 500 when compaction reports its own failure, without leaking the error", async () => {

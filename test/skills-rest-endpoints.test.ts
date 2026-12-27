@@ -16,12 +16,13 @@ describe("generated REST endpoint methods", () => {
 
   it("documents HTTP routes from every trigger module", () => {
     const rows = collectRestEndpointsInDirectory(fileURLToPath(new URL("../src/triggers", import.meta.url)));
-    expect(rows).toHaveLength(150);
+    expect(rows).toHaveLength(151);
     expect(rows).toContainEqual({ path: "/agentmemory/workspace", method: "POST" });
     expect(rows).toEqual(expect.arrayContaining([
       { path: "/agentmemory/viewer/events", method: "GET" },
       { path: "/agentmemory/viewer/snapshot", method: "GET" },
       { path: "/agentmemory/counts", method: "GET" },
+      { path: "/agentmemory/replay/import-source", method: "GET" },
       { path: "/agentmemory/compression", method: "GET" },
       { path: "/agentmemory/compression/retry", method: "POST" },
     ]));

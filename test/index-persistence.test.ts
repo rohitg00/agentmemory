@@ -371,15 +371,27 @@ describe("IndexPersistence migration from the single-string format", () => {
     }
   });
 
-  it("migrates a monolithic vector snapshot", async () => {
-    const legacy = vectorWith([["obs_a", [0.1, 0.2, 0.3]]]);
+  it("checkpoints a monolithic snapshot without iterating defensive copies of every vector", async () => {
+    const legacy = vectorWith([["obs_a", [1, 0]], ["obs_b", [0, 1]]]);
     await writeLegacyVectorSnapshot(kv, legacy, { monolithic: true });
 
-    const loaded = await new IndexPersistence(kv as never, new VectorIndex(), { bucketSize: 16 }).load();
-
-    expect(loaded.state).toBe("migrated");
-    expectSameVectors(loaded.vector, legacy);
+    const entries = vi.spyOn(VectorIndex.prototype, "entries");
+    const copies = vi.spyOn(VectorIndex.prototype, "get");
+    try {
+      const loaded = await new IndexPersistence(kv as never, new VectorIndex(), { bucketSize: 1 }).load();
+      expect(loaded.state).toBe("migrated");
+      expect(entries).not.toHaveBeenCalled();
+      expect(copies).not.toHaveBeenCalled();
+      expect(loaded.vector!.pendingChanges).toBe(0);
+      expect(loaded.vector!.search(vec([0, 1]))).toEqual(legacy.search(vec([0, 1])));
+    } finally {
+      copies.mockRestore();
+      entries.mockRestore();
+    }
+    expect(await kv.get(INDEX_SCOPE, META_KEY)).toMatchObject({ v: 3, bucketCount: 2, count: 2 });
     expect(await kv.get(INDEX_SCOPE, "vectors")).toBeNull();
+    const reloaded = await new IndexPersistence(kv as never, new VectorIndex()).load();
+    expectSameVectors(reloaded.vector, legacy);
   });
 
   it("leaves an unreadable legacy snapshot in place and writes nothing", async () => {
@@ -396,7 +408,7 @@ describe("IndexPersistence migration from the single-string format", () => {
     expect(kv.ops.filter((o) => o.op === "set" || o.op === "delete")).toEqual([]);
   });
 
-  it("keeps the legacy snapshot when migration writes fail and finishes on a later save", async () => {
+  it.each(["all", "partial"])("keeps the legacy snapshot and retries after %s migration write failures", async failure => {
     const legacy = vectorWith([
       ["obs_a", [0.1, 0.2, 0.3]],
       ["obs_b", [0.4, 0.5, 0.6]],
@@ -406,7 +418,9 @@ describe("IndexPersistence migration from the single-string format", () => {
     const flakyKv = {
       ...kv,
       set: async <T>(scope: string, key: string, data: T): Promise<T> => {
-        if (fail && scope.startsWith(`${INDEX_SCOPE}:vec:`)) throw new Error("write failed");
+        if (fail && scope.startsWith(`${INDEX_SCOPE}:vec:`) && (failure === "all" || key === "obs_b")) {
+          throw new Error("write failed");
+        }
         return kv.set(scope, key, data);
       },
     };
@@ -416,12 +430,17 @@ describe("IndexPersistence migration from the single-string format", () => {
     const loaded = await persistence.load();
     expect(loaded.state).toBe("unavailable");
     expectSameVectors(loaded.vector, legacy);
+    expect(loaded.vector!.pendingChanges).toBe(legacy.size);
+    expect(bucketSets(kv).map(write => write.key)).toEqual(failure === "all" ? [] : ["obs_a"]);
     expect(await kv.get(INDEX_SCOPE, "vectors:manifest")).not.toBeNull();
     expect(await kv.get(INDEX_SCOPE, META_KEY)).toBeNull();
 
     live.restoreFrom(loaded.vector!);
+    kv.ops.length = 0;
     fail = false;
     await persistence.save();
+    expect(bucketSets(kv).map(write => write.key).sort()).toEqual(["obs_a", "obs_b"]);
+    expect(persistence.status()).toMatchObject({ hasVectorCheckpoint: true, pendingChanges: 0 });
 
     const next = await new IndexPersistence(kv as never, new VectorIndex(), { bucketSize: 16 }).load();
     expect(next.state).toBe("buckets");

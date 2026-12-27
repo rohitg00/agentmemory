@@ -531,7 +531,7 @@ async function main() {
       const dropStale = isDropStaleIndexEnabled();
       if (dropStale) {
         vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, true);
-        for (const [obsId] of loaded.vector.entries()) vectorIndex.markRemoved(obsId);
+        for (const obsId of loaded.vector.keys()) vectorIndex.markRemoved(obsId);
         console.warn(
           `[agentmemory] Persisted vector index has ${mismatches.length} of ` +
             `${loaded.vector.size} vectors with the wrong dimension. Active ` +
@@ -690,7 +690,7 @@ async function main() {
     `Ready. ${embeddingProvider && !vectorsOff ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 150 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 151 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,
