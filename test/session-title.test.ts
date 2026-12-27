@@ -134,6 +134,9 @@ describe("a title from a prompt", () => {
     "<ide_selection>export const submit = true; // Is this needed? ",
     "<ide_selection>let submit = true; /* Is this needed? */ ",
     '<ide_selection>const copy = "Is this needed? Please confirm."; ',
+    '<ide_selection>const pattern = /"/; // Is this needed? ',
+    "<ide_selection>const pattern = /abc/; // TODO: Is this needed? ",
+    "<ide_selection>const pattern = /abc/; // Should I change this? ",
     "[Image #1] <ide_selection>export function total() {} ",
     "<ide_opened_file>src/checkout.ts ",
     "[Image #1] [Image #2] <ide_opened_file> # Notes ",
@@ -151,6 +154,10 @@ describe("a title from a prompt", () => {
 
   it.each([
     "<ide_selection>const total = price * quantity;",
+    '<ide_selection>const pattern = /"/;',
+    "<ide_selection>const pattern = /['\"]/g;",
+    "<ide_selection>const pattern = /a\\/b/; // Match a path.",
+    "<ide_selection>const total = 42; // keep the last value",
     "<ide_selection> export function total() {}",
     "<ide_selection>return cart.total",
     "<ide_opened_file>src/checkout.ts",
