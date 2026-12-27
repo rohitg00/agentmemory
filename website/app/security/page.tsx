@@ -116,6 +116,10 @@ export default function SecurityPage() {
             <code>AGENTMEMORY_CAPTURE_ALLOW</code> captures only the tools you list.
           </li>
           <li>
+            <code>AGENTMEMORY_CAPTURE_DENY_PATHS</code> lists folders, such as <code>/tmp,~/scratch/**</code>. Hooks do not
+            record a session that starts in one of them.
+          </li>
+          <li>
             <code>AGENTMEMORY_CAPTURE_OUTPUT_MAX</code> caps how much tool output is stored per observation.
           </li>
           <li>
