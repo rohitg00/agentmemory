@@ -225,14 +225,27 @@ function storedFirstPrompt(text: string | undefined): string | undefined {
   return visible ? text : undefined;
 }
 
+// Only ambiguous typed excerpts need to stay below the legacy cut length.
+// Never split a surrogate pair or leave a trailing space that replay would trim.
+function shorterExcerpt(text: string): string {
+  return text.slice(0, -1).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+}
+
+// Older versions shortened a wider set of quotations. Require the exact saved form.
+function matchesShorterExcerpt(preview: string, text: string): boolean {
+  return preview.length === MAX_PREVIEW && shorterExcerpt(preview) === text &&
+    (!storedFirstPrompt(preview) || !withoutEditorNotes(preview, { truncated: true }).trim());
+}
+
 // The first prompt of a session is the earliest one a person sent and, until there is one, the earliest text their agent's harness sent.
 // Null when it stays as it is.
 // A prompt that is only a paste keeps its tags. Without them the paste would pass for the person's own words and name the session.
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const sent = withoutHost(prompt);
   // A long note that an editor puts in front must not push the paste out of what is kept.
-  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || noteExcerpt(sent);
+  const kept = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || noteExcerpt(sent);
   const isTyped = Boolean(promptPreview(prompt));
+  const text = isTyped && !storedFirstPrompt(kept) ? shorterExcerpt(kept) : kept;
   const wasTyped = Boolean(promptPreview(storedFirstPrompt(firstPrompt)));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
   return text && isBetter ? { firstPrompt: text, firstPromptAt: at } : null;
@@ -319,6 +332,7 @@ function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boole
   if (!prompt || typeof firstPrompt !== "string" || !firstPrompt) return false;
   const cut = firstPrompt.length === MAX_PREVIEW;
   const kept = excerpt(firstPrompt);
+  if (!cut && matchesShorterExcerpt(promptPreview(prompt), firstPrompt)) return true;
   // A shared note can fill the whole excerpt without identifying the request behind it.
   if (cut && !withoutEditorNotes(kept, { truncated: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim()) {
     return promptPreview(prompt) === firstPrompt;
@@ -378,10 +392,7 @@ export function isTypedPromptOf(observations: StoredObservation[], text: string)
   const matches = (prompt: string) => {
     const preview = promptPreview(prompt);
     if (preview === text || excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text) return true;
-    // One earlier format shortened literal questions that looked like clipped notes.
-    // Reproduce that precise format only, never accept an arbitrary shorter prefix.
-    return preview.length === MAX_PREVIEW && !withoutEditorNotes(preview, { truncated: true }).trim()
-      && preview.slice(0, -1).replace(/[\uD800-\uDBFF]$/, "").trimEnd() === text;
+    return matchesShorterExcerpt(preview, text);
   };
   return observations.some((observation) => {
     if (!observation || isUntyped(observation)) return false;
