@@ -202,6 +202,42 @@ describe("mem::graph-extract", () => {
     expect(await call("mem::graph-extract", { sessionId: "s1" })).toMatchObject({ batches: 0 });
   });
 
+  it("keeps both citations for a model-only function linked through a literal or its alias", async () => {
+    for (const spelling of ["OpEn", "open"]) {
+      const { kv, add, call, compress } = await setup();
+      await add("s1", [
+        observation("a", { files: [], concepts: ["OpEn", "open"], narrative: "OpEn uses openHandle" }),
+        observation("b", { files: [], concepts: ["OpEn", "open"], narrative: "OpEn uses openHandle" }),
+        observation("c", { files: [], concepts: ["OPEN", "open"], narrative: "OPEN uses otherHandle" }),
+      ]);
+      compress.mockResolvedValueOnce(`<entities>
+        <entity type="concept" name="${spelling}" source_refs="1,2"/>
+        <entity type="function" name="openHandle" source_refs="1,2"/>
+        <entity type="function" name="otherHandle" source_refs="3"/>
+      </entities><relationships>
+        <relationship type="uses" source="${spelling}" target="openHandle" source_refs="1,2"/>
+        <relationship type="uses" source="${spelling}" target="otherHandle" source_refs="1,2"/>
+      </relationships>`);
+      const extract = () => call("mem::graph-extract", { sessionId: "s1" });
+      expect(await extract()).toMatchObject({ success: true, failedBatches: 0 });
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      const byName = new Map(nodes.map(node => [node.name, node]));
+      expect(nodes).toHaveLength(4);
+      expect(byName.get("OpEn")?.sourceObservationIds).toEqual(["a", "b"]);
+      expect(byName.get("OPEN")?.sourceObservationIds).toEqual(["c"]);
+      const edges = await kv.list<GraphEdge>(KV.graphEdges);
+      expect(edges, spelling).toHaveLength(1);
+      expect(edges[0]).toMatchObject({
+        type: "uses", sourceNodeId: byName.get("OpEn")!.id, targetNodeId: byName.get("openHandle")!.id,
+        sourceObservationIds: ["a", "b"],
+      });
+      expect(await extract()).toMatchObject({ success: true, batches: 0 });
+      expect(compress).toHaveBeenCalledTimes(1);
+      expect(await kv.list(KV.graphEdges)).toEqual(edges);
+      expect(await kv.list(KV.graphNodes)).toEqual(nodes);
+    }
+  });
+
   describe.each([false, true])("shared concept spelling (reverse order: %s)", reverse => {
     it.each(["1", "2", "1,2"])("resolves only the canonical owner cited by %s", async refs => {
       const { kv, call, compress } = await setup();
@@ -412,6 +448,38 @@ describe("mem::graph-extract", () => {
     expect(await kv.list<GraphEdge>(KV.graphEdges)).toEqual([expect.objectContaining({
       type: "uses", targetNodeId: target.id, sourceObservationIds: rows.map(row => row.id),
     })]);
+  });
+
+  it.each([false, true])("keeps supported aliases separate from literal owners (reverse %s)", async reverse => {
+    for (const declaration of ["absent", "alias", "literal"]) {
+      const { kv, call, compress } = await setup();
+      const rows = [
+        observation("a", { files: [], concepts: ["JWT", "jwt"] }),
+        observation("b", { files: [], concepts: ["jwt"] }),
+      ];
+      if (reverse) rows.reverse();
+      const [alias, literal] = reverse ? ["2", "1"] : ["1", "2"];
+      const entity = declaration === "absent" ? "" : `<entity type="concept" name="jwt" source_refs="${declaration === "alias" ? alias : literal}">
+        <property key="kind">token</property></entity>`;
+      compress.mockResolvedValueOnce(`<entities><entity type="function" name="main" source_refs="${alias}"/>${entity}</entities>
+        <relationships><relationship type="uses" source="main" target="jwt" source_refs="${alias}"/>
+        <relationship type="depends_on" source="main" target="jwt" source_refs="1,2"/>
+        <relationship type="imports" source="jwt" target="main" source_refs="1,2"/></relationships>`);
+      expect(await call("mem::graph-extract", { observations: rows })).toMatchObject({ llm: true });
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      const owner = nodes.find(node => node.name === "JWT")!;
+      const other = nodes.find(node => node.name === "jwt")!;
+      expect(owner.sourceObservationIds).toEqual(["a"]);
+      expect(other.sourceObservationIds).toEqual(["b"]);
+      expect(owner.properties).toEqual(declaration === "alias" ? { kind: "token" } : {});
+      expect(other.properties).toEqual(declaration === "literal" ? { kind: "token" } : {});
+      const edges = await kv.list<GraphEdge>(KV.graphEdges);
+      expect(edges, declaration).toHaveLength(3);
+      for (const type of ["uses", "depends_on"]) {
+        expect(edges.find(edge => edge.type === type)).toMatchObject({ targetNodeId: owner.id, sourceObservationIds: ["a"] });
+      }
+      expect(edges.find(edge => edge.type === "imports")).toMatchObject({ sourceNodeId: owner.id, sourceObservationIds: ["a"] });
+    }
   });
 
   it("does not infer an alias in an observation that never used that spelling", async () => {

@@ -417,9 +417,8 @@ function parseGraphXml(
     }
     const declaration = { id: generateId("gn"), type, name, properties, sourceObservationIds, createdAt: now };
     declarations.push(declaration);
-    // A declaration can describe an observation-local spelling. An independently
-    // observed exact name still takes precedence over those local aliases.
-    if (type === "concept" && aliases.length && !heuristicNodes.some(n => n.type === type && n.name === name)) {
+    // A literal in an uncited row cannot take over this declaration's local alias.
+    if (type === "concept" && aliases.length) {
       const local = new Map<string, string>();
       for (const alias of aliases) {
         if (alias.name === name) for (const id of alias.sourceObservationIds) local.set(id, alias.id);
@@ -452,12 +451,20 @@ function parseGraphXml(
   }
 
   type Candidate = { node: GraphNode; sources: Set<string> };
+  type Endpoint = Candidate & { owners?: Candidate[] };
+  const resolveOwner = (endpoint: Endpoint, shared: string[]) => {
+    if (!endpoint.owners) return endpoint.node;
+    // A literal can win only when both endpoints share evidence for that spelling.
+    const supported = endpoint.owners.filter(owner => shared.some(id => owner.sources.has(id)));
+    return supported.length === 1 ? supported[0].node : supported.find(owner => owner.node === endpoint.node)?.node;
+  };
   const exact = new Map<string, GraphNode>();
+  const observedById = new Map(heuristicNodes.map(node => [node.id, node]));
   const candidates = new Map<string, Map<string, Candidate>>();
   for (const node of [...nodes, ...heuristicNodes]) exact.set(nameIndexKey(node.type, node.name), node);
   for (const entry of [...observed, ...nodes]) {
-    // Exact spellings win. Otherwise aliases with distinct owners must never pool evidence.
-    const node = exact.get(nameIndexKey(entry.type, entry.name)) ?? entry;
+    // Keep aliases attached to their owners until the relationship supplies its references.
+    const node = observedById.get(entry.id) ?? exact.get(nameIndexKey(entry.type, entry.name)) ?? entry;
     const byId = candidates.get(entry.name) ?? new Map<string, Candidate>();
     const candidate = byId.get(node.id) ?? { node, sources: new Set<string>() };
     for (const id of entry.sourceObservationIds) candidate.sources.add(id);
@@ -486,7 +493,7 @@ function parseGraphXml(
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
-    const endpoints = (name: string): Candidate[] => {
+    const endpoints = (name: string): Endpoint[] => {
       const declared = declarations.filter(node => node.name === name);
       const cited = declared.filter(node => node.sourceObservationIds.some(id => sourceObservationIds.includes(id)));
       const hints = uncitedTypes.get(name);
@@ -494,7 +501,16 @@ function parseGraphXml(
         ? new Set([...cited.map(node => node.type), ...(hints ?? [])])
         : hints ?? new Set(declared.map(node => node.type));
       if (!cited.length && (types.size > 1 || (!declared.length && invalidCitations.has(name)))) return [];
-      return [...(candidates.get(name)?.values() ?? [])].filter(({ node }) => !types.size || types.has(node.type));
+      const matches = [...(candidates.get(name)?.values() ?? [])].filter(({ node }) => !types.size || types.has(node.type));
+      // A shared spelling needs an unambiguous owner in the cited rows. The
+      // other endpoint alone cannot choose between competing concept names.
+      const owners = matches.filter(({ node, sources }) =>
+        node.type === "concept" && sourceObservationIds.some(id => sources.has(id)));
+      if (owners.length <= 1) return matches;
+      const literal = owners.find(({ node }) => node.name === name);
+      if (!literal) return [];
+      const sources = new Set(owners.flatMap(owner => [...owner.sources]));
+      return [...matches.filter(({ node }) => node.type !== "concept"), { node: literal.node, sources, owners }];
     };
     const targets = endpoints(targetName);
     let pair: { source: GraphNode; target: GraphNode; shared: string[] } | undefined;
@@ -503,8 +519,10 @@ function parseGraphXml(
       for (const to of targets) {
         const shared = sourceObservationIds.filter(id => from.sources.has(id) && to.sources.has(id));
         if (!shared.length) continue;
-        if (pair) { ambiguous = true; break; }
-        pair = { source: from.node, target: to.node, shared };
+        const source = resolveOwner(from, shared);
+        const target = resolveOwner(to, shared);
+        if (pair || !source || !target) { ambiguous = true; break; }
+        pair = { source, target, shared };
       }
       if (ambiguous) break;
     }
