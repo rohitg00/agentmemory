@@ -133,6 +133,8 @@ describe("a title from a prompt", () => {
     "<ide_selection>const line = ready? 42 : 43; ",
     "<ide_selection>const ratio = total / count; // Is this needed? ",
     "<ide_selection>const ratio = total /* tax */ / count; // Is this needed? ",
+    "<ide_selection>const ratio = timings.await / count; // Is this needed? ",
+    '<ide_selection>const pattern = await /* read */ /"/; // Is this needed? ',
     "<ide_selection>const ratio = (total + tax) / count; // Is this needed? ",
     "<ide_selection>const cents = 42; // Round down. Is this still needed? ",
     "<ide_selection>export const submit = true; // Is this needed? ",
@@ -162,6 +164,8 @@ describe("a title from a prompt", () => {
     '<ide_selection>const pattern = /"/;',
     '<ide_selection>const pattern = /* match double quotes */ /"/;',
     '<ide_selection>const pattern = /* a */ /* b */ /"/;',
+    '<ide_selection>const pattern = await /* a */ /"/;',
+    '<ide_selection>const pattern = selected ? /"/ : /a/;',
     '<ide_selection>const pattern = // match quotes\n/"/;',
     "<ide_selection>const pattern = /* match */ /'/;",
     "<ide_selection>const pattern = /['\"]/g;",
@@ -194,6 +198,21 @@ describe("a title from a prompt", () => {
     const firstPrompt = sent.slice(0, 200);
     expect(sessionTitle(session({ firstPrompt }))).toContain("Why does this");
     expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
+  });
+
+  it("preserves question marks before paths and division after property names", () => {
+    for (const code of [
+      "const path = configPath; Where is this used? /src/config.ts is another example.",
+      "const a = path; Where is this used? /* compare */ /src/cart.ts",
+      ...["timings.await", "timings?.return", "metrics. /* t */ await", "obj.throw", "values.$await", "obj.case", "obj['yield']"]
+        .map((operand) => "const mean = " + operand + " / count; Why does this round down? Compare total / 100."),
+    ]) {
+      const firstPrompt = ("<ide_selection>" + code + " More context.".repeat(20)).slice(0, 200);
+      const savedTitle = sessionTitle(session({ firstPrompt }));
+      expect(savedTitle, code).toBeDefined();
+      expect(savedTitle, code).toBe(title(firstPrompt));
+      expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z"), code).toBeNull();
+    }
   });
 
   it("uses a real line break to separate a question from a selection comment", () => {

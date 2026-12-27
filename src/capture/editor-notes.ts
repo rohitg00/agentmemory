@@ -11,17 +11,32 @@ export const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 // What tools put in front of those notes.
 const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})*`, "i");
 
-// Only used on legacy excerpts (at most 200 characters). Read literals in
-// order so quotes in a regular expression and slashes in a string stay there.
-// A slash after an operand is division. Only start a pattern where a new
-// expression is expected, or a later slash could swallow an entire question.
-const EXPRESSION_START = /(?:^|=>|[=(:,!&|?;{}\[]|\b(?:return|throw|case|yield|typeof|void|await)\b)/;
-const REGEXP_LITERAL = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
-const STRING_LITERAL = /(["\x60]|(?<!\p{L})')(?:\\.|(?!\1)[^\\])*(?:\1|$)/u;
-const COMMENT = /\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\r\n]*(?=[\r\n]|$)/;
-// Comments, like whitespace, leave the preceding significant token unchanged.
-const BEFORE_PATTERN = EXPRESSION_START.source + "(?:\\s|" + COMMENT.source + ")*";
-const CODE_TEXT = new RegExp([BEFORE_PATTERN + REGEXP_LITERAL.source, STRING_LITERAL.source, COMMENT.source].join("|"), "gu");
+const REGEXP_LITERAL = /^\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
+const STRING_LITERAL = /^(["'\x60])(?:\\.|(?!\1)[^\\])*(?:\1|$)/u;
+const COMMENT = /^(?:\/\*.*?(?:\*\/|$)|\/\/[^\r\n]*)/s;
+const TOKEN = /^(?:\s+|[$\p{ID_Continue}]+(?:['’]\p{L}+)*|=>|\+\+|--|\.\.\.|.)/u;
+const PREFIX_WORD = /^(?:return|throw|case|yield|typeof|void|await|delete|new|in|instanceof)$/;
+const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
+
+// Only used on legacy excerpts (at most 200 characters). Track the last
+// significant token without consuming it as part of a pattern. In particular,
+// a question mark before a path is still visible and obj.await is an operand.
+function selectionProse(body: string): string {
+  let prose = "";
+  let expressionStart = true;
+  let member = false;
+  while (body) {
+    const comment = COMMENT.exec(body)?.[0];
+    const literal: string | undefined = STRING_LITERAL.exec(body)?.[0] ?? (expressionStart ? REGEXP_LITERAL.exec(body)?.[0] : undefined);
+    const token: string = comment ?? literal ?? TOKEN.exec(body)![0];
+    body = body.slice(token.length);
+    prose += comment || literal ? " " : token;
+    if (comment || !token.trim()) continue;
+    expressionStart = PREFIX_OPERATOR.test(token) || (!member && PREFIX_WORD.test(token));
+    member = token === ".";
+  }
+  return prose;
+}
 
 // A stored first prompt may be a literal quotation. Require a recognizable
 // fragment of the corresponding editor output before dismissing an open tag.
@@ -29,7 +44,7 @@ function editorFragment(tag: string, body: string): boolean {
   // Only an actual line break ends a line comment. In old folded copies a
   // comment and a separate question can be identical. Prefer the code in
   // that case. Newly captured literal questions keep their typed attribution.
-  const prose = tag === "ide_selection" ? body.replace(CODE_TEXT, " ") : body;
+  const prose = tag === "ide_selection" ? selectionProse(body) : body;
   if (/(?:\p{L}\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") return /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
