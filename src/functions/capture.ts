@@ -583,18 +583,24 @@ export function registerCaptureFunctions(
   async function prune(): Promise<number> {
     const cutoff = Date.now() - policy.dedupRetentionHours * 3600_000;
     const perShard = Math.max(1, Math.ceil(policy.eventsMax / EVENT_SHARDS));
+    const retainedAt = (ev: CompletedEvent) => ev.deletedAt ?? ev.completedAt;
     let removed = 0;
     for (let i = 0; i < EVENT_SHARDS; i++) {
       const scope = KV.captureEvents(i.toString(16).padStart(EVENT_SHARD_CHARS, "0"));
       const events = await kv.list<CompletedEvent>(scope).catch(() => [] as CompletedEvent[]);
       if (events.length === 0) continue;
-      const sorted = events.filter(Boolean).sort((a, b) => b.completedAt.localeCompare(a.completedAt));
-      for (let j = 0; j < sorted.length; j++) {
-        const ev = sorted[j]!;
-        if (j >= perShard || Date.parse(ev.deletedAt ?? ev.completedAt) < cutoff) {
-          await kv.delete(scope, ev.key).catch(() => {});
+      const sorted = events.filter(Boolean).sort((a, b) => retainedAt(b).localeCompare(retainedAt(a)));
+      for (const [j, ev] of sorted.entries()) {
+        const expired = Date.parse(retainedAt(ev)) < cutoff;
+        if (!expired && j < perShard) continue;
+        await withKeyedLock(`obs:${ev.sessionId}`, async () => {
+          // A concurrent forget can turn an expired receipt into a fresh deletion marker.
+          const current = await kv.get<CompletedEvent>(scope, ev.key);
+          if (!current || current.sessionId !== ev.sessionId || current.state !== ev.state ||
+              current.completedAt !== ev.completedAt || current.deletedAt !== ev.deletedAt) return;
+          await kv.delete(scope, ev.key);
           removed++;
-        }
+        }).catch(() => {});
       }
     }
     await drainDeletedTurnPages(kv, undefined, repairRetainedIndex).catch(() => []);
