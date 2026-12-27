@@ -1019,7 +1019,7 @@ PostToolUse hook fires
 
 Stop / SessionEnd hook fires
   -> Incremental summary when new observations are available
-  -> Heuristic graph extraction (LLM extraction additionally needs GRAPH_EXTRACTION_ENABLED=true and a provider)
+  -> Graph extraction unless AGENTMEMORY_GRAPH_AUTO_EXTRACT=false
   -> Slot reflection (if AGENTMEMORY_SLOTS=true and AGENTMEMORY_REFLECT=true)
 
 SessionStart hook fires
@@ -1046,6 +1046,10 @@ Memories decay over time (Ebbinghaus curve). Frequently accessed memories streng
 ### Knowledge graph
 
 AgentMemory derives entities and relationships from observations using local rules. To add model-based extraction, choose an [LLM provider](#llm-providers), set `GRAPH_EXTRACTION_ENABLED=true` and restart the daemon. The **Graph** tab lets you inspect an entity and follow its links back to source observations.
+
+Large file-backed stores can rewrite whole node and edge files after a small change. To defer these writes, set `AGENTMEMORY_GRAPH_AUTO_EXTRACT=false` and restart the daemon. Session summaries and observation capture continue. Existing graph data stays searchable, but new observations wait for a build. This setting also skips automatic model calls for graph extraction.
+
+Run `POST /agentmemory/graph/build` during maintenance to process pending observations. Repeat successful calls while `truncated` is true. Pass back the returned `cursor` when present. If the first session used the entire budget, repeat the request without a cursor. Check `busySessions` and `failedBatches` before assuming the build caught up. Manual builds and `POST /agentmemory/graph/extract` can still rewrite large files. Remove the setting and restart to resume automatic extraction on subsequent session ends.
 
 If an older graph is missing from search, check `agentmemory graph-index status`. Review the [migration guide](docs/reliability/graph-index-migration.md) before starting a scan. See [graph search limits](docs/graph-search.md) for partial results and freshness.
 
