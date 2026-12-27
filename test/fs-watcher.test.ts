@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, unlinkSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FilesystemWatcher, configFromEnv } from "../integrations/filesystem-watcher/watcher.mjs";
@@ -40,17 +40,26 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
     } catch {}
   });
 
+  async function startWatching(w: FilesystemWatcher) {
+    w.start();
+    // macOS can miss the first change after fs.watch returns. Exercise the
+    // actual root with an ignored file before making the change under test.
+    await vi.waitFor(() => {
+      writeFileSync(join(root, "probe.lock"), "ready");
+      expect(w.logger.info).toHaveBeenCalledWith(`[fs-watcher] receiving events for ${root}`);
+    }, { interval: 75, timeout: 2500 });
+  }
+
   it("emits a post_tool_use observation with HookPayload shape on write", async () => {
     const w = new FilesystemWatcher({
       roots: [root],
       baseUrl: "http://localhost:3111",
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     });
-    w.start();
     try {
+      await startWatching(w);
       writeFileSync(join(root, "notes.md"), "hello world\n");
-      await wait(1500);
-      expect(captured.length).toBeGreaterThanOrEqual(1);
+      await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 2000 });
       const obs = captured[captured.length - 1];
       expect(obs.url).toBe("http://localhost:3111/agentmemory/observe");
       const body = obs.body as {
@@ -84,17 +93,27 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
       baseUrl: "http://localhost:3111",
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     });
-    w.start();
     try {
+      await startWatching(w);
       unlinkSync(join(root, "old.md"));
-      await wait(1500);
-      const deletes = captured.filter(
-        (c) => (c.body as { data: { changeKind: string } }).data?.changeKind === "file_delete",
-      );
-      expect(deletes.length).toBeGreaterThanOrEqual(1);
+      await vi.waitFor(() => {
+        expect(captured[0]?.body).toMatchObject({ data: { changeKind: "file_delete", files: ["old.md"] } });
+      }, { timeout: 2000 });
     } finally {
       w.stop();
     }
+  });
+
+  it.skipIf(process.platform === "win32")("does not report a failed stat as a deletion", async () => {
+    // A loop deterministically produces ELOOP even when the tests run as root.
+    symlinkSync("loop.md", join(root, "loop.md"));
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const w = new FilesystemWatcher({ roots: [root], logger });
+
+    await w.flush(root, "loop.md");
+
+    expect(captured).toHaveLength(0);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining("ELOOP"));
   });
 
   it("throws if no watched roots could be attached", () => {
@@ -128,14 +147,17 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
       baseUrl: "http://localhost:3111",
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     });
-    w.start();
     try {
+      await startWatching(w);
       writeFileSync(join(root, "node_modules", "ignored.js"), "x");
+      writeFileSync(join(root, "visible.md"), "control");
       await wait(1500);
-      const matches = captured.filter((c) =>
-        (c.body as { data: { files: string[] } }).data?.files?.some((f) => f.includes("ignored.js")),
-      );
-      expect(matches).toHaveLength(0);
+      const files = captured.flatMap((c) => (c.body as { data: { files: string[] } }).data.files);
+      expect(files).toContain("visible.md");
+      expect(files).not.toContain("node_modules/ignored.js");
+      expect(files).not.toContain("probe.lock");
+      const messages = vi.mocked(w.logger.info).mock.calls;
+      expect(messages.filter(([line]) => line === `[fs-watcher] receiving events for ${root}`)).toHaveLength(1);
     } finally {
       w.stop();
     }
@@ -148,11 +170,10 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
       secret: "shhh",
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     });
-    w.start();
     try {
+      await startWatching(w);
       writeFileSync(join(root, "secret.md"), "bearer test\n");
-      await wait(1500);
-      expect(captured.length).toBeGreaterThanOrEqual(1);
+      await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 2000 });
       const headers = captured[captured.length - 1].headers as Record<string, string>;
       expect(headers.authorization).toBe("Bearer shhh");
     } finally {
@@ -349,18 +370,20 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
       baseUrl: "http://localhost:3111",
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     });
-    w.start();
     try {
+      await startWatching(w);
       const target = join(root, "burst.md");
       writeFileSync(target, "1\n");
       writeFileSync(target, "2\n");
       writeFileSync(target, "3\n");
       writeFileSync(target, "4\n");
-      await wait(900);
+      await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 1500 });
+      await wait(600);
       const hits = captured.filter((c) =>
         (c.body as { data: { files: string[] } }).data?.files?.[0] === "burst.md",
       );
-      expect(hits.length).toBeLessThanOrEqual(2);
+      expect(hits).toHaveLength(1);
+      expect(hits[0].body).toMatchObject({ data: { content: expect.stringContaining("4\n") } });
     } finally {
       w.stop();
     }
