@@ -803,14 +803,14 @@ export class IndexPersistence {
     if (changes.size === 0 && !this.needsRecoveryCheckpoint()) return;
     const failed = new Map<string, boolean>();
     const failures = await inBatches([...changes], WRITE_CONCURRENCY, async ([id, present]) => {
-      const entry = present ? vector.get(id) : undefined;
       try {
+        const entry = present ? vector.encodedEntry(id) : undefined;
         if (entry) {
           const bucket = this.assignBucket(id);
           await this.kv.set<PersistedVector>(vectorBucketScope(bucket), id, {
             id,
             s: entry.sessionId,
-            e: float32ToBase64(entry.embedding),
+            e: entry.embedding,
           });
         } else {
           const bucket = this.bucketOfId.get(id);
@@ -859,7 +859,7 @@ export class IndexPersistence {
       for (const row of rows) {
         if (!isPersistedVector(row)) continue;
         try {
-          loaded.loadPersisted(row.id, row.s, base64ToFloat32(row.e));
+          loaded.loadPersisted(row.id, row.s, row.e);
         } catch {
           continue;
         }
@@ -907,15 +907,15 @@ export class IndexPersistence {
       (manifest.value && typeof manifest.value === "object" ? generationTime(manifest.value.generation) : null) ??
       new Date(this.now()).toISOString();
 
-    const staging = new VectorIndex();
-    for (const [id, entry] of legacy.entries()) staging.add(id, entry.sessionId, entry.embedding);
     try {
       await this.markBackfillSince(savedAt);
-      await this.writeChanges(staging);
+      legacy.markAllChanged();
+      await this.writeChanges(legacy);
     } catch (err) {
       logger.warn("index persistence: migrating the legacy vector snapshot failed; it stays in place and the next save retries", {
         message: errorMessage(err),
       });
+      // A partial write only requeues failed IDs, but no checkpoint covers the others yet.
       legacy.markAllChanged();
       return { vector: legacy, state: "unavailable", savedAt };
     }
@@ -930,9 +930,7 @@ export class IndexPersistence {
       vectors: legacy.size,
       buckets: this.bucketCountInUse(),
     });
-    const migrated = new VectorIndex();
-    for (const [id, entry] of legacy.entries()) migrated.loadPersisted(id, entry.sessionId, entry.embedding);
-    return { vector: migrated, state: "migrated", savedAt };
+    return { vector: legacy, state: "migrated", savedAt };
   }
 
   private async removeLegacyVectorSnapshot(manifest: IndexShardManifest | null): Promise<void> {

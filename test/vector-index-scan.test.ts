@@ -74,6 +74,20 @@ describe("exact vector search", () => {
     })[0].score).toBe(1);
   });
 
+  it("loads the saved bytes without sharing mutations or changing the recorded norm", () => {
+    const source = new VectorIndex();
+    source.add("a", "s", Float32Array.of(3, 4));
+    const saved = source.encodedEntry("a")!;
+    const loaded = new VectorIndex();
+    loaded.loadPersisted("a", saved.sessionId, saved.embedding);
+    saved.embedding = "";
+    loaded.get("a")!.embedding.fill(0);
+    expect(loaded.search(Float32Array.of(1, 0))).toEqual([{ obsId: "a", sessionId: "s", score: 0.6 }]);
+    expect(loaded.serialize()).toBe(source.serialize());
+    expect(loaded.pendingChanges).toBe(0);
+    expect(loaded.encodedEntry("absent")).toBeUndefined();
+  });
+
   it("keeps restored entries and pending changes independent of their source", () => {
     const source = new VectorIndex();
     source.add("a", "original", Float32Array.of(1, 0));

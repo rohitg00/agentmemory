@@ -25,8 +25,9 @@ function vectorNorm(values: Float32Array): number {
 type IndexedVector = Readonly<VectorEntry & { norm: number }>;
 
 // Embeddings belong to the index. Updates replace the whole entry, including the norm.
-function vectorEntry(sessionId: string, values: Float32Array): IndexedVector {
-  const embedding = new Float32Array(values);
+function vectorEntry(sessionId: string, values: Float32Array | string): IndexedVector {
+  // Decoding already allocates private bytes. Only caller-owned arrays need a copy.
+  const embedding = typeof values === "string" ? base64ToFloat32(values) : new Float32Array(values);
   return { sessionId, embedding, norm: vectorNorm(embedding) };
 }
 
@@ -112,7 +113,7 @@ export class VectorIndex {
     for (const [id, entry] of this.vectors) yield [id, snapshot(entry)];
   }
 
-  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array): void {
+  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string): void {
     this.vectors.set(obsId, vectorEntry(sessionId, embedding));
   }
 
@@ -220,18 +221,13 @@ export class VectorIndex {
     this.changes = new Map(other.changes);
   }
 
+  encodedEntry(obsId: string): { embedding: string; sessionId: string } | undefined {
+    const entry = this.vectors.get(obsId);
+    return entry && { embedding: float32ToBase64(entry.embedding), sessionId: entry.sessionId };
+  }
+
   serialize(): string {
-    const data: Array<[string, { embedding: string; sessionId: string }]> = [];
-    for (const [obsId, entry] of this.vectors) {
-      data.push([
-        obsId,
-        {
-          embedding: float32ToBase64(entry.embedding),
-          sessionId: entry.sessionId,
-        },
-      ]);
-    }
-    return JSON.stringify(data);
+    return JSON.stringify(Array.from(this.vectors.keys(), id => [id, this.encodedEntry(id)]));
   }
 
   static deserialize(json: string): VectorIndex {
@@ -253,7 +249,7 @@ export class VectorIndex {
           typeof entry?.sessionId !== "string"
         )
           continue;
-        idx.loadPersisted(obsId, entry.sessionId, base64ToFloat32(entry.embedding));
+        idx.loadPersisted(obsId, entry.sessionId, entry.embedding);
       } catch {
         continue;
       }
