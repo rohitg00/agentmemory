@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
+import { captureKey } from "../src/capture/event-id.js";
+import { captureEventScope, type CompletedEvent } from "../src/capture/event-record.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -362,16 +364,42 @@ describe("durable capture", () => {
     expect(inbox(kv)).toHaveLength(0);
   });
 
-  it("prunes event ids past the retention window and old dead letters", async () => {
+  it("expires ordinary receipts but preserves renewed deletions across age and capacity sweeps", async () => {
     const kv = mockKV();
     vi.stubEnv("AGENTMEMORY_CAPTURE_DEDUP_HOURS", "1");
-    const { capture, controller } = await boot(kv);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_EVENTS_MAX", "256");
+    const { capture, controller, sdk } = await boot(kv);
+    const { registerRememberFunction } = await import("../src/functions/remember.js");
+    registerRememberFunction(sdk as never, kv as never);
     await capture(payload("old"), "evc_000000000013");
+    const id = "evc_000000000091";
+    const forgotten = await capture(payload("private"), id);
+    const key = captureKey("proj", "ses_capture", id);
+    const scope = captureEventScope(key);
+    const receipt = (await kv.get<CompletedEvent>(scope, key))!;
     vi.useFakeTimers({ now: Date.now() + 2 * 3600_000, toFake: ["Date"] });
     await capture(payload("new"), "evc_000000000014");
-    expect(await controller.prune()).toBe(1);
-    const replayOld = await capture(payload("old"), "evc_000000000013");
-    expect(replayOld.status).toBe("accepted");
+
+    // Forget after the sweep has listed the old receipt but before it can delete it.
+    const list = kv.list;
+    kv.list = async <T>(name: string) => {
+      const rows = await list<T>(name);
+      if (name === scope) {
+        kv.list = list;
+        await sdk.trigger("mem::forget", { sessionId: "ses_capture", observationIds: [forgotten.observationId] });
+      }
+      return rows;
+    };
+    expect.soft(await controller.prune()).toBe(1);
+    expect.soft(await kv.get(scope, key)).toMatchObject({ state: "deleted" });
+    expect((await capture(payload("old"), "evc_000000000013")).status).toBe("accepted");
+
+    // Under pressure in the same shard the newest action is the deletion, not the completion.
+    const peer = key.slice(0, -1) + (key.endsWith("0") ? "1" : "0");
+    await kv.set(scope, peer, { ...receipt, key: peer, completedAt: new Date(Date.now() - 60000).toISOString() });
+    await controller.prune();
+    expect.soft(await kv.listKeys(scope)).toEqual([key]);
+    expect((await capture(payload("private"), id)).status).toBe("duplicate");
   });
 
   it("rejects new events while the inbox is full so hooks keep them", async () => {

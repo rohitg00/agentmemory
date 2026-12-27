@@ -1,5 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { logger } from "../logger.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
+import type { CompressedObservation } from "../types.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
+
+// Scope a historical write to its event inside the in-process exclusion guard.
+// No serialized API flag can recreate the authorization after an interruption.
+export const guardedRecovery = new AsyncLocalStorage<string>();
 
 export const EVENT_SHARD_CHARS = 2;
 export const EVENT_SHARDS = 16 ** EVENT_SHARD_CHARS;
@@ -15,6 +23,7 @@ export interface CompletedEvent {
   attempts: number;
   state?: "deleted";
   deletedAt?: string;
+  turnCleanupTracked?: true;
 }
 
 export function captureEventShard(key: string): string {
@@ -29,12 +38,49 @@ export function isCaptureKey(value: unknown): value is string {
   return typeof value === "string" && /^cap_[0-9a-f]{40}$/.test(value);
 }
 
+export async function clearTurnPages(
+  kv: StateKV, sessionId: string, id: string, remove: (key: string) => boolean = () => true,
+) {
+  const scope = KV.turnText(sessionId, id);
+  for (const page of await kv.listKeys(scope)) {
+    if (remove(page)) await kv.delete(scope, page);
+  }
+}
+
+async function writeCleanupMarker(kv: StateKV, sessionId: string, obsId: string, reindex: string[] = []) {
+  await kv.set(KV.turnPageCleanup, KV.turnText(sessionId, obsId), {
+    sessionId, obsId, failedAt: new Date().toISOString(), ...(reindex.length ? { reindex } : {}),
+  });
+}
+
+export async function deferTurnPageCleanup(
+  kv: StateKV, sessionId: string, obsId: string, publication?: { staged: string; previous?: string },
+) {
+  const key = KV.turnText(sessionId, obsId);
+  const pending = await kv.get<CleanupEntry>(KV.turnPageCleanup, key).catch(() => null);
+  if (pending && !publication) return;
+  // After another lost reply only the staged and the previously live generations
+  // can still win. Never turn a plain rollback into a request to reindex.
+  const reindex = publication ? [publication.staged] : [];
+  const previous = publication?.previous;
+  if (previous && pending?.sessionId === sessionId && pending.obsId === obsId && pending.reindex?.includes(previous)) {
+    reindex.push(previous);
+  }
+  await writeCleanupMarker(kv, sessionId, obsId, reindex).catch(() => {});
+}
+
 export async function markCaptureEventDeleted(
   kv: StateKV,
-  observation: { id: string; sessionId?: string; captureKey?: unknown } | null | undefined,
+  observation: { id: string; sessionId?: string; captureKey?: unknown; turnText?: unknown } | null | undefined,
 ): Promise<void> {
   const key = observation?.captureKey;
-  if (!observation || !isCaptureKey(key)) return;
+  if (!observation) return;
+  // After the row is gone even a whole-session forget cannot discover its pages.
+  if (observation.turnText && observation.sessionId) {
+    const pages = KV.turnText(observation.sessionId, observation.id);
+    if (!await kv.get(KV.turnPageCleanup, pages)) await writeCleanupMarker(kv, observation.sessionId, observation.id);
+  }
+  if (!isCaptureKey(key)) return;
   const scope = captureEventScope(key);
   const existing = await kv.get<CompletedEvent>(scope, key);
   if (existing?.state === "deleted") return;
@@ -50,6 +96,111 @@ export async function markCaptureEventDeleted(
     attempts: existing?.attempts ?? 0,
     state: "deleted",
     deletedAt: now,
+    ...(observation.turnText && observation.sessionId ? { turnCleanupTracked: true } : {}),
   };
   await kv.set(scope, key, marker);
+}
+
+type CleanupEntry = { sessionId: string; obsId: string; failedAt: string; reindex?: string[] };
+type RepairIndex = (kv: StateKV, row: CompressedObservation) => Promise<void>;
+
+export async function clearDeletedTurnPages(
+  kv: StateKV, sessionId: string, id: string, manifest?: unknown, options?: { rethrow?: boolean },
+) {
+  if (!manifest && !id.startsWith("obs_turn_")) return;
+  const key = KV.turnText(sessionId, id);
+  try {
+    await clearTurnPages(kv, sessionId, id);
+    await kv.delete(KV.turnPageCleanup, key).catch(() => {});
+  } catch (error) {
+    await deferTurnPageCleanup(kv, sessionId, id);
+    if (options?.rethrow) throw error;
+    logger.warn("Could not clear retained pages after deletion", { sessionId, id });
+  }
+}
+
+// The caller holds the observation lock. Re-read the marker after taking
+// it so an old cleanup pass cannot clear a newer generation's recovery work.
+export async function reconcileTurnPages(kv: StateKV, session: string, obsId: string, repair?: RepairIndex) {
+  const key = KV.turnText(session, obsId);
+  const pending = await kv.get<CleanupEntry>(KV.turnPageCleanup, key);
+  if (!pending || pending.sessionId !== session || pending.obsId !== obsId) return;
+  const live = await kv.get<CompressedObservation>(KV.observations(session), obsId);
+  if (live !== null && (live.id !== obsId || live.sessionId !== session)) {
+    throw new Error("Mismatched retained turn identity");
+  }
+  if (live?.turnText === undefined) {
+    await clearTurnPages(kv, session, obsId);
+  } else {
+    const gen = live.turnText?.gen;
+    if (gen !== undefined && pending.reindex?.includes(gen)) {
+      if (!repair) return;
+      await repair(kv, live);
+    } else {
+      // Index repair verifies the pages itself. Cleanup alone must also verify
+      // the published copy before discarding any recovery generation.
+      const { readTurnText } = await import("../functions/observation-source.js");
+      if (!await readTurnText(kv, live)) throw new Error("Invalid turn text manifest");
+    }
+    await clearTurnPages(kv, session, obsId, page => gen === undefined
+      ? /^[0-9a-f]{1,32}:\d+$/i.test(page)
+      : !page.startsWith(gen + ":"));
+  }
+  await kv.delete(KV.turnPageCleanup, key);
+}
+
+// A caller filtering by session already holds its observation lock.
+export async function drainDeletedTurnPages(kv: StateKV, sessionId?: string, repair?: RepairIndex) {
+  const failures: Array<{ sessionId: string; obsId: string; error: unknown }> = [];
+  for (const key of await kv.listKeys(KV.turnPageCleanup)) {
+    const entry = await kv.get<CleanupEntry>(KV.turnPageCleanup, key);
+    if (!entry || (sessionId !== undefined && entry.sessionId !== sessionId)) continue;
+    const { sessionId: session, obsId } = entry;
+    if (typeof session !== "string" || typeof obsId !== "string" || KV.turnText(session, obsId) !== key) continue;
+    const drain = () => reconcileTurnPages(kv, session, obsId, repair);
+    try {
+      if (sessionId !== undefined) await drain();
+      else await withKeyedLock(`obs:${session}`, drain);
+    } catch (error) {
+      failures.push({ sessionId: session, obsId, error });
+    }
+  }
+  return failures;
+}
+
+export const inboxScopes = [KV.captureInbox, KV.captureCodexInbox, KV.captureRecoveryInbox] as const;
+type QueuedCapture = {
+  key: string; sessionId: string; observationId: string; acceptedAt: string; eventSource: "client" | "server";
+};
+export type ForgetFence = { sessionId: string; forgottenAtMs: number; forgottenAt: string };
+
+export async function wasForgotten(kv: StateKV, sessionId: string, acceptedAt: string) {
+  const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
+  return !!fence && Date.parse(acceptedAt) <= fence.forgottenAtMs;
+}
+
+// The capture lock must be taken first. Never enter this path under an observation lock.
+export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () => Promise<void>) {
+  await withKeyedLock(`obs:${rec.sessionId}`, async () => {
+    if (rec.eventSource === "client") {
+      await markCaptureEventDeleted(kv, { id: rec.observationId, sessionId: rec.sessionId, captureKey: rec.key });
+    }
+    await remove();
+    if (!await kv.get(KV.observations(rec.sessionId), rec.observationId)) {
+      await clearDeletedTurnPages(kv, rec.sessionId, rec.observationId);
+    }
+  });
+}
+
+export async function cancelForgottenCaptures(kv: StateKV, sessionId: string, through: number) {
+  const matches = (row: QueuedCapture | null) => row?.sessionId === sessionId && Date.parse(row.acceptedAt) <= through;
+  for (const scope of inboxScopes) {
+    for (const key of await kv.listKeys(scope)) {
+      if (!matches(await kv.get<QueuedCapture>(scope, key))) continue;
+      await withKeyedLock(`capture:${key}`, async () => {
+        const rec = await kv.get<QueuedCapture>(scope, key);
+        if (rec && matches(rec)) await cancelCapture(kv, rec, async () => { await kv.delete(scope, key); });
+      });
+    }
+  }
 }

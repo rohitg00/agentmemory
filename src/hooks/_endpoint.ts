@@ -34,6 +34,10 @@ export function hookAgentId(): string | undefined {
   return hookSetting("AGENT_ID")?.trim().slice(0, 128);
 }
 
+export function codexHookEnabled(name: "AGENTMEMORY_CODEX_TURNS" | "AGENTMEMORY_RETAIN_TURN_TEXT"): boolean {
+  return (process.env[name] ?? readEnvFileValue(name)) === "true";
+}
+
 export function contextInjectionEnabled(): boolean {
   const name = "AGENTMEMORY_INJECT_CONTEXT";
   return (process.env[name] ?? readEnvFileValue(name)) === "true";
