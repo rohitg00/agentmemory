@@ -48,6 +48,7 @@ jobs:
               --remap '^https://img[.]shields[.]io/github/license/rohitg00/agentmemory([?].*)?$ https://github.com/rohitg00/agentmemory/blob/main/LICENSE'
               --remap '^https://img[.]shields[.]io/github/actions/workflow/status/rohitg00/agentmemory/ci[.]yml([?].*)?$ https://github.com/rohitg00/agentmemory/blob/main/.github/workflows/ci.yml'
               --remap '^https://img[.]shields[.]io/npm/(dm|v)/@agentmemory/agentmemory([?].*)?$ https://registry.npmjs.org/@agentmemory/agentmemory/latest'
+              --remap '^https://skills[.]sh/b/rohitg00/agentmemory[?]style=flat$ https://skills.sh/rohitg00/agentmemory'
             )
           fi
           git ls-files -z ':(icase,glob)**/readme*.md' |
