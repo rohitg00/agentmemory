@@ -4,7 +4,7 @@ import type { CreateRoutineInput } from "../functions/routines.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
-import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
+import type { Action, Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
 import { publicSession } from "../types.js";
 import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -3644,16 +3644,26 @@ export function registerApiTriggers(
     config: { api_path: "/agentmemory/routines", http_method: "GET" },
   });
 
-  sdk.registerFunction("api::routine-run", 
+  sdk.registerFunction("api::routine-run",
     async (
-      req: HttpRequest<{ routineId: string; project?: string; initiatedBy?: string }>,
+      req: HttpRequest<{
+        routineId: string;
+        project?: string;
+        initiatedBy?: string;
+        overrides?: Record<number, Partial<Action>>;
+      }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.routineId) {
+      if (typeof req.body?.routineId !== "string" || !req.body.routineId) {
         return { status_code: 400, body: { error: "routineId is required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::routine-run", payload: req.body });
+      const { routineId, project, initiatedBy, overrides } = req.body;
+      const result = await sdk.trigger<typeof req.body, { success: boolean; error?: string }>({
+        function_id: "mem::routine-run",
+        payload: { routineId, project, initiatedBy, overrides },
+      });
+      if (!result.success) return { status_code: 400, body: result };
       return { status_code: 201, body: result };
     },
   );

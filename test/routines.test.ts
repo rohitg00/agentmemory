@@ -94,6 +94,58 @@ describe("Routines Functions", () => {
     });
   });
 
+  describe("api::routine-run", () => {
+    beforeEach(() => {
+      registerApiTriggers(sdk as never, kv as never);
+    });
+
+    const run = (body: unknown) => sdk.trigger("api::routine-run", {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+    });
+
+    it("returns 201 and the run ID when a routine starts", async () => {
+      const { routine } = await sdk.trigger("mem::routine-create", {
+        name: "Build",
+        steps: [{ title: "Build" }],
+      });
+      const result = await run({
+        routineId: routine.id,
+        project: "sample-project",
+        initiatedBy: "sample-agent",
+        overrides: { 0: { title: "Build package" } },
+      });
+
+      expect(result).toMatchObject({
+        status_code: 201,
+        body: { success: true, run: { id: expect.stringMatching(/^run_/), initiatedBy: "sample-agent" } },
+      });
+      expect(await kv.list(KV.actions)).toMatchObject([
+        { title: "Build package", project: "sample-project" },
+      ]);
+    });
+
+    it("returns 400 and creates no records when a stored routine has a cycle", async () => {
+      const { routine } = await sdk.trigger("mem::routine-create", {
+        name: "Build",
+        steps: [{ title: "Build" }],
+      });
+      await kv.set(KV.routines, routine.id, {
+        ...routine,
+        steps: [{ ...routine.steps[0], dependsOn: [0] }],
+      });
+
+      const result = await run({ routineId: routine.id });
+
+      expect(result).toMatchObject({
+        status_code: 400,
+        body: { success: false, error: expect.stringMatching(/cycle/i) },
+      });
+      expect(await kv.list(KV.actions)).toEqual([]);
+      expect(await kv.list(KV.actionEdges)).toEqual([]);
+      expect(await kv.list(KV.routineRuns)).toEqual([]);
+    });
+  });
+
   describe("mem::routine-create", () => {
     it("creates a routine with valid data", async () => {
       const result = (await sdk.trigger("mem::routine-create", {
