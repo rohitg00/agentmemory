@@ -522,6 +522,10 @@ async function importStamp(kv: StateKV, importKey: string, offset: number) {
     control?.buildId, control?.revision, control?.status])).digest("hex");
 }
 
+function isNameOwner(row: GraphNode, id: string, key: string): boolean {
+  return row.id === id && !row.stale && nameIndexKey(row.type, row.name) === key;
+}
+
 // Each parse produces fresh IDs. Resolve only the endpoints this batch uses,
 // so restoring a cursor never requires replaying the entire node prefix.
 async function restoreEndpoints(
@@ -538,7 +542,7 @@ async function restoreEndpoints(
       const owner = await kv.get<string>(KV.graphNameIndex, key);
       if (Date.now() >= deadline) return index;
       const row = owner && await kv.get<GraphNode>(KV.graphNodes, owner);
-      if (!row || row.id !== owner || row.stale || nameIndexKey(row.type, row.name) !== key) {
+      if (!owner || !row || !isNameOwner(row, owner, key)) {
         await kv.delete(KV.graphControl, GRAPHIFY_CHECKPOINT);
         throw new Error("Graph endpoint changed during import. Repeat the import to reconcile the file.");
       }
@@ -635,14 +639,9 @@ async function persistGraphChunk(
 
     let existing: GraphNode | null = null;
     if (existingId) {
-      existing = await batch.get<GraphNode>(KV.graphNodes, existingId);
-      if (
-        existing &&
-        legacyResetAt &&
-        typeof existing.createdAt === "string" &&
-        existing.createdAt < legacyResetAt
-      ) {
-        existing = null;
+      const row = await batch.get<GraphNode>(KV.graphNodes, existingId);
+      if (row && isNameOwner(row, existingId, indexKey) && !(legacyResetAt && row.createdAt < legacyResetAt)) {
+        existing = row;
       }
     }
 

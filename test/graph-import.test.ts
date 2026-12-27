@@ -477,6 +477,32 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 1 });
   });
 
+  it.each(["stale", "wrong name", "wrong ID"])("replaces a %s index owner before resuming at a link", async damage => {
+    const nodes = numberedNodes(512);
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes, links: [{ source: 0, target: 511, relation: "imports" }],
+    }));
+    const kv = mockKV();
+    const key = "file|0.ts";
+    const historical = {
+      id: damage === "wrong ID" ? "another" : "past",
+      name: damage === "wrong name" ? "other.ts" : "0.ts",
+      type: "file", stale: damage === "stale", properties: { source: "graphify" },
+      aliases: [], sourceObservationIds: [], createdAt: "2025-01-01",
+    };
+    await kv.set(KV.graphNameIndex, key, "past");
+    await kv.set(KV.graphNodes, "past", historical);
+
+    expect(await pauseAfterCommit(kv)).toMatchObject({ paused: true, newNodes: 512 });
+    const owner = await kv.get<string>(KV.graphNameIndex, key);
+    expect(owner).toBeTruthy();
+    expect(owner).not.toBe("past");
+    expect(await kv.get(KV.graphNodes, "past")).toEqual(historical);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 1 });
+    expect(await kv.list(KV.graphEdges)).toMatchObject([{ sourceNodeId: owner }]);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 0 });
+  });
+
   it("does not link to a missing owner and drops the checkpoint for a clean retry", async () => {
     const nodes = numberedNodes(512);
     writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
