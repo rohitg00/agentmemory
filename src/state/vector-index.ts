@@ -22,7 +22,7 @@ function vectorNorm(values: Float32Array): number {
   return Math.sqrt(sum);
 }
 
-type IndexedVector = VectorEntry & { norm: number };
+type IndexedVector = Readonly<VectorEntry & { norm: number }>;
 
 // Embeddings belong to the index. Updates replace the whole entry, including the norm.
 function vectorEntry(sessionId: string, values: Float32Array): IndexedVector {
@@ -64,6 +64,7 @@ export type VectorChangeListener = (obsId: string | null, entry: VectorEntry | n
 export class VectorIndex {
   captureVectors?: CaptureVectors;
   private vectors: Map<string, IndexedVector> = new Map();
+  private generation = 0;
   private changes: Map<string, boolean> = new Map();
   private listener: VectorChangeListener | null = null;
 
@@ -94,6 +95,13 @@ export class VectorIndex {
   get(obsId: string): VectorEntry | undefined {
     const entry = this.vectors.get(obsId);
     return entry && snapshot(entry);
+  }
+
+  // A restore can reuse the same entry, and a missing ID can stay absent across a reset.
+  watchEntry(obsId: string): () => boolean {
+    const generation = this.generation;
+    const entry = this.vectors.get(obsId);
+    return () => this.generation === generation && this.vectors.get(obsId) === entry;
   }
 
   keys(): IterableIterator<string> {
@@ -199,6 +207,7 @@ export class VectorIndex {
 
   clear(): void {
     this.captureVectors?.clear();
+    this.generation++;
     const hadVectors = this.vectors.size > 0;
     for (const obsId of this.vectors.keys()) this.changes.set(obsId, false);
     this.vectors.clear();
@@ -206,11 +215,8 @@ export class VectorIndex {
   }
 
   restoreFrom(other: VectorIndex): void {
-    const src = other.vectors;
-    this.vectors = new Map();
-    for (const [obsId, entry] of src) {
-      this.vectors.set(obsId, vectorEntry(entry.sessionId, entry.embedding));
-    }
+    this.generation++;
+    this.vectors = new Map(other.vectors);
     this.changes = new Map(other.changes);
   }
 

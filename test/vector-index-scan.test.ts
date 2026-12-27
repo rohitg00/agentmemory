@@ -74,6 +74,23 @@ describe("exact vector search", () => {
     })[0].score).toBe(1);
   });
 
+  it("keeps restored entries and pending changes independent of their source", () => {
+    const source = new VectorIndex();
+    source.add("a", "original", Float32Array.of(1, 0));
+    source.add("b", "original", Float32Array.of(0, 1));
+    const restored = new VectorIndex();
+    restored.restoreFrom(source);
+    source.add("a", "newer", Float32Array.of(0, 1));
+    restored.remove("b");
+    restored.get("a")!.embedding.fill(0);
+
+    expect(restored.search(Float32Array.of(1, 0))).toEqual([{ obsId: "a", sessionId: "original", score: 1 }]);
+    expect(source.get("a")?.sessionId).toBe("newer");
+    expect(source.has("b")).toBe(true);
+    expect(restored.takeChanges()).toEqual(new Map([["a", true], ["b", false]]));
+    expect(source.takeChanges()).toEqual(new Map([["a", true], ["b", true]]));
+  });
+
   it("uses the replacement embedding after updates and persistence round trips", () => {
     const index = new VectorIndex();
     const query = Float32Array.of(1, 0);
