@@ -141,9 +141,11 @@ export async function reconcileTurnPages(kv: StateKV, session: string, obsId: st
 // A caller filtering by session already holds its observation lock.
 export async function drainDeletedTurnPages(kv: StateKV, sessionId?: string, repair?: RepairIndex) {
   const failures: Array<{ sessionId: string; obsId: string; error: unknown }> = [];
-  for (const entry of await kv.list<CleanupEntry>(KV.turnPageCleanup)) {
-    if (sessionId !== undefined && entry.sessionId !== sessionId) continue;
+  for (const key of await kv.listKeys(KV.turnPageCleanup)) {
+    const entry = await kv.get<CleanupEntry>(KV.turnPageCleanup, key);
+    if (!entry || (sessionId !== undefined && entry.sessionId !== sessionId)) continue;
     const { sessionId: session, obsId } = entry;
+    if (typeof session !== "string" || typeof obsId !== "string" || KV.turnText(session, obsId) !== key) continue;
     const drain = () => reconcileTurnPages(kv, session, obsId, repair);
     try {
       if (sessionId !== undefined) await drain();

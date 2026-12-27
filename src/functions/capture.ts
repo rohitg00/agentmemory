@@ -591,11 +591,15 @@ export function registerCaptureFunctions(
     await drainDeletedTurnPages(kv, undefined, repairRetainedIndex).catch(() => []);
     const inbox = await inboxHeaders();
     const pending = new Set(inbox.map(row => row.sessionId));
-    for (const fence of await kv.list<ForgetFence>(KV.captureSessionForgotten)) {
-      if (fence.forgottenAtMs >= cutoff || pending.has(fence.sessionId)) continue;
-      await withKeyedLock(`obs:${fence.sessionId}`, async () => {
-        const current = await kv.get<ForgetFence>(KV.captureSessionForgotten, fence.sessionId);
-        if (current?.forgottenAtMs === fence.forgottenAtMs) await kv.delete(KV.captureSessionForgotten, fence.sessionId);
+    for (const sessionId of await kv.listKeys(KV.captureSessionForgotten)) {
+      if (pending.has(sessionId)) continue;
+      const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
+      if (fence?.sessionId !== sessionId || !Number.isFinite(fence.forgottenAtMs) || fence.forgottenAtMs >= cutoff) continue;
+      await withKeyedLock(`obs:${sessionId}`, async () => {
+        const current = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
+        if (current?.sessionId === sessionId && current.forgottenAtMs === fence.forgottenAtMs) {
+          await kv.delete(KV.captureSessionForgotten, sessionId);
+        }
       });
     }
     const dead = inbox.filter((r) => r && r.status === "dead").sort((a, b) => (b.deadAt ?? "").localeCompare(a.deadAt ?? ""));

@@ -35,6 +35,7 @@ async function fixture() {
     update: async (scope: string, key: string, ops: Parameters<typeof applyUpdateOps>[1]) => {
       store.get(scope)!.set(key, applyUpdateOps(store.get(scope)!.get(key), ops));
     },
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
     list: async <T>(scope: string): Promise<T[]> => structuredClone([...store.get(scope)?.values() ?? []]) as T[],
     delete: async (scope: string, key: string) => { store.get(scope)?.delete(key); },
   };

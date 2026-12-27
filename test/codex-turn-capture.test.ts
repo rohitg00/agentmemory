@@ -1150,3 +1150,52 @@ it("reports a damaged live turn after indexing later valid observations", async 
   expect(idx.has(id)).toBe(false);
   expect(idx.search("healthyfixture").map(hit => hit.obsId)).toContain(nextId);
 });
+
+it("drains turn cleanup without a whole-scope response and skips markers that vanished", async () => {
+  const { kv } = retained();
+  const { drainDeletedTurnPages } = await import("../src/capture/event-record.js");
+  const first = KV.turnText("s", "a");
+  const second = KV.turnText("t", "b");
+  await kv.set(first, "page0", "old");
+  await kv.set(second, "page0", "next");
+  await kv.set(KV.turnPageCleanup, first, { sessionId: "s", obsId: "a" });
+  await kv.set(KV.turnPageCleanup, second, { sessionId: "t", obsId: "b" });
+  const keys = kv.listKeys;
+  kv.listKeys = async scope => scope === KV.turnPageCleanup ? ["gone", ...await keys(scope)] : keys(scope);
+  kv.list = async () => { throw new Error("frame too large"); };
+  expect(await drainDeletedTurnPages(kv as never, "s")).toEqual([]);
+  expect(await keys(first)).toEqual([]);
+  expect(await keys(second)).toEqual(["page0"]);
+  expect(await drainDeletedTurnPages(kv as never)).toEqual([]);
+  expect(await keys(KV.turnPageCleanup)).toEqual([]);
+  expect(await keys(second)).toEqual([]);
+});
+
+it("prunes expired forget fences without loading the scope or removing a newer fence", async () => {
+  const { sdk, kv } = retained();
+  const controller = registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+  const scope = KV.captureSessionForgotten;
+  for (const sessionId of ["expired", "renewed", "bad-time", "wrong-id"]) {
+    await kv.set(scope, sessionId, {
+      sessionId: sessionId === "wrong-id" ? "other" : sessionId,
+      forgottenAtMs: sessionId === "bad-time" ? "invalid" : 1,
+    });
+  }
+  const list = kv.list;
+  kv.list = async <T>(name: string) => {
+    if (name === scope) throw new Error("frame too large");
+    return list<T>(name);
+  };
+  const get = kv.get;
+  const newer = { sessionId: "renewed", forgottenAtMs: Date.now() };
+  kv.get = async <T>(name: string, key: string) => {
+    const row = await get<T>(name, key);
+    if (name === scope && key === "renewed") await kv.set(scope, key, newer);
+    return row;
+  };
+  await controller.prune();
+  expect(await get(scope, "expired")).toBeNull();
+  expect(await get(scope, "renewed")).toEqual(newer);
+  expect(await get(scope, "bad-time")).not.toBeNull();
+  expect(await get(scope, "wrong-id")).not.toBeNull();
+});
