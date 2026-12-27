@@ -19,6 +19,13 @@ const ASSISTANT_RESPONSE_TERM_CAP = 1000;
 const TOOL_OUTPUT_TERM_CAP = 1000;
 const TOKEN_SEPARATORS = /[^\p{L}\p{M}\p{N}\s/.\\_-]/gu;
 const FILE_TERM = /\.[a-zA-Z]\w*$/;
+const SLASH_WORDS = /^[\p{L}\p{M}\p{N}]+(?:\/[\p{L}\p{M}\p{N}]+)+$/u;
+type TokenSource = "query" | "prose" | "files";
+
+// A slash may join words, but folding marks inside a literal path can change its identity.
+function isSlashPhrase(value: string): boolean {
+  return value.includes("/") && SLASH_WORDS.test(value) && foldArabicVowels(value) === value;
+}
 
 function isFileToken(term: string): boolean {
   return FILE_TERM.test(term) || /[/\\]/.test(term);
@@ -34,7 +41,7 @@ function stripTrailingPeriods(raw: string): string {
   return raw.slice(0, end);
 }
 
-function splitTokens(text: string, query: boolean): string[] {
+function splitTokens(text: string, source: TokenSource): string[] {
   const cleaned = text.replace(TOKEN_SEPARATORS, " ");
   if (!/[./\\]/.test(cleaned)) return cleaned.split(/[\s-]+/);
   const tokens = cleaned.split(/\s+/);
@@ -44,9 +51,20 @@ function splitTokens(text: string, query: boolean): string[] {
     if (isFileToken(word)) {
       const normalized = word.replaceAll("\\", "/").replace(/^-+/, "");
       const relative = normalized.startsWith("./") ? normalized.slice(2) : normalized;
-      out.push(isFileToken(relative) ? relative : normalized);
+      const path = isFileToken(relative) ? relative : normalized;
+      out.push(path);
+      if (source === "prose" && isSlashPhrase(word)) {
+        for (const part of word.split("/")) out.push(part);
+      } else if (source !== "query" && isSlashPhrase(path) && hasCjk(fileName(path))) {
+        out.push(fileName(path));
+      }
       // Index keywords such as "compose" without treating "compose.yml" as a filename.
-      if (!query && normalized.includes("-")) {
+      if (source !== "query" && normalized.includes("-")) {
+        // In "src/auth.ts-based", the suffix qualifies a file reference in prose.
+        const dash = path.indexOf("-", path.lastIndexOf(".") + 1);
+        if (source === "prose" && dash > path.lastIndexOf("/") && FILE_TERM.test(path.slice(0, dash))) {
+          out.push(path.slice(0, dash));
+        }
         for (const segment of normalized.split(/[/.]/)) {
           if (!segment.includes("-")) continue;
           for (const part of segment.split("-")) out.push(part);
@@ -81,7 +99,7 @@ export function foldArabicVowels(value: string): string {
 }
 
 export function queryKeywords(query: string, minimumTokens = 4): string[] {
-  const tokens = splitTokens(normalizeKeywordText(query), true)
+  const tokens = splitTokens(normalizeKeywordText(query), "query")
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
@@ -411,17 +429,23 @@ export class SearchIndex {
 
     for (const { term, weight } of queryTerms) {
       const bareFile = queryTerms.length === 1 && FILE_TERM.test(term) && !term.includes("/");
+      const slashPhrase = isSlashPhrase(term);
       const matchingDocs = this.invertedIndex.get(term);
       if (matchingDocs) {
         const termWeight = idf(matchingDocs.size) * weight;
         for (const obsId of matchingDocs) {
-          scoreMatch(obsId, this.docTermCounts.get(obsId)?.get(term) ?? 0, termWeight, bareFile);
+          scoreMatch(obsId, this.docTermCounts.get(obsId)?.get(term) ?? 0, termWeight, bareFile || slashPhrase);
         }
       }
 
       const partialFrequencies = new Map<string, number>();
+      if (slashPhrase) {
+        for (const id of this.slashWordMatches(term)) {
+          if (!matchingDocs?.has(id)) partialFrequencies.set(id, 1);
+        }
+      }
       const basenameHits = bareFile ? new Set<string>() : undefined;
-      for (const indexTerm of this.relatedTerms(term)) {
+      for (const indexTerm of this.relatedTerms(term, slashPhrase)) {
         const basename = bareFile && fileName(this.pathKey(indexTerm)) === term;
         const obsIds = this.invertedIndex.get(indexTerm)!;
         for (const obsId of obsIds) {
@@ -551,7 +575,6 @@ export class SearchIndex {
       obs.narrative,
       ...obs.facts,
       ...obs.concepts,
-      ...obs.files,
     ];
     if (this.options.indexType !== false) parts.push(obs.type);
     if (obs.source?.userPrompt) {
@@ -568,19 +591,20 @@ export class SearchIndex {
     ) {
       parts.push(obs.source.toolOutput.slice(0, TOOL_OUTPUT_TERM_CAP));
     }
-    return this.tokenize(parts.join(" "), false);
+    const terms = this.tokenize(parts.join(" "), "prose");
+    return obs.files.length ? terms.concat(this.tokenize(obs.files.join(" "), "files")) : terms;
   }
 
-  private tokenize(text: string, query = true): string[] {
+  private tokenize(text: string, source: TokenSource = "query"): string[] {
     if (this.legacyFileStems) text = text.replaceAll("-", " ");
     const out: string[] = [];
-    for (const raw of splitTokens(normalizeKeywordText(text).toLowerCase(), query)) {
+    for (const raw of splitTokens(normalizeKeywordText(text).toLowerCase(), source)) {
       if (raw.length < 2 || /^\p{M}+$/u.test(raw)) continue;
       const cjk = hasCjk(raw);
       if (!this.legacyFileStems && isFileToken(raw)) {
         out.push(raw);
         // Keep word searches inside mixed-script filenames without broadening literal queries.
-        if (query || !cjk) continue;
+        if (source === "query" || !cjk || isSlashPhrase(raw)) continue;
       }
       const word = foldArabicVowels(raw);
       if (cjk) {
@@ -613,7 +637,24 @@ export class SearchIndex {
     else paths.add(term);
   }
 
-  private *relatedTerms(term: string): Iterable<string> {
+  // A slash can also join words. Require every word in the same document, with
+  // no prefix matches that would turn a common directory into a keyword hit.
+  private *slashWordMatches(term: string): Iterable<string> {
+    const words = new Set(this.tokenize(term.replaceAll("/", " ")));
+    if (words.size < 2) return;
+    const postings: Set<string>[] = [];
+    for (const word of words) {
+      const ids = this.invertedIndex.get(word);
+      if (!ids) return;
+      postings.push(ids);
+    }
+    const smallest = postings.reduce((a, b) => a.size <= b.size ? a : b);
+    for (const id of smallest) {
+      if (postings.every(ids => ids.has(id))) yield id;
+    }
+  }
+
+  private *relatedTerms(term: string, slashPhrase: boolean): Iterable<string> {
     if (FILE_TERM.test(term)) {
       // One reverse lookup per filename, regardless of the depth of the path.
       const paths = this.pathsByName.get(fileName(term));
@@ -629,6 +670,9 @@ export class SearchIndex {
       if (term.includes("/")) return;
     }
     this.vocabulary ??= new PrefixVocabulary(this.invertedIndex.keys());
-    yield* this.vocabulary.completions(term);
+    for (const candidate of this.vocabulary.completions(term)) {
+      if (slashPhrase && SLASH_WORDS.test(candidate)) continue;
+      yield candidate;
+    }
   }
 }

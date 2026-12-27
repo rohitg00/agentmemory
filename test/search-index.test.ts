@@ -162,6 +162,78 @@ describe("SearchIndex", () => {
     expect(index.search("src/api.users").map(hit => hit.obsId)).toEqual(["other"]);
   });
 
+  it.each([
+    ["Capture input/output limits", "input/outputs"],
+    ["Capture inputs/outputs", "input output"],
+    ["한국어 영어", "한국어/영어"],
+    ["한국어/영어", "한국어 영어"],
+  ])("searches slash-separated prose in %s without matching unrelated paths", (title, query) => {
+    const base = { files: [], narrative: "", subtitle: "", facts: [], concepts: [] };
+    index.add(makeObs({ ...base, title }));
+    index.add(makeObs({ ...base, id: "file", title: "", files: ["input/output", "bin/outputs"] }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      const ids = loaded.search(query).map(hit => hit.obsId);
+      expect(ids).toContain("obs_1");
+      if (query.includes("/")) expect(ids).not.toContain("file");
+    }
+  });
+
+  it("does not conflate vowel-sensitive paths mentioned inside a sentence", () => {
+    index.add(makeObs({ title: "Open bin/عَلَم", files: [] }));
+    index.add(makeObs({ id: "other", title: "Open bin/عِلْم", files: [] }));
+    index.add(makeObs({ id: "marked", title: "Open bin/مسارُ", files: [] }));
+    expect(index.search("bin/عَلَم").map(hit => hit.obsId)).toEqual(["obs_1"]);
+    expect(index.search("bin/مسار")).toEqual([]);
+  });
+
+  it("keeps a CJK filename searchable without reversing a literal path", () => {
+    index.add(makeObs({ files: ["bin/应用", "영어/한국어"] }));
+    expect(index.search("应用")).toHaveLength(1);
+    expect(index.search("한국어/영어")).toEqual([]);
+  });
+
+  it("prioritizes an exact file over a short note that contains both words", () => {
+    const base = { title: "", narrative: "", subtitle: "", facts: [], concepts: [], files: [] };
+    for (let i = 0; i < 40; i++) index.add(makeObs({ ...base, id: String(i), title: "other" }));
+    index.add(makeObs({ ...base, title: "alpha beta" }));
+    index.add(makeObs({ ...base, id: "file", narrative: "more details ".repeat(100), files: ["alpha/beta"] }));
+    expect(index.search("alpha/beta", 1)[0]?.obsId).toBe("file");
+  });
+
+  it.each(["./bin/应用", "bin\\应用"])("finds a CJK basename after normalizing %s in prose", (title) => {
+    index.add(makeObs({ title, files: [] }));
+    expect(index.search("应用")).toHaveLength(1);
+  });
+
+  it("does not stem the last component of an explicit filename", () => {
+    index.add(makeObs({ files: ["input/outputs"] }));
+    expect(index.search("input/outputs")).toHaveLength(1);
+    expect(index.search("input/output")).toEqual([]);
+  });
+
+  it("matches both words of a slash query without accepting one common directory", () => {
+    index.add(makeObs({ title: "Capture input" }));
+    index.add(makeObs({ id: "other", title: "Missing outputs" }));
+    expect(index.search("input/output")).toEqual([]);
+  });
+
+  it.each(["src/auth.ts-based", "src\\auth.ts-powered", "src/auth-check.ts-based"])(
+    "finds the path in %s prose while preserving the complete filename in file metadata", (compound) => {
+      const path = compound.slice(0, compound.lastIndexOf("-"));
+      index.add(makeObs({ title: compound + " checks", files: [] }));
+      index.add(makeObs({ id: "file", title: "", files: [compound] }));
+      for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+        expect(loaded.search(path).map(hit => hit.obsId)).toEqual(["obs_1"]);
+        expect(loaded.search(compound).map(hit => hit.obsId)).toContain("file");
+      }
+    },
+  );
+
+  it("does not shorten a filename with a hyphenated directory or a later extension", () => {
+    index.add(makeObs({ narrative: "Review src/client.ts-meta.json and src/client.ts-generated/main.ts", files: [] }));
+    expect(index.search("src/client.ts")).toEqual([]);
+  });
+
   it("keeps keywords inside hyphenated filenames without inventing shorter filenames", () => {
     index.add(makeObs({ files: ["docker-compose.yml", "src\\build-tools\\action-runner.ts"] }));
     for (const query of ["compose", "runner", "tools", "docker-compose.yml", "action-runner.ts"]) {
