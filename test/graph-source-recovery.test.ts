@@ -477,6 +477,78 @@ it("returns inline evidence after paging through a full posting of edges", async
   expect(next.map(hit => hit.obsId)).toContain("obs_2");
 });
 
+async function mixedSourceGraph(size: number) {
+  const { kv, intercept } = createGraphIndexState();
+  await initializeGraphIndex(kv, { status: "ready" });
+  for (const id of ["obs_x", "obs_y"]) await kv.set(KV.observations("s"), id, { id, sessionId: "s", title: id });
+  await persistGraphRecords(kv, [node(["obs_x"], "inline"), node(["obs_y"], "target")], [{
+    id: "link", sourceNodeId: "inline", targetNodeId: "target", type: "uses", weight: 1,
+    sourceObservationIds: ["obs_y"], createdAt: "2026-01-01",
+  }]);
+  vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+  await persistGraphRecords(kv, seq(size).map(id => node(["obs_x"], "paged-" + id)), []);
+  return { kv, intercept };
+}
+
+async function followChunkPages(graph: GraphRetrieval, cursor?: string) {
+  const hits: string[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < 10; i++) {
+    const query = graph.createQuery();
+    hits.push(...(await query.expandFromChunks(["obs_x"], 1, 10, "all", cursor)).map(hit => hit.obsId));
+    cursor = query.diagnostics().sourceCursor;
+    if (!cursor) break;
+    expect(seen.has(cursor)).toBe(false);
+    seen.add(cursor);
+  }
+  expect(cursor).toBeUndefined();
+  return hits;
+}
+
+it.each([24, 25, 26, 50])("finds the earlier inline link after %i newer paged sources", async size => {
+  const { kv } = await mixedSourceGraph(size);
+  const graph = new GraphRetrieval(kv, undefined, () => "s");
+  expect(await followChunkPages(graph)).toEqual(["obs_y"]);
+
+  const { HybridSearch } = await import("../src/state/hybrid-search.js");
+  const index = { search: () => [], layerOf: () => "observation", sessionOf: () => "s" };
+  const vector = { size: 1, search: () => [{ obsId: "obs_x", sessionId: "s", score: 1 }] };
+  const hybrid = new HybridSearch(index as never, vector as never, { embed: async () => [1] } as never, kv, 0.4, 0.6, 0.3, false);
+  vi.stubEnv("AGENTMEMORY_GRAPH_BUDGET_MS", "5000");
+  const ranked = await hybrid.search("topic");
+  expect(ranked.find(hit => hit.observation.id === "obs_y")?.graphScore).toBeGreaterThan(0);
+});
+
+it("keeps automatic discovery bounded across 129 newer owners and allows explicit continuation", async () => {
+  const { kv } = await mixedSourceGraph(129);
+  const graph = new GraphRetrieval(kv, undefined, () => "s");
+  const first = graph.createQuery();
+  expect(await first.expandFromChunks(["obs_x"], 1, 10, "all", undefined, 3)).toEqual([]);
+  const cursor = first.diagnostics().sourceCursor;
+  expect(cursor).toBeTruthy();
+  expect(await followChunkPages(graph, cursor)).toEqual(["obs_y"]);
+});
+
+it("resumes a failed inline lookup without exposing denied evidence or accepting a stale cursor", async () => {
+  const { kv, intercept } = await mixedSourceGraph(1);
+  intercept(async (fn, p) => {
+    if (fn === "state::get" && p.scope === KV.graphNodes && p.key === "inline") throw Error("offline");
+  });
+  const graph = new GraphRetrieval(kv, undefined, () => "s");
+  const first = graph.createQuery();
+  expect(await first.expandFromChunks(["obs_x"])).toEqual([]);
+  const { sourceCursor, partial } = first.diagnostics();
+  expect(sourceCursor).toBeTruthy();
+  expect(partial).toBe(true);
+  intercept();
+  const resume = (authorized: boolean) => graph.createQuery(row => row.id !== "obs_y" || authorized)
+    .expandFromChunks(["obs_x"], 1, 10, "all", sourceCursor);
+  expect(await resume(false)).toEqual([]);
+  expect((await resume(true)).map(hit => hit.obsId)).toEqual(["obs_y"]);
+  await persistGraphRecords(kv, [node(["obs_z"], "extra")], []);
+  await expect(resume(true)).rejects.toThrow(/cursor/);
+});
+
 it("R2 publishes a complete tree when a legacy chain has the same source IDs", async () => {
   const { kv } = setup();
   await initializeGraphIndex(kv, { status: "ready" });
