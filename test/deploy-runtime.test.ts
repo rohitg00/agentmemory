@@ -18,20 +18,27 @@ function fixture() {
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 describe("deployment entrypoint", () => {
-  it.each([["2000", ""], ["500", "/models/tokenizer"]])("generates file and Redis configurations with save interval %s and tokenizer %j", (interval, tokenizer) => {
+  it.each([
+    ["2000", "", undefined],
+    ["500", "/models/tokenizer", ""],
+    ["2000", "", "2"],
+  ] as const)("generates file and Redis configurations with save interval %s, tokenizer %j and provider limit %j", (interval, tokenizer, limit) => {
     const root = fixture();
-    const program = entrypoint.split("node <<'NODE'\n")[1].split("\nNODE")[0]
+    const program = entrypoint.split("exec gosu ")[0]
       .replace('"/opt/agentmemory/worker-compose.yaml"', JSON.stringify(resolve("deploy/runtime/worker-compose.yaml")))
       .replace('"/opt/agentmemory/node_modules/yaml"', JSON.stringify(require.resolve("yaml")))
       .replaceAll(/fs\.chownSync\([^;]+\);/g, "");
     for (const backend of ["", "redis"]) {
-      execFileSync(process.execPath, ["-e", program], { env: {
-        PATH: process.env.PATH, AGENTMEMORY_DATA_DIR: root,
+      const launch = `chown() { :; }\n${program}\nexec node -e 'console.log(JSON.stringify([process.env.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY, process.env.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR]))'`;
+      const inherited = execFileSync("sh", ["-c", launch], { encoding: "utf8", env: {
+        PATH: process.env.PATH, AGENTMEMORY_DATA_DIR: root, HOME: join(root, "home"),
         AGENTMEMORY_STATE_SAVE_INTERVAL_MS: interval,
         AGENTMEMORY_EVIDENCE_TOKENIZER_DIR: tokenizer,
+        AGENTMEMORY_MAX_PROVIDER_CONCURRENCY: limit,
         REST_ALLOWED_ORIGINS: "https://viewer.example,https://other.example",
         AGENTMEMORY_STATE_BACKEND: backend, AGENTMEMORY_REDIS_URL: "redis://127.0.0.1:6379/2",
       } });
+      expect(JSON.parse(inherited)).toEqual([limit || null, tokenizer || null]);
       const text = readFileSync(join(root, "worker-compose.runtime.yaml"), "utf8")
         .replaceAll("${AGENTMEMORY_STATE_SAVE_INTERVAL_MS:-2000}", interval);
       const compose = parse(text);
@@ -43,6 +50,8 @@ describe("deployment entrypoint", () => {
       const worker = compose.containers.agentmemory.environment;
       if (tokenizer) expect(worker.AGENTMEMORY_EVIDENCE_TOKENIZER_DIR).toBe("${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}");
       else expect(worker).not.toHaveProperty("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR");
+      if (limit) expect(worker.AGENTMEMORY_MAX_PROVIDER_CONCURRENCY).toBe("${AGENTMEMORY_MAX_PROVIDER_CONCURRENCY:-}");
+      else expect(worker).not.toHaveProperty("AGENTMEMORY_MAX_PROVIDER_CONCURRENCY");
     }
   });
 
