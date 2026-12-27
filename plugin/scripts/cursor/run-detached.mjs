@@ -777,6 +777,18 @@ function debugLayer(layer, result) {
 	if (result && process.env["AM_CURSOR_DEBUG"] === "1") console.error(`[agentmemory] workspace resolved by ${layer}: ${result.project} (${result.cwd})`);
 	return result;
 }
+function reportedWorkspacePaths(data) {
+	return [
+		...Array.isArray(data?.["workspace_roots"]) ? data["workspace_roots"] : [],
+		...Array.isArray(data?.["workspace_folders"]) ? data["workspace_folders"] : [],
+		data?.["workspace_folder"],
+		data?.["workspaceFolder"],
+		data?.["workspace"],
+		data?.["cwd"],
+		data?.["root_path"],
+		data?.["project_path"]
+	];
+}
 function resolveWorkspace(data) {
 	const sessionId = [
 		data?.["session_id"],
@@ -788,16 +800,7 @@ function resolveWorkspace(data) {
 		project: resolveProject(cached.cwd),
 		cwd: cached.cwd
 	};
-	const fromPayload = debugLayer("payload", resolveFromPathCandidates([
-		...Array.isArray(data?.["workspace_roots"]) ? data["workspace_roots"] : [],
-		...Array.isArray(data?.["workspace_folders"]) ? data["workspace_folders"] : [],
-		data?.["workspace_folder"],
-		data?.["workspaceFolder"],
-		data?.["workspace"],
-		data?.["cwd"],
-		data?.["root_path"],
-		data?.["project_path"]
-	], sessionId));
+	const fromPayload = debugLayer("payload", resolveFromPathCandidates(reportedWorkspacePaths(data), sessionId));
 	if (fromPayload) return fromPayload;
 	const fromTools = debugLayer("tool_input", resolveFromPathCandidates(collectPathStrings(data?.["tool_input"] ?? data?.["toolArgs"]).map(existingDirectory).filter((p) => Boolean(p) && !isIdeInstallPath(p)), sessionId));
 	if (fromTools) return fromTools;
@@ -860,12 +863,13 @@ function enrichPayload(data) {
 	};
 }
 function isReportedFolderDenied(data, resolvedCwd) {
-	if (typeof resolvedCwd === "string" && !isAbsolute(resolvedCwd)) return isCaptureDeniedHere(data);
-	const roots = data["workspace_roots"];
-	const reported = hookCwd(Array.isArray(roots) && roots.length > 0 ? { workspace_roots: roots } : data);
-	if (reported === void 0 || existsSync(reported)) return false;
-	const inside = relative(physicalPath(String(resolvedCwd)), physicalPath(reported));
-	return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
+	const paths = reportedWorkspacePaths(data).filter((path) => typeof path === "string" && isAbsolute(path));
+	if (typeof resolvedCwd !== "string" || !isAbsolute(resolvedCwd)) return paths.length ? paths.some((cwd) => isCaptureDeniedHere({ cwd })) : isCaptureDeniedHere(data);
+	return paths.some((reported) => {
+		if (reported === resolvedCwd || existsSync(reported)) return false;
+		const inside = relative(physicalPath(resolvedCwd), physicalPath(reported));
+		return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
+	});
 }
 function delegateHook(hookKey, data, options = {}) {
 	const script = HOOK_MAP[hookKey];

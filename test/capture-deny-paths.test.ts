@@ -284,6 +284,17 @@ describe("hooks in a denied folder", () => {
     expect(allowed).toBeGreaterThan(0);
   });
 
+  it.each([
+    "workspace_roots", "workspace_folders", "workspace_folder", "workspaceFolder", "workspace", "root_path", "project_path",
+  ])("keeps a deleted Cursor folder denied when only %s identifies it", async (key) => {
+    const command = [join(__dirname, "..", "plugin", "scripts", "cursor", "run-hook.mjs"), "postToolUse"];
+    const gone = join(project, "deleted");
+    const fields = { cwd: undefined, [key]: key === "workspace_roots" || key === "workspace_folders" ? [gone] : gone };
+    const env = { AGENTMEMORY_CAPTURE_DENY_PATHS: gone };
+    expect(await requestsFrom("post-tool-use", gone, env, command, undefined, fields)).toBe(0);
+    expect(await requestsFrom("post-tool-use", gone, { AGENTMEMORY_CAPTURE_DENY_PATHS: scratch }, command, undefined, fields)).toBeGreaterThan(0);
+  });
+
   it("keeps recording a Cursor workspace when cwd is a missing folder outside it", async () => {
     const command = [join(__dirname, "..", "plugin", "scripts", "cursor", "run-hook.mjs"), "postToolUse"];
     const home = join(root, "cursor-metadata");

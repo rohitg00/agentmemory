@@ -3,8 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isCaptureDeniedHere, physicalPath } from "../_capture-paths.js";
-import { hookCwd } from "../_project.js";
-import { resolveWorkspace } from "./workspace.js";
+import { reportedWorkspacePaths, resolveWorkspace } from "./workspace.js";
 
 // Cursor fires camelCase lifecycle events; each one maps to the canonical
 // hook compiled from src/hooks/*.ts. Keep this table the only place that
@@ -66,13 +65,16 @@ export function enrichPayload(data: HookPayload): {
 // The hook checks the resolved workspace. That is a placeholder when Cursor has no workspace, and a parent folder
 // when the session's own folder was deleted, so in both cases the folder Cursor reported is checked here.
 function isReportedFolderDenied(data: HookPayload, resolvedCwd: unknown): boolean {
-  if (typeof resolvedCwd === "string" && !isAbsolute(resolvedCwd)) return isCaptureDeniedHere(data);
-  const roots = data["workspace_roots"];
-  const reported = hookCwd(Array.isArray(roots) && roots.length > 0 ? { workspace_roots: roots } : data);
-  if (reported === undefined || existsSync(reported)) return false;
-  // Only a workspace recovered by climbing from the missing folder contains it. Any other source names the real one.
-  const inside = relative(physicalPath(String(resolvedCwd)), physicalPath(reported));
-  return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
+  const paths = reportedWorkspacePaths(data).filter((path): path is string => typeof path === "string" && isAbsolute(path));
+  if (typeof resolvedCwd !== "string" || !isAbsolute(resolvedCwd)) {
+    return paths.length ? paths.some(cwd => isCaptureDeniedHere({ cwd })) : isCaptureDeniedHere(data);
+  }
+  return paths.some(reported => {
+    if (reported === resolvedCwd || existsSync(reported)) return false;
+    // Ignore stale paths outside the recovered workspace.
+    const inside = relative(physicalPath(resolvedCwd), physicalPath(reported));
+    return !isAbsolute(inside) && !/^\.\.(?:[\\/]|$)/.test(inside) && isCaptureDeniedHere({ cwd: reported });
+  });
 }
 
 export function delegateHook(
