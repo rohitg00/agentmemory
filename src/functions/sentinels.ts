@@ -74,16 +74,24 @@ export async function rearmTimerSentinels(kv: StateKV): Promise<void> {
   let gates: Map<string, Set<string>> | undefined;
   for await (const page of kv.iterate<Sentinel>(KV.sentinels)) {
     for (const sentinel of page) {
-      if (sentinel.type !== "timer" || sentinel.status !== "watching") continue;
-      const deadline = timerDeadline(sentinel);
-      if (!Number.isFinite(deadline)) continue;
-      if (sentinel.linkedActionIds.length > 0) {
-        const sources = (gates ??= await loadSentinelGates(kv)).get(sentinel.id);
-        const ungated = sentinel.linkedActionIds.filter(id => !sources?.has(id));
-        const actions = await Promise.all(ungated.map(id => kv.get<Action>(KV.actions, id)));
-        if (actions.some(Boolean)) continue;
+      try {
+        if (sentinel.type !== "timer" || sentinel.status !== "watching") continue;
+        const deadline = timerDeadline(sentinel);
+        if (!Number.isFinite(deadline)) continue;
+        if (!Array.isArray(sentinel.linkedActionIds)) {
+          console.warn("Skipping timer sentinel with invalid linkedActionIds", sentinel.id);
+          continue;
+        }
+        if (sentinel.linkedActionIds.length > 0) {
+          const sources = (gates ??= await loadSentinelGates(kv)).get(sentinel.id);
+          const ungated = sentinel.linkedActionIds.filter(id => !sources?.has(id));
+          const actions = await Promise.all(ungated.map(id => kv.get<Action>(KV.actions, id)));
+          if (actions.some(Boolean)) continue;
+        }
+        armTimer(kv, sentinel.id, deadline);
+      } catch (err) {
+        console.warn("Timer sentinel recovery failed", sentinel?.id, err);
       }
-      armTimer(kv, sentinel.id, deadline);
     }
   }
 }

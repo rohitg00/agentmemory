@@ -486,7 +486,7 @@ async function main() {
   setHybridRanker(hybridRanker);
   registerRecentSearchesSweepFunction(sdk, kv);
 
-  await rearmTimerSentinels(kv).catch((err) => {
+  void rearmTimerSentinels(kv).catch((err) => {
     bootWarn(`Timer sentinel recovery at boot failed: ${err instanceof Error ? err.message : String(err)}`);
   });
   markKeywordRebuildPending();
