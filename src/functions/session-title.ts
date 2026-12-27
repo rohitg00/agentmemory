@@ -199,7 +199,7 @@ function excerpt(text: string): string {
 // The start of a prompt without the tags around pasted text. Empty when nobody typed it.
 export function promptPreview(prompt: string | undefined): string {
   const read = readPrompt(prompt);
-  return read ? typedExcerpt(excerpt(read.own || read.pasted)) : "";
+  return read ? excerpt(read.own || read.pasted) : "";
 }
 
 // Whether a prompt is older than the one that a text came from. A stored time that cannot be read loses against any that can.
@@ -221,14 +221,8 @@ function noteExcerpt(sent: string): string {
 // Only a stored excerpt at the limit is evidence of a cut.
 function storedFirstPrompt(text: string | undefined): string | undefined {
   if (typeof text !== "string" || text.length !== MAX_PREVIEW) return text;
-  const visible = withoutEditorNotes(text, { truncated: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim();
+  const visible = withoutEditorNotes(text, { legacyExcerpt: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim();
   return visible ? text : undefined;
-}
-
-// Reserve the full length for legacy cuts when a literal question would
-// otherwise look exactly like a clipped note. Replay compares the same excerpt.
-function typedExcerpt(text: string): string {
-  return storedFirstPrompt(text) ?? text.slice(0, -1).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
 }
 
 // The first prompt of a session is the earliest one a person sent and, until there is one, the earliest text their agent's harness sent.
@@ -237,9 +231,8 @@ function typedExcerpt(text: string): string {
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const sent = withoutHost(prompt);
   // A long note that an editor puts in front must not push the paste out of what is kept.
-  const kept = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || noteExcerpt(sent);
+  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || noteExcerpt(sent);
   const isTyped = Boolean(promptPreview(prompt));
-  const text = isTyped ? typedExcerpt(kept) : kept;
   const wasTyped = Boolean(promptPreview(storedFirstPrompt(firstPrompt)));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
   return text && isBetter ? { firstPrompt: text, firstPromptAt: at } : null;
@@ -327,7 +320,9 @@ function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boole
   const cut = firstPrompt.length === MAX_PREVIEW;
   const kept = excerpt(firstPrompt);
   // A shared note can fill the whole excerpt without identifying the request behind it.
-  if (!storedFirstPrompt(firstPrompt)) return false;
+  if (cut && !withoutEditorNotes(kept, { truncated: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim()) {
+    return promptPreview(prompt) === firstPrompt;
+  }
   // Cleaning a full-length excerpt can leave just a few letters of a request.
   // Only the entire excerpt is evidence of a shared prefix.
   const starts = cut ? [firstPrompt.replace(/\s+/g, " ").trimStart()] : [...new Set([kept, promptPreview(kept)].filter(Boolean))];
@@ -354,8 +349,10 @@ function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boole
       const last = redacted.lastIndexOf(" ") + 1;
       const token = redacted.slice(last);
       if (!token || !same(redacted.slice(0, last) + "[REDACTED_SECRET]")) return false;
+      // Digits are valid in both uppercase-only IDs and mixed-case tokens.
+      // Let the redactor check the provider prefix, alphabet and required length.
       return /^api[_-](?:k(?:e(?:y[=:]?)?)?)?$/i.test(token)
-        || stripImportData(token + "x".repeat(40)).startsWith("[REDACTED_SECRET]");
+        || stripImportData(token + "0".repeat(40)).startsWith("[REDACTED_SECRET]");
     });
   };
   const unattached = prompt.replace(ATTACHMENT, " ");
@@ -378,8 +375,14 @@ function isUntyped(observation: StoredObservation): boolean {
 export function isTypedPromptOf(observations: StoredObservation[], text: string): boolean {
   if (!promptPreview(text)) return false;
   // Older crystals included the editor note. A shared preview cannot vouch for the note itself.
-  const matches = (prompt: string) => promptPreview(prompt) === text ||
-    excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text;
+  const matches = (prompt: string) => {
+    const preview = promptPreview(prompt);
+    if (preview === text || excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text) return true;
+    // One earlier format shortened literal questions that looked like clipped notes.
+    // Reproduce that precise format only, never accept an arbitrary shorter prefix.
+    return preview.length === MAX_PREVIEW && !withoutEditorNotes(preview, { truncated: true }).trim()
+      && preview.slice(0, -1).replace(/[\uD800-\uDBFF]$/, "").trimEnd() === text;
+  };
   return observations.some((observation) => {
     if (!observation || isUntyped(observation)) return false;
     const prompt = storedPrompt(observation);
@@ -397,7 +400,7 @@ export function isTypedPromptOf(observations: StoredObservation[], text: string)
     const notes = copy.slice(split + 1);
     if (withoutEditorNotes(notes, { truncated: Boolean(searchPrompt) || notes.endsWith("…") }).trim()) return false;
     const own = copy.slice(0, split);
-    return promptPreview(own) === text || matches(`${notes}\n${own}`);
+    return matches(own) || matches(`${notes}\n${own}`);
   });
 }
 

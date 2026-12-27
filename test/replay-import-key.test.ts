@@ -283,6 +283,29 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     expect(await load(answer)).toBe("The totals are fine.");
   });
 
+  it("keeps a legacy literal question behind a note when importing a sidechain", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const question = "<browser_instruction>Why does this tag appear? " + "More context. ".repeat(20);
+    const prompt = "<ide_opened_file>The user opened the file cart.ts</ide_opened_file>\n" + question;
+    const path = join(tmpRoot, "question.jsonl");
+    const load = async (side: boolean) => {
+      writeFileSync(path, JSON.stringify({
+        type: "user", uuid: side ? "side" : "main", sessionId: "sess-question", isSidechain: side,
+        timestamp: "2026-04-17T10:00:00.000Z", cwd: tmpRoot,
+        message: { role: "user", content: side ? "Review the patch" : prompt },
+      }));
+      expect(await sdk.trigger("mem::replay::import-jsonl", { path })).toMatchObject({ success: true });
+      return (await kv.list<Crystal>(KV.crystals))[0];
+    };
+    const crystal = await load(false);
+    for (const narrative of [question.slice(0, 200), question.slice(0, 199).trimEnd()]) {
+      await kv.set(KV.crystals, crystal.id, { ...crystal, narrative });
+      expect((await load(true)).narrative).toBe(narrative);
+    }
+  });
+
   it.each(["source", "original", "reordered", "cut", "ide", "paste", "partial"] as const)("checks the whole crystal against a surviving prompt (%s)", async (shape) => {
     const sessionId = "sess-notes";
     const scope = KV.observations(sessionId);
