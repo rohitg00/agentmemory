@@ -74,6 +74,32 @@ describe("SearchIndex", () => {
     }
   });
 
+  it.each(["中文القَرار", "القَرار한국어", "かなالقَرار漢字"])(
+    "matches a word with optional vowels within %s", (title) => {
+      index.add(makeObs({ title }));
+      for (const query of ["القَرار", "القرار", "القَرَارُ"]) {
+        expect(index.search(query).map(hit => hit.obsId)).toEqual(["obs_1"]);
+      }
+    },
+  );
+
+  it.each(["bin/عَلَم", "bin\\عَلَم", "my-bin/عَلَم", "bin/中文عَلَم"])(
+    "keeps extensionless paths literal across reloads for %s", (file) => {
+      const other = file.replace("عَلَم", "عِلْم");
+      index.add(makeObs({ files: [file] }));
+      index.add(makeObs({ id: "obs_other", files: [other] }));
+      for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+        expect(loaded.search(file).map(hit => hit.obsId)).toEqual(["obs_1"]);
+        expect(loaded.search(other).map(hit => hit.obsId)).toEqual(["obs_other"]);
+      }
+    },
+  );
+
+  it("does not complete a path into a different final character", () => {
+    index.add(makeObs({ files: ["bin/مسارُ"] }));
+    expect(index.search("bin/مسار")).toEqual([]);
+  });
+
   it("keeps filenames and non-vowel diacritics distinct", () => {
     index.add(makeObs({ title: "أثر किला", files: ["src/مسارُ.ts"] }));
     expect(index.search("اثر")).toEqual([]);

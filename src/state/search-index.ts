@@ -20,6 +20,10 @@ const TOOL_OUTPUT_TERM_CAP = 1000;
 const TOKEN_SEPARATORS = /[^\p{L}\p{M}\p{N}\s/.\\_-]/gu;
 const FILE_TERM = /\.[a-zA-Z]\w*$/;
 
+function isFileToken(term: string): boolean {
+  return FILE_TERM.test(term) || /[/\\]/.test(term);
+}
+
 function fileName(term: string): string {
   return term.slice(Math.max(term.lastIndexOf("/"), term.lastIndexOf("\\")) + 1);
 }
@@ -32,14 +36,15 @@ function stripTrailingPeriods(raw: string): string {
 
 function splitTokens(text: string, query: boolean): string[] {
   const cleaned = text.replace(TOKEN_SEPARATORS, " ");
-  if (!cleaned.includes(".")) return cleaned.split(/[\s-]+/);
+  if (!/[./\\]/.test(cleaned)) return cleaned.split(/[\s-]+/);
   const tokens = cleaned.split(/\s+/);
   const out: string[] = [];
   for (const raw of tokens) {
     const word = stripTrailingPeriods(raw);
-    if (FILE_TERM.test(word)) {
+    if (isFileToken(word)) {
       const normalized = word.replaceAll("\\", "/").replace(/^-+/, "");
-      out.push(query && normalized.startsWith("./") ? normalized.slice(2) : normalized);
+      const relative = normalized.startsWith("./") ? normalized.slice(2) : normalized;
+      out.push(isFileToken(relative) ? relative : normalized);
       // Index keywords such as "compose" without treating "compose.yml" as a filename.
       if (!query && normalized.includes("-")) {
         for (const segment of normalized.split(/[/.]/)) {
@@ -152,7 +157,8 @@ class PrefixVocabulary {
       for (let j = start; j < page.length; j++) {
         const word = page[j];
         if (!word.startsWith(prefix)) return;
-        if (word !== prefix) yield word;
+        // A combining mark belongs to the last character, not to a completion.
+        if (word !== prefix && !/^\p{M}/u.test(word.slice(prefix.length))) yield word;
       }
     }
   }
@@ -571,18 +577,18 @@ export class SearchIndex {
     for (const raw of splitTokens(normalizeKeywordText(text).toLowerCase(), query)) {
       if (raw.length < 2 || /^\p{M}+$/u.test(raw)) continue;
       const cjk = hasCjk(raw);
-      if (!this.legacyFileStems && FILE_TERM.test(raw)) {
+      if (!this.legacyFileStems && isFileToken(raw)) {
         out.push(raw);
         // Keep word searches inside mixed-script filenames without broadening literal queries.
         if (query || !cjk) continue;
       }
+      const word = foldArabicVowels(raw);
       if (cjk) {
-        for (const seg of segmentCjk(raw)) {
+        for (const seg of segmentCjk(word)) {
           if (seg.length >= 1) out.push(seg);
         }
-      } else {
-        const word = foldArabicVowels(raw);
-        if (word.length >= 2) out.push(stem(word));
+      } else if (word.length >= 2) {
+        out.push(stem(word));
       }
     }
     return out;
