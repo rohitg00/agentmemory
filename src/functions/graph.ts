@@ -1,4 +1,4 @@
-import { graphNameRepairs, matchingNode, nameIndexKey, readNameOwner } from "../state/graph-ingestion.js";
+import { graphNameRepairs, matchingNode, nameIndexKey, readNameOwner, recordNameMembers } from "../state/graph-ingestion.js";
 import { createGraphIndexReader, getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
@@ -682,6 +682,7 @@ export async function persistGraphDelta(
       } else {
         node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
         await kv.set(KV.graphNodes, node.id, node);
+        if (separate) await recordNameMembers(kv, folded, row ? [row.id, node.id] : [node.id]);
         await kv.set(KV.graphNameIndex, indexKey, node.id);
         await kv.set(KV.graphNodeDegree, node.id, 0);
         snap.stats.totalNodes += 1;

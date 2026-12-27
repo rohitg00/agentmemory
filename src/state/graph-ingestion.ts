@@ -1,7 +1,8 @@
 import type { GraphEdge, GraphNode, GraphSnapshot, GraphMutationWrite, GraphIndexMembership } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
-import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
+import { isLegacyGraphState, pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
+import { createGraphIndexReader } from "./graph-retrieval-index.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
@@ -40,6 +41,7 @@ export function preferNameOwner(name: string, candidate: GraphNode, current: Gra
 }
 
 const nodeKey = (node: GraphNode) => nameIndexKey(node.type, node.name);
+const membershipKey = (scope: string, key: string) => JSON.stringify([scope, key]);
 const rawNodeKey = (node: GraphNode) => node.type + "|" + node.name;
 const keyName = (key: string) => key.slice(key.indexOf("|") + 1);
 
@@ -59,29 +61,45 @@ export async function matchingNode(kv: Pick<StateKV, "get">, id: string, key: st
   if (typeof id !== "string" || !id) return null;
   const row = await kv.get<GraphNode>(KV.graphNodes, id);
   if (!liveNamedNode(row) || row.id !== id || (rawNodeKey(row) !== key && nodeKey(row) !== key) ||
-      (resetAt && row.createdAt < resetAt)) return null;
+      (resetAt && !(Date.parse(row.createdAt) >= Date.parse(resetAt)))) return null;
   return row;
 }
 
-// A page has one writer per key. The stored winner carries the election across pages.
-export function graphNameRepairs(kv: StateKV, nodes: readonly GraphNode[]): Promise<void>[] {
-  const winners = new Map<string, GraphNode>();
-  const consider = (key: string, node: GraphNode) => {
-    const current = winners.get(key);
-    if (!current || preferNameOwner(keyName(key), node, current)) winners.set(key, node);
-  };
+type NameStore = Pick<StateKV, "get"> & {
+  set(scope: string, key: string, value: GraphIndexMembership): void | Promise<unknown>;
+};
+
+export async function recordNameMembers(kv: NameStore, key: string, ids: Iterable<string>): Promise<void> {
+  const index = membershipKey(KV.graphNameIndex, key);
+  const saved = await kv.get<GraphIndexMembership>(KV.graphMembership, index);
+  const members = new Set(saved?.ids);
+  const size = members.size;
+  for (const id of ids) members.add(id);
+  if (members.size !== size) await kv.set(KV.graphMembership, index, { ids: [...members] });
+}
+
+// Repair one key at a time per page, preserving alternatives for later renames.
+export function graphNameRepairs(kv: StateKV, nodes: readonly GraphNode[], resetAt?: string): Promise<void>[] {
+  const groups = new Map<string, GraphNode[]>();
   for (const node of nodes) {
     if (!liveNamedNode(node)) continue;
-    const folded = nodeKey(node);
-    const raw = rawNodeKey(node);
-    consider(folded, node);
-    if (raw !== folded) consider(raw, node);
+    for (const key of new Set([nodeKey(node), rawNodeKey(node)])) {
+      const group = groups.get(key);
+      if (group) group.push(node);
+      else groups.set(key, [node]);
+    }
   }
-  return Array.from(winners, async ([key, node]) => {
+  return Array.from(groups, async ([key, group]) => {
     const id = await kv.get<string>(KV.graphNameIndex, key);
-    if (id === node.id) return;
-    const current = id ? await matchingNode(kv, id, key) : null;
-    if (preferNameOwner(keyName(key), node, current)) await kv.set(KV.graphNameIndex, key, node.id);
+    if (group.length === 1 && id === group[0].id) return;
+    let winner = id ? await matchingNode(kv, id, key, resetAt) : null;
+    const ids = new Set(group.map(node => node.id));
+    if (winner) ids.add(winner.id);
+    if (ids.size > 1) await recordNameMembers(kv, key, ids);
+    for (const node of group) {
+      if (preferNameOwner(keyName(key), node, winner)) winner = node;
+    }
+    if (winner && winner.id !== id) await kv.set(KV.graphNameIndex, key, winner.id);
   });
 }
 
@@ -97,7 +115,6 @@ export async function readNameOwner(kv: StateKV, node: GraphNode, resetAt?: stri
 }
 
 const edgeKey = (edge: GraphEdge) => `${edge.sourceNodeId}|${edge.targetNodeId}|${edge.type}`;
-const membershipKey = (scope: string, key: string) => JSON.stringify([scope, key]);
 
 function emptySnapshot(): GraphSnapshot {
   return { version: 1, topNodes: [], topEdges: [], topDegrees: {}, selfLinksExcluded: true,
@@ -148,6 +165,7 @@ export async function persistGraphRecords(
     const initial = await target.get<GraphSnapshot>(KV.graphSnapshot, "current");
     if (initial && initial.version !== 1) throw new Error("Unsupported graph snapshot version");
     let snapshot = initial ?? emptySnapshot();
+    const resetAt = snapshot.resetAt && await isLegacyGraphState(target) ? snapshot.resetAt : undefined;
     if (fresh) await target.set(KV.graphSnapshot, "current", snapshot);
     const records: Array<{ row: GraphNode | GraphEdge; edge: boolean }> = [
       ...nodes.map((row) => ({ row, edge: false })), ...edges.map((row) => ({ row, edge: true })),
@@ -184,29 +202,41 @@ export async function persistGraphRecords(
           await adjustDegree(edge.sourceNodeId, delta);
           await adjustDegree(edge.targetNodeId, delta);
         };
-        const updateIndex = async (scope: string, key: string, id: string, add: boolean) => {
+        const updateIndex = async (scope: string, key: string, id: string, add: boolean, retiring?: GraphNode) => {
           const memberKey = membershipKey(scope, key);
           const saved = await get<GraphIndexMembership>(KV.graphMembership, memberKey);
           const canonical = await get<string>(scope, key);
-          const ids = new Set(saved?.ids ?? []);
+          if (add && scope === KV.graphNameIndex && canonical === id && saved?.ids.includes(id)) return;
+          const ids = new Set(saved?.ids);
           if (canonical) ids.add(canonical);
-          if (add) ids.add(id); else ids.delete(id);
-          const members = [...ids];
-          set(KV.graphMembership, memberKey, members.length ? { ids: members } : null);
-          let owner = members.at(-1) ?? null;
-          if (scope === KV.graphNameIndex && members.length > 1) {
-            // The previous winner needs just one comparison on insert. Only
-            // its removal requires checking the remaining members.
-            const candidates = canonical && ids.has(canonical) ? (add ? [canonical, id] : [canonical]) : members;
-            const name = keyName(key);
-            let selected: GraphNode | null = null;
-            for (const candidate of candidates) {
-              const node = await matchingNode({ get }, candidate, key);
-              if (node && preferNameOwner(name, node, selected)) selected = node;
+          // Earlier extractions stored only literal pointers. On retirement,
+          // supplement those members only from a complete, stable name posting.
+          if (retiring && canonical === id && (retiring.type === "concept" || retiring.type === "library")) {
+            const reader = await createGraphIndexReader(target);
+            if (reader) {
+              const page = await reader.posting("name", retiring.name, { limit: 64 });
+              if (!page.cursor && page.ids.length === page.total && !reader.exhausted && await reader.finish()) {
+                for (const member of page.ids) ids.add(member);
+              }
             }
-            if (selected) owner = selected.id;
           }
-          set(scope, key, owner);
+          if (add) ids.add(id); else ids.delete(id);
+          if (scope !== KV.graphNameIndex) {
+            set(scope, key, [...ids].at(-1) ?? null);
+          } else if (add || !canonical || canonical === id) {
+            // Removing another member must leave a foreign pointer alone.
+            const name = keyName(key);
+            let selected = canonical && ids.has(canonical) ? await matchingNode({ get }, canonical, key, resetAt) : null;
+            // Only a new contender can displace a live owner. On retirement
+            // validate all fallbacks, including earlier writes in this batch.
+            for (const member of selected ? [id] : ids) {
+              const node = await matchingNode({ get }, member, key, resetAt);
+              if (!node) ids.delete(member);
+              else if (preferNameOwner(name, node, selected)) selected = node;
+            }
+            set(scope, key, selected?.id ?? null);
+          }
+          set(KV.graphMembership, memberKey, ids.size ? { ids: [...ids] } : null);
         };
         const updateAdjacency = async (edge: GraphEdge, add: boolean) => {
           for (const id of new Set([edge.sourceNodeId, edge.targetNodeId])) {
@@ -252,8 +282,14 @@ export async function persistGraphRecords(
           const total = item.edge ? "totalEdges" : "totalNodes";
           if (oldLive) { next.stats[total] = Math.max(0, next.stats[total] - 1); changeCount(counts, old.type, -1); }
           if (newLive) { next.stats[total] += 1; changeCount(counts, row.type, 1); }
-          if (old && legacy) await updateIndex(indexScope, legacy, old.id, false);
-          if (old) await updateIndex(indexScope, keyFor(old), old.id, false);
+          // A property edit cannot change name priority. A spelling change
+          // can, even when both spellings share the same folded key.
+          const keepsName = oldLive && newLive && !item.edge && "name" in old && "name" in row &&
+            old.type === row.type && old.name === row.name;
+          if (old && !keepsName) {
+            if (legacy) await updateIndex(indexScope, legacy, old.id, false);
+            await updateIndex(indexScope, keyFor(old), old.id, false, item.edge ? undefined : old as GraphNode);
+          }
           set(scope, row.id, row);
           if (newLive) {
             await updateIndex(indexScope, keyFor(row), row.id, true);
