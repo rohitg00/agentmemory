@@ -570,6 +570,7 @@ export function createImporter(
       }
 
       const writtenSessions: string[] = [];
+      let pendingRepairs = 0;
       const stats = {
         sessions: 0,
         observations: 0,
@@ -597,6 +598,9 @@ export function createImporter(
               // Defer embedding until withKeyedLocks releases the outermost session.
               const outer = storeKeys.reduce((a, b) => a < b ? a : b);
               return repairRetainedIndex(store, live, outer);
+            }).catch(() => {
+              // Keep the local row and its repair marker. Access history and independent rows can still recover.
+              pendingRepairs++;
             });
           }
         }
@@ -1023,6 +1027,12 @@ export function createImporter(
         }
       }
 
+      if (pendingRepairs > 0) {
+        const error = "Skipped turns still need repair. Other records may have been imported. Resolve the local data or storage error and retry.";
+        logger.warn(error, { pendingRepairs });
+        await safeAudit(kv, "import", "mem::import", [], { strategy, stats, pendingRepairs });
+        return { success: false, error, strategy, ...stats, pendingRepairs };
+      }
       logger.info("Import complete", { strategy, ...stats });
       // A restore still has stores to write, so a failed audit entry must not end it here.
       await (snapshot ? safeAudit : recordAudit)(kv, "import", "mem::import", [], { strategy, stats });

@@ -1106,6 +1106,37 @@ it("keeps the same recovery pages through repeated failed reads until publicatio
   expect(await readTurnText(kv as never, row)).toBe("same sentence");
 });
 
+it("restores later rows while a skipped turn still needs repair", async () => {
+  const { kv, send } = retained();
+  const id = (await send("damaged", "stop", "brokenfixture")).observationId!;
+  const nextId = (await send("independent", "stop", "healthyfixture")).observationId!;
+  const scope = KV.observations("s");
+  const existing = (await kv.get<CompressedObservation>(scope, id))!;
+  const next = (await kv.get<CompressedObservation>(scope, nextId))!;
+  const pages = KV.turnText("s", id);
+  const page = (await kv.listKeys(pages))[0];
+  const contents = await kv.get(pages, page);
+  const marker = { sessionId: "s", obsId: id, reindex: [existing.turnText!.gen] };
+  await kv.set(KV.turnPageCleanup, pages, marker);
+  await kv.delete(pages, page);
+  await kv.delete(scope, nextId);
+  getSearchIndex().clear();
+  const archive: ExportData = {
+    version: VERSION, exportedAt: new Date().toISOString(), sessions: [], memories: [], summaries: [],
+    observations: { s: [existing, next] }, turnTextData: { s: { [id]: "brokenfixture", [nextId]: "healthyfixture" } },
+  };
+  const restore = () => createImporter(kv as never)({ exportData: archive, strategy: "skip" });
+  expect(await restore()).toMatchObject({ success: false, skipped: 1, pendingRepairs: 1, observations: 1 });
+  expect(await kv.get(scope, id)).toEqual(existing);
+  expect(await kv.get(pages, page)).toBeNull();
+  expect(await kv.get(KV.turnPageCleanup, pages)).toEqual(marker);
+  expect(getSearchIndex().search("healthyfixture").map(hit => hit.obsId)).toContain(nextId);
+  await kv.set(pages, page, contents);
+  expect(await restore()).toMatchObject({ success: true, skipped: 2, observations: 0 });
+  expect(await kv.get(KV.turnPageCleanup, pages)).toBeNull();
+  expect(getSearchIndex().search("brokenfixture").map(hit => hit.obsId)).toContain(id);
+});
+
 it("reports a damaged live turn after indexing later valid observations", async () => {
   const { kv, send } = retained();
   const id = (await send("broken", "stop", "brokenfixture")).observationId!;
