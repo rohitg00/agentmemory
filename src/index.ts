@@ -10,6 +10,7 @@ import {
   loadAgentScope,
   loadTeamConfig,
   loadSnapshotConfig,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isAutoCompressEnabled,
   isConsolidationEnabled,
@@ -363,7 +364,7 @@ async function main() {
   const graphIndexMigration = registerGraphIndexMigrationFunctions(sdk, kv);
   registerGraphImportFunction(sdk, kv);
   bootLog(
-    `Knowledge graph: structural extraction on (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
+    `Knowledge graph: ${isGraphAutoExtractEnabled() ? "automatic extraction on" : "manual extraction only"} (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
   );
 
   const teamConfig = loadTeamConfig();
@@ -689,7 +690,7 @@ async function main() {
     `Ready. ${embeddingProvider && !vectorsOff ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 149 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 150 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,

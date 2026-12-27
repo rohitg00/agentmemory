@@ -20,12 +20,16 @@ const options = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("Windows process identity", () => {
-  it("limits module discovery before requesting the exact process", () => {
+  it("allows a cold PowerShell start within the 60 s smoke deadline and queries only the requested PID", () => {
     const process = { command: "iii --compose", executable: "C:\\Tools\\iii.exe" };
-    const run = vi.fn((_script: string) => JSON.stringify(process));
+    const run = vi.fn((_file: string, _args: string[], _opts: { timeout?: number }) => JSON.stringify(process));
     expect(inspectWindowsProcess(123, run)).toEqual(process);
-    const [[script]] = run.mock.calls;
-    const query = script.indexOf("Get-CimInstance");
+    const [[file, args, opts]] = run.mock.calls;
+    expect(file).toBe("powershell.exe");
+    expect(opts.timeout).toBeGreaterThanOrEqual(45_000);
+    expect(opts.timeout).toBeLessThan(60_000);
+    const script = args.at(-1)!;
+    const query = script.indexOf("CimCmdlets\\Get-CimInstance");
     expect(query).toBeGreaterThan(0);
     expect(script.slice(0, query)).toContain("$env:PSModulePath = $PSHOME + '\\Modules'");
     expect(script.slice(query)).toContain("ProcessId = 123");
@@ -38,6 +42,7 @@ describe("Windows process identity", () => {
     expect(run).not.toHaveBeenCalled();
     expect(inspectWindowsProcess(123, run)).toBeNull();
     expect(inspectWindowsProcess(123, () => JSON.stringify({ command: "iii", executable: null }))).toBeNull();
+    expect(inspectWindowsProcess(123, () => { throw new Error("ETIMEDOUT"); })).toBeNull();
   });
 });
 

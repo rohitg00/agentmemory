@@ -4,6 +4,7 @@ import { KV } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { recordAudit } from "./audit.js";
+import { shouldExpireSentinel } from "./sentinels.js";
 import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
 import { collectAll } from "../state/kv.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
@@ -202,11 +203,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         let sentinelIssues = 0;
 
         for (const sentinel of sentinels) {
-          if (
-            sentinel.status === "watching" &&
-            sentinel.expiresAt &&
-            new Date(sentinel.expiresAt).getTime() <= now
-          ) {
+          if (shouldExpireSentinel(sentinel, now)) {
             checks.push({
               name: `expired-sentinel:${sentinel.id}`,
               category: "sentinels",
@@ -908,11 +905,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         const sentinels = await kv.list<Sentinel>(KV.sentinels);
 
         for (const sentinel of sentinels) {
-          if (
-            sentinel.status === "watching" &&
-            sentinel.expiresAt &&
-            new Date(sentinel.expiresAt).getTime() <= now
-          ) {
+          if (shouldExpireSentinel(sentinel, now)) {
             if (dryRun) {
               details.push(
                 `[dry-run] Would expire sentinel "${sentinel.name}" (${sentinel.id})`,
@@ -927,13 +920,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                   KV.sentinels,
                   sentinel.id,
                 );
-                if (!fresh || fresh.status !== "watching") return false;
-                if (
-                  !fresh.expiresAt ||
-                  new Date(fresh.expiresAt).getTime() > Date.now()
-                ) {
-                  return false;
-                }
+                if (!fresh || !shouldExpireSentinel(fresh, Date.now())) return false;
                 fresh.status = "expired";
                 await kv.set(KV.sentinels, fresh.id, fresh);
                 await recordAudit(kv, "heal", "mem::heal", [fresh.id], {

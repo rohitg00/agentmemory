@@ -100,7 +100,7 @@ export async function writeConfinedFile(
   path: string,
   content: string,
   roots: string[],
-  { overwrite = true }: { overwrite?: boolean } = {},
+  { overwrite = true, beforeReplace }: { overwrite?: boolean; beforeReplace?: () => Promise<void> } = {},
 ): Promise<string> {
   const target = await requireConfined(path, roots);
   const existing = overwrite ? await lstat(target).catch((err: NodeJS.ErrnoException) => {
@@ -119,6 +119,7 @@ export async function writeConfinedFile(
       await handle.close();
     }
     if (overwrite) {
+      if (beforeReplace) await beforeReplace();
       await rename(temp, target);
       renamed = true;
     } else {
