@@ -15,7 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, dirname, resolve, delimiter as PATH_DELIMITER } from "node:path";
+import { isAbsolute, join, dirname, resolve, delimiter as PATH_DELIMITER } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir, platform, uptime } from "node:os";
 import * as p from "@clack/prompts";
@@ -67,6 +67,7 @@ import { runtimeMetadataPath } from "./runtime-paths.js";
 import { createStartupStderrCapture } from "./cli/startup-stderr.js";
 import {
   configStartsAgentmemoryWorker,
+  isViewerPort,
   probeEngine,
   probeWorker,
   startWorkerAndWait,
@@ -85,7 +86,7 @@ import {
 import { inspectStateStore, stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./cli/state-store-check.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
-import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
+import { classifyComposeProcess, inspectWindowsProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
 import { hasAgentmemoryCommand, isOlder, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
@@ -132,12 +133,6 @@ setBootVerbose(IS_VERBOSE);
 
 const IS_RESET = args.includes("--reset");
 
-// Fold ~/.agentmemory/.env into process.env before any port/URL read
-// (getRestPort/getBaseUrl/getEnginePort) or the --port /
-// --instance / --tools handlers below. Only-if-unset, so a real
-// process.env value — including one just set by a CLI flag — still wins.
-const shellEnv = hydrateProcessEnvFromFile();
-
 // --version / -V early exit. Print VERSION + exit before any side effects
 // (engine boot, env load, dir mkdir). `-v` is taken by --verbose so we
 // reserve `-V` (capital) for version per POSIX convention.
@@ -145,6 +140,15 @@ if (args.includes("--version") || args.includes("-V")) {
   process.stdout.write(`${VERSION}\n`);
   process.exit(0);
 }
+
+const showHelp = args.includes("--help") || args.includes("-h");
+if (!showHelp && !isAbsolute(homedir())) {
+  console.error(`AgentMemory requires an absolute home directory. Set ${IS_WINDOWS ? "USERPROFILE" : "HOME"} and try again.`);
+  process.exit(1);
+}
+
+// Load private settings before resolving port and provider overrides.
+const shellEnv = showHelp ? process.env : hydrateProcessEnvFromFile();
 
 // Pinned iii-engine version. The engine, the iii-sdk and the @iii-dev/helpers
 // packages in package.json must stay on the same release: the worker speaks
@@ -210,7 +214,7 @@ function wrapList(items: readonly string[], indent: number, width = 78): string 
   return lines.join(`\n${" ".repeat(indent)}`);
 }
 
-if (args.includes("--help") || args.includes("-h")) {
+if (showHelp) {
   if (args[0] === "import") {
     console.log(args[1] === "entire" ? ENTIRE_IMPORT_HELP : IMPORT_HELP);
     process.exit(0);
@@ -425,16 +429,9 @@ let discoveredViewerPort: number | null = null;
 export async function discoverViewerPort(): Promise<void> {
   if (discoveredViewerPort !== null) return;
   try {
-    const res = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(1000),
+    await probeWorker(getBaseUrl(), AbortSignal.timeout(1000), (port) => {
+      discoveredViewerPort = port;
     });
-    if (res.ok) {
-      const data = await res.json() as { viewerPort?: number | null };
-      if (typeof data.viewerPort === "number") {
-        discoveredViewerPort = data.viewerPort;
-      }
-    }
   } catch {}
 }
 
@@ -1191,20 +1188,7 @@ function composePidIdentity(pid: number, state: ComposeEngineState): ComposeProc
 }
 
 function inspectProcess(pid: number): InspectedProcess | null {
-  if (IS_WINDOWS) {
-    try {
-      // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
-      // if CIM does not provide a path, the process is not considered owned.
-      // Search only Windows' own modules: a short-lived PowerShell otherwise reads
-      // every installed one each time, over 20 s with Az or AWS Tools present.
-      const script = `$env:PSModulePath = $PSHOME + '\\Modules'; $process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
-      const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      const processInfo = JSON.parse(result) as { command?: string; executable?: string };
-      return { command: processInfo.command ?? "", executable: processInfo.executable ?? "" };
-    } catch {
-      return null;
-    }
-  }
+  if (IS_WINDOWS) return inspectWindowsProcess(pid);
   const os = platform() === "darwin" ? "darwin" : "linux";
   const executable = readUnixProcessExecutable(pid, os);
   const cwd = readUnixProcessCwd(pid, os);
@@ -2011,7 +1995,7 @@ async function runStatus() {
       apiFetch<any>(base, "diagnostics/followup"),
     ]);
 
-    if (typeof healthRes?.viewerPort === "number") {
+    if (isViewerPort(healthRes?.viewerPort)) {
       discoveredViewerPort = healthRes.viewerPort;
     }
     const h = healthRes?.health;
@@ -3535,25 +3519,14 @@ async function runImportJsonl(): Promise<void> {
   const positional: string[] = [];
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]!;
-    if (a === "--max-files") {
-      const raw = tail[i + 1];
-      const parsed = raw !== undefined ? parseInt(raw, 10) : NaN;
-      if (Number.isInteger(parsed) && parsed > 0) {
-        maxFiles = parsed;
-      } else if (raw !== undefined) {
-        p.log.warn(`Ignoring --max-files ${raw}: expected a positive integer.`);
+    if (a === "--max-files" || a.startsWith("--max-files=")) {
+      const raw = a === "--max-files" ? tail[++i] : a.slice("--max-files=".length);
+      const limit = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        p.log.error("--max-files must be a positive integer.");
+        process.exit(1);
       }
-      i++;
-      continue;
-    }
-    if (a.startsWith("--max-files=")) {
-      const raw = a.slice("--max-files=".length);
-      const parsed = parseInt(raw, 10);
-      if (Number.isInteger(parsed) && parsed > 0) {
-        maxFiles = parsed;
-      } else {
-        p.log.warn(`Ignoring --max-files=${raw}: expected a positive integer.`);
-      }
+      maxFiles = limit;
       continue;
     }
     if (VALUE_FLAGS.has(a)) {

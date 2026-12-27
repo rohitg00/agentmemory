@@ -127,6 +127,15 @@ describe("Codex plugin manifest (developers.openai.com/codex/plugins)", () => {
     expect(events).toContain("Stop");
   });
 
+  it("records a Codex turn without finalizing the entire session", () => {
+    const { hooks } = readJson<{ hooks: Record<string, HookEntry[]> }>(
+      join(pluginRoot, "hooks/hooks.codex.json"),
+    );
+    const commands = hooks.Stop.flatMap(entry => entry.hooks.map(handler => handler.command));
+    expect(commands.filter(cmd => cmd.includes("/stop.mjs"))).toHaveLength(1);
+    expect(commands.some(cmd => cmd.includes("/session-end.mjs"))).toBe(false);
+  });
+
   it("hook command scripts referenced in hooks.codex.json exist on disk", () => {
     const hooks = readJson<{ hooks: Record<string, HookEntry[]> }>(
       join(pluginRoot, "hooks/hooks.codex.json"),

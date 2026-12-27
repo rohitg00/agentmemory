@@ -4,7 +4,7 @@ import { mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { agentmemoryHomeDir } from "../secret-store.js";
-import { collectAll, type StateKV } from "./kv.js";
+import { collectAll, readPages, type StateKV } from "./kv.js";
 
 type Row = { id: string };
 type Entry<T extends Row> = { scope: string; value: T; checksum: string };
@@ -255,13 +255,9 @@ export async function listWorkspaceRows<T extends Row>(
       drain();
     }
 
-    async function* pages() {
-      if (typeof kv.iterate === "function") yield* kv.iterate<T>(scope, { pageSize: 256, concurrency: 32 });
-      else yield await kv.list<T>(scope);
-    }
     // Fetch one page ahead while verifying the preceding page. Join the
     // outstanding read before releasing the scope lock even on failure.
-    const iterator = pages();
+    const iterator = readPages<T>(kv, scope, { pageSize: 256, concurrency: 32 });
     let current = await iterator.next();
     while (!current.done) {
       const page = current.value;

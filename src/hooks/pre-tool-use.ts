@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import { contextInjectionEnabled, hookAuthHeaders, hookSetting, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
@@ -42,19 +43,9 @@ async function main() {
   if (!contextInjectionEnabled()) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data)) return;
   if (typeof data.cursor_version === "string") return;
 

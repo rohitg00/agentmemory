@@ -76,7 +76,15 @@ const fixture = createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString());
     assert(Array.isArray(body.input)); inputs += body.input.length;
-    if (holdNext) { holdNext = false; await new Promise((resolve) => { releaseHeld = resolve; }); }
+    if (holdNext) {
+      holdNext = false;
+      await new Promise((resolve) => {
+        releaseHeld = () => {
+          assert(!res.destroyed, "backfill connection closed before the viewer was ready");
+          resolve();
+        };
+      });
+    }
     else if (failEmbeddings) { res.writeHead(503); res.end("fixture unavailable"); return; }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ data: body.input.map((_, index) => ({ index, embedding: Array(dimensions).fill(1) })) }));
@@ -238,6 +246,13 @@ try {
   failEmbeddings = false; holdNext = true;
   await start("concurrent-write", { AGENTMEMORY_VECTOR_BACKFILL: "all" });
   await poll("held recovery request", () => releaseHeld);
+  // A slow embedding provider must not block the viewer on startup.
+  const live = await rest("/livez");
+  assert.equal(live.viewerPort, port + 2);
+  const viewer = await fetch(`http://127.0.0.1:${live.viewerPort}/`, { signal: AbortSignal.timeout(5_000) });
+  assert.equal(viewer.status, 200);
+  assert.match(viewer.headers.get("content-type") ?? "", /^text\/html\b/i);
+  await viewer.body?.cancel();
   failEmbeddings = true;
   assert.equal((await rest("/remember", { content: "Zircon late canonical record needs vector coverage", project: "fixture" })).success, true);
   failEmbeddings = false; releaseHeld(); releaseHeld = undefined;

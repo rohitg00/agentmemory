@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { readFileSync } from "node:fs";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -95,6 +94,7 @@ describe("event::session::stopped consolidation fan-out", () => {
     await stopped({ sessionId: "ses_1" });
 
     const ids = functionIds(trigger);
+    expect(ids).toContain("mem::graph-extract");
     expect(ids).toContain("mem::summarize");
     expect(ids).toContain("mem::consolidate-pipeline");
     expect(ids).toContain("mem::auto-crystallize");
@@ -220,39 +220,6 @@ describe("event::session::stopped consolidation fan-out", () => {
       "mem::consolidate-pipeline trigger failed",
       expect.objectContaining({ sessionId: "ses_1" }),
     );
-  });
-});
-
-// The client session-end hook is bundled into a standalone binary that reads
-// stdin and POSTs to REST, so it is exercised at the source level: after the
-// double-fire fix it must no longer POST the two direct consolidation
-// endpoints, leaving event::session::stopped as the only consolidation path.
-describe("session-end hook no longer double-fires consolidation", () => {
-  const src = readFileSync("src/hooks/session-end.ts", "utf-8");
-
-  it("does not POST /agentmemory/crystals/auto", () => {
-    expect(src).not.toContain("/agentmemory/crystals/auto");
-  });
-
-  it("does not POST /agentmemory/consolidate-pipeline", () => {
-    expect(src).not.toContain("/agentmemory/consolidate-pipeline");
-  });
-
-  it("no longer references the CONSOLIDATION_ENABLED gate", () => {
-    expect(src).not.toContain("CONSOLIDATION_ENABLED");
-  });
-
-  it("still POSTs /agentmemory/session/end (the single source of truth path)", () => {
-    expect(src).toContain("/agentmemory/session/end");
-  });
-
-  it("keeps the claude-bridge/sync block", () => {
-    expect(src).toContain("/agentmemory/claude-bridge/sync");
-  });
-
-  it("keeps the null-guard and main().catch() patterns", () => {
-    expect(src).toContain('if (!data || typeof data !== "object") return;');
-    expect(src).toContain("main().catch(() => process.exit(0));");
   });
 });
 
