@@ -98,6 +98,7 @@ describe("a title from a prompt", () => {
       const opening = `<${tag}> shows up in my requests, why?`;
       const pair = `<${tag}> is paired with </${tag}> why?`;
       const comma = `<${tag}>, then </${tag}> in what order?`;
+      const heading = `<${tag}> # Checkout validation rules </${tag}> Why?`;
       for (const eol of ["\n", "\r\n"]) {
         const quoted = `<${tag}>${eol}Why does this appear in my prompt?`;
         const preview = quoted.replace(eol, " ");
@@ -112,7 +113,8 @@ describe("a title from a prompt", () => {
       expect(ownWordsFirst(pair)).toBe(pair);
       expect(ownWordsFirst(`${note}\n${pair}`)).toBe(`${pair}\n${note}`);
       for (const [prompt, own] of [
-        [pair, pair], [comma, comma], [`[Image #1] ${note}\n${pair}`, pair], [`${note}\n${comma}`, comma],
+        [pair, pair], [comma, comma], [heading, heading], [`${note}\n${heading}`, heading],
+        [`[Image #1] ${note}\n${pair}`, pair], [`${note}\n${comma}`, comma],
         [question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"],
         [opening, opening], [`${note}\n${opening}`, opening], [`${log}\n${opening}`, opening],
       ]) {
@@ -143,8 +145,11 @@ describe("a title from a prompt", () => {
 
   it.each(["<ide_selection>", "<browser_instruction>"])("keeps a long typed question starting with %s", (tag) => {
     const sent = tag + "Why does this tag appear? " + "Here is more context. ".repeat(20);
+    const legacy = session({ firstPrompt: sent.slice(0, 200) });
+    expect(sessionTitle(legacy)).toContain("Why does this tag appear?");
+    expect(nextFirstPrompt(legacy, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
     const saved = takeFromPrompt({}, sent, "2026-12-19T10:00:00Z");
-    expect(saved.firstPrompt).toContain("Why does this tag appear?");
+    expect(saved.firstPrompt).toBe(legacy.firstPrompt);
     expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!)).toBe(true);
     expect(nextFirstPrompt(saved, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
   });
@@ -918,8 +923,8 @@ describe("a session after one of its observations is forgotten", () => {
       expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
       expect((await read(kv))?.firstPrompt, value).toBeUndefined();
     }
-    for (const start of ["call Ada " + "x".repeat(175), "call Ada " + "x".repeat(186)]) {
-      for (const token of ["sk-" + "a".repeat(40), "ghp_" + "a".repeat(36), `api_key=${key}`]) {
+    for (const start of ["call Ada " + "x".repeat(171), "call Ada " + "x".repeat(175), "call Ada " + "x".repeat(185), "call Ada " + "x".repeat(186)]) {
+      for (const token of ["sk-" + "a".repeat(40), "ghp_" + "a".repeat(36), "AKIA" + "A".repeat(16), "AIza" + "b".repeat(35), `api_key=${key}`]) {
         const firstPrompt = `${start} ${token} today`.slice(0, 200);
         const kv = await store({ s1: [prompt(`${start} [REDACTED_SECRET] today`, at(0))] }, { firstPrompt });
         await forget(kv, at(0));

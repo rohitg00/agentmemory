@@ -11,7 +11,18 @@ export const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 // What tools put in front of those notes.
 const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})*`, "i");
 
-function splitNotes(prompt: string, truncated = false): { before: string; notes: string; own: string } {
+// A stored first prompt may be a literal quotation. Require a recognizable
+// fragment of the corresponding editor output before dismissing an open tag.
+function editorFragment(tag: string, body: string): boolean {
+  if (/^\s*# Notes\b/.test(body)) return true;
+  if (tag === "ide_selection") return /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
+  if (tag === "ide_opened_file") return /^\s*(?:[\w.-]+[/\\])+[\w.-]+\.\w+\b/.test(body);
+  return tag === "browser_instruction" && /^\s*Open the following browser tabs\./.test(body);
+}
+
+type NoteContext = { truncated?: boolean; legacyExcerpt?: boolean };
+
+function splitNotes(prompt: string, { truncated, legacyExcerpt }: NoteContext = {}): { before: string; notes: string; own: string } {
   let before = "";
   const notes: string[] = [];
   let offset = 0;
@@ -24,8 +35,9 @@ function splitNotes(prompt: string, truncated = false): { before: string; notes:
     const close = `</${tag[1]}>`;
     const end = prompt.indexOf(close, start);
     const body = prompt.slice(start);
-    const block = end === start || ((end >= 0 || truncated) &&
-      /^(?:[\r\n#\p{L}\p{N}_]|\s+(?:# |Browser tools\b|The user (?:opened|selected)\b))/u.test(body));
+    const block = end === start || (legacyExcerpt && end < 0 && editorFragment(tag[1], body)) ||
+      (truncated && /^\s+# /.test(body)) || ((end >= 0 || truncated) &&
+      /^(?:[\r\n#\p{L}\p{N}_]|\s+(?:Browser tools\b|The user (?:opened|selected)\b))/u.test(body));
     if (!block && body && !HEADING.test(body)) break;
     before += notes.length ? marks.trimStart() : marks;
     offset = end < 0 ? prompt.length : end + close.length;
@@ -34,8 +46,8 @@ function splitNotes(prompt: string, truncated = false): { before: string; notes:
   return { before, notes: notes.join("\n"), own: prompt.slice(offset) };
 }
 
-export function withoutEditorNotes(prompt: string, { truncated = false } = {}): string {
-  const { before, notes, own } = splitNotes(prompt, truncated);
+export function withoutEditorNotes(prompt: string, context?: NoteContext): string {
+  const { before, notes, own } = splitNotes(prompt, context);
   return notes ? `${before} ${own}` : prompt;
 }
 
