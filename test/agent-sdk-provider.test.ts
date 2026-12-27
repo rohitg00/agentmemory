@@ -14,7 +14,10 @@ const state = vi.hoisted(() => ({
   }>,
   mockResult: "<result>ok</result>" as
     | string
+    | null
+    | Record<string, string>
     | ((systemPrompt: string, userPrompt: string) => string | Promise<string>),
+  isError: false,
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
@@ -37,7 +40,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
         typeof state.mockResult === "function"
           ? await state.mockResult(options.systemPrompt, prompt)
           : state.mockResult;
-      yield { type: "result", result: value } as { type: "result"; result: string };
+      yield { type: "result", subtype: "success", is_error: state.isError, result: value };
     }
     return gen();
   },
@@ -46,15 +49,16 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 import { AgentSDKProvider } from "../src/providers/agent-sdk.js";
 import { createProvider } from "../src/providers/index.js";
 
+beforeEach(() => {
+  state.queryCalls.length = 0;
+  state.mockResult = "<result>ok</result>";
+  state.isError = false;
+  vi.stubEnv("AGENTMEMORY_SDK_CHILD", undefined);
+});
+
 afterEach(() => vi.unstubAllEnvs());
 
 describe("AgentSDKProvider child session isolation", () => {
-  beforeEach(() => {
-    state.queryCalls.length = 0;
-    state.mockResult = "<result>ok</result>";
-    vi.stubEnv("AGENTMEMORY_SDK_CHILD", undefined);
-  });
-
   it("disables cloud connectors only for the isolated child", async () => {
     vi.stubEnv("ENABLE_CLAUDEAI_MCP_SERVERS", "true");
     await new AgentSDKProvider().summarize("sys", "user");
@@ -134,10 +138,15 @@ describe("AgentSDKProvider child session isolation", () => {
 });
 
 describe("AgentSDKProvider recursion guard", () => {
-  beforeEach(() => {
-    state.queryCalls.length = 0;
-    state.mockResult = "<result>ok</result>";
-    vi.stubEnv("AGENTMEMORY_SDK_CHILD", undefined);
+  it.each([
+    { result: null, isError: false },
+    { result: { text: "unexpected" }, isError: false },
+    { result: "request failed", isError: true },
+  ])("keeps invalid SDK results out of summaries ($result, isError=$isError)", async ({ result, isError }) => {
+    state.mockResult = result;
+    state.isError = isError;
+    await expect(new AgentSDKProvider().summarize("sys", "user")).resolves.toBe("");
+    expect(state.queryCalls).toHaveLength(1);
   });
 
   it("concurrent summarize calls each return the SDK result (no empty siblings)", async () => {
