@@ -9,14 +9,17 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { createPluginBridge } from "../src/mcp/plugin-bridge.js";
 
+function bridgeEnv(port: number) {
+  return {
+    AGENTMEMORY_URL: `http://127.0.0.1:${port}`,
+    AGENTMEMORY_CREDENTIAL_MODE: "explicit",
+    AGENTMEMORY_CALL_TIMEOUT_MS: "30000",
+  };
+}
+
 function spawnBridge(port: number) {
   return spawn(process.execPath, [resolve(__dirname, "../plugin/scripts/plugin-bridge.mjs")], {
-    env: {
-      ...process.env,
-      AGENTMEMORY_URL: `http://127.0.0.1:${port}`,
-      AGENTMEMORY_SECRET: "",
-      AGENTMEMORY_CALL_TIMEOUT_MS: "30000",
-    },
+    env: bridgeEnv(port),
   });
 }
 
@@ -30,7 +33,7 @@ describe("bundled MCP bridge entrypoint", () => {
         input: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } }) + "\n",
         encoding: "utf8",
         timeout: 5000,
-        env: { ...process.env, AGENTMEMORY_URL: "http://127.0.0.1:1", AGENTMEMORY_SECRET: "" },
+        env: bridgeEnv(1),
       });
       expect(JSON.parse(output)).toMatchObject({ id: 1, result: { serverInfo: { name: "agentmemory" } } });
     } finally {
@@ -78,6 +81,9 @@ describe("bundled MCP bridge entrypoint", () => {
   it("retries malformed lists until usable and never replays a tool call", async () => {
     vi.useFakeTimers();
     vi.stubEnv("AGENTMEMORY_URL", "http://127.0.0.1:1");
+    vi.stubEnv("AGENTMEMORY_CREDENTIAL_MODE", "explicit");
+    vi.stubEnv("CLAUDE_PLUGIN_OPTION_AGENTMEMORY_URL", undefined);
+    vi.stubEnv("CLAUDE_PLUGIN_OPTION_AGENTMEMORY_SECRET", undefined);
     let ready = false;
     const requests: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
@@ -94,7 +100,9 @@ describe("bundled MCP bridge entrypoint", () => {
     });
     try {
       const notify = vi.fn();
-      const bridge = createPluginBridge(notify);
+      // The first Node 20 releases have AbortSignal.timeout but no AbortSignal.any.
+      vi.stubGlobal("AbortSignal", { timeout: AbortSignal.timeout.bind(AbortSignal) });
+      const bridge = createPluginBridge(notify, new AbortController().signal);
       await expect(bridge("resources/list", {})).rejects.toThrow("invalid resources");
       await expect(bridge("resources/templates/list", {})).rejects.toThrow("invalid resources");
       await expect(bridge("tools/list", {})).rejects.toThrow("invalid tools");

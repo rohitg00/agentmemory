@@ -607,12 +607,19 @@ function createPluginBridge(notify, shutdown) {
 	function scheduleRecheck(kind, delayMs) {
 		if (!notify || shutdown?.aborted) return;
 		const timer = setTimeout(async () => {
+			if (shutdown?.aborted) return;
+			const attempt = new AbortController();
+			const cancel = () => attempt.abort();
+			const deadline = setTimeout(cancel, Math.min(callTimeoutMs(), MAX_RECHECK_MS)).unref();
+			shutdown?.addEventListener("abort", cancel, { once: true });
 			try {
-				const deadline = AbortSignal.timeout(Math.min(callTimeoutMs(), MAX_RECHECK_MS));
-				await readList(kind, shutdown ? AbortSignal.any([shutdown, deadline]) : deadline);
+				await readList(kind, attempt.signal);
 			} catch {
 				scheduleRecheck(kind, Math.min(delayMs * 2, MAX_RECHECK_MS));
 				return;
+			} finally {
+				clearTimeout(deadline);
+				shutdown?.removeEventListener("abort", cancel);
 			}
 			rechecks.delete(kind);
 			if (!shutdown?.aborted) notify(`notifications/${kind}/list_changed`);
