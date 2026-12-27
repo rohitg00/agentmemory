@@ -1,0 +1,171 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { captureKey } from "../src/capture/event-id.js";
+import { cancelForgottenCaptures, captureEventScope, inboxScopes } from "../src/capture/event-record.js";
+import { registerCaptureFunctions, type CaptureResult } from "../src/functions/capture.js";
+import { StateKV } from "../src/state/kv.js";
+import { KV } from "../src/state/schema.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
+
+vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+
+const payload = {
+  hookType: "post_tool_use", sessionId: "ses_inbox", project: "project", cwd: "/project",
+  timestamp: "2026-12-01T00:00:00.000Z", data: { tool_name: "Bash", tool_output: "ok" },
+};
+const client = "evc_client_0001";
+const key = captureKey(payload.project, payload.sessionId, client);
+const receiptScope = captureEventScope(key);
+const pending = { key, eventId: client, status: "pending", observationId: "obs_pending", payload };
+
+function fixture(backend: "file" | "redis" = "file") {
+  const engine = mockKV();
+  const sdk = mockSdk();
+  const calls: string[] = [];
+  for (const op of ["get", "set", "delete", "list_keys"] as const) {
+    sdk.registerFunction(`state::${op}`, async input => {
+      const { scope, key, value } = input as { scope: string; key: string; value: unknown };
+      if (inboxScopes.some(s => s === scope)) calls.push(op);
+      if (scope === receiptScope && op === "set") calls.push("receipt");
+      if (op === "list_keys") return engine.listKeys(scope);
+      if (op === "set") return engine.set(scope, key, structuredClone(value));
+      return engine[op](scope, key);
+    });
+  }
+  const observe = vi.fn(async (input: unknown) => {
+    calls.push("observe");
+    return { observationId: (input as { observationId: string }).observationId };
+  });
+  sdk.registerFunction("mem::observe", observe);
+  const kv = new StateKV(sdk as never, { backend });
+  registerCaptureFunctions(sdk as never, kv, { durableAfterMs: 0 });
+  const capture = (eventId?: string, body = payload) =>
+    sdk.trigger("mem::capture", { eventId, payload: body }) as Promise<CaptureResult>;
+  return { engine, kv, calls, observe, capture };
+}
+
+afterEach(() => vi.unstubAllEnvs());
+
+describe("capture inbox state calls", () => {
+  it.each([
+    ["server", undefined, ["set", "observe", "delete"]],
+    ["client", client, ["set", "observe", "receipt", "delete"]],
+  ] as const)("keeps durable writes and skips empty inbox probes for a warm %s event", async (_, eventId, expected) => {
+    const { calls, capture, engine } = fixture();
+    await capture();
+    calls.length = 0;
+    const result = await capture(eventId);
+    expect(result).toMatchObject({ status: "accepted", state: "completed" });
+    expect(calls).toEqual(expected);
+    expect(await engine.listKeys(KV.captureInbox)).toEqual([]);
+    if (eventId) {
+      expect(await engine.get(receiptScope, key)).toMatchObject({ eventId, observationId: result.observationId });
+    }
+  });
+
+  it.each([
+    ["cold file", "file", KV.captureInbox],
+    ["another local writer", "file", KV.captureCodexInbox],
+    ["another Redis worker", "redis", KV.captureRecoveryInbox],
+  ] as const)("honors duplicate and capacity checks with a queued event from %s", async (source, backend, scope) => {
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "1");
+    const { capture, engine, kv, observe } = fixture(backend);
+    if (source !== "cold file") await capture();
+    observe.mockClear();
+    const writer = source === "another local writer" ? kv : engine;
+    await writer.set(scope, key, pending);
+    expect(await capture(client)).toMatchObject({ status: "duplicate", state: "pending", observationId: "obs_pending" });
+    expect(await capture()).toMatchObject({ status: "rejected", retryable: true });
+    expect(observe).not.toHaveBeenCalled();
+    await writer.delete(scope, key);
+    expect(await capture()).toMatchObject({ status: "accepted", state: "completed" });
+  });
+
+  it("recounts bytes when another Redis worker replaces an existing key", async () => {
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", "4096");
+    const { capture, engine } = fixture("redis");
+    await engine.set(KV.captureInbox, key, pending);
+    expect(await capture()).toMatchObject({ status: "accepted", state: "completed" });
+    const larger = { ...payload, data: { ...payload.data, tool_output: "x".repeat(3800) } };
+    await engine.set(KV.captureInbox, key, { ...pending, payload: larger });
+    expect(await capture()).toMatchObject({ status: "rejected", retryable: true });
+  });
+
+  it("does not mark all inboxes empty when another writer added a row during observe", async () => {
+    const { capture, kv, observe } = fixture();
+    await capture();
+    observe.mockImplementationOnce(async input => {
+      await kv.set(KV.captureRecoveryInbox, key, pending);
+      return { observationId: (input as { observationId: string }).observationId };
+    });
+    expect(await capture()).toMatchObject({ status: "accepted", state: "completed" });
+    expect(await capture(client)).toMatchObject({ status: "duplicate", state: "pending" });
+  });
+
+  it("rechecks a pending write when the engine lost its acknowledgement", async () => {
+    const { capture, engine, observe } = fixture();
+    await capture();
+    const set = engine.set;
+    vi.spyOn(engine, "set").mockImplementationOnce(async (scope, key, value) => {
+      await set(scope, key, value);
+      throw new Error("lost acknowledgement");
+    });
+    await expect(capture(client)).rejects.toThrow("lost acknowledgement");
+    expect(await capture(client)).toMatchObject({ status: "duplicate", state: "pending" });
+    expect(observe).toHaveBeenCalledTimes(1);
+  });
+
+  it("discards a lost observe reply when forget finished before the inbox write landed", async () => {
+    const { capture, engine, kv, observe } = fixture();
+    const set = engine.set;
+    vi.spyOn(engine, "set").mockImplementationOnce(async (scope, key, value) => {
+      const { sessionId, acceptedAt } = value as { sessionId: string; acceptedAt: string };
+      const forgottenAtMs = Date.parse(acceptedAt);
+      await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs, forgottenAt: acceptedAt });
+      await cancelForgottenCaptures(kv, sessionId, forgottenAtMs);
+      return set(scope, key, value);
+    });
+    observe.mockRejectedValueOnce(new Error("lost observe response"));
+    expect(await capture(client)).toMatchObject({ status: "duplicate", state: "completed" });
+    expect(await engine.get(KV.captureInbox, key)).toBeNull();
+    expect(await engine.get(receiptScope, key)).toMatchObject({ state: "deleted" });
+  });
+
+  it("does not admit two concurrent payloads against the same byte budget", async () => {
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", "4096");
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "10");
+    vi.stubEnv("AGENTMEMORY_CAPTURE_MAX_ATTEMPTS", "3");
+    const { capture, observe } = fixture();
+    await capture();
+    observe.mockRejectedValueOnce(new Error("temporary outage"));
+    const body = { ...payload, data: { ...payload.data, tool_output: "x".repeat(2400) } };
+    const results = await Promise.all([capture(client, body), capture("evc_client_0002", body)]);
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "accepted", state: "retrying" }),
+      expect.objectContaining({ status: "rejected", retryable: true }),
+    ]));
+    expect(observe).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("uses one session read for server captures and can still replay when a full list fails", async () => {
+  const { registerObserveFunction } = await import("../src/functions/observe.js");
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV();
+  registerObserveFunction(sdk as never, kv as never);
+  const scope = KV.observations(payload.sessionId);
+  const get = vi.spyOn(kv, "get");
+  const list = vi.spyOn(kv, "list");
+  const request = { ...payload, captureAcceptedAt: payload.timestamp, observationId: "obs_test_server" };
+  const observe = () => sdk.trigger("mem::observe", request);
+
+  expect(await observe()).toMatchObject({ observationId: request.observationId });
+  expect(list).toHaveBeenCalledWith(scope);
+  expect(get.mock.calls.filter(([name]) => name === scope)).toHaveLength(0);
+  expect(await observe()).toMatchObject({ existing: true });
+  list.mockRejectedValueOnce(new Error("oversized session"));
+  expect(await observe()).toMatchObject({ existing: true });
+  await kv.delete(scope, request.observationId);
+  list.mockRejectedValueOnce(new Error("oversized session"));
+  await expect(observe()).rejects.toThrow("oversized session");
+  expect(await kv.listKeys(scope)).toEqual([]);
+});

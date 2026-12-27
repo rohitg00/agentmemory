@@ -345,12 +345,25 @@ export function registerObserveFunction(
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }
-        const direct = durable
-          ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
-          : null;
-        const keyed = direct?.id === obsId ? direct : undefined;
-        const existing = keyed ? [] : await kv.list<CompressedObservation>(KV.observations(payload.sessionId));
-        const stored = keyed ?? (durable ? existing.find((o) => o?.id === obsId) : undefined);
+        const scope = KV.observations(payload.sessionId);
+        const readById = async () => {
+          const row = await kv.get<CompressedObservation>(scope, obsId).catch(() => null);
+          return row?.id === obsId ? row : undefined;
+        };
+        // Server-generated IDs almost always miss. Reuse the session read required
+        // for capacity and source budgets, keeping keyed replay for oversized lists.
+        const listFirst = durable && payload.captureAcceptedAt && !raw.captureKey;
+        let stored = durable && !listFirst ? await readById() : undefined;
+        let existing: CompressedObservation[] = [];
+        if (!stored) {
+          try {
+            existing = await kv.list<CompressedObservation>(scope);
+            if (durable) stored = existing.find((o) => o?.id === obsId);
+          } catch (error) {
+            if (listFirst) stored = await readById();
+            if (!stored) throw error;
+          }
+        }
         if (stored) {
           if (stored.turnText) await readTurnText(kv, stored);
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);

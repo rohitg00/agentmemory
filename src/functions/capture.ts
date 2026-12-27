@@ -237,9 +237,21 @@ export function registerCaptureFunctions(
 
   type InboxKey = Pick<InboxRecord, "key" | "recovery" | "codexTurn">;
   const inboxByteSizes = new Map<string, number>();
+  let inventoryRevision: number | undefined;
+  const knownEmpty = () => inventoryRevision !== undefined &&
+    inventoryRevision === kv.captureInboxRevision && inboxByteSizes.size === 0;
+
+  // Advance a complete inventory only across our own acknowledged mutation.
+  // A concurrent write, failure, or external deletion forces a fresh scan.
+  function noteMutation(before: number | undefined) {
+    const after = kv.captureInboxRevision;
+    inventoryRevision = before !== undefined && before === inventoryRevision && after === before + 1
+      ? after : undefined;
+  }
+
   const inboxScope = (rec: InboxKey) => rec.recovery ? KV.captureRecoveryInbox
     : rec.codexTurn ? KV.captureCodexInbox : KV.captureInbox;
-  const queuedRecord = async (key: string) =>
+  const queuedRecord = async (key: string) => knownEmpty() ? null :
     await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ??
     await kv.get<InboxRecord>(KV.captureCodexInbox, key) ??
     await kv.get<InboxRecord>(KV.captureInbox, key);
@@ -249,7 +261,9 @@ export function registerCaptureFunctions(
   async function saveInbox(rec: InboxRecord) {
     const scope = inboxScope(rec);
     rec.payloadBytes = payloadSize(rec);
+    const before = kv.captureInboxRevision;
     await kv.set(scope, rec.key, rec);
+    noteMutation(before);
     inboxByteSizes.set(scope + ":" + rec.key, rec.payloadBytes);
   }
 
@@ -269,6 +283,9 @@ export function registerCaptureFunctions(
   }
 
   async function inboxFull(sessionId: string, incomingBytes: number) {
+    if (knownEmpty()) return incomingBytes > policy.inboxMaxBytes;
+    const before = kv.captureInboxRevision;
+    if (before === undefined || before !== inventoryRevision) inboxByteSizes.clear();
     // Reconcile keys too: a forget may remove a record outside this controller.
     const present = new Set<string>();
     let bytes = incomingBytes;
@@ -287,6 +304,7 @@ export function registerCaptureFunctions(
       }
     }
     for (const id of inboxByteSizes.keys()) if (!present.has(id)) inboxByteSizes.delete(id);
+    inventoryRevision = before === kv.captureInboxRevision ? before : undefined;
     if (bytes > policy.inboxMaxBytes) return true;
     if (present.size < policy.inboxMax) return false;
     const rows = await inboxHeaders();
@@ -298,7 +316,9 @@ export function registerCaptureFunctions(
 
   async function removeInbox(rec: InboxKey): Promise<void> {
     const scope = inboxScope(rec);
+    const before = kv.captureInboxRevision;
     await kv.delete(scope, rec.key);
+    noteMutation(before);
     inboxByteSizes.delete(scope + ":" + rec.key);
   }
 
@@ -373,7 +393,8 @@ export function registerCaptureFunctions(
 
   async function attempt(rec: InboxRecord, fresh = false): Promise<CaptureResult> {
     const gone = { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true } as const;
-    if (await cancelIfForgotten(rec)) return gone;
+    // Fresh events just read the fence. Observe checks again under the session lock.
+    if (!fresh && await cancelIfForgotten(rec)) return gone;
     rec.attempts++;
     type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string; code?: string };
     let result = null as ObserveResult | null;
@@ -391,7 +412,6 @@ export function registerCaptureFunctions(
     } catch (err) {
       failure = errorText(err);
     }
-    if (result?.code === "session_forgotten" && await cancelIfForgotten(rec)) return gone;
     // A refused new event must leave its ID available to the owner. Retain older retries as dead letters.
     if (fresh && result?.code === "session_conflict") {
       await removeInbox(rec);
@@ -409,6 +429,8 @@ export function registerCaptureFunctions(
       counters.duplicates++;
       return { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true };
     }
+    // Observe can fail before it gets the lock. Never requeue a forgotten payload.
+    if (await cancelIfForgotten(rec)) return gone;
     const permanent = !failure;
     const message = failure ?? (result && typeof result.error === "string" ? result.error : "mem::observe returned no observation");
     if (result?.code !== "session_capacity" && (permanent || rec.attempts >= policy.maxAttempts)) {
