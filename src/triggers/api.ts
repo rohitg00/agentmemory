@@ -1296,6 +1296,7 @@ export function registerApiTriggers(
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
           ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
+          ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,

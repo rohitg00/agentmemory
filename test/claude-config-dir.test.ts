@@ -186,6 +186,18 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
   it("leaves the default directory to the daemon when the variable is unset", async () => {
     const output = await runCli(["import-jsonl"]);
     expect(imports, output).toEqual([{}]);
-    expect(output).toContain("Importing JSONL from ~/.claude/projects");
+    expect(output).toContain("Importing JSONL from the daemon's Claude Code projects directory");
+    expect(output).toContain("under the daemon's Claude Code projects directory");
+    expect(output).not.toContain("~/.claude/projects");
+  }, 30000);
+
+  it("uses the explicit path for both the import and batching advice on a selected instance", async () => {
+    const path = join(home, ".claude", "projects");
+    const port = String((server.address() as AddressInfo).port);
+    const output = await runCli(["import-jsonl", "--instance", "1", "--port", port, path], custom);
+    expect(imports, output).toEqual([{ path }]);
+    expect(output).toContain(`Importing JSONL from ${path}`);
+    expect(output).toContain(`under ${path}`);
+    expect(output).not.toContain(join(custom, "projects"));
   }, 30000);
 });

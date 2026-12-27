@@ -214,8 +214,9 @@ Commands:
   import <source>    Import project memories from notes, exports or user messages.
                      Use import --help for formats and --dry-run for a private preview.
   import entire      Import Entire checkpoints from the current repository.
-  import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects,
-                     or $CLAUDE_CONFIG_DIR/projects when that is set)
+  import-jsonl [p]   Import Claude Code JSONL transcripts from the given path.
+                     Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
+                     otherwise use the daemon's Claude Code projects directory.
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
 

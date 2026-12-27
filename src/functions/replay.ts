@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
-import { lstat, readFile, readdir } from "node:fs/promises";
-import { resolve, join } from "node:path";
+import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { claudeConfigDir } from "../config.js";
 import { allowedFileRoots, confinePath } from "./path-guard.js";
 import { scrubRecord } from "./privacy.js";
@@ -17,6 +17,7 @@ import type { StateKV } from "../state/kv.js";
 import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { sessionOwnerConflict } from "./session-owner.js";
 import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
@@ -242,6 +243,14 @@ interface SourceRetention {
   originalBytes?: number;
 }
 
+function profileForFile(file: string, roots: string[]): string | undefined {
+  const root = roots.find((dir) => {
+    const path = relative(dir, file);
+    return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
+  });
+  return root && fingerprintId("profile", root);
+}
+
 async function findJsonlFiles(
   root: string,
   limit = 200,
@@ -375,7 +384,17 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       if (await isSymlink(requested)) {
         return { success: false, error: "symlinks are not supported" };
       }
-      const confined = await confinePath(requested, allowedFileRoots([...transcriptRoots]));
+      // confinePath resolves its allowed roots too. A projects link must not grant access to its target.
+      const projectRoots: string[] = [];
+      for (const root of transcriptRoots) {
+        try {
+          if ((await lstat(root)).isDirectory()) projectRoots.push(await realpath(root));
+        } catch {
+          if (requested === root) return { success: false, error: "path not found" };
+        }
+      }
+      projectRoots.sort((a, b) => b.length - a.length);
+      const confined = await confinePath(requested, allowedFileRoots(projectRoots));
       if (!confined.ok) {
         return { success: false, error: confined.error };
       }
@@ -438,7 +457,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         if (isSensitive(file)) continue;
         if (await isSymlink(file)) continue;
         let text: string;
+        let replayProfileId: string | undefined;
         try {
+          if (projectRoots.length) replayProfileId = profileForFile(await realpath(file), projectRoots);
           text = await readFile(file, "utf-8");
         } catch (err) {
           logger.warn("replay: failed to read jsonl", {
@@ -458,11 +479,33 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           return synthetic;
         });
         const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+          const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
+          const conflict = { success: false, error: "Transcript session ID belongs to a different profile, project or agent." } as const;
+          if (existing) {
+            if (existing.id && existing.id !== parsed.sessionId) return conflict;
+            if (sessionOwnerConflict(existing, parsed.project, undefined)) return conflict;
+            if (existing.replayProfileId && existing.replayProfileId !== replayProfileId) return conflict;
+            if (replayProfileId && existing.cwd !== parsed.cwd && existing.firstCwd !== parsed.cwd &&
+                (parsed.project === "unknown" || existing.project !== parsed.project)) return conflict;
+          }
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
+          // A native resume can drop the import tag on sessions created before profile binding.
+          if (replayProfileId && !existing?.replayProfileId) {
+            const imported = existingRows.filter(({ origin }) =>
+              origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT),
+            );
+            if (imported.length || existing?.tags?.includes("jsonl-import")) {
+              const prior = new Map((imported.length ? imported : existingRows).map(row => [row.id, row]));
+              const sharedEvent = incoming.some(row => {
+                const saved = prior.get(row.id);
+                return saved && saved.timestamp === row.timestamp && saved.narrative === row.narrative;
+              });
+              if (!sharedEvent) return conflict;
+            }
+          }
           const planned = budgetImportedObservationSources(incoming, existingRows);
           if (!planned.success) return planned;
-          const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
-          const sessionRow: Session = existing ?? {
+          const sessionRow: Session = existing ? { ...existing } : {
             id: parsed.sessionId,
             project: parsed.project,
             cwd: parsed.cwd,
@@ -473,11 +516,14 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             tags: ["jsonl-import"],
           };
           sessionRow.id ||= parsed.sessionId;
+          if (replayProfileId) sessionRow.replayProfileId = replayProfileId;
           const knownIds = new Set(existingRows.map((row) => row.id));
           const added = planned.observations.filter((obs) => !knownIds.has(obs.id)).length;
           sessionRow.observationCount = (sessionRow.observationCount || 0) + added;
-          if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
-          if (sessionRow.status === "active") sessionRow.status = "completed";
+          // Only the native stop handler or idle finalizer can complete a live session.
+          if (sessionRow.status !== "active" && parsed.endedAt > (sessionRow.endedAt || "")) {
+            sessionRow.endedAt = parsed.endedAt;
+          }
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
           Object.assign(sessionRow, takeFromTranscript(sessionRow, parsed.observations));
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);

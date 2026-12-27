@@ -266,8 +266,9 @@ Commands:
   import <source>    Import project memories from notes, exports or user messages.
                      Use import --help for formats and --dry-run for a private preview.
   import entire      Import Entire checkpoints from the current repository.
-  import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects,
-                     or $CLAUDE_CONFIG_DIR/projects when that is set)
+  import-jsonl [p]   Import Claude Code JSONL transcripts from the given path.
+                     Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
+                     otherwise use the daemon's Claude Code projects directory.
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
 
@@ -3516,7 +3517,7 @@ async function runImportJsonl(): Promise<void> {
   // consumed alongside the flag so they don't leak into positional
   // args (e.g. `--port 3114 import-jsonl` would otherwise turn
   // 3114 into pathArg).
-  const VALUE_FLAGS = new Set(["--port", "--tools", "--data-dir"]);
+  const VALUE_FLAGS = new Set(["--port", "--instance", "--tools", "--data-dir"]);
   let maxFiles: number | undefined;
   const tail = args.slice(1);
   const positional: string[] = [];
@@ -3542,7 +3543,7 @@ async function runImportJsonl(): Promise<void> {
   const pathArg = positional[0];
   const customConfigDir = customClaudeConfigDir();
   const customProjectsDir = customConfigDir && resolve(customConfigDir, "projects");
-  const projectsDir = customProjectsDir ?? "~/.claude/projects";
+  const source = pathArg || customProjectsDir || "the daemon's Claude Code projects directory";
 
   const port = getRestPort();
   const base = `http://localhost:${port}`;
@@ -3578,7 +3579,7 @@ async function runImportJsonl(): Promise<void> {
 
   const headers: Record<string, string> = { "content-type": "application/json", ...bearerHeaders(base) };
 
-  p.log.info(`Importing JSONL from ${pathArg || projectsDir}…`);
+  p.log.info(`Importing JSONL from ${source}…`);
   const spinner = p.spinner();
   spinner.start("scanning files");
 
@@ -3660,7 +3661,7 @@ async function runImportJsonl(): Promise<void> {
       if (discovered > upper || json.traversalCapped) {
         p.log.warn(
           `${baseMsg} Tree exceeds the server's --max-files limit of ${upper}; ` +
-            `batch by subdirectory (run import-jsonl once per project under ${projectsDir}).`,
+            `batch by subdirectory (run import-jsonl once per project under ${source}).`,
         );
       } else {
         const suggested = Math.min(
