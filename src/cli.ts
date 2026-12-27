@@ -1984,7 +1984,9 @@ async function runStatus() {
     else if (connection === "unrecognized") lines = unrecognizedServiceLines(base);
     else lines = [`A server answers at ${base}, but /agentmemory/livez and /agentmemory/health did not respond.`, "Check the agentmemory logs, then run status again."];
     p.log.error(lines.join("\n"));
-    process.exit(1);
+    // On Windows, Node aborts when process.exit() follows several fetch() calls, so let the process end by itself.
+    process.exitCode = 1;
+    return;
   }
 
   try {
@@ -2106,7 +2108,7 @@ async function runStatus() {
     }
   } catch (err) {
     p.log.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -3854,13 +3856,13 @@ function captureSpoolDirs(): string[] {
 }
 
 async function runCapture(): Promise<void> {
-  const code = await runCaptureCommand({
+  // Not process.exit(): on Windows, Node aborts when it follows several fetch() calls, as a drain makes.
+  process.exitCode = await runCaptureCommand({
     base: getBaseUrl(),
     args: args.slice(1),
     secret: resolveClientSecret(getBaseUrl()),
     dirs: captureSpoolDirs(),
   });
-  process.exit(code);
 }
 
 async function runCompression(): Promise<void> {
