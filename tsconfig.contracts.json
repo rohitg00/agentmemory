@@ -1,6 +1,13 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "rootDir": ".", "noEmit": true, "types": ["node"] },
-  "include": ["test/types/**/*.ts"],
+  "include": [
+    "test/types/**/*.ts",
+    "test/**/*-contract*.test.ts",
+    "test/**/*-paging.test.ts",
+    "test/**/*-paged.test.ts",
+    "test/provider-*.test.ts",
+    "test/schema*.test.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }

@@ -55,6 +55,12 @@ describe("linked saved memories", () => {
     expect(rankLinkedMemories(question, [source, other, answer])).toEqual([source, answer, other]);
   });
 
+  it("matches optional Arabic vowels on both sides of a linked question", () => {
+    const plain = memoryQuestion("القرار المشروع?");
+    expect(plain?.terms).toHaveLength(2);
+    expect(memoryQuestion("القَرارُ المَشروع?")).toEqual(plain);
+  });
+
   it("pairs two subjects named by the question and preserves unrelated ties", () => {
     const before = memory("mem_d", "Cedar project", "The work ended in February.");
     const after = memory("mem_e", "Birch project", "The work ended in May.");

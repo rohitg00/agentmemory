@@ -70,6 +70,11 @@ export function normalizeKeywordText(value: string): string {
   return value.replace(/\p{S}\p{M}*/gu, " ").normalize("NFKC");
 }
 
+export function foldArabicVowels(value: string): string {
+  // Short vowels and other harakat are optional in prose. Keep hamza and marks in other scripts.
+  return value.replace(/[\u064B-\u0652\u0670]/g, "");
+}
+
 export function queryKeywords(query: string, minimumTokens = 4): string[] {
   const tokens = splitTokens(normalizeKeywordText(query), true)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
@@ -576,7 +581,8 @@ export class SearchIndex {
           if (seg.length >= 1) out.push(seg);
         }
       } else {
-        out.push(stem(raw));
+        const word = foldArabicVowels(raw);
+        if (word.length >= 2) out.push(stem(word));
       }
     }
     return out;

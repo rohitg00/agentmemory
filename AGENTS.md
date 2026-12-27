@@ -109,7 +109,7 @@ Hook scripts in `src/hooks/` are standalone Node.js scripts (no iii-sdk import).
 ## Testing
 
 - Use `kv.iterate` for collections that can grow. Keep a concrete scope type through wrappers. The `SingleFrameScope` list in `src/state/schema.ts` is for collections that can fit in one engine response.
-- Run `npm run typecheck`, `npm run typecheck:hooks`, and `npm run typecheck:contracts` for state, schema, or hook changes. Keep negative type tests in `test/types/` and exercise runtime behavior through the published entry point.
+- Run `npm run typecheck`, `npm run typecheck:hooks`, and `npm run typecheck:contracts` for state, schema, or hook changes. Keep negative type tests in `test/types/`. Name runtime contract tests `*-contract.test.ts` or `*-contracts.test.ts` so both TypeScript and Vitest check them. Exercise runtime behavior through the published entry point.
 - Before every commit run, in order: `npm run build`, `npm run skills:gen`, `npm run docs:sync`, `npm run skills:check`, `npm test` (7,700+ tests). Commit anything the generators changed. CI runs the same build, skills check, docs check and tests.
 - Before any npm publish: `npm run release:gate` must pass. It installs the packed tarballs into a clean home and runs capture, recovery, restart, export/import, MCP and status checks against the installed CLI (see CONTRIBUTING.md, Release process)
 - Mock pattern: `vi.mock("iii-sdk")` with mock `sdk.trigger`, `kv.get/set/list`

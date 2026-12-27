@@ -63,6 +63,25 @@ describe("SearchIndex", () => {
     }
   });
 
+  it.each([
+    ["القرار", "القرارُ"],
+    ["القَرارُ", "القرار"],
+    ["القرارُ", "القَرَار"],
+  ])("matches optional Arabic vowels in %s and %s after loading a snapshot", (title, query) => {
+    index.add(makeObs({ title }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search(query).map(hit => hit.obsId)).toEqual(["obs_1"]);
+    }
+  });
+
+  it("keeps filenames and non-vowel diacritics distinct", () => {
+    index.add(makeObs({ title: "أثر किला", files: ["src/مسارُ.ts"] }));
+    expect(index.search("اثر")).toEqual([]);
+    expect(index.search("कला")).toEqual([]);
+    expect(index.search("مسار.ts")).toEqual([]);
+    expect(index.search("مسارُ.ts").map(hit => hit.obsId)).toEqual(["obs_1"]);
+  });
+
   it("returns empty for no matches", () => {
     index.add(makeObs());
     expect(index.search("database")).toEqual([]);

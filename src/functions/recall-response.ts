@@ -1,5 +1,5 @@
 import { hasCjk } from "../state/cjk-segmenter.js";
-import { queryKeywords } from "../state/search-index.js";
+import { foldArabicVowels, queryKeywords } from "../state/search-index.js";
 import { stem } from "../state/stemmer.js";
 import type { CompactSearchResult, SearchResult } from "../types.js";
 
@@ -87,7 +87,7 @@ function formatResult(result: SearchResult, format: RecallFormat): RecallResult 
 
 // Normalize only the matched tokens. Window offsets refer to the original UTF-16 text.
 function wordForm(value: string): string {
-  return value.normalize("NFKC").toLowerCase();
+  return foldArabicVowels(value.normalize("NFKC")).toLowerCase();
 }
 
 function passageFrequencies(text: string, words: Set<string>): Map<string, number> | undefined {

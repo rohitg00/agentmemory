@@ -188,18 +188,17 @@ describe("StateKV paged reads", () => {
 });
 
 describe("collectAll redis ordering", () => {
-  it("orders the whole result like list() even across page boundaries", async () => {
+  it("restores insertion order across reversed Redis pages", async () => {
     const store = new Map();
     const entries: Record<string, unknown> = {};
-    for (let i = 0; i < 250; i++) {
+    for (let i = 249; i >= 0; i--) {
       const key = `k${i}`;
       entries[key] = { id: key, createdAt: new Date(1700000000000 + i * 1000).toISOString() };
     }
     seed(store, KV.insights, entries);
     const kv = new StateKV(fakeSdk(store) as never, { backend: "redis" });
-    const listed = await kv.list<{ id: string }>(KV.insights);
     const { collectAll } = await import("../src/state/kv.js");
     const collected = await collectAll<{ id: string }>(kv, KV.insights);
-    expect(collected.map((r) => r.id)).toEqual(listed.map((r) => r.id));
+    expect(collected.map((r) => r.id)).toEqual(Object.keys(entries).reverse());
   });
 });
