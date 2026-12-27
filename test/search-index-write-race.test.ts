@@ -54,6 +54,57 @@ afterEach(() => {
 });
 
 describe("search indexing async write ownership", () => {
+  it("refreshes a stored vector when its entry stays current", async () => {
+    vectors.loadPersisted("doc", "session", oldVector());
+    const refreshed = await vectorIndexAddGuarded("doc", "session", "updated", context("doc"));
+    expect(refreshed).toBe(true);
+    expect(vectors.get("doc")?.embedding).toEqual(newVector());
+  });
+
+  it("refreshes only unchanged entries in a batch of stored vectors", async () => {
+    const ids = ["current", "replaced", "removed"];
+    for (const id of ids) vectors.add(id, "session", oldVector());
+    const pending = deferred<Float32Array[]>();
+    embedding.embedBatch.mockReturnValueOnce(pending.promise);
+    const adding = vectorIndexAddBatchGuarded(ids.map(job));
+    expect(embedding.embedBatch).toHaveBeenCalledWith(ids);
+    vectors.add("replaced", "session", oldVector());
+    vectors.remove("removed");
+    pending.resolve(ids.map(newVector));
+    expect(await adding).toEqual({ ok: 1, fail: 0, skipped: 2 });
+    expect(vectors.get("current")?.embedding).toEqual(newVector());
+    expect(vectors.get("replaced")?.embedding).toEqual(oldVector());
+    expect(vectors.has("removed")).toBe(false);
+  });
+
+  it.each(["replace", "remove", "restore"] as const)("rejects a pending refresh after vector %s", async (change) => {
+    vectors.add("doc", "session", oldVector());
+    const pending = deferred<Float32Array>();
+    embedding.embed.mockReturnValueOnce(pending.promise);
+    const adding = vectorIndexAddGuarded("doc", "session", "updated", context("doc"));
+    if (change === "replace") vectors.add("doc", "session", oldVector());
+    if (change === "remove") vectors.remove("doc");
+    if (change === "restore") {
+      const checkpoint = new VectorIndex();
+      checkpoint.restoreFrom(vectors);
+      vectors.restoreFrom(checkpoint);
+    }
+    pending.resolve(newVector());
+    expect(await adding).toBe(false);
+    expect(vectors.get("doc")?.embedding).toEqual(change === "remove" ? undefined : oldVector());
+  });
+
+  it.each(["clear", "restore"] as const)("cancels an absent-ID write on vector %s", async (change) => {
+    const pending = deferred<Float32Array>();
+    embedding.embed.mockReturnValueOnce(pending.promise);
+    const adding = vectorIndexAddGuarded("doc", "session", "updated", context("doc"));
+    if (change === "clear") vectors.clear();
+    else vectors.restoreFrom(new VectorIndex());
+    pending.resolve(newVector());
+    expect(await adding).toBe(false);
+    expect(vectors.has("doc")).toBe(false);
+  });
+
   it("keeps newer keywords/vectors and deletion while accepting unaffected rows from the same old batch", async () => {
     const entered = deferred<void>();
     const pending = deferred<Float32Array[]>();

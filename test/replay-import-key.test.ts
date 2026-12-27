@@ -509,16 +509,21 @@ describe("import-jsonl indexes observations into BM25 AND vector", () => {
     writeFileSync(join(dir, `${sessionId}.jsonl`), lines.join("\n") + "\n");
   }
 
-  it("does not replace a newer import's crystal when the older embeddings finish last", async () => {
+  it.each([
+    ["user", 0],
+    ["assistant", 250],
+    ["assistant", 20_000],
+  ] as const)("keeps the newer crystal when old embeddings finish last (%s, padding %i)", async (role, padding) => {
     const sessionId = "sess-overlap";
     const kv = mockKV();
     const sdk = mockSdk(kv);
     registerReplayFunctions(sdk, kv as never);
     const path = join(tmpRoot, "overlap.jsonl");
     const load = (text: string) => {
+      const content = padding ? "a".repeat(padding) + "\n\n" + text + "\n\n" + "b".repeat(padding) : text;
       writeFileSync(path, JSON.stringify({
-        type: "user", uuid: "same", sessionId, timestamp: "2026-04-17T10:00:00.000Z",
-        cwd: tmpRoot, message: { role: "user", content: text },
+        type: role, uuid: "same", sessionId, timestamp: "2026-04-17T10:00:00.000Z",
+        cwd: tmpRoot, message: { role, content },
       }));
       return sdk.trigger("mem::replay::import-jsonl", { path });
     };

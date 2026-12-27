@@ -76,6 +76,10 @@ function truncate(s: string, n: number): string {
   return s.slice(0, end) + "\u2026";
 }
 
+export function syntheticNarrative(text: string): string {
+  return truncate(text, 400);
+}
+
 function keepEnds(s: string, n: number): string {
   if (s.length <= n) return s;
   let head = Math.ceil((n - 1) / 2);
@@ -113,7 +117,7 @@ export function buildSyntheticCompression(
     title: truncate(toolName || "observation", 80),
     subtitle: inputStr ? truncate(inputStr, 120) : undefined,
     facts: [],
-    narrative: truncate(narrativeParts.join(" | "), 400),
+    narrative: syntheticNarrative(narrativeParts.join(" | ")),
     concepts: [],
     files: extractFiles(raw.toolName, raw.toolInput),
     importance: 5,
