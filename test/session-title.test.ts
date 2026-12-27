@@ -2,7 +2,7 @@ import { ownWordsFirst } from "../src/capture/editor-notes.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
-import { givenTitle, nameOlderSessions, nameSession, nextFirstPrompt, promptPreview, promptTitle as title, sessionTitle, takeFromPrompt, titleFromPrompt } from "../src/functions/session-title.js";
+import { givenTitle, isTypedPromptOf, nameOlderSessions, nameSession, nextFirstPrompt, promptPreview, promptTitle as title, sessionTitle, takeFromPrompt, titleFromPrompt } from "../src/functions/session-title.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
 import type { StateKV } from "../src/state/kv.js";
@@ -124,6 +124,29 @@ describe("a title from a prompt", () => {
         expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), prompt).toBeNull();
       }
     }
+  });
+
+  it.each([
+    "<ide_selection>const line = 42; ",
+    "[Image #1] <ide_selection>export function total() {} ",
+    "<ide_opened_file>src/checkout.ts ",
+    "[Image #1] [Image #2] <ide_opened_file> # Notes ",
+    "<browser_instruction>Open the following browser tabs. ",
+    "<user_query><ide_selection>return cart.total ",
+  ])("lets the first request replace an old clipped note starting with %s", (start) => {
+    const firstPrompt = (start + "more selected code ".repeat(20)).slice(0, 200);
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBeUndefined();
+    const request = "Fix the checkout total";
+    expect(takeFromPrompt(old, request, "2026-12-19T11:00:00Z")).toMatchObject({ title: request, firstPrompt: request });
+  });
+
+  it.each(["<ide_selection>", "<browser_instruction>"])("keeps a long typed question starting with %s", (tag) => {
+    const sent = tag + "Why does this tag appear? " + "Here is more context. ".repeat(20);
+    const saved = takeFromPrompt({}, sent, "2026-12-19T10:00:00Z");
+    expect(saved.firstPrompt).toContain("Why does this tag appear?");
+    expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!)).toBe(true);
+    expect(nextFirstPrompt(saved, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
   });
 
   it("keeps a paste behind a long note of an editor as the first prompt", () => {
@@ -830,6 +853,11 @@ describe("a session after one of its observations is forgotten", () => {
       expect(await forget(kv, at(2))).toMatchObject({ deleted: 1 });
       expect((await read(kv))?.firstPrompt).toBe(firstPrompt);
     }
+    const shared = `<ide_selection>${"x".repeat(130)}</ide_selection>`;
+    const preview = `[Image #1] ${shared} call Ada about her salary and her hours`.slice(0, 200);
+    const later = await store({ s1: [prompt(`${shared} call Ada about her salary and her phone`, at(2))] }, { firstPrompt: preview });
+    await forget(later, at(2));
+    expect((await read(later))?.firstPrompt).toBe(preview);
     const note = `<ide_selection>${"x".repeat(150)}</ide_selection>`;
     for (const body of ["call Ada about her salary", "<pasted_content>call Ada</pasted_content>"]) {
       const firstPrompt = `[Image #1] ${note} ${body}`.slice(0, 200);
@@ -856,6 +884,22 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.firstPrompt).toBeUndefined();
   });
 
+  it.each(["[Image #1]", "[File #2]", "[Pasted text #3]", "[Image #1] [File #2]", "<user_query>"])("forgets a clipped first prompt when only the preview has %s", async (mark) => {
+    const text = "Call Ada about her salary. " + "Check the payroll report. ".repeat(10);
+    const firstPrompt = `${mark} ${text}`.slice(0, 200);
+    const kv = await store({ s1: [prompt(text, at(0))] }, { firstPrompt });
+    await nameSession(kv, "s1");
+    expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
+    expect(JSON.stringify(await read(kv))).not.toContain("Ada");
+  });
+
+  it.each(["staging", "production", "1234", "api_key", "keyring"])("does not match the ordinary token %s to a masked credential", async (word) => {
+    const firstPrompt = `Use ${word} for the checkout integration`;
+    const kv = await store({ s1: [prompt("Use [REDACTED_SECRET] for the checkout integration", at(0))] }, { firstPrompt });
+    await forget(kv, at(0));
+    expect((await read(kv))?.firstPrompt).toBe(firstPrompt);
+  });
+
   it("recognizes a legacy attachment marker kept only in the first prompt", async () => {
     const text = "call Ada about salary";
     const kv = await store({ s1: [prompt(text, at(0))] }, { firstPrompt: `[Image #1] ${text}` });
@@ -875,7 +919,7 @@ describe("a session after one of its observations is forgotten", () => {
       expect((await read(kv))?.firstPrompt, value).toBeUndefined();
     }
     for (const start of ["call Ada " + "x".repeat(175), "call Ada " + "x".repeat(186)]) {
-      for (const token of ["sk-" + "a".repeat(40), `api_key=${key}`]) {
+      for (const token of ["sk-" + "a".repeat(40), "ghp_" + "a".repeat(36), `api_key=${key}`]) {
         const firstPrompt = `${start} ${token} today`.slice(0, 200);
         const kv = await store({ s1: [prompt(`${start} [REDACTED_SECRET] today`, at(0))] }, { firstPrompt });
         await forget(kv, at(0));

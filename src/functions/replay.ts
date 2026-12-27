@@ -525,9 +525,11 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           const liveCompressed: CompressedObservation[] = [];
           for (const [i, row] of compressed.entries()) {
             const live = current.get(row.id);
-            if (!live || live.compressedAt !== row.compressedAt || live.narrative !== row.narrative ||
+            if (!live) continue;
+            // A replacement owns the summary, even if only part of the transcript overlapped.
+            if (live.compressedAt !== row.compressedAt || live.timestamp !== row.timestamp || live.narrative !== row.narrative ||
                 live.source?.userPrompt !== row.source?.userPrompt || live.source?.searchPrompt !== row.source?.searchPrompt ||
-                live.origin?.detail !== row.origin?.detail) continue;
+                live.origin?.detail !== row.origin?.detail) return;
             liveRaw.push(parsed.observations[i]);
             liveCompressed.push(live);
           }
