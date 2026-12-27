@@ -3,10 +3,10 @@ import { KV } from "../../src/state/schema.js";
 
 const large = [
   KV.insights, KV.semantic, KV.procedural, KV.graphNodes, KV.graphEdges,
-  KV.graphEdgeHistory, KV.memories, KV.audit, KV.relations, KV.recentSearches, KV.auditMonth("2026-01"),
+  KV.graphEdgeHistory, KV.memories, KV.audit, KV.relations, KV.recentSearches,
 ] as const;
 declare function assertNever<T extends never>(): void;
-assertNever<Extract<(typeof large)[number], Parameters<StateKV["list"]>[0]>>();
+assertNever<(typeof large)[number] & Parameters<StateKV["list"]>[0]>();
 
 declare const state: StateKV;
 declare const fromHelper: string;

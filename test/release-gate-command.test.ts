@@ -4,11 +4,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertCommandCompleted, assertValidationRejected, runCommand, windowsLeftovers } from "../scripts/release-gate/command.mjs";
+import { type QueryResult, assertCommandCompleted, assertValidationRejected, runCommand, windowsLeftovers } from "../scripts/release-gate/command.mjs";
 
 describe("Windows release cleanup", () => {
   it("distinguishes a failed process query from an empty result", () => {
-    const query = (result: object) => windowsLeftovers("root", 3900, () => result);
+    const query = (result: QueryResult) => windowsLeftovers("root", 3900, () => result);
     expect(query({ status: 0, stdout: "" })).toEqual([]);
     expect(() => query({ status: 1, stderr: "CIM failed" })).toThrow("CIM failed");
     expect(() => query({ status: null, error: new Error("timed out") })).toThrow("timed out");

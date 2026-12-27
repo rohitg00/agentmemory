@@ -10,6 +10,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { getAllTools } from "../src/mcp/tools-registry.js";
 import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
+import { retainExportVersion } from "../scripts/docs-sync-versions.js";
 import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
@@ -29,6 +30,15 @@ function countRestApiEndpoints(): number {
 describe("Consistency checks", () => {
   const toolCount = getAllTools().length;
   const restEndpointCount = countRestApiEndpoints();
+
+  it("retains an export version exactly once across interrupted release retries", () => {
+    const before = readText("src/version.ts");
+    const once = retainExportVersion(before, "0.0.0-preview.1");
+    expect(once).toContain('"0.0.0-preview.1"');
+    expect(retainExportVersion(once, "0.0.0-preview.1")).toBe(once);
+    expect(retainExportVersion(before, EXPORT_VERSIONS[0])).toBe(before);
+    expect(() => retainExportVersion("", VERSION)).toThrow(/previous export version/);
+  });
 
   it("version.ts matches package.json", () => {
     const pkg = JSON.parse(readText("package.json"));

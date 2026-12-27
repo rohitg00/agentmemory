@@ -85,11 +85,16 @@ function formatResult(result: SearchResult, format: RecallFormat): RecallResult 
   return { ...narrative, narrative: result.observation.narrative };
 }
 
+// Normalize only the matched tokens. Window offsets refer to the original UTF-16 text.
+function wordForm(value: string): string {
+  return value.normalize("NFKC").toLowerCase();
+}
+
 function passageFrequencies(text: string, words: Set<string>): Map<string, number> | undefined {
-  if (words.size < 2 || !text.includes(":")) return;
+  if (words.size < 2 || !/[:：]/.test(text)) return;
   const labels = new Set<string>();
-  for (const match of text.matchAll(/^([\p{L}\p{N}]+):(?=\s)/gmu)) {
-    const label = stem(match[1].toLowerCase());
+  for (const match of text.matchAll(/^([\p{L}\p{M}\p{N}]+)[:：](?=\s)/gmu)) {
+    const label = stem(wordForm(match[1]));
     if (!words.has(label)) continue;
     if (!labels.has(label)) {
       labels.add(label);
@@ -99,8 +104,8 @@ function passageFrequencies(text: string, words: Set<string>): Map<string, numbe
     // Repeated speaker or log labels can outweigh the actual decision. Count
     // only query terms and leave ordinary notes on the single-pass path.
     const counts = new Map<string, number>();
-    for (const token of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-      const word = stem(token[0].toLowerCase());
+    for (const token of text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+      const word = stem(wordForm(token[0]));
       if (words.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
     }
     return counts;
@@ -163,7 +168,7 @@ function excerptCenter(text: string, query: string, width: number): number {
   if (comparison !== undefined) return comparison;
 
   const keywords = queryKeywords(bounded);
-  const terms = (keywords.length ? keywords.join(" ") : bounded).toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const terms = wordForm(keywords.length ? keywords.join(" ") : bounded).match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
   const forms = new Set(terms.filter(word => word.length > 1).slice(0, 32));
   const words = new Set(Array.from(forms, stem));
   if (!words.size) return 0;
@@ -176,8 +181,8 @@ function excerptCenter(text: string, query: string, width: number): number {
   let best = 0;
   let bestExact = 0;
   let center = 0;
-  for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
-    const form = match[0].toLowerCase();
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+    const form = wordForm(match[0]);
     const word = stem(form);
     if (!words.has(word)) continue;
     const end = match.index + match[0].length;

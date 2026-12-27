@@ -4,7 +4,7 @@ import { queryKeywords } from "../state/search-index.js";
 export const LINK_WINDOW = 20;
 
 export function memoryPhrase(value: string): string {
-  return " " + value.toLowerCase().replaceAll("&amp;", "&").replace(/[^\p{L}\p{M}\p{N}_]+/gu, " ").trim() + " ";
+  return " " + value.normalize("NFKC").toLowerCase().replaceAll("&amp;", "&").replace(/[^\p{L}\p{M}\p{N}_]+/gu, " ").trim() + " ";
 }
 
 export function memoryQuestion(query: string) {

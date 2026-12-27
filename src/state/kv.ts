@@ -317,8 +317,14 @@ export class StateKV {
   async count(scope: string): Promise<number> {
     try {
       return (await this.listKeys(scope)).length
-    } catch {
-      // Compatibility with old engines that lack list_keys.
+    } catch (error) {
+      // Legacy engines without key listing still support value counts. A timeout
+      // or oversized frame must not fan out into a larger request.
+      const unsupported = error instanceof Error && (
+        /\bFunction state::list_keys not found\b/i.test(error.message) ||
+        /^(?:state::list_keys|key listing) (?:is )?(?:unsupported|unavailable)$/i.test(error.message)
+      )
+      if (!unsupported) throw error
       return (await this.listFrame(scope)).length
     }
   }

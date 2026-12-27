@@ -1,3 +1,4 @@
+import { expectTypeOf } from "vitest";
 import type { output } from "zod";
 import type {
   CompressOutputSchema, ExportImportInputSchema, ObserveInputSchema, RelateInputSchema, RememberInputSchema,
@@ -5,15 +6,12 @@ import type {
 import type { MEMORY_TYPES } from "../../src/mcp/remember-arguments.js";
 import type { ExportData, GraphNode, HookType, Memory, MemoryRelation, ObservationType } from "../../src/types.js";
 
-type Same<A, B> = [A, B] extends [B, A] ? true : false;
-declare function check<T extends true>(): void;
-
-check<Same<output<typeof ObserveInputSchema>["hookType"], HookType>>();
-check<Same<output<typeof CompressOutputSchema>["type"], ObservationType>>();
-check<Same<output<typeof RelateInputSchema>["type"], MemoryRelation["type"]>>();
-check<Same<output<typeof RememberInputSchema>["type"], Memory["type"] | undefined>>();
-check<Same<(typeof MEMORY_TYPES)[number], Memory["type"]>>();
-check<Same<output<typeof ExportImportInputSchema>["exportData"]["version"], ExportData["version"]>>();
+expectTypeOf<output<typeof ObserveInputSchema>["hookType"]>().toEqualTypeOf<HookType>();
+expectTypeOf<output<typeof CompressOutputSchema>["type"]>().toEqualTypeOf<ObservationType>();
+expectTypeOf<output<typeof RelateInputSchema>["type"]>().toEqualTypeOf<MemoryRelation["type"]>();
+expectTypeOf<output<typeof RememberInputSchema>["type"]>().toEqualTypeOf<Memory["type"] | undefined>();
+expectTypeOf<(typeof MEMORY_TYPES)[number]>().toEqualTypeOf<Memory["type"]>();
+expectTypeOf<output<typeof ExportImportInputSchema>["exportData"]["version"]>().toEqualTypeOf<ExportData["version"]>();
 
 const properties = { files: ["src/index.ts"], count: 2 } satisfies GraphNode["properties"];
 void properties;

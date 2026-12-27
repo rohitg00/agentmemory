@@ -5,11 +5,9 @@ on:
     branches: [main]
     paths: &inputs
       - ".github/workflows/documentation.yml"
-      - "**/README*.md"
-      - "AGENTS.md"
-      - "CHANGELOG.md"
-      - "INSTALL_FOR_AGENTS.md"
-      - "docs/**/*.md"
+      - "**/*.md"
+      - "**/*.mdx"
+      - "assets/diagrams/*.svg"
       - "assets/tags/**/stat-*.svg"
       - "website/lib/generated-*.json"
   pull_request:

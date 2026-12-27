@@ -45,6 +45,11 @@ describe("linked saved memories", () => {
     }
   });
 
+  it("links equivalent spellings without changing the original titles", () => {
+    const partner = memory("mem_wide", "Ｒｉｖｅｒ Ｒｅｖｉｅｗ", "Dana approved it.");
+    expect(rankLinkedMemories(question, [root, other, partner])).toEqual([root, partner, other]);
+  });
+
   it("pairs two subjects named by the question and preserves unrelated ties", () => {
     const before = memory("mem_d", "Cedar project", "The work ended in February.");
     const after = memory("mem_e", "Birch project", "The work ended in May.");

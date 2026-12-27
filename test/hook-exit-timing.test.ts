@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Readable } from "node:stream";
 import { readHookInput } from "../src/hooks/_input.js";
 
-function capture(hook: string, input: Record<string, unknown> | string = {}, inject = false) {
+function capture(
+  hook: string, input: Record<string, unknown> | string = {}, inject = false,
+  scenario: "pending" | "offline" | "blocked" = "pending",
+) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "hook-request-")));
   const result = join(dir, "requests.json");
+  const spool = join(dir, "spool");
   try {
     const stdout = execFileSync(process.execPath, [
       "--import", pathToFileURL(resolve("test/fixtures/pending-hook.mjs")).href,
@@ -23,13 +27,18 @@ function capture(hook: string, input: Record<string, unknown> | string = {}, inj
         GIT_CEILING_DIRECTORIES: dirname(dir),
         AGENTMEMORY_SECRET: randomUUID(),
         CLAUDE_MEMORY_BRIDGE: String(hook === "session-end"), CONSOLIDATION_ENABLED: "true",
-        AGENTMEMORY_URL: "http://127.0.0.1:3111", AGENTMEMORY_INJECT_CONTEXT: String(inject),
+        AGENTMEMORY_URL: scenario === "blocked" ? "http://memory.invalid" : "http://127.0.0.1:3111",
+        AGENTMEMORY_INJECT_CONTEXT: String(inject), AGENTMEMORY_CAPTURE_SPOOL_DIR: spool,
+        TEST_FETCH: scenario,
       },
-      encoding: "utf8",
+      encoding: "utf8", stdio: "pipe",
       timeout: 5000,
     });
     expect(stdout).toBe("");
-    return { ...JSON.parse(readFileSync(result, "utf8")), project: basename(dir) };
+    const records = existsSync(spool) ? readdirSync(spool, { recursive: true, encoding: "utf8" })
+      .filter(file => file.endsWith(".jsonl"))
+      .flatMap(file => readFileSync(join(spool, file), "utf8").trim().split("\n").map(line => JSON.parse(line))) : [];
+    return { ...JSON.parse(readFileSync(result, "utf8")), project: basename(dir), records };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -46,6 +55,48 @@ function pending(hook: string, input = {}, inject = false) {
 }
 
 describe("installed hooks", () => {
+  const hostCases = [
+    { hook: "session-start", input: {}, route: "session/start", body: { cwd: expect.any(String) } },
+    { hook: "pre-tool-use", input: { tool_name: "Read", tool_input: { file_path: "a.ts" } }, route: "enrich",
+      body: { files: ["a.ts"], toolName: "Read" } },
+    { hook: "prompt-submit", input: { prompt: "question" }, route: "observe",
+      body: { hookType: "prompt_submit", data: { prompt: "question" } } },
+    { hook: "post-tool-use", input: { tool_name: "Read", tool_response: "text" }, route: "observe",
+      body: { hookType: "post_tool_use", data: { tool_name: "Read", tool_output: "text" } } },
+    { hook: "stop", input: { last_assistant_message: "answer" }, route: "observe",
+      body: { hookType: "stop", data: { last_assistant_message: "answer" } } },
+  ];
+
+  describe.each(hostCases)("$hook", ({ hook, input, route, body }) => {
+    it("exits cleanly when offline and queues only replayable observations", () => {
+      const { requests, records, project } = capture(hook, input, true, "offline");
+      const path = "/agentmemory/" + route;
+      expect(requests.map((r: { path: string }) => r.path)).toEqual(
+        hook === "stop" ? [path, "/agentmemory/session/end"] : [path],
+      );
+      const [first] = requests;
+      expect(first).toMatchObject({
+        method: "POST", authenticated: true, redirect: "error", body: { sessionId: "test-session", project, ...body },
+      });
+      expect(first.deadline).toBeGreaterThan(0);
+      expect(first.deadline).toBeLessThanOrEqual(3000);
+      if (route === "observe") {
+        expect(first.body.eventId).toBeTruthy();
+        expect(records).toMatchObject([{ eventId: first.body.eventId, body: first.body }]);
+      } else {
+        expect(records).toEqual([]);
+      }
+    });
+
+    it("ignores malformed stdin without sending or spooling", () => {
+      expect(capture(hook, "{", true)).toMatchObject({ requests: [], records: [] });
+    });
+
+    it("never sends or spools over non-loopback HTTP", () => {
+      expect(capture(hook, input, true, "blocked")).toMatchObject({ requests: [], records: [] });
+    });
+  });
+
   it("does not re-enter summarization from an SDK child", () => {
     expect(capture("stop", { entrypoint: "sdk-ts" }).requests).toEqual([]);
   });

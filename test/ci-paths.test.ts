@@ -54,7 +54,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
   });
 
   it("keeps independent edits out of unrelated jobs", () => {
-    for (const file of ["docs/setup.md", "README.md", "READMEs/README.de-DE.md", "AGENTS.md", "assets/tags/stat-tests.svg"]) {
+    for (const file of ["CONTRIBUTING.md", "assets/diagrams/pipeline.svg", "docs/setup.md", "README.md", "READMEs/README.de-DE.md", "AGENTS.md", "assets/tags/stat-tests.svg"]) {
       expect(selected(file), file).toEqual(["documentation"]);
     }
     expect(selected(".github/FUNDING.yml")).toEqual([]);
@@ -65,7 +65,8 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
   });
 
   it("covers packaged skills, live fixtures and search changes", () => {
-    for (const file of ["plugin/skills/recall/SKILL.md", "test/codex-live-daemon.test.ts", "src/mcp/plugin-bridge.ts"]) {
+    expect(selected("plugin/skills/recall/SKILL.md")).toEqual(["ci", "release-gate", "documentation"]);
+    for (const file of ["test/codex-live-daemon.test.ts", "src/mcp/plugin-bridge.ts"]) {
       expect(selected(file)).toEqual(["ci", "release-gate"]);
     }
     expect(selected("src/functions/search.ts")).toEqual(["ci", "release-gate", "retrieval-benchmarks"]);

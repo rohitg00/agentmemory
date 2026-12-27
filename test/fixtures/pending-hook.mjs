@@ -25,6 +25,7 @@ globalThis.fetch = async (url, init) => {
     body: init.body ? JSON.parse(init.body) : undefined,
     redirect: init.redirect,
   });
+  if (process.env.TEST_FETCH === "offline") throw new TypeError("offline fixture");
   return new Promise(() => {});
 };
 process.on("exit", () => {

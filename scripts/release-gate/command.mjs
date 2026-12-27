@@ -47,6 +47,10 @@ export function assertValidationRejected(result) {
   assert(Number.isInteger(result.code) && result.code > 0, `Expected a nonzero validator exit code, got ${result.code}: ${result.output}`);
 }
 
+/**
+ * @typedef {{status: number | null, stdout?: string, stderr?: string, error?: Error}} QueryResult
+ * @param {(file: string, args: string[], opts: import("node:child_process").SpawnSyncOptionsWithStringEncoding) => QueryResult} [run]
+ */
 export function windowsLeftovers(root, enginePort, run = spawnSync) {
   const ps = run("powershell.exe", [
     "-NoProfile", "-Command",

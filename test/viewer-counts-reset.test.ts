@@ -80,7 +80,9 @@ describe("viewer count invalidation", () => {
     store.set(KV.actions, new Map([["a", { id: "a" }]]));
     let unavailable = true;
     intercept(async (id, { scope }) => {
-      if (scope === KV.actions && (id === "state::list_keys" || unavailable)) throw new Error("unavailable");
+      if (scope !== KV.actions) return;
+      if (id === "state::list_keys") throw new Error("Function state::list_keys not found");
+      if (unavailable) throw new Error("unavailable");
     });
     expect((await getViewerCounts(kv)).actions).toBe(0);
     expect(calls.filter(call => call.scope === KV.actions).map(call => call.id)).toEqual(["state::list_keys", "state::list"]);

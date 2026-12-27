@@ -6,6 +6,7 @@ import { collectRestEndpointsInDirectory } from "./skills/rest-endpoints.js";
 import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools-registry.js";
 import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
 import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
+import { retainExportVersion } from "./docs-sync-versions.js";
 import { renderOpenApi } from "./openapi.js";
 import { carriesReleaseVersion } from "./release/surfaces.mjs";
 
@@ -315,9 +316,7 @@ function syncVersion(files: Map<string, string>, from: string, to: string): void
     if (next !== text) files.set(path, next);
   }
   const versions = files.get("src/version.ts")!;
-  const history = versions.replace(/^  VERSION,$/m, `  "${from}",\n  VERSION,`);
-  if (history === versions) throw new Error("Cannot retain the previous export version in src/version.ts");
-  files.set("src/version.ts", history);
+  files.set("src/version.ts", retainExportVersion(versions, from));
   const changelog = files.get("CHANGELOG.md");
   if (changelog && !changelog.includes(`## [${to}]`)) {
     const date = new Date().toISOString().slice(0, 10);

@@ -174,6 +174,18 @@ describe.each(formats)("recall response in %s format", (format) => {
   });
 });
 
+it("centers short narratives on equivalent terms using original offsets", () => {
+  const item = savedMemory();
+  const decision = "Ｚｅｐｈｙｒ, Ｇａｔｅｗａｙ, Ｔｉｍｅｏｕｔ, Ｒｅｓｅｔ";
+  item.observation.narrative = "ﬃ ".repeat(800) + decision + " appendix".repeat(300);
+  for (const query of ["reset timeout gateway zephyr", "Ｒｅｓｅｔ　Ｚｅｐｈｙｒ"]) {
+    const result = buildRecallResponse([item], "narrative", 160, query);
+    if (result.format !== "narrative") throw new Error("Expected narrative response");
+    expect(result.text).toContain(decision);
+    expect(result.text.length).toBeLessThan(600);
+  }
+});
+
 describe("full recall previews", () => {
   it("retains ownership and trust metadata while omitting oversized origin detail", () => {
     const result = savedMemory();
