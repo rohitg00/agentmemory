@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ownWordsFirst } from "../src/capture/editor-notes.js";
 import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
-import { isTypedPromptOf } from "../src/functions/session-title.js";
+import { isTypedPromptOf, takeFromPrompt } from "../src/functions/session-title.js";
+import { rawFromCompressed } from "../src/functions/replay.js";
 import { normalizeObservationSource, OBSERVATION_SOURCE_MAX_BYTES, rawFromObservationSource, sourcePromptCut } from "../src/functions/observation-source.js";
 import { buildCompressionPrompt } from "../src/prompts/compression.js";
 import { projectTimeline } from "../src/replay/timeline.js";
@@ -83,6 +84,25 @@ describe("a prompt behind a long note of an editor", () => {
     expect(isTypedPromptOf([summarized], request)).toBe(true);
     expect(isTypedPromptOf([summarized], "repair the zeppelin")).toBe(false);
     expect(isTypedPromptOf([summarized], `<browser_instruction>another page</browser_instruction> ${request}`)).toBe(false);
+  });
+
+  it("keeps the request as the replay label without replacing the original event body", () => {
+    const sent = "<ide_selection>" + "ledger ".repeat(3000) + "</ide_selection>\n" + request;
+    const row = buildSyntheticCompression(submitted(sent));
+    const [event] = projectTimeline([rawFromCompressed(row)]).events;
+    expect(event.body).toBe(row.source!.userPrompt);
+    expect(event.body).not.toContain(request);
+    expect(event.label).toBe(request);
+  });
+
+  it("verifies the exact shortened quotation after a note exceeds the source budget", () => {
+    const quote = "<ide_selection>const total = 42; Explain this tag. " + "More context. ".repeat(150);
+    const sent = "<ide_selection>" + "ledger ".repeat(3000) + "</ide_selection>\n" + quote;
+    const row = buildSyntheticCompression(submitted(sent));
+    const saved = takeFromPrompt({}, sent, row.timestamp).firstPrompt!;
+    expect(saved).toBe(quote.slice(0, 199).trimEnd());
+    expect(isTypedPromptOf([row], saved)).toBe(true);
+    expect(isTypedPromptOf([row], saved.slice(0, 150))).toBe(false);
   });
 
   it("redacts imported search text and preserves Unicode boundaries under smaller budgets", () => {

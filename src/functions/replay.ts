@@ -20,12 +20,12 @@ import { parseJsonlText } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
-import { projectTimeline, type Timeline } from "../replay/timeline.js";
+import { projectTimeline, type ReplayObservation, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
-import { rawFromObservationSource } from "./observation-source.js";
+import { rawFromObservationSource, retainedRequest } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -73,9 +73,12 @@ function splitSyntheticNarrative(narrative: string): { input: unknown; output: s
   }
 }
 
-export function rawFromCompressed(obs: CompressedObservation): RawObservation {
+export function rawFromCompressed(obs: CompressedObservation): ReplayObservation {
   const retained = rawFromObservationSource(obs);
-  if (retained) return retained;
+  if (retained) {
+    const promptLabel = retainedRequest(obs.source);
+    return promptLabel ? { ...retained, promptLabel } : retained;
+  }
   const isPrompt = obs.type === "conversation";
   const narrative = obs.narrative || "";
   const split = isPrompt ? null : splitSyntheticNarrative(narrative);
@@ -227,7 +230,7 @@ function isRawShape(o: unknown): o is RawObservation {
 async function loadObservations(
   kv: StateKV,
   sessionId: string,
-): Promise<{ observations: RawObservation[]; sourceRetention: SourceRetention[] }> {
+): Promise<{ observations: ReplayObservation[]; sourceRetention: SourceRetention[] }> {
   const rows = await kv.list<RawObservation | CompressedObservation>(
     KV.observations(sessionId),
   );

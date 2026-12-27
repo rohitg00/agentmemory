@@ -6,6 +6,7 @@ import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, ObservationSource, Origin, Session, SessionSummary } from "../types.js";
 import type { StoredObservation } from "./compression-state.js";
+import { retainedRequest } from "./observation-source.js";
 import { stripImportData } from "./privacy.js";
 
 const MAX_TITLE = 80;
@@ -392,7 +393,10 @@ export function isTypedPromptOf(observations: StoredObservation[], text: string)
   // Older crystals included the editor note. A shared preview cannot vouch for the note itself.
   const matches = (prompt: string) => {
     const preview = promptPreview(prompt);
-    if (preview === text || excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text) return true;
+    // Replay reads the saved excerpt again, trimming a space at the cut.
+    // Match that exact result, never an arbitrary shorter prefix.
+    if (preview === text || (preview.length === MAX_PREVIEW && preview.trimEnd() === text) ||
+        excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text) return true;
     return matchesShorterExcerpt(preview, text);
   };
   return observations.some((observation) => {
@@ -403,14 +407,14 @@ export function isTypedPromptOf(observations: StoredObservation[], text: string)
     if ("hookType" in observation || (observation.source && !observation.source.truncated)) return false;
     // A synthetic copy may have moved the notes behind the request before cutting it to fit.
     // The original source can stop inside the note, even when the copy still has the words.
-    const searchPrompt = observation.source?.searchPrompt;
-    if (!searchPrompt && isRewritten(observation)) return false;
-    const copy = searchPrompt || observation.narrative;
-    if (searchPrompt && text.length === MAX_PREVIEW && promptPreview(copy) === text) return true;
+    const request = retainedRequest(observation.source);
+    if (request) return matches(request);
+    if (isRewritten(observation)) return false;
+    const copy = observation.narrative;
     const split = copy.search(/\n<(?:ide_[a-z_]+|browser_instruction)>/);
     if (split <= 0) return false;
     const notes = copy.slice(split + 1);
-    if (withoutEditorNotes(notes, { truncated: Boolean(searchPrompt) || notes.endsWith("…") }).trim()) return false;
+    if (withoutEditorNotes(notes, { truncated: notes.endsWith("…") }).trim()) return false;
     const own = copy.slice(0, split);
     return matches(own) || matches(`${notes}\n${own}`);
   });
@@ -420,7 +424,9 @@ function fromPrompts(observations: StoredObservation[]): Titled {
   const found: Titled = {};
   for (const observation of observations) {
     const prompt = isUntyped(observation) ? undefined : storedPrompt(observation);
-    if (prompt) Object.assign(found, takeFromPrompt(found, prompt, observation.timestamp));
+    if (!prompt) continue;
+    const request = "hookType" in observation ? undefined : retainedRequest(observation.source);
+    Object.assign(found, takeFromPrompt(found, request ?? prompt, observation.timestamp));
   }
   return found;
 }

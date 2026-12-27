@@ -1,4 +1,4 @@
-import { ownWordsFirst } from "../capture/editor-notes.js";
+import { ownWordsFirst, withoutEditorNotes } from "../capture/editor-notes.js";
 import type { CompressedObservation, HookType, ObservationSource, RawObservation } from "../types.js";
 import { stripPrivateData } from "./privacy.js";
 
@@ -9,8 +9,16 @@ function searchPrefix(text: string): string {
   return text.slice(0, USER_PROMPT_TERM_CAP).replace(/[\uD800-\uDBFF]$/, "");
 }
 
+// Keep the request separate from the original prefix. A title or a replay
+// label must never have to guess where a clipped note was appended to it.
+export function retainedRequest(source: ObservationSource | undefined): string | undefined {
+  return source?.truncated && source.userPrompt && source.searchPrompt ? source.searchPrompt : undefined;
+}
+
 export function promptForSearch(source: ObservationSource): string {
-  return searchPrefix((source.truncated && source.searchPrompt) || ownWordsFirst(source.userPrompt ?? ""));
+  const request = retainedRequest(source);
+  const original = source.userPrompt ?? "";
+  return searchPrefix(request ? request + "\n" + original : ownWordsFirst(original));
 }
 
 function sanitize(value: unknown): unknown {
@@ -41,14 +49,14 @@ function prefixWithinBytes(text: string, budget: number): string {
 }
 
 function reserveSearchPrompt(bounded: ObservationSource, prompt: string, previous: string | undefined, maxBytes: number): void {
-  const reordered = previous ?? ownWordsFirst(prompt);
-  if (!previous && reordered === prompt) return;
+  const words = previous ?? withoutEditorNotes(prompt);
+  if ((!previous && words === prompt) || !words.trim()) return;
 
   // Replay needs the original prefix. Under a tight session budget leave it at least half the space.
   const available = maxBytes - bytes({ ...bounded, userPrompt: "", searchPrompt: "" });
   const budget = available - Math.min(USER_PROMPT_TERM_CAP, Math.ceil(available / 2));
   if (available < 8) return;
-  const prefix = prefixWithinBytes(searchPrefix(reordered), budget + 2);
+  const prefix = prefixWithinBytes(searchPrefix(words.trimStart()), budget + 2);
   if (prefix) bounded.searchPrompt = prefix;
 }
 

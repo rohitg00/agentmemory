@@ -24,8 +24,9 @@ const DECLARATION = /(?:^|[;{}])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?fun
 // A binding or a parameter list can introduce a type, e.g. "field: keyof
 // Config" or "(value): value is Field". Neither colon is a prose label.
 const BINDING = /\b(?:const|let|var)\s+[$\p{ID_Continue}]+(?:\s*!)?/u;
-const TYPED_BINDING = new RegExp(BINDING.source + /\s*$|[)\]}]\s*$/.source, "u");
+const TYPED_BINDING = new RegExp(BINDING.source + /\s*$/.source, "u");
 const SELECTED_BINDING = new RegExp(/^\s*(?:export\s+)?/.source + BINDING.source + /\s*[:=]/.source, "u");
+const PARAMETER_START = /(?:\bfunction\s*[$\p{ID_Continue}]*|=(?:\s*async)?)\s*$/u;
 // Declaration heads can also put words next to each other.
 const DECLARATION_WORD = /^(?:const|let|var|function|class|async|export|import|default|extends|implements|type|interface|enum|declare|as|satisfies|of)$/;
 const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}.]+/u;
@@ -39,6 +40,7 @@ function selectionProse(body: string): string {
   let prose = "";
   let expressionStart = true;
   let operand = false;
+  let parameters = false;
   let previous = "";
   let words = 0;
   // Closing a control condition or a statement block permits a new
@@ -47,7 +49,7 @@ function selectionProse(body: string): string {
   while (body) {
     // Outside code groups, two ordinary words in sequence introduce an
     // explanation. Its globs and quoted questions aren't comments or strings.
-    if (words >= 2 && !statements.length && /^[\s./*'"\x60]/.test(body) && !/^\s*[={]/.test(body)) break;
+    if (words >= 2 && !statements.length && /^[\s./*'"\x60]/.test(body)) break;
     const comment = COMMENT.exec(body)?.[0];
     // In prose an apostrophe can end a word or join two parts of one.
     // After an operator, even return'with no space' starts a string.
@@ -56,23 +58,30 @@ function selectionProse(body: string): string {
       STRING_LITERAL.exec(body)?.[0] ?? LINK.exec(body)?.[0] ?? (expressionStart ? REGEXP_LITERAL.exec(body)?.[0] : undefined);
     const token: string = comment ?? literal ?? TOKEN.exec(body)![0];
     body = body.slice(token.length);
-    if (token === "(") statements.push(CONTROL.test(previous) || DECLARATION.test(prose));
+    if (token === "(") {
+      if (!statements.length) parameters = PARAMETER_START.test(prose);
+      statements.push(CONTROL.test(previous) || DECLARATION.test(prose));
+    }
     if (token === "{") statements.push(previous === ")" ? expressionStart : BLOCK.test(previous));
     // Outside a group, a prose label must not start a conditional. Inside
     // a group keep object properties and case labels as code boundaries.
-    const label = token === ":" && !statements.length && !TYPED_BINDING.test(prose) && !/\?[^;{}]*$/.test(prose);
+    const label = token === ":" && !statements.length && !TYPED_BINDING.test(prose) &&
+      !(previous === ")" && parameters) && !/\?[^;{}]*$/.test(prose);
     prose += comment || label ? " " : literal ? "x" : token;
     if (comment || !token.trim()) continue;
     const word: string = previous === "." ? "" : token;
     // The value in "= index in'...'" is an operand, even if the closing
     // quote was cut off. Only a prose word can introduce "The return's".
     const possessive: boolean = words === 1 && /^['’]s?(?=\s|$)/u.test(body);
-    const keyword = DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
+    // Narrow the special handling to type operators. "Display as dialog
+    // title" and "Why use { ... }" can both introduce a quoted question.
+    const typeOperator = (/^(?:as|satisfies|:)$/.test(previous) && /^(?:keyof|readonly|unique|infer)$/.test(word)) ||
+      (word === "is" && /\)\s*:\s*[$\p{ID_Continue}]+\s+is$/u.test(prose));
+    const keyword = typeOperator || DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
     words = !operand && /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
     expressionStart = token === ")" || token === "}" ? statements.pop() === true :
       PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
-    // A type can also follow "as" or "satisfies" without a colon.
-    operand = (expressionStart && !label && !BLOCK.test(word) && word !== "}") || word === "as" || word === "satisfies";
+    operand = expressionStart && !label && !BLOCK.test(word) && word !== "}";
     previous = word;
   }
   // Only mask a conditional at an expression boundary with both branches

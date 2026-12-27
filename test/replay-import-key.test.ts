@@ -283,6 +283,23 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     expect(await load(answer)).toBe("The totals are fine.");
   });
 
+  it("keeps the first request when a sidechain follows a preview cut at a space", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const path = join(tmpRoot, "boundary.jsonl");
+    const typed = "Fix cart. ".repeat(21);
+    for (const side of [false, true]) {
+      writeFileSync(path, JSON.stringify({
+        type: "user", uuid: side ? "side" : "main", sessionId: "sess-boundary", isSidechain: side,
+        timestamp: "2026-04-17T10:00:00.000Z", cwd: tmpRoot,
+        message: { role: "user", content: side ? "Review the patch" : "<browser_instruction>Browser tools</browser_instruction>\n" + typed },
+      }));
+      expect(await sdk.trigger("mem::replay::import-jsonl", { path })).toMatchObject({ success: true });
+      expect((await kv.list<Crystal>(KV.crystals))[0].narrative).toBe(typed.slice(0, 200).trimEnd());
+    }
+  });
+
   it("keeps a legacy literal question behind a note when importing a sidechain", async () => {
     const kv = mockKV();
     const sdk = mockSdk(kv);

@@ -1,4 +1,5 @@
 import { ownWordsFirst } from "../src/capture/editor-notes.js";
+import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
@@ -271,6 +272,14 @@ describe("a title from a prompt", () => {
       'const status = getStatus(); Question: Why show "Are you sure?"',
       'const field: keyof Config = "port"; Вопрос: Почему здесь "Вы уверены?"',
       'const field: keyof Settings = "theme"; Why show "Are you sure?"',
+      'const status = getStatus(); Question (UI): Why show "Are you sure?"',
+      'const status = (getStatus()) Question (UI): Why show "Are you sure?"',
+      'const status = getStatus(); Question [UI]: Why is "Are you sure?"',
+      'const value = load(); Why use { message: "Are you sure?" }?',
+      'const opts = load(); Why does { message: "Are you sure?" } fail?',
+      'const value = load(); Why use = "Are you sure?"',
+      'const title = read(); Display as dialog title "Are you sure?"',
+      'const title = read(); Which satisfies this requirement "Are you sure?"',
       "const value = load(); Question: The return's type is wrong. Can you fix it?",
       "const files = list(); Problem: Why does src/* skip files?",
       "const dialog = create(); Explain why the dialog says 'Are you sure?'",
@@ -908,6 +917,19 @@ describe("a session after one of its observations is forgotten", () => {
   });
   const rewritten = (over: Partial<CompressedObservation> = {}) => observation({
     id: at(0), timestamp: at(0), type: "task", title: "Ask for a call", narrative: "Somebody wants a call.", facts: ["A call is needed"], ...over,
+  });
+
+  it("recovers the next request behind a clipped note when forgetting the first", async () => {
+    const request = "Fix the checkout total";
+    const sent = "<ide_selection>" + "ledger ".repeat(3000) + "</ide_selection>\n" + request;
+    const next = buildSyntheticCompression(raw("prompt_submit", { prompt: sent }, at(2)));
+    expect(next.source?.userPrompt).not.toContain(request);
+    const first = "Check the latest invoices";
+    const kv = await store({ s1: [prompt(first, at(0)), next] }, {
+      title: first, titleAt: at(0), firstPrompt: first, firstPromptAt: at(0),
+    });
+    await forget(kv, at(0));
+    expect(await read(kv)).toMatchObject({ title: request, firstPrompt: request, firstPromptAt: at(2) });
   });
 
   it("goes by the time of a prompt whose text was not stored", async () => {
