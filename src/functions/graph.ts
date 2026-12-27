@@ -442,11 +442,13 @@ function ambiguousConceptKeys(observations: CompressedObservation[]) {
   return ambiguous;
 }
 
-export function extractGraphHeuristics(
+type HeuristicRow = { id: string; fileNodes: (GraphNode | null)[]; conceptNodes: (GraphNode | null)[] };
+
+function collectHeuristicNodes(
   observations: CompressedObservation[],
   ambiguous = new Set<string>(),
   deferConceptFolding = false,
-): { nodes: GraphNode[]; edges: GraphEdge[]; ambiguous: Set<string>; spellings: ConceptSpellings } {
+) {
   const spellings: ConceptSpellings = new Map();
   visitConceptSpellings(observations, (key, name, owner, id) => {
     const previous = spellings.get(name);
@@ -460,8 +462,6 @@ export function extractGraphHeuristics(
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
-  const edges: GraphEdge[] = [];
-  const edgeByPair = new Map<string, GraphEdge>();
 
   const nodeFor = (
     type: GraphNode["type"],
@@ -491,36 +491,8 @@ export function extractGraphHeuristics(
     return node;
   };
 
-  for (const obs of observations) {
-    let budget = MAX_HEURISTIC_EDGES_PER_OBS;
-    const link = (a: GraphNode | null, b: GraphNode | null): void => {
-      if (!a || !b || a.id === b.id) return;
-      const pair = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-      const existing = edgeByPair.get(pair);
-      if (existing) {
-        if (!existing.sourceObservationIds.includes(obs.id)) {
-          existing.sourceObservationIds.push(obs.id);
-        }
-        return;
-      }
-      if (budget <= 0) return;
-      budget -= 1;
-      const edge: GraphEdge = {
-        id: generateId("ge"),
-        type: "related_to",
-        sourceNodeId: a.id,
-        targetNodeId: b.id,
-        weight: HEURISTIC_EDGE_WEIGHT,
-        sourceObservationIds: [obs.id],
-        createdAt: now,
-      };
-      edgeByPair.set(pair, edge);
-      edges.push(edge);
-    };
-
-    const fileNodes = (obs.files ?? []).map((f) =>
-      nodeFor("file", f, obs.id),
-    );
+  const rows = observations.map(obs => {
+    const fileNodes = (obs.files ?? []).map(f => nodeFor("file", f, obs.id));
     const primary = new Map<string, GraphNode | null>();
     const conceptNodes = (obs.concepts ?? []).map((concept) => {
       const name = concept.trim();
@@ -528,9 +500,61 @@ export function extractGraphHeuristics(
       if (!primary.has(key)) primary.set(key, nodeFor("concept", name, obs.id));
       return primary.get(key)!;
     });
+    return { id: obs.id, fileNodes, conceptNodes };
+  });
+  return { nodes, rows, ambiguous, spellings };
+}
 
-    for (const concept of conceptNodes) {
-      for (const file of fileNodes) link(concept, file);
+function heuristicEdges(rows: HeuristicRow[], idRemap?: ReadonlyMap<string, string>) {
+  const now = new Date().toISOString();
+  const edgeByPair = new Map<string, GraphEdge>();
+  // Keep a batch-local ID for each owner so heuristic and model edges follow the same remapping path.
+  const representatives = new Map<string, string>();
+  const representative = (node: GraphNode | null) => {
+    if (!node || !idRemap?.size) return node?.id;
+    const owner = idRemap.get(node.id) ?? node.id;
+    if (!representatives.has(owner)) representatives.set(owner, node.id);
+    return representatives.get(owner);
+  };
+  for (const obs of rows) {
+    const fileNodes = obs.fileNodes.map(representative);
+    const conceptNodes = obs.conceptNodes.map(representative);
+    let budget = MAX_HEURISTIC_EDGES_PER_OBS;
+    const cite = (edge: GraphEdge) => {
+      if (!edge.sourceObservationIds.includes(obs.id)) edge.sourceObservationIds.push(obs.id);
+    };
+    const link = (a: string | undefined, b: string | undefined): void => {
+      if (!a || !b || a === b) return;
+      const pair = a < b ? `${a}|${b}` : `${b}|${a}`;
+      const existing = edgeByPair.get(pair);
+      if (existing) return cite(existing);
+      if (budget <= 0) return;
+      budget -= 1;
+      const edge: GraphEdge = {
+        id: generateId("ge"),
+        type: "related_to",
+        sourceNodeId: a,
+        targetNodeId: b,
+        weight: HEURISTIC_EDGE_WEIGHT,
+        sourceObservationIds: [obs.id],
+        createdAt: now,
+      };
+      edgeByPair.set(pair, edge);
+    };
+
+    const concepts = new Set(conceptNodes);
+    const files = new Set(fileNodes);
+    pairs: for (const concept of concepts) {
+      for (const file of files) {
+        link(concept, file);
+        if (!budget) break pairs;
+      }
+    }
+    // Once full, only earlier links can gain citations. Check those instead of the remaining product.
+    if (!budget) {
+      for (const edge of edgeByPair.values()) {
+        if (concepts.has(edge.sourceNodeId) && files.has(edge.targetNodeId)) cite(edge);
+      }
     }
     for (let i = 0; i + 1 < conceptNodes.length; i++) {
       link(conceptNodes[i], conceptNodes[i + 1]);
@@ -540,7 +564,16 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges, ambiguous, spellings };
+  return [...edgeByPair.values()];
+}
+
+export function extractGraphHeuristics(
+  observations: CompressedObservation[],
+  ambiguous = new Set<string>(),
+  deferConceptFolding = false,
+) {
+  const { rows, ...result } = collectHeuristicNodes(observations, ambiguous, deferConceptFolding);
+  return { ...result, edges: heuristicEdges(rows) };
 }
 
 // Model records cite the full batch. In a group with conflicting aliases,
@@ -587,8 +620,8 @@ export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
-  options?: { exactConceptKeys?: ReadonlySet<string> },
-): Promise<{ newNodeCount: number; newEdgeCount: number }> {
+  options?: { exactConceptKeys?: ReadonlySet<string>; heuristicRows?: HeuristicRow[] },
+): Promise<{ newNodeCount: number; newEdgeCount: number; heuristicCount?: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
@@ -665,6 +698,10 @@ export async function persistGraphDelta(
       }
     }
 
+    // Only the persisted IDs distinguish duplicate mentions from separate imported owners.
+    if (options?.heuristicRows) {
+      edges.unshift(...heuristicEdges(options.heuristicRows, idRemap).map(edge => scrubRecord(edge)));
+    }
     for (const rawEdge of edges) {
       const edge: GraphEdge = {
         ...rawEdge,
@@ -739,7 +776,7 @@ export async function persistGraphDelta(
       await kv.set(KV.graphSnapshot, SNAPSHOT_KEY, snap);
     }
 
-    return { newNodeCount, newEdgeCount };
+    return { newNodeCount, newEdgeCount, ...(options?.heuristicRows && { heuristicCount: edges.length - rawEdges.length }) };
   });
 }
 
@@ -964,10 +1001,13 @@ export function registerGraphFunction(
     let spellings: ConceptSpellings = new Map();
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
+    let heuristicRows: HeuristicRow[] | undefined;
     try {
-      ({ nodes, edges, ambiguous, spellings } = observations.length > 1 || sessionAmbiguity?.size
-        ? extractGraphHeuristics(observations, sessionAmbiguity, true)
-        : extractGraphHeuristics(observations));
+      if (observations.length > 1 || sessionAmbiguity?.size) {
+        ({ nodes, rows: heuristicRows, ambiguous, spellings } = collectHeuristicNodes(observations, sessionAmbiguity, true));
+      } else {
+        ({ nodes, edges, ambiguous, spellings } = extractGraphHeuristics(observations));
+      }
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -992,7 +1032,10 @@ export function registerGraphFunction(
 
     const counts = { nodes: nodes.length, edges: edges.length };
     if (counts.nodes === 0 && counts.edges === 0) return { ...counts, newNodes: 0, newEdges: 0, outcome, llmError };
-    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges, { exactConceptKeys: ambiguous });
+    const { newNodeCount, newEdgeCount, heuristicCount = 0 } = await persistGraphDelta(kv, nodes, edges, {
+      exactConceptKeys: ambiguous, heuristicRows,
+    });
+    counts.edges += heuristicCount;
     await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
       nodesExtracted: counts.nodes,
       edgesExtracted: counts.edges,

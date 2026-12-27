@@ -561,6 +561,61 @@ describe("Graph delta hygiene (#2092)", () => {
       expect(edges.find(e => e.type === "uses")).toMatchObject({ targetNodeId: "owner-b", sourceObservationIds: ["b"] });
     });
 
+    it.each([
+      ["folded", false], ["folded", true], ["late", false], ["legacy", false], ["legacy", true],
+      ["imported", false], ["imported", true], ["overwritten", false], ["ambiguous", false],
+    ] as const)("charges the 12-link budget only for new owner pairs (%s, reverse %s)", async (mode, reverse) => {
+      const { kv, calls } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      registerGraphFunction(sdk as never, kv, { name: "noop", compress: vi.fn(), summarize: vi.fn() });
+      const files = ["a.ts", "b.ts", "c.ts", "d.ts"];
+      const rows = [
+        { ...baseObs, id: "a", files, concepts: mode === "ambiguous" ? ["RAG", "rag"] : ["RAG"] },
+        { ...baseObs, id: "b", files, concepts: ["rag", "indexing", "retrieval", "reranking"] },
+      ];
+      const owners = rows.map(row => ({ ...library("owner-" + row.id, row.concepts[0]), type: "concept" as const }));
+      if (mode === "late") rows[1].concepts = ["indexing", "retrieval", "reranking", "rag"];
+      if (mode === "legacy") {
+        await kv.set(KV.graphNodes, owners[0].id, owners[0]);
+        await kv.set(KV.graphNameIndex, "concept|RAG", owners[0].id);
+      } else if (mode === "imported" || mode === "overwritten") {
+        await persistGraphRecords(kv, owners, []);
+        if (mode === "overwritten") await kv.set(KV.graphNameIndex, "concept|rag", owners[0].id);
+      }
+      if (reverse) rows.reverse();
+      calls.length = 0;
+      const result = await sdk.trigger("mem::graph-extract", { observations: rows });
+      expect(result).toMatchObject({ success: true, batches: 1 });
+      expect(calls.some(c => c.id === "state::list" || c.id === "state::list_keys")).toBe(false);
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      const edges = await kv.list<GraphEdge>(KV.graphEdges);
+      const folded = mode === "folded" || mode === "legacy" || mode === "late";
+      const rag = nodes.filter(node => node.name.toLowerCase() === "rag");
+      expect(rag).toHaveLength(folded ? 1 : 2);
+      expect(edges).toHaveLength(folded && reverse ? 15 : 19);
+      expect(result.edgesAdded).toBe(edges.length);
+      const targets = files.map(file => nodes.find(node => node.name === file)!.id).sort();
+      const adjacent = edges.filter(edge => targets.includes(edge.sourceNodeId));
+      expect(adjacent).toHaveLength(3);
+      for (const edge of adjacent) expect(edge.sourceObservationIds).toEqual(reverse ? ["a"] : ["a", "b"]);
+      const check = (node: GraphNode, sources: string[]) => {
+        const links = edges.filter(edge => edge.sourceNodeId === node.id);
+        expect(links.map(edge => edge.targetNodeId).sort()).toEqual(targets);
+        for (const edge of links) expect(edge.sourceObservationIds).toEqual(sources);
+      };
+      for (const owner of rag) {
+        if (mode === "imported" || mode === "overwritten" || mode === "legacy") {
+          expect(owner.id).toBe(owner.name === "RAG" ? "owner-a" : "owner-b");
+        }
+        check(owner, folded ? rows.map(row => row.id) : [owner.name === "RAG" ? "a" : "b"]);
+      }
+      for (const name of ["indexing", "retrieval"]) check(nodes.find(node => node.name === name)!, ["b"]);
+      const last = nodes.find(node => node.name === "reranking")!;
+      if (folded && !reverse) check(last, ["b"]);
+      else expect(edges.some(edge => edge.sourceNodeId === last.id)).toBe(false);
+    });
+
     it("folds alternate spellings unless the same literal spelling belongs to different owners", () => {
       const { nodes } = extractGraphHeuristics([
         { ...baseObs, id: "a", concepts: ["PostgreSQL", "POSTGRESQL"] },
