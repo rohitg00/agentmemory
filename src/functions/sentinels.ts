@@ -17,12 +17,57 @@ const VALID_TYPES: Sentinel["type"][] = [
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
-function setLongTimeout(callback: () => void, delayMs: number): void {
-  if (delayMs <= MAX_TIMER_DELAY_MS) {
-    setTimeout(callback, delayMs);
+function setLongTimeout(callback: () => void, deadline: number): void {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    callback();
     return;
   }
-  setTimeout(() => setLongTimeout(callback, delayMs - MAX_TIMER_DELAY_MS), MAX_TIMER_DELAY_MS);
+  setTimeout(() => setLongTimeout(callback, deadline), Math.min(remaining, MAX_TIMER_DELAY_MS)).unref();
+}
+
+function timerDeadline(sentinel: Sentinel): number {
+  const duration = sentinel.config?.durationMs;
+  const due = typeof duration === "number" && duration > 0 && Number.isFinite(duration)
+    ? Date.parse(sentinel.createdAt) + Math.ceil(duration)
+    : Infinity;
+  return sentinel.expiresAt ? Math.min(due, Date.parse(sentinel.expiresAt)) : due;
+}
+
+// Caller holds the sentinel lock. Expiration wins ties with a timer firing.
+async function expireIfDue(kv: StateKV, sentinel: Sentinel, now: number): Promise<boolean> {
+  if (sentinel.status !== "watching" || !sentinel.expiresAt) return false;
+  const deadline = Date.parse(sentinel.expiresAt);
+  if (!Number.isFinite(deadline) || deadline > now) return false;
+  sentinel.status = "expired";
+  sentinel.triggeredAt = new Date(now).toISOString();
+  await kv.set(KV.sentinels, sentinel.id, sentinel);
+  await recordAudit(kv, "sentinel_trigger", "mem::sentinel-expire", [sentinel.id], {
+    action: "sentinel.expire",
+    status: "expired",
+  });
+  return true;
+}
+
+async function checkTimer(kv: StateKV, id: string): Promise<boolean> {
+  return withKeyedLock(`mem:sentinel:${id}`, async () => {
+    const fresh = await kv.get<Sentinel>(KV.sentinels, id);
+    if (!fresh || fresh.type !== "timer" || fresh.status !== "watching") return false;
+    const now = Date.now();
+    const deadline = timerDeadline(fresh);
+    if (!Number.isFinite(deadline) || deadline > now || await expireIfDue(kv, fresh, now)) return false;
+    const { durationMs } = fresh.config;
+    fresh.status = "triggered";
+    fresh.triggeredAt = new Date(now).toISOString();
+    fresh.result = { reason: "timer_elapsed", durationMs };
+    await saveTriggeredSentinel(kv, fresh, "mem::sentinel-create", {
+      action: "sentinel.timer_trigger",
+      reason: "timer_elapsed",
+      durationMs,
+    });
+    await unblockLinkedActions(kv, fresh);
+    return true;
+  });
 }
 
 export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
@@ -110,6 +155,17 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const now = new Date();
+      let expiresAt: string | undefined;
+      if (data.expiresInMs !== undefined && data.expiresInMs !== 0) {
+        if (!Number.isFinite(data.expiresInMs) || data.expiresInMs < 0) {
+          return { success: false, error: "expiresInMs must be a non-negative number" };
+        }
+        const date = new Date(now.getTime() + Math.ceil(data.expiresInMs));
+        if (!Number.isFinite(date.getTime())) {
+          return { success: false, error: "expiresInMs exceeds the supported date range" };
+        }
+        expiresAt = date.toISOString();
+      }
       const sentinel: Sentinel = {
         id: generateId("snl"),
         name: data.name.trim(),
@@ -118,9 +174,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
         config: data.config || {},
         createdAt: now.toISOString(),
         linkedActionIds: data.linkedActionIds || [],
-        expiresAt: data.expiresInMs
-          ? new Date(now.getTime() + data.expiresInMs).toISOString()
-          : undefined,
+        expiresAt,
       };
 
       await kv.set(KV.sentinels, sentinel.id, sentinel);
@@ -151,26 +205,10 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (data.type === "timer") {
-        const durationMs = (data.config as { durationMs: number }).durationMs;
-        setLongTimeout(async () => {
-          try {
-            await withKeyedLock(`mem:sentinel:${sentinel.id}`, async () => {
-              const fresh = await kv.get<Sentinel>(KV.sentinels, sentinel.id);
-              if (!fresh || fresh.status !== "watching") return;
-              fresh.status = "triggered";
-              fresh.triggeredAt = new Date().toISOString();
-              fresh.result = { reason: "timer_elapsed", durationMs };
-              await saveTriggeredSentinel(kv, fresh, "mem::sentinel-create", {
-                action: "sentinel.timer_trigger",
-                reason: "timer_elapsed",
-                durationMs,
-              });
-              await unblockLinkedActions(kv, fresh);
-            });
-          } catch (err) {
-            console.error("sentinel timer callback failed", sentinel.id, err);
-          }
-        }, durationMs);
+        const { id } = sentinel;
+        setLongTimeout(() => {
+          checkTimer(kv, id).catch((err) => console.error("sentinel timer callback failed", id, err));
+        }, timerDeadline(sentinel));
       }
 
       return { success: true, sentinel };
@@ -198,6 +236,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
             const unblockedCount = await unblockLinkedActions(kv, sentinel);
             return { success: true, sentinel, unblockedCount };
           }
+          await expireIfDue(kv, sentinel, Date.now());
           if (sentinel.status !== "watching") {
             return {
               success: false,
@@ -243,6 +282,12 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       for (const sentinel of active) {
+        // Process timers that lost their in-memory callback across a restart.
+        if (sentinel.type === "timer") {
+          if (timerDeadline(sentinel) <= Date.now() && await checkTimer(kv, sentinel.id)) triggered.push(sentinel.id);
+          continue;
+        }
+
         if (sentinel.type === "threshold") {
           const cfg = sentinel.config as {
             metric: string;
@@ -269,7 +314,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   KV.sentinels,
                   sentinel.id,
                 );
-                if (!fresh || fresh.status !== "watching") return;
+                if (!fresh || fresh.status !== "watching" || await expireIfDue(kv, fresh, Date.now())) return;
                 fresh.status = "triggered";
                 fresh.triggeredAt = new Date().toISOString();
                 fresh.result = {
@@ -284,9 +329,9 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   result: fresh.result,
                 });
                 await unblockLinkedActions(kv, fresh);
+                triggered.push(fresh.id);
               },
             );
-            triggered.push(sentinel.id);
           }
         }
 
@@ -321,7 +366,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   KV.sentinels,
                   sentinel.id,
                 );
-                if (!fresh || fresh.status !== "watching") return;
+                if (!fresh || fresh.status !== "watching" || await expireIfDue(kv, fresh, Date.now())) return;
                 fresh.status = "triggered";
                 fresh.triggeredAt = new Date().toISOString();
                 fresh.result = {
@@ -335,9 +380,9 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                   result: fresh.result,
                 });
                 await unblockLinkedActions(kv, fresh);
+                triggered.push(fresh.id);
               },
             );
-            triggered.push(sentinel.id);
           }
         }
       }
@@ -421,15 +466,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                 KV.sentinels,
                 sentinel.id,
               );
-              if (!fresh || fresh.status !== "watching") return false;
-              fresh.status = "expired";
-              fresh.triggeredAt = new Date().toISOString();
-              await kv.set(KV.sentinels, fresh.id, fresh);
-              await recordAudit(kv, "sentinel_trigger", "mem::sentinel-expire", [fresh.id], {
-                action: "sentinel.expire",
-                status: "expired",
-              });
-              return true;
+              return fresh ? expireIfDue(kv, fresh, now) : false;
             },
           );
           if (didExpire) expired++;
