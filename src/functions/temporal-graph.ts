@@ -21,7 +21,7 @@ import {
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
-import { answerText } from "../prompts/xml.js";
+import { answerBlocks, withoutReasoning } from "../prompts/xml.js";
 
 const TEMPORAL_EXTRACTION_SYSTEM = `You are a temporal knowledge extraction engine. Given observations, extract entities AND their temporal relationships with full context metadata.
 
@@ -61,12 +61,18 @@ function parseTemporalGraphXml(
   response: string,
   observationIds: string[],
 ): { nodes: GraphNode[]; edges: GraphEdge[]; rejected: RejectedEntityCounts } {
-  const xml = answerText(response, "temporal_graph");
+  const rejected: RejectedEntityCounts = {};
+  const now = new Date().toISOString();
+  const blocks = answerBlocks(response, "temporal_graph");
+  const contents = blocks.length ? blocks.map(block => block.content) : [withoutReasoning(response)];
+  const graphs = contents.map(xml => parseTemporalBlock(xml, observationIds, rejected, now));
+  return { nodes: graphs.flatMap(g => g.nodes), edges: graphs.flatMap(g => g.edges), rejected };
+}
+
+function parseTemporalBlock(xml: string, observationIds: string[], rejected: RejectedEntityCounts, now: string) {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
-  const rejected: RejectedEntityCounts = {};
   const rejectedNames = new Set<string>();
-  const now = new Date().toISOString();
 
   const entityRegex =
     /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^<>]*?(?:\/>|>([\s\S]*?)<\/entity>)/g;
@@ -107,8 +113,7 @@ function parseTemporalGraphXml(
     });
   }
 
-  // Resolve against the entire response. Repeated declarations of one owner
-  // reconcile to the same stored node, but distinct owners are ambiguous.
+  // A name in a different graph must never override a local alias.
   const names = new Map<string, GraphNode | null>();
   const aliases = new Map<string, GraphNode | null>();
   function register(owners: typeof names, key: string, node: GraphNode) {
@@ -178,7 +183,7 @@ function parseTemporalGraphXml(
     }
   }
 
-  return { nodes, edges, rejected };
+  return { nodes, edges };
 }
 
 export function registerTemporalGraphFunctions(

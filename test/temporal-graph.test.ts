@@ -296,6 +296,36 @@ describe("TemporalGraph", () => {
     }
   });
 
+  it("resolves names and aliases inside each numbered temporal graph", async () => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const response = `[1]
+<temporal_graph>
+  <entity type="file" name="guide.md"><alias>Guide</alias></entity>
+  <entity type="concept" name="Installation"/>
+  <relationship type="uses" source="Installation" target="Guide" weight="1"></relationship>
+  <relationship type="uses" source="Installation" target="Other" weight="1"></relationship>
+</temporal_graph>
+[2]
+<temporal_graph>
+  <entity type="concept" name="Guide"/>
+  <entity type="concept" name="Other"/>
+  <relationship type="uses" source="Other" target="Guide" weight="1"></relationship>
+</temporal_graph>`;
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    registerTemporalGraphFunctions(sdk as never, kv as never, {
+      name: "test", compress: vi.fn().mockResolvedValue(response), summarize: vi.fn(),
+    });
+    const observations = ["Installation uses guide.md", "Other uses Guide"].map((title, index) => ({
+      id: `obs_${index}`, title, narrative: title, files: [], concepts: [], type: "note", timestamp: "2024-01-01T00:00:00Z",
+    }));
+    expect(await sdk.trigger("mem::temporal-graph-extract", { observations })).toMatchObject({ success: true, edgesAdded: 2 });
+    const names = new Map((await kv.list<GraphNode>(KV.graphNodes)).map(node => [node.id, node.name]));
+    const links = (await kv.list<GraphEdge>(KV.graphEdges)).map(edge => [names.get(edge.sourceNodeId), names.get(edge.targetNodeId)]);
+    expect(links).toHaveLength(2);
+    expect(links).toEqual(expect.arrayContaining([["Installation", "guide.md"], ["Other", "Guide"]]));
+  });
+
   it("appends new edge version instead of overwriting", async () => {
     const { registerTemporalGraphFunctions } = await import(
       "../src/functions/temporal-graph.js"
