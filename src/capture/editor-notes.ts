@@ -21,6 +21,11 @@ const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
 const CONTROL = /^(?:if|while|for|with|switch|catch)$/;
 const BLOCK = /^(?:else|do|try|finally|catch|;)$/;
 const DECLARATION = /(?:^|[;{}])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*[$\p{ID_Continue}]*\s*$/u;
+// A binding or a parameter list can introduce a type, e.g. "field: keyof
+// Config" or "(value): value is Field". Neither colon is a prose label.
+const BINDING = /\b(?:const|let|var)\s+[$\p{ID_Continue}]+(?:\s*!)?/u;
+const TYPED_BINDING = new RegExp(BINDING.source + /\s*$|[)\]}]\s*$/.source, "u");
+const SELECTED_BINDING = new RegExp(/^\s*(?:export\s+)?/.source + BINDING.source + /\s*[:=]/.source, "u");
 // Declaration heads can also put words next to each other.
 const DECLARATION_WORD = /^(?:const|let|var|function|class|async|export|import|default|extends|implements|type|interface|enum|declare|as|satisfies|of)$/;
 const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}.]+/u;
@@ -42,7 +47,7 @@ function selectionProse(body: string): string {
   while (body) {
     // Outside code groups, two ordinary words in sequence introduce an
     // explanation. Its globs and quoted questions aren't comments or strings.
-    if (words >= 2 && !statements.length && /^[\s./*'"\x60]/.test(body)) break;
+    if (words >= 2 && !statements.length && /^[\s./*'"\x60]/.test(body) && !/^\s*[={]/.test(body)) break;
     const comment = COMMENT.exec(body)?.[0];
     // In prose an apostrophe can end a word or join two parts of one.
     // After an operator, even return'with no space' starts a string.
@@ -55,7 +60,7 @@ function selectionProse(body: string): string {
     if (token === "{") statements.push(previous === ")" ? expressionStart : BLOCK.test(previous));
     // Outside a group, a prose label must not start a conditional. Inside
     // a group keep object properties and case labels as code boundaries.
-    const label = token === ":" && !statements.length && !/\?[^;{}]*$/.test(prose);
+    const label = token === ":" && !statements.length && !TYPED_BINDING.test(prose) && !/\?[^;{}]*$/.test(prose);
     prose += comment || label ? " " : literal ? "x" : token;
     if (comment || !token.trim()) continue;
     const word: string = previous === "." ? "" : token;
@@ -66,8 +71,8 @@ function selectionProse(body: string): string {
     words = !operand && /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
     expressionStart = token === ")" || token === "}" ? statements.pop() === true :
       PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
-    // A label permits a new statement, but its first word may be prose.
-    operand = expressionStart && !label && !BLOCK.test(word) && word !== "}";
+    // A type can also follow "as" or "satisfies" without a colon.
+    operand = (expressionStart && !label && !BLOCK.test(word) && word !== "}") || word === "as" || word === "satisfies";
     previous = word;
   }
   // Only mask a conditional at an expression boundary with both branches
@@ -86,7 +91,11 @@ function editorFragment(tag: string, body: string): boolean {
   const prose = tag === "ide_selection" ? selectionProse(body) : body;
   if (/(?:\p{L}['’]?\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
-  if (tag === "ide_selection") return /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
+  if (tag === "ide_selection") {
+    // Use the same comment-free declaration prefix as the annotation check.
+    return SELECTED_BINDING.test(prose) ||
+      /^\s*(?:(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
+  }
   if (tag === "ide_opened_file") return /^\s*(?:[\w.-]+[/\\])+[\w.-]+\.\w+\b/.test(body);
   return tag === "browser_instruction" &&
     /^\s*(?:Open the following browser tabs\.|Browser tools are available\. Open a tab\b)/.test(body);
