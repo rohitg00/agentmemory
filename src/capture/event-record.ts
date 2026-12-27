@@ -23,6 +23,7 @@ export interface CompletedEvent {
   attempts: number;
   state?: "deleted";
   deletedAt?: string;
+  turnCleanupTracked?: true;
 }
 
 export function captureEventShard(key: string): string {
@@ -46,6 +47,12 @@ export async function clearTurnPages(
   }
 }
 
+async function writeCleanupMarker(kv: StateKV, sessionId: string, obsId: string, reindex: string[] = []) {
+  await kv.set(KV.turnPageCleanup, KV.turnText(sessionId, obsId), {
+    sessionId, obsId, failedAt: new Date().toISOString(), ...(reindex.length ? { reindex } : {}),
+  });
+}
+
 export async function deferTurnPageCleanup(
   kv: StateKV, sessionId: string, obsId: string, publication?: { staged: string; previous?: string },
 ) {
@@ -59,9 +66,7 @@ export async function deferTurnPageCleanup(
   if (previous && pending?.sessionId === sessionId && pending.obsId === obsId && pending.reindex?.includes(previous)) {
     reindex.push(previous);
   }
-  await kv.set(KV.turnPageCleanup, key, {
-    sessionId, obsId, failedAt: new Date().toISOString(), ...(reindex.length ? { reindex } : {}),
-  }).catch(() => {});
+  await writeCleanupMarker(kv, sessionId, obsId, reindex).catch(() => {});
 }
 
 export async function markCaptureEventDeleted(
@@ -70,6 +75,11 @@ export async function markCaptureEventDeleted(
 ): Promise<void> {
   const key = observation?.captureKey;
   if (!observation) return;
+  // After the row is gone even a whole-session forget cannot discover its pages.
+  if (observation.turnText && observation.sessionId) {
+    const pages = KV.turnText(observation.sessionId, observation.id);
+    if (!await kv.get(KV.turnPageCleanup, pages)) await writeCleanupMarker(kv, observation.sessionId, observation.id);
+  }
   if (!isCaptureKey(key)) return;
   const scope = captureEventScope(key);
   const existing = await kv.get<CompletedEvent>(scope, key);
@@ -86,6 +96,7 @@ export async function markCaptureEventDeleted(
     attempts: existing?.attempts ?? 0,
     state: "deleted",
     deletedAt: now,
+    ...(observation.turnText && observation.sessionId ? { turnCleanupTracked: true } : {}),
   };
   await kv.set(scope, key, marker);
 }

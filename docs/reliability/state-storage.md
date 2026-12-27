@@ -10,6 +10,14 @@ An accepted write is not necessarily on disk yet. Capture clients retain acknowl
 
 The state worker saves each scope as one value and cannot save a scope past 1 GiB. `agentmemory status` and the Health page report `state-scope-limit` when a scope that holds every record of one kind passes half of that. Insight records written before their source lists were capped shrink in the insight sweep, which runs ten minutes after a start and then once a day.
 
+The capture inbox accepts up to 256 MiB of payloads by default across ordinary, Codex and recovery queues. `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` changes this limit. File storage also reserves 4 KiB per queued event for headers and retry errors and keeps payloads plus that reserve within 512 MiB. This leaves room for fields stored twice. Redis uses the configured payload limit without the file storage ceiling.
+
+### Retained Codex turns and older workers
+
+Keep a worker that understands retained turns on any store that has used them. Before switching versions, pause hooks and check `agentmemory capture` for pending events and local spool files. Resolve those events on the current worker. If an older worker is necessary, use a separate store and keep its hooks and spool separate.
+
+An older worker can report a successful forget while leaving text pages or queued turns behind. On return to a compatible worker, cleanup can recover native turn pages from surviving deletion receipts. Retries for a turn queued against an existing session check its original start, project and agent. A missing receipt, an older queue entry without that identity, or a first turn queued before the session existed can leave too little evidence to establish what was deleted. Do not rely on a downgrade and restart to erase retained data.
+
 ### Git snapshots
 
 With `SNAPSHOT_ENABLED=true`, `POST /agentmemory/snapshot/create` commits the store to `state.json` in the snapshot directory. A snapshot holds sessions, observations, memories, summaries, profiles, access logs, the graph, lessons, insights, crystals, facts, procedures, actions, routines and their runs, signals, checkpoints, slots, commit links, relations, superseded graph links, image references and image vectors. It does not hold leases, audit entries, mesh peers, workspaces, team records, search indexes or the image files themselves. Search indexes are rebuilt from the restored records.

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { captureKey } from "../src/capture/event-id.js";
-import { cancelForgottenCaptures, captureEventScope, inboxScopes } from "../src/capture/event-record.js";
-import { registerCaptureFunctions, type CaptureResult } from "../src/functions/capture.js";
+import { cancelForgottenCaptures, captureEventScope, inboxScopes, markCaptureEventDeleted } from "../src/capture/event-record.js";
+import { registerCaptureFunctions, type CaptureResult, type InboxRecord } from "../src/functions/capture.js";
+import { writeTurnText } from "../src/functions/observation-source.js";
 import { StateKV } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
@@ -21,12 +22,13 @@ function fixture(backend: "file" | "redis" = "file") {
   const engine = mockKV();
   const sdk = mockSdk();
   const calls: string[] = [];
-  for (const op of ["get", "set", "delete", "list_keys"] as const) {
+  for (const op of ["get", "set", "delete", "list", "list_keys"] as const) {
     sdk.registerFunction(`state::${op}`, async input => {
       const { scope, key, value } = input as { scope: string; key: string; value: unknown };
       if (inboxScopes.some(s => s === scope)) calls.push(op);
       if (scope === receiptScope && op === "set") calls.push("receipt");
       if (op === "list_keys") return engine.listKeys(scope);
+      if (op === "list") return engine.list(scope);
       if (op === "set") return engine.set(scope, key, structuredClone(value));
       return engine[op](scope, key);
     });
@@ -37,10 +39,10 @@ function fixture(backend: "file" | "redis" = "file") {
   });
   sdk.registerFunction("mem::observe", observe);
   const kv = new StateKV(sdk as never, { backend });
-  registerCaptureFunctions(sdk as never, kv, { durableAfterMs: 0 });
-  const capture = (eventId?: string, body = payload) =>
+  const controller = registerCaptureFunctions(sdk as never, kv, { durableAfterMs: 0 });
+  const capture = (eventId?: string, body: Record<string, unknown> = payload) =>
     sdk.trigger("mem::capture", { eventId, payload: body }) as Promise<CaptureResult>;
-  return { engine, kv, calls, observe, capture };
+  return { engine, kv, sdk, controller, calls, observe, capture };
 }
 
 afterEach(() => vi.unstubAllEnvs());
@@ -78,6 +80,86 @@ describe("capture inbox state calls", () => {
     expect(observe).not.toHaveBeenCalled();
     await writer.delete(scope, key);
     expect(await capture()).toMatchObject({ status: "accepted", state: "completed" });
+  });
+
+  it.each(["file", "redis"] as const)("bounds file storage without lowering the Redis budget on %s", async backend => {
+    const size = 2 ** 30;
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", String(size * 2));
+    const { capture, engine, controller } = fixture(backend);
+    expect((await controller.status()).policy.inboxMaxBytes).toBe(backend === "file" ? size / 2 - 4096 : size * 2);
+    // Model a large recovery backlog without allocating a gigabyte.
+    await engine.set(KV.captureRecoveryInbox, key, { ...pending, payloadBytes: size / 2 - 6000 });
+    expect(await capture()).toMatchObject(backend === "file"
+      ? { status: "rejected", retryable: true }
+      : { status: "accepted", state: "completed" });
+    await engine.delete(KV.captureRecoveryInbox, key);
+    expect(await capture()).toMatchObject({ status: "accepted", state: "completed" });
+  });
+
+  it.each(["deleted", "replaced", "new owner", "resumed", "first turn"])("checks session continuity before retrying a Codex turn (%s)", async mode => {
+    vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "true");
+    const { capture, engine, sdk, observe } = fixture();
+    const session = { id: payload.sessionId, project: payload.project, startedAt: payload.timestamp };
+    if (mode !== "first turn") await engine.set(KV.sessions, session.id, session);
+    observe.mockRejectedValueOnce(new Error("worker stopped"));
+    const turn = { ...payload, hookType: "prompt_submit", data: { prompt: "private", turn_id: "pending" } };
+    expect(await capture(client, turn)).toMatchObject({ status: "accepted", state: "retrying" });
+    const [row] = await engine.list<InboxRecord>(KV.captureCodexInbox);
+    expect(row).toBeDefined();
+    // A pre-retention worker deletes the session without writing a forget fence.
+    if (mode === "deleted") await engine.delete(KV.sessions, session.id);
+    if (mode === "new owner") await engine.set(KV.sessions, session.id, { ...session, agentId: "other" });
+    if (mode === "replaced" || mode === "resumed") {
+      await engine.set(KV.sessions, session.id, {
+        ...session, startedAt: "2026-12-02T00:00:00.000Z",
+        ...(mode === "resumed" ? { firstStartedAt: session.startedAt } : {}),
+      });
+    }
+    await sdk.trigger("mem::capture-retry", { all: true });
+    const cancelled = mode === "deleted" || mode === "replaced" || mode === "new owner";
+    expect(observe).toHaveBeenCalledTimes(cancelled ? 1 : 2);
+    expect(await engine.listKeys(KV.captureCodexInbox)).toEqual([]);
+    if (cancelled) expect(await engine.get(captureEventScope(row.key), row.key)).toMatchObject({ state: "deleted" });
+  });
+
+  it.each(["lost", "live", "marker failure"])("recovers an interrupted retained deletion (%s)", async mode => {
+    const { kv, engine, controller } = fixture();
+    const id = "obs_turn_" + key.slice(4);
+    const pages = KV.turnText(payload.sessionId, id);
+    const row = { id, sessionId: payload.sessionId };
+    await writeTurnText(kv, row, "private");
+    const original = await engine.listKeys(pages);
+    expect(original).toHaveLength(1);
+    if (mode === "marker failure") {
+      const set = engine.set;
+      vi.spyOn(engine, "set").mockImplementation(async (scope, k, value) => {
+        if (scope === KV.turnPageCleanup) throw new Error("marker unavailable");
+        return set(scope, k, value);
+      });
+      await expect(markCaptureEventDeleted(kv, row)).rejects.toThrow("marker unavailable");
+      return;
+    }
+    if (mode === "live") await engine.set(KV.observations(row.sessionId), id, row);
+    await markCaptureEventDeleted(kv, row);
+    expect(await engine.listKeys(KV.turnPageCleanup)).toEqual([pages]);
+    await controller.prune();
+    expect(await engine.listKeys(pages)).toEqual(mode === "live" ? original : []);
+    expect(await engine.listKeys(KV.turnPageCleanup)).toEqual([]);
+  });
+
+  it.each([true, false])("checks the live observation before clearing pages from a legacy deletion (live %s)", async live => {
+    const { engine, controller } = fixture();
+    const observationId = "obs_turn_" + key.slice(4);
+    const pages = KV.turnText(payload.sessionId, observationId);
+    const at = new Date().toISOString();
+    await engine.set(pages, "0", "private");
+    if (live) await engine.set(KV.observations(payload.sessionId), observationId, { id: observationId });
+    await engine.set(receiptScope, key, {
+      key, observationId, sessionId: payload.sessionId, state: "deleted", deletedAt: at, completedAt: at,
+    });
+    await controller.prune();
+    expect(await engine.listKeys(pages)).toEqual(live ? ["0"] : []);
+    expect(await engine.get(receiptScope, key)).toMatchObject({ state: "deleted" });
   });
 
   it("recounts bytes when another Redis worker replaces an existing key", async () => {

@@ -3,14 +3,15 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
-import { KV, generateId } from "../state/schema.js";
+import { KV, fingerprintId, generateId } from "../state/schema.js";
+import { STATE_SCOPE_SAVE_LIMIT_BYTES } from "../state/scope-size.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
 import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
 import {
-  guardedRecovery, cancelCapture, drainDeletedTurnPages, inboxScopes, wasForgotten, type ForgetFence,
+  guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
   captureEventScope as eventScope,
@@ -47,6 +48,7 @@ export type InboxState = "pending" | "retrying" | "dead";
 export interface InboxRecord {
   recovery?: true;
   codexTurn?: true;
+  sessionFingerprint?: string;
   payloadBytes?: number;
   capacityBlocked?: boolean;
   key: string;
@@ -115,21 +117,26 @@ export interface CaptureStatus {
 
 const MAX_BACKOFF_MS = 15 * 60_000;
 const ERROR_MAX_CHARS = 500;
+// Allow for a second copy of session and project fields, plus the key, header
+// and an escaped retry error. Blocked sessions can exceed the normal row limit.
+const FILE_INBOX_BUDGET = STATE_SCOPE_SAVE_LIMIT_BYTES / 2;
+const INBOX_HEADER_RESERVE = 4096;
 
 function positiveInt(key: string, fallback: number): number {
   const raw = getEnvVar(key);
   if (!raw || !/^\d+$/.test(raw.trim())) return fallback;
   const n = parseInt(raw.trim(), 10);
-  return n > 0 ? n : fallback;
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
 }
 
-export function capturePolicy(): CapturePolicy {
+export function capturePolicy(backend: StateKV["backend"] = "file"): CapturePolicy {
+  const bytes = positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", 256 * 1024 * 1024);
   return {
     maxAttempts: positiveInt("AGENTMEMORY_CAPTURE_MAX_ATTEMPTS", 5),
     retryIntervalMs: positiveInt("AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS", 10_000),
     dedupRetentionHours: positiveInt("AGENTMEMORY_CAPTURE_DEDUP_HOURS", 168),
     inboxMax: positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX", 10_000),
-    inboxMaxBytes: positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", 256 * 1024 * 1024),
+    inboxMaxBytes: backend === "redis" ? bytes : Math.min(bytes, FILE_INBOX_BUDGET - INBOX_HEADER_RESERVE),
     deadMax: positiveInt("AGENTMEMORY_CAPTURE_DEAD_MAX", 1000),
     eventsMax: positiveInt("AGENTMEMORY_CAPTURE_EVENTS_MAX", 100_000),
   };
@@ -205,7 +212,7 @@ export function registerCaptureFunctions(
   kv: StateKV,
   options: { restPort?: number; durableAfterMs?: number; secret?: string } = {},
 ): CaptureController {
-  const policy = capturePolicy();
+  const policy = capturePolicy(kv.backend);
   const mark: SentMark = {
     bootId: randomBytes(12).toString("hex"),
     durableAfterMs: options.durableAfterMs ?? serverDurableAfterMs(),
@@ -305,6 +312,7 @@ export function registerCaptureFunctions(
     for (const id of inboxByteSizes.keys()) if (!present.has(id)) inboxByteSizes.delete(id);
     inventoryRevision = before === kv.captureInboxRevision ? before : undefined;
     if (bytes > policy.inboxMaxBytes) return true;
+    if (kv.backend !== "redis" && bytes + (present.size + 1) * INBOX_HEADER_RESERVE > FILE_INBOX_BUDGET) return true;
     if (present.size < policy.inboxMax) return false;
     const rows = await inboxHeaders();
     // A session waiting for room has its own bounded backlog.
@@ -321,8 +329,19 @@ export function registerCaptureFunctions(
     inboxByteSizes.delete(scope + ":" + rec.key);
   }
 
+  async function sessionFingerprint(sessionId: string) {
+    const session = await kv.get<Session>(KV.sessions, sessionId);
+    if (!session) return undefined;
+    return fingerprintId("session", JSON.stringify([
+      session.project, session.agentId, session.firstStartedAt ?? session.startedAt,
+    ]));
+  }
+
   async function cancelIfForgotten(rec: InboxRecord) {
-    if (!await wasForgotten(kv, rec.sessionId, rec.acceptedAt)) return false;
+    // A worker predating turn capture can remove a session without writing a fence.
+    // A first turn may legitimately have no session yet.
+    if (!await wasForgotten(kv, rec.sessionId, rec.acceptedAt) &&
+        (!rec.sessionFingerprint || rec.sessionFingerprint === await sessionFingerprint(rec.sessionId))) return false;
     await cancelCapture(kv, rec, () => removeInbox(rec));
     return true;
   }
@@ -431,7 +450,7 @@ export function registerCaptureFunctions(
     // Observe can fail before it gets the lock. Never requeue a forgotten payload.
     if (await cancelIfForgotten(rec)) return gone;
     const permanent = !failure;
-    const message = failure ?? (result && typeof result.error === "string" ? result.error : "mem::observe returned no observation");
+    const message = failure ?? (result && typeof result.error === "string" ? errorText(result.error) : "mem::observe returned no observation");
     if (result?.code !== "session_capacity" && (permanent || rec.attempts >= policy.maxAttempts)) {
       const dead: InboxRecord = { ...rec, status: "dead", updatedAt: now.toISOString(), deadAt: now.toISOString(), lastError: message };
       delete dead.nextAttemptAt;
@@ -530,7 +549,7 @@ export function registerCaptureFunctions(
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
       const rec: InboxRecord = {
         ...(input.recovery ? { recovery: true } : {}),
-        ...(turn ? { codexTurn: true } : {}),
+        ...(turn ? { codexTurn: true, sessionFingerprint: await sessionFingerprint(payload.sessionId) } : {}),
         key,
         eventId,
         eventSource: clientEventId ? "client" : "server",
@@ -622,12 +641,23 @@ export function registerCaptureFunctions(
       const sorted = events.filter(Boolean).sort((a, b) => retainedAt(b).localeCompare(retainedAt(a)));
       for (const [j, ev] of sorted.entries()) {
         const expired = Date.parse(retainedAt(ev)) < cutoff;
-        if (!expired && j < perShard) continue;
+        const drop = expired || j >= perShard;
+        const legacyTurn = ev.state === "deleted" && !ev.turnCleanupTracked && isCaptureKey(ev.key) &&
+          ev.observationId === "obs_turn_" + ev.key.slice(4);
+        if (!drop && !legacyTurn) continue;
         await withKeyedLock(`obs:${ev.sessionId}`, async () => {
           // A concurrent forget can turn an expired receipt into a fresh deletion marker.
           const current = await kv.get<CompletedEvent>(scope, ev.key);
           if (!current || current.sessionId !== ev.sessionId || current.state !== ev.state ||
               current.completedAt !== ev.completedAt || current.deletedAt !== ev.deletedAt) return;
+          // Older workers wrote a deletion receipt before removing the row,
+          // but did not clean up the page scope. A failed delete can leave it live.
+          if (legacyTurn && !current.turnCleanupTracked && current.observationId === ev.observationId &&
+              await kv.get(KV.observations(current.sessionId), current.observationId) === null) {
+            await clearDeletedTurnPages(kv, current.sessionId, current.observationId, undefined, { rethrow: true });
+            if (!drop) await kv.set(scope, ev.key, { ...current, turnCleanupTracked: true });
+          }
+          if (!drop) return;
           await kv.delete(scope, ev.key);
           removed++;
         }).catch(() => {});
