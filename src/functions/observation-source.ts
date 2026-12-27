@@ -120,6 +120,7 @@ export function withoutObservationSource<T extends CompressedObservation>(observ
 export function rawFromObservationSource(observation: CompressedObservation): RawObservation | null {
   const source = observation.source;
   if (!source || typeof source.hookType !== "string") return null;
+  const { fileCwd = source.fileCwd } = observation;
   return {
     id: observation.id,
     sessionId: observation.sessionId,
@@ -127,7 +128,7 @@ export function rawFromObservationSource(observation: CompressedObservation): Ra
     hookType: source.hookType,
     executionAgentId: source.executionAgentId,
     executionAgentType: source.executionAgentType,
-    fileCwd: source.fileCwd,
+    fileCwd: fileCwd === undefined ? undefined : normalizeFileCwd(fileCwd),
     toolName: source.toolName,
     toolInput: source.toolInput,
     toolOutput: source.toolOutput,

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { basename, dirname, resolve } from "node:path";
 import type { HookType, RawObservation } from "../types.js";
 import { fingerprintId, generateId } from "../state/schema.js";
+import { normalizeFileCwd } from "../functions/observation-source.js";
 
 interface JsonlEntry {
   type?: string;
@@ -138,7 +139,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
 
   let sessionId = "";
   let cwd = "";
-  let multipleDirectories = false;
+  let ambiguousCwd = false;
   let firstTs = "";
   let lastTs = "";
 
@@ -149,8 +150,9 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     const nextId = () =>
       fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${produced++}`);
     if (entry.sessionId && !sessionId) sessionId = entry.sessionId;
-    const fileCwd = typeof entry.cwd === "string" && entry.cwd.trim() ? entry.cwd : undefined;
-    if (fileCwd && cwd && fileCwd !== cwd) multipleDirectories = true;
+    // Validate before replay scrubs the raw data. A redaction is not a checkout path.
+    const fileCwd = entry.cwd === undefined ? undefined : normalizeFileCwd(entry.cwd);
+    if (fileCwd === null || (fileCwd && cwd && fileCwd !== cwd)) ambiguousCwd = true;
     if (fileCwd && !cwd) cwd = fileCwd;
     if (entry.timestamp) {
       if (!firstTs) firstTs = entry.timestamp;
@@ -224,7 +226,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   for (const obs of observations) {
     if (obs.sessionId === "imported") obs.sessionId = effectiveSessionId;
     if ("fileCwd" in obs && obs.fileCwd === undefined) {
-      obs.fileCwd = multipleDirectories || !cwd ? null : cwd;
+      obs.fileCwd = ambiguousCwd || !cwd ? null : cwd;
     }
   }
 

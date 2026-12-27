@@ -10,7 +10,7 @@ import { parseJsonlText } from "../src/replay/jsonl-parser.js";
 import { registerFileIndexFunction } from "../src/functions/file-index.js";
 import type { CompressedObservation } from "../src/types.js";
 import { DedupMap } from "../src/functions/dedup.js";
-import { withoutObservationSource } from "../src/functions/observation-source.js";
+import { rawFromObservationSource, withoutObservationSource } from "../src/functions/observation-source.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -249,6 +249,25 @@ describe("file history across checkouts", () => {
     expect(parse(["/a", "/b"])).toEqual([null, null]);
   });
 
+  it("rejects a private checkout before replay can turn it into another file path", async ({ onTestFinished }) => {
+    const f = fixture();
+    onTestFinished(() => f.dedup.stop());
+    const lines = ["/work/<private>hidden</private>/app", "/work/public", undefined].map((cwd, i) => JSON.stringify({
+      type: "assistant", sessionId: "mixed", cwd, timestamp: "2026-12-25",
+      message: { role: "assistant", content: [{ type: "tool_use", id: "call_" + i,
+        name: "Edit", input: { file_path: "src/auth.ts" } }] },
+    }));
+    const parsed = parseJsonlText(lines.join("\n"));
+    expect(parsed.cwd).toBe("/work/public");
+    expect(parsed.observations.map(raw => raw.fileCwd)).toEqual([null, "/work/public", null]);
+    const { scrubRecord } = await import("../src/functions/privacy.js");
+    const rows = parsed.observations.map(raw => buildSyntheticCompression(scrubRecord(raw)));
+    await f.kv.set("mem:sessions", "mixed", { id: "mixed", cwd: parsed.cwd, startedAt: parsed.startedAt });
+    for (const row of rows) await f.kv.set("mem:obs:mixed", row.id, { ...row, importance: 5 });
+    expect(await f.sessions("/work/[REDACTED]/app/src/auth.ts")).toEqual([]);
+    expect(await f.sessions("/work/public/src/auth.ts")).toEqual(["mixed"]);
+  });
+
   it("migrates source-only directories before budgeting and keeps explicit unknown directories private", () => {
     const base = buildSyntheticCompression({
       id: "write", sessionId: "s", timestamp: "2026-12-25", hookType: "post_tool_use",
@@ -258,6 +277,9 @@ describe("file history across checkouts", () => {
     const plan = budgetImportedObservationSources([old, { ...old, id: "unknown", fileCwd: null }]);
     if (!plan.success) throw new Error(plan.error);
     expect(plan.observations.map(row => row.fileCwd)).toEqual(["/work/b", null]);
+    expect(rawFromObservationSource(old)?.fileCwd).toBe("/work/b");
+    expect(rawFromObservationSource({ ...old, fileCwd: null })?.fileCwd).toBeNull();
+    expect(plan.observations.map(row => rawFromObservationSource(row)?.fileCwd)).toEqual(["/work/b", null]);
     for (const row of plan.observations) {
       expect(row.source?.fileCwd).toBeUndefined();
       expect(withoutObservationSource(row)).not.toHaveProperty("fileCwd");
