@@ -1,3 +1,4 @@
+import { isArrayBuffer } from "node:util/types";
 import type { CaptureVectors } from "../capture/vector-receipts.js";
 import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver } from "./search-layer.js";
 
@@ -25,9 +26,7 @@ function vectorNorm(values: Float32Array): number {
 type IndexedVector = Readonly<VectorEntry & { norm: number }>;
 
 // Embeddings belong to the index. Updates replace the whole entry, including the norm.
-function vectorEntry(sessionId: string, values: Float32Array | string): IndexedVector {
-  // Decoding already allocates private bytes. Only caller-owned arrays need a copy.
-  const embedding = typeof values === "string" ? base64ToFloat32(values) : new Float32Array(values);
+function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector {
   return { sessionId, embedding, norm: vectorNorm(embedding) };
 }
 
@@ -70,15 +69,43 @@ export class VectorIndex {
   private listener: VectorChangeListener | null = null;
 
   setChangeListener(listener: VectorChangeListener | null): void {
-    this.listener = listener;
+    this.listener = listener && ((id, entry) => listener(id, entry && snapshot(entry)));
+  }
+
+  setChangeSignal(listener: (id: string | null, present: boolean) => void): void {
+    this.listener = (id, entry) => listener(id, entry !== null);
   }
 
   add(obsId: string, sessionId: string, embedding: Float32Array): void {
+    this.put(obsId, sessionId, new Float32Array(embedding));
+  }
+
+  // Consumes an exclusive embedding. Slices and shared storage must remain usable
+  // by other owners, and the index must never retain a mutable alias.
+  addTransferred(obsId: string, sessionId: string, embedding: Float32Array): void {
+    const { buffer } = embedding;
+    if (!isArrayBuffer(buffer) || embedding.byteLength !== buffer.byteLength) {
+      return this.add(obsId, sessionId, embedding);
+    }
+    let owned: ArrayBuffer;
+    try {
+      const proto = ArrayBuffer.prototype;
+      owned = "transfer" in proto && typeof proto.transfer === "function"
+        ? proto.transfer.call(buffer)
+        : structuredClone(buffer, { transfer: [buffer] });
+    } catch {
+      // Some native and pooled buffers cannot be transferred.
+      return this.add(obsId, sessionId, embedding);
+    }
+    this.put(obsId, sessionId, new Float32Array(owned));
+  }
+
+  private put(obsId: string, sessionId: string, embedding: Float32Array): void {
     if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
     const entry = vectorEntry(sessionId, embedding);
     this.vectors.set(obsId, entry);
     this.changes.set(obsId, true);
-    this.listener?.(obsId, snapshot(entry));
+    this.listener?.(obsId, entry);
   }
 
   remove(obsId: string): void {
@@ -114,7 +141,8 @@ export class VectorIndex {
   }
 
   loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string): void {
-    this.vectors.set(obsId, vectorEntry(sessionId, embedding));
+    const owned = typeof embedding === "string" ? base64ToFloat32(embedding) : new Float32Array(embedding);
+    this.vectors.set(obsId, vectorEntry(sessionId, owned));
   }
 
   get pendingChanges(): number {

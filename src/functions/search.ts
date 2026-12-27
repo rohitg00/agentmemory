@@ -9,6 +9,7 @@ import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLay
 import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
 import { VectorIndex } from '../state/vector-index.js'
 import type { EmbeddingProvider } from '../types.js'
+import { embedIndexBatch } from '../providers/embedding/index.js'
 import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
 import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "./linked-memories.js";
 import { buildRecallResponse, MAX_RECALL_LIMIT, type RecallFormat } from "./recall-response.js";
@@ -355,9 +356,9 @@ export async function vectorIndexAddBatchGuarded(
       return { ok: 0, fail, skipped: items.length - fail }
     }
 
-    let embeddings: Float32Array[]
+    let batch
     try {
-      embeddings = await ep.embedBatch(active.map(({ item }) => clipEmbedInput(item.text)))
+      batch = await embedIndexBatch(vi, ep, active.map(({ item }) => clipEmbedInput(item.text)))
     } catch (err) {
       logger.warn("vector-index add batch: embed failed — skipping batch", {
         batchSize: active.length,
@@ -366,6 +367,7 @@ export async function vectorIndexAddBatchGuarded(
       })
       return failedBatch()
     }
+    const { embeddings, add } = batch
     if (embeddings.length !== active.length) {
       logger.warn("vector-index add batch: provider returned wrong length — skipping batch", {
         batchSize: active.length, returned: embeddings.length, provider: ep.name,
@@ -389,7 +391,7 @@ export async function vectorIndexAddBatchGuarded(
         continue
       }
       try {
-        vi.add(item.id, item.sessionId, embedding)
+        add(item.id, item.sessionId, embedding)
         ok++
       } catch (err) {
         logger.warn("vector-index add batch: index write failed — skipping item", {

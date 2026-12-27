@@ -64,6 +64,33 @@ describe("exact vector search", () => {
     expect(VectorIndex.deserialize(index.serialize()).get("x")).toEqual(index.get("x"));
   });
 
+  it("moves an exclusive buffer without exposing it through observers or restored indexes", () => {
+    const index = new VectorIndex();
+    const source = Float32Array.of(3, 4);
+    const alias = source.subarray(0);
+    index.setChangeListener((_, entry) => entry?.embedding.fill(0));
+    index.addTransferred("a", "s", source);
+    expect(alias.byteLength).toBe(0);
+    const restored = new VectorIndex();
+    restored.restoreFrom(index);
+    index.addTransferred("a", "s", Float32Array.of(0, 1));
+    expect(restored.search(Float32Array.of(1, 0))[0].score).toBe(0.6);
+    expect(index.search(Float32Array.of(1, 0))[0].score).toBe(0);
+  });
+
+  it("copies partial and shared buffers without detaching unrelated views", () => {
+    const backing = Float32Array.of(9, 3, 4);
+    const shared = new Float32Array(new SharedArrayBuffer(8));
+    shared.set([3, 4]);
+    const index = new VectorIndex();
+    for (const input of [backing.subarray(1), shared]) {
+      index.addTransferred("a", "s", input);
+      input.fill(0);
+      expect(index.get("a")?.embedding).toEqual(Float32Array.of(3, 4));
+    }
+    expect(backing[0]).toBe(9);
+  });
+
   it("holds a stable query vector while user filters run", () => {
     const query = Float32Array.of(1, 0);
     const index = new VectorIndex();
