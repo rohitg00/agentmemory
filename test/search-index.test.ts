@@ -178,6 +178,85 @@ describe("SearchIndex", () => {
     }
   });
 
+  it("ranks standalone words above repeated components of slash compounds", () => {
+    index.add(makeObs({ id: "exact", title: "editor and reviewer" }));
+    index.add(makeObs({ id: "compound", title: "editor/reviewer editor/reviewer" }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of ["editor", "reviewer"]) {
+        expect(loaded.search(query).map(hit => hit.obsId)).toEqual(["exact", "compound"]);
+      }
+    }
+  });
+
+  it.each(["./bin/setup", "bin\\setup"])("preserves explicit path syntax in %s with or without question words", (path) => {
+    index.add(makeObs({ id: "prose", title: "bin setup", files: [] }));
+    index.add(makeObs({ id: "near", title: "", files: ["bin/setup.ts"] }));
+    index.add(makeObs({ id: "file", title: "", files: ["bin/setup"] }));
+    for (const query of [path, "where is the " + path]) {
+      expect(index.search(query).map(hit => hit.obsId)).toEqual(["file"]);
+    }
+  });
+
+  it("scores equivalent spellings of an explicit path once and keeps it literal", () => {
+    index.add(makeObs({ files: ["bin/setup"] }));
+    index.add(makeObs({ id: "prose", title: "bin setup", files: [] }));
+    const literal = index.search("./bin/setup");
+    expect(literal.map(hit => hit.obsId)).toEqual(["obs_1"]);
+    expect(index.search("./bin/setup bin\\setup")).toEqual(literal);
+    expect(index.search("bin/setup ./bin/setup")).toEqual(literal);
+  });
+
+  it("finds interior CJK directories without splicing words from separate paths", () => {
+    index.add(makeObs({ files: ["src/한국어/config", "도구/영어", "문서/한국어"] }));
+    index.add(makeObs({ id: "directory", files: ["src/한국어/config"] }));
+    index.add(makeObs({ id: "hyphens", files: ["my-english.md", "my-korean.txt"] }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search("한국어").map(hit => hit.obsId).sort()).toEqual(["directory", "obs_1"]);
+      expect(loaded.search("한국어/영어")).toEqual([]);
+      expect(loaded.search("korean/english")).toEqual([]);
+    }
+  });
+
+  it("scores a standalone extensionless filename even in a file-only index", () => {
+    const files = new SearchIndex({ indexType: false });
+    files.add(makeObs({ files: ["Dockerfile"], title: "", subtitle: "", narrative: "", facts: [], concepts: [] }));
+    for (const query of ["docker", "dockerfile"]) {
+      const hits = files.search(query);
+      expect(hits.map(hit => hit.obsId)).toEqual(["obs_1"]);
+      expect(Number.isFinite(hits[0].score)).toBe(true);
+      expect(hits[0].score).toBeGreaterThan(0);
+    }
+  });
+
+  it("does not assemble a path from unrelated filenames", () => {
+    index.add(makeObs({ files: ["bin", "setup"] }));
+    expect(index.search("setup")).toHaveLength(1);
+    expect(index.search("bin/setup")).toEqual([]);
+  });
+
+  it("keeps component matches scoped across replacement, deletion and restore", () => {
+    const compound = makeObs({ id: "docs", title: "author/editor", files: [] });
+    index.add(compound, "memory", "docs");
+    index.add({ ...compound, id: "other" }, "memory", "other");
+    const find = () => index.search("editor", 1, "memory", index.scopeFilter("docs")).map(hit => hit.obsId);
+    const restored = SearchIndex.deserialize(index.serialize());
+    index.add({ ...compound, title: "writer" }, "memory", "docs");
+    expect(find()).toEqual([]);
+    index.restoreFrom(restored);
+    expect(find()).toEqual(["docs"]);
+    index.remove("docs");
+    expect(find()).toEqual([]);
+    expect(index.search("editor")).toHaveLength(1);
+    index.clear();
+    expect(index.search("editor")).toEqual([]);
+  });
+
+  it("requires every component of a slash query even when a word is too short to index", () => {
+    index.add(makeObs({ id: "partial", title: "Python SQL", files: [] }));
+    index.add(makeObs({ id: "literal", title: "R/Python/SQL", files: [] }));
+    expect(index.search("R/Python/SQL").map(hit => hit.obsId)).toEqual(["literal"]);
+  });
+
   it("does not conflate vowel-sensitive paths mentioned inside a sentence", () => {
     index.add(makeObs({ title: "Open bin/عَلَم", files: [] }));
     index.add(makeObs({ id: "other", title: "Open bin/عِلْم", files: [] }));

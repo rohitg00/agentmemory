@@ -11,7 +11,7 @@ function htmlEscape(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function loadViewerSandbox() {
+function loadViewerSandbox(origin = "http://localhost:3113") {
   const rendered = renderViewerDocument();
   expect(rendered.found).toBe(true);
   if (!rendered.found) throw new Error("viewer document not found");
@@ -115,14 +115,7 @@ function loadViewerSandbox() {
     console: { log: () => {}, warn: () => {}, error: () => {} },
     document,
     window: {
-      location: {
-        search: "",
-        port: "3113",
-        protocol: "http:",
-        hostname: "localhost",
-        host: "localhost:3113",
-        origin: "http://localhost:3113",
-      },
+      location: new URL(origin),
       matchMedia: () => ({ matches: false }),
       addEventListener: () => {},
     },
@@ -221,6 +214,21 @@ describe("viewer session rendering", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["https://memory.example", "http://memory.example"])(
+    "uses the reverse proxy origin for REST and live updates at %s",
+    async (origin) => {
+      const { sandbox } = loadViewerSandbox(origin);
+      const requested: string[] = [];
+      sandbox.fetch = async (url: string) => {
+        requested.push(url);
+        return { ok: true, json: async () => ({ ok: true }) };
+      };
+      await sandbox.apiGet("health");
+      expect(requested).toEqual([origin + "/agentmemory/health"]);
+      expect(sandbox.LIVE_EVENTS_URL).toBe(origin + "/agentmemory/viewer/events");
+    },
+  );
 
   it("keeps a failed endpoint's diagnostic body only when the caller requests it", async () => {
     const { sandbox } = loadViewerSandbox();

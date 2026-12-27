@@ -88,6 +88,19 @@ describe("lesson recall through the lesson index", () => {
     expect(res.lessons.map((lesson) => lesson.id)).toEqual([saved.lesson.id]);
   });
 
+  it("matches unspaced Chinese keywords within a longer lesson query before and after reindexing", async () => {
+    const { sdk, resetLessonIndex } = await setup();
+    const content = "处理会话日志时拒绝未注册的事件。";
+    await sdk.trigger("mem::lesson-save", { content, project: "client" });
+    await sdk.trigger("mem::lesson-save", { content: "数据库迁移完成后验证索引。", project: "client" });
+
+    const recall = () => sdk.trigger("mem::lesson-recall", { query: "会话日志加载被拒", project: "client" });
+    const expected = { success: true, lessons: [{ content }] };
+    expect(await recall()).toMatchObject(expected);
+    resetLessonIndex();
+    expect(await recall()).toMatchObject(expected);
+  });
+
   it("recalls lessons that existed before the index was built (lazy rebuild)", async () => {
     const { sdk, kv } = await setup();
     await kv.set("mem:lessons", "lsn_pre", {

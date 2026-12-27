@@ -113,7 +113,8 @@ jobs:
           npm run typecheck:contracts
           npx tsc --noEmit --project tsconfig.eval.json
       # npm test already builds the package in pretest.
-      - run: npm test
+      # Git snapshot and CLI fixtures start subprocesses. Bound contention on shared runners.
+      - run: npm test -- --maxWorkers=2
       - name: Check generated files
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
         run: |
