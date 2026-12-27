@@ -10,31 +10,49 @@ const MAX_QUEUED = 512;
 
 class Semaphore {
   private active = 0;
-  private waiting: Array<() => void> = [];
+  private readonly waiting = new Set<() => void>();
 
   constructor(private readonly limit: number) {}
 
-  async acquire(): Promise<void> {
+  async acquire(deadline: number): Promise<void> {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new OutOfTime();
     if (this.active < this.limit) {
       this.active++;
       return;
     }
-    if (this.waiting.length >= MAX_QUEUED) {
+    if (this.waiting.size >= MAX_QUEUED) {
       throw new Error("provider_queue_full");
     }
-    await new Promise<void>((resolve) => this.waiting.push(resolve));
+    await new Promise<void>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const grant = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this.waiting.add(grant);
+      if (Number.isFinite(remaining)) {
+        timer = setTimeout(() => {
+          if (this.waiting.delete(grant)) reject(new OutOfTime());
+        }, remaining);
+      }
+    });
   }
 
   release(): void {
-    const next = this.waiting.shift();
-    if (next) next();
-    else this.active--;
+    const next = this.waiting.values().next().value;
+    if (next) {
+      this.waiting.delete(next);
+      next();
+    } else this.active--;
   }
 }
 
+const BILLING_FAILURE = /\bbilling (?:error|failure|failed|(?:is )?(?:inactive|disabled|required|not active)|(?:hard )?limit (?:reached|exceeded))\b/i;
+
 function isBackpressure(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
-  if (/insufficient_quota|exceeded your current quota|billing/i.test(message)) {
+  if (/insufficient_quota|exceeded your current quota/i.test(message) || BILLING_FAILURE.test(message.replace(/[_-]/g, " "))) {
     return false;
   }
   // A gateway failure can quote an upstream rate-limit error in its body.
@@ -83,9 +101,10 @@ export class ResilientProvider implements MemoryProvider {
 
   private async call(fn: () => Promise<string>): Promise<string> {
     if (this.breaker.getState().state === "open") throw new Error("circuit_breaker_open");
-    await this.gate.acquire();
+    const deadline = llmCallerDeadline() ?? Infinity;
+    await this.gate.acquire(deadline);
     try {
-      if (Date.now() >= (llmCallerDeadline() ?? Infinity)) throw new OutOfTime();
+      if (Date.now() >= deadline) throw new OutOfTime();
       return await this.dispatch(fn);
     } finally {
       this.gate.release();

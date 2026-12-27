@@ -76,6 +76,32 @@ describe("ResilientProvider concurrency", () => {
     }
   });
 
+  it("frees expired queue entries while the only provider slot remains busy", async () => {
+    vi.useFakeTimers();
+    try {
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      const inner = countingProvider(async () => { await hold; return "ok"; });
+      const provider = new ResilientProvider(inner, { maxConcurrent: 1 });
+      const first = provider.compress("sys", "busy");
+      const stale = Promise.allSettled(Array.from({ length: 512 }, () =>
+        withLlmDeadline(Date.now() + 50, () => provider.compress("sys", "stale")),
+      ));
+      await expect(withLlmDeadline(Date.now(), () => provider.compress("sys", "expired")))
+        .rejects.toBeInstanceOf(OutOfTime);
+      vi.advanceTimersByTime(50);
+      const fresh = provider.compress("sys", "fresh");
+      release();
+      await expect(Promise.all([first, fresh])).resolves.toEqual(["ok", "ok"]);
+      expect((await stale).every(r => r.status === "rejected" && r.reason instanceof OutOfTime)).toBe(true);
+      expect(inner.calls).toBe(2);
+      expect(provider.circuitState.failures).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases its slot when a call throws", async () => {
     const inner = countingProvider(async (n) => {
       if (n <= 2) throw new Error("boom");
@@ -155,6 +181,18 @@ describe("ResilientProvider rate limiting", () => {
 
 describe("ResilientProvider rate-limit classification", () => {
   it.each([
+    ['OpenAI API error (429): {"error":{"code":"rate_limit_exceeded","message":"Retry later or see billing for limits"}}', "closed"],
+    ["HTTP 429 Too many requests. Check your plan and billing details.", "closed"],
+    ['API error (429): {"error":{"code":"billing_hard_limit_reached"}}', "open"],
+    ["HTTP 429 Billing is disabled", "open"],
+  ])("distinguishes billing advice from account failures: %s", async (message, state) => {
+    const inner = countingProvider(async () => { throw new Error(message); });
+    const provider = new ResilientProvider(inner);
+    for (let i = 0; i < 3; i++) await expect(provider.compress("sys", "user")).rejects.toThrow(message);
+    expect(provider.circuitState.state).toBe(state);
+  });
+
+  it.each([
     "HTTP 500 upstream failure, see https://example.com/docs/guides/rate-limits",
     'OpenAI API error (502): {"message":"upstream returned 429 rate_limit_exceeded"}',
   ])("counts the outer HTTP failure even if the body mentions a rate limit: %s", async (message) => {
@@ -204,6 +242,29 @@ describe("ResilientProvider rate-limit classification", () => {
 });
 
 describe("ResilientProvider half-open probe", () => {
+  it("passes the recovery probe to a live waiter if a deadline expires during admission", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = countingProvider(async n => {
+        if (n <= 3) throw new Error("offline");
+        return "ok";
+      });
+      const provider = new ResilientProvider(inner, { maxConcurrent: 1 });
+      for (let i = 0; i < 3; i++) await expect(provider.compress("s", "u")).rejects.toThrow("offline");
+      vi.advanceTimersByTime(31_000);
+      const stale = withLlmDeadline(Date.now() + 10, () => provider.compress("s", "stale"));
+      const live = withLlmDeadline(Date.now() + 100, () => provider.summarize("s", "live"));
+      vi.advanceTimersByTime(10);
+      await expect(stale).rejects.toBeInstanceOf(OutOfTime);
+      await expect(live).resolves.toBe("ok");
+      expect(inner.calls).toBe(4);
+      expect(provider.circuitState.state).toBe("closed");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("admits exactly one simultaneous recovery probe and reopens capacity on success", async () => {
     vi.useFakeTimers();
     try {
