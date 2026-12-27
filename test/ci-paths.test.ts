@@ -56,14 +56,26 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
   });
 
   it("keeps independent edits out of unrelated jobs", () => {
-    for (const file of ["CONTRIBUTING.md", "assets/diagrams/pipeline.svg", "docs/setup.md", "README.md", "READMEs/README.de-DE.md", "AGENTS.md", "assets/tags/stat-tests.svg"]) {
+    for (const file of ["INSTALL_FOR_AGENTS.md", "CONTRIBUTING.md", "assets/diagrams/pipeline.svg", "docs/setup.md", "README.md", "READMEs/README.de-DE.md", "AGENTS.md", "assets/tags/stat-tests.svg"]) {
       expect(selected(file), file).toEqual(["documentation"]);
     }
     expect(selected(".github/FUNDING.yml")).toEqual([]);
     expect(selected("website/app/page.tsx")).toEqual(["website"]);
     expect(selected("test/recall.test.ts")).toEqual(["ci"]);
-    expect(selected("scripts/release-gate/windows-smoke.mjs")).toEqual(["release-gate"]);
+    expect(selected("scripts/release-gate/windows-smoke.mjs")).toEqual(["release-gate", "documentation"]);
     expect(selected("website/public/openapi.json")).toEqual(["ci", "website"]);
+  });
+
+  it("checks printed commands in examples and the advertised tool set on docs-only changes", () => {
+    for (const file of ["examples/python/quickstart.py", "examples/workers/python/embed.py"]) {
+      expect(selected(file), file).toContain("documentation");
+    }
+    const workflow = parse(readFileSync(".github/workflows/documentation.yml", "utf8"));
+    const steps: { run?: string }[] = workflow.jobs.consistency.steps;
+    const suites = steps.flatMap(({ run }) => run?.split(/\s+/) ?? []);
+    expect(suites).toEqual(expect.arrayContaining([
+      "test/consistency.test.ts", "test/printed-commands.test.ts", "test/tool-count-consistency.test.ts",
+    ]));
   });
 
   it("covers packaged skills, live fixtures and search changes", () => {
