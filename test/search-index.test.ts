@@ -470,6 +470,25 @@ describe("SearchIndex", () => {
     expect(index.search("auth.ts")).toHaveLength(1);
   });
 
+  it("rejects corrupt snapshots before an invalid posting or score can affect ranking", () => {
+    index.add(makeObs({ id: "row", title: "cobalt" }));
+    const encoded = index.serialize();
+    const missing = JSON.parse(encoded);
+    missing.inverted[0][1].push("orphan");
+    const invalidLength = JSON.parse(encoded);
+    delete invalidLength.entries[0][1].termCount;
+    const invalidFrequency = JSON.parse(encoded);
+    invalidFrequency.docTerms[0][1][0][1] = "not a count";
+    for (const damaged of [missing, invalidLength, invalidFrequency]) {
+      const recovered = SearchIndex.deserialize(JSON.stringify(damaged));
+      expect(recovered.search("cobalt", 1)).toEqual([]);
+      expect(recovered.size).toBe(0);
+    }
+    const stale = JSON.parse(encoded);
+    stale.totalDocLength = 0;
+    expect(SearchIndex.deserialize(JSON.stringify(stale)).search("cobalt")).toEqual(index.search("cobalt"));
+  });
+
   it("upgrades v4 whole-token stems without giving new paths the same fallback", () => {
     const rows = [
       ["api", "cache/retri"],
@@ -646,6 +665,28 @@ describe("SearchIndex", () => {
     expect(index.search("port", 2, "memory")).toEqual(hits.filter((h) => h.obsId !== "c"));
     index.remove("a");
     expect(index.search("port").map((hit) => hit.obsId)).toEqual(["b", "c"]);
+  });
+
+  it("keeps early ties and late winners after filtering without loading losing rows twice", () => {
+    for (let i = 0; i < 120; i++) {
+      const title = "cobalt ".repeat(1 + Math.floor(i / 10));
+      index.add(makeObs({ id: "doc" + i, title }));
+    }
+    const allowed = (id: string) => Number(id.slice(3)) % 3 !== 0;
+    const all = index.search("cobalt", Infinity, "all", allowed);
+    expect(all.slice(0, 3).map(hit => hit.obsId)).toEqual(["doc110", "doc112", "doc113"]);
+    const reads = vi.spyOn(index["entries"], "get");
+    try {
+      const first = index.search("cobalt", 3, "all", allowed);
+      expect(first).toEqual(all.slice(0, 3));
+      // One scoring read per match plus a session lookup for each returned hit.
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(index.size + first.length);
+    } finally {
+      reads.mockRestore();
+    }
+    for (const limit of [0, 1, 7, 40, 81, 2.5, -1]) {
+      expect(index.search("cobalt", limit, "all", allowed)).toEqual(all.slice(0, limit));
+    }
   });
 
   it("respects limit", () => {

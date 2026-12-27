@@ -64,12 +64,16 @@ export function rankLinkedMemories(
 
       // Count shared terms once. A note with many backlinks only gets its best pair.
       let coverage = 0;
+      let addsTerm = false;
       for (const { hits, weight } of weights) {
         if (hits[a.rank] || hits[j]) coverage += weight;
+        if (a.named ? hits[j] && !hits[a.rank] : hits[a.rank] && !hits[j]) addsTerm = true;
       }
       if (!coverage) continue;
+      // A backlink that just repeats the named subject already earned its title match.
+      const bonus = exact && (connects || comparison || addsTerm);
       const score = Number(a.named) + Number(b.named) + 2 * coverage / total - (a.rank + j) / (2 * LINK_WINDOW)
-        + Number(connects || comparison) + 0.5 * Number(exact);
+        + Number(connects || comparison) + 0.5 * Number(bonus);
       a.score = Math.max(a.score, score);
       b.score = Math.max(b.score, score);
     }

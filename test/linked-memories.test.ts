@@ -73,6 +73,19 @@ describe("linked saved memories", () => {
     expect(rankLinkedMemories(question, [root, backlink, answer])).toEqual([root, answer, backlink]);
   });
 
+  it("distinguishes a repeated backlink from one that adds a missing query term", () => {
+    const intent = memoryQuestion("Who approved the Quartz rollout for release?")!;
+    const status = memory("mem_status", "Status note", "Quartz rollout approved for release.");
+    const bridge = memory("mem_project", "Host migration", "Quartz approved using River review.");
+    const review = memory("mem_review", "River review", "Release rollout.");
+    const rank = (body: string) => {
+      const source = memory("mem_rollout", "Quartz rollout", body);
+      return rankLinkedMemories(intent, [source, status, bridge, review]).slice(1);
+    };
+    expect(rank("Approved for release.")).toEqual([bridge, review, status]);
+    expect(rank("Approved.")).toEqual([status, bridge, review]);
+  });
+
   it("follows a distinctive shortened title but rejects ambiguous aliases and substrings", () => {
     const owner = memory("mem_owner", "Quartz rollout", "The owner is Langford.");
     const review = memory("mem_name", "Dana Langford", "Approved this morning.");

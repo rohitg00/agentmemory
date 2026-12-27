@@ -528,13 +528,24 @@ export class SearchIndex {
       }
     }
 
-    return Array.from(scores.entries())
-      .map(([obsId, score]) => {
-        const entry = this.entries.get(obsId)!;
-        return { obsId, sessionId: entry.sessionId, score };
-      })
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit);
+    type Hit = [obsId: string, score: number];
+    const byScore = (a: Hit, b: Hit) => b[1] - a[1];
+    const batch = Number.isSafeInteger(limit) && limit > 0 ? 2 * limit : Infinity;
+    const hits: Hit[] = [];
+    let cutoff = -Infinity;
+    for (const hit of scores) {
+      // Stable sorting keeps the first match on ties, including at the cutoff.
+      if (hit[1] <= cutoff) continue;
+      hits.push(hit);
+      if (hits.length === batch) {
+        hits.sort(byScore);
+        hits.length = limit;
+        cutoff = hits[limit - 1][1];
+      }
+    }
+    return hits.sort(byScore).slice(0, limit).map(([obsId, score]) => ({
+      obsId, sessionId: this.entries.get(obsId)!.sessionId, score,
+    }));
   }
 
   get size(): number {
@@ -604,16 +615,21 @@ export class SearchIndex {
       // Older snapshots split hyphens and stemmed file extensions (.ts became .t).
       idx.legacyFileStems = (data.v ?? 0) < 4;
       for (const [key, val] of data.entries) {
+        if (!Number.isSafeInteger(val.termCount) || val.termCount < 0 || idx.entries.has(key)) return new SearchIndex();
+        idx.totalDocLength += val.termCount;
         idx.entries.set(key, {
           ...val,
           layer: isSearchResultLayer(val.layer) ? val.layer : getSearchResultLayer(key, val.sessionId),
         });
       }
       for (const [term, ids] of data.inverted) {
+        if (!Array.isArray(ids) || ids.some(id => !idx.entries.get(id)?.termCount)) return new SearchIndex();
         idx.invertedIndex.set(term, new Set(ids));
         idx.addPath(term);
       }
       for (const [id, counts] of data.docTerms) {
+        if (!idx.entries.has(id) || !Array.isArray(counts) ||
+            counts.some(([, n]) => !Number.isSafeInteger(n) || n <= 0)) return new SearchIndex();
         const terms = new Map<string, number>(counts);
         idx.docTermCounts.set(id, terms);
         if (data.v !== 4) continue;
@@ -627,9 +643,6 @@ export class SearchIndex {
           idx.invertedIndex.get(key)!.add(id);
         }
       }
-      const rawLen = Number(data.totalDocLength);
-      idx.totalDocLength =
-        Number.isFinite(rawLen) && rawLen >= 0 ? Math.floor(rawLen) : 0;
       return idx;
     } catch {
       return new SearchIndex();

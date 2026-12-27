@@ -11,7 +11,7 @@ import { isolateQuestion, loadLongMemEval } from "../eval/runner/load.js";
 import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "../eval/runner/qa/datasets.js";
 import { loadLocomo } from "../eval/runner/qa/locomo.js";
 import { runHandlerSmoke } from "../eval/runner/handler-smoke.js";
-import { longMemEvalSmoke, longMemEvalTable } from "../eval/runner/retrieval-guard.js";
+import { longMemEvalSmoke, longMemEvalTable, lostPassageEvidence } from "../eval/runner/retrieval-guard.js";
 import { runEvaluation } from "../eval/runner/run.js";
 import type { Adapter, Question, Session } from "../eval/runner/types.js";
 import * as search from "../src/functions/search.js";
@@ -148,19 +148,29 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
   const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched);
   writeFileSync(join(output, "benchmarks.svg"), svg);
+  const passageLosses = [
+    ...lostPassageEvidence("hotpot", articles.results, cited),
+    ...lostPassageEvidence("locomo", turns.results),
+  ];
   const guard = values.base === undefined ? "" : [
     "## Retrieval guard",
     "Smart search, scoped context and skill matching passed.",
     "Questions missing a previously retrieved gold source in the top five: " + losses.length,
     ...losses.slice(0, 20).map(id => "- `" + id + "`"),
+    "Questions losing passage coverage or cited evidence: " + passageLosses.length,
+    ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
   const report = [summary, breakdown, guard].filter(Boolean).join("\n");
   writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
-  if (values.base !== undefined && losses.length) {
-    throw new Error("Questions with lost gold sources: " + losses.length + ". See lostSources in paired.json.");
+  if (values.base !== undefined && (losses.length || passageLosses.length)) {
+    throw new Error(
+      "Questions with lost gold sources: " + losses.length +
+      ". Questions losing passage or citation coverage: " + passageLosses.length +
+      ". See paired.json and passages.json.",
+    );
   }
 }
 

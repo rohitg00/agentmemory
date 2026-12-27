@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isBuiltin } from "node:module";
 import { describe, expect, it } from "vitest";
-import { longMemEvalSmoke, longMemEvalTable } from "../eval/runner/retrieval-guard.js";
+import { longMemEvalSmoke, longMemEvalTable, lostPassageEvidence } from "../eval/runner/retrieval-guard.js";
 import type { Question } from "../eval/runner/types.js";
 
 describe("retrieval quality checks", () => {
@@ -24,6 +24,23 @@ describe("retrieval quality checks", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("reports lost passages and citations per question even if another question improves", () => {
+    const lost = { five: true, compact: true, short: true };
+    const missed = { five: false, compact: false, short: true };
+    const rows = [
+      { id: "first", previous: lost, candidate: missed },
+      { id: "second", previous: missed, candidate: lost },
+      { id: "third", previous: lost, candidate: lost },
+    ];
+    expect(lostPassageEvidence("articles", rows, [
+      { id: "first", previous: true, candidate: false },
+      { id: "second", previous: false, candidate: true },
+      { id: "third", previous: true, candidate: false },
+    ])).toEqual(["articles/first (five, compact, cited)", "articles/third (cited)"]);
+    expect(lostPassageEvidence("turns", rows.slice(1))).toEqual([]);
+    expect(lostPassageEvidence("turns", rows)).toEqual(["turns/first (five, compact)"]);
+  });
 
   it("selects 50 answerable questions in pinned order and refuses an incomplete category", () => {
     const questions = [
