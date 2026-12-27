@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
+import { z } from "zod";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
-import { KV, fingerprintId, generateId } from "../state/schema.js";
+import { KV, generateId } from "../state/schema.js";
 import { STATE_SCOPE_SAVE_LIMIT_BYTES } from "../state/scope-size.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -21,7 +22,7 @@ import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
 import { readTurnText, TURN_TEXT_LIMIT } from "./observation-source.js";
 import { restoreIndexEntries } from "./observe.js";
-import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
+import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
 import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
@@ -121,6 +122,11 @@ const ERROR_MAX_CHARS = 500;
 // and an escaped retry error. Blocked sessions can exceed the normal row limit.
 const FILE_INBOX_BUDGET = STATE_SCOPE_SAVE_LIMIT_BYTES / 2;
 const INBOX_HEADER_RESERVE = 4096;
+const spoolTimestamp = z.iso.datetime({ offset: true });
+
+export function isSpoolTimestamp(value: unknown): value is string {
+  return typeof value === "string" && spoolTimestamp.safeParse(value).success && Number.isFinite(Date.parse(value));
+}
 
 function positiveInt(key: string, fallback: number): number {
   const raw = getEnvVar(key);
@@ -257,10 +263,13 @@ export function registerCaptureFunctions(
 
   const inboxScope = (rec: InboxKey) => rec.recovery ? KV.captureRecoveryInbox
     : rec.codexTurn ? KV.captureCodexInbox : KV.captureInbox;
-  const queuedRecord = async (key: string) => knownEmpty() ? null :
-    await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ??
-    await kv.get<InboxRecord>(KV.captureCodexInbox, key) ??
-    await kv.get<InboxRecord>(KV.captureInbox, key);
+  async function queuedRecord(key: string) {
+    const record = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ??
+      await kv.get<InboxRecord>(KV.captureCodexInbox, key) ??
+      await kv.get<InboxRecord>(KV.captureInbox, key);
+    if (record && knownEmpty()) inventoryRevision = undefined;
+    return record;
+  }
 
   const payloadSize = (rec: InboxRecord) => rec.payloadBytes ?? Buffer.byteLength(JSON.stringify(rec.payload ?? {}));
 
@@ -280,11 +289,13 @@ export function registerCaptureFunctions(
       for (const key of await kv.listKeys(scope)) {
         const record = await kv.get<InboxRecord>(scope, key);
         if (!record) continue;
-        const { payload, ...header } = record;
+        const { payload, sessionFingerprint: _sessionFingerprint, ...header } = record;
         if (previews) headers.push({ ...header, preview: previewPayload(payload) });
         else headers.push(header);
       }
     }
+    // The state worker can restore a checkpoint without advancing our local revision.
+    if (headers.length && knownEmpty()) inventoryRevision = undefined;
     return headers;
   }
 
@@ -331,10 +342,7 @@ export function registerCaptureFunctions(
 
   async function sessionFingerprint(sessionId: string) {
     const session = await kv.get<Session>(KV.sessions, sessionId);
-    if (!session) return undefined;
-    return fingerprintId("session", JSON.stringify([
-      session.project, session.agentId, session.firstStartedAt ?? session.startedAt,
-    ]));
+    return session ? captureSessionFingerprint(session) : undefined;
   }
 
   async function cancelIfForgotten(rec: InboxRecord) {
@@ -482,6 +490,10 @@ export function registerCaptureFunctions(
     }
     const clientEventId = turn?.eventId ?? (isValidEventId(input.eventId) ? input.eventId : undefined);
     const eventId = clientEventId ?? generateId("evs");
+    if (input.spooledAt !== undefined && !isSpoolTimestamp(input.spooledAt)) {
+      counters.rejected++;
+      return { status: "rejected", eventId, error: "Invalid spool timestamp", retryable: false };
+    }
     if (turn && getEnvVar("AGENTMEMORY_RETAIN_TURN_TEXT") === "true") {
       const data = payload.data as Record<string, unknown>;
       const value = turn.turn.role === "user" ? data.prompt ?? data.userPrompt : data.last_assistant_message;
@@ -529,7 +541,7 @@ export function registerCaptureFunctions(
           });
         }
       }
-      const queued = await queuedRecord(key);
+      const queued = knownEmpty() ? null : await queuedRecord(key);
       if (queued) return duplicate(queued.status, queued.observationId);
       if (!turn && clientEventId && !storedObservationId) {
         const legacy = await legacyPromptCapture(payload, key);
@@ -538,12 +550,10 @@ export function registerCaptureFunctions(
       const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, payload.sessionId);
       // A queued turn can arrive for the first time after a session was forgotten.
       // Replay time can veto admission but never supplies the server acceptance time.
-      if (fence && input.spooledAt !== undefined) {
-        const queuedAt = typeof input.spooledAt === "string" ? Date.parse(input.spooledAt) : NaN;
-        if (!Number.isFinite(queuedAt) || queuedAt <= fence.forgottenAtMs) {
-          counters.rejected++;
-          return { status: "rejected", eventId, error: "Turn predates session deletion or has no valid spool time", retryable: false };
-        }
+      if (fence && typeof input.spooledAt === "string" && Date.parse(input.spooledAt) <= fence.forgottenAtMs) {
+        counters.rejected++;
+        logger.warn("Rejected a queued turn at or before session deletion. Check the hook and daemon clocks.");
+        return { status: "rejected", eventId, error: "Spool time is at or before session deletion. Check the hook host clock.", retryable: false };
       }
       const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;

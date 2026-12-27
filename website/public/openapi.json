@@ -8323,7 +8323,9 @@
                   "sessionId": {
                     "type": "string"
                   },
-                  "spooledAt": {},
+                  "spooledAt": {
+                    "type": "string"
+                  },
                   "timestamp": {
                     "type": "string"
                   }

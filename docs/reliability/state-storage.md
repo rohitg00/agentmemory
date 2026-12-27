@@ -12,6 +12,12 @@ The state worker saves each scope as one value and cannot save a scope past 1 Gi
 
 The capture inbox accepts up to 256 MiB of payloads by default across ordinary, Codex and recovery queues. `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` changes this limit. File storage also reserves 4 KiB per queued event for headers and retry errors and keeps payloads plus that reserve within 512 MiB. This leaves room for fields stored twice. Redis uses the configured payload limit without the file storage ceiling.
 
+### Queued Codex turns
+
+In shared mode, a queued turn keeps its original identity when the same agent resumes the session in another project. Changing the agent or forgetting the session invalidates the queued turn.
+
+Keep hook and daemon clocks synchronized. When a spooled turn first arrives after a whole-session forget, the daemon rejects it if the hook queued it at or before the deletion time. A slow hook clock can make a new turn look old, and a fast clock can make an old turn look new. Check the daemon log and the rejected count from `agentmemory capture --drain`. Rejected turns leave the spool. Use a new session ID for work after a forget.
+
 ### Retained Codex turns and older workers
 
 Keep a worker that understands retained turns on any store that has used them. Before switching versions, pause hooks and check `agentmemory capture` for pending events and local spool files. Resolve those events on the current worker. If an older worker is necessary, use a separate store and keep its hooks and spool separate.

@@ -8,6 +8,8 @@ export interface Session {
   // Retrieval uses the latest start and directory. Summary coverage follows the original pair.
   firstStartedAt?: string;
   firstCwd?: string;
+  // Project changes reset summary coverage but do not invalidate queued captures.
+  captureSessionFingerprint?: string;
   // A fingerprint binds replay to one Claude projects root without storing its path.
   replayProfileId?: string;
   // For a moved transcript without an embedded ID, remember its new path fingerprint.
@@ -35,10 +37,14 @@ export interface Session {
   agentId?: string;
 }
 
-// Keep the original path and replay identity in restorable state only.
-export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId"> {
-  if (session.firstCwd === undefined && session.replayProfileId === undefined && session.replaySourceId === undefined) return session;
-  const { firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId, ...visible } = session;
+// Keep the original path and recovery identities in restorable state only.
+export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint"> {
+  if (session.firstCwd === undefined && session.replayProfileId === undefined &&
+      session.replaySourceId === undefined && session.captureSessionFingerprint === undefined) return session;
+  const {
+    firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId,
+    captureSessionFingerprint: _captureSessionFingerprint, ...visible
+  } = session;
   return visible;
 }
 

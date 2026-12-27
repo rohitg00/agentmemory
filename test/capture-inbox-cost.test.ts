@@ -172,6 +172,37 @@ describe("capture inbox state calls", () => {
     expect(await capture()).toMatchObject({ status: "rejected", retryable: true });
   });
 
+  it.each(["sweep", "key"])("recovers a restored file inbox despite a cached empty inventory (%s)", async route => {
+    const { capture, engine, sdk, controller, observe } = fixture();
+    await capture();
+    observe.mockClear();
+    // Only the state worker restarted. Its restored queue bypasses the application's local revision.
+    const restored = {
+      ...pending, eventSource: "client", acceptedAt: payload.timestamp,
+      sessionId: payload.sessionId, project: payload.project, attempts: 0,
+    };
+    await engine.set(KV.captureInbox, key, restored);
+    const result = route === "sweep"
+      ? await controller.sweep()
+      : await sdk.trigger("mem::capture-retry", { key });
+    expect(result).toMatchObject({ recovered: 1 });
+    expect(observe).toHaveBeenCalledOnce();
+    expect(await engine.listKeys(KV.captureInbox)).toEqual([]);
+    expect(await engine.get(receiptScope, key)).toMatchObject({ observationId: pending.observationId });
+  });
+
+  it("counts restored rows that are not due when admitting new captures", async () => {
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "1");
+    const { capture, engine, controller } = fixture();
+    await capture();
+    await engine.set(KV.captureInbox, key, {
+      ...pending, status: "retrying", nextAttemptAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(await controller.sweep()).toMatchObject({ processed: 0 });
+    expect(await capture(client)).toMatchObject({ status: "duplicate", state: "retrying" });
+    expect(await capture()).toMatchObject({ status: "rejected", retryable: true });
+  });
+
   it("does not mark all inboxes empty when another writer added a row during observe", async () => {
     const { capture, kv, observe } = fixture();
     await capture();

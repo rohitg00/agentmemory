@@ -71,10 +71,10 @@ import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/le
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
 import { isValidEventId } from "../capture/event-id.js";
-import { getCaptureController, type CaptureResult } from "../functions/capture.js";
+import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
-import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
+import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "../functions/session-owner.js";
 import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
@@ -882,6 +882,12 @@ export function registerApiTriggers(
           },
         };
       }
+      if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
+        return {
+          status_code: 422,
+          body: { status: "rejected", error: "Invalid spool timestamp", retryable: false },
+        };
+      }
       const payload: HookPayload = {
         hookType: hookType as HookPayload["hookType"],
         sessionId,
@@ -1337,11 +1343,14 @@ export function registerApiTriggers(
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         if (sessionOwnerConflict(existing, project, agentId)) return null;
         const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
+        const preserveCaptureFingerprint = existing?.id === sessionId && existing.agentId === agentId &&
+          (existing.project !== project || existing.captureSessionFingerprint !== undefined);
         const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
           ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
+          ...(preserveCaptureFingerprint ? { captureSessionFingerprint: captureSessionFingerprint(existing) } : {}),
           ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
           ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
