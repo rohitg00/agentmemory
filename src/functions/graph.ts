@@ -578,10 +578,10 @@ export async function persistGraphDelta(
       const chunkNodes = nodes.slice(start, end);
       const chunkEdges = edges.slice(Math.max(0, start - nodes.length), Math.max(0, end - nodes.length));
       try {
-        const result = await persistGraphChunk(kv, chunkNodes, chunkEdges, idRemap, capturedAt);
+        const result = await persistGraphChunk(kv, chunkNodes, chunkEdges, idRemap, capturedAt, deadline);
         newNodeCount += result.newNodeCount;
         newEdgeCount += result.newEdgeCount;
-        completed = end;
+        completed = start + result.processed;
       } catch (error) {
         // Only the pre-write size check is safe to retry. A failed write must
         // leave its journal intact for recovery.
@@ -615,7 +615,7 @@ export async function persistGraphDelta(
 }
 
 async function persistGraphChunk(
-  kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], idRemap: Map<string, string>, capturedAt: string,
+  kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], idRemap: Map<string, string>, capturedAt: string, deadline: number,
 ) {
   const snap = structuredClone(await readSnapshotStrict(kv)) ?? emptySnapshot();
   const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
@@ -624,7 +624,12 @@ async function persistGraphChunk(
   const batch = graphWriteBatch(kv);
   const addedEdges: GraphEdge[] = [];
   const known = new Set(snap.topNodes.map(n => n.id));
+  // Replayed records also count toward the committed prefix, even when
+  // their lookups result in no new writes.
+  let processed = 0;
   for (const node of nodes) {
+    if (Date.now() >= deadline) break;
+    processed++;
     const indexKey = nameIndexKey(node.type, node.name);
     const existingId = await batch.get<string>(KV.graphNameIndex, indexKey);
 
@@ -670,6 +675,8 @@ async function persistGraphChunk(
   }
 
   for (const rawEdge of edges) {
+    if (processed < nodes.length || Date.now() >= deadline) break;
+    processed++;
     const edge: GraphEdge = {
       ...rawEdge,
       sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
@@ -733,7 +740,7 @@ async function persistGraphChunk(
     await batch.commit(emptySnapshot(), snap);
   }
 
-  return { newNodeCount, newEdgeCount };
+  return { newNodeCount, newEdgeCount, processed };
 }
 
 export interface GraphCompactResult {

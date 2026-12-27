@@ -22,6 +22,6 @@ If an older snapshot already exceeds 4 MiB, the viewer discards it and allows up
 
 Large Graphify imports use batches of up to 512 records. AgentMemory splits a batch further if its recovery journal would exceed 8 MiB. Completed batches survive a later failure. Run the same import again to resume. A single record that cannot fit in a journal still needs to be reduced.
 
-The importer checks a 90-second budget between batches and while restoring link endpoints. Slow endpoint lookups shorten the next batch. A write already in progress can run past this budget. If it pauses, the result has `success: false` and `paused: true`. Submit the unchanged file again. The imported counts include the committed prefix. The new record counts cover only this request.
+The importer checks a 90-second budget between records, including name lookups, link checks and endpoint recovery. Slow endpoint lookups shorten the next batch. A write already in progress can run past this budget. If it pauses, the result has `success: false` and `paused: true`. Submit the unchanged file again. The imported counts include the committed prefix. The new record counts cover only this request.
 
 The importer saves one resume position per store. It skips the committed prefix when the file, limits, graph generation, snapshot and retrieval index still match. A change to any of those, or pausing another file, can cause a fresh pass. Each batch checks names and links to avoid duplicates. Finish one import at a time on a quiet store. No background job continues after a pause.

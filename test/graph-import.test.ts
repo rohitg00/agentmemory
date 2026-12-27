@@ -302,6 +302,41 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     expect(await kv.list(KV.graphEdges)).toHaveLength(1);
   });
 
+  it.each(["nodes", "links"] as const)("checkpoints slow %s within a single journal", async kind => {
+    const nodes = numberedNodes(513);
+    const links = nodes.slice(1).map(({ id }) => ({ source: 0, target: id, relation: "imports" }));
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({ nodes, links }));
+    const kv = mockKV();
+    const get = kv.get;
+    const start = Date.now();
+    let elapsed = 0;
+    const time = vi.spyOn(Date, "now").mockImplementation(() => start + elapsed);
+    kv.get = async <T>(scope: string, key: string) => {
+      if (scope === (kind === "nodes" ? KV.graphNameIndex : KV.graphEdgeKey)) elapsed += 400;
+      return get<T>(scope, key);
+    };
+    let first: GraphifyImportResult;
+    try {
+      first = await runImport(kv, { cwd: tmp });
+    } finally {
+      time.mockRestore();
+      kv.get = get;
+    }
+    expect(elapsed).toBe(90_000);
+    expect(first).toMatchObject({ paused: true, success: false });
+    expect(first.nodesImported).toBe(kind === "nodes" ? 225 : nodes.length);
+    expect(first.edgesImported).toBe(kind === "nodes" ? 0 : 225);
+    expect(await kv.list(KV.graphNodes)).toHaveLength(first.nodesImported!);
+    expect(await kv.list(KV.graphEdges)).toHaveLength(first.edgesImported!);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({
+      success: true, newNodes: nodes.length - first.nodesImported!, newEdges: links.length - first.edgesImported!,
+    });
+    expect(await kv.list(KV.graphNodes)).toHaveLength(nodes.length);
+    expect(await kv.list(KV.graphEdges)).toHaveLength(links.length);
+    expect(await kv.list(KV.graphControl)).toEqual([]);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 0 });
+  });
+
   it("advances on every retry even when rereading the committed prefix would exhaust the budget", async () => {
     const nodes = numberedNodes(1100);
     const links = Array.from({ length: 1040 }, (_, i) => ({ source: i, target: 1099, relation: "imports" }));
@@ -316,11 +351,11 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     };
     let total = 0;
     try {
-      // Name and link lookups alone cost over 630 seconds across the requests.
-      for (let attempt = 0; attempt < 7; attempt++) {
+      // More than 630 seconds of lookups need eight 90-second requests.
+      for (let attempt = 0; attempt < 8; attempt++) {
         const start = elapsed;
         const result = await runImport(kv, { cwd: tmp });
-        expect(elapsed - start).toBeLessThan(180_000);
+        expect(elapsed - start).toBeLessThanOrEqual(90_000);
         const processed = result.nodesImported! + result.edgesImported!;
         expect(processed).toBeGreaterThan(total);
         total = processed;
@@ -460,7 +495,7 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 1 });
   });
 
-  it("resumes a read-only pass after reopening the indexed store and rejects a changed revision", async () => {
+  it.each([1, 512])("resumes a read-only pass at %i after reopening unless the revision changed", async offset => {
     const nodes = numberedNodes(540);
     writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({ nodes, links: [] }));
     const { kv, store } = createGraphIndexState();
@@ -470,11 +505,15 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
       const state = createGraphIndexState(store);
       const start = Date.now();
       const time = vi.spyOn(Date, "now").mockReturnValue(start);
+      let lookups = 0;
       state.intercept(async (id, arg) => {
-        if (id === "state::get" && arg.scope === KV.graphNameIndex) time.mockReturnValue(start + 180_000);
+        if (id === "state::get" && arg.scope === KV.graphNameIndex && ++lookups === offset) {
+          time.mockReturnValue(start + 90_000);
+        }
       });
       try {
-        expect(await runImport(state.kv, { cwd: tmp })).toMatchObject({ paused: true, nodesImported: 512, newNodes: 0 });
+        expect(await runImport(state.kv, { cwd: tmp })).toMatchObject({ paused: true, nodesImported: offset, newNodes: 0 });
+        expect(lookups).toBe(offset);
       } finally {
         time.mockRestore();
       }
@@ -486,7 +525,7 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     const resumed = createGraphIndexState(store);
     expect(await runImport(resumed.kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0 });
     const reads = (calls: typeof resumed.calls) => calls.filter(c => c.scope === KV.graphNameIndex && c.id === "state::get");
-    expect(reads(resumed.calls)).toHaveLength(28);
+    expect(reads(resumed.calls)).toHaveLength(nodes.length - offset);
     await pause();
     const control = (await kv.get<{ revision: number }>(KV.graphRetrievalControl, "current"))!;
     await kv.set(KV.graphRetrievalControl, "current", { ...control, revision: control.revision + 1 });
