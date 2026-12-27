@@ -13,26 +13,20 @@ const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})
 
 // Only used on legacy excerpts (at most 200 characters). Read literals in
 // order so quotes in a regular expression and slashes in a string stay there.
-const REGEXP_LITERAL = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
+// A slash after an operand is division. Only start a pattern where a new
+// expression is expected, or a later slash could swallow an entire question.
+const REGEXP_LITERAL = /(?<=(?:^|[=(:,!&|?;{}\[]|=>|\b(?:return|throw|case|yield))\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
 const STRING_LITERAL = /(["\x60]|(?<!\p{L})')(?:\\.|(?!\1)[^\\])*(?:\1|$)/u;
 const COMMENT = /\/\*.*?(?:\*\/|$)|\/\/[^\r\n]*/;
 const CODE_TEXT = new RegExp([REGEXP_LITERAL, STRING_LITERAL, COMMENT].map((part) => part.source).join("|"), "gu");
 
-function selectionProse(body: string): string {
-  return body.replace(CODE_TEXT, (token) => {
-    if (!token.startsWith("//")) return " ";
-    // Whitespace folding erased the line break. A new sentence after the
-    // comment may be the user's question, even without a period in the code.
-    const line = token.slice(2).trimStart();
-    const next = line.search(/(?:[.!?。！？]\s+|\p{Ll}\s+(?=\p{Lu}\p{Ll}))/u);
-    return next < 0 ? " " : " " + line.slice(next + 1);
-  });
-}
-
 // A stored first prompt may be a literal quotation. Require a recognizable
 // fragment of the corresponding editor output before dismissing an open tag.
 function editorFragment(tag: string, body: string): boolean {
-  const prose = tag === "ide_selection" ? selectionProse(body) : body;
+  // Only an actual line break ends a line comment. In old folded copies a
+  // comment and a separate question can be identical. Prefer the code in
+  // that case. Newly captured literal questions keep their typed attribution.
+  const prose = tag === "ide_selection" ? body.replace(CODE_TEXT, " ") : body;
   if (/(?:\p{L}\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") return /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
