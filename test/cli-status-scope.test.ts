@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -6,13 +7,23 @@ import { join, resolve } from "node:path";
 import { WebSocketServer } from "ws";
 import { expect, it } from "vitest";
 
-it("does not query local Compose state when status selects an explicit URL with the same port", async () => {
+it.each([
+  { reported: 8123, expected: 8123 },
+  { reported: undefined, expected: 8192 },
+  { reported: 0, expected: 8192 },
+  { reported: 65536, expected: 8192 },
+])("uses the remote status and a usable viewer URL when health reports $reported", async ({ reported, expected }) => {
   const home = mkdtempSync(join(tmpdir(), "status-scope-"));
-  const requests: string[] = [];
+  const secret = randomUUID();
+  const authenticated = new Set<string>();
   const server = createServer((req, res) => {
-    requests.push(req.url!);
+    if (req.headers.authorization === `Bearer ${secret}`) authenticated.add(req.url!);
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify(req.url === "/agentmemory/health" ? { status: "healthy", version: "remote-fixture" } : {}));
+    const body = {
+      "/agentmemory/health": { status: "healthy", version: "remote-fixture", viewerPort: reported },
+      "/agentmemory/graph/stats": { totalNodes: 17, totalEdges: 34 },
+    }[req.url!];
+    res.end(JSON.stringify(body ?? {}));
   });
   const ws = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   let localConnections = 0;
@@ -30,7 +41,7 @@ it("does not query local Compose state when status selects an explicit URL with 
     }));
     const result = await new Promise<{ code: number | null; output: string }>((done, reject) => {
       const child = spawn(process.execPath, [resolve("dist/cli.mjs"), "status"], {
-        env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, AGENTMEMORY_URL: `http://127.0.0.1:${port}`, NO_COLOR: "1" },
+        env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, AGENTMEMORY_URL: `http://127.0.0.1:${port}`, AGENTMEMORY_SECRET: secret, III_VIEWER_PORT: "8192", NO_COLOR: "1" },
         timeout: 15000,
       });
       let output = "";
@@ -41,7 +52,11 @@ it("does not query local Compose state when status selects an explicit URL with 
     });
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("remote-fixture");
-    expect(requests).toContain("/agentmemory/health");
+    expect(result.output).toContain("17 nodes, 34 edges");
+    expect(authenticated).toContain("/agentmemory/health");
+    expect(authenticated).toContain("/agentmemory/sessions");
+    expect(result.output).not.toContain(secret);
+    expect(result.output).toContain(`http://127.0.0.1:${expected}`);
     expect(localConnections).toBe(0);
     expect(result.output).not.toContain("Compose");
   } finally {

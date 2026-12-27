@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website"];
+const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation"];
 const filters = workflows.map((name) => {
   const file = `.github/workflows/${name}.yml`;
   const { on } = parse(readFileSync(file, "utf8"));
@@ -47,8 +47,16 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     ]) expect(selected(file), file).toContain("ci");
   });
 
+  it("checks shared inputs to the app bundle and the packed runtime", () => {
+    for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs"]) {
+      expect(selected(file), file).toEqual(expect.arrayContaining(["ci", "release-gate"]));
+    }
+  });
+
   it("keeps independent edits out of unrelated jobs", () => {
-    expect(selected("docs/setup.md")).toEqual([]);
+    for (const file of ["docs/setup.md", "README.md", "READMEs/README.de-DE.md", "AGENTS.md", "assets/tags/stat-tests.svg"]) {
+      expect(selected(file), file).toEqual(["documentation"]);
+    }
     expect(selected(".github/FUNDING.yml")).toEqual([]);
     expect(selected("website/app/page.tsx")).toEqual(["website"]);
     expect(selected("test/recall.test.ts")).toEqual(["ci"]);
@@ -61,7 +69,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       expect(selected(file)).toEqual(["ci", "release-gate"]);
     }
     expect(selected("src/functions/search.ts")).toEqual(["ci", "release-gate", "retrieval-benchmarks"]);
-    expect(selected("package.json")).toEqual(workflows);
+    expect(selected("package.json")).toEqual(workflows.filter(name => name !== "documentation"));
   });
 
   it("covers local imports as the retrieval benchmark evolves", async () => {

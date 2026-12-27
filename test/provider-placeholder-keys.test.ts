@@ -209,6 +209,15 @@ describe("placeholder provider keys", () => {
     expect(loadConfig().provider.provider).toBe(provider);
   });
 
+  it("keeps the custom Anthropic endpoint when selecting a provider", async () => {
+    process.env["AGENTMEMORY_LLM_PROVIDER"] = "anthropic";
+    process.env["ANTHROPIC_API_KEY"] = crypto.randomUUID();
+    process.env["ANTHROPIC_BASE_URL"] = "https://provider.invalid";
+    const { loadConfig } = await import("../src/config.js");
+
+    expect(loadConfig().provider).toMatchObject({ provider: "anthropic", baseURL: "https://provider.invalid" });
+  });
+
   it("sends GEMINI_API_KEY without a warning when both Gemini keys are real", async () => {
     process.env["AGENTMEMORY_LLM_PROVIDER"] = "gemini";
     process.env["GEMINI_API_KEY"] = "AIzaGeminiKey456";

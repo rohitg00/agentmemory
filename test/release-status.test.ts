@@ -136,6 +136,17 @@ describe("release status", () => {
     expect(pinnedRef(`https://github.com/rohitg00/agentmemory/tree/${ours}/plugin/skills`)).toBe(ours);
   });
 
+  it("checks and publishes the same owner-qualified ClawHub package", async () => {
+    const surface = surfaces("1.2.3", "0.1.0").find(row => row.name === "ClawHub plugin")!;
+    const request = vi.fn(async () => Response.json({ package: { latestVersion: "1.2.3" } }));
+    vi.stubGlobal("fetch", request);
+    expect(await surface.find()).toBe("1.2.3");
+    expect(request).toHaveBeenCalledWith(
+      "https://clawhub.ai/api/v1/packages/%40agentmemory%2Fagentmemory", expect.anything(),
+    );
+    expect(surface.fix).toContain("--owner agentmemory ");
+  });
+
   it("reads the ClawHub source commit, which comes before the repository", () => {
     expect(pinnedRef(JSON.stringify({ sourceCommit: ours, sourceRepo: "rohitg00/agentmemory" }))).toBe(ours);
   });

@@ -61,12 +61,6 @@ const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" 
 const { values } = parseArgs({ options: {
   base: { type: "string" }, full: { type: "boolean" }, out: { type: "string", default: "eval/reports/ci" },
 } });
-if (values.base !== undefined && !values.base.trim()) throw new Error("Missing base revision");
-const tag = values.base !== undefined ? "PR base" :
-  previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
-const baseline = git("rev-parse", "--verify", "--end-of-options", (values.base ?? tag) + "^{commit}");
-const candidate = git("rev-parse", "HEAD");
-const dirty = Boolean(git("status", "--porcelain"));
 const output = resolve(values.out);
 mkdirSync(resolve("eval/reports"), { recursive: true });
 mkdirSync(output);
@@ -76,6 +70,12 @@ writeFileSync(join(output, "summary.md"), [
   "See the failed step for the error. The artifact includes any evidence collected before the run stopped.",
   "",
 ].join("\n"));
+if (values.base !== undefined && !values.base.trim()) throw new Error("Missing base revision");
+const tag = values.base !== undefined ? "PR base" :
+  previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
+const baseline = git("rev-parse", "--verify", "--end-of-options", (values.base ?? tag) + "^{commit}");
+const candidate = git("rev-parse", "HEAD");
+const dirty = Boolean(git("status", "--porcelain"));
 const source = mkdtempSync(resolve("eval/reports/release-"));
 
 async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,

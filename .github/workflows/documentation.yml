@@ -1,0 +1,40 @@
+name: Documentation checks
+
+on:
+  push:
+    branches: [main]
+    paths: &inputs
+      - ".github/workflows/documentation.yml"
+      - "**/README*.md"
+      - "AGENTS.md"
+      - "CHANGELOG.md"
+      - "INSTALL_FOR_AGENTS.md"
+      - "docs/**/*.md"
+      - "assets/tags/**/stat-*.svg"
+      - "website/lib/generated-*.json"
+  pull_request:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  consistency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund
+      - run: npm run docs:check
+      - run: npx --no-install vitest run test/consistency.test.ts test/printed-commands.test.ts

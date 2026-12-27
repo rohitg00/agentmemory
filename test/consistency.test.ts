@@ -9,7 +9,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { getAllTools } from "../src/mcp/tools-registry.js";
-import { VERSION } from "../src/version.js";
+import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
 import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
@@ -33,6 +33,8 @@ describe("Consistency checks", () => {
   it("version.ts matches package.json", () => {
     const pkg = JSON.parse(readText("package.json"));
     expect(VERSION).toBe(pkg.version);
+    expect(EXPORT_VERSIONS.at(-1)).toBe(VERSION);
+    expect(new Set(EXPORT_VERSIONS).size).toBe(EXPORT_VERSIONS.length);
   });
 
   it("gives every plugin and package manifest the release version", () => {
@@ -51,6 +53,9 @@ describe("Consistency checks", () => {
   });
 
   it("lists only real manifests as having their own version", () => {
+    for (const path of ["integrations/hermes/plugin.yaml", "integrations/orca/orca-plugin.json"]) {
+      expect(carriesReleaseVersion(path), path).toBe(false);
+    }
     for (const path of OWN_VERSION) {
       expect(tracked).toContain(path);
       expect(carriesReleaseVersion(path)).toBe(false);
@@ -64,9 +69,21 @@ describe("Consistency checks", () => {
     expect(guides.filter((path) => /@agentmemory\/[\w-]+@\d/.test(readText(path)))).toEqual([]);
   });
 
-  it("export-import.ts supports current version", () => {
-    const src = readText("src/functions/export-import.ts");
-    expect(src).toContain(`"${VERSION}"`);
+  it("agrees with the generated test count in the guides and both badge themes", () => {
+    const count = JSON.parse(readText("scripts/docs-sync.state.json")).facts.tests[0];
+    const guide = readText("AGENTS.md").split("## Current Stats")[1];
+    const readme = readText("README.md");
+    const counts = [
+      guide?.match(/^- ([\d,]+\+?) tests\b/m),
+      readme.match(/alt="([\d,]+\+?) tests passing"/),
+      readme.match(/^npm test\s+# ([\d,]+\+?) tests\b/m),
+    ];
+    for (const match of counts) expect(match?.[1].replaceAll(",", "")).toBe(count);
+    for (const folder of ["assets/tags", "assets/tags/light"]) {
+      const badge = readText(`${folder}/stat-tests.svg`);
+      expect(badge).toContain(`>${count}</text>`);
+      expect(badge).toContain(`aria-label="TESTS PASSING: ${count}"`);
+    }
   });
 
   it("README mentions correct MCP tool count", () => {

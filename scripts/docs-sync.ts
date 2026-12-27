@@ -314,17 +314,10 @@ function syncVersion(files: Map<string, string>, from: string, to: string): void
     for (const rule of VERSION_FILES.filter((r) => r.file.test(path))) next = next.replace(rule.pattern(from), rule.replace(to));
     if (next !== text) files.set(path, next);
   }
-  const types = files.get("src/types.ts");
-  if (types && !types.includes(`"${to}"`)) {
-    files.set("src/types.ts", types.replace(new RegExp(`(version: [^\\n]*"${escapeRegex(from)}")`), `$1 | "${to}"`));
-  }
-  const exportImport = files.get("src/functions/export-import.ts");
-  if (exportImport && !exportImport.includes(`"${to}"`)) {
-    files.set(
-      "src/functions/export-import.ts",
-      exportImport.replace(new RegExp(`(supportedVersions = new Set\\(\\[[^\\]]*"${escapeRegex(from)}")`), `$1, "${to}"`),
-    );
-  }
+  const versions = files.get("src/version.ts")!;
+  const history = versions.replace(/^  VERSION,$/m, `  "${from}",\n  VERSION,`);
+  if (history === versions) throw new Error("Cannot retain the previous export version in src/version.ts");
+  files.set("src/version.ts", history);
   const changelog = files.get("CHANGELOG.md");
   if (changelog && !changelog.includes(`## [${to}]`)) {
     const date = new Date().toISOString().slice(0, 10);
@@ -385,10 +378,9 @@ function main(): void {
       .replace(/("@agentmemory\/agentmemory":\s*")[^"]+/, `$1${version}`));
   }
   if (version !== state.version) {
-    for (const extra of ["src/types.ts", "src/functions/export-import.ts", "CHANGELOG.md"]) {
-      if (!files.has(extra)) files.set(extra, read(extra));
-      if (!original.has(extra)) original.set(extra, read(extra));
-    }
+    const changelog = read("CHANGELOG.md");
+    files.set("CHANGELOG.md", changelog);
+    original.set("CHANGELOG.md", changelog);
     syncVersion(files, state.version, version);
     report.push(`version: ${state.version} -> ${version}`);
     nextState.version = version;

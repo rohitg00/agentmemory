@@ -1,8 +1,30 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isBuiltin } from "node:module";
 import { describe, expect, it } from "vitest";
 import { longMemEvalSmoke, longMemEvalTable } from "../eval/runner/retrieval-guard.js";
 import type { Question } from "../eval/runner/types.js";
 
 describe("retrieval quality checks", () => {
+  it.skipIf(!isBuiltin("node:sqlite"))("retains a partial report even when the base revision is missing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "retrieval-ci-"));
+    try {
+      const out = join(dir, "report");
+      const result = spawnSync(process.execPath, [
+        "--import", "tsx", "scripts/benchmark-ci.ts", "--base", " ", "--out", out,
+      ], { encoding: "utf8", timeout: 15_000 });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Missing base revision");
+      const report = join(out, "summary.md");
+      expect(existsSync(report)).toBe(true);
+      expect(readFileSync(report, "utf8")).toMatch(/incomplete/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   it("selects 50 answerable questions in pinned order and refuses an incomplete category", () => {
     const questions = [
       "single-session-user", "knowledge-update", "multi-session", "single-session-assistant",

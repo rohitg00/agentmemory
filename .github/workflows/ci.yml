@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &inputs
       - ".github/workflows/ci.yml"
+      - ".github/workflows/documentation.yml"
       - ".github/workflows/publish.yml"
       - ".github/workflows/release-gate.yml"
       - ".github/workflows/retrieval-benchmarks.yml"
@@ -40,6 +41,8 @@ on:
       - "docker-compose.yml"
       - "package*.json"
       - ".npmrc"
+      - ".npmignore"
+      - "website/public/icon.svg"
       - ".env.example"
       - "tsconfig*.json"
       - "tsdown.config.*"
@@ -101,13 +104,24 @@ jobs:
       # on 24/26 only. A single lenient `npm install` resolves and installs
       # in one pass.
       - run: npm install --legacy-peer-deps --no-audit --no-fund
+      - name: Check types before the test suite
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        run: |
+          npm run typecheck
+          npm run typecheck:hooks
+          npm run typecheck:contracts
+          npx tsc --noEmit --project tsconfig.eval.json
       # npm test already builds the package in pretest.
       - run: npm test
-      - name: Check generated files and types once
+      - name: Check generated files
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
         run: |
           npm run skills:check
           npm run docs:check
-          npm run typecheck
-          npm run typecheck:hooks
-          npx tsc --noEmit --project tsconfig.eval.json
+          # Marketplace installs run checked-in hooks without the pretest rebuild.
+          git diff --exit-code -- plugin/scripts
+          untracked=$(git ls-files --others --exclude-standard -- plugin/scripts)
+          if [ -n "$untracked" ]; then
+            printf 'Commit the new plugin scripts:\n%s\n' "$untracked"
+            exit 1
+          fi

@@ -17,9 +17,41 @@ function deferred() {
   return { promise, resolve };
 }
 
-afterEach(() => { resetViewerCounts(); vi.useRealTimers(); });
+afterEach(() => { resetViewerCounts(); vi.useRealTimers(); vi.unstubAllEnvs(); });
 
 describe("viewer count invalidation", () => {
+  it("counts memories across pages and retries after an interrupted page", async () => {
+    const { kv, store, calls, intercept } = createGraphIndexState();
+    const rows = Array.from({ length: 405 }, (_, i) => [String(i), { id: String(i), isLatest: i % 2 === 0 }] as const);
+    store.set(KV.memories, new Map(rows));
+    let interrupted = true;
+    intercept(async (id, { scope, key }) => {
+      if (scope !== KV.memories) return;
+      if (id === "state::list") throw new Error("response too large");
+      if (interrupted && id === "state::get" && key === "300") throw new Error("read interrupted");
+    });
+    expect((await getViewerCounts(kv)).memories).toBe(0);
+    interrupted = false;
+    expect(await getViewerCounts(kv)).toMatchObject({ memories: 405, latestMemories: 203 });
+    expect(calls.some(call => call.scope === KV.memories && call.id === "state::list")).toBe(false);
+    calls.length = 0;
+    expect((await getViewerCounts(kv)).memories).toBe(405);
+    expect(calls.some(call => call.scope === KV.memories)).toBe(false);
+  });
+
+  it("limits both memory totals to the configured agent in isolated mode", async () => {
+    vi.stubEnv("AGENT_ID", "mine");
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    const { kv, store } = createGraphIndexState();
+    store.set(KV.memories, new Map([
+      ["a", { agentId: "mine", isLatest: false }],
+      ["b", { agentId: "mine" }],
+      ["c", { agentId: "other", isLatest: true }],
+      ["d", { isLatest: true }],
+    ]));
+    expect(await getViewerCounts(kv)).toMatchObject({ memories: 2, latestMemories: 1 });
+  });
+
   it("counts unfiltered scopes by key and applies writes without rescanning", async () => {
     const { kv, store, calls } = createGraphIndexState();
     const scopes: string[] = [KV.actions, KV.crystals, KV.semantic, KV.procedural];

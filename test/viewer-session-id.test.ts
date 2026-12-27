@@ -1,6 +1,7 @@
 import * as vm from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderViewerDocument } from "../src/viewer/document.js";
+import { isGraphExtractionEnabled } from "../src/config.js";
 
 function htmlEscape(value: string): string {
   return value
@@ -177,6 +178,58 @@ function loadViewerSandbox() {
 }
 
 describe("viewer session rendering", () => {
+  it("the graph setup instructions enable extraction in the daemon", () => {
+    const { sandbox } = loadViewerSandbox();
+    vi.stubEnv("GRAPH_EXTRACTION_ENABLED", "false");
+    try {
+      expect(isGraphExtractionEnabled()).toBe(false);
+      for (const line of sandbox.GRAPH_LLM_SETUP.split("\n")) {
+        const flag = /^export ([A-Z_]+)=true$/.exec(line);
+        if (flag) vi.stubEnv(flag[1], "true");
+      }
+      expect(isGraphExtractionEnabled()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("cancels pending searches during text composition and searches the committed text once", () => {
+    const { sandbox } = loadViewerSandbox();
+    const input = Object.assign(new EventTarget(), { value: "old" });
+    const searches: string[] = [];
+    vi.useFakeTimers();
+    try {
+      Object.assign(sandbox, { setTimeout, clearTimeout });
+      sandbox.bindImeSafeSearch(input, 200, (value: string) => searches.push(value));
+      input.dispatchEvent(new Event("input"));
+      input.dispatchEvent(new Event("compositionstart"));
+      input.value = "新";
+      input.dispatchEvent(Object.assign(new Event("input"), { isComposing: true }));
+      vi.advanceTimersByTime(250);
+      expect(searches).toEqual([]);
+
+      input.value = "新規";
+      input.dispatchEvent(new Event("compositionend"));
+      input.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(250);
+      expect(searches).toEqual(["新規"]);
+      input.value = "next";
+      input.dispatchEvent(new Event("input"));
+      vi.advanceTimersByTime(250);
+      expect(searches).toEqual(["新規", "next"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a failed endpoint's diagnostic body only when the caller requests it", async () => {
+    const { sandbox } = loadViewerSandbox();
+    const detail = { status: "unhealthy" };
+    sandbox.fetch = async () => ({ ok: false, status: 503, json: async () => detail });
+    expect(await sandbox.apiGet("health")).toBeNull();
+    expect(await sandbox.api("health", { readErrorBody: true })).toEqual(detail);
+  });
+
   it("attaches the saved viewer bearer to API calls", async () => {
     const { sandbox } = loadViewerSandbox();
     const requests: Array<{ url: string; opts: { headers?: Record<string, string> } }> = [];

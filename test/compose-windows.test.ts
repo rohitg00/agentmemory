@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { inspectWindowsProcess } from "../src/cli/compose-process.js";
 import { parse } from "yaml";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,28 @@ const options = (overrides: Record<string, unknown> = {}) => ({
   startupTimeoutMs: 300_000,
   windows: true,
   ...overrides,
+});
+
+describe("Windows process identity", () => {
+  it("limits module discovery before requesting the exact process", () => {
+    const process = { command: "iii --compose", executable: "C:\\Tools\\iii.exe" };
+    const run = vi.fn((_script: string) => JSON.stringify(process));
+    expect(inspectWindowsProcess(123, run)).toEqual(process);
+    const [[script]] = run.mock.calls;
+    const query = script.indexOf("Get-CimInstance");
+    expect(query).toBeGreaterThan(0);
+    expect(script.slice(0, query)).toContain("$env:PSModulePath = $PSHOME + '\\Modules'");
+    expect(script.slice(query)).toContain("ProcessId = 123");
+  });
+
+  it("declines unverifiable ownership without querying an invalid PID", () => {
+    const run = vi.fn(() => "not json");
+    expect(inspectWindowsProcess(0, run)).toBeNull();
+    expect(inspectWindowsProcess(1.5, run)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+    expect(inspectWindowsProcess(123, run)).toBeNull();
+    expect(inspectWindowsProcess(123, () => JSON.stringify({ command: "iii", executable: null }))).toBeNull();
+  });
 });
 
 describe("Windows Worker Compose render", () => {

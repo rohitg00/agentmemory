@@ -66,7 +66,7 @@ const QUESTION_FILLERS = new Set(
 );
 
 export function queryKeywords(query: string, minimumTokens = 4): string[] {
-  const tokens = splitTokens(query, true)
+  const tokens = splitTokens(query.normalize("NFKC"), true)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
@@ -558,7 +558,7 @@ export class SearchIndex {
   private tokenize(text: string, query = true): string[] {
     if (this.legacyFileStems) text = text.replaceAll("-", " ");
     const out: string[] = [];
-    for (const raw of splitTokens(text.toLowerCase(), query)) {
+    for (const raw of splitTokens(text.normalize("NFKC").toLowerCase(), query)) {
       if (raw.length < 2) continue;
       const cjk = hasCjk(raw);
       if (!this.legacyFileStems && FILE_TERM.test(raw)) {

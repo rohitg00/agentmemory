@@ -273,6 +273,25 @@ class ProviderContract(unittest.TestCase):
         self.assertEqual(evolved, ['mem_1'])
         self.assertNotIn('old unrelated fact', (provider._hermes_home / 'agentmemory-mirrors.json').read_text())
 
+    def test_mirror_locks_and_releases_one_byte_when_fcntl_is_unavailable(self):
+        provider = self.provider()
+        locks = []
+        runtime = types.SimpleNamespace(
+            LK_NBLCK=1, LK_UNLCK=2,
+            locking=lambda fd, mode, size: locks.append((fd, mode, size)),
+        )
+        self.module._api = lambda *a, **k: {'success': True, 'memory': {
+            'id': 'mem_example', 'content': 'example',
+            'project': provider._project, 'agentId': provider._agent_id,
+        }}
+        with patch.dict(sys.modules, {'fcntl': None, 'msvcrt': runtime}):
+            provider.on_memory_write('add', 'memory', 'example')
+        self.assertEqual(len(locks), 2)
+        fd = locks[0][0]
+        self.assertEqual(locks, [(fd, runtime.LK_NBLCK, 1), (fd, runtime.LK_UNLCK, 1)])
+        records = json.loads((provider._hermes_home / 'agentmemory-mirrors.json').read_text())
+        self.assertEqual(records[provider._mirror_key('memory', 'example')], 'mem_example')
+
     def test_mirror_ownership_survives_restart_and_failed_evolve_keeps_old_mapping(self):
         provider = self.provider()
         next_id = [0]
@@ -382,6 +401,23 @@ class ProviderContract(unittest.TestCase):
         count = len(calls)
         provider.prefetch('query')
         self.assertEqual(len(calls), count + 1)
+
+    def test_availability_does_not_contact_the_server(self):
+        module = self.load()
+        with patch.object(module, 'urlopen', side_effect=AssertionError('unexpected request')) as api:
+            self.assertTrue(module.AgentMemoryProvider().is_available())
+            api.assert_not_called()
+
+    def test_turn_uses_the_observation_wire_fields_and_accepts_host_metadata(self):
+        provider = self.provider()
+        self.calls.clear()
+        provider.sync_turn('question', 'answer', session_id='old-session', future_host_field=True)
+        observations = [body for _, path, body, _ in self.calls if path == 'observe']
+        self.assertEqual(len(observations), 1)
+        self.assertEqual(observations[0]['hookType'], 'post_tool_use')
+        data = observations[0]['data']
+        self.assertEqual(data['tool_input'], 'question')
+        self.assertEqual(data['tool_output'], 'answer')
 
     def test_invalid_tool_arguments_never_reach_network(self):
         provider = self.provider()
