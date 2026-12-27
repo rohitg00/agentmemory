@@ -1,8 +1,24 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execSync } from "node:child_process";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/cli-data-dir.ts
 function argValue(args, name) {
 	const equals = `${name}=`;
@@ -398,53 +414,52 @@ function contextPayload(data, context) {
 	return context;
 }
 async function main() {
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data } = payload;
 	if (isSdkChildContext(data)) return;
 	if (reportBlockedTransport(ENDPOINT)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || `ses_${Date.now().toString(36)}`;
 	const cwd = hookCwd(data) || process.cwd();
 	const project = resolveProject(cwd);
 	const agentId = hookAgentId();
+	const scope = {
+		sessionId,
+		project,
+		...agentId ? {
+			agentId,
+			contextScope: "default"
+		} : {}
+	};
 	const url = `${REST_URL}/agentmemory/session/start`;
+	const inject = contextInjectionEnabled();
 	const init = {
 		method: "POST",
 		headers: authHeaders(),
+		redirect: "error",
+		signal: AbortSignal.timeout(inject ? INJECT_TIMEOUT_MS : REGISTER_TIMEOUT_MS),
 		body: JSON.stringify({
-			sessionId,
-			project,
-			cwd,
-			...agentId ? {
-				agentId,
-				contextScope: "default"
-			} : {}
+			...scope,
+			cwd
 		})
 	};
-	if (!contextInjectionEnabled()) {
-		fetch(url, {
-			redirect: "error",
-			...init,
-			signal: AbortSignal.timeout(REGISTER_TIMEOUT_MS)
-		}).then((res) => reportRejectedLogin(res.status)).catch(() => {});
+	if (!inject) {
+		fetch(url, init).then((res) => reportRejectedLogin(res.status)).catch(() => {});
 		return;
 	}
 	try {
-		const res = await fetch(url, {
-			redirect: "error",
-			...init,
-			signal: AbortSignal.timeout(INJECT_TIMEOUT_MS)
-		});
+		let res = await fetch(url, init);
+		if (res.status === 409) {
+			await res.body?.cancel();
+			res = await fetch(`${REST_URL}/agentmemory/context`, {
+				...init,
+				body: JSON.stringify(scope)
+			});
+		}
 		reportRejectedLogin(res.status);
 		if (res.ok) {
 			const result = await res.json();
-			if (result.context) process.stdout.write(contextPayload(data, result.context));
+			if (typeof result.context === "string" && result.context) process.stdout.write(contextPayload(data, result.context));
 		}
 	} catch {}
 }

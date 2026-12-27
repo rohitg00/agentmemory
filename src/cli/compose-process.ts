@@ -71,6 +71,29 @@ export function classifyComposeProcess(
   return "unknown";
 }
 
+function queryWindowsProcess(script: string): string {
+  return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000,
+  });
+}
+
+export function inspectWindowsProcess(
+  pid: number,
+  query = queryWindowsProcess,
+): { command: string; executable: string } | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    // Search only Windows' own modules: a short-lived PowerShell otherwise reads
+    // every installed one each time, over 20 s with Az or AWS Tools present.
+    const script = `$env:PSModulePath = $PSHOME + '\\Modules'; $process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
+    const { command, executable } = JSON.parse(query(script));
+    if (typeof command !== "string" || typeof executable !== "string") return null;
+    return { command, executable };
+  } catch {
+    return null;
+  }
+}
+
 export function readUnixProcessExecutable(pid: number, os: "darwin" | "linux"): string {
   if (!Number.isSafeInteger(pid) || pid <= 0) return "";
   if (os === "darwin") return readMacProcessExecutable(pid);

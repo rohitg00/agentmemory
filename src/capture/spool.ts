@@ -16,7 +16,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { resolveDataDir } from "../cli-data-dir.js";
 import { scrubRecord } from "../functions/privacy.js";
 
@@ -175,6 +175,14 @@ export function spoolDir(env: NodeJS.ProcessEnv = process.env): string {
 export function endpointSpoolDir(url: string, root = spoolDir()): string {
   const endpoint = new URL(url).href.replace(/\/+$/, "");
   return join(root, "endpoint-" + createHash("sha256").update(endpoint).digest("hex"));
+}
+
+// Only Harness writes endpoint folders. Its older captures have no agentId.
+function withQueueAgent(record: SpoolRecord, dir: string): SpoolRecord {
+  if (!/^endpoint-[0-9a-f]{64}$/.test(basename(dir))) return record;
+  const { agentId } = record.body;
+  if (typeof agentId === "string" && agentId.trim()) return record;
+  return { ...record, body: { ...record.body, agentId: "dsh" } };
 }
 
 export function spoolReadDirs(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -723,6 +731,8 @@ export async function drainSpool(
     recovery?: { url: string; dir?: string };
     readCaptureStatus?: () => Promise<unknown>;
     releaseOnlyThrough?: number;
+    /** Ineligible records stay queued without using the maxRecords budget. */
+    eligible?: (record: SpoolRecord) => Promise<boolean>;
   } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
@@ -788,6 +798,10 @@ export async function drainSpool(
         leftover.push(rec);
         continue;
       }
+      if (options.eligible && (!(await options.eligible(rec).catch(() => false)) || Date.now() >= deadline)) {
+        leftover.push(rec);
+        continue;
+      }
       if (!ownsDrain() || !valid()) return changedClaim();
       let outcome: DrainOutcome;
       try {
@@ -802,7 +816,7 @@ export async function drainSpool(
           outcome = "deferred";
         } else {
           processed++;
-          const sent = await send(rec);
+          const sent = await send(withQueueAgent(rec, paths.dir));
           outcome = typeof sent === "string" ? sent : sent.outcome;
           if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
             const writePolicy = sameFile && migrating ? { ...policy, maxRecordBytes: limit } : policy;

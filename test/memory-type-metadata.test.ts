@@ -50,6 +50,12 @@ function fixture(saved: Memory, legacy = false, failMemoryReads = false) {
 }
 
 describe("original memory type metadata", () => {
+  it("adapts a legacy memory without sessionIds", () => {
+    const legacy = memory("fact");
+    Reflect.deleteProperty(legacy, "sessionIds");
+    expect(memoryToObservation(legacy)).toMatchObject({ id: legacy.id, sessionId: "memory" });
+  });
+
   it("skips stored-memory reads when the search index already carries memoryType", async () => {
     const f = fixture(memory("bug"), false, true);
     const get = vi.spyOn(f.kv, "get");

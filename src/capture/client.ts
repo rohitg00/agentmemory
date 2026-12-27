@@ -27,7 +27,11 @@ export async function retainLiveCapture(url: string, eventId: string, body: Reco
 }
 
 type Response = { status: number; body: unknown };
-export function createCapture(url: string, post: (body: Record<string, unknown>) => Promise<Response>) {
+export function createCapture(
+  url: string,
+  post: (body: Record<string, unknown>) => Promise<Response>,
+  canReplay?: (body: Record<string, unknown>) => Promise<boolean>,
+) {
   const pending = new Set<Promise<unknown>>();
   let draining: Promise<unknown> | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -49,7 +53,9 @@ export function createCapture(url: string, post: (body: Record<string, unknown>)
   }
   function replay() {
     if (stopped || draining) return draining;
-    draining = track(drainSpool(url, send, { maxRecords: 100, deadlineMs: 600 })).finally(() => { draining = undefined; });
+    draining = track(drainSpool(url, send, {
+      maxRecords: 100, deadlineMs: 600, eligible: canReplay && (record => canReplay(record.body)),
+    })).finally(() => { draining = undefined; });
     return draining;
   }
   return {

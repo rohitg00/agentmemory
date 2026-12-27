@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 //#region src/version.ts
-const VERSION = "0.9.39";
+const VERSION = "0.9.40";
 //#endregion
 //#region src/cli-data-dir.ts
 function argValue(args, name) {

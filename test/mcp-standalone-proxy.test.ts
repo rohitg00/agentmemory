@@ -499,7 +499,7 @@ describe("@agentmemory/mcp standalone — server proxy", () => {
   it("AGENTMEMORY_FORCE_PROXY=1 skips livez probe and trusts the server", async () => {
     process.env["AGENTMEMORY_FORCE_PROXY"] = "1";
     const calls: string[] = [];
-    installFetch((url, init) => {
+    installFetch((url) => {
       calls.push(url);
       if (url.endsWith("/agentmemory/livez")) {
         throw new Error("probe should be skipped");

@@ -19,6 +19,7 @@ import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Memory, SearchResult, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { VERSION } from "../version.js";
 import { workspaceArguments } from "./workspace-tools.js";
 import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
@@ -476,7 +477,7 @@ async function handleLocal(
       );
       const withSummary = await Promise.all(page.map(async (session) => {
         const summary = await kvInstance.get("mem:summaries", session.id);
-        return summary ? { ...session, summary } : session;
+        return summary ? { ...publicSession(session), summary } : publicSession(session);
       }));
       return textResponse({ sessions: withSummary, nextCursor }, true);
     }

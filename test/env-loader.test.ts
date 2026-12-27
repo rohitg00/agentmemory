@@ -123,6 +123,20 @@ describe("hydrateProcessEnvFromFile", () => {
     rmSync(sandboxHome, { recursive: true, force: true });
   });
 
+  it("uses finite search weights and budgets for nonnumeric settings", async () => {
+    vi.stubEnv("BM25_WEIGHT", "invalid");
+    vi.stubEnv("VECTOR_WEIGHT", "invalid");
+    vi.stubEnv("TOKEN_BUDGET", "invalid");
+    vi.stubEnv("MAX_OBS_PER_SESSION", "invalid");
+    try {
+      const { loadConfig, loadEmbeddingConfig } = await freshConfig();
+      expect(loadConfig()).toMatchObject({ tokenBudget: 2000, maxObservationsPerSession: 500 });
+      expect(loadEmbeddingConfig()).toMatchObject({ bm25Weight: 0.4, vectorWeight: 0.6 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("copies .env-only keys into process.env", async () => {
     writeEnv("HYDRATE_ONLY=from-file");
     const cfg = await freshConfig();
