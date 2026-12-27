@@ -135,6 +135,34 @@ describe("same-turn prompt_submit self-recall prevention", () => {
     expect(recordAccessBatch).toHaveBeenCalledWith(expect.anything(), [priorId]);
   });
 
+  it("distinguishes identical prompts across sessions when timestamps tie", async () => {
+    const { post } = createHarness();
+    const currentTime = "2026-12-23T10:05:00.000Z";
+    const query = "identical sentinel deployment prompt";
+    const observe = async (sessionId: string, timestamp: string, prompt = query) => {
+      const result = await post("api::observe", {
+        hookType: "prompt_submit", sessionId, timestamp, project: "repro", cwd: "/tmp/repro", data: { prompt },
+      });
+      expect(result.status_code).toBe(201);
+      return result.body.observationId as string;
+    };
+    const prior = await observe("active", "2026-12-23T10:04:59.999Z", query + " earlier");
+    const other = await observe("other", "2026-12-23T11:05:00+01:00");
+    const current = await observe("active", currentTime);
+    expect(new Set([prior, other, current]).size).toBe(3);
+    for (const format of ["compact", "full"]) {
+      const recall = async (filters: Record<string, unknown>) => {
+        const result = await post("api::search", { query, format, limit: 5, ...filters });
+        expect(result.status_code).toBe(200);
+        return resultIds(result.body).sort();
+      };
+      expect(await recall({})).toEqual([prior, other, current].sort());
+      expect(await recall({ excludeObservationIds: [current] })).toEqual([prior, other].sort());
+      expect(await recall({ createdBefore: currentTime })).toEqual([prior]);
+      expect(await recall({ createdBefore: currentTime, excludeObservationIds: [prior] })).toEqual([]);
+    }
+  });
+
   it("enforces an exclusive createdBefore boundary across exact and timezone-offset timestamps", async () => {
     const { post } = createHarness();
     const sessionId = "ses_same_turn_cutoff";
@@ -220,6 +248,16 @@ describe("same-turn prompt_submit self-recall prevention", () => {
     });
     const currentId = current.body.observationId as string;
 
+    const vectorSearch = vi.spyOn(vectors, "search");
+    const expectOnlyPriorCandidate = () => {
+      expect(vectorSearch).toHaveBeenCalled();
+      for (const result of vectorSearch.mock.results) {
+        expect(result.type).toBe("return");
+        expect(result.value.map(hit => hit.obsId)).toEqual([priorId]);
+      }
+      vectorSearch.mockClear();
+    };
+
     const byId = await post("api::search", {
       query: "sentinel-now current user prompt",
       limit: 1,
@@ -228,6 +266,7 @@ describe("same-turn prompt_submit self-recall prevention", () => {
     });
     expect(byId.status_code).toBe(200);
     expect(resultIds(byId.body)).toEqual([priorId]);
+    expectOnlyPriorCandidate();
 
     const byTime = await post("api::search", {
       query: "sentinel-now current user prompt",
@@ -237,6 +276,7 @@ describe("same-turn prompt_submit self-recall prevention", () => {
     });
     expect(byTime.status_code).toBe(200);
     expect(resultIds(byTime.body)).toEqual([priorId]);
+    expectOnlyPriorCandidate();
   });
 
   it("still enforces createdBefore when a deserialized index entry lacks a cached timestamp", async () => {
