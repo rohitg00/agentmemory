@@ -1,3 +1,4 @@
+import { ATTACHMENT, NOTE_START, WRAPPER, withoutEditorNotes } from "../capture/editor-notes.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { logger } from "../logger.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -12,12 +13,6 @@ const MAX_PREVIEW = 200;
 const MIN_WORDS = 3;
 const MAX_READ = 2000;
 
-// The VS Code extension of Claude Code puts the open file, the selected text and its browser instructions in front of a prompt.
-// Only there do they count, so a prompt that is about these tags keeps its words. A note can be cut off before it closes. Its text
-// starts right behind the tag, so an open tag with a space or a sign behind it is the person's own.
-const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>(?:[\s\S]*?<\/\1>|(?=[#\w]|$)[\s\S]*$))+/;
-// An excerpt has a space for a line break. Behind the tag of a note that is cut off it would look like the person's own words.
-const NOTE_START = /(<(?:ide_[a-z_]+|browser_instruction)>)\s+/g;
 // T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
 // Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
 // its words.
@@ -31,11 +26,6 @@ const HOST_REQUEST = /^([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$/;
 const HOST_NOTE_START = "<runtime_info>In case you're asked: you are running in T3 Code";
 const HOST_NOTE_END = "</runtime_info>";
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
-// "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
-const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
-const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
-// What tools put in front of those notes.
-const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})*`, "i");
 const CODE_BLOCK = /```[\s\S]*?(?:```|$)/g;
 const LINE_MARK = /^[\s#>*-]+/;
 const LINK = /\bhttps?:\/\/[^\s<>"'`]+/g;
@@ -113,11 +103,6 @@ function withoutHost(prompt: string): string {
   const note = prompt.lastIndexOf(HOST_NOTE_START);
   const ownSection = note === 0 || prompt[note - 1] === "\n" || prompt[note - 1] === "\r";
   return ownSection && isHostNote(prompt.slice(note)) ? prompt.slice(0, note) : prompt;
-}
-
-function withoutEditorNotes(prompt: string): string {
-  const before = BEFORE_NOTES.exec(prompt)?.[0] ?? "";
-  return before + prompt.slice(before.length).replace(EDITOR_NOTES, " ");
 }
 
 // What the person typed and what they pasted, or null when their agent's harness wrote the whole prompt.
