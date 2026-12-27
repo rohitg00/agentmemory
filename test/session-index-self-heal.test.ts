@@ -37,6 +37,7 @@ function mockKV() {
     delete: vi.fn(async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     }),
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
     list: vi.fn(async <T>(scope: string): Promise<T[]> => {
       if (!store.has(scope)) return [];
       return Array.from(store.get(scope)!.values()) as T[];
