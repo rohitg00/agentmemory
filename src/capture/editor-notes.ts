@@ -1,7 +1,7 @@
 // The VS Code extension of Claude Code puts the open file, the selected text and its browser instructions in front of a prompt.
-// Only there do they count, so a prompt that is about these tags keeps its words. A note can be cut off before it closes. Its text
-// starts right behind the tag, so an open tag with a space or a sign behind it is the person's own.
-const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>(?:[\s\S]*?<\/\1>|(?=[#\w]|$)[\s\S]*$))+/;
+// Check the start even for closed notes. A space or punctuation can introduce
+// a question about the tags themselves. Line breaks also occur in cut-off notes.
+const EDITOR_NOTES = /^(?:\s*<(ide_[a-z_]+|browser_instruction)>(?=[#\p{L}\p{N}_\r\n]|<\/\1>|$)[\s\S]*?(?:<\/\1>|$))+/u;
 // An excerpt has a space for a line break. Behind the tag of a note that is cut off it would look like the person's own words.
 export const NOTE_START = /(<(?:ide_[a-z_]+|browser_instruction)>)\s+/g;
 // "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.

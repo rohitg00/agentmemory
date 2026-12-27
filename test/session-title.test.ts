@@ -1,3 +1,4 @@
+import { ownWordsFirst } from "../src/capture/editor-notes.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
@@ -66,7 +67,12 @@ describe("a title from a prompt", () => {
       const note = `<${tag}>A note of the editor.</${tag}>`;
       const log = `<pasted_content id="a1">\nline 1: <${tag}>\n</pasted_content id="a1">`;
       const opening = `<${tag}> shows up in my requests, why?`;
+      const pair = `<${tag}> is paired with </${tag}> why?`;
+      const comma = `<${tag}>, then </${tag}> in what order?`;
+      expect(ownWordsFirst(pair)).toBe(pair);
+      expect(ownWordsFirst(`${note}\n${pair}`)).toBe(`${pair}\n${note}`);
       for (const [prompt, own] of [
+        [pair, pair], [comma, comma], [`[Image #1] ${note}\n${pair}`, pair], [`${note}\n${comma}`, comma],
         [question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"],
         [opening, opening], [`${note}\n${opening}`, opening], [`${log}\n${opening}`, opening],
       ]) {
@@ -90,6 +96,13 @@ describe("a title from a prompt", () => {
       expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), tag).toBeNull();
       // A note with nothing behind it stays until there is a prompt.
       expect(nextFirstPrompt({}, note, "2026-12-19T10:00:00.000Z")?.firstPrompt, tag).toMatch(new RegExp(`^<${tag}>`));
+      for (const eol of ["\n", "\r\n"]) {
+        const cut = `<${tag}>${eol}# Browser tools${eol}Open a tab`;
+        expect(promptPreview(cut)).toBe("");
+        expect(title(cut)).toBeUndefined();
+        const kept = nextFirstPrompt({}, cut, "2026-12-19T10:00:00.000Z");
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt).toBe("fix the login redirect");
+      }
       for (const lines of [1, 30]) {
         const kept = nextFirstPrompt({}, `<${tag}>\n${"A note on its own line.\n".repeat(lines)}</${tag}>`, "2026-12-19T10:00:00.000Z");
         expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");

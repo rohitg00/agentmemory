@@ -28,13 +28,23 @@ describe("a prompt behind a long note of an editor", () => {
     });
 
     it(`starts the short texts with its own words and is kept as it was sent (${tag})`, () => {
-      const row = buildSyntheticCompression(submitted(prompt));
-      expect(row.narrative.startsWith(request)).toBe(true);
-      expect(row.source?.userPrompt).toBe(prompt);
-      expect(buildCompressionPrompt(submitted(prompt))).toContain(`User prompt:\n${request}`);
-      const [event] = projectTimeline([submitted(prompt)]).events;
-      expect(event.label.startsWith(request)).toBe(true);
-      expect(event.body).toBe(prompt);
+      const question = `<${tag}> is paired with </${tag}> when exactly?`;
+      const longNote = `<${tag}>\r\n# Browser tools\n${"ledger ".repeat(3000)}</${tag}>`;
+      for (const [sent, own] of [[prompt, request], [`${longNote}\n${question}`, question]]) {
+        const row = buildSyntheticCompression(submitted(sent));
+        expect(row.narrative.startsWith(own)).toBe(true);
+        if (sent === prompt) {
+          expect(row.source?.userPrompt).toBe(sent);
+        } else {
+          expect(row.source?.truncated).toBe(true);
+          expect(row.source?.userPrompt).toMatch(new RegExp(`^<${tag}>`));
+          expect(sent.startsWith(row.source!.userPrompt!)).toBe(true);
+        }
+        expect(buildCompressionPrompt(submitted(sent))).toContain(`User prompt:\n${own}`);
+        const [event] = projectTimeline([submitted(sent)]).events;
+        expect(event.label.startsWith(own)).toBe(true);
+        expect(event.body).toBe(sent);
+      }
     });
   }
 
