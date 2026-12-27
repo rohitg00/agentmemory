@@ -149,6 +149,8 @@ export class StateKV {
   readonly backend: StateBackend
   private memoryVersion = 0
   private memoryWrites = 0
+  private inboxVersion = 0
+  private inboxWrites = 0
   private graphVersion = 0
   private graphWrites = 0
   private slotSequence = 0
@@ -174,6 +176,12 @@ export class StateKV {
   // An in-flight write can already be visible in the engine before its RPC returns.
   get memoryRevision(): number | undefined {
     return this.memoryWrites === 0 ? this.memoryVersion : undefined
+  }
+
+  // Only the file backend has a single writer. Even a lost acknowledgement
+  // must invalidate the controller's view of all three capture queues.
+  get captureInboxRevision(): number | undefined {
+    return this.backend === 'file' && this.inboxWrites === 0 ? this.inboxVersion : undefined
   }
 
   // A missing or paused retrieval index has no revision that tracks graph writes.
@@ -223,6 +231,8 @@ export class StateKV {
     const write = async () => {
       noteGraphSnapshotWrite(this, scope, key)
       if (scope === KV.memories) this.memoryWrites++
+      const inbox = scope === KV.captureInbox || scope === KV.captureCodexInbox || scope === KV.captureRecoveryInbox
+      if (inbox) this.inboxWrites++
       const graphWrite = scope.startsWith('mem:graph:')
       if (graphWrite) this.graphWrites++
       // Undo can read a slot before the engine acknowledges its mutation.
@@ -240,6 +250,10 @@ export class StateKV {
         }
         return result
       } finally {
+        if (inbox) {
+          this.inboxWrites--
+          this.inboxVersion++
+        }
         if (edit) this.pendingSlots.delete(key)
         if (scope === KV.memories) {
           this.memoryWrites--

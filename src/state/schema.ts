@@ -5,6 +5,8 @@ const BM25_INDEX = "mem:index:bm25";
 
 export const KV = {
   sessions: "mem:sessions",
+  turnText: (session: string, id: string) =>
+    "mem:turn-text:" + createHash("sha256").update(JSON.stringify([session, id])).digest("hex"),
   observations: (sessionId: string) => `mem:obs:${sessionId}` as const,
   memories: "mem:memories",
   summaries: "mem:summaries",
@@ -74,7 +76,11 @@ export const KV = {
   recentSearches: "mem:recent-searches",
   projectSessionsIndex: "mem:idx:project-sessions",
   obsSessionIndex: (shard: number) => `mem:idx:obs:${shard}`,
+  turnPageCleanup: "mem:turn-page-cleanup",
+  captureSessionForgotten: "mem:capture:session-forgotten",
+  captureCodexInbox: "mem:capture:codex-inbox",
   captureInbox: "mem:capture:inbox",
+  captureRecoveryInbox: "mem:capture:recovery-inbox",
   captureEvents: (shard: string) => `mem:capture:events:${shard}` as const,
   capturePrompts: "mem:capture:prompts",
 } as const;
