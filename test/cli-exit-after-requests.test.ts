@@ -4,8 +4,9 @@ import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { text } from "node:stream/consumers";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { appendSpool } from "../src/capture/spool.js";
+import { appendSpool, spoolSummary } from "../src/capture/spool.js";
 
 // On Windows, Node aborts when process.exit() follows several fetch() calls, which replaced these exit codes.
 let home: string;
@@ -59,15 +60,26 @@ it.each([
 }, 20000);
 
 it("capture --drain exits with 0 after it sends several records", async () => {
-  const base = await serve((req, res) => {
-    req.resume();
+  const dir = join(home, "spool");
+  const eventIds = ["event-0", "event-1", "event-2", "event-3"];
+  const received: string[] = [];
+  const base = await serve(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
+    if (req.method === "POST" && req.url === "/agentmemory/observe") {
+      received.push(await text(req));
+      res.statusCode = 201;
+      res.end(JSON.stringify({ status: "accepted", state: "completed" }));
+      return;
+    }
     res.end(JSON.stringify({ success: true, items: [] }));
   });
-  for (let i = 0; i < 4; i++) {
-    appendSpool(base, `event-${i}`, { sessionId: "s", hookType: "post_tool_use" }, "test", { dir: join(home, "spool") });
+  for (const id of eventIds) {
+    appendSpool(base, id, { sessionId: "s", hookType: "post_tool_use" }, "test", { dir });
   }
   const { code, output } = await runCli(base, ["capture", "--drain"]);
-  expect(output).toContain("Drained 4:");
+  expect(received.map(body => JSON.parse(body).eventId).sort(), output).toEqual(eventIds);
+  expect(spoolSummary(base, { dir }).records).toBe(0);
+  expect(output).toContain("Drained 4: 4 stored");
+  expect(output).toContain("0 still waiting");
   expect(code, output).toBe(0);
 }, 20000);
