@@ -2,6 +2,7 @@
 import { text } from "node:stream/consumers";
 import { execSync, spawn } from "node:child_process";
 import { createReadStream, opendirSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.mjs";
@@ -90,6 +91,33 @@ function cut(value, max) {
 function truncateText(value, max) {
 	if (value.length <= max) return value;
 	return cut(stripPrivateData(value), max);
+}
+//#endregion
+//#region src/capture/event-id.ts
+const BACKFILL_PROMPT_LIMIT = 8e3;
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+[
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+].filter((field) => !PROMPT_ID_FIELDS.includes(field));
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+function promptText$1(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
+function backfillPromptProof(scrubbedPrompt) {
+	return `backfill:${digest(["session-end", promptText$1({ prompt: scrubbedPrompt })])}`;
 }
 //#endregion
 //#region src/capture/harness-text.ts
@@ -327,19 +355,22 @@ function linePrompts(line, limit) {
 	if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
 		const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
 		const text = (match ? match[1] : msg.content).trim();
-		return text ? [{ prompt: truncateText(text, 8e3) }] : [];
+		return text ? [{ prompt: truncateText(text, BACKFILL_PROMPT_LIMIT) }] : [];
 	}
 	if (!isUserTurn(msg)) return [];
 	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
 	const texts = turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)).filter(Boolean);
 	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
-	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => ({
-		prompt: truncateText(text, 8e3),
-		promptId,
-		fullText: text,
-		truncated: text.length > 8e3 && stripPrivateData(text).length > 8e3,
-		timestamp
-	}));
+	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
+		const scrubbed = text.length > 8e3 ? stripPrivateData(text) : text;
+		return {
+			prompt: truncateText(text, BACKFILL_PROMPT_LIMIT),
+			promptId,
+			fullText: text,
+			proof: scrubbed.length > 8e3 ? backfillPromptProof(scrubbed) : void 0,
+			timestamp
+		};
+	});
 }
 function decodeRecord(parts) {
 	const text = Buffer.concat(parts).toString("utf8");
@@ -422,7 +453,7 @@ async function main() {
 	const transcriptPrompts = await extractTranscriptPrompts(data);
 	if (transcriptPrompts.length > 0) {
 		const timestamp = (/* @__PURE__ */ new Date()).toISOString();
-		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, truncated, timestamp: at }, index) => captureObservation(withEventId({
+		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, proof, timestamp: at }, index) => captureObservation(withEventId({
 			hookType: "prompt_submit",
 			sessionId,
 			project,
@@ -431,9 +462,10 @@ async function main() {
 			data: {
 				prompt,
 				backfill: true,
-				...promptId ? {
-					prompt_id: promptId,
-					...truncated ? { prompt_truncated: true } : {}
+				...promptId ? { prompt_id: promptId } : {},
+				...proof ? {
+					prompt_truncated: true,
+					prompt_proof: proof
 				} : {}
 			}
 		}, promptId ? {
