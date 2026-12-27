@@ -96,16 +96,18 @@ async function readSnapshot(kv: StateKV): Promise<GraphSnapshot | null> {
   }
 }
 
-async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
-  let raw: unknown;
+async function readSnapshotWithRetry(kv: StateKV): Promise<unknown> {
   try {
-    raw = await kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
+    return await kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
   } catch (err) {
     logger.warn("Graph snapshot read failed, retrying once", {
       error: err instanceof Error ? err.message : String(err),
     });
-    raw = await kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
+    return kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
   }
+}
+
+function requireKnownSnapshot(raw: unknown): GraphSnapshot | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === "object" && (raw as { version?: unknown }).version === 1) {
     return raw as GraphSnapshot;
@@ -485,7 +487,7 @@ export async function persistGraphDelta(
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
-    const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
+    const snap = requireKnownSnapshot(await readSnapshotWithRetry(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     const capturedAt = new Date().toISOString();
     let newNodeCount = 0;
@@ -658,6 +660,18 @@ class PreviewConflict extends Error {
   }
 }
 
+function previewSnapshotStamp(raw: unknown, scope?: GraphCompactScope): unknown {
+  if (raw && typeof raw === "object") {
+    if ("pendingMutation" in raw && raw.pendingMutation != null) throw new PreviewConflict("pending-import");
+    // Canonical slices never interpret the cache. Compare a newer snapshot in
+    // full because its schema may track changes in different fields.
+    if (scope !== undefined && scope !== "snapshot" && "version" in raw &&
+        typeof raw.version === "number" && Number.isSafeInteger(raw.version) && raw.version > 1) return raw;
+  }
+  const snap = requireKnownSnapshot(raw);
+  return snap && [snap.version, snap.updatedAt, snap.resetAt, snap.dirty, snap.stats];
+}
+
 export async function compactGraphProvenance(
   kv: StateKV,
   opts: GraphCompactOptions = {},
@@ -673,8 +687,7 @@ export async function compactGraphProvenance(
     // Lock only the consistency checks and individual reads. Holding the
     // writer lock for the full scan would block capture on large stores.
     const stamp = () => withKeyedLock("graph:persist", async () => {
-      const snapshot = await readSnapshotStrict(kv);
-      if (snapshot?.pendingMutation) throw new PreviewConflict("pending-import");
+      const snapshot = previewSnapshotStamp(await readSnapshotWithRetry(kv), opts.scope);
       const index = await getGraphIndexStatus(kv);
       const current = await kv.get<string>(KV.graphControl, "generation");
       const generation = await getGraphGeneration(kv);
@@ -682,8 +695,7 @@ export async function compactGraphProvenance(
       if (revision === null || (current ?? null) !== generation || index?.pending || index?.batchPending) {
         throw new PreviewConflict("graph-changed");
       }
-      return JSON.stringify([revision, index?.buildId, index?.revision, index?.status, snapshot?.updatedAt,
-        snapshot?.resetAt, snapshot?.dirty, snapshot?.stats]);
+      return JSON.stringify([revision, index?.buildId, index?.revision, index?.status, snapshot]);
     });
     const before = await stamp();
     const preview = await scanProvenance(kv, opts);
@@ -749,7 +761,7 @@ async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<G
 
   const trimSnapshot = () =>
     withKeyedLock("graph:persist", async () => {
-      const snap = dryRun ? await readSnapshotStrict(kv) : await readSnapshot(kv);
+      const snap = dryRun ? requireKnownSnapshot(await readSnapshotWithRetry(kv)) : await readSnapshot(kv);
       if (!snap) return;
       const trimList = <R extends { sourceObservationIds: string[] }>(list: R[]) =>
         list.map((r) => {
@@ -1223,8 +1235,8 @@ export function registerGraphFunction(
       const tookMs = Date.now() - started;
       const dryRun = data?.dryRun === true;
       logger.info(dryRun ? "Graph provenance compaction previewed" : "Graph provenance compacted", { ...result, tookMs });
-      // A preview changes nothing, so it must not leave an audit entry saying it did.
-      if (result.idsRemoved > 0 && !dryRun) {
+      // Cached copies do not contribute to the canonical ID count.
+      if (!dryRun && (result.idsRemoved > 0 || result.snapshotTrimmed)) {
         await safeAudit(kv, "graph_compact", "mem::graph-compact", [], {
           scope: data?.scope ?? "all",
           offset: data?.offset,

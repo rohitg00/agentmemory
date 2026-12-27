@@ -108,6 +108,51 @@ describe("compactGraphProvenance", () => {
     expect(store.get(scopes.graphSnapshot)?.get("current")).toEqual(snapshot);
   });
 
+  it("previews canonical slices without interpreting a newer snapshot schema", async () => {
+    const kv = mockKV();
+    await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    const e = await seedEdge(kv, "ge_1", "gn_1", "gn_2", ids("edge", 50));
+    await kv.set(scopes.graphEdgeHistory, e.id, e);
+    await kv.set(scopes.graphSnapshot, "current", { version: 2, cache: "opaque" });
+    kv.calls.set.length = 0;
+    for (const scope of ["nodes", "edges", "history"] as const) {
+      await expect(compactGraphProvenance(kv as never, { dryRun: true, scope })).resolves.toMatchObject({
+        idsRemoved: 18, snapshotTrimmed: false, total: 1,
+      });
+    }
+    for (const scope of ["snapshot", undefined] as const) {
+      await expect(compactGraphProvenance(kv as never, { dryRun: true, scope })).rejects.toThrow(/unknown schema/);
+    }
+    expect(kv.calls.set).toEqual([]);
+  });
+
+  it("refuses a canonical preview when the opaque snapshot changes mid-scan", async () => {
+    const { kv, store, intercept } = createGraphIndexState();
+    const snapshot = new Map([["current", { version: 2, cache: "before" }]]);
+    store.set(scopes.graphSnapshot, snapshot);
+    intercept(async (id, { scope }) => {
+      if (id === "state::list" && scope === scopes.graphNameIndex) {
+        snapshot.set("current", { version: 2, cache: "after" });
+      }
+    });
+    await expect(compactGraphProvenance(kv, { dryRun: true, scope: "nodes" }))
+      .rejects.toMatchObject({ code: "graph-changed" });
+  });
+
+  it("retries a failed snapshot read once and never treats a failed read as an absent journal", async () => {
+    const { kv, intercept } = createGraphIndexState();
+    let reads = 0;
+    intercept(async (id, { scope }) => {
+      if (id === "state::get" && scope === scopes.graphSnapshot) {
+        reads++;
+        throw new Error("snapshot unavailable");
+      }
+    });
+    await expect(compactGraphProvenance(kv, { dryRun: true, scope: "nodes" }))
+      .rejects.toThrow("snapshot unavailable");
+    expect(reads).toBe(2);
+  });
+
   it("rejects non-boolean previews before scanning or trimming records", async () => {
     const kv = mockKV();
     await seedNode(kv, "gn_1", "hub", ids("obs", 50));
@@ -596,6 +641,24 @@ describe("mem::graph-compact audit", () => {
     expect(real).not.toHaveProperty("dryRun");
   });
 
+  it("audits a snapshot-only change once without counting cached IDs again", async () => {
+    const kv = mockKV();
+    const n = await seedNode(kv, "gn_1", "hub", ids("obs", 50));
+    await kv.set(scopes.graphSnapshot, "current", { version: 1, topNodes: [n], topEdges: [] });
+    const compact = registerCompact(kv);
+    const options = { scope: "snapshot" };
+    const result = { success: true, snapshotTrimmed: true, idsRemoved: 0 };
+    expect(await compact({ ...options, dryRun: true })).toMatchObject(result);
+    expect(await auditEntries(kv)).toEqual([]);
+    expect(await compact(options)).toMatchObject(result);
+    expect(await auditEntries(kv)).toMatchObject([{
+      operation: "graph_compact",
+      details: { scope: "snapshot", snapshotTrimmed: true, idsRemoved: 0 },
+    }]);
+    expect(await compact(options)).toMatchObject({ success: true, snapshotTrimmed: false });
+    expect(await auditEntries(kv)).toHaveLength(1);
+  });
+
   it("records nothing when there is nothing to trim", async () => {
     const kv = mockKV();
     await seedNode(kv, "gn_1", "hub", ids("obs", 5));
@@ -739,9 +802,9 @@ describe("api::graph-compact responses", () => {
     await expect(compactGraphProvenance(kv, { dryRun: true })).resolves.toMatchObject({ nodesScanned: 0 });
   });
 
-  it("reports a pending import as a conflict without applying it or exposing records", async () => {
+  it.each([1, 2])("reports a pending import on snapshot v%i without applying it or exposing records", async (version) => {
     const kv = mockKV();
-    const journal = { version: 1, pendingMutation: { writes: [{ key: "private" }] } };
+    const journal = { version, pendingMutation: { writes: [{ key: "private" }] } };
     await kv.set(scopes.graphSnapshot, "current", journal);
     const compact = registerCompact(kv);
     const post = await route(async ({ payload }) => compact(payload));
