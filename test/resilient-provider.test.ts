@@ -35,6 +35,23 @@ function rateLimited(): Error {
 }
 
 describe("ResilientProvider concurrency", () => {
+  it.each([
+    ["2", 2],
+    ["0", 6],
+    ["invalid", 6],
+  ] as const)("uses a bounded worker concurrency limit for configuration %s", async (value, expected) => {
+    vi.stubEnv("AGENTMEMORY_MAX_PROVIDER_CONCURRENCY", value);
+    try {
+      const inner = countingProvider();
+      const provider = new ResilientProvider(inner);
+      await Promise.all(Array.from({ length: 10 }, () => provider.compress("sys", "user")));
+      expect(inner.peak).toBe(expected);
+      expect(inner.calls).toBe(10);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("shares capacity across image, compression and summary requests", async () => {
     const inner = countingProvider();
     inner.describeImage = () => inner.compress("image", "prompt");

@@ -3,9 +3,11 @@ import { readHookInput } from "./_input.js";
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { truncateText } from "./_capture-filter.js";
+import { BACKFILL_PROMPT_LIMIT, backfillPromptProof } from "../capture/event-id.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 import { hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.js";
 
@@ -29,7 +31,7 @@ type TranscriptLine = {
   message?: { role?: string; content?: string | TranscriptBlock[] };
 };
 
-type TranscriptPrompt = { prompt: string; promptId?: string; fullText?: string; truncated?: boolean; timestamp?: string };
+type TranscriptPrompt = { prompt: string; promptId?: string; fullText?: string; proof?: string; timestamp?: string };
 
 function isUserTurn(msg: TranscriptLine): boolean {
   if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
@@ -71,19 +73,22 @@ function linePrompts(line: string, limit: number): TranscriptPrompt[] {
   if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
     const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
     const text = (match ? match[1] : msg.content).trim();
-    return text ? [{ prompt: truncateText(text, 8000) }] : [];
+    return text ? [{ prompt: truncateText(text, BACKFILL_PROMPT_LIMIT) }] : [];
   }
   if (!isUserTurn(msg)) return [];
   const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
   const texts = turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)).filter(Boolean);
   const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
-  return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => ({
-    prompt: truncateText(text, 8000),
-    promptId,
-    fullText: text,
-    truncated: text.length > 8000 && stripPrivateData(text).length > 8000,
-    timestamp,
-  }));
+  return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
+    const scrubbed = text.length > BACKFILL_PROMPT_LIMIT ? stripPrivateData(text) : text;
+    return {
+      prompt: truncateText(text, BACKFILL_PROMPT_LIMIT),
+      promptId,
+      fullText: text,
+      proof: scrubbed.length > BACKFILL_PROMPT_LIMIT ? backfillPromptProof(scrubbed) : undefined,
+      timestamp,
+    };
+  });
 }
 
 function decodeRecord(parts: Buffer[]): string {
@@ -157,7 +162,7 @@ async function main() {
   const payload = await readHookInput();
   if (!payload) return;
   const { data, input } = payload;
-  if (isSdkChildContext(data)) return;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (data.hook_event_name === "SessionEnd" && (await handOff(input))) return;
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
@@ -168,10 +173,13 @@ async function main() {
   if (transcriptPrompts.length > 0) {
     const timestamp = new Date().toISOString();
     await Promise.allSettled(
-      transcriptPrompts.map(({ prompt, promptId, fullText, truncated, timestamp: at }, index) =>
+      transcriptPrompts.map(({ prompt, promptId, fullText, proof, timestamp: at }, index) =>
         captureObservation(
           withEventId(
-            { hookType: "prompt_submit", sessionId, project, cwd, timestamp: at ?? timestamp, data: { prompt, backfill: true, ...(promptId ? { prompt_id: promptId, ...(truncated ? { prompt_truncated: true } : {}) } : {}) } },
+            { hookType: "prompt_submit", sessionId, project, cwd, timestamp: at ?? timestamp, data: {
+              prompt, backfill: true, ...(promptId ? { prompt_id: promptId } : {}),
+              ...(proof ? { prompt_truncated: true, prompt_proof: proof } : {}),
+            } },
             promptId ? { prompt_id: promptId, prompt: fullText } : {},
             { source: "transcript", transcript: data.transcript_path, index, prompt },
             { stable: true },

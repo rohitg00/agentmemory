@@ -1,4 +1,5 @@
 import type { EmbeddingProvider, CompressedObservation, Memory } from "../types.js";
+import { embedIndexBatch } from "../providers/embedding/index.js";
 import { VectorIndex } from "../state/vector-index.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
@@ -62,13 +63,13 @@ export async function migrateVectorIndex(
     );
 
     if (texts.length > 0) {
-      const embeddings = await newProvider.embedBatch(texts);
+      const { embeddings, add } = await embedIndexBatch(newIndex, newProvider, texts);
       for (let i = 0; i < textMems.length; i++) {
         if (!isValidEmbedding(embeddings[i], newProvider, { kind: "memory", id: textMems[i].id })) {
           failed++;
           continue;
         }
-        newIndex.add(
+        add(
           textMems[i].id,
           textMems[i].sessionIds[0] ?? "memory",
           embeddings[i],
@@ -122,13 +123,13 @@ export async function migrateVectorIndex(
       const texts = textObs.map((o) => observationEmbedText(o));
       if (texts.length === 0) continue;
 
-      const embeddings = await newProvider.embedBatch(texts);
+      const { embeddings, add } = await embedIndexBatch(newIndex, newProvider, texts);
       for (let i = 0; i < textObs.length; i++) {
         if (!isValidEmbedding(embeddings[i], newProvider, { kind: "observation", id: textObs[i].id })) {
           failed++;
           continue;
         }
-        newIndex.add(textObs[i].id, textObs[i].sessionId, embeddings[i]);
+        add(textObs[i].id, textObs[i].sessionId, embeddings[i]);
         processed++;
       }
     } catch (err) {

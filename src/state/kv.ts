@@ -149,6 +149,8 @@ export class StateKV {
   readonly backend: StateBackend
   private memoryVersion = 0
   private memoryWrites = 0
+  private graphVersion = 0
+  private graphWrites = 0
   private slotSequence = 0
   private readonly pendingSlots = new Map<string, PendingSlot>()
 
@@ -172,6 +174,11 @@ export class StateKV {
   // An in-flight write can already be visible in the engine before its RPC returns.
   get memoryRevision(): number | undefined {
     return this.memoryWrites === 0 ? this.memoryVersion : undefined
+  }
+
+  // A missing or paused retrieval index has no revision that tracks graph writes.
+  get graphRevision(): number | null {
+    return this.graphWrites === 0 ? this.graphVersion : null
   }
 
   noteMemoryChange(): void {
@@ -216,6 +223,8 @@ export class StateKV {
     const write = async () => {
       noteGraphSnapshotWrite(this, scope, key)
       if (scope === KV.memories) this.memoryWrites++
+      const graphWrite = scope.startsWith('mem:graph:')
+      if (graphWrite) this.graphWrites++
       // Undo can read a slot before the engine acknowledges its mutation.
       const edit: PendingSlot | undefined = (scope === KV.slots || scope === KV.globalSlots) && isKeyedLockHeld(`slot:${key}`)
         ? { scope, value: change === 'delete' ? null : knownValue?.value } : undefined
@@ -235,6 +244,10 @@ export class StateKV {
         if (scope === KV.memories) {
           this.memoryWrites--
           this.noteMemoryChange()
+        }
+        if (graphWrite) {
+          this.graphWrites--
+          this.graphVersion++
         }
         noteGraphSnapshotWrite(this, scope, key)
       }

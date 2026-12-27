@@ -2,6 +2,7 @@
 import { readHookInput } from "./_input.js";
 import { contextInjectionEnabled, hookAgentId, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 
 // Inlined from ./sdk-guard so each hook bundles to a single self-contained
 // .mjs (matches the pattern used by every other hook entry in tsdown.config).
@@ -59,7 +60,7 @@ async function main() {
   const payload = await readHookInput();
   if (!payload) return;
   const { data } = payload;
-  if (isSdkChildContext(data)) return;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 
   const sessionId =
