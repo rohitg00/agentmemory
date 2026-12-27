@@ -392,7 +392,10 @@ export function isTypedPromptOf(observations: StoredObservation[], text: string)
   // Older crystals included the editor note. A shared preview cannot vouch for the note itself.
   const matches = (prompt: string) => {
     const preview = promptPreview(prompt);
-    if (preview === text || excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text) return true;
+    // Replay reads the saved excerpt again, trimming a space at the cut.
+    // Match that exact result, never an arbitrary shorter prefix.
+    if (preview === text || (preview.length === MAX_PREVIEW && preview.trimEnd() === text) ||
+        excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text) return true;
     return matchesShorterExcerpt(preview, text);
   };
   return observations.some((observation) => {
