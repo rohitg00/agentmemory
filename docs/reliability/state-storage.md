@@ -22,6 +22,8 @@ An older worker can report a successful forget while leaving text pages or queue
 
 With `SNAPSHOT_ENABLED=true`, `POST /agentmemory/snapshot/create` commits the store to `state.json` in the snapshot directory. A snapshot holds sessions, observations, memories, summaries, profiles, access logs, the graph, lessons, insights, crystals, facts, procedures, actions, routines and their runs, signals, checkpoints, slots, commit links, relations, superseded graph links, image references and image vectors. It does not hold leases, audit entries, mesh peers, workspaces, team records, search indexes or the image files themselves. Search indexes are rebuilt from the restored records.
 
+If the store contains retained Codex turns, Git also commits their full text under `turn-text/<sha256>.txt`. Use a dedicated private snapshot repository and reserve `turn-text/` for AgentMemory. Forgetting a live turn leaves its text in earlier commits, clones and exports. Restoring an older snapshot or importing an earlier export can make it searchable again, even if capture is now off. Restore only trusted archives and apply your deletion policy to each copy.
+
 `POST /agentmemory/snapshot/restore` takes a `commitHash` and a `mode`:
 
 - `merge` is the default. It writes the snapshot's sessions, observations, memories, access logs and graph over the current store and keeps everything made since. Images of the restored records are searchable again if their files are still on disk.
@@ -87,7 +89,8 @@ While the old backend is still running, export and validate the backup:
     (.memories | type == "array") and
     (.summaries | type == "array") and
     (.observations | type == "object") and
-    (.pagination == null) and (.collectionPagination == null)
+    (.pagination == null) and (.collectionPagination == null) and
+    (.observationPagination == null)
   ' backup.json > /dev/null
 )
 ```
@@ -112,6 +115,17 @@ Continue only after that block exits successfully. Stop AgentMemory, update the 
 
 Check `import-result.json`, confirm representative old memories are recalled, and allow the configured persistence window before testing a restart. Keep the export private: it contains memory contents. Once verified, resume capture and writes.
 
-For larger stores, `/agentmemory/export` accepts `maxSessions` and `offset` for sessions; `collectionLimit` and `collectionOffset` for other collections; and `collections` for a named subset. Collect every page before switching backends and import each with `merge`. The single-export validation above deliberately rejects paginated or selected exports. Import also supports `skip` and `replace`; `replace` requires a complete export and deletes destination records.
+For larger stores, use `maxSessions` and `offset` for sessions, `collectionLimit` and `collectionOffset` for other collections and `collections` for a named subset. Collect every page before switching backends and import each with `merge`. The single-export validation above deliberately rejects paginated or selected exports. Import also supports `skip` and `replace`. Use `replace` only with a complete export because it deletes destination records.
+
+If one session still exceeds the export limit, page its observations. For example, start the first session with this authenticated GET request.
+
+```text
+/agentmemory/export?collections=sessions,accessLogs&maxSessions=1&offset=0&observationLimit=1&observationOffset=0
+```
+
+1. Save each response separately, including `turnTextData` and any access logs. Check that `sessions[0].id` stays the same for this session.
+2. Keep `offset` fixed. Read `observationPagination[sessionId].nextOffset` using that session ID as the key. Pass the returned number as `observationOffset` until `nextOffset` is `null`.
+3. If `pagination.hasMore` is true, increase `offset` by one and reset `observationOffset` to zero. Continue until both the last session and its observations are complete. Export the remaining collections separately.
+4. Import every saved page with `merge` and check `success` on each response. Verify that the destination contains the expected observation IDs and retained text before resuming writes.
 
 Access logs follow each exported memory, lesson or observation. Selecting `accessLogs` alone returns no rows. For large backups, page `collections=memories,lessons,accessLogs` with `collectionLimit` and `collectionOffset`, then page `collections=sessions,accessLogs` with `maxSessions` and `offset` to include observation logs. Export other collections separately. The `accessLogs` total counts all stored logs. Continue until the target collections report no more pages. With `skip`, existing targets keep their local access history. If an import saves a target but fails to save its log, retry the same backup page with `skip`. The importer can finish the interrupted pair without rewriting the target or replacing any local history recorded since the failure.

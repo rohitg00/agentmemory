@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, it, expect, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -6,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { withWriteScrubbing } from "../src/functions/privacy.js";
 import { KV } from "../src/state/schema.js";
 import { SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import type { Memory } from "../src/types.js";
@@ -100,6 +102,31 @@ describe("api::export refusal status", () => {
     expect(res.body.success).toBe(false);
     expect(res.body.version).toBeUndefined();
   });
+});
+
+it("rejects an archive whose retained text changes during write scrubbing before replacing any data", async () => {
+  const kv = mockKV();
+  const sdk = withWriteScrubbing(mockSdk());
+  registerExportImportFunction(sdk as never, kv as never);
+  registerApiTriggers(sdk as never, kv as never, SECRET);
+  const { body } = await apiExport(sdk);
+  await kv.set(KV.sessions, "original", { id: "original", project: "p" });
+  const text = "keep <private>private fixture</private>";
+  const turnText = { count: 1, bytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") };
+  const exportData = {
+    ...body,
+    sessions: [{ id: "s", project: "p" }],
+    observations: { s: [{ id: "o", sessionId: "s", turnText }] },
+    turnTextData: { s: { o: text } },
+  };
+
+  const res = await sdk._fns.get("api::import")!({
+    headers: { authorization: `Bearer ${SECRET}` },
+    body: { exportData, strategy: "replace" },
+  });
+  expect(res.body).toMatchObject({ success: false, error: expect.stringMatching(/invalid retained turn text/i) });
+  expect(await kv.list(KV.sessions)).toEqual([{ id: "original", project: "p" }]);
+  expect(await kv.list(KV.turnText("s", "o"))).toEqual([]);
 });
 
 describe("api::export collection paging parameters", () => {
