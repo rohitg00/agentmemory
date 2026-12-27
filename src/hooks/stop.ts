@@ -1,5 +1,7 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
 
 // Inlined — see src/hooks/sdk-guard.ts for canonical version. Kept local
@@ -28,19 +30,9 @@ function boundReply(reply: string): { text: string; bytes?: number } {
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data)) {
     // Do not summarize from inside a Claude Agent SDK child session;
     // would re-enter agent-sdk provider and loop (see sdk-guard.ts).
@@ -48,15 +40,16 @@ async function main() {
   }
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const cwd = hookCwd(data) || process.cwd();
+  const project = resolveProject(cwd);
   const reply = data.last_assistant_message;
   if (typeof reply === "string" && reply.trim()) {
     const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-    const cwd = hookCwd(data) || process.cwd();
     const bounded = boundReply(reply);
     const body = {
       hookType: "stop",
       sessionId,
-      project: resolveProject(cwd),
+      project,
       cwd,
       timestamp: new Date().toISOString(),
       data: {
@@ -74,7 +67,7 @@ async function main() {
     redirect: "error",
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({ sessionId, final: false }),
+    body: JSON.stringify({ sessionId, project, agentId: hookAgentId(), final: false }),
     signal: AbortSignal.timeout(5000),
   }).catch(() => {});
 }

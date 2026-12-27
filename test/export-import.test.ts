@@ -9,6 +9,7 @@ import { registerExportImportFunction } from "../src/functions/export-import.js"
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
+import { ExportImportInputSchema } from "../src/eval/schemas.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
@@ -137,6 +138,15 @@ describe("Export/Import Functions", () => {
     await kv.set("mem:summaries", "ses_1", testSummary);
     await kv.set("mem:lessons", "les_1", testLesson);
     await kv.set("mem:access", "mem_1", testAccessLog);
+  });
+
+  it("accepts current and legacy exports without stripping collections from the evaluation input", async () => {
+    const data = await sdk.trigger("mem::export", {}) as ExportData;
+    for (const version of ["0.3.0", "0.4.0", "0.7.9", "0.8.13", "0.9.39", VERSION]) {
+      const input = { exportData: { ...data, version } };
+      expect(ExportImportInputSchema.parse(input)).toEqual(input);
+    }
+    expect(ExportImportInputSchema.safeParse({ exportData: { ...data, version: "unknown" } }).success).toBe(false);
   });
 
   it("export produces valid ExportData structure", async () => {

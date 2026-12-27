@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 const script = join(resolve(__dirname, ".."), "plugin", "scripts", "session-start.mjs");
 const CONTEXT = '<agentmemory-context project="repo">remembered "quoted"\nline</agentmemory-context>';
@@ -11,16 +12,29 @@ const HOST_ENV_KEYS = [
   "DEVIN_PROJECT_DIR",
   "FACTORY_PROJECT_DIR",
   "DROID_PLUGIN_ROOT",
+  "CLAUDE_PLUGIN_OPTION_AGENTMEMORY_URL",
+  "CLAUDE_PLUGIN_OPTION_AGENTMEMORY_SECRET",
+  "CLAUDE_PLUGIN_OPTION_AGENT_ID",
 ];
 
 async function runSessionStart(
   payload: Record<string, unknown>,
   env: Record<string, string> = {},
-): Promise<{ stdout: string }> {
+  statuses: number[] = [200],
+) {
+  const secret = randomUUID();
+  const requests: Array<{ path?: string; method?: string; authenticated: boolean; body: unknown }> = [];
   const server = createServer((req, res) => {
-    req.resume();
+    let body = "";
+    req.setEncoding("utf8").on("data", (chunk) => { body += chunk; });
     req.on("end", () => {
-      res.writeHead(200, { "Content-Type": "application/json" });
+      const status = statuses[requests.length] ?? 200;
+      requests.push({
+        path: req.url, method: req.method, authenticated: req.headers.authorization === `Bearer ${secret}`,
+        body: body && JSON.parse(body),
+      });
+      if (status === 307) res.setHeader("Location", "/unexpected");
+      res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ context: CONTEXT }));
     });
   });
@@ -37,11 +51,13 @@ async function runSessionStart(
       env: {
         ...baseEnv,
         AGENTMEMORY_URL: `http://127.0.0.1:${address.port}`,
-        AGENTMEMORY_SECRET: "",
+        AGENTMEMORY_SECRET: secret,
         ...env,
       },
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
     let stdout = "";
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
@@ -58,7 +74,7 @@ async function runSessionStart(
         resolveExit();
       });
     });
-    return { stdout };
+    return { stdout, stderr, requests };
   } finally {
     await new Promise<void>((r) => server.close(() => r()));
   }
@@ -72,10 +88,36 @@ const hookPayload = {
 };
 
 describe("session-start stdout shape", () => {
+  it("reads scoped context after a conflicting start without retrying registration", async () => {
+    const { stdout, requests } = await runSessionStart(hookPayload, {
+      AGENTMEMORY_INJECT_CONTEXT: "true", AGENTMEMORY_PROJECT_NAME: "billing", AGENT_ID: "laptop",
+    }, [409, 200]);
+    const scope = { sessionId: "ses-1", project: "billing", agentId: "laptop", contextScope: "default" };
+    expect(requests).toEqual([
+      { path: "/agentmemory/session/start", method: "POST", authenticated: true, body: { ...scope, cwd: "/repo" } },
+      { path: "/agentmemory/context", method: "POST", authenticated: true, body: scope },
+    ]);
+    expect(JSON.parse(stdout).hookSpecificOutput.additionalContext).toBe(CONTEXT);
+  });
+
+  it.each([
+    { inject: "false", statuses: [409] },
+    { inject: "true", statuses: [401] },
+    { inject: "true", statuses: [403] },
+    { inject: "true", statuses: [409, 403] },
+    { inject: "true", statuses: [409, 307] },
+  ])("stays silent on $statuses with injection $inject", async ({ inject, statuses }) => {
+    const { stdout, stderr, requests } = await runSessionStart(hookPayload, { AGENTMEMORY_INJECT_CONTEXT: inject }, statuses);
+    expect(stdout).toBe("");
+    expect(requests).toHaveLength(statuses.length);
+    if (statuses.includes(403)) expect(stderr).toContain("HTTP 403");
+  });
+
   it("wraps context in the structured SessionStart envelope for hook_event_name payloads", async () => {
-    const { stdout } = await runSessionStart(hookPayload, {
+    const { stdout, requests } = await runSessionStart(hookPayload, {
       AGENTMEMORY_INJECT_CONTEXT: "true",
     });
+    expect(requests).toHaveLength(1);
     expect(JSON.parse(stdout)).toEqual({
       hookSpecificOutput: {
         hookEventName: "SessionStart",

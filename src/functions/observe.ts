@@ -10,14 +10,14 @@ import { indexObservationSession } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
-import { getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
+import { getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
-import { getAgentId } from "../config.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { logger } from "../logger.js";
 import { saveImageToDisk } from "../utils/image-store.js";
 import { withoutObservationSource } from "./observation-source.js";
@@ -192,6 +192,7 @@ export function registerObserveFunction(
         ? payload.agentId.trim().slice(0, 128)
         : "";
 
+      const isolated = getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated";
       let dedupHash: string | undefined;
       if (dedupMap && typeof payload.eventId !== "string") {
         const dataIsObject =
@@ -223,7 +224,7 @@ export function registerObserveFunction(
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
           },
         );
-        if (dedupMap.isDuplicate(dedupHash)) {
+        if (!isolated && dedupMap.isDuplicate(dedupHash)) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }
@@ -298,6 +299,15 @@ export function registerObserveFunction(
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        // In isolated mode, even a replay can update the index or consume a live prompt.
+        const owner = isolated ? await kv.get<Session>(KV.sessions, payload.sessionId) : undefined;
+        if (sessionOwnerConflict(owner, payload.project ?? "", requestAgentId)) {
+          return { success: false, code: "session_conflict", error: SESSION_OWNER_ERROR };
+        }
+        if (isolated && dedupHash && dedupMap?.isDuplicate(dedupHash)) {
+          recordDedupSkip();
+          return { deduplicated: true, sessionId: payload.sessionId };
+        }
         const direct = durable
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
           : null;
@@ -318,7 +328,7 @@ export function registerObserveFunction(
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
-        const existingSession = await kv.get<Partial<Session>>(KV.sessions, payload.sessionId);
+        const existingSession = isolated ? owner : await kv.get<Session>(KV.sessions, payload.sessionId);
         // An identity sent with the observation itself says who acted, so it
         // wins, without changing the session's own agent.
         const inheritedAgentId = requestAgentId ||

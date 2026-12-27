@@ -91,7 +91,7 @@ describe("placeholder provider keys", () => {
     process.env["AGENTMEMORY_LLM_PROVIDER"] = "openai";
     process.env["OPENAI_API_KEY"] = "xxx";
     process.env["OPENAI_BASE_URL"] = "http://localhost:11434/v1";
-    const fetchMock = vi.fn(async () =>
+    const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -108,9 +108,9 @@ describe("placeholder provider keys", () => {
     expect(config.provider.provider).toBe("openai");
     expect(detectLlmProviderKind()).toBe("llm");
     await createProvider(config.provider).compress("system", "user");
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toContain("localhost:11434");
-    expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer xxx");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer xxx");
 
     const env = { OPENAI_API_KEY: "xxx", OPENAI_BASE_URL: "http://localhost:11434/v1" };
     expect(realProviderKeys(env)).toEqual(["OPENAI_API_KEY"]);
@@ -209,11 +209,20 @@ describe("placeholder provider keys", () => {
     expect(loadConfig().provider.provider).toBe(provider);
   });
 
+  it("keeps the custom Anthropic endpoint when selecting a provider", async () => {
+    process.env["AGENTMEMORY_LLM_PROVIDER"] = "anthropic";
+    process.env["ANTHROPIC_API_KEY"] = crypto.randomUUID();
+    process.env["ANTHROPIC_BASE_URL"] = "https://provider.invalid";
+    const { loadConfig } = await import("../src/config.js");
+
+    expect(loadConfig().provider).toMatchObject({ provider: "anthropic", baseURL: "https://provider.invalid" });
+  });
+
   it("sends GEMINI_API_KEY without a warning when both Gemini keys are real", async () => {
     process.env["AGENTMEMORY_LLM_PROVIDER"] = "gemini";
     process.env["GEMINI_API_KEY"] = "AIzaGeminiKey456";
     process.env["GOOGLE_API_KEY"] = "AIzaRealKey123";
-    const fetchMock = vi.fn(async () =>
+    const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -227,18 +236,18 @@ describe("placeholder provider keys", () => {
     expect(config.provider.provider).toBe("gemini");
     await createProvider(config.provider).compress("system", "user");
 
-    const init = fetchMock.mock.calls[0][1] as RequestInit;
-    expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer AIzaGeminiKey456");
+    const init = fetchMock.mock.calls[0][1];
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer AIzaGeminiKey456");
     expect(process.stderr.write).not.toHaveBeenCalledWith(
       expect.stringContaining("GOOGLE_API_KEY detected"),
     );
   });
 
-  it("sends GOOGLE_API_KEY when GEMINI_API_KEY is a placeholder", async () => {
+  it.each(["your-key-here", "", "  "])("sends GOOGLE_API_KEY when GEMINI_API_KEY is %j", async (key) => {
     process.env["AGENTMEMORY_LLM_PROVIDER"] = "gemini";
-    process.env["GEMINI_API_KEY"] = "your-key-here";
+    process.env["GEMINI_API_KEY"] = key;
     process.env["GOOGLE_API_KEY"] = "AIzaRealKey123";
-    const fetchMock = vi.fn(async () =>
+    const fetchMock = vi.fn<typeof fetch>(async () =>
       new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -252,8 +261,8 @@ describe("placeholder provider keys", () => {
     expect(config.provider.provider).toBe("gemini");
     await createProvider(config.provider).compress("system", "user");
 
-    const init = fetchMock.mock.calls[0][1] as RequestInit;
-    expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer AIzaRealKey123");
+    const init = fetchMock.mock.calls[0][1];
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer AIzaRealKey123");
     expect(process.stderr.write).toHaveBeenCalledWith(
       expect.stringContaining("GOOGLE_API_KEY detected"),
     );

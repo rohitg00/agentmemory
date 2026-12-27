@@ -93,6 +93,12 @@ describe("Team Functions", () => {
     expect(items.length).toBe(1);
   });
 
+  it("rejects unknown item types before sharing an existing memory", async () => {
+    const result = await sdk.trigger("mem::team-share", { itemId: "mem_1", itemType: "unknown" });
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining("itemType") });
+    expect(await kv.list("mem:team:test-team:shared")).toEqual([]);
+  });
+
   it("team-share fails for missing itemId", async () => {
     const result = (await sdk.trigger("mem::team-share", {
       itemType: "memory",

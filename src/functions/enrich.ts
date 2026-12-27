@@ -8,6 +8,43 @@ import { getEnvVar } from "../config.js";
 import { isLoopbackUrl } from "../secret-store.js";
 
 const MAX_CONTEXT_LENGTH = 4000;
+const CLOSING_TAG = /\n<\/agentmemory-[a-z-]+>$/;
+
+function truncateBlocks(blocks: string[], limit: number): string {
+  let context = "";
+  for (const block of blocks) {
+    const prefix = context ? `${context}\n\n` : "";
+    const room = limit - prefix.length;
+    if (block.length <= room) {
+      context = prefix + block;
+      continue;
+    }
+    const closing = CLOSING_TAG.exec(block)?.[0] ?? "";
+    const opening = closing ? block.indexOf("\n") + 1 : 0;
+    // A block with no room for any body is dropped rather than emitted empty or half open.
+    if (room > opening + closing.length) {
+      context = prefix + block.slice(0, room - closing.length) + closing;
+    }
+    break;
+  }
+  return context;
+}
+
+function normalizeBugPath(file: string): string {
+  const normalized = file.replace(/\\/g, "/").replace(/^\/+|^(?:\.\/)+/g, "");
+  let end = normalized.length;
+  while (end > 0 && normalized[end - 1] === "/") end--;
+  return normalized.slice(0, end);
+}
+
+function matchesBugPath(stored: string, requested: string): boolean {
+  const left = normalizeBugPath(stored);
+  const right = normalizeBugPath(requested);
+  if (!left || !right) return false;
+  const leftSeg = `/${left}/`;
+  const rightSeg = `/${right}/`;
+  return leftSeg.includes(rightSeg) || rightSeg.includes(leftSeg);
+}
 
 function currentBug(row: Memory | null): row is Memory {
   return row?.type === "bug" && Boolean(row.isLatest);
@@ -125,7 +162,7 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
                 // Guard only when both sides have an explicit project; unscoped memories pass through.
                 (!project || !m.project || m.project === project) &&
                 m.files.some((f) =>
-                  data.files.some((df) => f.includes(df) || df.includes(f)),
+                  data.files.some((df) => matchesBugPath(f, df)),
                 ),
             )
             .sort(
@@ -170,11 +207,8 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       let context = parts.join("\n\n");
-      let truncated = false;
-      if (context.length > MAX_CONTEXT_LENGTH) {
-        context = context.slice(0, MAX_CONTEXT_LENGTH);
-        truncated = true;
-      }
+      const truncated = context.length > MAX_CONTEXT_LENGTH;
+      if (truncated) context = truncateBlocks(parts, MAX_CONTEXT_LENGTH);
 
       logger.info("Enrichment completed", {
         sessionId: data.sessionId,

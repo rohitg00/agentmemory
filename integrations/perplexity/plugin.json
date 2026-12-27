@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.39",
+  "version": "0.9.40",
   "description": "Recall project decisions from your own AgentMemory server in Perplexity Computer and save new ones for your other agents. Add a connector to a server you host over HTTPS before you use the skill.",
   "license": "Apache-2.0",
   "homepage": "https://github.com/rohitg00/agentmemory"
