@@ -43,6 +43,7 @@ export function imageVersion(tags) {
 }
 
 export function surfaces(version, engine) {
+  const convex = read("integrations/convex/package.json");
   // A version used on npm or ClawHub cannot be used again, so publish only the files of the
   // release tag. The second command lists local changes and stops when there are any.
   const fromTag = (...commands) => [`git checkout v${version}`, "! git status --porcelain | grep .", ...commands].join(" && ");
@@ -66,17 +67,34 @@ export function surfaces(version, engine) {
       };
     }),
     {
+      name: "MCP Registry",
+      find: async () => {
+        const shim = read("packages/mcp/package.json");
+        const url = `https://registry.modelcontextprotocol.io/v0.1/servers/${encodeURIComponent(shim.mcpName)}/versions/latest`;
+        const { server, _meta } = await getJSON(url);
+        if (!server) return;
+        const official = _meta?.["io.modelcontextprotocol.registry/official"];
+        if (official?.status !== "active" || official.isLatest !== true) return "inactive or superseded";
+        if (server.name !== shim.mcpName) return "wrong server";
+        const matches = server.packages?.some(
+          (pkg) => pkg.registryType === "npm" && pkg.identifier === shim.name && pkg.version === server.version && pkg.transport?.type === "stdio",
+        );
+        return matches ? server.version : "package mismatch";
+      },
+      fix: "check the public listing and follow docs/mcp-registry.md after both npm packages are live",
+    },
+    {
       name: "Docker Hub latest",
       find: async () => imageVersion((await getJSON(`${IMAGE}?page_size=10`)).results ?? []),
       fix: "check the Docker image workflow of the GitHub release",
     },
     {
       name: "ClawHub plugin",
-      find: async () => (await getJSON("https://clawhub.ai/api/v1/packages/%40rohitg00%2Fagentmemory")).package?.latestVersion,
+      find: async () => (await getJSON("https://clawhub.ai/api/v1/packages/%40agentmemory%2Fagentmemory")).package?.latestVersion,
       // The skills are not in git, so copy them in first.
       fix: fromTag(
         "node scripts/plugins/prepare-native.mjs",
-        `clawhub package publish ./integrations/openclaw --family code-plugin --owner rohitg00 --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse HEAD) --source-path integrations/openclaw`,
+        `clawhub package publish ./integrations/openclaw --family code-plugin --owner agentmemory --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse HEAD) --source-path integrations/openclaw`,
       ),
     },
     {
@@ -88,6 +106,12 @@ export function surfaces(version, engine) {
       name: "Docs",
       find: async () => (await get("https://www.agent-memory.dev/docs/recipes/docker.md")).match(/ghumarerohit\/agentmemory:(\d+\.\d+\.\d+)/)?.[1],
       fix: "node scripts/release-facts.mjs in agentmemory-docs, then add the changelog entry",
+    },
+    {
+      name: convex.name,
+      want: convex.version,
+      find: async () => (await getJSON(`https://registry.npmjs.org/${convex.name}/latest`)).version,
+      fix: `check the independent release of ${convex.name}@${convex.version} and its npm latest tag`,
     },
     {
       name: "Orca directory",

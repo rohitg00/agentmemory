@@ -2284,7 +2284,7 @@
       graph: { term: 'Knowledge graph', text: 'Entities (files, functions, concepts, errors, decisions) and the relations between them. When a session ends, the files and concepts in its observations become nodes, and ones that appear in the same observation get a "related to" relation; no LLM is needed for that. With GRAPH_EXTRACTION_ENABLED=true and an LLM provider, an LLM also adds typed entities and relations such as "uses" or "fixes". A structural code graph can be imported with POST /graph/import-graphify.' },
       graphDegree: { term: 'Relations (degree)', text: 'How many relations touch this node. Nodes with more relations are drawn larger and get their labels first.' },
       graphProvenance: { term: 'Where it came from', text: 'The observations that mentioned this entity, the sessions and projects they belong to, and memories distilled from the same observations or naming this entity. Imported code-graph nodes show the import instead.' },
-      graphIsolated: { term: 'Unlinked nodes', text: 'Nodes with no relation yet. They are left out of the picture until an observation mentions them together with another entity. Show them to see them in a dashed box under the graph.' },
+      graphIsolated: { term: 'Nodes without links', text: 'Among the nodes shown, this counts those with no stored relations. When a count is unavailable, only links in the preview can be checked.' },
       graphNode: { term: 'Node', text: 'One entity in the knowledge graph, such as a file, a function, a library or a concept.' },
       graphEdge: { term: 'Edge', text: 'A relation between two entities, such as "uses", "fixes" or "depends on".' },
       circuitBreaker: { term: 'LLM circuit breaker', text: 'Protects against a failing LLM provider. Closed means calls go through normally. Open means too many recent failures, so calls are paused briefly. Half-open means it is testing whether the provider recovered.' },
@@ -2372,6 +2372,9 @@
     var EVENT_LOG_MAX = 500;
     var eventLog = [];
     var eventSeq = 0;
+    var connectedSeq = 0;
+    // The last live event of each session that says all about it. The log can drop it while a list is still on its way.
+    var sessionNews = {};
 
     function esc(s) {
       if (!s) return '';
@@ -2473,11 +2476,17 @@
       var head = Math.max(2, max - tail - 1);
       return id.slice(0, head) + '…' + id.slice(-tail);
     }
+    // The summary of a session, unless somebody has forgotten a part of the session since. An older one can still tell it.
+    function currentSummary(s) {
+      var written = s.summary && typeof s.summary === 'object' ? Date.parse(s.summary.createdAt) : Infinity;
+      return s.forgottenAt && !(written > Date.parse(s.forgottenAt)) ? '' : s.summary;
+    }
     // What a session is about: the agent's own title, the LLM summary, the prompt or the files it edited.
     // The server sends it with every list. A live update carries only what is stored, so the order is the same here.
     function sessionTitle(s) {
-      var summary = s.summary && typeof s.summary === 'object' ? s.summary.title : '';
-      var title = s.title && !s.titleAt ? s.title : summary || s.title || s.fallbackTitle;
+      var summary = currentSummary(s);
+      var summarized = summary && typeof summary === 'object' ? summary.title : '';
+      var title = s.title && !s.titleAt ? s.title : summarized || s.title || s.fallbackTitle;
       return truncate(String(title || '').replace(/\s+/g, ' ').trim(), 80);
     }
     function sessionProject(s) {
@@ -2501,7 +2510,7 @@
 
     function sessionPreview(s) {
       var prompt = String(s.firstPrompt || '').replace(/\s+/g, ' ').trim();
-      var summary = String(summaryText(s.summary)).replace(/\s+/g, ' ').trim();
+      var summary = String(summaryText(currentSummary(s))).replace(/\s+/g, ' ').trim();
       var text = prompt.replace(/^(?:\[Image #\d+\]\s*)+/i, '');
       if (/^<task-notification(?:\s|>)/i.test(text)) {
         var detail = text.match(/<summary>(.*?)(?:<\/summary>|$)/i);
@@ -2554,10 +2563,12 @@
     }
 
     function promptDetailHtml(session, className, label = 'Saved prompt excerpt') {
-      var raw = String(session.firstPrompt || summaryText(session.summary));
+      var raw = String(session.firstPrompt || summaryText(currentSummary(session)));
       var wrapped = session.firstPrompt && /^\s*(?:\[Image #\d+\]|<(?:task-notification|pasted_content)(?:\s|>))/i.test(raw);
       var text = wrapped ? truncate(sessionPreview(session), 600) : raw;
-      return '<div class="' + className + '">' + esc(text) + '</div>' +
+      // The heading above already says a short prompt in full.
+      var repeats = text.replace(/\s+/g, ' ').trim() === sessionTitle(session);
+      return (repeats ? '' : '<div class="' + className + '">' + esc(text) + '</div>') +
         (wrapped ? '<details class="original-prompt"><summary>' + esc(label) + '</summary><pre class="obs-code">' + esc(raw) + '</pre></details>' : '');
     }
 
@@ -2705,22 +2716,27 @@
       };
     }
 
-    // IME_SAFE_SEARCH_V2
     function bindImeSafeSearch(input, ms, onSearch) {
       var composing = false;
-      var justCommitted = false;
-      var run = debounce(function(value) { onSearch(value); }, ms);
-      input.addEventListener('compositionstart', function() { composing = true; });
+      var committed = null;
+      var timer;
+      input.addEventListener('compositionstart', function() {
+        clearTimeout(timer);
+        composing = true;
+      });
       input.addEventListener('compositionend', function() {
+        clearTimeout(timer);
         composing = false;
-        justCommitted = true;
-        onSearch(input.value);
-        setTimeout(function() { justCommitted = false; }, 0);
+        committed = input.value;
+        onSearch(committed);
       });
       input.addEventListener('input', function(e) {
+        clearTimeout(timer);
         if (composing || e.isComposing) return;
-        if (justCommitted) return;
-        run(input.value);
+        var value = input.value;
+        // Some browsers emit a second input event for the same commit.
+        if (value !== committed) timer = setTimeout(function() { onSearch(value); }, ms);
+        committed = null;
       });
     }
     function captureSearchFocus(ids) {
@@ -2821,12 +2837,12 @@
       }
     }
     async function apiGet(path) { return api(path); }
-    async function apiPost(path, body) {
-      return api(path, {
+    async function apiPost(path, body, opts) {
+      return api(path, Object.assign({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body || {})
-      });
+      }, opts || {}));
     }
     async function apiDelete(path, body) {
       return api(path, {
@@ -3109,6 +3125,9 @@
           var result;
           if (kind === 'crystal') {
             result = await apiGet('crystals?limit=' + state.crystals.limit);
+          } else if (kind === 'session') {
+            result = await fetchSessions(spec.path);
+            if (result) seqAtStart = result.since;
           } else if (spec.allPages) {
             result = await loadAllPages(spec, apiGet);
           } else {
@@ -3136,7 +3155,8 @@
             if ((result[spec.key] || []).length < 100) state.audit.exhausted['|||'] = true;
             seedFeedFromAudit();
           }
-          replayEventsSince(seqAtStart, kind);
+          if (kind === 'session') applySessionNews(seqAtStart);
+          else replayEventsSince(seqAtStart, kind);
           store.loaded[kind] = true;
           if (kind === 'action') state.actions.loadError = false;
         } catch {
@@ -3776,11 +3796,15 @@
       var map = state.graph.edgeMap;
       return Object.keys(map).map(function(k) { return map[k]; });
     }
+    function graphPreviewEdges() {
+      var nodes = state.graph.nodeMap;
+      return graphEdgeList().filter(function(e) { return nodes[e.sourceNodeId] && nodes[e.targetNodeId] && e.sourceNodeId !== e.targetNodeId; });
+    }
     function graphLocalDegrees() {
       var g = state.graph;
       if (g.localDegreeRev === g.rev && g.localDegree) return g.localDegree;
       var d = {};
-      graphEdgeList().forEach(function(e) {
+      graphPreviewEdges().forEach(function(e) {
         d[e.sourceNodeId] = (d[e.sourceNodeId] || 0) + 1;
         d[e.targetNodeId] = (d[e.targetNodeId] || 0) + 1;
       });
@@ -3789,7 +3813,7 @@
       return d;
     }
     function graphDegree(id) {
-      var d = state.graph.degrees[id];
+      var d = state.graph.degrees && state.graph.degrees[id];
       if (typeof d === 'number') return d;
       return graphLocalDegrees()[id] || 0;
     }
@@ -3801,7 +3825,7 @@
     }
     // The network leaves out a node without relations, unless somebody asks for it.
     function graphNodeDrawn(n) {
-      return graphNodeVisible(n) && (state.graph.showUnlinked || n.id === state.graph.selectedId || !!graphLocalDegrees()[n.id]);
+      return graphNodeVisible(n) && (state.graph.showUnlinked || n.id === state.graph.selectedId || graphDegree(n.id) > 0);
     }
     function graphSearchMatches(limit) {
       var q = state.graph.search.trim().toLowerCase();
@@ -3844,8 +3868,7 @@
       };
     }
     function graphIsolatedCount() {
-      var deg = graphLocalDegrees();
-      return graphNodeList().filter(function(n) { return !deg[n.id]; }).length;
+      return graphNodeList().filter(function(n) { return graphDegree(n.id) === 0; }).length;
     }
 
     function clearGraphView() {
@@ -3865,6 +3888,7 @@
       g.totalNodes = 0;
       g.totalEdges = 0;
       g.truncated = false;
+      g.rankedSize = 0;
       g.loading = false;
       g.loaded = false;
       g.dirty = false;
@@ -3906,7 +3930,8 @@
       if (g.detail) g.detail.flowStale = true;
       g.nodeMap = nodeMap;
       g.edgeMap = edgeMap;
-      g.degrees = Object.assign({}, result.degrees || {});
+      g.degrees = Object.assign(Object.create(null), result.degrees || {});
+      g.rankedSize = result.fromSnapshot === true ? result.nodes.length : 0;
       g.truncated = result.truncated === true;
       g.totalNodes = typeof result.totalNodes === 'number' ? result.totalNodes : Object.keys(nodeMap).length;
       g.totalEdges = typeof result.totalEdges === 'number' ? result.totalEdges : Object.keys(edgeMap).length;
@@ -3927,7 +3952,7 @@
       if (!opts.quiet) g.loading = true;
       if (!opts.quiet) renderGraphView();
       var seq = ++g.requestSeq;
-      var result = await apiPost('graph/query', { limit: GRAPH_LIMIT });
+      var result = await apiPost('graph/query', { limit: GRAPH_LIMIT, overview: true });
       if (seq !== g.requestSeq) return;
       g.loading = false;
       g.warning = '';
@@ -3967,7 +3992,9 @@
       var g = state.graph;
       if (!delta || (!g.loaded && !delta.full)) return false;
       if (g.detail && (delta.full || (delta.removedEdgeIds || []).length || (delta.removedNodeIds || []).length)) g.detail.flowStale = true;
+      g.rankedSize = 0;
       if (delta.full) {
+        g.degrees = Object.create(null);
         if (!(delta.nodes || []).length && (g.selectedId || g.detail || Object.keys(g.nodeMap).length)) clearGraphView();
         var keepNodes = {};
         (delta.nodes || []).forEach(function(n) { keepNodes[n.id] = true; });
@@ -4040,18 +4067,27 @@
         g.detail = { id: id, loading: false, data: null, error: res && res.error ? res.error : 'request failed', stale: false };
       } else {
         g.detail = { id: id, loading: false, data: res, error: '', stale: detail.stale, flowStale: detail.flowStale };
-        if (res.node && !g.nodeMap[id] && !detail.stale && !detail.flowStale) {
-          var extraNodes = [res.node];
+        if (res.node && res.node.id === id && !detail.stale && !detail.flowStale) {
+          var newNode = !g.nodeMap[id];
+          var extraNodes = newNode ? [res.node] : [];
           var extraEdges = [];
           (res.relations || []).slice(0, 40).forEach(function(r) {
-            if (!r.neighbor) return;
-            if (!g.nodeMap[r.neighbor.id]) extraNodes.push({ id: r.neighbor.id, name: r.neighbor.name, type: r.neighbor.type, properties: {}, sourceObservationIds: [] });
+            if (!r.neighbor || g.edgeMap[r.edgeId]) return;
+            // A search hit can already be on the canvas without its edges.
+            if (!g.nodeMap[r.neighbor.id]) {
+              if (!newNode) return;
+              extraNodes.push({ id: r.neighbor.id, name: r.neighbor.name, type: r.neighbor.type, properties: {}, sourceObservationIds: [] });
+            }
             extraEdges.push({ id: r.edgeId, type: r.type, sourceNodeId: r.direction === 'out' ? id : r.neighbor.id, targetNodeId: r.direction === 'out' ? r.neighbor.id : id, weight: r.weight, sourceObservationIds: [] });
           });
-          mergeGraphRows(extraNodes, extraEdges);
-          if (typeof res.degree === 'number') g.degrees[id] = res.degree;
-          syncGraphSim(false);
-          centerGraphOn(id);
+          var degreeChanged = typeof res.degree === 'number' && res.relationsTotalExact !== false && g.degrees[id] !== res.degree;
+          if (degreeChanged) g.degrees[id] = res.degree;
+          if (newNode || extraEdges.length || degreeChanged) {
+            mergeGraphRows(extraNodes, extraEdges);
+            renderGraphToolbar();
+            syncGraphSim(false);
+            centerGraphOn(id);
+          }
         }
       }
       renderGraphDetail();
@@ -4115,7 +4151,6 @@
       var g = state.graph;
       if (g.mode === 'flow') { g.simStale = true; return; }
       var prev = fresh ? {} : graphSim.byId;
-      var deg = graphLocalDegrees();
       var byId = {};
       var nodes = [];
       graphNodeList().forEach(function(n) {
@@ -4123,13 +4158,13 @@
         if (!s) s = { id: n.id, x: NaN, y: NaN, vx: 0, vy: 0, pinned: false };
         s.type = n.type;
         s.r = graphNodeRadius(n.id);
-        s.isolated = !deg[n.id];
+        s.isolated = graphDegree(n.id) === 0;
         byId[n.id] = s;
         nodes.push(s);
       });
       graphSim.byId = byId;
       graphSim.nodes = nodes;
-      graphSim.edges = graphEdgeList().filter(function(e) { return byId[e.sourceNodeId] && byId[e.targetNodeId] && e.sourceNodeId !== e.targetNodeId; });
+      graphSim.edges = graphPreviewEdges();
       var newcomers = nodes.filter(function(s) { return !s.isolated && isNaN(s.x); });
       newcomers.forEach(function(s) {
         var anchor = null;
@@ -4444,7 +4479,7 @@
         ctx.font = '600 10px Inter, system-ui, sans-serif';
         ctx.fillStyle = muted;
         ctx.textBaseline = 'bottom';
-        ctx.fillText('NO RELATIONS YET · ' + box.count, Math.round(bx), Math.round(by) - 4);
+        ctx.fillText('UNLINKED IN PREVIEW · ' + box.count, Math.round(bx), Math.round(by) - 4);
         ctx.restore();
       }
 
@@ -4893,9 +4928,8 @@
       var sum = document.getElementById('graph-summary');
       if (sum) {
         var t = graphTotals();
-        var shown = graphNodeList().length;
-        var text = fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' + fmtNum(t.edges) + (t.edges === 1 ? ' relation ' : ' relations ') + help('graphEdge');
-        if (g.truncated && shown < t.nodes) text += ' · showing the ' + fmtNum(shown) + ' most connected';
+        var text = fmtNum(graphNodeList().length) + ' of ' + fmtNum(t.nodes) + ' nodes ' + help('graphNode') + ' · ' +
+          fmtNum(graphPreviewEdges().length) + ' of ' + fmtNum(t.edges) + ' relations ' + help('graphEdge');
         setViewHtml(sum, unavailable ? '' : text);
       }
       var input = document.getElementById('graph-search');
@@ -4948,9 +4982,9 @@
       } else if (g.queryError) {
         html = emptyState({
           title: 'The graph could not be loaded',
-          what: 'The graph page reads the top ' + GRAPH_LIMIT + ' most connected nodes in one request.',
+          what: 'The graph page requests a preview of up to ' + GRAPH_LIMIT + ' nodes and their relations.',
           why: esc(g.queryError),
-          steps: [{ label: 'Try the same request from a terminal:', cmd: curlPost('graph/query', { limit: GRAPH_LIMIT }) }]
+          steps: [{ label: 'Try the same request from a terminal:', cmd: curlPost('graph/query', { limit: GRAPH_LIMIT, overview: true }) }]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-retry">Retry</button></div>';
       } else if (empty) {
         html = emptyState({
@@ -4958,18 +4992,21 @@
           what: 'A map of the files, functions, concepts, errors and decisions agents worked with, and how they relate. Each node links back to the observations and sessions it came from.',
           why: (store.counts && store.counts.sessions ? 'Nodes are added when a session ends: its observations are scanned for files and concepts. None of the ' + fmtNum(store.counts.sessions) + ' sessions has produced any yet. ' : 'No session has ended yet, and nothing was imported. ') + esc(graphLlmNote()),
           steps: [
-            { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on):', cmd: curlPost('graph/build', {}) },
+            { label: 'Build it now from every stored observation (spends LLM tokens when extraction is on). While the answer has truncated: true, send the command again with its cursor:', cmd: curlPost('graph/build', {}) },
             { label: 'Or import a structural code graph made by graphify (no LLM needed):', cmd: curlPost('graph/import-graphify', { cwd: '/path/to/repo' }) },
             { label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }
           ]
         }) + '<div class="graph-msg-actions"><button type="button" class="btn btn-primary" data-action="rebuild-graph">Build from observations</button></div>';
       } else if (!g.showUnlinked && !g.selectedId && graphIsolatedCount() === graphNodeList().length) {
-        html = emptyState({
+        html = (g.truncated ? emptyState({
+          title: 'No links in this preview',
+          what: 'Open a node to check its stored relations, or search for another node.'
+        }) : emptyState({
           title: 'Nothing is linked yet',
           what: 'The graph shows how the files, concepts and decisions agents worked with belong together. agentmemory has noted ' + fmtNum(graphNodeList().length) + ' of them so far, but no relation between them.',
           why: esc(graphLlmNote()),
           steps: graphLlmMode() === 'llm' ? [] : [{ label: 'For typed entities and relations, turn on LLM extraction and restart:', cmd: GRAPH_LLM_SETUP }]
-        }) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-toggle-unlinked">Show the ' + fmtNum(graphNodeList().length) + ' names anyway</button></div>';
+        })) + '<div class="graph-msg-actions"><button type="button" class="btn" data-action="graph-toggle-unlinked">Show the ' + fmtNum(graphNodeList().length) + ' names anyway</button></div>';
       }
       page.classList.toggle('is-empty', !!html && g.loaded);
       if (msg.__html !== html) { msg.innerHTML = html; msg.__html = html; }
@@ -5021,9 +5058,11 @@
         return;
       }
       var data = d && d.data ? d.data : null;
-      var degree = data && typeof data.degree === 'number' ? data.degree : graphDegree(id);
+      var exact = data && data.relationsTotalExact !== false && typeof data.degree === 'number';
+      var hasStoredDegree = exact || typeof g.degrees[id] === 'number';
+      var degree = exact ? data.degree : graphDegree(id);
       var html = '<div class="detail-panel mem-detail gd" data-detail-id="' + esc(id) + '">';
-      html += '<div class="mem-detail-head">' + shapeSvg(node.type, 14) + '<span class="badge badge-muted gd-type" style="color:' + nodeColor(node.type) + ';border-color:' + nodeColor(node.type) + ';">' + esc(node.type) + '</span><span>' + fmtNum(degree) + ' relation' + (degree === 1 ? '' : 's') + ' ' + help('graphDegree') + '</span>' + graphCloseBtn() + '</div>';
+      html += '<div class="mem-detail-head">' + shapeSvg(node.type, 14) + '<span class="badge badge-muted gd-type" style="color:' + nodeColor(node.type) + ';border-color:' + nodeColor(node.type) + ';">' + esc(node.type) + '</span><span>' + fmtNum(degree) + ' relation' + (degree === 1 ? '' : 's') + (hasStoredDegree ? '' : ' in the preview') + ' ' + help('graphDegree') + '</span>' + graphCloseBtn() + '</div>';
       html += '<h3 class="gd-name" tabindex="-1">' + esc(node.name) + '</h3>';
       if (NODE_TYPE_TEXT[node.type]) html += '<div class="gd-typetext">' + esc(NODE_TYPE_TEXT[node.type]) + '</div>';
       html += '<div class="mem-actions">';
@@ -5041,7 +5080,7 @@
       html += '<div class="mem-section"><div class="mem-section-title">Relations ' + help('graphEdge') + '<span class="gd-count">' + fmtNum(rels.length) + (relTotal > rels.length ? ' of ' + fmtNum(relTotal) : '') + '</span></div>';
       if (data && data.relationsWarning) html += '<div class="mem-note">' + esc(data.relationsWarning) + '</div>';
       if (!rels.length) {
-        html += '<div class="empty-step-label">' + (d && d.loading ? 'Loading relations…' : 'No relations yet. ' + esc(graphLlmMode() === 'llm' ? 'Relations appear as later sessions mention this entity together with others.' : 'Without LLM extraction, a relation appears only when this entity shows up in the same observation as another file or concept.')) + '</div>';
+        html += '<div class="empty-step-label">' + (d && d.loading ? 'Loading relations…' : data ? 'No relations returned for this node.' : 'No relations in the preview.') + '</div>';
       } else {
         html += '<ul class="gd-rels">';
         rels.slice(0, 60).forEach(function(r) {
@@ -5123,22 +5162,32 @@
       var t = graphTotals();
       var iso = graphIsolatedCount();
       var shown = graphNodeList().length;
+      var ranked = g.rankedSize > 0 && g.rankedSize === shown;
+      var known = !g.truncated || graphNodeList().every(function(n) { return typeof g.degrees[n.id] === 'number'; });
       var html = '<div class="go">';
       html += '<div class="go-intro"><strong>Knowledge graph ' + help('graph') + '</strong> Select a node to trace its connections and see where it came from.</div>';
-      html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>Nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>Relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>Unlinked ' + help('graphIsolated') + '</span></div></div>';
-      if (shown >= 3 && (iso / shown > 0.4 || t.edges < shown / 2)) {
+      html += '<div class="go-stats"><div><b>' + fmtNum(t.nodes) + '</b><span>total nodes ' + help('graphNode') + '</span></div><div><b>' + fmtNum(t.edges) + '</b><span>total relations ' + help('graphEdge') + '</span></div><div><b>' + fmtNum(iso) + '</b><span>' + (known ? 'Unlinked' : 'No known links') + ' ' + help('graphIsolated') + '</span></div></div>';
+      if (!g.truncated && shown >= 3 && (iso / shown > 0.4 || t.edges < shown / 2)) {
         html += '<div class="mem-note go-sparse"><b>Sparse graph.</b> ' + fmtNum(iso) + ' of ' + fmtNum(shown) + ' nodes have no relations yet. ' + esc(graphLlmNote()) + (graphLlmMode() !== 'llm' ? cmdBlock(GRAPH_LLM_SETUP) : '') + '</div>';
       }
-      if (iso) html += '<button type="button" class="linkish" data-action="graph-toggle-unlinked" aria-pressed="' + (g.showUnlinked ? 'true' : 'false') + '">' + (g.showUnlinked ? 'Hide' : 'Show') + ' the ' + fmtNum(iso) + ' unlinked node' + (iso === 1 ? '' : 's') + '</button>';
-      if (g.truncated && shown < t.nodes) html += '<div class="mem-note">Showing the ' + fmtNum(shown) + ' most connected of ' + fmtNum(t.nodes) + ' nodes. Search finds the rest on the server.</div>';
+      if (iso) html += '<button type="button" class="linkish" data-action="graph-toggle-unlinked" aria-pressed="' + (g.showUnlinked ? 'true' : 'false') + '">' + (g.showUnlinked ? 'Hide' : 'Show') + ' ' + fmtNum(iso) + (known ? ' unlinked' : '') + (iso === 1 ? ' node' : ' nodes') + (known ? '' : ' without known links') + '</button>';
+      if (g.truncated && shown < t.nodes) html += '<div class="mem-note">' + (ranked ? 'Showing the ' + fmtNum(shown) + ' most connected of ' + fmtNum(t.nodes) + ' nodes. ' : '') + 'Search finds the rest on the server.</div>';
       if (g.warning) html += '<div class="mem-note">' + esc(g.warning) + '</div>';
 
-      var top = graphNodeList().filter(function(n) { return graphNodeVisible(n) && graphDegree(n.id) > 0; }).sort(function(a, b) { return graphDegree(b.id) - graphDegree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b))); }).slice(0, 5);
-      html += '<div class="mem-section"><div class="mem-section-title">Most connected</div><ol class="go-top">';
-      top.forEach(function(n) {
-        html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(graphDegree(n.id)) + '</span></button></li>';
-      });
-      html += '</ol>' + (top.length ? '' : '<div class="empty-step-label">No relations yet.</div>') + '</div>';
+      var visible = graphNodeList().filter(graphNodeVisible);
+      var degree = known ? graphDegree : function(id) { return graphLocalDegrees()[id] || 0; };
+      var connected = visible.filter(function(n) { return degree(n.id) > 0; });
+      var top = (connected.length ? connected : visible).sort(function(a, b) {
+        return degree(b.id) - degree(a.id) || String(graphNodeLabel(a)).localeCompare(String(graphNodeLabel(b)));
+      }).slice(0, 12);
+      if (top.length) {
+        var title = connected.length ? (ranked ? 'Most connected' : 'Most connected in the preview') : 'Nodes in the preview';
+        html += '<div class="mem-section"><div class="mem-section-title">' + title + '</div><ol class="go-top">';
+        top.forEach(function(n) {
+          html += '<li><button type="button" class="gd-neighbor" data-action="graph-select" data-node-id="' + esc(n.id) + '" aria-current="' + (n.id === g.selectedId ? 'true' : 'false') + '">' + shapeSvg(n.type, 11) + '<span>' + esc(graphNodeLabel(n, 40)) + '</span><span class="go-num">' + fmtNum(degree(n.id)) + '</span></button></li>';
+        });
+        html += '</ol></div>';
+      }
       html += '<div class="mem-section"><div class="mem-section-title">Node types <span class="gd-count">Toggle visibility</span></div><ul class="go-legend">';
       graphTypeCounts().forEach(function(c) {
         var on = !g.hidden[c.type];
@@ -5147,8 +5196,8 @@
       html += '</ul></div>';
 
       var edgeTypes = graphEdgeTypeCounts();
-      html += '<div class="mem-section"><div class="mem-section-title">Relation types ' + help('graphEdge') + '</div>';
-      if (!edgeTypes.length) html += '<div class="empty-step-label">No relations yet.</div>';
+      html += '<div class="mem-section"><div class="mem-section-title">Relation types in the graph ' + help('graphEdge') + '</div>';
+      if (!edgeTypes.length) html += '<div class="empty-step-label">No relation types available.</div>';
       else {
         html += '<ul class="go-legend go-edges">';
         edgeTypes.forEach(function(c) {
@@ -5216,7 +5265,8 @@
         if (!s) { tooltip.classList.remove('visible'); return; }
         var n = state.graph.nodeMap[s.id];
         if (!n) return;
-        tooltip.innerHTML = '<div class="tt-name">' + esc(n.name) + '</div><div class="tt-meta">' + shapeSvg(n.type, 11) + esc(n.type) + ' · ' + fmtNum(graphDegree(n.id)) + ' relation' + (graphDegree(n.id) === 1 ? '' : 's') + '</div><div class="tt-hint">click for relations and sources</div>';
+        var degree = graphDegree(n.id);
+        tooltip.innerHTML = '<div class="tt-name">' + esc(n.name) + '</div><div class="tt-meta">' + shapeSvg(n.type, 11) + esc(n.type) + ' · ' + fmtNum(degree) + ' relation' + (degree === 1 ? '' : 's') + (typeof state.graph.degrees[n.id] === 'number' ? '' : ' in the preview') + '</div><div class="tt-hint">click for relations and sources</div>';
         var x = Math.min(p.x + 14, graphSim.w - 240);
         var y = p.y + 14 > graphSim.h - 70 ? p.y - 70 : p.y + 14;
         tooltip.style.left = Math.max(4, x) + 'px';
@@ -5410,6 +5460,7 @@
         return;
       }
       mergeGraphRows(res.nodes || [], res.edges || []);
+      Object.keys(res.degrees || {}).forEach(function(id) { g.degrees[id] = res.degrees[id]; });
       syncGraphSim(false);
       g.search = q;
       g.searchOpen = true;
@@ -5492,20 +5543,41 @@
     async function rebuildGraph() {
       if (graphRebuilding) return;
       var ok = window.confirm(
-        'Rebuild the knowledge graph from every stored observation?\n\n' +
-        'This replays the whole corpus and can take several minutes on a large store. ' +
+        'Build the knowledge graph from every observation that is not in it yet?\n\n' +
+        'This can take several minutes on a large store. ' +
         'With LLM extraction on it also spends provider tokens.'
       );
       if (!ok) return;
       graphRebuilding = true;
       var g = state.graph;
-      g.rebuildResult = 'Rebuilding from stored observations…';
+      g.rebuildResult = 'Building from stored observations…';
       renderGraphOverview();
+      var nodes = 0, edges = 0, busy = 0, llmFailed = false, cursor, result;
       try {
-        var result = await apiPost('graph/build', {});
-        g.rebuildResult = result && result.success
-          ? 'Rebuilt from ' + (result.sessions || 0) + ' sessions: ' + (result.nodes || 0) + ' nodes and ' + (result.edges || 0) + ' relations extracted. New ones arrive on the SSE feed.'
-          : 'The rebuild failed. Check the server log.';
+        // The server works for a limited time per call and continues where it stopped.
+        // Short calls keep the number of sessions left up to date.
+        do {
+          result = await apiPost('graph/build', Object.assign({ timeBudgetMs: 15000 }, cursor ? { cursor: cursor } : {}), { readErrorBody: true });
+          if (!result || !result.success) break;
+          nodes += result.nodes || 0;
+          edges += result.edges || 0;
+          busy += result.busySessions || 0;
+          llmFailed = llmFailed || !!result.llmFailed;
+          cursor = result.cursor;
+          if (result.truncated) {
+            g.rebuildResult = 'Building: ' + result.remainingSessions + ' of ' + result.sessions + ' sessions left…';
+            renderGraphOverview();
+          }
+        } while (result.truncated);
+        if (result && result.busy) {
+          g.rebuildResult = 'Another build is running on the server. Start this one again when it has finished.';
+        } else if (!result || !result.success) {
+          g.rebuildResult = 'The build stopped early. Check the server log, then start it again to continue.';
+        } else {
+          g.rebuildResult = 'Built from ' + (result.sessions || 0) + ' sessions: ' + nodes + ' nodes and ' + edges + ' relations extracted.' +
+            (busy ? ' ' + busy + ' sessions were already being extracted. Build again later to check them.' : '') +
+            (llmFailed ? ' Some LLM calls failed, so those observations have file and concept links only. Check the server log.' : '');
+        }
       } finally {
         graphRebuilding = false;
         renderGraphView();
@@ -6612,6 +6684,7 @@
     }
 
     function closeModal() {
+      state.sessions.pendingEnd = null;
       var overlay = document.getElementById('modal-overlay');
       var wasOpen = overlay.classList.contains('open');
       overlay.classList.remove('open');
@@ -6938,11 +7011,31 @@
       return p + (extra || '');
     }
 
-    function mergeSessionRows(rows) {
+    // Asks for a list of sessions. Live events with a higher number than its "since" are newer than its rows.
+    // Some events are missed while the connection is lost, so a list from before that is asked for again.
+    async function fetchSessions(path) {
+      var since = eventSeq;
+      var res = await apiGet(path);
+      if (since < connectedSeq) return fetchSessions(path);
+      return res && Object.assign(res, { since: since });
+    }
+
+    // Applies what came since a list was asked for, so that an old row cannot bring back what was forgotten or deleted.
+    function applySessionNews(since) {
+      Object.keys(sessionNews).forEach(function(id) {
+        var news = sessionNews[id];
+        if (news.deletedSeq > since) delete store.entities.session[id];
+        if (news.entry.seq > since) reduceLiveEvent(store, news.entry.type, news.entry.data);
+      });
+    }
+
+    // A row in a list is whole, with the LLM summary.
+    function mergeSessionRows(rows, since) {
       (rows || []).forEach(function(row) {
         var id = sessionKey(row);
-        if (id) store.entities.session[id] = Object.assign({}, store.entities.session[id] || {}, row);
+        if (id) store.entities.session[id] = row;
       });
+      applySessionNews(since);
     }
 
     async function applySessionFilters() {
@@ -6955,13 +7048,13 @@
       var path = sessionQueryPath();
       s.query = { path: path, loading: true, failed: false, nextCursor: null };
       renderSessions();
-      var res = await apiGet(path);
+      var res = await fetchSessions(path);
       if (!s.query || s.query.path !== path) return;
       s.query.loading = false;
       if (!res) {
         s.query.failed = true;
       } else {
-        mergeSessionRows(res.sessions);
+        mergeSessionRows(res.sessions, res.since);
         s.query.nextCursor = res.nextCursor || null;
       }
       renderSessions();
@@ -6996,10 +7089,10 @@
       if (!cursor || s.loadingMore) return;
       s.loadingMore = true;
       renderTab(state.activeTab);
-      var res = await apiGet(q ? q.path + '&cursor=' + encodeURIComponent(cursor) : 'sessions?limit=100&cursor=' + encodeURIComponent(cursor));
+      var res = await fetchSessions(q ? q.path + '&cursor=' + encodeURIComponent(cursor) : 'sessions?limit=100&cursor=' + encodeURIComponent(cursor));
       s.loadingMore = false;
       if (res) {
-        mergeSessionRows(res.sessions);
+        mergeSessionRows(res.sessions, res.since);
         if (q && s.query === q) q.nextCursor = res.nextCursor || null;
         else if (!q) s.nextCursor = res.nextCursor || null;
       }
@@ -7280,10 +7373,11 @@
     async function lookupSession(id) {
       if (sessionLookups[id]) return;
       sessionLookups[id] = 'loading';
-      var res = await apiGet('sessions?limit=20&q=' + encodeURIComponent(id));
+      var res = await fetchSessions('sessions?limit=20&q=' + encodeURIComponent(id));
       var hit = res && (res.sessions || []).find(function(r) { return sessionKey(r) === id; });
-      if (hit) mergeSessionRows([hit]);
-      sessionLookups[id] = hit ? 'found' : 'missing';
+      if (hit) mergeSessionRows([hit], res.since);
+      // A live event can have deleted it by now. If its row goes later, also with a reload, it is looked up again.
+      sessionLookups[id] = store.entities.session[id] ? '' : 'missing';
       if (state.activeTab === 'sessions') renderSessions();
     }
 
@@ -7782,14 +7876,22 @@
       }
     }
 
-    function openEndSessionModal(id) {
+    function endSessionBody(id) {
       var s = store.entities.session[id];
-      if (!s) return;
+      if (!s || s.status !== 'active' || state.sessions.selectedId !== id) return null;
+      return { sessionId: id, project: s.project || undefined, agentId: s.agentId || undefined };
+    }
+
+    function openEndSessionModal(id) {
+      var body = endSessionBody(id);
+      if (!body) return;
+      state.sessions.pendingEnd = body;
+      var s = store.entities.session[id];
       var llm = store.provider !== 'noop';
       openModal('<h3>End this session?</h3>' +
         '<p>Marks <b>' + esc(sessionDisplayName(s)) + '</b> (<code>' + esc(shortId(id, 22)) + '</code>) as completed and records the end time now. It does not stop the agent: if it keeps working, its observations are still recorded under this session id.</p>' +
         '<p>Ending runs the same wrap-up as the agent&rsquo;s own stop hook: ' + (llm ? 'an LLM summary of the session, knowledge-graph extraction and, when consolidation is on, crystals and lessons.' : 'with no LLM provider configured, the summary and graph extraction are skipped, so ending only changes the status.') + '</p>' +
-        '<p style="font-size:11px;">Same call from a terminal: <code>' + esc(curlPost('session/end', { sessionId: id }).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>' +
+        '<p style="font-size:11px;overflow-wrap:anywhere;">Same call from a terminal: <code>' + esc(curlPost('session/end', body).replace(/\s*\\\n\s*/g, ' ')) + '</code></p>' +
         '<div class="modal-actions"><button class="btn" data-action="close-modal">Cancel</button><button class="btn btn-danger" data-action="ses-confirm-end" data-session-id="' + esc(id) + '">End session</button></div>');
     }
 
@@ -7810,11 +7912,14 @@
     }
 
     async function endSession(id) {
+      var body = state.sessions.pendingEnd;
       closeModal();
-      var res = await apiPost('session/end', { sessionId: id });
-      state.sessions.notice = res && res.success !== false
+      var current = endSessionBody(id);
+      var matches = body && current && body.sessionId === id && body.project === current.project && body.agentId === current.agentId;
+      var res = matches ? await apiPost('session/end', body) : null;
+      state.sessions.notice = res && res.ended === true
         ? { id: id, html: 'Session ended. The wrap-up (summary, graph, consolidation) runs in the background and its results appear here live.' }
-        : { id: id, err: true, html: 'Ending the session failed. Check that agentmemory is running and try again.' };
+        : { id: id, err: true, html: 'Could not end the session. Refresh and check its status, project and agent before trying again.' };
       renderSessionHead();
     }
 
@@ -9638,6 +9743,8 @@
         var firstConnect = !wsHasConnected;
         wsHasConnected = true;
         wsOpenedAt = Date.now();
+        // A number of its own, so that a list from before is older even when no event came in between.
+        connectedSeq = ++eventSeq;
         setConnection('live');
         updateFooter();
         await resyncAfterConnect(firstConnect);
@@ -9740,9 +9847,10 @@
 
     var LIVE_BUFFER_MAX = 200;
     async function loadRecentObservations() {
-      var sessionResult = await apiGet('sessions?limit=' + ACTIVITY_SESSIONS);
-      var sessions = sortByTimeDesc((sessionResult && sessionResult.sessions) || [], ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
-      mergeSessionRows(sessions);
+      var sessionResult = await fetchSessions('sessions?limit=' + ACTIVITY_SESSIONS);
+      if (!sessionResult) return;
+      var sessions = sortByTimeDesc(sessionResult.sessions || [], ['startedAt']).filter(function(x) { return sessionId(x); }).slice(0, ACTIVITY_SESSIONS);
+      mergeSessionRows(sessions, sessionResult.since);
       // Historical observations only update a loaded Activity view or an open session.
       if (!state.activity.loaded) {
         var detail = state.sessions.detail;
@@ -9786,7 +9894,14 @@
         delete bucket[id];
         return true;
       }
-      bucket[id] = Object.assign({}, bucket[id] || {}, row);
+      var old = bucket[id] || {};
+      if (kind === 'session') {
+        // This is all that the session stores, so a field that is missing in it is gone, like a forgotten name.
+        // The LLM summary is stored elsewhere and stays. The row can have the agent's first title in its place.
+        bucket[id] = Object.assign({}, row, old.summary && typeof old.summary === 'object' ? { summary: old.summary } : {});
+        return true;
+      }
+      bucket[id] = Object.assign({}, old, row);
       return true;
     }
 
@@ -9921,6 +10036,12 @@
       var entry = { seq: ++eventSeq, type: type, kind: dot > 0 ? type.slice(0, dot) : type, data: data };
       eventLog.push(entry);
       if (eventLog.length > EVENT_LOG_MAX) eventLog.shift();
+      if (type === 'session.updated' || type === 'session.deleted') {
+        var sid = data && (data.sessionId || sessionKey(data.session));
+        // An import can delete a session and write it again. The summary it had is gone then.
+        var deletedSeq = type === 'session.deleted' ? entry.seq : (sessionNews[sid] || { deletedSeq: 0 }).deletedSeq;
+        if (sid) sessionNews[sid] = { entry: entry, deletedSeq: deletedSeq };
+      }
       return entry;
     }
 
@@ -10715,7 +10836,7 @@
     }
 
     function replayMatches(session, query) {
-      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(session.summary)].some(function(value) {
+      return !query || [sessionId(session), session.project, session.agentId, sessionTitle(session), session.firstPrompt, summaryText(currentSummary(session))].some(function(value) {
         return String(value || '').toLowerCase().includes(query);
       });
     }

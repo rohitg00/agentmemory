@@ -54,3 +54,8 @@ export function hookCwd(data: Record<string, unknown> | null | undefined): strin
   }
   return sessionStartDir();
 }
+
+// For the server. Its environment can still name the session it was started from, so only the path counts.
+export function projectOfPath(path: string): string {
+  return process.env["AGENTMEMORY_PROJECT_NAME"]?.trim() || (repositoryName(path) ?? basename(path));
+}

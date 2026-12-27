@@ -1,5 +1,7 @@
 import type { IIIClient } from 'iii-sdk'
-import { withKeyedLock } from './keyed-mutex.js'
+import { isDeepStrictEqual } from 'node:util'
+import { isKeyedLockHeld, withKeyedLock } from './keyed-mutex.js'
+import { KV, type SingleFrameScope } from './schema.js'
 import { decodeCursor, encodeCursor } from './list-query.js'
 import { resolveGraphScope, notifyGraphGenerationChange } from './graph-generation.js'
 import { ensureGraphConsistency, noteGraphSnapshotWrite } from './graph-consistency.js'
@@ -114,16 +116,67 @@ export function orderLikeInsertion<T>(values: T[]): T[] {
     .map((entry) => entry.value)
 }
 
+// In-memory adapters predate paging and do not cross the engine transport.
+type ListOnlyStore = { iterate?: never; list<T>(scope: string): Promise<T[]> }
+
+export async function* readPages<T>(
+  kv: StateKV | ListOnlyStore, scope: string, options?: Parameters<StateKV['iterate']>[1],
+): AsyncGenerator<T[]> {
+  if (kv.iterate) yield* kv.iterate<T>(scope, options)
+  else yield await kv.list<T>(scope)
+}
+
 export async function collectAll<T = unknown>(kv: StateKV, scope: string): Promise<T[]> {
-  if (typeof kv.iterate !== 'function') return kv.list<T>(scope)
   const out: T[] = []
-  for await (const page of kv.iterate<T>(scope)) out.push(...page)
+  for await (const page of readPages<T>(kv, scope)) out.push(...page)
   if (kv.backend === 'redis') return orderLikeInsertion(out)
   return out
 }
 
+type SlotChangeListener = (scope: string, label: string, change: 'write' | 'delete', started: number) => void
+type PendingSlot = { scope: string; value: unknown; visibleAt?: number }
+const slotChangeListeners = new WeakMap<StateKV, { listener: SlotChangeListener; since: number }>()
+
+export function observeSlotChanges(kv: StateKV, listener: SlotChangeListener): () => void {
+  const observer = { listener, since: kv.slotWriteSequence }
+  slotChangeListeners.set(kv, observer)
+  return () => {
+    if (slotChangeListeners.get(kv) === observer) slotChangeListeners.delete(kv)
+  }
+}
+
 export class StateKV {
   readonly backend: StateBackend
+  private memoryVersion = 0
+  private memoryWrites = 0
+  private slotSequence = 0
+  private readonly pendingSlots = new Map<string, PendingSlot>()
+
+  get slotWriteSequence(): number {
+    return this.slotSequence
+  }
+
+  // A read can confirm a write before its RPC returns. Only the first such
+  // observation counts, so undo capture cannot move it across a restore.
+  private noteSlotRead(edit: PendingSlot, value: unknown): void {
+    if (edit.visibleAt === undefined && isDeepStrictEqual(edit.value, value)) {
+      edit.visibleAt = ++this.slotSequence
+    }
+  }
+
+  private pendingSlotReads(scope: string) {
+    if ((scope !== KV.slots && scope !== KV.globalSlots) || !this.pendingSlots.size) return
+    return [...this.pendingSlots].filter(([, edit]) => edit.scope === scope && edit.visibleAt === undefined)
+  }
+
+  // An in-flight write can already be visible in the engine before its RPC returns.
+  get memoryRevision(): number | undefined {
+    return this.memoryWrites === 0 ? this.memoryVersion : undefined
+  }
+
+  noteMemoryChange(): void {
+    this.memoryVersion++
+  }
 
   constructor(
     private sdk: IIIClient,
@@ -135,9 +188,19 @@ export class StateKV {
   async get<T = unknown>(scope: string, key: string): Promise<T | null> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
-    return this.sdk.trigger<{ scope: string; key: string }, T | null>({
+    return this.rawGet<T>(scope, key)
+  }
+
+  private rawGet<T>(scope: string, key: string): Promise<T | null> {
+    const edit = scope === KV.slots || scope === KV.globalSlots ? this.pendingSlots.get(key) : undefined
+    const read = this.sdk.trigger<{ scope: string; key: string }, T | null>({
       function_id: 'state::get',
       payload: { scope, key },
+    })
+    if (edit?.scope !== scope) return read
+    return read.then(value => {
+      this.noteSlotRead(edit, value)
+      return value
     })
   }
 
@@ -146,14 +209,33 @@ export class StateKV {
     key: string,
     operation: (resolvedScope: string) => Promise<T>,
     knownValue?: { value: unknown },
+    change: 'write' | 'delete' = 'write',
   ): Promise<T> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
     const write = async () => {
       noteGraphSnapshotWrite(this, scope, key)
+      if (scope === KV.memories) this.memoryWrites++
+      // Undo can read a slot before the engine acknowledges its mutation.
+      const edit: PendingSlot | undefined = (scope === KV.slots || scope === KV.globalSlots) && isKeyedLockHeld(`slot:${key}`)
+        ? { scope, value: change === 'delete' ? null : knownValue?.value } : undefined
+      const started = edit ? ++this.slotSequence : 0
+      if (edit) this.pendingSlots.set(key, edit)
       try {
-        return await operation(scope)
+        const result = await operation(scope)
+        if (edit) {
+          const observer = slotChangeListeners.get(this)
+          if (observer && (edit.visibleAt === undefined || edit.visibleAt > observer.since)) {
+            observer.listener(scope, key, change, started)
+          }
+        }
+        return result
       } finally {
+        if (edit) this.pendingSlots.delete(key)
+        if (scope === KV.memories) {
+          this.memoryWrites--
+          this.noteMemoryChange()
+        }
         noteGraphSnapshotWrite(this, scope, key)
       }
     }
@@ -203,16 +285,25 @@ export class StateKV {
         function_id: 'state::delete',
         payload: { scope: resolvedScope, key },
       })
-    })
+    }, undefined, 'delete')
   }
 
-  async list<T = unknown>(scope: string): Promise<T[]> {
+  list<T = unknown>(scope: SingleFrameScope): Promise<T[]> {
+    return this.listFrame<T>(scope)
+  }
+
+  private async listFrame<T>(scope: string): Promise<T[]> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
+    const pending = this.pendingSlotReads(scope)
     const values = await this.sdk.trigger<{ scope: string }, T[]>({
       function_id: 'state::list',
       payload: { scope },
     })
+    if (pending?.length && Array.isArray(values)) {
+      const byLabel = new Map(values.map(value => [(value as { label?: string })?.label, value]))
+      for (const [label, edit] of pending) this.noteSlotRead(edit, byLabel.get(label) ?? null)
+    }
     if (this.backend !== 'redis' || !Array.isArray(values)) return values
     return orderLikeInsertion(values)
   }
@@ -226,12 +317,20 @@ export class StateKV {
   async count(scope: string): Promise<number> {
     try {
       return (await this.listKeys(scope)).length
-    } catch {
-      return (await this.list(scope)).length
+    } catch (error) {
+      // Legacy engines without key listing still support value counts. A timeout
+      // or oversized frame must not fan out into a larger request.
+      const unsupported = error instanceof Error && (
+        /\bFunction state::list_keys not found\b/i.test(error.message) ||
+        /^(?:state::list_keys|key listing) (?:is )?(?:unsupported|unavailable)$/i.test(error.message)
+      )
+      if (!unsupported) throw error
+      return (await this.listFrame(scope)).length
     }
   }
 
   private async rawListKeys(scope: string): Promise<string[]> {
+    const pending = this.pendingSlotReads(scope)
     const result = await this.sdk.trigger<{ scope: string }, unknown>({
       function_id: 'state::list_keys',
       payload: { scope },
@@ -239,6 +338,13 @@ export class StateKV {
     const keys = Array.isArray(result) ? result : (result as { keys?: unknown })?.keys
     if (!Array.isArray(keys) || !keys.every(key => typeof key === 'string')) {
       throw new Error('state::list_keys returned an unexpected shape')
+    }
+    // A key listing proves a deletion. Writes need the actual value from rawGet.
+    if (pending?.length) {
+      const present = new Set(keys)
+      for (const [label, edit] of pending) {
+        if (!present.has(label)) this.noteSlotRead(edit, null)
+      }
     }
     return keys
   }
@@ -262,14 +368,7 @@ export class StateKV {
     const out: Array<T | null> = new Array(keys.length).fill(null)
     for (let start = 0; start < keys.length; start += concurrency) {
       const slice = keys.slice(start, start + concurrency)
-      const values = await Promise.all(
-        slice.map((key) =>
-          this.sdk.trigger<{ scope: string; key: string }, T | null>({
-            function_id: 'state::get',
-            payload: { scope, key },
-          }),
-        ),
-      )
+      const values = await Promise.all(slice.map(key => this.rawGet<T>(scope, key)))
       for (let i = 0; i < slice.length; i++) out[start + i] = values[i] ?? null
     }
     return out

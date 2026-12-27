@@ -88,6 +88,7 @@ describe("observe implicit session create", () => {
     expect(session.status).toBe("active");
     expect(session.observationCount).toBe(1);
     expect(session.firstPrompt).toBe("ship the helm chart");
+    expect(session.firstPromptAt).toBe(session.startedAt);
   });
 
   it("does not implicit-create when project+cwd missing (test-payload back-compat)", async () => {
@@ -162,19 +163,24 @@ describe("observe implicit session create", () => {
     expect(session().firstPrompt).toContain("<task-notification>");
     expect(session()).not.toHaveProperty("title");
     await send("prompt_submit", 2, { prompt: "status?" });
-    expect(session()).toMatchObject({ firstPrompt: "status?" });
+    expect(session()).toMatchObject({ firstPrompt: "status?", firstPromptAt: "2026-12-19T10:02:00.000Z" });
     expect(session().title).toBeUndefined();
     await send("prompt_submit", 4, { prompt: "[Image #1] fix the cart total" });
     expect(session()).toMatchObject({ title: "fix the cart total", titleAt: "2026-12-19T10:04:00.000Z", firstPrompt: "status?" });
     await send("prompt_submit", 5, { prompt: "now write the release notes" });
     expect(session().title).toBe("fix the cart total");
     await send("prompt_submit", 3, { prompt: "add tax to the cart", backfill: true });
-    expect(session().title).toBe("add tax to the cart");
+    expect(session()).toMatchObject({ title: "add tax to the cart", firstPrompt: "status?" });
+    await send("prompt_submit", 1, { prompt: "open the cart page first", backfill: true });
+    expect(session()).toMatchObject({
+      title: "open the cart page first", titleAt: "2026-12-19T10:01:00.000Z",
+      firstPrompt: "open the cart page first", firstPromptAt: "2026-12-19T10:01:00.000Z",
+    });
 
     await send("session_updated", 6, { title: "New session - 2026-12-19T10:00:00.000Z" });
-    expect(session().title).toBe("add tax to the cart");
+    expect(session().title).toBe("open the cart page first");
     await send("session_updated", 7, { title: "Cart tax and totals" });
-    expect(session().title).toBe("Cart tax and totals");
+    expect(session()).toMatchObject({ title: "Cart tax and totals", agentTitleAt: "2026-12-19T10:07:00.000Z" });
     expect(session().titleAt).toBeUndefined();
     await send("prompt_submit", 8, { prompt: "fix the checkout page" });
     expect(session().title).toBe("Cart tax and totals");

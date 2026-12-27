@@ -1,9 +1,12 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
   writeFileSync,
-  copyFileSync,
   renameSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -18,7 +21,7 @@ const MCP_COMMAND =
 export const AGENTMEMORY_MCP_BLOCK = {
   ...MCP_COMMAND,
   env: {
-    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-http://localhost:3111}",
+    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}",
     AGENTMEMORY_SECRET: "${AGENTMEMORY_SECRET:-}",
     AGENTMEMORY_TOOLS: "${AGENTMEMORY_TOOLS:-all}",
   },
@@ -39,7 +42,7 @@ export const AGENTMEMORY_COPILOT_MCP_BLOCK = {
   type: "local" as const,
   ...COPILOT_MCP_COMMAND,
   env: {
-    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-http://localhost:3111}",
+    AGENTMEMORY_URL: "${AGENTMEMORY_URL:-}",
     AGENTMEMORY_SECRET: "${AGENTMEMORY_SECRET:-}",
     AGENTMEMORY_TOOLS: "${AGENTMEMORY_TOOLS:-all}",
   },
@@ -72,12 +75,37 @@ export function resolveZedConfigDir(home: string = homedir()): string {
   return join(process.env["APPDATA"] || join(home, "AppData", "Roaming"), "Zed");
 }
 
-export function resolveDshHome(home: string = homedir()): string {
-  const override = process.env["DSH_HOME"];
-  const value = override?.trim() ? override : join(home, ".dsh");
+// A home directory an environment variable can move, with a leading ~ read as the user's home.
+function resolveHomeOverride(override: string | undefined, fallback: string, home: string): string {
+  const value = override?.trim() ? override : fallback;
   if (value === "~") return resolve(home);
   if (value.startsWith("~/") || value.startsWith("~\\")) return resolve(join(home, value.slice(2)));
   return resolve(value);
+}
+
+export function resolveDshHome(home: string = homedir()): string {
+  return resolveHomeOverride(process.env["DSH_HOME"], join(home, ".dsh"), home);
+}
+
+// T3 Code's data directory. `t3 --base-dir` and T3CODE_HOME move it; settings live in `userdata` under it.
+// T3 Code trims the value before it reads it, so a padded one must name the same directory here.
+export function resolveT3Home(home: string = homedir()): string {
+  return resolveHomeOverride(process.env["T3CODE_HOME"]?.trim(), join(home, ".t3"), home);
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+// A server someone set up: a remote one has a `url`, a local one a `command`. Any other value
+// under a server's name starts nothing.
+export function isServerEntry(entry: unknown): entry is Record<string, unknown> {
+  return isRecord(entry) && (typeof entry["url"] === "string" || typeof entry["command"] === "string");
+}
+
+// The value under a chain of keys, or undefined as soon as one step is not an object.
+export function valueAt(root: unknown, keys: readonly string[]): unknown {
+  return keys.reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), root);
 }
 
 export function backupsDir(): string {
@@ -100,10 +128,20 @@ export function backupFile(
   ext = "json",
 ): string {
   ensureBackupsDir();
-  const stamp = timestampSlug();
-  const target = join(backupsDir(), `${agent}-${stamp}.${ext}`);
-  copyFileSync(sourcePath, target);
-  return target;
+  const content = readFileSync(sourcePath);
+  const stem = join(backupsDir(), `${agent}-${timestampSlug()}`);
+  // Settings can hold tokens, and their own folder may be what kept other accounts out, so the copy is created for its
+  // owner only, never opened up first. It is created only when the name is free: two runs in one millisecond each get
+  // their own file, and neither can remove the other's.
+  for (let n = 0; ; n++) {
+    const target = `${stem}${n === 0 ? "" : `-${n}`}.${ext}`;
+    try {
+      writeFileSync(target, content, { mode: 0o600, flag: "wx" });
+      return target;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    }
+  }
 }
 
 function stripJsonComments(text: string): string {
@@ -171,6 +209,12 @@ export function parseJsonLenient<T = unknown>(text: string): T {
   }
 }
 
+// The text of a file, or null when it is not there. A connector reads it twice to see whether
+// the host saved the file while the command ran.
+export function readText(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, "utf-8") : null;
+}
+
 export function readJsonSafe<T = unknown>(path: string): T | null {
   if (!existsSync(path)) return null;
   try {
@@ -180,10 +224,11 @@ export function readJsonSafe<T = unknown>(path: string): T | null {
   }
 }
 
-export function readJsonForUpdate<T = unknown>(path: string): T | null {
-  if (!existsSync(path)) return null;
-  const text = readFileSync(path, "utf-8");
-  if (!text.trim()) return null;
+// A connector that compares the file again before it writes gives the text of its first read
+// here, so that the update is built from the text the comparison checks. A second read can
+// land in the middle of the host's own save and see an empty file.
+export function parseJsonForUpdate<T = unknown>(path: string, text: string | null): T | null {
+  if (!text?.trim()) return null;
   try {
     return parseJsonLenient<T>(text);
   } catch {
@@ -191,6 +236,10 @@ export function readJsonForUpdate<T = unknown>(path: string): T | null {
       `${path} is not valid JSON, so it was left unchanged. Fix the file, then run the command again.`,
     );
   }
+}
+
+export function readJsonForUpdate<T = unknown>(path: string): T | null {
+  return parseJsonForUpdate<T>(path, readText(path));
 }
 
 export function tryReadJsonForUpdate<T = unknown>(
@@ -207,11 +256,29 @@ export function writeJsonAtomic(path: string, value: unknown): void {
   writeTextAtomic(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+// The file a path stands for. A settings file can be a link into a dotfiles folder, even before that file exists.
+function linkTarget(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    // Not there yet, or a link to a file that is not there yet.
+  }
+  try {
+    return resolve(dirname(path), readlinkSync(path));
+  } catch {
+    return path;
+  }
+}
+
 export function writeTextAtomic(path: string, content: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`;
-  writeFileSync(tmp, content, "utf-8");
-  renameSync(tmp, path);
+  const target = linkTarget(path);
+  mkdirSync(dirname(target), { recursive: true });
+  const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+  // Settings can hold tokens, so the new file is never readable for more people than the old one.
+  const mode = existsSync(target) ? statSync(target).mode & 0o777 : undefined;
+  writeFileSync(tmp, content, { encoding: "utf-8", mode });
+  if (mode !== undefined) chmodSync(tmp, mode);
+  renameSync(tmp, target);
 }
 
 export function logInstalled(label: string, target: string): void {

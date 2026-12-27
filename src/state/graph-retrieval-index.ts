@@ -87,6 +87,7 @@ function validateControl(value: GraphRetrievalIndexControl): void {
       !value.nodesByType || !value.edgesByType ||
       Object.entries(value.nodesByType).some(([type, count]) => (!NODE_TYPES.has(type) && type !== "other") || !finiteCount(count)) ||
       Object.entries(value.edgesByType).some(([type, count]) => (!EDGE_TYPES.has(type) && type !== "other") || !finiteCount(count)) ||
+      (value.snapshotStale !== undefined && typeof value.snapshotStale !== "boolean") ||
       (value.batchPending !== undefined && typeof value.batchPending !== "boolean") ||
       (value.pending && (!["node", "edge", "history"].includes(value.pending.kind) || !validId(value.pending.id)))) {
     throw new GraphIndexError("Invalid graph retrieval index control; run explicit graph-index migration");
@@ -113,66 +114,71 @@ export async function initializeGraphIndex(state: StateKV, options: { status: "b
 }
 
 type Projection = { row: GraphRetrievalIndexRecord["row"]; postings: string[]; incomplete: boolean };
-function project(schema: IndexSchema, kind: GraphIndexRecordKind, id: string, input: unknown): Projection | null {
+function project(schema: IndexSchema, kind: GraphIndexRecordKind, id: string, input: unknown, reasons?: Set<string>): Projection | null {
   if (input === null || input === undefined) return null;
   const source = input as Record<string, unknown>;
   if (!source || typeof source !== "object" || Array.isArray(source) || !validId(id) || source.id !== id) {
+    reasons?.add("invalid-record");
     return { row: null, postings: [], incomplete: true };
   }
   if (source.stale === true) return { row: null, postings: [], incomplete: false };
   let incomplete = false;
-  const text = (value: unknown, max = 512): string => {
-    if (typeof value !== "string") { incomplete = true; return ""; }
+  const mark = (reason: string) => { incomplete = true; reasons?.add(reason); };
+  const text = (value: unknown, max = 512, field = "metadata"): string => {
+    if (typeof value !== "string") { mark(field); return ""; }
     const result = Array.from(value.slice(0, max * 2)).slice(0, max).join("");
-    if (result !== value) incomplete = true;
+    if (result !== value) mark(field);
     return result;
   };
   const ids: string[] = [];
-  if (!Array.isArray(source.sourceObservationIds)) incomplete = true;
+  if (!Array.isArray(source.sourceObservationIds)) mark("source-id");
   else for (const value of source.sourceObservationIds.slice(0, 512)) {
-    if (!validId(value)) { incomplete = true; continue; }
+    if (!validId(value)) { mark("source-id"); continue; }
     if (ids.includes(value)) continue;
-    if (ids.length >= 128) { incomplete = true; break; }
+    if (ids.length >= 128) { mark("source-count"); break; }
     ids.push(value);
   }
-  if (Array.isArray(source.sourceObservationIds) && source.sourceObservationIds.length > 512) incomplete = true;
+  if (Array.isArray(source.sourceObservationIds) && source.sourceObservationIds.length > 512) mark("source-count");
   const common = { id, type: text(source.type, 64), sourceObservationIds: ids, createdAt: text(source.createdAt, 64) };
   let row: GraphNodeProjection | GraphEdgeProjection;
   if (kind === "node") {
     const properties: Record<string, unknown> = {};
-    if (!source.properties || typeof source.properties !== "object" || Array.isArray(source.properties)) incomplete = true;
+    if (!source.properties || typeof source.properties !== "object" || Array.isArray(source.properties)) mark("properties");
     else for (const key in source.properties) {
       if (!Object.hasOwn(source.properties, key)) continue;
-      if (Object.keys(properties).length >= 32) { incomplete = true; break; }
+      if (Object.keys(properties).length >= 32) { mark("properties"); break; }
       const value = (source.properties as Record<string, unknown>)[key];
-      if (key.length > 128) { incomplete = true; continue; }
-      if (typeof value === "string") Object.defineProperty(properties, key, { value: text(value), enumerable: true, writable: true, configurable: true });
+      if (key.length > 128) { mark("properties"); continue; }
+      if (typeof value === "string") Object.defineProperty(properties, key, { value: text(value, 512, "properties"), enumerable: true, writable: true, configurable: true });
       else if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) Object.defineProperty(properties, key, { value, enumerable: true, writable: true, configurable: true });
-      else incomplete = true;
+      else mark("properties");
     }
-    const aliases = Array.isArray(source.aliases) ? source.aliases.slice(0, 16).filter((v): v is string => typeof v === "string").map((v) => text(v)) : [];
-    if (Array.isArray(source.aliases) && aliases.length !== source.aliases.length) incomplete = true;
-    row = { ...common, type: common.type as GraphNode["type"], name: text(source.name), properties, ...(aliases.length ? { aliases } : {}),
+    const aliases = Array.isArray(source.aliases) ? source.aliases.slice(0, 16).filter((v): v is string => typeof v === "string").map((v) => text(v, 512, "aliases")) : [];
+    if (Array.isArray(source.aliases) && aliases.length !== source.aliases.length) mark("aliases");
+    row = { ...common, type: common.type as GraphNode["type"], name: text(source.name, 512, "name"), properties, ...(aliases.length ? { aliases } : {}),
       ...(typeof source.updatedAt === "string" ? { updatedAt: text(source.updatedAt, 64) } : {}) };
   } else {
-    if (!validId(source.sourceNodeId) || !validId(source.targetNodeId)) return { row: null, postings: [], incomplete: true };
+    if (!validId(source.sourceNodeId) || !validId(source.targetNodeId)) {
+      reasons?.add("endpoint");
+      return { row: null, postings: [], incomplete: true };
+    }
     const edge: GraphEdgeProjection = { ...common, type: common.type as GraphEdge["type"], sourceNodeId: source.sourceNodeId,
       targetNodeId: source.targetNodeId, weight: typeof source.weight === "number" && Number.isFinite(source.weight) ? source.weight : 0 };
-    if (edge.weight !== source.weight) incomplete = true;
+    if (edge.weight !== source.weight) mark("weight");
     for (const key of ["tcommit", "tvalid", "tvalidEnd", "supersededBy"] as const) if (typeof source[key] === "string") edge[key] = text(source[key], key === "supersededBy" ? 1024 : 64);
     if (typeof source.version === "number" && Number.isFinite(source.version)) edge.version = source.version;
     if (typeof source.isLatest === "boolean") edge.isLatest = source.isLatest;
     if (source.context && typeof source.context === "object" && !Array.isArray(source.context)) {
       const context = source.context as Record<string, unknown>;
       edge.context = {};
-      for (const key of ["reasoning", "sentiment"] as const) if (typeof context[key] === "string") edge.context[key] = text(context[key]);
+      for (const key of ["reasoning", "sentiment"] as const) if (typeof context[key] === "string") edge.context[key] = text(context[key], 512, "context");
       if (typeof context.confidence === "number" && Number.isFinite(context.confidence)) edge.context.confidence = context.confidence;
-      if (context.alternatives !== undefined || context.situationalFactors !== undefined) incomplete = true;
+      if (context.alternatives !== undefined || context.situationalFactors !== undefined) mark("context");
     }
     row = edge;
   }
   while (bytes(row) > MAX_PROJECTION_BYTES - 64) {
-    incomplete = true;
+    mark("record-bytes");
     if ("properties" in row && Object.keys(row.properties).length) delete row.properties[Object.keys(row.properties).at(-1)!];
     else if ("aliases" in row && row.aliases?.length) row.aliases.pop();
     else if ("context" in row && row.context) delete row.context;
@@ -180,8 +186,9 @@ function project(schema: IndexSchema, kind: GraphIndexRecordKind, id: string, in
     else return { row: null, postings: [], incomplete: true };
   }
   const { postings, truncated } = postingsOf(schema, kind, row);
-  if (incomplete || truncated) row.indexIncomplete = true;
-  return { row, postings, incomplete: incomplete || truncated };
+  if (truncated) mark("postings");
+  if (incomplete) row.indexIncomplete = true;
+  return { row, postings, incomplete };
 }
 
 function postingsOf(schema: IndexSchema, kind: GraphIndexRecordKind, row: GraphRetrievalIndexRecord["row"]): { postings: string[]; truncated: boolean } {
@@ -292,6 +299,8 @@ async function planRecord(kv: StateKV, control: GraphRetrievalIndexControl, kind
   next[countKey(kind)] += Number(counted(after?.row)) - Number(counted(before?.row));
   next.incompleteRecords += Number(Boolean(after?.incomplete)) - Number(Boolean(before?.incomplete));
   if (kind !== "history") {
+    // Counts alone cannot detect a replacement edge or a renamed node.
+    if (control.status === "ready" && !control.batchPending) next.snapshotStale = true;
     const field = kind === "node" ? "nodesByType" : "edgesByType";
     const known = kind === "node" ? NODE_TYPES : EDGE_TYPES;
     next[field] = { ...control[field] };
@@ -520,8 +529,8 @@ export async function withGraphSnapshotIndexBarrier<T>(state: StateKV, scope: st
     const result = await mutate();
     if (!dirty) {
       const after = await getGraphIndexStatus(kv);
-      if (after?.batchPending && !after.pending) {
-        const { batchPending: _, ...clean } = after;
+      if (after && (after.batchPending || after.snapshotStale) && !after.pending) {
+        const { batchPending: _, snapshotStale: _stale, ...clean } = after;
         await kv.set(KV.graphRetrievalControl, CONTROL_KEY, { ...clean, revision: clean.revision + 1, updatedAt: new Date().toISOString() });
       }
     }
@@ -590,10 +599,20 @@ export class GraphIndexReader {
     if (value) validateRecord(value, this.status.schema);
     return value;
   }
+  async incompleteReasons(kind: GraphIndexRecordKind, id: string): Promise<string[]> {
+    const record = await this.record(kind, id);
+    if (!record || record.row?.id !== id) throw new GraphIndexError("Missing graph inventory record");
+    if (!record.incomplete) return [];
+    const scope = kind === "node" ? KV.graphNodes : kind === "edge" ? KV.graphEdges : KV.graphEdgeHistory;
+    const canonical = await this.read<GraphNode | GraphEdge>(scope, id);
+    const reasons = new Set<string>();
+    project(this.status.schema, kind, id, canonical, reasons);
+    return reasons.size ? [...reasons] : ["canonical-mismatch"];
+  }
   async getNode(id: string): Promise<GraphNodeProjection | null> { return (await this.record("node", id))?.row as GraphNodeProjection | null ?? null; }
   async getEdge(id: string): Promise<GraphEdgeProjection | null> { return (await this.record("edge", id))?.row as GraphEdgeProjection | null ?? null; }
   async getHistoryEdge(id: string): Promise<GraphEdgeProjection | null> { return (await this.record("history", id))?.row as GraphEdgeProjection | null ?? null; }
-  async posting(kind: GraphPostingKind, key = "", options: { cursor?: string | null; limit?: number } = {}): Promise<{ ids: string[]; cursor: string | null; total: number }> {
+  async posting(kind: GraphPostingKind, key = "", options: { cursor?: string | null; limit?: number; maxLinkedEntries?: number } = {}): Promise<{ ids: string[]; cursor: string | null; total: number }> {
     const schema = this.status.schema, digest = digestPattern(schema);
     const posting = token(schema, kind, key), root = await this.read<PostingRoot>(KV.graphRetrievalData, rootKey(this.status, posting));
     const inventoryCount = key === "" && (kind === "nodes" || kind === "edges" || kind === "historyEdges") ? this.status[kind] : undefined;
@@ -616,7 +635,8 @@ export class GraphIndexReader {
     }
     const limit = boundedOption(options.limit, 64, 128), ids: string[] = [], seen = new Set<string>();
     let current = inlineOffset !== null ? null : position ?? root.head;
-    while (current && ids.length < limit) {
+    const linkedLimit = boundedOption(options.maxLinkedEntries, limit, limit);
+    while (current && ids.length < linkedLimit) {
       if (seen.has(current)) throw new GraphIndexError("Cyclic graph posting entry");
       seen.add(current);
       const value = await this.read<PostingEntry>(KV.graphRetrievalData, entryKey(this.status, posting, current));

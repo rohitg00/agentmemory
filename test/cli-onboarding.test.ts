@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const prompts = vi.hoisted(() => ({
   note: vi.fn(),
@@ -113,13 +113,82 @@ describe("cli onboarding", () => {
     expect(summary.split("\n")).toEqual(["Wired: rex, cursor.", "In a Rex terminal, run `rex config reload`."]);
   });
 
+  // Runs setup on a file that names Anthropic and has both keys. Returns the provider of the worker that starts next.
+  async function providerAfterSetup(envFile: string, choice: string, line = "AGENTMEMORY_LLM_PROVIDER=anthropic"): Promise<string | undefined> {
+    setTTY(true);
+    vi.stubEnv("CI", "");
+    for (const key of ["AGENTMEMORY_LLM_PROVIDER", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) vi.stubEnv(key, undefined);
+    if (!existsSync(envFile)) {
+      mkdirSync(dirname(envFile), { recursive: true });
+      writeFileSync(envFile, `${line}\nANTHROPIC_API_KEY=real-key-a\nOPENAI_API_KEY=real-key-b\n`);
+    }
+    prompts.multiselect.mockResolvedValueOnce([] as never);
+    prompts.select.mockResolvedValue(choice as never);
+    const { runOnboarding } = await freshOnboarding();
+    const { hydrateProcessEnvFromFile } = await import("../src/config.js");
+    hydrateProcessEnvFromFile();
+    await runOnboarding();
+    hydrateProcessEnvFromFile();
+    return process.env["AGENTMEMORY_LLM_PROVIDER"] || undefined;
+  }
+  const defaultEnvFile = () => join(sandboxHome, ".agentmemory", ".env");
+
+  it("starts the worker with the provider that somebody chose, not with the one from before", async () => {
+    expect(await providerAfterSetup(defaultEnvFile(), "skip")).toBeUndefined();
+    expect(await providerAfterSetup(defaultEnvFile(), "openai")).toBe("openai");
+    expect(await providerAfterSetup(defaultEnvFile(), "skip")).toBeUndefined();
+    expect(readFileSync(defaultEnvFile(), "utf-8")).toMatch(/^ANTHROPIC_API_KEY=real-key-a\nOPENAI_API_KEY=real-key-b\n(?!.*LLM_PROVIDER)/s);
+  });
+
+  it("removes a provider that was set with export", async () => {
+    await providerAfterSetup(defaultEnvFile(), "skip", "export AGENTMEMORY_LLM_PROVIDER=anthropic");
+    expect(readFileSync(defaultEnvFile(), "utf-8")).not.toContain("AGENTMEMORY_LLM_PROVIDER");
+  });
+
+  it("edits the settings file that AGENTMEMORY_ENV_FILE names", async () => {
+    const envFile = join(sandboxHome, "custom", "settings.env");
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", envFile);
+    expect(await providerAfterSetup(envFile, "skip")).toBeUndefined();
+    expect(readFileSync(envFile, "utf-8")).not.toContain("AGENTMEMORY_LLM_PROVIDER");
+    expect(existsSync(defaultEnvFile())).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("keeps a skipped provider out of this run when the file cannot be changed", async () => {
+    const dir = dirname(defaultEnvFile());
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(defaultEnvFile(), "AGENTMEMORY_LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=real-key-a\n", { mode: 0o400 });
+    expect(await providerAfterSetup(defaultEnvFile(), "skip")).toBeUndefined();
+    const summary = prompts.note.mock.calls.find(([, title]) => title === "ready")![0];
+    expect(summary).toContain("Delete that line");
+    expect(summary).toContain(`! Could not change ${defaultEnvFile()}`);
+    chmodSync(defaultEnvFile(), 0o600);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("uses a chosen provider in this run when the file cannot be made", async () => {
+    const dir = join(sandboxHome, "locked");
+    mkdirSync(dir, { mode: 0o500 });
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", join(dir, "settings.env"));
+    setTTY(true);
+    vi.stubEnv("CI", "");
+    vi.stubEnv("AGENTMEMORY_LLM_PROVIDER", "anthropic");
+    prompts.multiselect.mockResolvedValueOnce([] as never);
+    prompts.select.mockResolvedValue("openai" as never);
+    const { runOnboarding } = await freshOnboarding();
+    await runOnboarding();
+    expect(process.env["AGENTMEMORY_LLM_PROVIDER"]).toBe("openai");
+    chmodSync(dir, 0o700);
+  });
+
   it.each([
-    ["stays off", undefined, "LLM summaries and compression stay off."],
-    ["still runs on the Claude Agent SDK", "true", "the Claude Agent SDK writes summaries"],
-  ])("says whether the LLM %s without a provider", async (_, allowed, text) => {
+    ["stays off", undefined, "", "LLM summaries and compression stay off."],
+    ["still runs on the Claude Agent SDK", "true", "", "the Claude Agent SDK writes summaries"],
+    ["runs on the Claude Agent SDK that only the settings file allows", undefined, "AGENTMEMORY_ALLOW_AGENT_SDK=true\n", "the Claude Agent SDK writes summaries"],
+  ])("says whether the LLM %s without a provider", async (_, allowed, inFile, text) => {
     setTTY(true);
     vi.stubEnv("CI", "");
     vi.stubEnv("AGENTMEMORY_ALLOW_AGENT_SDK", allowed);
+    mkdirSync(dirname(defaultEnvFile()), { recursive: true });
+    writeFileSync(defaultEnvFile(), `AGENTMEMORY_LLM_PROVIDER=anthropic\n${inFile}`);
     for (const key of Object.keys(process.env).filter((name) => /_API_KEY$|^AGENTMEMORY_LLM_PROVIDER$/.test(name))) vi.stubEnv(key, undefined);
     prompts.multiselect.mockResolvedValueOnce([] as never);
     prompts.select.mockResolvedValue("skip" as never);

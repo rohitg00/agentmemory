@@ -38,6 +38,43 @@ Progress and recovery journals use the configured state backend. An acknowledged
 
 Oversized source fields remain in canonical storage. Bounded projections record partial coverage when they cannot represent a field fully, and status exposes the affected record count. A ready index with partial coverage does not claim every graph fact is searchable. Search budgets and pagination can also truncate a request; callers should check its graph diagnostics.
 
+## Find incomplete records
+
+When a ready schema 5 index reports partial coverage, inspect it without rebuilding or changing the graph.
+
+Use the same daemon and credentials as `graph-index status` from the first page onward. Repeat any `--port`, `--instance` and `--data-dir` options and keep the same environment for both commands below. If you set `AGENTMEMORY_URL` or `AGENTMEMORY_DATA_DIR` for a single command, repeat that setting on every page. The data directory can determine which credential the CLI uses.
+
+```sh
+agentmemory graph-index incomplete --limit 100 --json
+agentmemory graph-index incomplete --cursor "$nextCursor" --json
+```
+
+The authenticated HTTP equivalent is `GET /agentmemory/graph/index/incomplete` with optional `limit` and `cursor` query parameters. The limit bounds the number of inventory entries examined per page (1 to 100, default 100). Follow `nextCursor` until it is null, including after an empty page. The cursor belongs to one graph generation, build and revision. A changed index or pending recovery returns HTTP 409. Wait for writes to finish and start over.
+
+Every successful page, even an empty one, reads the full stored graph snapshot twice to check for pending recovery before and after inspection. These reads include any cached graph records and fall outside the page reader's 8 MiB budget. If either read fails, the server returns HTTP 503 with `storage-unavailable` and no continuation. Check the state store. A smaller limit cannot reduce these snapshot reads. For HTTP 503 with `read-budget-exceeded`, retry the same cursor with a smaller limit. If a single entry still exceeds the budget, inspect the original export.
+
+Each result gives the record kind (`node`, `edge` or `history`), ID and reason codes. The command skips full scope listings and reads canonical values only for affected entries. It omits names, properties, aliases, context and source IDs from the response. Treat the record IDs themselves as private. Compare the number of results across all pages with `incompleteRecords`. A malformed record with no index projection can contribute to that count without joining an inventory. If the counts differ, check the original export before attempting repairs.
+
+| Reason | What to inspect |
+| --- | --- |
+| `source-count`, `source-id` | More than 128 distinct sources, more than 512 input entries, or missing or invalid IDs. Check for duplicates first. Trimming provenance permanently removes older references. |
+| `name`, `aliases`, `properties` | A missing or oversized name, over 16 aliases, long values, over 32 properties, long keys or unsupported property types. Shorten descriptive values at the source if appropriate. |
+| `context`, `metadata`, `weight` | Unsupported context fields, long text or invalid metadata. Check the importer and original edge. |
+| `record-bytes`, `postings` | The projected record or its search terms exceeded the index budget. Reduce unnecessary text or aliases. |
+| `canonical-mismatch`, `invalid-record`, `endpoint` | The current canonical value is absent, inconsistent or invalid. Check for concurrent edits and verify the source data. |
+
+Partial coverage can be acceptable. Keep a backup before changing data. Rebuilding unchanged records cannot remove a size limit. Source compaction cannot repair a long name, oversized property or missing endpoint.
+
+## Graph overview and pagination
+
+`POST /agentmemory/graph/query` with `{"limit":500}` returns a preview. When the current snapshot has a complete ranking that agrees with the active index, `fromSnapshot: true` identifies the most connected nodes. Without a usable ranking, the default query uses inventory order. The viewer requests `overview: true` for a standalone preview, allowing a bounded sample of connected endpoints when the ranking is unavailable.
+
+Only edges with both endpoints in the response are drawn. A node's `degrees` entry includes live relations outside the preview. A missing entry means the global count could not be confirmed. It does not imply zero links.
+
+On an unchanged graph, unfiltered pages start with up to 500 ranked nodes and continue in inventory order, skipping those already ranked. Omitting `offset` is equivalent to zero. For inventory order throughout, set `overview: false` on every page. Search, node type filters and neighborhood traversal always use the index.
+
+## Index maintenance
+
 Indexes add storage and write overhead. A replacement build isolates previous derived records by build ID. Before it discovers or indexes anything, it removes the build it replaces one record at a time: it walks the old build's node, edge and history inventory lists and deletes each record with its posting entries. Records that no inventory list reaches, such as stale nodes, are deleted later: while the build indexes each manifest ID, it also deletes that ID's old record if one is left. The walk never lists an index data scope, so each request stays far below the engine frame limit, and the old data shrinks before the migration indexes any record. Graph writes made while it runs are still indexed into the new build at once, so the new build can grow a little during the removal. A 0.9.34 or earlier index (`schema` 2 or 3) also kept empty posting roots that no record points to any more, and an explicit migration may replace a build whose half-done write could not be finished. For those builds, after the walk, the removal lists the keys of each of that build's data scopes once and deletes the old build's leftovers. At that point the scopes hold only those leftovers and the few keys that live graph writes have already added to the new build. If a listing fails, for example because it exceeds the frame limit, the leftovers in that scope stay, and `graph-index status` says how many scopes it could not list. The removal saves its progress with the job and resumes after a restart. Old graph generations are not removed. Bounded records and reads do not imply bounded total storage.
 
 ## Index data scopes and the 1 GiB save limit

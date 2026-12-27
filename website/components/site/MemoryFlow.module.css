@@ -1,0 +1,155 @@
+.figure {
+  margin: 0 auto;
+  width: min(100%, 40rem);
+  --case: light-dark(var(--bg), var(--line-2));
+  --edge: light-dark(var(--line-2), var(--line));
+  --socket: light-dark(var(--ink-2), var(--bg));
+}
+
+.board { width: 100%; }
+.line, .lamp, .led { stroke: var(--muted); }
+.via { fill: var(--surface); }
+.pulse, .lookup, .found { opacity: 0; }
+.pulse { stroke: light-dark(#9a3c00, #ffdb95); }
+
+.figure[data-flow="Capture"] .input,
+.figure[data-flow="Store"] .storage,
+.figure[data-flow="Recall"] {
+  .line { stroke: var(--accent); }
+  .via { fill: var(--accent); }
+}
+
+.lamp, .figure:not([data-flow="Capture"]) .led { stroke: var(--accent); }
+.figure[data-flow="Recall"] .prompt { opacity: 0; }
+.figure[data-flow="Recall"] .found { opacity: 1; }
+
+.steps {
+  display: flex;
+  margin: 8px auto 0;
+  gap: 4px;
+  padding: 3px;
+  width: fit-content;
+  max-width: 100%;
+  background: var(--sunk);
+  border-radius: 9px;
+}
+
+.steps button {
+  -webkit-tap-highlight-color: var(--accent-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px clamp(12px, 1.4vw, 24px);
+  min-height: 44px;
+  color: var(--muted);
+  border-radius: 6px;
+  font-size: var(--t-14);
+  font-weight: 520;
+}
+
+.steps .play {
+  display: none;
+  flex: none;
+  width: 44px;
+  padding-inline: 0;
+  color: var(--accent-ink);
+}
+
+.steps button span { font-size: var(--t-12); }
+.steps button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: 0 1px 3px #21150617, 0 0 0 1px var(--line);
+}
+
+.steps button[aria-pressed="true"] span { color: var(--accent-ink); }
+
+.figure figcaption {
+  margin: 14px auto 0;
+  display: grid;
+  font-size: var(--t-14);
+  text-align: center;
+  max-width: 48ch;
+  line-height: 1.5;
+  color: var(--muted);
+  text-wrap: balance;
+}
+.figure figcaption span { grid-area: 1 / 1; }
+.figure figcaption [data-active="false"] { visibility: hidden; }
+.figure code { color: var(--ink-2); font-size: .92em; }
+
+@media (hover: hover) and (pointer: fine) {
+  .steps button:hover { color: var(--ink); }
+}
+
+@media (max-width: 480px) {
+  .steps { width: 100%; }
+  .steps button { flex: 1; padding-inline: 4px; gap: 5px; }
+}
+
+@media (max-width: 390px) {
+  .steps button span { display: none; }
+}
+
+:global(html:not(.js)) .steps { display: none; }
+:global(html:not(.js)) .figure figcaption span { grid-area: auto; visibility: visible; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .steps button { transition: color var(--dur-1), background-color var(--dur-1); }
+  .steps .play { display: flex; }
+  .figure > div:first-child { position: relative; }
+  .timer {
+    position: absolute;
+    inset: auto 6% 0;
+    height: 2px;
+    background: var(--accent);
+    transform-origin: left;
+    animation: progress 3s linear;
+  }
+  :global(.js) .figure:not([data-mode="still"]) {
+    &[data-flow="Capture"] .input .pulse,
+    &[data-flow="Store"] .storage .pulse,
+    &[data-flow="Recall"] .pulse {
+      animation: send 850ms ease-in-out 80ms;
+    }
+    &[data-flow="Store"] .storage .pulse,
+    &[data-flow="Recall"] .input .pulse { animation-direction: reverse; }
+    &[data-flow="Recall"] .input .pulse { animation-delay: 940ms; }
+    &[data-flow="Capture"] .lamp,
+    &[data-flow="Recall"] .lamp { animation: blink 440ms ease 740ms; }
+    &[data-flow="Store"] .cartridge { animation: seat 760ms var(--ease-out) 460ms; }
+    &[data-flow="Recall"] .cartridge { animation: seat 760ms var(--ease-out); }
+    &[data-flow="Recall"] .lookup { animation: search 1620ms linear; }
+    &[data-flow="Recall"] .found { animation: acknowledge 190ms var(--ease-out) 1620ms backwards; }
+    &:not([data-visible="true"]) .timer,
+    &:not([data-visible="true"]) .board [class] { animation-play-state: paused; }
+  }
+}
+
+@keyframes send {
+  0% { stroke-dashoffset: 10; opacity: 0; }
+  16%, 84% { opacity: 1; }
+  100% { stroke-dashoffset: -100; opacity: 0; }
+}
+
+@keyframes progress {
+  from { transform: scaleX(0); }
+}
+
+@keyframes search {
+  0%, 90% { opacity: 1; }
+}
+
+@keyframes blink {
+  40% { stroke-width: 9; }
+}
+
+@keyframes acknowledge {
+  from { opacity: 0; transform: translateY(4px); }
+}
+
+@keyframes seat {
+  38% { transform: translateY(-12px); }
+  68% { transform: translateY(2px); }
+}

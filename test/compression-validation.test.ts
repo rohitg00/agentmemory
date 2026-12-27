@@ -141,6 +141,7 @@ describe("compression validation and retry", () => {
     const unsubscribe = onLiveEvent((event) => { if (event.type === "compressed_observation") r.trigger(event); });
     expect(await r.call()).toMatchObject({ success: true, compressed: { title: "Updated configuration" } });
     unsubscribe();
+    expect(r.kv.list).toHaveBeenCalledTimes(1);
     expect(provider.compress).toHaveBeenCalledTimes(2);
     expect((r.stored() as CompressedObservation).compression?.status).toBe("complete");
     expect((r.stored() as CompressedObservation).source?.toolOutput).toBe(raw.toolOutput);
@@ -165,6 +166,7 @@ describe("compression validation and retry", () => {
     expect(previous.facts).toEqual([]);
     const r = rig(new NoopProvider(), previous);
     expect(await r.call()).toEqual({ success: false, error: "parse_failed", retryable: true });
+    expect(r.kv.list).not.toHaveBeenCalled();
     expect(r.stored()).toMatchObject({ ...previous, compression: { status: "failed" } });
     expect((r.stored() as CompressedObservation).compression?.status).toBe("failed");
   });
@@ -176,6 +178,7 @@ describe("compression validation and retry", () => {
       .mockRejectedValueOnce(new Error("provider unavailable"));
     const r = rig(provider);
     expect(await r.call()).toEqual({ success: false, error: "compression_failed", retryable: true });
+    expect(r.kv.list).toHaveBeenCalledTimes(1);
     expect(r.stored()).toMatchObject({ ...raw, compression: { status: "failed" } });
     expect((r.stored() as CompressedObservation).compression?.status).toBe("failed");
     expect(provider.compress).toHaveBeenCalledTimes(2);

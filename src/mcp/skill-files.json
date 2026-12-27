@@ -1,0 +1,20 @@
+{
+  "agentmemory-agents": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
+  "agentmemory-architecture": ["SKILL.md", "TROUBLESHOOTING.md"],
+  "agentmemory-config": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
+  "agentmemory-hooks": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
+  "agentmemory-mcp-tools": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
+  "agentmemory-rest-api": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
+  "agentmemory-workspaces": ["SKILL.md", "REFERENCE.md", "TROUBLESHOOTING.md"],
+  "commit-context": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "commit-history": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "forget": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "handoff": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "lesson": ["SKILL.md", "TROUBLESHOOTING.md"],
+  "memory-discipline": ["SKILL.md", "TROUBLESHOOTING.md"],
+  "recall": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "recap": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "remember": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "session-history": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md"],
+  "write-agentmemory-skill": ["SKILL.md", "EXAMPLES.md", "TROUBLESHOOTING.md", "evaluate.mjs", "lesson-cases.json"]
+}

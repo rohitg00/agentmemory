@@ -1,8 +1,13 @@
+import type { EXPORT_VERSIONS } from "./version.js";
+
 export interface Session {
   id: string;
   project: string;
   cwd: string;
   startedAt: string;
+  // Retrieval uses the latest start and directory. Summary coverage follows the original pair.
+  firstStartedAt?: string;
+  firstCwd?: string;
   updatedAt?: string;
   endedAt?: string;
   status: "active" | "completed" | "abandoned";
@@ -12,12 +17,25 @@ export interface Session {
   // What the session is about, for lists. titleAt is the time of the prompt it came from; without it, the agent named the session itself.
   title?: string;
   titleAt?: string;
+  // When the agent sent that title in an event. Missing for a title from a prompt or from the start of the session.
+  agentTitleAt?: string;
   // The files it edited, for a session whose prompts don't say what it is about.
   fallbackTitle?: string;
   firstPrompt?: string;
+  // When that prompt was sent. Missing when nobody knows, and when the agent's title from the start of the session stands in for it.
+  firstPromptAt?: string;
+  // When an observation of this session was last forgotten. A summary from before can still tell what it said.
+  forgottenAt?: string;
   summary?: string;
   commitShas?: string[];
   agentId?: string;
+}
+
+// Keep the original path in restorable state only. Session readers need the current cwd.
+export function publicSession(session: Session): Omit<Session, "firstCwd"> {
+  if (session.firstCwd === undefined) return session;
+  const { firstCwd: _, ...visible } = session;
+  return visible;
 }
 
 export interface ProjectSessionIndexEntry {
@@ -215,6 +233,8 @@ export interface HookPayload {
   cwd: string;
   timestamp: string;
   data: unknown;
+  // Who made this observation. Without it, the session's agent is used.
+  agentId?: string;
   eventId?: string;
   observationId?: string;
   captureKey?: string;
@@ -278,6 +298,7 @@ export interface FunctionMetrics {
   failureCount: number;
   avgLatencyMs: number;
   avgQualityScore: number;
+  qualitySamples?: number;
   recent?: string;
   lastCallAt?: string;
 }
@@ -413,7 +434,7 @@ export interface ExportCollectionPagination {
 }
 
 export interface ExportData {
-  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33" | "0.9.34" | "0.9.35" | "0.9.36" | "0.9.37" | "0.9.38";
+  version: (typeof EXPORT_VERSIONS)[number];
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
@@ -576,6 +597,7 @@ export interface GraphRetrievalIndexControl {
   updatedAt: string;
   pending?: { kind: "node" | "edge" | "history"; id: string };
   batchPending?: boolean;
+  snapshotStale?: boolean;
   error?: string;
 }
 
@@ -608,6 +630,14 @@ export interface GraphMutationJournal {
   snapshot: GraphSnapshot;
 }
 
+export interface GraphCoverage {
+  sessionId: string;
+  // Keyed by observation id. `text` identifies the text that was extracted, so an
+  // observation compressed later goes through extraction again.
+  observations: Record<string, { text: string; llm: boolean; failures?: number; failedAt?: string }>;
+  updatedAt: string;
+}
+
 export interface GraphSnapshot {
   version: 1;
   topNodes: GraphNode[];
@@ -618,6 +648,9 @@ export interface GraphSnapshot {
   // Keys are limited to the top-N set; non-top nodes track their
   // degree in KV.graphNodeDegree only.
   topDegrees: Record<string, number>;
+  // Set when the degrees leave out links from a node to itself, which are never
+  // shown. Snapshots from earlier versions count such a link twice until a rebuild.
+  selfLinksExcluded?: boolean;
   stats: {
     totalNodes: number;
     totalEdges: number;
@@ -658,6 +691,17 @@ export interface ProceduralMemory {
   triggerCondition: string;
   expectedOutcome?: string;
   frequency: number;
+  patternEvidence?: {
+    batches: string[];
+    projects: {
+      scope: string;
+      digest: string;
+      counts: [patterns: number, sessions: number, observations: number, frequency: number];
+      complete: boolean;
+    }[];
+    sources: [string, number][];
+    lineages?: string[];
+  };
   sourceSessionIds: string[];
   sourceObservationIds?: string[];
   tags?: string[];
@@ -904,6 +948,7 @@ export interface Lease {
   expiresAt: string;
   renewedAt?: string;
   status: "active" | "expired" | "released";
+  completionPending?: { result: string; releaseAuditAt?: string; actionAuditAt?: string };
 }
 
 export interface Routine {
@@ -963,6 +1008,8 @@ export interface Checkpoint {
   result?: unknown;
   expiresAt?: string;
   linkedActionIds: string[];
+  unblockingPending?: true;
+  resolutionAuditPending?: true;
 }
 
 export interface Sketch {
@@ -998,6 +1045,11 @@ export interface Sentinel {
   triggeredAt?: string;
   expiresAt?: string;
   linkedActionIds: string[];
+  unblockingPending?: true;
+  triggerAuditPending?: {
+    functionId: string;
+    details: Record<string, unknown>;
+  };
   escalatedAt?: string;
 }
 

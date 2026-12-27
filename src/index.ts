@@ -7,8 +7,10 @@ import {
   loadFallbackConfig,
   embeddingOptInHint,
   loadClaudeBridgeConfig,
+  loadAgentScope,
   loadTeamConfig,
   loadSnapshotConfig,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isAutoCompressEnabled,
   isConsolidationEnabled,
@@ -28,9 +30,11 @@ import {
 import {
   createProvider,
   createFallbackProvider,
+  extractionProviderIdentity,
   createEmbeddingProvider,
   createImageEmbeddingProvider,
 } from "./providers/index.js";
+import { fingerprintId } from "./state/schema.js";
 import { StateKV } from "./state/kv.js";
 import { assertStateReady, waitForStateReady } from "./state/state-readiness.js";
 import { VectorIndex } from "./state/vector-index.js";
@@ -57,6 +61,7 @@ import {
   markKeywordRebuildPending,
   getSearchIndex,
   setVectorIndex,
+  turnVectorsOff,
   setEmbeddingProvider,
   setIndexPersistence,
   setHybridRanker,
@@ -219,7 +224,7 @@ async function main() {
       ? createFallbackProvider(config.provider, fallbackConfig)
       : createProvider(config.provider);
 
-  const embeddingProvider = createEmbeddingProvider();
+  const embeddingProvider = await createEmbeddingProvider();
   const imageEmbeddingProvider = createImageEmbeddingProvider();
 
   bootLog(`Starting worker v${VERSION}...`);
@@ -359,10 +364,16 @@ async function main() {
   const graphIndexMigration = registerGraphIndexMigrationFunctions(sdk, kv);
   registerGraphImportFunction(sdk, kv);
   bootLog(
-    `Knowledge graph: structural extraction on (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
+    `Knowledge graph: ${isGraphAutoExtractEnabled() ? "automatic extraction on" : "manual extraction only"} (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
   );
 
-  registerConsolidationPipelineFunction(sdk, kv, provider);
+  const teamConfig = loadTeamConfig();
+  const extractionIdentity = fingerprintId("extract", JSON.stringify({
+    provider: extractionProviderIdentity(config.provider, fallbackConfig),
+    agent: loadAgentScope(),
+    team: teamConfig,
+  }));
+  registerConsolidationPipelineFunction(sdk, kv, provider, extractionIdentity);
   bootLog(`Consolidation pipeline: registered (CONSOLIDATION_ENABLED=${isConsolidationEnabled() ? "true" : "false"})`);
 
   if (isAutoCompressEnabled()) {
@@ -386,7 +397,6 @@ async function main() {
   }
 
   registerWorkspaceFunction(sdk, kv);
-  const teamConfig = loadTeamConfig();
   if (teamConfig) {
     registerTeamFunction(sdk, kv, teamConfig);
     bootLog(
@@ -487,7 +497,8 @@ async function main() {
 
   const healthMonitor = registerHealthMonitor(sdk, kv);
 
-  const indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
+  let vectorsOff = false;
+  let indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
   setIndexPersistence(indexPersistence);
 
   const loaded = await indexPersistence.load().catch((err) => {
@@ -503,8 +514,8 @@ async function main() {
     // restoring would silently corrupt search: cosineSimilarity returns
     // 0 on cross-dim pairs, so affected observations stop matching
     // anything and recall degrades without an error. Walk every stored
-    // vector instead of trusting the first; refuse to load if anything
-    // is off.
+    // vector instead of trusting the first, and leave the vectors on disk
+    // if anything is off.
     const activeDim = embeddingProvider?.dimensions ?? 0;
     const { mismatches, seenDimensions } =
       activeDim > 0
@@ -530,18 +541,30 @@ async function main() {
             `vectors. Live observations will rebuild the index over time.`,
         );
       } else {
-        throw new Error(
-          `[agentmemory] Refusing to start: persisted vector index has ` +
-            `${mismatches.length} of ${loaded.vector.size} vectors with the ` +
-            `wrong dimension. Active provider (${embeddingProvider?.name}) ` +
-            `declares ${activeDim}; dimensions seen on disk: ${distinct}. ` +
-            `First mismatched obsIds: ${sample}. Loading would silently corrupt ` +
-            `search (cross-dimension cosine returns 0). Choose one:\n` +
-            `  - Re-embed the existing index against the new provider, then start.\n` +
-            `  - Set AGENTMEMORY_DROP_STALE_INDEX=true to discard the persisted ` +
-            `vectors and rebuild from live observations.\n` +
-            `  - Switch the embedding provider back to the one that wrote the index.`,
+        const reason =
+          `${mismatches.length} of ${loaded.vector.size} saved vectors do not fit ` +
+          `the active embedding provider (${embeddingProvider?.name}, ${activeDim} ` +
+          `dimensions; saved: ${distinct}).`;
+        console.warn(
+          `[agentmemory] ${reason} Starting with keyword and graph search only. ` +
+            `The saved vectors stay on disk. First mismatched IDs: ${sample}. ` +
+            `To use vectors again, choose one and restart:\n` +
+            `  - Switch the embedding provider back to the one that wrote the index.\n` +
+            `  - Set AGENTMEMORY_DROP_STALE_INDEX=true and ` +
+            `AGENTMEMORY_VECTOR_BACKFILL=all to discard the saved vectors and ` +
+            `embed every record again.`,
         );
+        indexPersistence.stop();
+        await indexPersistence.flushPendingLog();
+        vectorIndex.setChangeListener(null);
+        // Clearing must not delete the vectors that captures stored on disk.
+        vectorIndex.captureVectors = undefined;
+        vectorIndex.clear();
+        turnVectorsOff(reason);
+        vectorBackfillSince = undefined;
+        vectorsOff = true;
+        indexPersistence = new IndexPersistence(kv, null);
+        setIndexPersistence(indexPersistence);
       }
     } else {
       vectorIndex.restoreFrom(loaded.vector);
@@ -551,7 +574,7 @@ async function main() {
     }
   }
 
-  if (vectorIndex && loaded && loaded.state !== "unavailable") {
+  if (vectorIndex && !vectorsOff && loaded && loaded.state !== "unavailable") {
     const replay = await indexPersistence.replayPendingLog(embeddingProvider?.dimensions ?? 0);
     if (replay.skipped > 0) vectorBackfillSince = null;
     if (indexPersistence.isRecoveryPaused()) vectorBackfillSince = undefined;
@@ -664,10 +687,10 @@ async function main() {
   // CLI surfaces a compact summary when it sees the worker reach
   // ready state.
   bootLog(
-    `Ready. ${embeddingProvider ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
+    `Ready. ${embeddingProvider && !vectorsOff ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 149 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 150 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,
@@ -760,12 +783,11 @@ async function main() {
   }
 
   if (process.env.INSIGHT_DECAY_ENABLED !== "false") {
-    const insightDecayTimer = setInterval(async () => {
-      try {
-        await sdk.trigger({ function_id: "mem::insight-decay-sweep", payload: {} });
-      } catch {}
-    }, 86400000);
-    insightDecayTimer.unref();
+    const sweepInsights = () =>
+      sdk.trigger({ function_id: "mem::insight-decay-sweep", payload: {}, action: TriggerAction.Void() }).catch(() => {});
+    // A daemon that restarts every day would never reach the interval.
+    setTimeout(sweepInsights, 600_000).unref();
+    setInterval(sweepInsights, 86400000).unref();
   }
 
   const recentSearchesSweepTimer = setInterval(async () => {

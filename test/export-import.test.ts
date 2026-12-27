@@ -9,6 +9,7 @@ import { registerExportImportFunction } from "../src/functions/export-import.js"
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
 import { VERSION } from "../src/version.js";
+import { ExportImportInputSchema } from "../src/eval/schemas.js";
 import { KV } from "../src/state/schema.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
@@ -31,6 +32,11 @@ function mockKV() {
       if (!store.has(scope)) store.set(scope, new Map());
       store.get(scope)!.set(key, data);
       return data;
+    },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>): Promise<void> => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
     },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
@@ -134,6 +140,15 @@ describe("Export/Import Functions", () => {
     await kv.set("mem:access", "mem_1", testAccessLog);
   });
 
+  it("accepts current and legacy exports without stripping collections from the evaluation input", async () => {
+    const data = await sdk.trigger("mem::export", {}) as ExportData;
+    for (const version of ["0.3.0", "0.4.0", "0.7.9", "0.8.13", "0.9.39", VERSION]) {
+      const input = { exportData: { ...data, version } };
+      expect(ExportImportInputSchema.parse(input)).toEqual(input);
+    }
+    expect(ExportImportInputSchema.safeParse({ exportData: { ...data, version: "unknown" } }).success).toBe(false);
+  });
+
   it("export produces valid ExportData structure", async () => {
     const result = (await sdk.trigger("mem::export", {})) as ExportData;
 
@@ -217,6 +232,32 @@ describe("Export/Import Functions", () => {
 
     const allSessions = await kv.list("mem:sessions");
     expect(allSessions.length).toBe(2);
+  });
+
+  it.each(["merge", "skip", "replace"])("names the sessions of an older version with %s", async (strategy) => {
+    const prompt = (id: string, narrative: string, timestamp: string) =>
+      ({ ...testObs, id, sessionId: "old", timestamp, type: "conversation", title: "prompt_submit", facts: [], files: [], narrative }) as CompressedObservation;
+    const exportData = {
+      version: VERSION, exportedAt: "2026-02-02T00:00:00Z", memories: [], summaries: [],
+      sessions: [{ ...testSession, id: "old", firstPrompt: "status?" }, { ...testSession, id: "named", title: "Auth work" }],
+      observations: {
+        old: [prompt("p1", "status?", "2026-02-01T10:00:00Z"), prompt("p2", "fix the login redirect", "2026-02-01T10:01:00Z")],
+        named: [{ ...testObs, id: "e1", sessionId: "named" }],
+      },
+    };
+    expect(await sdk.trigger("mem::import", { exportData, strategy })).toMatchObject({ success: true, sessions: 2, observations: 3 });
+    expect(await kv.get("mem:sessions", "old")).toMatchObject({ title: "fix the login redirect", titleAt: "2026-02-01T10:01:00Z", firstPrompt: "status?" });
+    expect(await kv.get("mem:sessions", "named")).toEqual({ ...testSession, id: "named", title: "Auth work" });
+  });
+
+  it("does not name a session that skip leaves as it is", async () => {
+    const own = { ...testSession, id: "own", firstPrompt: "status?" };
+    const edit = { ...testObs, id: "e1", sessionId: "own", type: "file_edit", files: ["/src/cart.ts"] };
+    await kv.set("mem:sessions", "own", own);
+    await kv.set("mem:obs:own", "e1", edit);
+    const exportData = { version: VERSION, exportedAt: "2026-02-02T00:00:00Z", memories: [], summaries: [], sessions: [own], observations: { own: [edit] } };
+    expect(await sdk.trigger("mem::import", { exportData, strategy: "skip" })).toMatchObject({ success: true, sessions: 0 });
+    expect(await kv.get("mem:sessions", "own")).toEqual(own);
   });
 
   it("import adds imported records to the search index", async () => {
@@ -470,8 +511,30 @@ describe("Export/Import Functions", () => {
     expect(await kv.get(KV.summaries, delayed.sessionId)).toEqual(published);
   });
 
+  it("keeps a session discoverable until replace finishes deleting its observations", async () => {
+    const captureKey = "cap_" + "a".repeat(40);
+    await kv.set(KV.observations(testSession.id), testObs.id, { ...testObs, captureKey });
+    const backup = (await sdk.trigger("mem::export", {})) as ExportData;
+    const empty = { ...backup, sessions: [], observations: {}, summaries: [] };
+    const set = kv.set;
+    kv.set = async (scope, key, value) => {
+      if (key === captureKey) throw Error("capture receipt unavailable");
+      return set(scope, key, value);
+    };
+
+    await expect(sdk.trigger("mem::import", { exportData: empty, strategy: "replace" })).rejects.toThrow("capture receipt unavailable");
+    expect(await kv.get(KV.sessions, testSession.id)).toEqual(testSession);
+    expect(await kv.get(KV.observations(testSession.id), testObs.id)).toMatchObject({ captureKey });
+
+    kv.set = set;
+    expect(await sdk.trigger("mem::import", { exportData: empty, strategy: "replace" })).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, testSession.id)).toBeNull();
+    expect(await kv.get(KV.observations(testSession.id), testObs.id)).toBeNull();
+  });
+
   it("import with replace strategy clears existing data first", async () => {
     await kv.set(KV.summaryRepairs, testSession.id, { sessionId: testSession.id, token: "old-repair", dueAt: 0, attempts: 0 });
+    await kv.set(KV.graphCoverage, testSession.id, { sessionId: testSession.id, observations: {}, updatedAt: "" });
     const newSession: Session = {
       id: "ses_new",
       project: "new-project",
@@ -500,6 +563,7 @@ describe("Export/Import Functions", () => {
     const oldSession = await kv.get("mem:sessions", "ses_1");
     expect(oldSession).toBeNull();
     expect(await kv.get(KV.summaryRepairs, testSession.id)).toBeNull();
+    expect(await kv.get(KV.graphCoverage, testSession.id)).toBeNull();
   });
 
   it.each([

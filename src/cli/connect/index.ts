@@ -17,6 +17,8 @@ import { adapter as dsh } from "./dsh.js";
 import { adapter as geminiCli } from "./gemini-cli.js";
 import { adapter as hermes } from "./hermes.js";
 import { adapter as kiro } from "./kiro.js";
+import { adapter as lumo } from "./lumo.js";
+import { adapter as museCode } from "./muse-code.js";
 import { adapter as openclaw } from "./openclaw.js";
 import { adapter as opencode } from "./opencode.js";
 import { adapter as openhuman } from "./openhuman.js";
@@ -24,6 +26,7 @@ import { adapter as omp } from "./omp.js";
 import { adapter as pi } from "./pi.js";
 import { adapter as qwen } from "./qwen.js";
 import { adapter as rex } from "./rex.js";
+import { adapter as t3code } from "./t3code.js";
 import { adapter as warp } from "./warp.js";
 import { adapter as zed } from "./zed.js";
 
@@ -51,6 +54,9 @@ export const ADAPTERS: readonly ConnectAdapter[] = [
   omp,
   openhuman,
   rex,
+  t3code,
+  museCode,
+  lumo,
 ];
 
 export function resolveAdapter(name: string): ConnectAdapter | null {

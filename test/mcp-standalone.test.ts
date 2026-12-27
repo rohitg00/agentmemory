@@ -104,6 +104,14 @@ describe("Tools Registry", () => {
       expect(tool.inputSchema.properties).toBeDefined();
     }
   });
+
+  it("memory_vision_search advertises both topK and its limit alias", () => {
+    const tool = getAllTools().find((t) => t.name === "memory_vision_search");
+    expect(tool).toBeDefined();
+    const props = tool!.inputSchema.properties as Record<string, unknown>;
+    expect(props["topK"]).toBeDefined();
+    expect(props["limit"]).toBeDefined();
+  });
 });
 
 describe("InMemoryKV", () => {
@@ -311,6 +319,15 @@ describe("handleToolCall", () => {
     const expanded = JSON.parse((await handleToolCall("memory_smart_search", { expandIds: id, project: "type-project" }, kv)).content[0].text);
     expect(expanded.results[0].observation).toMatchObject({ id, type: "decision", memoryType: type });
     expect((await kv.get<{ type: string }>("mem:memories", id))?.type).toBe(type);
+  });
+
+  it("finds all query terms across a phrase in local fallback search", async () => {
+    const kv = new InMemoryKV();
+    for (const content of ["blue and green", "blue only", "green only"]) {
+      await handleToolCall("memory_save", { content }, kv);
+    }
+    const result = await handleToolCall("memory_smart_search", { query: "GREEN   blue" }, kv);
+    expect(JSON.parse(result.content[0].text).results).toMatchObject([{ content: "blue and green" }]);
   });
 
   it("memory_smart_search rejects empty query to prevent match-all in forget flow", async () => {

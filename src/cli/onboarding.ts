@@ -26,7 +26,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as p from "@clack/prompts";
 import { appendFileSync, readFileSync } from "node:fs";
-import { detectLlmProviderKind } from "../config.js";
+import { __resetEnvFileCache, detectLlmProviderKind, envFilePath } from "../config.js";
 import { readPrefs, writePrefs } from "./preferences.js";
 import { ADAPTERS, resolveAdapter, runAdapter } from "./connect/index.js";
 import type { ConnectResult } from "./connect/types.js";
@@ -98,9 +98,12 @@ function findEnvExample(): string | null {
 }
 
 async function seedEnvFile(provider: string | null): Promise<string | null> {
-  const target = join(homedir(), ".agentmemory", ".env");
-  const dir = dirname(target);
-  await mkdir(dir, { recursive: true });
+  const target = envFilePath();
+  try {
+    await mkdir(dirname(target), { recursive: true });
+  } catch {
+    return null;
+  }
 
   const template = findEnvExample();
   if (template && !existsSync(target)) {
@@ -135,7 +138,7 @@ export interface OnboardingResult {
   provider: string | null;
 }
 
-function shouldSkipInteractiveOnboarding(): boolean {
+export function shouldSkipInteractiveOnboarding(): boolean {
   const ci = process.env["CI"];
   return (
     process.stdin.isTTY !== true ||
@@ -229,10 +232,12 @@ export async function runOnboarding(): Promise<OnboardingResult> {
 
   const prefsLocation = join(homedir(), ".agentmemory", "preferences.json");
   const lines = [`✓ Saved preferences to ${prefsLocation}`];
-  if (envPath) {
+  if (envPath && providerWritten) {
     lines.push(`✓ Wrote ${envPath} (edit to add your API key)`);
+  } else if (envPath) {
+    lines.push(`! Could not change ${envPath}`);
   } else {
-    lines.push(`! Could not write ~/.agentmemory/.env — run \`agentmemory init\` after this completes.`);
+    lines.push(`! Could not write ${envFilePath()} — run \`agentmemory init\` after this completes.`);
   }
   if (provider) {
     const envKey = PROVIDERS.find((x) => x.value === provider)?.envKey;
@@ -245,7 +250,7 @@ export async function runOnboarding(): Promise<OnboardingResult> {
     }
   } else if (providerWritten) {
     lines.push(
-      detectLlmProviderKind(process.env) === "llm"
+      detectLlmProviderKind() === "llm"
         ? "  No LLM provider chosen. AGENTMEMORY_ALLOW_AGENT_SDK=true is set, so the Claude Agent SDK writes summaries. Remove it to turn them off."
         : "  No LLM provider chosen. LLM summaries and compression stay off.",
     );
@@ -262,13 +267,22 @@ export async function runOnboarding(): Promise<OnboardingResult> {
 }
 
 export function setLlmProviderInEnv(envPath: string | null, provider: string | null): boolean {
-  if (provider === null) delete process.env["AGENTMEMORY_LLM_PROVIDER"];
+  // The worker starts in this process, so an older choice in its environment or in the cached file may not win.
+  delete process.env["AGENTMEMORY_LLM_PROVIDER"];
+  __resetEnvFileCache();
+  const written = writeLlmProvider(envPath, provider);
+  // The choice still counts for this run. An empty value stands for none, also when the old line is still in the file.
+  if (!written) process.env["AGENTMEMORY_LLM_PROVIDER"] = provider ?? "";
+  return written;
+}
+
+function writeLlmProvider(envPath: string | null, provider: string | null): boolean {
   if (!envPath || !existsSync(envPath)) return provider === null;
   try {
     const current = readFileSync(envPath, "utf-8");
     const kept = current
       .split("\n")
-      .filter((entry) => !/^\s*AGENTMEMORY_LLM_PROVIDER\s*=/.test(entry))
+      .filter((entry) => !/^\s*(?:export\s+)?AGENTMEMORY_LLM_PROVIDER\s*=/.test(entry))
       .join("\n");
     const next = provider === null
       ? kept
@@ -320,7 +334,7 @@ async function maybePromptContextInjection(envPath: string | null): Promise<void
       p.log.success("Context injection enabled (AGENTMEMORY_INJECT_CONTEXT=true).");
     } else {
       p.log.warn(
-        "Could not update ~/.agentmemory/.env. Set AGENTMEMORY_INJECT_CONTEXT=true there to enable it.",
+        `Could not update ${envFilePath()}. Set AGENTMEMORY_INJECT_CONTEXT=true there to enable it.`,
       );
     }
   } else {

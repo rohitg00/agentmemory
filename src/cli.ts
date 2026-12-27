@@ -15,7 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, dirname, resolve, delimiter as PATH_DELIMITER } from "node:path";
+import { isAbsolute, join, dirname, resolve, delimiter as PATH_DELIMITER } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir, platform, uptime } from "node:os";
 import * as p from "@clack/prompts";
@@ -67,6 +67,7 @@ import { runtimeMetadataPath } from "./runtime-paths.js";
 import { createStartupStderrCapture } from "./cli/startup-stderr.js";
 import {
   configStartsAgentmemoryWorker,
+  isViewerPort,
   probeEngine,
   probeWorker,
   startWorkerAndWait,
@@ -85,13 +86,13 @@ import {
 import { inspectStateStore, stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./cli/state-store-check.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
-import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
+import { classifyComposeProcess, inspectWindowsProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
-import { outdatedGlobalInstall } from "./cli/global-install.js";
+import { hasAgentmemoryCommand, isOlder, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
-import { runOnboarding } from "./cli/onboarding.js";
+import { runOnboarding, shouldSkipInteractiveOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
-import { customClaudeConfigDir, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { customClaudeConfigDir, envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
@@ -132,12 +133,6 @@ setBootVerbose(IS_VERBOSE);
 
 const IS_RESET = args.includes("--reset");
 
-// Fold ~/.agentmemory/.env into process.env before any port/URL read
-// (getRestPort/getBaseUrl/getEnginePort) or the --port /
-// --instance / --tools handlers below. Only-if-unset, so a real
-// process.env value — including one just set by a CLI flag — still wins.
-const shellEnv = hydrateProcessEnvFromFile();
-
 // --version / -V early exit. Print VERSION + exit before any side effects
 // (engine boot, env load, dir mkdir). `-v` is taken by --verbose so we
 // reserve `-V` (capital) for version per POSIX convention.
@@ -145,6 +140,15 @@ if (args.includes("--version") || args.includes("-V")) {
   process.stdout.write(`${VERSION}\n`);
   process.exit(0);
 }
+
+const showHelp = args.includes("--help") || args.includes("-h");
+if (!showHelp && !isAbsolute(homedir())) {
+  console.error(`AgentMemory requires an absolute home directory. Set ${IS_WINDOWS ? "USERPROFILE" : "HOME"} and try again.`);
+  process.exit(1);
+}
+
+// Load private settings before resolving port and provider overrides.
+const shellEnv = showHelp ? process.env : hydrateProcessEnvFromFile();
 
 // Pinned iii-engine version. The engine, the iii-sdk and the @iii-dev/helpers
 // packages in package.json must stay on the same release: the worker speaks
@@ -210,7 +214,7 @@ function wrapList(items: readonly string[], indent: number, width = 78): string 
   return lines.join(`\n${" ".repeat(indent)}`);
 }
 
-if (args.includes("--help") || args.includes("-h")) {
+if (showHelp) {
   if (args[0] === "import") {
     console.log(args[1] === "entire" ? ENTIRE_IMPORT_HELP : IMPORT_HELP);
     process.exit(0);
@@ -255,6 +259,8 @@ Commands:
                      --agent-id <id> narrows it; --limit <N> bounds the batch.
                      --retry explicitly retries compression; --json for machine output.
   graph-index       Inspect bounded graph index status. --json for machine output.
+                     incomplete lists affected IDs and reasons, up to 100 records
+                     scanned per page. Use --limit <N> and --cursor <token>.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
   import <source>    Import project memories from notes, exports or user messages.
@@ -426,16 +432,9 @@ let discoveredViewerPort: number | null = null;
 export async function discoverViewerPort(): Promise<void> {
   if (discoveredViewerPort !== null) return;
   try {
-    const res = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(1000),
+    await probeWorker(getBaseUrl(), AbortSignal.timeout(1000), (port) => {
+      discoveredViewerPort = port;
     });
-    if (res.ok) {
-      const data = await res.json() as { viewerPort?: number | null };
-      if (typeof data.viewerPort === "number") {
-        discoveredViewerPort = data.viewerPort;
-      }
-    }
   } catch {}
 }
 
@@ -528,23 +527,6 @@ function warnDataDirResolution(): void {
       ".legacy-adoption-warning",
       `Using legacy store ${dataDir} because it is in the current directory. Pass --data-dir or set AGENTMEMORY_DATA_DIR to pin it.`,
     );
-  }
-}
-
-function whichBinary(name: string): string | null {
-  const cmd = IS_WINDOWS ? "where" : "which";
-  try {
-    const out = execFileSync(cmd, [name], {
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    const first = out
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line.length > 0);
-    return first ?? null;
-  } catch {
-    return null;
   }
 }
 
@@ -945,11 +927,15 @@ function cliInvocation(): string {
 // version keep running it.
 async function maybeOfferGlobalInstall(): Promise<void> {
   if (!isInvokedViaNpx()) return;
-  if (!process.stdin.isTTY) return;
+  // With the output in a file, nobody would see the question that the start waits for.
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
   if (process.env["CI"]) return;
   const prefs = readPrefs();
   const outdated = outdatedGlobalInstall(VERSION);
-  const declined = outdated ? prefs.skipGlobalUpdate === VERSION : prefs.skipGlobalInstall || prefs.skipNpxHint;
+  // The command works already, with a copy that is as new as this one or newer.
+  if (!outdated && hasAgentmemoryCommand()) return;
+  const askedFor = prefs.skipGlobalUpdate;
+  const declined = outdated ? askedFor && !isOlder(askedFor, VERSION) : prefs.skipGlobalInstall || prefs.skipNpxHint;
   if (declined) return;
 
   const manual = `npm install -g @agentmemory/agentmemory@${VERSION}`;
@@ -963,8 +949,10 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     // Treat Ctrl+C as "not now" rather than "never". Don't persist.
     return;
   }
+  // An update is asked about once per release, whatever the answer and however npm does.
+  if (outdated) writePrefs({ skipGlobalUpdate: VERSION });
   if (answer === false) {
-    writePrefs(outdated ? { skipGlobalUpdate: VERSION } : { skipGlobalInstall: true });
+    if (!outdated) writePrefs({ skipGlobalInstall: true });
     p.log.info(`Skipped. Use \`${DEFAULT_START_COMMAND}\` for every command, or run later: ${manual}`);
     return;
   }
@@ -979,18 +967,25 @@ async function maybeOfferGlobalInstall(): Promise<void> {
     ["install", "-g", `@agentmemory/agentmemory@${VERSION}`],
     { label: `Installing @agentmemory/agentmemory@${VERSION} globally` },
   );
-  if (ok) {
-    p.log.success(
-      outdated
-        ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
-        : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
-    );
-    // Persist so we never re-prompt even if the user happens to npx
-    // again from a CI-less TTY.
-    writePrefs({ skipGlobalInstall: true });
-  } else {
+  if (!ok) {
     p.log.warn(`Global install failed. Try manually: ${manual}`);
+    return;
   }
+  // Persist so we never re-prompt even if the user happens to npx
+  // again from a CI-less TTY.
+  writePrefs({ skipGlobalInstall: true });
+  const stillFirst = outdatedGlobalInstall(VERSION);
+  if (stillFirst) {
+    p.log.warn(
+      `npm installed ${VERSION}, but \`agentmemory\` still runs ${stillFirst}: the folder of another npm comes first on your PATH. Remove that copy with that npm, or use \`${DEFAULT_START_COMMAND}\`.`,
+    );
+    return;
+  }
+  p.log.success(
+    outdated
+      ? `Updated the global agentmemory from ${outdated} to ${VERSION}.`
+      : "Installed globally. `agentmemory stop` etc. will now work in new shells.",
+  );
 }
 
 async function runIiiInstaller(): Promise<{ ok: boolean; binPath: string | null }> {
@@ -1196,20 +1191,7 @@ function composePidIdentity(pid: number, state: ComposeEngineState): ComposeProc
 }
 
 function inspectProcess(pid: number): InspectedProcess | null {
-  if (IS_WINDOWS) {
-    try {
-      // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
-      // if CIM does not provide a path, the process is not considered owned.
-      // Search only Windows' own modules: a short-lived PowerShell otherwise reads
-      // every installed one each time, over 20 s with Az or AWS Tools present.
-      const script = `$env:PSModulePath = $PSHOME + '\\Modules'; $process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
-      const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      const processInfo = JSON.parse(result) as { command?: string; executable?: string };
-      return { command: processInfo.command ?? "", executable: processInfo.executable ?? "" };
-    } catch {
-      return null;
-    }
-  }
+  if (IS_WINDOWS) return inspectWindowsProcess(pid);
   const os = platform() === "darwin" ? "darwin" : "linux";
   const executable = readUnixProcessExecutable(pid, os);
   const cwd = readUnixProcessCwd(pid, os);
@@ -1287,7 +1269,7 @@ async function startIiiBin(iiiBin: string): Promise<boolean> {
     !["state", "http"].every((name) => existsSync(join(resolve(process.cwd(), workerBinDir), name))))) {
     throw new Error(`AGENTMEMORY_WORKER_BIN_DIR must contain executable state and http binaries: ${workerBinDir}`);
   }
-  const envPath = process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  const envPath = envFilePath();
   const namespace = composeNamespace(getRestPort());
   const projectRoot = resolve(__dirname, "..");
   const ports = { restPort: getRestPort(), viewerPort: getConfiguredViewerPort(), enginePort: getEnginePort() };
@@ -1717,6 +1699,12 @@ async function main() {
 
   if (await reconcilePersistedComposeEngine()) {
     await startWorkerForEngineState();
+    if ((firstRun || IS_RESET) && !shouldSkipInteractiveOnboarding()) {
+      const target = recoveryTargetArgs();
+      p.log.warn(
+        `agentmemory was already running and keeps the settings it started with. To use the new ones, run \`${cliInvocation()} stop${target}\`, then \`${cliInvocation()}${target}\`.`,
+      );
+    }
     await maybeOfferGlobalInstall();
     printReadyHint();
     return;
@@ -2010,7 +1998,7 @@ async function runStatus() {
       apiFetch<any>(base, "diagnostics/followup"),
     ]);
 
-    if (typeof healthRes?.viewerPort === "number") {
+    if (isViewerPort(healthRes?.viewerPort)) {
       discoveredViewerPort = healthRes.viewerPort;
     }
     const h = healthRes?.health;
@@ -2151,7 +2139,7 @@ function checksTitle(checks: DoctorCheck[]): string {
 // inline, and re-checks only the affected diagnostic.
 
 function doctorEnvPath(): string {
-  return process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+  return envFilePath();
 }
 
 function buildDoctorContext(): DoctorContext {
@@ -2164,6 +2152,7 @@ function buildDoctorContext(): DoctorContext {
     pinnedVersion: IIPINNED_VERSION,
     startCommand: recoveryStartCommand(),
     targetArgs: recoveryTargetArgs(),
+    command: cliInvocation(),
   };
 }
 
@@ -2373,10 +2362,14 @@ function buildDoctorEffects(): DoctorEffects {
     },
     claudeHooks,
     installClaudeHooks: async () => {
-      const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
-      return result.kind === "skipped"
-        ? { ok: false, message: result.reason }
-        : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+      try {
+        const result = installClaudeHooks({ dryRun: false, force: false, withHooks: true });
+        return result.kind === "skipped"
+          ? { ok: false, message: result.reason }
+          : { ok: true, message: "Claude Code runs one set of agentmemory hooks. Restart it to load them." };
+      } catch (err) {
+        return { ok: false, message: err instanceof Error ? err.message : String(err) };
+      }
     },
   };
 }
@@ -2557,7 +2550,7 @@ async function runDoctor() {
       skipped++;
       if (!autoFixHintShown) {
         autoFixHintShown = true;
-        p.log.info("Not prompting in a non-interactive shell. Run `agentmemory doctor --all` to apply the fixes.");
+        p.log.info(`Not prompting in a non-interactive shell. Run \`${cliInvocation()} doctor --all${recoveryTargetArgs()}\` to apply the fixes.`);
       }
       continue;
     }
@@ -2769,7 +2762,7 @@ function findEnvExample(): string | null {
 
 async function runInit() {
   p.intro("agentmemory init");
-  const target = join(homedir(), ".agentmemory", ".env");
+  const target = envFilePath();
   const template = findEnvExample();
   if (!template) {
     p.log.error(
@@ -2988,7 +2981,7 @@ function runCommand(
 ): boolean {
   const spinner = p.spinner();
   spinner.start(options.label);
-  const result = spawnSync(command, commandArgs, {
+  const result = runProgram(command, commandArgs, {
     cwd: options.cwd || process.cwd(),
     stdio: "pipe",
     encoding: "utf-8",
@@ -3529,25 +3522,14 @@ async function runImportJsonl(): Promise<void> {
   const positional: string[] = [];
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]!;
-    if (a === "--max-files") {
-      const raw = tail[i + 1];
-      const parsed = raw !== undefined ? parseInt(raw, 10) : NaN;
-      if (Number.isInteger(parsed) && parsed > 0) {
-        maxFiles = parsed;
-      } else if (raw !== undefined) {
-        p.log.warn(`Ignoring --max-files ${raw}: expected a positive integer.`);
+    if (a === "--max-files" || a.startsWith("--max-files=")) {
+      const raw = a === "--max-files" ? tail[++i] : a.slice("--max-files=".length);
+      const limit = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        p.log.error("--max-files must be a positive integer.");
+        process.exit(1);
       }
-      i++;
-      continue;
-    }
-    if (a.startsWith("--max-files=")) {
-      const raw = a.slice("--max-files=".length);
-      const parsed = parseInt(raw, 10);
-      if (Number.isInteger(parsed) && parsed > 0) {
-        maxFiles = parsed;
-      } else {
-        p.log.warn(`Ignoring --max-files=${raw}: expected a positive integer.`);
-      }
+      maxFiles = limit;
       continue;
     }
     if (VALUE_FLAGS.has(a)) {
@@ -3657,6 +3639,12 @@ async function runImportJsonl(): Promise<void> {
     spinner.stop(
       `imported ${json.imported ?? 0} file(s), ${json.observations ?? 0} observation(s) across ${json.sessionIds?.length || 0} session(s)`,
     );
+    if(!json.imported || json.imported === 0) {
+      p.log.warn('\n Warning: No valid JSONL session logs were imported.');
+      p.log.info(`Note: Claude Code's default 'cleanupPeriodDays' setting auto-purges logs older than 30 days.`);
+      p.log.info(`If your historical logs were cleaned up by Claude, use the recommended live auto-capture hooks instead:`);
+      p.log.info(`agentmemory connect claude-code --with-hooks\n`);
+    }
     if (json.truncated) {
       const cap = json.maxFiles ?? 200;
       const upper = json.maxFilesUpperBound ?? 1000;
@@ -3892,7 +3880,10 @@ async function runCompression(): Promise<void> {
 
 async function runGraphIndex(): Promise<void> {
   const base = getBaseUrl();
-  process.exit(await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) }));
+  // Check the original environment before CLI defaults and flags populated the data directory and port.
+  const usesClientEnv = ["AGENTMEMORY_URL", "III_REST_PORT", "AGENTMEMORY_DATA_DIR", "AGENTMEMORY_SECRET", "AGENTMEMORY_CREDENTIAL_MODE"]
+    .some(key => shellEnv[key] !== undefined);
+  process.exitCode = await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base), usesClientEnv });
 }
 
 async function runImport(): Promise<void> {

@@ -8,6 +8,7 @@ import { pendingCompression } from "../src/functions/compression-state.js";
 import { getSearchIndex, setEmbeddingProvider, setIndexPersistence, setVectorIndex, vectorIndexAddGuarded } from "../src/functions/search.js";
 import { VectorIndex } from "../src/state/vector-index.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
+import { applyUpdateOps } from "../src/state/kv.js";
 import { KV } from "../src/state/schema.js";
 import type { CompressedObservation } from "../src/types.js";
 
@@ -30,6 +31,9 @@ async function fixture() {
       if (!store.has(scope)) store.set(scope, new Map());
       store.get(scope)!.set(key, structuredClone(value));
       return value;
+    },
+    update: async (scope: string, key: string, ops: Parameters<typeof applyUpdateOps>[1]) => {
+      store.get(scope)!.set(key, applyUpdateOps(store.get(scope)!.get(key), ops));
     },
     list: async <T>(scope: string): Promise<T[]> => structuredClone([...store.get(scope)?.values() ?? []]) as T[],
     delete: async (scope: string, key: string) => { store.get(scope)?.delete(key); },

@@ -4,8 +4,6 @@ import { useEffect, useRef } from "react";
 
 type Vec = [number, number, number];
 type Face = Vec[];
-type Edge = [Vec, Vec];
-type Scene = { faces: Face[]; edges: Edge[]; nodes: Vec[] };
 export type DitherShape = "stack" | "block" | "graph";
 
 const GRID = 60;
@@ -30,7 +28,7 @@ function box(cx: number, cy: number, cz: number, w: number, h: number, d: number
   ];
 }
 
-function stack(t: number): Scene {
+function stack(t: number): Face[] {
   const faces: Face[] = [];
   const count = 5;
   const gap = 0.42 + Math.sin(t * 0.7) * 0.05;
@@ -38,38 +36,32 @@ function stack(t: number): Scene {
     const lift = Math.sin(t * 0.9 - i * 0.7) * 0.025;
     faces.push(...box(0, (i - (count - 1) / 2) * gap + lift, 0, 1.45, 0.13, 1.45));
   }
-  return { faces, edges: [], nodes: [] };
+  return faces;
 }
 
-function block(t: number): Scene {
+function block(t: number): Face[] {
   const size = 1.34 + Math.sin(t * 0.8) * 0.03;
-  return { faces: box(0, 0, 0, size, size, size), edges: [], nodes: [] };
+  return box(0, 0, 0, size, size, size);
 }
 
 const GRAPH_NODES: Vec[] = [
-  [0, 1.02, 0],
-  [0.95, 0.28, 0.3],
-  [-0.9, 0.34, -0.25],
-  [0.25, 0.1, -1],
-  [-0.3, 0.2, 0.98],
-  [0.62, -0.72, -0.5],
-  [-0.66, -0.68, 0.45],
-  [0, -1.04, 0],
+  [0, 1.36, 0],
+  [1, 0.5, 0.4],
+  [-0.8, 0.52, -0.55],
+  [-0.64, 0.44, 0.38],
+  [-1.07, -0.15, -0.35],
+  [0.38, -0.58, 0.12],
+  [0.38, -0.21, 1.05],
+  [0, -1.38, 0],
 ];
-const GRAPH_LINKS = [
-  [0, 1], [0, 2], [0, 3], [0, 4], [1, 3], [1, 4], [2, 3], [2, 4],
-  [1, 5], [3, 5], [2, 6], [4, 6], [5, 7], [6, 7], [5, 6], [1, 6],
-];
-
-function graph(): Scene {
-  return {
-    faces: [],
-    edges: GRAPH_LINKS.map(([a, b]) => [GRAPH_NODES[a!]!, GRAPH_NODES[b!]!] as Edge),
-    nodes: GRAPH_NODES,
-  };
-}
-
-const SCENES: Record<DitherShape, (t: number) => Scene> = { stack, block, graph };
+const LINK_WAVES = [
+  [[0, 1], [0, 2], [0, 3]],
+  [[1, 3], [2, 3], [2, 4], [1, 6], [3, 5]],
+  [[3, 4], [1, 5], [6, 5], [5, 7]],
+  [[4, 7], [6, 7]],
+] as const;
+const WAVE_SECONDS = 0.6;
+const GRAPH_SECONDS = WAVE_SECONDS * LINK_WAVES.length;
 
 function rotate(v: Vec, sinY: number, cosY: number, sinX: number, cosX: number): Vec {
   const x = v[0] * cosY + v[2] * sinY;
@@ -111,15 +103,37 @@ export function DitherFigure({ shape, className }: { shape: DitherShape; classNa
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
-    const draw = (t: number) => {
-      const yaw = Math.PI / 4 + Math.sin(t * 0.35) * (shape === "graph" ? 0.9 : 0.32);
-      const sinY = Math.sin(yaw);
-      const cosY = Math.cos(yaw);
-      const scene = SCENES[shape](t);
+    const drawGraph = (t: number, sinY: number, cosY: number) => {
+      const points = GRAPH_NODES.map((node) => project(rotate(node, sinY, cosY, sinX, cosX)));
+      const brightness: number[] = points.map((_, index) => index === 0 ? 1 : 0.35);
+      rctx.lineCap = "round";
+      rctx.lineWidth = 1.7;
+      rctx.strokeStyle = "#bbb";
+      for (const [index, links] of LINK_WAVES.entries()) {
+        const progress = Math.min(1, t / WAVE_SECONDS - index);
+        if (progress <= 0) break;
+        const amount = progress * progress * (3 - 2 * progress);
+        for (const [from, to] of links) {
+          const [x, y] = points[from]!;
+          const [endX, endY] = points[to]!;
+          rctx.beginPath();
+          rctx.moveTo(x, y);
+          rctx.lineTo(x + (endX - x) * amount, y + (endY - y) * amount);
+          rctx.stroke();
+          brightness[to] = Math.max(brightness[to]!, amount ** 3);
+        }
+      }
+      points.forEach(([x, y], index) => {
+        const level = Math.round(255 * brightness[index]!);
+        rctx.fillStyle = `rgb(${level},${level},${level})`;
+        rctx.beginPath();
+        rctx.arc(x, y, 2.8, 0, Math.PI * 2);
+        rctx.fill();
+      });
+    };
 
-      rctx.fillStyle = "#000";
-      rctx.fillRect(0, 0, GRID, GRID);
-      const faces = scene.faces
+    const drawBoxes = (boxes: Face[], sinY: number, cosY: number) => {
+      const faces = boxes
         .map((face) => face.map((v) => rotate(v, sinY, cosY, sinX, cosX)))
         .map((pts) => {
           const a = pts[0]!;
@@ -136,7 +150,7 @@ export function DitherFigure({ shape, className }: { shape: DitherShape; classNa
         .sort((a, b) => a.depth - b.depth);
       for (const face of faces) {
         const lit = Math.max(0, face.n[0] * LIGHT[0] + face.n[1] * LIGHT[1] + face.n[2] * LIGHT[2]);
-        const level = Math.round((0.1 + 0.9 * lit * lit) * 255);
+        const level = Math.round((0.18 + 0.82 * lit * lit) * 255);
         rctx.fillStyle = `rgb(${level},${level},${level})`;
         rctx.beginPath();
         face.pts.forEach((p, i) => {
@@ -147,27 +161,18 @@ export function DitherFigure({ shape, className }: { shape: DitherShape; classNa
         rctx.closePath();
         rctx.fill();
       }
-      rctx.lineCap = "round";
-      for (const [from, to] of scene.edges) {
-        const a = rotate(from, sinY, cosY, sinX, cosX);
-        const b = rotate(to, sinY, cosY, sinX, cosX);
-        const level = Math.round((0.42 + 0.3 * Math.max(0, Math.min(1, (a[2] + b[2]) / 2 + 0.5))) * 255);
-        rctx.strokeStyle = `rgb(${level},${level},${level})`;
-        rctx.lineWidth = 1.7;
-        rctx.beginPath();
-        rctx.moveTo(...project(a));
-        rctx.lineTo(...project(b));
-        rctx.stroke();
+    };
+
+    const draw = (t: number) => {
+      rctx.fillStyle = "#000";
+      rctx.fillRect(0, 0, GRID, GRID);
+      if (shape === "graph") {
+        const yaw = Math.PI / 4 - 0.25 * (1 - t / GRAPH_SECONDS) ** 3;
+        drawGraph(t, Math.sin(yaw), Math.cos(yaw));
+      } else {
+        const yaw = Math.PI / 4 + Math.sin(t * 0.35) * 0.32;
+        drawBoxes(shape === "stack" ? stack(t) : block(t), Math.sin(yaw), Math.cos(yaw));
       }
-      scene.nodes.forEach((node, i) => {
-        const p = rotate(node, sinY, cosY, sinX, cosX);
-        const pulse = 0.8 + 0.2 * Math.sin(t * 1.6 + i * 1.3);
-        const level = Math.round(Math.min(1, 0.75 + 0.25 * (p[2] + 0.5)) * pulse * 255);
-        rctx.fillStyle = `rgb(${level},${level},${level})`;
-        rctx.beginPath();
-        rctx.arc(...project(p), 2.6, 0, Math.PI * 2);
-        rctx.fill();
-      });
 
       const data = rctx.getImageData(0, 0, GRID, GRID).data;
       const step = size / GRID;
@@ -184,7 +189,7 @@ export function DitherFigure({ shape, className }: { shape: DitherShape; classNa
           const value = Math.min(1, base * twinkle + band);
           const on = value > BAYER[(r % 4) * 4 + (c % 4)]! * 0.92;
           ctx.globalAlpha = on ? 0.3 + 0.7 * value * value : 0.1 + value * 0.25;
-          const radius = step * (on ? 0.17 + 0.23 * value : 0.13);
+          const radius = on ? Math.max(.74, step * (.17 + .23 * value)) : step * .13;
           const x = (c + (r % 2 ? 0.5 : 0) + 0.25) * step;
           const y = (r + 0.5) * step * 0.866;
           ctx.beginPath();
@@ -195,43 +200,48 @@ export function DitherFigure({ shape, className }: { shape: DitherShape; classNa
       ctx.globalAlpha = 1;
     };
 
+    const duration = shape === "graph" ? GRAPH_SECONDS : Infinity;
     let frame = 0;
     let visible = false;
+    let elapsed = 0;
     let last = 0;
     const loop = (now: number) => {
-      frame = 0;
-      if (!visible || still.matches) return;
       if (now - last >= 33) {
+        elapsed = Math.min(duration, elapsed + (now - last) / 1000);
         last = now;
-        draw(now / 1000);
+        draw(elapsed);
       }
-      frame = requestAnimationFrame(loop);
+      if (elapsed < duration) frame = requestAnimationFrame(loop);
     };
-    const start = () => {
-      if (!frame && visible && !still.matches) frame = requestAnimationFrame(loop);
+    const sync = () => {
+      cancelAnimationFrame(frame);
+      if (still.matches) elapsed = shape === "graph" ? GRAPH_SECONDS : 2;
+      if (!visible || document.hidden) return;
+      draw(elapsed);
+      if (!still.matches && elapsed < duration) {
+        last = performance.now();
+        frame = requestAnimationFrame(loop);
+      }
     };
-    const io = new IntersectionObserver(([entry]) => {
-      visible = entry?.isIntersecting ?? false;
-      start();
-    });
+    const io = new IntersectionObserver((entries) => {
+      visible = entries.at(-1)!.intersectionRatio >= 0.25;
+      sync();
+    }, { threshold: 0.25 });
     const ro = new ResizeObserver(() => {
       resize();
-      draw(performance.now() / 1000);
+      sync();
     });
-    const onMotion = () => {
-      draw(performance.now() / 1000);
-      start();
-    };
     resize();
-    draw(still.matches ? 2 : performance.now() / 1000);
     io.observe(canvas);
     ro.observe(canvas);
-    still.addEventListener("change", onMotion);
+    still.addEventListener("change", sync);
+    document.addEventListener("visibilitychange", sync);
     return () => {
       io.disconnect();
       ro.disconnect();
-      still.removeEventListener("change", onMotion);
-      if (frame) cancelAnimationFrame(frame);
+      still.removeEventListener("change", sync);
+      document.removeEventListener("visibilitychange", sync);
+      cancelAnimationFrame(frame);
     };
   }, [shape]);
 

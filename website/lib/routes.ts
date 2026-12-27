@@ -42,6 +42,7 @@ const NON_PAGE_ROUTES = [
   "/comparison-runs.json",
   "/retrieval-0.9.37.json",
   "/locomo-overlap-2026-12-12.json",
+  "/google014dc95dc5ad9865.html",
   "/index.md",
   "/llms.txt",
   "/llms-full.txt",

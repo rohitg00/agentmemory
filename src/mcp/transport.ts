@@ -12,6 +12,11 @@ export interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
+export interface JsonRpcNotification {
+  jsonrpc: "2.0";
+  method: string;
+}
+
 export type RequestHandler = (
   method: string,
   params: Record<string, unknown>,
@@ -34,7 +39,7 @@ export function isClientDisconnectError(err: unknown): boolean {
 }
 
 export class JsonRpcError extends Error {
-  constructor(public readonly code: number, message: string) {
+  constructor(public readonly code: number, message: string, public readonly data?: unknown) {
     super(message);
     this.name = "JsonRpcError";
   }
@@ -151,6 +156,7 @@ export async function processLine(
       error: {
         code: err instanceof JsonRpcError ? err.code : -32603,
         message: err instanceof Error ? err.message : String(err),
+        ...(err instanceof JsonRpcError && err.data !== undefined && { data: err.data }),
       },
     });
   }
@@ -175,7 +181,7 @@ function parseContentLength(header: string): number | null {
 }
 
 export function formatResponse(
-  response: JsonRpcResponse,
+  response: JsonRpcResponse | JsonRpcNotification,
   framed: boolean,
 ): string | Buffer[] {
   const body = JSON.stringify(response);
@@ -250,6 +256,7 @@ export function createStdioTransport(
 ): {
   start: () => void;
   stop: () => void;
+  notify: (method: string) => void;
 } {
   const stdout = options.stdout ?? process.stdout;
   const stderr = options.stderr ?? process.stderr;
@@ -259,7 +266,7 @@ export function createStdioTransport(
   let active = false;
   let disconnected = false;
 
-  const writeResponse = (response: JsonRpcResponse) => {
+  const writeResponse = (response: JsonRpcResponse | JsonRpcNotification) => {
     if (disconnected) return;
     const formatted = formatResponse(response, parser?.isFramed() ?? false);
     if (typeof formatted === "string") {
@@ -315,6 +322,9 @@ export function createStdioTransport(
         }
       }
       parser = null;
+    },
+    notify(method) {
+      writeResponse({ jsonrpc: "2.0", method });
     },
   };
 }

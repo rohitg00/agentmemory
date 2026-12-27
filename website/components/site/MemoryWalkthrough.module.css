@@ -70,7 +70,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :global(.js) .panel[data-active="true"] {
+  :global(.js) .demo[data-animate="true"] .panel[data-active="true"] {
     animation: enter 190ms var(--ease-out);
   }
 }
@@ -80,7 +80,9 @@
 }
 
 .description {
-  padding-bottom: 110px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .description h3 {
@@ -96,13 +98,12 @@
 }
 
 .field {
-  position: absolute;
-  bottom: 24px;
-  left: var(--inset);
-  height: 84px;
-  width: calc((100% - 2 * var(--inset) - var(--gap)) * .41);
-  color: var(--accent);
-  mask-image: linear-gradient(to right, transparent, black 12%, black 88%, transparent);
+  width: min(100%, 21rem);
+  aspect-ratio: 330 / 144;
+  align-self: center;
+  margin-top: auto;
+  padding-top: 14px;
+  box-sizing: content-box;
 }
 
 .log {
@@ -174,8 +175,7 @@
 
 @media (max-width: 850px) {
   .panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 18px; }
-  .field { display: none; }
-  .description { padding-bottom: 0; }
+  .field { width: min(100%, 18rem); }
   .description h3 { font-size: var(--t-20); }
   .description p { font-size: var(--t-14); }
   .steps button { flex-direction: column; min-height: 64px; gap: 3px; }
@@ -200,5 +200,3 @@
 :global(html:not(.js)) .field {
   display: none;
 }
-
-:global(html:not(.js)) .description { padding-bottom: 0; }

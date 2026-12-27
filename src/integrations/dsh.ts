@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
+import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
+import { endpointSettings } from "../hooks/_endpoint.js";
 import { captureOutputMax, shouldCaptureTool, truncateCaptureOutput } from "../hooks/_capture-filter.js";
 import { resolveProject } from "../hooks/_project.js";
 import { stripPrivateData } from "../functions/privacy.js";
 import { deriveEventId } from "../capture/event-id.js";
-import { appendSpool, drainSpool, parseSentMark, reconcileSent, retainSent, sendOutcome, type SendOutcome } from "../capture/spool.js";
+import { RECOVERY_WARNING, retainLiveCapture } from "../capture/client.js";
+import { appendSpool, drainSpool, endpointSpoolDir, parseSentMark, reconcileSent, sendOutcome, type Delivery } from "../capture/spool.js";
 
 interface Session { id: string; header?: { cwd?: string } }
 interface Event { type: string; seq: number; time?: number; data: Record<string, unknown> }
@@ -22,6 +24,7 @@ interface Context {
   logger: { warn(message: string): void };
 }
 interface State {
+  id: string;
   cwd: string;
   project: string;
   tail: Promise<void>;
@@ -56,31 +59,63 @@ function safe(value: unknown, limit = 8000): string {
 
 export const name = "agentmemory";
 
+function sameEndpoint(a: string, b: string): boolean {
+  try {
+    return new URL(a).href.replace(/\/+$/, "") === new URL(b).href.replace(/\/+$/, "");
+  } catch {
+    return false;
+  }
+}
+
 export function apply(ctx: Context, config: { url?: string; secret?: string } = {}): void {
-  const url = (config.url || process.env.AGENTMEMORY_URL || "http://localhost:3111").replace(/\/$/, "");
+  function endpoint() {
+    const host = process.env.AGENTMEMORY_URL;
+    const changed = config.url && host && !sameEndpoint(config.url, host);
+    const settings = endpointSettings({
+      AGENTMEMORY_URL: config.url || host,
+      AGENTMEMORY_SECRET: config.secret || (changed ? undefined : process.env.AGENTMEMORY_SECRET),
+      AGENTMEMORY_CREDENTIAL_MODE: process.env.AGENTMEMORY_CREDENTIAL_MODE,
+      AGENTMEMORY_DATA_DIR: process.env.AGENTMEMORY_DATA_DIR,
+      AGENTMEMORY_ENV_FILE: process.env.AGENTMEMORY_ENV_FILE,
+    });
+    const url = settings.url.replace(/\/+$/, "");
+    if (!secretTransportAllowed(url) || /[?#\s]/.test(url) || (settings.fromFile && !isLoopbackUrl(url))) return;
+    return { url, resolveSecret: settings.resolveSecret };
+  }
+  // Keep the session and its capture spool bound to the original daemon.
+  const url = endpoint()?.url;
+  const dir = url && endpointSpoolDir(url);
   const states = new Map<string, State>();
+  const conflicts = new Set<string>();
   const disposed = new WeakSet<Session>();
   const shutdown = new AbortController();
   let closing = false;
   let warned = false;
+  let warnedRecovery = false;
+  let warnedFull = false;
   let draining: Promise<unknown> = Promise.resolve();
   const warn = () => {
-    if (!warned) ctx.logger.warn("AgentMemory is unavailable or rejected the request. Check the daemon URL and credentials.");
+    if (!warned) ctx.logger.warn("AgentMemory is unavailable or rejected the request. Check the daemon URL and credentials. Set remote HTTPS URLs explicitly and restart Harness after changing the URL.");
     warned = true;
   };
 
-  async function post(path: string, body: Record<string, unknown>, signal?: AbortSignal) {
+  async function request(path: string, body?: Record<string, unknown>, signal?: AbortSignal) {
     const finalizing = path === "/session/end";
     if (shutdown.signal.aborted && !finalizing) return { status: 0, body: {} as Record<string, unknown> };
     try {
-      if (!secretTransportAllowed(url)) throw new Error("Invalid daemon URL");
-      const secret = config.secret || resolveClientSecret(url);
+      const current = endpoint();
+      if (!current || current.url !== url) throw new Error("Invalid or changed daemon URL");
+      const secret = current.resolveSecret();
       const response = await fetch(`${url}/agentmemory${path}`, {
-        method: "POST", redirect: "error",
+        method: body ? "POST" : "GET", redirect: "error",
         headers: { "Content-Type": "application/json", ...(secret ? { Authorization: `Bearer ${secret}` } : {}) },
         body: JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(1500), ...(finalizing ? [] : [shutdown.signal]), ...(signal ? [signal] : [])]),
       });
-      if (!response.ok) warn();
+      if ((path === "/session/start" || finalizing) && response.status === 409 && typeof body?.sessionId === "string") {
+        conflicts.add(body.sessionId);
+        states.get(body.sessionId)?.calls.clear();
+        ctx.logger.warn("AgentMemory paused capture because this session ID is already in use. Start a new session to resume capture.");
+      } else if (!response.ok) warn();
       else warned = false;
       return { status: response.status, body: record(await response.json().catch(() => ({}))) };
     } catch {
@@ -89,21 +124,25 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     }
   }
 
-  async function deliver(body: Record<string, unknown>): Promise<SendOutcome> {
-    const result = await post("/observe", body);
+  async function deliver(body: Record<string, unknown>): Promise<Delivery> {
+    const result = await request("/observe", body);
     const outcome = sendOutcome(result.status, result.body);
-    if (outcome === "delivered" || outcome === "duplicate") {
-      const mark = parseSentMark(result.body);
-      if (mark && typeof body.eventId === "string") {
-        reconcileSent(url, mark.bootId);
-        retainSent(url, body.eventId, body, mark);
-      }
-    }
-    return outcome;
+    const mark = outcome === "delivered" || outcome === "duplicate" ? parseSentMark(result.body) : null;
+    if (url && mark) reconcileSent(url, mark.bootId, { dir });
+    return { outcome, mark };
   }
 
   function enqueue(state: State, task: () => Promise<unknown>) {
-    state.tail = state.tail.then(task).then(() => {}, warn);
+    // A conflict can arrive after observations and session end have already queued.
+    state.tail = state.tail.then(() => conflicts.has(state.id) ? undefined : task()).then(() => {}, warn);
+  }
+
+  async function loadContext(path: "/session/start" | "/context", sessionId: string, state: State, signal?: AbortSignal) {
+    const result = await request(path, {
+      sessionId, project: state.project, agentId: "dsh", contextScope: "default",
+      ...(path === "/session/start" ? { cwd: state.cwd } : {}),
+    }, signal);
+    return result.status === 200 ? safe(result.body.context) : "";
   }
 
   function sessionState(session: Session): State | undefined {
@@ -111,12 +150,11 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     let state = states.get(session.id);
     if (!state) {
       const cwd = session.header?.cwd || process.cwd();
-      state = { cwd, project: resolveProject(cwd), tail: Promise.resolve(), ready: Promise.resolve(), context: "", nextContextAttempt: 0, injected: false, closing: false, sequence: -1, calls: new Map() };
+      state = { id: session.id, cwd, project: resolveProject(cwd), tail: Promise.resolve(), ready: Promise.resolve(), context: "", nextContextAttempt: 0, injected: false, closing: false, sequence: -1, calls: new Map() };
       states.set(session.id, state);
       const current = state;
       enqueue(current, async () => {
-        const result = await post("/session/start", { sessionId: session.id, cwd, project: current.project, agentId: "dsh" });
-        current.context = safe(result.body.context);
+        current.context = await loadContext("/session/start", current.id, current);
       });
       current.ready = current.tail;
     }
@@ -125,24 +163,36 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
 
   function observe(session: Session, state: State, event: Event, hookType: string, data: Record<string, unknown>) {
     const eventId = deriveEventId(hookType, session.id, { request_id: `dsh:${event.seq}` }, data);
-    const body = { eventId, hookType, sessionId: session.id, project: state.project, cwd: state.cwd,
+    const body = { eventId, hookType, sessionId: session.id, project: state.project, agentId: "dsh", cwd: state.cwd,
       timestamp: new Date(event.time ?? Date.now()).toISOString(), data };
     enqueue(state, async () => {
-      if (await deliver(body) === "retry") appendSpool(url, eventId, body, "unreachable");
+      const { outcome, mark } = await deliver(body);
+      if (url && mark) {
+        const retained = await retainLiveCapture(url, eventId, body, mark, dir);
+        if (!retained && !warnedRecovery) ctx.logger.warn(RECOVERY_WARNING);
+        warnedRecovery = !retained;
+      }
+      if (url && outcome === "retry") {
+        const { dropped } = appendSpool(url, eventId, body, "unreachable", { dir });
+        if (dropped === "full" && !warnedFull) {
+          ctx.logger.warn("AgentMemory dropped an offline capture because the spool is full. Reconnect the daemon or increase AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.");
+        }
+        warnedFull = dropped === "full";
+      }
     });
   }
 
   function finish(id: string, state: State) {
     if (state.closing) return state.tail;
     state.closing = true;
-    enqueue(state, () => post("/session/end", { sessionId: id }));
+    enqueue(state, () => request("/session/end", { sessionId: id, project: state.project, agentId: "dsh" }));
     return state.tail.finally(() => states.delete(id));
   }
 
   ctx.on("session/created", sessionState);
   ctx.on("session/event", (session, event) => {
     const state = sessionState(session);
-    if (!state || state.closing || event.seq <= state.sequence) return;
+    if (!state || state.closing || conflicts.has(state.id) || event.seq <= state.sequence) return;
     state.sequence = event.seq;
     const data = event.data;
     if (event.type === "user/message") {
@@ -183,8 +233,7 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
     if (signal.aborted || state.closing || closing) return decision;
     if (!state.context) {
       if (Date.now() < state.nextContextAttempt) return decision;
-      const result = await post("/context", { sessionId: agent.session.id, project: state.project }, signal);
-      state.context = safe(result.body.context);
+      state.context = await loadContext("/context", agent.session.id, state, signal);
       if (!state.context) state.nextContextAttempt = Date.now() + 10_000;
     }
     if (signal.aborted || state.closing || closing || state.injected || !state.context) return decision;
@@ -201,7 +250,20 @@ export function apply(ctx: Context, config: { url?: string; secret?: string } = 
   });
 
   const drain = () => {
-    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), { maxRecords: 100, deadlineMs: 2000 }).catch(warn);
+    if (!url || endpoint()?.url !== url) return;
+    draining = drainSpool(url, item => deliver({ ...item.body, eventId: item.eventId }), {
+      dir, maxRecords: 100, deadlineMs: 2000,
+      eligible: async item => {
+        const id = item.body.sessionId;
+        if (typeof id !== "string") return true;
+        await states.get(id)?.ready;
+        return !conflicts.has(id);
+      },
+      readCaptureStatus: async () => {
+        const result = await request("/capture?limit=1");
+        if (result.status === 200 && endpoint()?.url === url) return result.body;
+      },
+    }).catch(warn);
   };
   const timer = setInterval(drain, 10_000);
   timer.unref();

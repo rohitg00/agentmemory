@@ -3,20 +3,18 @@ name: Website
 on:
   push:
     branches: [main]
-    paths:
-      - "website/**"
-      - "src/triggers/**"
-      - "src/mcp/**"
-      - "scripts/openapi.ts"
+    paths: &inputs
       - ".github/workflows/website.yml"
+      - "website/**"
+      - "package.json"
+      - "scripts/docs-sync.state.json"
+      - "CHANGELOG.md"
+      - "docs/benchmarks/receipts/**/manifest.json"
+      - "docs/benchmarks/receipts/**/summary.json"
+      - "plugin/skills/agentmemory-agents/REFERENCE.md"
   pull_request:
     branches: [main]
-    paths:
-      - "website/**"
-      - "src/triggers/**"
-      - "src/mcp/**"
-      - "scripts/openapi.ts"
-      - ".github/workflows/website.yml"
+    paths: *inputs
   workflow_dispatch:
 
 concurrency:

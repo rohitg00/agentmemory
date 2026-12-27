@@ -25,7 +25,7 @@ const MCP_BLOCK = `- insert:
         command: ${AGENTMEMORY_MCP_BLOCK.command}
         args: [${AGENTMEMORY_MCP_BLOCK.args.map((arg) => `'${arg}'`).join(", ")}]
         env:
-          AGENTMEMORY_URL: !!js process.env.AGENTMEMORY_URL || 'http://localhost:3111'
+          AGENTMEMORY_URL: !!js process.env.AGENTMEMORY_URL || ''
           AGENTMEMORY_SECRET: !!js process.env.AGENTMEMORY_SECRET || ''
 `;
 

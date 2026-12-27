@@ -1,5 +1,5 @@
 import type { MemoryProvider } from "../types.js";
-import { withFallbackPending } from "./_fetch.js";
+import { llmCallerDeadline, withFallbackPending } from "./_fetch.js";
 
 type ImageProvider = MemoryProvider &
   Required<Pick<MemoryProvider, "describeImage">>;
@@ -37,6 +37,8 @@ export class FallbackChainProvider implements MemoryProvider {
   ): Promise<string> {
     let lastError: Error | null = null;
     for (const [index, provider] of providers.entries()) {
+      // The caller has stopped waiting, so another provider's answer would be thrown away.
+      if (lastError && Date.now() >= (llmCallerDeadline() ?? Infinity)) break;
       try {
         return await withFallbackPending(index < providers.length - 1, () => fn(provider));
       } catch (err) {

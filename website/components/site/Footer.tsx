@@ -3,6 +3,7 @@ import { AGENTS, agentPath, DOCS_URL, NPM_URL, REPO_URL, SITE_URL } from "@/lib/
 import { publishedVersion } from "@/lib/meta";
 import { OFFICIAL_CHANNELS } from "@/lib/trust-pages";
 import { Logo } from "./Logo";
+import { FooterLandscape } from "./FooterLandscape";
 import { ChatGptLogo, ClaudeLogo, GeminiLogo, PerplexityLogo } from "./AiLogos";
 import { CopyAndOpenLink } from "./client";
 import s from "./Footer.module.css";
@@ -118,26 +119,6 @@ export async function Footer() {
             <span>agentmemory</span>
           </Link>
           <p>Persistent memory across agents, stored on your machine by default.</p>
-          <svg viewBox="0 0 160 72" fill="none" aria-hidden="true">
-            <defs>
-              <pattern id="camp-dots" width="3" height="3" patternUnits="userSpaceOnUse">
-                <path d="M0 0h1v1H0zm1.5 1.5h1v1h-1z" fill="currentColor" />
-              </pattern>
-              <path id="pine" d="M0 0v-8l-7 1 5-8-4 1 5-8h-3l5-13 5 13H3l5 8-4-1 5 8-7-1v8Z" />
-            </defs>
-            <circle cx="115" cy="31" r="22" fill="var(--accent)" />
-            <path d="M1 62l41-38 24 18 23-11 23 21 37-16 10 26Z" fill="var(--surface)" />
-            <path d="M1 62l41-38 24 18 23-11 23 21 37-16 10 26Z" fill="url(#camp-dots)" />
-            <g fill="currentColor">
-              <use href="#pine" x="147" y="62" /><use href="#pine" x="129" y="62" />
-              <use href="#pine" transform="translate(14 62) scale(1.25)" />
-              <use href="#pine" transform="translate(28 62) scale(.65)" />
-              <path d="M0 61h160v2H0zm51 1V50l13-14h22l14 14v12Z" />
-            </g>
-            <path d="M59 51h8v11h-8zm16 1h5v5h-5zm9 0h5v5h-5z" fill="var(--accent)" />
-            <path d="M46 52l18-19 15 16h25L87 33H64" stroke="var(--surface)" strokeWidth="1.6" fill="currentColor" />
-            <path d="M77 29q-7-4 0-9t0-9M82 29q-4-3 2-7t0-9" stroke="currentColor" strokeDasharray="2 2" />
-          </svg>
         </div>
         {COLUMNS.map((c) => (
           <nav key={c.head} className={s.col} aria-label={c.head}>
@@ -161,6 +142,7 @@ export async function Footer() {
         <span>Apache-2.0</span>
         <a href="#page-start">Back to top <span aria-hidden="true">↑</span></a>
       </div>
+      <FooterLandscape />
     </footer>
   );
 }

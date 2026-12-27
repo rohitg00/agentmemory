@@ -29,10 +29,10 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-function post(body: unknown) {
+function post(body: unknown, headers: Record<string, string> = {}) {
   return invoke({
     method: "POST",
-    headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+    headers: { authorization: "Bearer " + token, "content-type": "application/json", ...headers },
     body,
   });
 }
@@ -40,6 +40,26 @@ function post(body: unknown) {
 function tool(id: number, name: string) {
   return { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: { project: "demo" } } };
 }
+
+it("keeps personal skills off the workspace connection", async () => {
+  const rpc = (method: string, params = {}) => post({ jsonrpc: "2.0", id: 1, method, params });
+  const init = await rpc("initialize", { protocolVersion: "2025-11-25" });
+  const version = "2026-07-28";
+  const discovery = await post({
+    jsonrpc: "2.0", id: 2, method: "server/discover",
+    params: { _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientCapabilities": {} } },
+  }, { "mcp-protocol-version": version, "mcp-method": "server/discover" });
+  for (const response of [init, discovery]) {
+    expect(response.body).toHaveProperty("result.capabilities");
+    expect(response.body).not.toHaveProperty(["result", "capabilities", "extensions", "io.modelcontextprotocol/skills"]);
+  }
+  const params = { uri: "skill://agentmemory/recall/SKILL.md" };
+  for (const method of ["skills/list", "skills/get"]) {
+    expect((await rpc(method, params)).body).toMatchObject({ error: { code: -32601 } });
+  }
+  expect((await rpc("resources/read", params)).body).toMatchObject({ error: { code: -32002 } });
+  expect(trigger).not.toHaveBeenCalled();
+});
 
 it.each([1, 2])("bounds the final MCP frame for %i escaped workspace export(s)", async (count) => {
   // Each quote takes two bytes in the export and four in the serialized MCP response.

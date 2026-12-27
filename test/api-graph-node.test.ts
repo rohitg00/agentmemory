@@ -45,6 +45,18 @@ const node = (id: string, name: string, type: string, extra: Record<string, unkn
 });
 
 describe("GET /agentmemory/graph/node", () => {
+  it("keeps a node with only a self-link unlinked when opening its details", async () => {
+    const call = await setup({
+      [KV.graphNodes]: { a: node("a", "A", "concept") },
+      [KV.graphEdges]: {
+        loop: { id: "loop", type: "uses", sourceNodeId: "a", targetNodeId: "a", weight: 1, sourceObservationIds: [], createdAt: "t" },
+      },
+    });
+    const result = await call({ id: "a" });
+    expect(result.status_code).toBe(200);
+    expect(result.body).toMatchObject({ degree: 0, relations: [], relationsTotal: 0, relationsTotalExact: true });
+  });
+
   it("resolves durable observation provenance with a cold search index", async () => {
     const call = await setup({
       [KV.graphNodes]: { cold: node("cold", "Cold source", "concept", { sourceObservationIds: ["obs_cold"] }) },

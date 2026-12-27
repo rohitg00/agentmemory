@@ -1,4 +1,5 @@
-import { drainSpool, parseSentMark, retainSentOutcome, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
+import { existsSync } from "node:fs";
+import { drainSpool, endpointSpoolDir, parseSentMark, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
 import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { CURL_AUTH_HEADER } from "../functions/status.js";
 
@@ -59,9 +60,16 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     return 1;
   }
 
-  const drainDir = (target?: string): Promise<DrainResult> =>
+  let status: { requestedAt: number; response: Promise<unknown> } | undefined;
+  const readStatus = () => {
+    status = { requestedAt: Date.now(), response: serverCapture(options.base, options.secret) };
+    return status.response;
+  };
+  const currentStatus = () => status?.response ?? readStatus();
+
+  const drainDir = (target?: string, scoped = false): Promise<DrainResult> =>
     drainSpool(spoolUrl, async (record: SpoolRecord) => {
-      if (from >= 0 && Buffer.byteLength(JSON.stringify(record)) + 1 > policy.maxRecordBytes) return "deferred";
+      status = undefined;
       const res = await fetch(`${options.base}/agentmemory/observe`, {
         redirect: "error",
         method: "POST",
@@ -76,14 +84,17 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
         try {
           mark = parseSentMark(JSON.parse(text));
         } catch {}
-        if (mark) {
-          const saved = retainSentOutcome(options.base, record.eventId, record.body, mark, { dir, policy });
-          if (from >= 0 && saved !== "retained") return "deferred";
-          if (saved === "failed") return "retry";
-        }
+        if (mark) return { outcome, mark };
       }
       return outcome;
-    }, { dir: target, policy, replayRetained: from >= 0 });
+    }, {
+      dir: target, policy, replayRetained: from >= 0,
+      recovery: { url: options.base, dir: scoped ? target : dir },
+      // A shared port can identify several daemons. Only confirm copies from this boot.
+      ...(scoped || from >= 0
+        ? { readCaptureStatus: readStatus }
+        : { readCaptureStatus: currentStatus, releaseOnlyThrough: status?.requestedAt ?? Date.now() }),
+    });
 
   const earlier: Array<{ drain?: DrainResult; spool: SpoolSummary }> = [];
   if (drain) output["drain"] = await drainDir(dir);
@@ -91,9 +102,19 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     const drained = drain ? await drainDir(target) : undefined;
     earlier.push({ drain: drained, spool: spoolSummary(spoolUrl, { dir: target }) });
   }
+  const scoped: typeof earlier = [];
+  if (from < 0 && secretTransportAllowed(spoolUrl)) {
+    for (const root of [dir, ...earlierDirs]) {
+      const target = endpointSpoolDir(spoolUrl, root);
+      if (!existsSync(target)) continue;
+      const drained = drain ? await drainDir(target, true) : undefined;
+      scoped.push({ drain: drained, spool: spoolSummary(spoolUrl, { dir: target }) });
+    }
+  }
+  if (scoped.length) output["endpointSpools"] = scoped;
   output["spool"] = spoolSummary(spoolUrl, { dir });
   if (earlier.length > 0) output["earlierSpools"] = earlier;
-  output["server"] = await serverCapture(options.base, options.secret);
+  output["server"] = await currentStatus();
 
   if (json) {
     log(JSON.stringify(output, null, 2));
@@ -115,8 +136,9 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   if (spool.stats.lastDrainAt) log(`  last drain: ${spool.stats.lastDrainAt}`);
   if (spool.unreadable) log(`  unreadable spool files kept for retry: ${spool.unreadable}`);
   if (spool.stats.lastDropAt) log(`  last drop: ${spool.stats.lastDropAt} (${spool.stats.lastDropReason ?? "unknown"})`);
-  for (const item of earlier) {
-    log(`Earlier spool folder: ${item.spool.records} waiting, ${item.spool.bytes} bytes`);
+  for (const item of [...earlier, ...scoped]) {
+    const label = scoped.includes(item) ? "Endpoint spool folder" : "Earlier spool folder";
+    log(`${label}: ${item.spool.records} waiting, ${item.spool.bytes} bytes`);
     log(`  file: ${item.spool.path}`);
     if (item.spool.retained) log(`  retained for recovery: ${item.spool.retained}`);
     if (item.drain) log(`  ${drainLine(item.drain)}`);

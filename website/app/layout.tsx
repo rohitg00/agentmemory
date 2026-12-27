@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import { GOOGLE_SITE_VERIFICATION, GOOGLE_TAG } from "@/lib/analytics";
 import { SITE_ICON, SITE_URL } from "@/lib/site";
 import { SITE_DESCRIPTION as description, SITE_TITLE, homeOpenGraph } from "@/lib/seo";
 
@@ -34,6 +35,7 @@ export const metadata: Metadata = {
     title: SITE_TITLE,
     description,
   },
+  verification: GOOGLE_SITE_VERIFICATION ? { google: GOOGLE_SITE_VERIFICATION } : undefined,
 };
 
 export const viewport: Viewport = {
@@ -52,6 +54,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en" className={`${sans.variable} ${mono.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        {GOOGLE_TAG ? (
+          <>
+            <script async src={GOOGLE_TAG.src} />
+            <script dangerouslySetInnerHTML={{ __html: GOOGLE_TAG.init }} />
+          </>
+        ) : null}
         <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
         <link rel="api-catalog" href="/.well-known/api-catalog" />
       </head>

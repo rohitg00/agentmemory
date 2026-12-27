@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { contextInjectionEnabled, hookAuthHeaders, hookSetting, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { readHookInput } from "./_input.js";
+import { contextInjectionEnabled, hookAuthHeaders, hookSetting, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
 
 function isSdkChildContext(payload: unknown): boolean {
@@ -42,19 +43,9 @@ async function main() {
   if (!contextInjectionEnabled()) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data)) return;
   if (typeof data.cursor_version === "string") return;
 
@@ -134,6 +125,7 @@ async function main() {
       signal: AbortSignal.timeout(enrichTimeoutMs()),
     });
 
+    reportRejectedLogin(res.status);
     if (res.ok) {
       const result = (await res.json()) as { context?: string };
       if (result.context) {

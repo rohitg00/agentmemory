@@ -27,6 +27,7 @@ export default function Page() {
           title="Take a fix from one agent to the next"
           lede="Claude Code fixed a login bug yesterday. Today, ask Grok Build or Codex what happened. Try the same handoff with a project rule or a past decision."
         >
+          <a href="#search">Try search <span aria-hidden="true">↓</span></a>
           <a href="#wild">User feedback <span aria-hidden="true">↓</span></a>
           <a href="/agents">Connect your agent <span aria-hidden="true">→</span></a>
         </GuideHeader>

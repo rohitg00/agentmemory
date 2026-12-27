@@ -1,6 +1,5 @@
-import { hookSetting, resolveSettingSecret } from "../hooks/_endpoint.js";
-import { InsecureSecretTransportError, readEnvFileValue } from "../secret-store.js";
-const DEFAULT_URL = "http://localhost:3111";
+import { endpointSettings, hookSetting } from "../hooks/_endpoint.js";
+import { InsecureSecretTransportError, isLoopbackUrl, readEnvFileValue } from "../secret-store.js";
 const DEFAULT_HEALTH_PROBE_TIMEOUT_MS = 2_000;
 const DEFAULT_CALL_TIMEOUT_MS = 190_000;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -45,6 +44,7 @@ export class ProxyCallError extends Error {
 
 export interface LocalHandle {
   mode: "local";
+  baseUrl: string;
 }
 
 export type Handle = ProxyHandle | LocalHandle;
@@ -65,22 +65,26 @@ export function resolveEnvOrEmpty(name: string): string {
   return hookSetting(name) ?? "";
 }
 
-function baseUrl(): string {
-  const value = resolveEnvOrEmpty("AGENTMEMORY_URL") || DEFAULT_URL;
+export class McpEndpointError extends Error {}
+
+export function resolveMcpEndpoint() {
+  const { url: value, fromFile, resolveSecret } = endpointSettings();
   try {
     const parsed = new URL(value);
     if (!["http:", "https:"].includes(parsed.protocol) || !parsed.hostname ||
         parsed.username || parsed.password || /[?#\s]/.test(value)) {
       throw new Error();
     }
-    return value.replace(/\/+$/, "");
   } catch {
-    throw new Error("AGENTMEMORY_URL must be an HTTP(S) URL without credentials, query, or fragment");
+    throw new McpEndpointError("AGENTMEMORY_URL must be an HTTP(S) URL without credentials, query, or fragment");
   }
+  if (fromFile && !isLoopbackUrl(value)) {
+    throw new McpEndpointError("Set an HTTPS AGENTMEMORY_URL explicitly in the MCP host to use a remote daemon. Only loopback URLs are discovered from the env file.");
+  }
+  return { url: value.replace(/\/+$/, ""), resolveSecret };
 }
 
-function authHeader(url: string): Record<string, string> {
-  const secret = resolveSettingSecret(url);
+function authHeader(secret: string): Record<string, string> {
   return secret ? { authorization: `Bearer ${secret}` } : {};
 }
 
@@ -112,10 +116,10 @@ export function setLivezProbe(fn?: LivezProbe): void {
   livezProbe = fn ?? defaultLivezProbe;
 }
 
-async function probe(url: string): Promise<boolean> {
+async function probe(url: string, secret: string): Promise<boolean> {
   const timeout = probeTimeoutMs();
   try {
-    const res = await livezProbe(url, timeout, authHeader(url));
+    const res = await livezProbe(url, timeout, authHeader(secret));
     if (!res.ok && res.status && res.status >= 400) {
       const hint = res.status === 401 || res.status === 403
         ? "Check AGENTMEMORY_SECRET and access to the server."
@@ -145,7 +149,7 @@ export function invalidateHandle(): void {
 
 export async function resolveHandle(): Promise<Handle> {
   const now = Date.now();
-  const url = baseUrl();
+  const { url, resolveSecret } = resolveMcpEndpoint();
   if (cached && (cachedUrl !== url || (cached.mode === "local" && isProxyRequired()))) invalidateHandle();
   if (cached) {
     if (cached.mode === "local" && now - cachedAt >= LOCAL_MODE_TTL_MS) {
@@ -158,8 +162,8 @@ export async function resolveHandle(): Promise<Handle> {
   const skipProbe = isProxyRequired();
   if (probeInFlight?.url === url && probeInFlight.forceProxy === skipProbe) return probeInFlight.promise;
   const pending = (async () => {
-    const up = skipProbe ? true : await probe(url);
-    if (baseUrl() !== url || isProxyRequired() !== skipProbe) return resolveHandle();
+    const up = skipProbe || await probe(url, resolveSecret());
+    if (resolveMcpEndpoint().url !== url || isProxyRequired() !== skipProbe) return resolveHandle();
     if (skipProbe) {
       process.stderr.write(
         `[@agentmemory/mcp] AGENTMEMORY_FORCE_PROXY set; skipping livez probe and trusting ${url}\n`,
@@ -170,14 +174,15 @@ export async function resolveHandle(): Promise<Handle> {
         mode: "proxy",
         baseUrl: url,
         call: async (path, init) => {
-          if (baseUrl() !== url) {
-            throw new Error("AgentMemory endpoint changed; resolve a new proxy handle before retrying.");
+          const current = resolveMcpEndpoint();
+          if (current.url !== url) {
+            throw new McpEndpointError("AgentMemory endpoint changed; resolve a new proxy handle before retrying.");
           }
           const res = await fetch(`${url}${path}`, {
             ...init,
             headers: {
               "content-type": "application/json",
-              ...authHeader(url),
+              ...authHeader(current.resolveSecret()),
               ...(init?.headers as Record<string, string> | undefined),
             },
             signal: AbortSignal.timeout(callTimeoutMs()),
@@ -225,7 +230,7 @@ export async function resolveHandle(): Promise<Handle> {
       cachedAt = Date.now();
       return handle;
     }
-    const local: LocalHandle = { mode: "local" };
+    const local: LocalHandle = { mode: "local", baseUrl: url };
     cached = local;
     cachedUrl = url;
     cachedAt = Date.now();

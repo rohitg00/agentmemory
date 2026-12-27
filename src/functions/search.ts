@@ -88,6 +88,17 @@ let vectorBackfillReason: string | null = null
 export function getVectorBackfillReason(): string | null {
   return vectorBackfillReason
 }
+let vectorsOffReason: string | null = null
+export function getVectorsOffReason(): string | null {
+  return vectorsOffReason
+}
+// Runs like a server without an embedding provider: search uses keywords and the
+// saved vectors stay untouched. Deletions are journaled for when they return.
+export function turnVectorsOff(reason: string): void {
+  vectorsOffReason = reason
+  setVectorIndex(null)
+  setEmbeddingProvider(null)
+}
 export function setVectorBackfillState(state: VectorBackfillState, reason?: string): void {
   vectorBackfillState = state
   vectorBackfillReason = state === "paused" ? reason ?? null : null
@@ -163,6 +174,7 @@ export async function rankMemoryIds(
 
 export function vectorIndexRemove(id: string): void {
   getSearchIndex().invalidateRevision(id);
+  if (!vectorIndex?.has(id)) indexPersistence?.removeWhileDisabled?.(id);
   vectorIndex?.remove(id);
 }
 
@@ -173,6 +185,7 @@ export function vectorIndexRemove(id: string): void {
 // until then so unit tests that exercise the delete paths in
 // isolation don't need to wire persistence.
 type IndexPersistenceHook = {
+  removeWhileDisabled?: (id: string) => void;
   scheduleSave: () => void;
   save: () => Promise<void>;
   status?: () => IndexPersistenceStatus;
@@ -850,7 +863,7 @@ function scheduleKeywordRetry(kv: StateKV): void {
   keywordRetry.timer.unref?.()
 }
 
-async function listSessionObservations(kv: StateKV, scope: string, pageSize: number): Promise<CompressedObservation[]> {
+async function listSessionObservations(kv: StateKV, scope: ReturnType<typeof KV.observations>, pageSize: number): Promise<CompressedObservation[]> {
   if (typeof kv.iterate !== 'function') return kv.list<CompressedObservation>(scope)
   const out: CompressedObservation[] = []
   for await (const page of kv.iterate<CompressedObservation>(scope, { pageSize })) out.push(...page)

@@ -52,8 +52,12 @@ function runHook(
       resolve({ stdout, stderr, exitCode, tookMs: Date.now() - start });
     });
 
-    child.stdin.write(stdin);
-    child.stdin.end();
+    child.stdin.on("error", (err: NodeJS.ErrnoException) => {
+      // A disabled PreToolUse hook can exit before the parent writes its payload.
+      const earlyExit = scriptName === "pre-tool-use.mjs" && env.AGENTMEMORY_INJECT_CONTEXT !== "true";
+      if (err.code !== "EPIPE" || !earlyExit) reject(err);
+    });
+    child.stdin.end(stdin);
   });
 }
 

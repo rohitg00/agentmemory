@@ -4,9 +4,16 @@ Moving to another agent? Start with a small file of decisions your next agent sh
 
 `agentmemory import <source> <file>` reads one local export. It never signs in to a provider or searches your home directory for conversations. Connecting an agent handles future work separately.
 
-## Try it from source
+## Preview a file
 
-Until the importer ships on npm, build this checkout with Node.js 20 or newer.
+Install the latest CLI with Node.js 20 or newer. File imports are available from 0.9.39.
+
+```sh
+npm install -g @agentmemory/agentmemory@latest
+agentmemory import --help
+```
+
+If your registry still serves an older CLI, build from the root of this repository.
 
 ```sh
 npm install --legacy-peer-deps
@@ -14,7 +21,9 @@ npm run build
 node dist/cli.mjs import --help
 ```
 
-In the examples below, replace `agentmemory` with `node /path/to/agentmemory/dist/cli.mjs`. Use the same build to start the server. The preview works with the server stopped.
+For a source build, replace `agentmemory` in the examples with `node /path/to/agentmemory/dist/cli.mjs`.
+
+The preview works with the server stopped. Before saving, restart any running daemon with the same version as your CLI.
 
 Save this example as `memories.json`.
 

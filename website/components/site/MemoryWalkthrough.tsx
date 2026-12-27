@@ -2,10 +2,19 @@
 
 import { useState } from "react";
 import { loginFix } from "./handoff-example";
-import { TokenField } from "./TokenField";
+import { MemoryScene } from "./MemoryScene";
 import s from "./MemoryWalkthrough.module.css";
 
 const memory = `${loginFix.decision} Refresh runs in ${loginFix.file}. Verify with ${loginFix.test}.`;
+
+const sources = ["obs_02", "obs_03", "obs_04", "obs_05"];
+const searchIndex = [
+  ["login", "obs_01"],
+  ["session", "obs_02"],
+  ["auth", sources.join(" · ")],
+  ["refresh", "obs_04"],
+  ["passed", "obs_05"],
+] as const;
 
 const stages = [
   {
@@ -14,7 +23,6 @@ const stages = [
     body: "A developer fixes a session timeout on Monday. With capture hooks enabled, the agent sends each tool call to the local server on port 3111.",
     time: "Monday · 14:02",
     source: "Agent session",
-    progress: 0.26,
     rows: [
       ["Prompt", "Login fails after about 15 minutes."],
       ["Read", "src/auth/session.ts"],
@@ -29,7 +37,6 @@ const stages = [
     body: "AgentMemory stores the prompt, files and a bounded copy of the tool output. Each observation links back to the session that produced it.",
     time: "Monday · 14:03",
     source: "Local store",
-    progress: 0.39,
     rows: [
       ["obs_01", "Login fails after about 15 minutes."],
       ["obs_02", "Read src/auth/session.ts"],
@@ -44,14 +51,8 @@ const stages = [
     body: "Keyword search can match the exact filename. With embeddings enabled, semantic search can also connect a phrase like “signed out too soon” to a session timeout.",
     time: "Monday · 14:03",
     source: "Search index",
-    progress: 0.57,
-    rows: [
-      ["login", "obs_01"],
-      ["session", "obs_02"],
-      ["auth", "obs_02 · obs_03 · obs_04 · obs_05"],
-      ["refresh", "obs_04"],
-      ["passed", "obs_05"],
-    ],
+    rows: searchIndex,
+    terms: searchIndex.map(([term]) => term),
   },
   {
     label: "Consolidate",
@@ -59,11 +60,11 @@ const stages = [
     body: "With a model provider configured, AgentMemory can summarize related observations into a memory. The original events stay linked so you can check the summary.",
     time: "Monday · 14:08",
     source: "Saved memory",
-    progress: 0.78,
+    terms: sources,
     rows: [
       ["Project", loginFix.project],
       ["Memory", memory],
-      ["Sources", "obs_02 · obs_03 · obs_04 · obs_05"],
+      ["Sources", sources.join(" · ")],
     ],
   },
   {
@@ -72,7 +73,6 @@ const stages = [
     body: "On Tuesday, a new session needs the same code. The agent gets the project memory in context, including the file to open and the command to check its work.",
     time: "Tuesday · 09:41",
     source: "New session",
-    progress: 1,
     rows: [
       ["Prompt", "Add a “remember me” option to login."],
       ["Context", memory],
@@ -80,10 +80,10 @@ const stages = [
       ["Test", loginFix.test],
     ],
   },
-];
+] as const;
 
 export function MemoryWalkthrough() {
-  const [step, setStep] = useState(0);
+  const [{ step, animate }, setStep] = useState({ step: 0, animate: true });
   const next = (step + 1) % stages.length;
 
   return (
@@ -94,10 +94,10 @@ export function MemoryWalkthrough() {
           <h2 id="how-title">From a bug fix to the next session.</h2>
           <p>Follow a login fix through two example sessions. Pick a step to see what gets saved and what the next agent receives.</p>
         </div>
-        <div className={s.demo} data-step={step} data-progress={stages[step].progress}>
+        <div className={s.demo} data-animate={animate}>
           <div className={s.steps} role="group" aria-label="Follow the login fix">
             {stages.map(({ label }, i) => (
-              <button key={label} type="button" aria-pressed={step === i} aria-controls="memory-example" onClick={() => setStep(i)}>
+              <button key={label} type="button" aria-pressed={step === i} aria-controls="memory-example" onClick={event => setStep({ step: i, animate: event.detail > 0 })}>
                 <span className="mono" aria-hidden="true">0{i + 1}</span>{label}
               </button>
             ))}
@@ -109,6 +109,13 @@ export function MemoryWalkthrough() {
                   <div className={s.description}>
                     <h3>{stage.title}</h3>
                     <p>{stage.body}</p>
+                    <div className={s.field}>
+                      {step === i && ("terms" in stage ? (
+                        <MemoryScene scene={stage.label} animate={animate} terms={stage.terms} />
+                      ) : (
+                        <MemoryScene scene={stage.label} animate={animate} />
+                      ))}
+                    </div>
                   </div>
                   <figure className={s.log}>
                     <figcaption>{stage.source}<span className="mono">{stage.time}</span></figcaption>
@@ -124,11 +131,10 @@ export function MemoryWalkthrough() {
                 </div>
               ))}
             </div>
-            <TokenField className={s.field} />
           </div>
           <div className={s.controls}>
             <span>Step {step + 1} of {stages.length}</span>
-            <button type="button" onClick={() => setStep(next)} aria-controls="memory-example">
+            <button type="button" onClick={event => setStep({ step: next, animate: event.detail > 0 })} aria-controls="memory-example">
               {next ? "Next · " + stages[next].label : "Start again"} <span aria-hidden="true">{next ? "→" : "↺"}</span>
             </button>
           </div>
