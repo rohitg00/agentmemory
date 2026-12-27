@@ -487,6 +487,36 @@ describe("Graph delta hygiene (#2092)", () => {
       ]));
     });
 
+    it("does not assign a link to every observation with the same resolved spelling", async () => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      const response = `<entities>
+        <entity type="concept" name="OpEn" source_refs="1,2"/>
+        <entity type="file" name="a.ts" source_refs="1"/>
+        <entity type="concept" name="worker" source_refs="2"/>
+        <entity type="file" name="other.ts" source_refs="3"/>
+        <entity type="function" name="undocumented" source_refs="3"/>
+      </entities><relationships>
+        <relationship type="uses" source="OpEn" target="a.ts" source_refs="1"/>
+        <relationship type="uses" source="worker" target="OpEn" source_refs="2"/>
+        <relationship type="uses" source="OpEn" target="other.ts" source_refs="3"/>
+        <relationship type="uses" source="undocumented" target="OpEn" source_refs="3"/>
+      </relationships>`;
+      registerGraphFunction(sdk as never, kv, { name: "test", compress: vi.fn().mockResolvedValue(response), summarize: vi.fn() });
+      const observations = [
+        { ...baseObs, id: "a", concepts: ["OpEn", "open"], files: ["a.ts"] },
+        { ...baseObs, id: "b", concepts: ["OpEn", "open", "worker"] },
+        { ...baseObs, id: "c", concepts: ["OPEN", "open"], files: ["other.ts"] },
+      ];
+      for (let i = 0; i < 2; i++) await sdk.trigger("mem::graph-extract", { observations });
+      const names = new Map((await kv.list<GraphNode>(KV.graphNodes)).map(node => [node.id, node.name]));
+      const links = (await kv.list<GraphEdge>(KV.graphEdges)).filter(e => e.type === "uses");
+      expect(links.map(e => [names.get(e.sourceNodeId), names.get(e.targetNodeId), e.sourceObservationIds]).sort()).toEqual([
+        ["OpEn", "a.ts", ["a"]], ["worker", "OpEn", ["b"]],
+      ]);
+    });
+
     it("still folds ordinary unambiguous concept mentions across observations", () => {
       const { nodes } = extractGraphHeuristics([
         { ...baseObs, id: "obs_a", concepts: ["Gateway"] },

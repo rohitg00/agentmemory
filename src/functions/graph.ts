@@ -531,20 +531,31 @@ export function extractGraphHeuristics(
 // keep only evidence that identifies both endpoints without guessing.
 function resolveModelConcepts(
   parsed: { nodes: GraphNode[]; edges: GraphEdge[] }, ambiguous: Set<string>, spellings: ConceptSpellings,
+  observed: GraphNode[],
 ) {
   if (!ambiguous.size) return parsed;
+  const sources = new Map(observed.map(node => [nameIndexKey(node.type, node.name), new Set(node.sourceObservationIds)]));
   const evidence = new Map<string, Set<string>>();
+  const resolving = new Set<string>();
   const nodes = parsed.nodes.flatMap(node => {
-    if (!ambiguous.has(nameIndexKey(node.type, node.name))) return [node];
+    const key = nameIndexKey(node.type, node.name);
+    if (!ambiguous.has(key)) {
+      const direct = sources.get(key);
+      if (direct) evidence.set(node.id, direct);
+      return [node];
+    }
+    resolving.add(node.id);
     const owner = spellings.get(node.name);
     evidence.set(node.id, owner?.sources ?? new Set());
     return owner ? [{ ...node, name: owner.name, sourceObservationIds: [...owner.sources] }] : [];
   });
   const edges = parsed.edges.flatMap(edge => {
+    if (!resolving.has(edge.sourceNodeId) && !resolving.has(edge.targetNodeId)) return [edge];
     const from = evidence.get(edge.sourceNodeId);
     const to = evidence.get(edge.targetNodeId);
-    if (!from && !to) return [edge];
     const ids = edge.sourceObservationIds.filter(id => (!from || from.has(id)) && (!to || to.has(id)));
+    // A model-only endpoint cannot distinguish several uses of the same spelling.
+    if ((!from || !to) && ids.length > 1) return [];
     return ids.length ? [{ ...edge, sourceObservationIds: ids }] : [];
   });
   return { nodes, edges };
@@ -941,7 +952,7 @@ export function registerGraphFunction(
     let llmError: string | undefined;
     if (prompt !== undefined) {
       try {
-        const parsed = resolveModelConcepts(await llmPass(prompt, obsIds, hardDeadline), ambiguous, spellings);
+        const parsed = resolveModelConcepts(await llmPass(prompt, obsIds, hardDeadline), ambiguous, spellings, nodes);
         nodes = nodes.concat(parsed.nodes);
         edges = edges.concat(parsed.edges);
         outcome = "llm";
