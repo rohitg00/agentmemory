@@ -3516,6 +3516,25 @@ async function runConnectCmd(): Promise<void> {
   await runConnect(args.slice(1));
 }
 
+async function daemonImportSource(base: string, headers: Record<string, string>): Promise<string | undefined> {
+  if (!headers.Authorization) return undefined;
+  const res = await fetch(`${base}/agentmemory/replay/import-source`, {
+    method: "GET",
+    headers: { ...headers, "x-agentmemory-source": "cli" },
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
+  // Older daemons select the directory themselves when the import omits path.
+  if (res.status === 404 || res.status === 405) return undefined;
+  if (res.status === 401) throw new Error("Replay source lookup failed. Set AGENTMEMORY_SECRET to match the server's secret.");
+  if (!res.ok) throw new Error(`Replay source lookup failed (HTTP ${res.status}).`);
+  const source = await res.json() as { path?: unknown };
+  if (typeof source?.path !== "string" || !isAbsolute(source.path)) {
+    throw new Error("The daemon returned an invalid replay source. Pass an explicit file or directory.");
+  }
+  return source.path;
+}
+
 async function runImportJsonl(): Promise<void> {
   // Long-form flags that take a value. Their value tokens must be
   // consumed alongside the flag so they don't leak into positional
@@ -3558,10 +3577,6 @@ async function runImportJsonl(): Promise<void> {
     p.log.error("--rebind-profile requires one explicit .jsonl file path.");
     process.exit(1);
   }
-  const customConfigDir = customClaudeConfigDir();
-  const customProjectsDir = customConfigDir && resolve(customConfigDir, "projects");
-  const source = pathArg || customProjectsDir || "the daemon's Claude Code projects directory";
-
   const port = getRestPort();
   const base = `http://localhost:${port}`;
 
@@ -3589,15 +3604,18 @@ async function runImportJsonl(): Promise<void> {
     process.exit(1);
   }
 
+  const headers: Record<string, string> = { "content-type": "application/json", ...bearerHeaders(base) };
+  const customConfigDir = customClaudeConfigDir();
+  const path = pathArg
+    ? resolve(pathArg.startsWith("~") ? join(homedir(), pathArg.slice(1)) : pathArg)
+    : customConfigDir ? resolve(customConfigDir, "projects") : await daemonImportSource(base, headers);
+  const source = pathArg || path || "the daemon's Claude Code projects directory";
   const body: Record<string, unknown> = {};
-  if (pathArg) body["path"] = resolve(pathArg.startsWith("~") ? join(homedir(), pathArg.slice(1)) : pathArg);
-  else if (customProjectsDir) body["path"] = customProjectsDir;
+  if (path) body["path"] = path;
   if (maxFiles !== undefined) body["maxFiles"] = maxFiles;
   if (rebindProfile) body["rebindProfile"] = true;
   const agentId = hookAgentId();
   if (agentId) body["agentId"] = agentId;
-
-  const headers: Record<string, string> = { "content-type": "application/json", ...bearerHeaders(base) };
 
   p.log.info(`Importing JSONL from ${source}…`);
   const spinner = p.spinner();

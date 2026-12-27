@@ -25,6 +25,8 @@ export interface ParsedTranscript {
   startedAt: string;
   endedAt: string;
   observations: RawObservation[];
+  // Only the prefix before the first source timestamp uses the import clock.
+  generatedTimeCount: number;
 }
 
 // Memoized per import run: transcripts repeat the same cwd on every line.
@@ -140,6 +142,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   let cwd = "";
   let firstTs = "";
   let lastTs = "";
+  let generatedTimeCount = 0;
 
   const observations: RawObservation[] = [];
 
@@ -213,6 +216,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     } else if (entry.type === "summary" || entry.type === "system") {
       // ignore meta entries
     }
+    if (!lastTs) generatedTimeCount = observations.length;
   }
 
   const effectiveSessionId = sessionId || fallbackSessionId || generateId("sess");
@@ -228,5 +232,6 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     startedAt: firstTs || nowIso,
     endedAt: lastTs || nowIso,
     observations,
+    generatedTimeCount,
   };
 }

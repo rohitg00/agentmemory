@@ -249,3 +249,72 @@ it("can retry a bound transcript without cwd but cannot claim a native session v
   await start("billing", process.cwd());
   expect(await replay(file)).toMatchObject({ success: false });
 });
+
+it.each(["undated", "mixed"])("reuses stable evidence and original times for %s legacy events", async mode => {
+  vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+  const { kv, session, replay } = setup();
+  const file = transcript(".claude", []);
+  const put = (timestamp: string) => writeFileSync(file, ["first", "second"].map((content, i) => JSON.stringify({
+    sessionId, cwd, uuid: "event-" + i, type: "user", message: { role: "user", content },
+    ...(i && mode === "mixed" ? { timestamp } : {}),
+  })).join("\n"));
+  put("2026-01-02T00:00:00.000Z");
+  const clock = vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    clock.setSystemTime(new Date("2026-01-03"));
+    await replay();
+    const legacy = { ...(await session())! };
+    delete legacy.replayProfileId;
+    await kv.set(KV.sessions, sessionId, legacy);
+    const times = async () => (await kv.list<{timestamp: string}>(KV.observations(sessionId))).map(row => row.timestamp);
+    const initial = await times();
+    clock.setSystemTime(new Date("2026-01-04"));
+    if (mode === "mixed") {
+      put("2026-01-02T01:00:00.000Z");
+      expect(await replay()).toMatchObject({ success: false });
+      put("2026-01-02T00:00:00.000Z");
+    }
+    expect(await replay()).toMatchObject({ success: true, observations: 0 });
+    expect(await times()).toEqual(initial);
+    expect((await session())?.replayProfileId).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("rejects divergent branches that share only a prefix on upgrade or explicit migration", async () => {
+  const { kv, session, replay, send } = setup();
+  await replay(transcript(".claude", ["common", "original continuation"]));
+  const path = transcript("custom", ["common"]);
+  const branch = { sessionId, cwd, uuid: "branch", timestamp: "2026-07-23T10:00:00.000Z", type: "user",
+    message: { role: "user", content: "new branch" } };
+  writeFileSync(path, "\n" + JSON.stringify(branch), { flag: "a" });
+  expect(await send({ path, rebindProfile: true })).toMatchObject({ success: false });
+  const legacy = { ...(await session())! };
+  delete legacy.replayProfileId;
+  await kv.set(KV.sessions, sessionId, legacy);
+  const before = structuredClone(kv.store);
+  expect(await replay(path)).toMatchObject({ success: false });
+  expect(kv.store).toEqual(before);
+  expect(await replay(transcript(".claude", ["common", "original continuation", "next"]))).toMatchObject({ observations: 1 });
+});
+
+it("does not claim the profile or advance the session count on a failed observation write", async () => {
+  const { kv, session, replay, start } = setup();
+  const file = transcript("custom", ["first", "second"]);
+  await start();
+  const before = await session();
+  const set = kv.set;
+  let failed = false;
+  kv.set = async (scope, key, value) => {
+    if (scope === KV.observations(sessionId) && !failed) {
+      failed = true;
+      throw new Error("write interrupted");
+    }
+    return set(scope, key, value);
+  };
+  await expect(replay(file)).rejects.toThrow("write interrupted");
+  expect(await session()).toEqual(before);
+  expect(await replay(file)).toMatchObject({ success: true });
+  expect((await session())?.observationCount).toBe(2);
+});

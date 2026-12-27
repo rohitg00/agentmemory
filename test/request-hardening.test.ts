@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -155,6 +156,29 @@ describe("REST request validation", () => {
     return importer;
   }
 
+  it("reveals the resolved replay directory only to direct authenticated lookups without importing", async () => {
+    const importer = mockImporter();
+    const lookup = (headers: Record<string, string>) =>
+      sdk._fns.get("api::replay::import-source")!({ method: "GET", headers });
+    const direct = { "x-agentmemory-source": "cli" };
+    expect(await lookup(direct)).toEqual({ status_code: 401, body: { error: "unauthorized" } });
+    expect(await lookup({ ...direct, authorization: "Bearer invalid" })).toMatchObject({ status_code: 401 });
+    expect(await lookup({ authorization: BEARER })).toMatchObject({ status_code: 403 });
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "daemon profile");
+    try {
+      expect(await lookup({ ...direct, authorization: BEARER })).toEqual({
+        status_code: 200,
+        headers: { "Cache-Control": "no-store" },
+        body: { path: resolve("daemon profile", "projects") },
+      });
+      registerApiTriggers(sdk as never, mockKV() as never);
+      expect(await lookup({ ...direct, authorization: BEARER })).toMatchObject({ status_code: 503 });
+      expect(importer).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     { path: "session.jsonl", rebindProfile: "true" },
     { path: "session.jsonl", rebindProfile: 1 },
@@ -282,6 +306,13 @@ describe("viewer request validation", () => {
     viewer = startViewerServer(0, null, null, TOKEN, upstreamPort);
     return listening(viewer);
   }
+
+  it("keeps direct CLI source discovery unavailable through the viewer's injected bearer", async () => {
+    const port = await startViewer();
+    await send(port, "/agentmemory/replay/import-source", { headers: { "x-agentmemory-source": "cli" } });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].headers["x-agentmemory-source"]).toBeUndefined();
+  });
 
   it("rejects a cross-origin write before proxying it", async () => {
     const port = await startViewer();

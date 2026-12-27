@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -133,19 +134,36 @@ describe("mem::replay::import-jsonl with CLAUDE_CONFIG_DIR", () => {
 });
 
 describe("CLI with CLAUDE_CONFIG_DIR", () => {
+  const token = randomUUID();
   let server: Server;
   let imports: unknown[];
   let result: Record<string, unknown>;
+  let lookups: unknown[];
+  let lookupStatus: number;
+  let lookupPath: string;
 
   beforeEach(async () => {
     imports = [];
+    lookups = [];
+    lookupStatus = 200;
+    lookupPath = join(custom, "projects");
     result = { success: true, imported: 0, discovered: 1001, truncated: true, maxFilesUpperBound: 1000 };
     server = createServer((req, res) => {
       let body = "";
       req.on("data", (chunk) => { body += chunk; });
       req.on("end", () => {
-        if (req.url === "/agentmemory/replay/import-jsonl") imports.push(JSON.parse(body));
         res.setHeader("content-type", "application/json");
+        if (req.url === "/agentmemory/replay/import-source") {
+          lookups.push({
+            method: req.method,
+            authenticated: req.headers.authorization === `Bearer ${token}`,
+            source: req.headers["x-agentmemory-source"],
+          });
+          res.statusCode = lookupStatus;
+          res.end(JSON.stringify({ path: lookupPath }));
+          return;
+        }
+        if (req.url === "/agentmemory/replay/import-jsonl") imports.push(JSON.parse(body));
         res.end(JSON.stringify(req.url === "/agentmemory/livez" ? { ok: true } : result));
       });
     });
@@ -181,18 +199,38 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
   }
 
   it("asks the daemon to import the relocated projects directory and names it in the output", async () => {
-    const output = await runCli(["import-jsonl"], { CLAUDE_CONFIG_DIR: custom });
+    const output = await runCli(["import-jsonl"], { CLAUDE_CONFIG_DIR: custom, AGENTMEMORY_SECRET: token });
+    expect(lookups).toEqual([]);
     expect(imports, output).toEqual([{ path: join(custom, "projects") }]);
     expect(output).toContain(`Importing JSONL from ${join(custom, "projects")}`);
     expect(output).not.toContain("~/.claude/projects");
   }, 30000);
 
-  it("leaves the default directory to the daemon when the variable is unset", async () => {
-    const output = await runCli(["import-jsonl"]);
+  it("pins the daemon's selected profile before importing and names it in batching advice", async () => {
+    const output = await runCli(["import-jsonl"], { AGENTMEMORY_SECRET: token });
+    expect(lookups).toEqual([{ method: "GET", authenticated: true, source: "cli" }]);
+    expect(imports, output).toEqual([{ path: lookupPath }]);
+    expect(output).toContain(`Importing JSONL from ${lookupPath}`);
+    expect(output).toContain(`under ${lookupPath}`);
+    expect(output).not.toContain(token);
+  }, 30000);
+
+  it("leaves selection to an older daemon with no source lookup endpoint", async () => {
+    lookupStatus = 404;
+    const output = await runCli(["import-jsonl"], { AGENTMEMORY_SECRET: token });
+    expect(lookups).toHaveLength(1);
     expect(imports, output).toEqual([{}]);
     expect(output).toContain("Importing JSONL from the daemon's Claude Code projects directory");
     expect(output).toContain("under the daemon's Claude Code projects directory");
     expect(output).not.toContain("~/.claude/projects");
+  }, 30000);
+
+  it.each([401, 503, 200])("does not import after a failed or invalid lookup (HTTP %i)", async status => {
+    lookupStatus = status;
+    lookupPath = "relative/projects";
+    await runCli(["import-jsonl"], { AGENTMEMORY_SECRET: token }, 1);
+    expect(lookups).toHaveLength(1);
+    expect(imports).toEqual([]);
   }, 30000);
 
   it("uses the explicit path for both the import and batching advice on a selected instance", async () => {
@@ -213,7 +251,8 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
   it("requests a profile change only for the named transcript", async () => {
     const path = join(custom, "projects", "-work-app", "moved.jsonl");
     result = { success: true, imported: 1, observations: 2, sessionIds: ["moved"] };
-    await runCli(["import-jsonl", "--rebind-profile", path]);
+    await runCli(["import-jsonl", "--rebind-profile", path], { AGENTMEMORY_SECRET: token });
+    expect(lookups).toEqual([]);
     expect(imports).toEqual([{ path, rebindProfile: true }]);
   }, 30000);
 

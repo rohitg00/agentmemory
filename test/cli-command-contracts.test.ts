@@ -126,7 +126,7 @@ it("keeps flags out of the import path and warns about an empty import", async (
 }, 20_000);
 
 it("treats a 200 response without a success flag as a failed import", async () => {
-  await expect(cli(["import-jsonl", "--max-files=5"], () => ({ imported: 4 })))
+  await expect(cli(["import-jsonl", "--max-files=5", "sessions"], () => ({ imported: 4 })))
     .rejects.toMatchObject({ code: 1, stdout: expect.stringMatching(/missing success/i) });
 }, 20_000);
 

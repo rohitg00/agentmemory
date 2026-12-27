@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { claudeConfigDir, getAgentId } from "../config.js";
+import { promptContentKey } from "../capture/prompt-ledger.js";
 import { stableStringify } from "../capture/event-id.js";
 import { allowedFileRoots, confinePath } from "./path-guard.js";
 import { scrubRecord } from "./privacy.js";
@@ -19,7 +20,7 @@ import { KV, fingerprintId } from "../state/schema.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { sessionOwnerConflict } from "./session-owner.js";
-import { parseJsonlText } from "../replay/jsonl-parser.js";
+import { parseJsonlText, type ParsedTranscript } from "../replay/jsonl-parser.js";
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
@@ -28,7 +29,8 @@ import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
-import { rawFromObservationSource } from "./observation-source.js";
+import { requestSummaryRefresh } from "./summary-state.js";
+import { rawFromObservationSource, sourcePromptCut } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -252,44 +254,95 @@ function profileForFile(file: string, roots: string[]): string | undefined {
   return root && fingerprintId("profile", root);
 }
 
-// A different file can extend a session, but it cannot rewrite a shared event
-// while establishing ownership. Unrelated event IDs prove nothing either way.
-function historyMatch(prior: Map<string, CompressedObservation>, rows: CompressedObservation[]) {
-  let matched = false;
-  for (const row of rows) {
-    const saved = prior.get(row.id);
-    if (!saved) continue;
-    if (saved.timestamp !== row.timestamp || saved.narrative !== row.narrative || saved.type !== row.type) {
-      return "conflict";
-    }
-    // Narratives are previews. Compare the full event whenever it was retained.
-    if (saved.source && !saved.source.truncated && stableStringify(saved.source) !== stableStringify(row.source)) {
-      return "conflict";
-    }
-    matched = true;
-  }
-  return matched ? "match" : "disjoint";
+function isReplayRow({ origin }: CompressedObservation): boolean {
+  return origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT);
 }
 
-async function matchesParent(
-  file: string, sessionId: string, profileId: string, roots: string[], prior: Map<string, CompressedObservation>,
-): Promise<boolean> {
-  // Claude stores <id>.jsonl alongside <id>/subagents/*.jsonl. Derive the
-  // candidate from the canonical file, never from untrusted transcript text.
-  const agents = dirname(file);
-  const sessionDir = dirname(agents);
-  if (basename(agents) !== "subagents" || basename(sessionDir) !== sessionId) return false;
-  const parent = sessionDir + ".jsonl";
+// Native hooks use different event IDs and capture times. Require all retained
+// user prompts, never summaries, truncated previews or synthetic agent tasks.
+function coversNativePrompts(saved: CompressedObservation[], observations: RawObservation[]): boolean {
+  const prompts = new Set(observations.flatMap(obs =>
+    obs.userPrompt && !isUntyped(obs) ? [promptContentKey(obs.userPrompt)] : []));
+  let matched = false;
+  for (const { source } of saved) {
+    if (source?.hookType !== "prompt_submit" || !source.userPrompt || sourcePromptCut(source)) continue;
+    const key = promptContentKey(source.userPrompt);
+    if (!key) continue;
+    if (!prompts.has(key)) return false;
+    matched = true;
+  }
+  return matched;
+}
+
+async function relatedTranscript(file: string, sessionId: string, profileId: string, roots: string[]) {
   try {
-    if (isSensitive(parent) || !(await lstat(parent)).isFile()) return false;
-    const real = await realpath(parent);
-    if (isSensitive(real) || profileForFile(real, roots) !== profileId) return false;
+    if (isSensitive(file) || !(await lstat(file)).isFile()) return;
+    const real = await realpath(file);
+    if (isSensitive(real) || profileForFile(real, roots) !== profileId) return;
     const parsed = parseJsonlText(await readFile(real, "utf-8"));
-    if (parsed.sessionId !== sessionId) return false;
-    return historyMatch(prior, parsed.observations.map(obs => buildSyntheticCompression(scrubRecord(obs)))) === "match";
+    if (parsed.sessionId !== sessionId) return;
+    parsed.observations = parsed.observations.map(obs => scrubRecord(obs));
+    return parsed;
+  } catch {
+    return;
+  }
+}
+
+async function coversHistory(
+  file: string, profileId: string, roots: string[], parsed: ParsedTranscript,
+  incoming: CompressedObservation[], saved: CompressedObservation[], native: boolean,
+): Promise<boolean> {
+  const { sessionId } = parsed;
+  // Derive related paths from the canonical filename, never from JSONL text.
+  const agents = dirname(file);
+  const child = basename(agents) === "subagents" && basename(dirname(agents)) === sessionId;
+  const sessionDir = child ? dirname(agents) : file.slice(0, -".jsonl".length);
+  const readParent = () => relatedTranscript(sessionDir + ".jsonl", sessionId, profileId, roots);
+  if (native) {
+    const main = child ? await readParent() : parsed;
+    return !!main && coversNativePrompts(saved, main.observations);
+  }
+
+  const prior = new Map(saved.map(row => [row.id, row]));
+  if (!prior.size) return false;
+  // A shared prefix is not proof of continuity. Account for every stored event
+  // across the parent and any previously imported subagent transcripts.
+  const remaining = new Set(prior.keys());
+  function matches(rows: CompressedObservation[], generatedTimeCount: number) {
+    for (const [i, row] of rows.entries()) {
+      const old = prior.get(row.id);
+      if (!old) continue;
+      if (i >= generatedTimeCount && old.timestamp !== row.timestamp) return false;
+      if (old.narrative !== row.narrative || old.type !== row.type) return false;
+      if (old.source && !old.source.truncated && stableStringify(old.source) !== stableStringify(row.source)) return false;
+      remaining.delete(row.id);
+    }
+    return true;
+  }
+  if (!matches(incoming, parsed.generatedTimeCount)) return false;
+  if (!remaining.size) return true;
+  if (basename(sessionDir) !== sessionId) return false;
+  if (child) {
+    const parent = await readParent();
+    if (!parent || !matches(parent.observations.map(buildSyntheticCompression), parent.generatedTimeCount)) return false;
+    if (!remaining.size) return true;
+  }
+  const children = join(sessionDir, "subagents");
+  try {
+    if (!(await lstat(sessionDir)).isDirectory() || !(await lstat(children)).isDirectory()) return false;
+    const names = await readdir(children);
+    if (names.length > MAX_FILES_UPPER_BOUND) return false;
+    for (const name of names) {
+      if (!name.endsWith(".jsonl") || join(children, name) === file) continue;
+      const sibling = await relatedTranscript(join(children, name), sessionId, profileId, roots);
+      if (!sibling) continue;
+      if (!matches(sibling.observations.map(buildSyntheticCompression), sibling.generatedTimeCount)) return false;
+      if (!remaining.size) return true;
+    }
   } catch {
     return false;
   }
+  return false;
 }
 
 const profileConflict = {
@@ -545,23 +598,27 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           }
           if (rebind && (!existing || !replayProfileId)) return profileConflict;
           const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
-          // A native resume can drop the import tag on sessions created before profile binding.
+          const byId = new Map(existingRows.map(row => [row.id, row]));
           if (replayProfileId && (rebind || !existing?.replayProfileId)) {
-            const replayRows = existingRows.filter(({ origin }) =>
-              origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT),
-            );
-            if (rebind || replayRows.length || existing?.tags?.includes("jsonl-import")) {
-              const prior = new Map((replayRows.length ? replayRows : existingRows).map(row => [row.id, row]));
-              const match = historyMatch(prior, incoming);
-              if (match === "conflict") return profileConflict;
-              if (match === "disjoint" && (rebind ||
-                  !await matchesParent(canonicalFile, parsed.sessionId, replayProfileId, projectRoots, prior))) {
+            const replayRows = existingRows.filter(isReplayRow);
+            const native = !replayRows.length && !existing?.tags?.includes("jsonl-import");
+            if (native && existing && (parsed.project === "unknown" ||
+                (existing.cwd !== parsed.cwd && existing.firstCwd !== parsed.cwd))) return profileConflict;
+            const saved = replayRows.length ? replayRows : existingRows;
+            if (rebind || !native || saved.length || existing?.observationCount) {
+              if (!await coversHistory(canonicalFile, replayProfileId, projectRoots, parsed, incoming, saved, native)) {
                 return profileConflict;
               }
-            } else if (existing && parsed.project === "unknown") {
-              // The parser falls back to process.cwd() when a transcript has no directory.
-              return profileConflict;
             }
+          }
+          for (const [i, row] of incoming.entries()) {
+            const old = byId.get(row.id);
+            if (!old) continue;
+            if (i < parsed.generatedTimeCount) {
+              parsed.observations[i]!.timestamp = row.timestamp = old.timestamp;
+              if (row.origin) row.origin.capturedAt = old.timestamp;
+            }
+            if (old.compressedAt) row.compressedAt = old.compressedAt;
           }
           const agentId = existing ? existing.agentId : requestAgentId ?? getAgentId();
           if (agentId) for (const row of incoming) row.agentId = agentId;
@@ -580,22 +637,25 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           };
           sessionRow.id ||= parsed.sessionId;
           if (replayProfileId) sessionRow.replayProfileId = replayProfileId;
-          const knownIds = new Set(existingRows.map((row) => row.id));
-          const added = planned.observations.filter((obs) => !knownIds.has(obs.id)).length;
-          sessionRow.observationCount = (sessionRow.observationCount || 0) + added;
-          // Only the native stop handler or idle finalizer can complete a live session.
-          if (sessionRow.status !== "active" && parsed.endedAt > (sessionRow.endedAt || "")) {
-            sessionRow.endedAt = parsed.endedAt;
+          const added = new Set(planned.observations.filter(row => !byId.has(row.id)).map(row => row.id)).size;
+          sessionRow.observationCount = Math.max(sessionRow.observationCount || 0, byId.size) + added;
+          if (existing && existing.status !== "active" && added) {
+            // A completed native run owns its end time. Pure historical imports
+            // have no native summary lifecycle to start on a later import.
+            const native = !existing.tags?.includes("jsonl-import") || existingRows.some(row => !isReplayRow(row)) ||
+              await kv.get(KV.summaries, parsed.sessionId) || await kv.get(KV.summaryRepairs, parsed.sessionId);
+            if (native) await requestSummaryRefresh(kv, parsed.sessionId);
+            else if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
           }
           if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
           Object.assign(sessionRow, takeFromTranscript(sessionRow, parsed.observations));
-          await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);
             const results = await Promise.allSettled(batch.map((obs) => kv.set(KV.observations(parsed.sessionId), obs.id, obs)));
             const failure = results.find((result) => result.status === "rejected");
             if (failure) throw failure.reason;
           }
+          await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           return { ...planned, sessionRow, added };
         });
         if (!committed.success) {
