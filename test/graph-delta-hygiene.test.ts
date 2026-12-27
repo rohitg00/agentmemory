@@ -134,6 +134,67 @@ describe("Graph delta hygiene (#2092)", () => {
       expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("a");
     });
 
+    it.each([false, true])("repairs folded and literal owners across snapshot pages (reverse %s)", async reverse => {
+      const { kv, calls } = createGraphIndexState();
+      const sdk = mockSdk();
+      registerGraphFunction(sdk as never, kv, { name: "noop", compress: vi.fn(), summarize: vi.fn() });
+      const rows = [
+        library("a", "flutter"), library("0", "Flutter"),
+        ...Array.from({ length: 100 }, (_, i) => library("f" + i, "filler-" + i)),
+        library("y", "Flutter"), library("z", "flutter"), { ...library("!", "flutter"), stale: true },
+      ];
+      await persistGraphRecords(kv, reverse ? rows.reverse() : rows, []);
+      for (const key of ["library|flutter", "library|Flutter"]) await kv.delete(KV.graphNameIndex, key);
+
+      for (let pass = 0; pass < 2; pass++) {
+        calls.length = 0;
+        expect(await sdk.trigger("mem::graph-snapshot-rebuild", { force: true, repairIndexes: true }))
+          .toMatchObject({ success: true, totalNodes: 104 });
+        expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("a");
+        expect(await kv.get(KV.graphNameIndex, "library|Flutter")).toBe("0");
+        if (pass) expect(calls.some(c => c.id === "state::set" && c.scope === KV.graphNameIndex)).toBe(false);
+      }
+
+      await persistGraphDelta(kv, [library("lower", "flutter"), library("upper", "Flutter")], []);
+      expect(await kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["a", "lower"] });
+      expect(await kv.get(KV.graphNodes, "0")).toMatchObject({ sourceObservationIds: ["0", "upper"] });
+      for (const id of ["!", "y", "z"]) expect(await kv.get(KV.graphNodes, id)).toMatchObject({ sourceObservationIds: [id] });
+    });
+
+    it("rejects stale, mistyped, unrelated and malformed owners during name repair", async () => {
+      const { kv, intercept } = createGraphIndexState();
+      const sdk = mockSdk();
+      registerGraphFunction(sdk as never, kv, { name: "noop", compress: vi.fn(), summarize: vi.fn() });
+      await persistGraphRecords(kv, [
+        library("a", "Flutter"), library("b", "Dart"), { ...library("!", "Dart"), stale: true },
+        { ...library("0", "flutter"), type: "concept" },
+      ], []);
+      await kv.set(KV.graphNameIndex, "library|flutter", "0");
+      await kv.set(KV.graphNameIndex, "library|Flutter", "b");
+      await kv.set(KV.graphNameIndex, "library|dart", "!");
+      await kv.set(KV.graphNameIndex, "library|Dart", { id: "!" });
+      intercept(async (id, payload) => {
+        if (id === "state::get" && payload.scope === KV.graphNodes && typeof payload.key !== "string") {
+          throw new Error("Invalid node lookup");
+        }
+      });
+      expect(await sdk.trigger("mem::graph-snapshot-rebuild", { force: true, repairIndexes: true })).toMatchObject({ success: true });
+      expect(await kv.get(KV.graphNameIndex, "concept|flutter")).toBe("0");
+      expect(await kv.get(KV.graphNameIndex, "library|flutter")).toBe("a");
+      expect(await kv.get(KV.graphNameIndex, "library|Flutter")).toBe("a");
+      expect(await kv.get(KV.graphNameIndex, "library|dart")).toBe("b");
+      expect(await kv.get(KV.graphNameIndex, "library|Dart")).toBe("b");
+    });
+
+    it("falls back to the folded owner when a raw pointer has the wrong spelling", async () => {
+      const { kv } = createGraphIndexState();
+      await persistGraphRecords(kv, [library("a", "flutter"), library("0", "FLUTTER")], []);
+      await kv.set(KV.graphNameIndex, "library|Flutter", "0");
+      await persistGraphDelta(kv, [library("next", "Flutter")], []);
+      expect(await kv.get(KV.graphNodes, "a")).toMatchObject({ sourceObservationIds: ["a", "next"] });
+      expect(await kv.get(KV.graphNodes, "0")).toMatchObject({ sourceObservationIds: ["0"] });
+    });
+
     it("recovers literal ownership from a prior import that overwrote the lookup pointer", async () => {
       const { kv, calls } = createGraphIndexState();
       await initializeGraphIndex(kv, { status: "ready" });
@@ -402,6 +463,47 @@ describe("Graph delta hygiene (#2092)", () => {
         const owner = nodes.find(n => n.name === obs.concepts[0])!;
         expect(owner.sourceObservationIds).toEqual([obs.id]);
         expect(edges.find(e => e.sourceNodeId === owner.id)).toMatchObject({
+          targetNodeId: nodes.find(n => n.name === obs.files[0])!.id, sourceObservationIds: [obs.id],
+        });
+      }
+    });
+
+    it.each(["split", "resumed", "prompt"])("keeps shared alias ownership across %s batches", async mode => {
+      const { kv } = createGraphIndexState();
+      await initializeGraphIndex(kv, { status: "ready" });
+      const sdk = mockSdk();
+      const observations = [
+        { ...baseObs, id: "obs_a", files: ["a.ts"], concepts: ["OpEn", "open"] },
+        { ...baseObs, id: "obs_b", files: ["b.ts"], concepts: ["OPEN", "open"] },
+      ];
+      const compress = vi.fn();
+      registerGraphFunction(sdk as never, kv, { name: mode === "prompt" ? "test" : "noop", compress, summarize: vi.fn() });
+      if (mode === "prompt") {
+        for (const obs of observations) {
+          obs.narrative = "x".repeat(14 * 1024);
+          compress.mockResolvedValueOnce(`<entities><entity type="concept" name="${obs.concepts[0]}" source_refs="1"/>
+            <entity type="file" name="${obs.files[0]}" source_refs="1"/></entities>
+            <relationships><relationship type="uses" source="${obs.concepts[0]}" target="${obs.files[0]}" source_refs="1"/></relationships>`);
+        }
+        expect(await sdk.trigger("mem::graph-extract", { observations })).toMatchObject({ success: true, batches: 2, llm: true });
+      } else {
+        await kv.set(KV.sessions, baseObs.sessionId, { id: baseObs.sessionId });
+        for (const obs of observations) await kv.set(KV.observations(obs.sessionId), obs.id, obs);
+        if (mode === "resumed") {
+          expect(await sdk.trigger("mem::graph-build", { batchSize: 1, budgetMs: 0 })).toMatchObject({ batches: 1, truncated: true });
+        }
+        expect(await sdk.trigger("mem::graph-build", { batchSize: 1 }))
+          .toMatchObject({ success: true, batches: mode === "resumed" ? 1 : 2, truncated: false });
+      }
+      const nodes = await kv.list<GraphNode>(KV.graphNodes);
+      const edges = await kv.list<GraphEdge>(KV.graphEdges);
+      expect(nodes).toHaveLength(4);
+      for (const obs of observations) {
+        const owner = nodes.find(n => n.name === obs.concepts[0])!;
+        expect(owner.sourceObservationIds).toEqual([obs.id]);
+        const links = edges.filter(e => e.sourceNodeId === owner.id);
+        expect(links.map(e => e.type).sort()).toEqual(mode === "prompt" ? ["related_to", "uses"] : ["related_to"]);
+        for (const link of links) expect(link).toMatchObject({
           targetNodeId: nodes.find(n => n.name === obs.files[0])!.id, sourceObservationIds: [obs.id],
         });
       }

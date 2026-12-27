@@ -1,4 +1,4 @@
-import { matchingNode, nameIndexKey, readNameOwner } from "../state/graph-ingestion.js";
+import { graphNameRepairs, matchingNode, nameIndexKey, readNameOwner } from "../state/graph-ingestion.js";
 import { createGraphIndexReader, getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
@@ -413,11 +413,10 @@ const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
 type ConceptSpellings = Map<string, { name: string; sources: Set<string> } | null>;
 
-// Separate a whole group when a spelling has several owners, but retain
-// each unambiguous spelling and the observations that actually use it.
-function conceptOwnership(observations: CompressedObservation[]) {
-  const spellings: ConceptSpellings = new Map();
-  const ambiguous = new Set<string>();
+function visitConceptSpellings(
+  observations: CompressedObservation[],
+  visit: (key: string, name: string, owner: string, id: string) => void,
+) {
   for (const obs of observations) {
     const primary = new Map<string, string>();
     for (const value of obs.concepts ?? []) {
@@ -426,22 +425,37 @@ function conceptOwnership(observations: CompressedObservation[]) {
       const key = nameIndexKey("concept", name);
       const owner = primary.get(key) ?? name;
       primary.set(key, owner);
-      const previous = spellings.get(name);
-      if (previous === undefined) spellings.set(name, { name: owner, sources: new Set([obs.id]) });
-      else if (previous?.name === owner) previous.sources.add(obs.id);
-      else {
-        ambiguous.add(key);
-        spellings.set(name, null);
-      }
+      visit(key, name, owner, obs.id);
     }
   }
-  return { ambiguous, spellings };
+}
+
+// Covered rows still identify conflicting owners on resume. Keep source IDs local to each prompt.
+function ambiguousConceptKeys(observations: CompressedObservation[]) {
+  const owners = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  visitConceptSpellings(observations, (key, name, owner) => {
+    const previous = owners.get(name);
+    if (previous === undefined) owners.set(name, owner);
+    else if (previous !== owner) ambiguous.add(key);
+  });
+  return ambiguous;
 }
 
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
+  ambiguous = new Set<string>(),
 ): { nodes: GraphNode[]; edges: GraphEdge[]; ambiguous: Set<string>; spellings: ConceptSpellings } {
-  const { ambiguous, spellings } = conceptOwnership(observations);
+  const spellings: ConceptSpellings = new Map();
+  visitConceptSpellings(observations, (key, name, owner, id) => {
+    const previous = spellings.get(name);
+    if (previous === undefined) spellings.set(name, { name: owner, sources: new Set([id]) });
+    else if (previous?.name === owner) previous.sources.add(id);
+    else {
+      ambiguous.add(key);
+      spellings.set(name, null);
+    }
+  });
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
@@ -852,6 +866,7 @@ export async function compactGraphProvenance(
 
 interface GraphExtractOptions {
   batchSize?: number;
+  ambiguous?: Set<string>;
   // After this time only the first batch starts, and not even that one when the
   // caller has made progress elsewhere (`mayStopFirst`).
   deadline?: number;
@@ -933,6 +948,7 @@ export function registerGraphFunction(
     kv: StateKV,
     observations: CompressedObservation[],
     prompt: string | undefined,
+    sessionAmbiguity: Set<string> | undefined,
     hardDeadline?: number,
   ): Promise<GraphBatchResult> {
     const obsIds = observations.map((o) => o.id);
@@ -941,7 +957,9 @@ export function registerGraphFunction(
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     try {
-      ({ nodes, edges, ambiguous, spellings } = extractGraphHeuristics(observations));
+      ({ nodes, edges, ambiguous, spellings } = sessionAmbiguity?.size
+        ? extractGraphHeuristics(observations, sessionAmbiguity)
+        : extractGraphHeuristics(observations));
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -986,6 +1004,7 @@ export function registerGraphFunction(
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
       : batchWithoutPrompt(observations, options.batchSize);
+    const ambiguous = options.ambiguous ?? (batches.length > 1 ? ambiguousConceptKeys(observations) : undefined);
     const { deadline, mayStopFirst = false } = options;
     // A first batch that has to run gets the full grace even when reading the
     // session used up the budget.
@@ -1000,7 +1019,7 @@ export function registerGraphFunction(
     for (const batch of batches) {
       if ((done > 0 || mayStopFirst) && deadline !== undefined && Date.now() >= deadline) break;
       try {
-        const result = await extractBatch(kv, batch.observations, batch.prompt, hardDeadline);
+        const result = await extractBatch(kv, batch.observations, batch.prompt, ambiguous, hardDeadline);
         for (const key of ["nodes", "edges", "newNodes", "newEdges"] as const) total[key] += result[key];
         if (result.llmError) {
           failedBatches++;
@@ -1039,11 +1058,12 @@ export function registerGraphFunction(
       extracting.add(sessionId);
       try {
         const kv = await pinGraphState(state);
-        const { known, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
+        const { known, titled, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
         if (pending.length === 0) {
           return { success: true, nodesAdded: 0, edgesAdded: 0, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
         }
-        return await extractAll(kv, pending, { ...options, fresh }, (batch, outcome) =>
+        const ambiguous = pending.length < titled.length ? ambiguousConceptKeys(titled) : undefined;
+        return await extractAll(kv, pending, { ...options, fresh, ambiguous }, (batch, outcome) =>
           markGraphCoverage(kv, sessionId, known, batch, outcome),
         );
       } finally {
@@ -1207,12 +1227,11 @@ export function registerGraphFunction(
           const BATCH_SIZE = 100;
           for (let i = 0; i < liveNodes.length; i += BATCH_SIZE) {
             const batch = liveNodes.slice(i, i + BATCH_SIZE);
-            await Promise.all(
-              batch.flatMap((n) => [
-                kv.set(KV.graphNameIndex, nameIndexKey(n.type, n.name), n.id),
-                kv.set(KV.graphNodeDegree, n.id, degree.get(n.id) ?? 0),
-              ]),
-            );
+            const repairs = await Promise.allSettled([
+              ...graphNameRepairs(kv, batch),
+              ...batch.map((n) => kv.set(KV.graphNodeDegree, n.id, degree.get(n.id) ?? 0)),
+            ]);
+            for (const result of repairs) if (result.status === "rejected") throw result.reason;
           }
           for (let i = 0; i < liveEdges.length; i += BATCH_SIZE) {
             const batch = liveEdges.slice(i, i + BATCH_SIZE);

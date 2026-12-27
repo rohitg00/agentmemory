@@ -40,18 +40,49 @@ export function preferNameOwner(name: string, candidate: GraphNode, current: Gra
 }
 
 const nodeKey = (node: GraphNode) => nameIndexKey(node.type, node.name);
+const rawNodeKey = (node: GraphNode) => node.type + "|" + node.name;
+const keyName = (key: string) => key.slice(key.indexOf("|") + 1);
 
 // Import clients also look up records by their original spelling.
 function originalKey(record: GraphNode | GraphEdge): string | undefined {
   if (!("name" in record)) return;
-  const raw = record.type + "|" + record.name;
+  const raw = rawNodeKey(record);
   return raw !== nodeKey(record) ? raw : undefined;
 }
 
-export async function matchingNode(kv: StateKV, id: string, key: string, resetAt?: string) {
+function liveNamedNode(row: GraphNode | null): row is GraphNode {
+  return !!row && !row.stale && typeof row.id === "string" && row.id.length > 0 &&
+    typeof row.type === "string" && row.type.length > 0 && !row.type.includes("|") && typeof row.name === "string";
+}
+
+export async function matchingNode(kv: Pick<StateKV, "get">, id: string, key: string, resetAt?: string) {
+  if (typeof id !== "string" || !id) return null;
   const row = await kv.get<GraphNode>(KV.graphNodes, id);
-  if (!row || row.id !== id || row.stale || nodeKey(row) !== key || (resetAt && row.createdAt < resetAt)) return null;
+  if (!liveNamedNode(row) || row.id !== id || (rawNodeKey(row) !== key && nodeKey(row) !== key) ||
+      (resetAt && row.createdAt < resetAt)) return null;
   return row;
+}
+
+// A page has one writer per key. The stored winner carries the election across pages.
+export function graphNameRepairs(kv: StateKV, nodes: readonly GraphNode[]): Promise<void>[] {
+  const winners = new Map<string, GraphNode>();
+  const consider = (key: string, node: GraphNode) => {
+    const current = winners.get(key);
+    if (!current || preferNameOwner(keyName(key), node, current)) winners.set(key, node);
+  };
+  for (const node of nodes) {
+    if (!liveNamedNode(node)) continue;
+    const folded = nodeKey(node);
+    const raw = rawNodeKey(node);
+    consider(folded, node);
+    if (raw !== folded) consider(raw, node);
+  }
+  return Array.from(winners, async ([key, node]) => {
+    const id = await kv.get<string>(KV.graphNameIndex, key);
+    if (id === node.id) return;
+    const current = id ? await matchingNode(kv, id, key) : null;
+    if (preferNameOwner(keyName(key), node, current)) await kv.set(KV.graphNameIndex, key, node.id);
+  });
 }
 
 export async function readNameOwner(kv: StateKV, node: GraphNode, resetAt?: string) {
@@ -60,12 +91,9 @@ export async function readNameOwner(kv: StateKV, node: GraphNode, resetAt?: stri
   const owner = await kv.get<string>(KV.graphNameIndex, key);
   const exact = raw ? await kv.get<string>(KV.graphNameIndex, raw) : owner;
   // Distinct rows may predate normalization. Keep evidence on the exact match.
-  for (const id of new Set([exact, owner])) {
-    if (!id) continue;
-    const row = await matchingNode(kv, id, key, resetAt);
-    if (row) return { owner, exact, row };
-  }
-  return { owner, exact, row: null };
+  const literal = raw && exact && exact !== owner ? await matchingNode(kv, exact, raw, resetAt) : null;
+  const row = literal ?? (owner ? await matchingNode(kv, owner, key, resetAt) : null);
+  return { owner, exact, row };
 }
 
 const edgeKey = (edge: GraphEdge) => `${edge.sourceNodeId}|${edge.targetNodeId}|${edge.type}`;
@@ -170,12 +198,11 @@ export async function persistGraphRecords(
             // The previous winner needs just one comparison on insert. Only
             // its removal requires checking the remaining members.
             const candidates = canonical && ids.has(canonical) ? (add ? [canonical, id] : [canonical]) : members;
-            const name = key.slice(key.indexOf("|") + 1);
+            const name = keyName(key);
             let selected: GraphNode | null = null;
             for (const candidate of candidates) {
-              const node = await get<GraphNode>(KV.graphNodes, candidate);
-              if (!node || node.stale || node.id !== candidate || (nodeKey(node) !== key && originalKey(node) !== key)) continue;
-              if (preferNameOwner(name, node, selected)) selected = node;
+              const node = await matchingNode({ get }, candidate, key);
+              if (node && preferNameOwner(name, node, selected)) selected = node;
             }
             if (selected) owner = selected.id;
           }
