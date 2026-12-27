@@ -11,15 +11,28 @@ export const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 // What tools put in front of those notes.
 const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})*`, "i");
 
+// Only used on legacy excerpts (at most 200 characters). Read literals in
+// order so quotes in a regular expression and slashes in a string stay there.
+const REGEXP_LITERAL = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
+const STRING_LITERAL = /(["\x60]|(?<!\p{L})')(?:\\.|(?!\1)[^\\])*(?:\1|$)/u;
+const COMMENT = /\/\*.*?(?:\*\/|$)|\/\/[^\r\n]*/;
+const CODE_TEXT = new RegExp([REGEXP_LITERAL, STRING_LITERAL, COMMENT].map((part) => part.source).join("|"), "gu");
+
+function selectionProse(body: string): string {
+  return body.replace(CODE_TEXT, (token) => {
+    if (!token.startsWith("//")) return " ";
+    // Whitespace folding erased the line break. A new sentence after the
+    // comment may be the user's question, even without a period in the code.
+    const line = token.slice(2).trimStart();
+    const next = line.search(/(?:[.!?。！？]\s+|\p{Ll}\s+(?=\p{Lu}\p{Ll}))/u);
+    return next < 0 ? " " : " " + line.slice(next + 1);
+  });
+}
+
 // A stored first prompt may be a literal quotation. Require a recognizable
 // fragment of the corresponding editor output before dismissing an open tag.
 function editorFragment(tag: string, body: string): boolean {
-  // Only a question outside the selected code's comments and strings is
-  // evidence that the author is asking about the example. Legacy excerpts
-  // are folded onto one line, so a line comment can extend to the cut.
-  const prose = tag === "ide_selection"
-    ? body.replace(/(["\x60]|(?<!\p{L})')(?:\\.|(?!\1)[^\\])*(?:\1|$)|\/\/.*|\/\*.*?(?:\*\/|$)/gu, " ")
-    : body;
+  const prose = tag === "ide_selection" ? selectionProse(body) : body;
   if (/(?:\p{L}\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") return /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
