@@ -307,7 +307,7 @@ export class FilesystemWatcher {
       if (!st.isFile()) return;
       size = st.size;
     } catch (err) {
-      if (err?.code !== "ENOENT") {
+      if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") {
         this.logger.warn?.(`[fs-watcher] skipping change after stat failed (${err?.code ?? "unknown"})`);
         return;
       }

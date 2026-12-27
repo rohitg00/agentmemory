@@ -104,6 +104,20 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
     }
   });
 
+  it("reports a queued deletion when a file replaces the parent directory", async () => {
+    const w = new FilesystemWatcher({ roots: [root] });
+    const parent = join(root, "sub");
+    mkdirSync(parent);
+    writeFileSync(join(parent, "old.md"), "gone");
+    rmSync(parent, { recursive: true });
+    writeFileSync(parent, "replacement");
+
+    await w.flush(root, "sub/old.md");
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0].body).toMatchObject({ data: { changeKind: "file_delete", files: ["sub/old.md"] } });
+  });
+
   it.skipIf(process.platform === "win32")("does not report a failed stat as a deletion", async () => {
     // A loop deterministically produces ELOOP even when the tests run as root.
     symlinkSync("loop.md", join(root, "loop.md"));

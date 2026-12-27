@@ -31,7 +31,7 @@ export AGENTMEMORY_SECRET=...   # only if the server requires auth
 agentmemory-fs-watcher
 ```
 
-The watcher sends a `post_tool_use` observation with `data.changeKind` set to `file_change` or `file_delete`. It reports a deletion when the path is missing (`ENOENT`). If a permission or I/O error prevents checking the file, the watcher logs a warning and skips that event.
+The watcher sends a `post_tool_use` observation with `data.changeKind` set to `file_change` or `file_delete`. It reports a deletion when the path is missing (`ENOENT`) or a file has replaced a parent directory (`ENOTDIR`). If a permission or I/O error prevents checking the file, the watcher logs a warning and skips that event.
 
 Text previews include up to 4 KB in `data.content`. Larger files set `data.truncated` to `true`. Set `AGENTMEMORY_FS_WATCH_ALLOW_BINARY=1` to preview other file types.
 
