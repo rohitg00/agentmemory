@@ -332,7 +332,8 @@ function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boole
   if (!prompt || typeof firstPrompt !== "string" || !firstPrompt) return false;
   const cut = firstPrompt.length === MAX_PREVIEW;
   const kept = excerpt(firstPrompt);
-  if (!cut && matchesShorterExcerpt(promptPreview(prompt), firstPrompt)) return true;
+  // Shortened quotations carry their own timestamp. Without it, a shared
+  // prefix alone cannot establish that the forgotten row supplied the text.
   // A shared note can fill the whole excerpt without identifying the request behind it.
   if (cut && !withoutEditorNotes(kept, { truncated: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim()) {
     return promptPreview(prompt) === firstPrompt;

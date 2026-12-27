@@ -131,6 +131,9 @@ describe("a title from a prompt", () => {
   it.each([
     "<ide_selection>const line = 42; ",
     "<ide_selection>const line = ready? 42 : 43; ",
+    "<ide_selection>export const submit = true; // Is this needed? ",
+    "<ide_selection>let submit = true; /* Is this needed? */ ",
+    '<ide_selection>const copy = "Is this needed? Please confirm."; ',
     "[Image #1] <ide_selection>export function total() {} ",
     "<ide_opened_file>src/checkout.ts ",
     "[Image #1] [Image #2] <ide_opened_file> # Notes ",
@@ -157,6 +160,8 @@ describe("a title from a prompt", () => {
     "<browser_instruction>Browser tools are available.",
   ])("keeps a typed quotation that resembles a clipped note: %s", (start) => {
     const sent = start + " Why is this expression selected? " + "More context. ".repeat(20);
+    const contraction = sent.replace("Why is", "Why isn't");
+    expect(nextFirstPrompt({ firstPrompt: contraction.slice(0, 200) }, "Check the rounding logic", "2026-12-19T11:00:00Z")).toBeNull();
     const legacy = session({ firstPrompt: sent.slice(0, 200), firstPromptAt: "2026-12-19T10:00:00Z" });
     expect(nextFirstPrompt(legacy, "Check the rounding logic", "2026-12-19T11:00:00Z")).toBeNull();
     expect(sessionTitle(legacy)).toBeDefined();
@@ -875,7 +880,7 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.firstPrompt).toBeUndefined();
   });
 
-  it("forgets an untimed shortened quotation only with the matching prompt", async () => {
+  it("requires more than a shortened quotation to identify a forgotten prompt", async () => {
     const sent = "<ide_selection>const total = 42; Explain this tag in my prompt. " + "More context. ".repeat(20);
     const firstPrompt = takeFromPrompt({}, sent, at(0)).firstPrompt!;
     expect(firstPrompt.length).toBeLessThan(200);
@@ -884,7 +889,15 @@ describe("a session after one of its observations is forgotten", () => {
     const other = await store({ s1: [prompt(sent.replace("42", "43"), at(2))] }, { firstPrompt });
     await forget(other, at(2));
     expect((await read(other))?.firstPrompt).toBe(firstPrompt);
-    const own = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt });
+    const sameStart = sent.slice(0, 199) + "Z rather than the original ending";
+    expect(takeFromPrompt({}, sameStart, at(2)).firstPrompt).toBe(firstPrompt);
+    const later = await store({ s1: [prompt(sameStart, at(2))] }, { firstPrompt });
+    await forget(later, at(2));
+    expect((await read(later))?.firstPrompt).toBe(firstPrompt);
+    const exact = await store({ s1: [prompt(firstPrompt, at(0))] }, { firstPrompt });
+    await forget(exact, at(0));
+    expect((await read(exact))?.firstPrompt).toBeUndefined();
+    const own = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt, firstPromptAt: at(0) });
     await forget(own, at(0));
     expect((await read(own))?.firstPrompt).toBeUndefined();
   });

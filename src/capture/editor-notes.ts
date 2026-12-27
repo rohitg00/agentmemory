@@ -14,9 +14,13 @@ const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})
 // A stored first prompt may be a literal quotation. Require a recognizable
 // fragment of the corresponding editor output before dismissing an open tag.
 function editorFragment(tag: string, body: string): boolean {
-  // A folded legacy excerpt can include both a code example and a question
-  // about it. Prefer the visible question to guessing from the first line.
-  if (/(?:\p{L}\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(body)) return false;
+  // Only a question outside the selected code's comments and strings is
+  // evidence that the author is asking about the example. Legacy excerpts
+  // are folded onto one line, so a line comment can extend to the cut.
+  const prose = tag === "ide_selection"
+    ? body.replace(/(["\x60]|(?<!\p{L})')(?:\\.|(?!\1)[^\\])*(?:\1|$)|\/\/.*|\/\*.*?(?:\*\/|$)/gu, " ")
+    : body;
+  if (/(?:\p{L}\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") return /^\s*(?:(?:export\s+)?(?:const|let|var)\s+[\w$]+\s*[:=]|(?:export\s+)?function\s+[\w$]+\s*\(|return\s+[\w$]+[.(])/.test(body);
   if (tag === "ide_opened_file") return /^\s*(?:[\w.-]+[/\\])+[\w.-]+\.\w+\b/.test(body);
