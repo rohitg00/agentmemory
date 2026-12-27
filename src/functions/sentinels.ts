@@ -79,7 +79,9 @@ export async function rearmTimerSentinels(kv: StateKV): Promise<void> {
       if (!Number.isFinite(deadline)) continue;
       if (sentinel.linkedActionIds.length > 0) {
         const sources = (gates ??= await loadSentinelGates(kv)).get(sentinel.id);
-        if (!sentinel.linkedActionIds.every(id => sources?.has(id))) continue;
+        const ungated = sentinel.linkedActionIds.filter(id => !sources?.has(id));
+        const actions = await Promise.all(ungated.map(id => kv.get<Action>(KV.actions, id)));
+        if (actions.some(Boolean)) continue;
       }
       armTimer(kv, sentinel.id, deadline);
     }

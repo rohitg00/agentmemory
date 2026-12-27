@@ -6,6 +6,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { rearmTimerSentinels, registerSentinelsFunction } from "../src/functions/sentinels.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
+import { registerSketchesFunction } from "../src/functions/sketches.js";
 import type { Action, ActionEdge, Sentinel } from "../src/types.js";
 
 function mockKV() {
@@ -479,6 +480,29 @@ describe("Sentinels Functions", () => {
       expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "triggered" });
       expect(await kv.get("mem:actions", action.id)).toMatchObject({ status: "pending" });
       expect(await kv.get("mem:sentinels", "incomplete")).toMatchObject({ status: "watching" });
+    });
+
+    it("re-arms a timer for surviving linked actions after sketch discard and restart", async () => {
+      registerSketchesFunction(sdk as never, kv as never);
+      const { sketch } = await sdk.trigger("mem::sketch-create", { title: "Draft" });
+      const { action: discarded } = await sdk.trigger("mem::sketch-add", { sketchId: sketch.id, title: "Draft task" });
+      const { action: surviving } = await sdk.trigger("mem::action-create", { title: "Gated task" });
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "timer", type: "timer", config: { durationMs: 1000 },
+        linkedActionIds: [discarded.id, surviving.id],
+      });
+      await sdk.trigger("mem::action-update", { actionId: surviving.id, status: "blocked" });
+      expect(await sdk.trigger("mem::sketch-discard", { sketchId: sketch.id })).toMatchObject({ success: true });
+      expect(await kv.get("mem:actions", discarded.id)).toBeNull();
+      expect(await kv.list("mem:action-edges")).toMatchObject([
+        { type: "gated_by", sourceActionId: surviving.id, targetActionId: sentinel.id },
+      ]);
+
+      vi.clearAllTimers();
+      await rearmTimerSentinels(kv as never);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "triggered" });
+      expect(await kv.get("mem:actions", surviving.id)).toMatchObject({ status: "pending" });
     });
 
     it("does nothing on empty state and surfaces a scan failure to startup", async () => {
