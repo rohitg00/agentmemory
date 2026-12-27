@@ -2,7 +2,7 @@ import { chmodSync, existsSync, readFileSync, mkdirSync, renameSync, writeFileSy
 import { dirname, isAbsolute, join, resolve, win32 } from "node:path";
 import { parse, stringify } from "yaml";
 import { MAX_STARTUP_TIMEOUT_MS } from "./readiness.js";
-import { getStateSaveIntervalMs } from "../config.js";
+import { claudeConfigDirValue, getStateSaveIntervalMs } from "../config.js";
 import { parseOriginList } from "../auth.js";
 
 export interface EngineRuntimePorts {
@@ -423,7 +423,14 @@ export function renderWorkerCompose(options: ComposeProjectOptions): string {
     `      run: ${yamlString(workerCommand)}`,
   );
   if (filteredEnvFile) lines.push(`    env_file: [${yamlString(filteredEnvFile)}]`);
-  const explicitWorkerEnvironment = Object.entries(options.workerEnvironmentOverrides ?? options.workerEnvironment ?? {})
+  const overrides = options.workerEnvironmentOverrides;
+  const workerEnv = options.workerEnvironment ?? {};
+  // The worker can start in a different directory from the CLI that selected the profile.
+  const profile = (overrides && claudeConfigDirValue(overrides, windows)) ?? claudeConfigDirValue(workerEnv, windows);
+  const explicitWorkerEnvironment = Object.entries({
+    ...(overrides ?? workerEnv),
+    CLAUDE_CONFIG_DIR: profile?.trim() ? (windows ? win32.resolve : resolve)(options.cwd ?? process.cwd(), profile) : profile,
+  })
     .filter(([key, value]) => value !== undefined && AGENTMEMORY_WORKER_ENV_ALLOWLIST.has(key) && !COMPOSE_RESERVED_ENV.has(key))
     .sort(([left], [right]) => left.localeCompare(right));
   const dataRootKey = windows ? "APPDATA" : "XDG_DATA_HOME";

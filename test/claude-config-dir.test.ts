@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -77,6 +77,33 @@ describe("mem::replay::import-jsonl with CLAUDE_CONFIG_DIR", () => {
     writeTranscript(join(home, ".claude"), "from-home");
     writeTranscript(custom, "from-custom");
     expect(await importJsonl()).toMatchObject({ success: true, sessionIds: ["from-custom"] });
+  });
+
+  it("confines a relative profile to its resolved projects directory", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", relative(process.cwd(), custom));
+    writeTranscript(custom, "relative");
+    expect(await importJsonl()).toMatchObject({ success: true, sessionIds: ["relative"] });
+    expect((await importJsonl({ path: custom })).error).toContain("outside the allowed roots");
+  });
+
+  it("rejects a symlink at the configured projects directory", async () => {
+    const other = join(base, "other");
+    writeTranscript(other, "elsewhere");
+    mkdirSync(custom, { recursive: true });
+    symlinkSync(join(other, "projects"), join(custom, "projects"), process.platform === "win32" ? "junction" : "dir");
+    expect(await importJsonl()).toMatchObject({ success: false, error: "symlinks are not supported" });
+  });
+
+  it("lets an explicitly blank shell profile override a configured env file", async () => {
+    const file = join(base, ".env");
+    writeFileSync(file, `CLAUDE_CONFIG_DIR="${custom}"\n`);
+    vi.stubEnv("AGENTMEMORY_ENV_FILE", file);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    vi.resetModules();
+    const { claudeConfigDir } = await import("../src/config.js");
+    expect(claudeConfigDir()).toBe(custom);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "   ");
+    expect(claudeConfigDir()).toBe(join(home, ".claude"));
   });
 
   it("accepts an explicit path inside the relocated projects directory", async () => {

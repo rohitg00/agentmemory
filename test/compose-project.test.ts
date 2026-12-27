@@ -238,6 +238,28 @@ describe("Worker Compose project", () => {
     expect(native.containers.agentmemory.environment).toMatchObject({ CLAUDE_CONFIG_DIR });
   });
 
+  it("resolves a relative profile from the launch directory even when hydrated from a file", () => {
+    const native = parse(renderWorkerCompose(options({
+      cwd: root,
+      workerEnvironment: { CLAUDE_CONFIG_DIR: "local profile", OPENAI_API_KEY: "from-file" },
+      workerEnvironmentOverrides: {},
+    })));
+    expect(native.containers.agentmemory.environment.CLAUDE_CONFIG_DIR).toBe(join(root, "local profile"));
+    expect(native.containers.agentmemory.environment).not.toHaveProperty("OPENAI_API_KEY");
+  });
+
+  it.each(["profile", ""])("preserves a lowercase Windows Claude shell override of %j", (value) => {
+    const native = parse(renderWorkerCompose(options({
+      windows: true,
+      cwd: "C:\\launch",
+      dataDir: "C:\\data",
+      workerEnvironment: { CLAUDE_CONFIG_DIR: "from-file" },
+      workerEnvironmentOverrides: { claude_config_dir: value },
+    })));
+    expect(native.containers.agentmemory.environment.CLAUDE_CONFIG_DIR).toBe(value ? "C:\\launch\\profile" : "");
+    expect(native.containers.agentmemory.environment).not.toHaveProperty("claude_config_dir");
+  });
+
   it("preserves memory policy, provider and durability overrides in native and Docker workers", async () => {
     const settings = {
       AGENTMEMORY_GRAPH_AUTO_EXTRACT: "false",

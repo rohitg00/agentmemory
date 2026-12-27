@@ -508,12 +508,18 @@ export function detectEmbeddingProvider(
   return forced ? forced : null;
 }
 
+// Windows process.env lookups ignore case, but copies passed to Compose do not.
+export function claudeConfigDirValue(env: NodeJS.ProcessEnv, windows = process.platform === "win32"): string | undefined {
+  const value = env["CLAUDE_CONFIG_DIR"];
+  if (!windows || value !== undefined) return value;
+  return Object.entries(env).find(([key]) => key.toUpperCase() === "CLAUDE_CONFIG_DIR")?.[1];
+}
+
 // Claude Code moves its whole profile (settings, transcripts, project memory,
 // debug logs) to CLAUDE_CONFIG_DIR when that is set. It takes the value as
 // given, surrounding spaces included, so only a blank value counts as unset.
 export function customClaudeConfigDir(): string | undefined {
-  const env = getMergedEnv();
-  const configured = env["CLAUDE_CONFIG_DIR"];
+  const configured = claudeConfigDirValue(process.env) ?? claudeConfigDirValue(loadEnvFile());
   return configured?.trim() ? normalize(configured) : undefined;
 }
 

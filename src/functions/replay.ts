@@ -359,7 +359,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         }
       | { success: false; error: string; imported?: number; sessionIds?: string[]; observations?: number }
     > => {
-      const defaultRoot = join(claudeConfigDir(), "projects");
+      const defaultRoot = resolve(claudeConfigDir(), "projects");
       const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
       const rawPath = data.path || defaultRoot;
       if (typeof rawPath !== "string" || rawPath.length === 0) {
