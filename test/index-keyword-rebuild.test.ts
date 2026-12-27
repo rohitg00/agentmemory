@@ -545,21 +545,25 @@ describe("rebuildKeywordIndex", () => {
     seed(kv, 1, 3, () => "2026-09-01T00:00:00.000Z");
     const vector = new VectorIndex();
     setVectorIndex(vector);
-    setEmbeddingProvider(stubProvider());
+    const provider = stubProvider();
+    const batch = vi.spyOn(provider, "embedBatch");
+    setEmbeddingProvider(provider);
     let saved = 0;
     setIndexPersistence({ scheduleSave: () => {}, save: async () => void saved++ });
-    process.env.AGENTMEMORY_VECTOR_BACKFILL = "all";
+    vi.stubEnv("REBUILD_EMBED_BATCH_SIZE", "2");
+    vi.stubEnv("AGENTMEMORY_VECTOR_BACKFILL", "all");
 
     try {
       const { vectorJobs } = await rebuildKeywordIndex(kv as never, null);
       const added = await backfillVectors(vectorJobs);
 
       expect(added).toBe(4);
+      expect(batch.mock.calls.map(([texts]) => texts.length)).toEqual([2, 2]);
       expect(vector.size).toBe(4);
       expect(saved).toBe(1);
       expect(getPendingVectorBackfillCount()).toBe(0);
     } finally {
-      delete process.env.AGENTMEMORY_VECTOR_BACKFILL;
+      vi.unstubAllEnvs();
     }
   });
 

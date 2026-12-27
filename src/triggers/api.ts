@@ -3564,14 +3564,24 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::lease-release", 
     async (
-      req: HttpRequest<{ actionId: string; agentId: string; result?: string }>,
+      req: HttpRequest<{ actionId: string; agentId: string; result?: string; leaseId?: string }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       if (!req.body?.actionId || !req.body?.agentId) {
         return { status_code: 400, body: { error: "actionId and agentId are required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::lease-release", payload: req.body });
+      if (req.body.leaseId !== undefined && (typeof req.body.leaseId !== "string" || req.body.leaseId.length === 0)) {
+        return { status_code: 400, body: { error: "leaseId must be a non-empty string" } };
+      }
+      if (req.body.result !== undefined && typeof req.body.result !== "string") {
+        return { status_code: 400, body: { error: "result must be a string" } };
+      }
+      const { actionId, agentId, result: releaseResult, leaseId } = req.body;
+      const result = await sdk.trigger({
+        function_id: "mem::lease-release",
+        payload: { actionId, agentId, result: releaseResult, leaseId },
+      });
       return { status_code: 200, body: result };
     },
   );

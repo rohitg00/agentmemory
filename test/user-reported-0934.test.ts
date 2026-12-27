@@ -247,6 +247,34 @@ describe("Compose state from an earlier boot", () => {
 });
 
 describe("function metrics", () => {
+  it("averages only scored calls, including after restart and reset", async () => {
+    const kv = mockKV();
+    const store = new MetricsStore(kv as never);
+    await store.record("mem::compress", 10, false);
+    await store.record("mem::compress", 10, true, 0.8);
+    expect((await store.get("mem::compress"))?.avgQualityScore).toBeCloseTo(0.8);
+
+    const restarted = new MetricsStore(kv as never);
+    await restarted.record("mem::compress", 10, true, 0);
+    expect((await restarted.get("mem::compress"))?.avgQualityScore).toBeCloseTo(0.4);
+    await restarted.reset("mem::compress");
+    await restarted.record("mem::compress", 10, true, 0.9);
+    expect((await restarted.get("mem::compress"))?.avgQualityScore).toBeCloseTo(0.9);
+  });
+
+  it("keeps a legacy quality average until a new scored sample starts the count", async () => {
+    const kv = mockKV();
+    const id = "mem::compress";
+    await kv.set(KV.metrics, id, {
+      functionId: id, totalCalls: 32, successCount: 31, failureCount: 1, avgLatencyMs: 8, avgQualityScore: 0.6,
+    });
+    const store = new MetricsStore(kv as never);
+    await store.record(id, 10, false);
+    expect((await store.get(id))?.avgQualityScore).toBeCloseTo(0.6);
+    await store.record(id, 10, true, 0.2);
+    expect(await store.get(id)).toMatchObject({ avgQualityScore: 0.2, qualitySamples: 1, totalCalls: 34 });
+  });
+
   it("keeps a bounded recent window and resets on request", async () => {
     const kv = mockKV();
     const store = new MetricsStore(kv as never);

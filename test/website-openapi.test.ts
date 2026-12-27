@@ -50,6 +50,14 @@ describe("website OpenAPI description", () => {
     expect(spec.servers).toEqual([expect.objectContaining({ url: "http://localhost:3111" })]);
   });
 
+  it("documents the optional lease ID and string result for a release", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    const schema = spec.paths["/agentmemory/leases/release"].post.requestBody!.content["application/json"].schema;
+    expect(schema.required).toEqual(["actionId", "agentId"]);
+    expect(schema.properties.leaseId).toEqual({ type: "string", minLength: 1 });
+    expect(schema.properties.result).toEqual({ type: "string" });
+  });
+
   it("documents fields, statuses and auth from the handler source", () => {
     const spec = JSON.parse(rendered) as Spec;
     const remember = spec.paths["/agentmemory/remember"].post;

@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import type { StateKV } from "../state/kv.js";
+import { collectAll, type StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { logger } from "../logger.js";
 import { getFollowupStats, type RecentSearch } from "./smart-search.js";
@@ -15,9 +15,7 @@ export function registerRecentSearchesSweepFunction(
     "mem::diagnostic::recent-searches-sweep",
     async (): Promise<{ success: true; swept: number; skipped: number }> => {
       const cutoff = Date.now() - RETENTION_MS;
-      const rows = await kv
-        .list<Partial<RecentSearch>>(KV.recentSearches)
-        .catch(() => []);
+      const rows = await collectAll<Partial<RecentSearch>>(kv, KV.recentSearches).catch(() => []);
       let swept = 0;
       let skipped = 0;
       for (const row of rows) {

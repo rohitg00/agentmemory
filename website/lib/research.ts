@@ -1,10 +1,13 @@
 import { MAINTAINER, RESEARCH, SITE_URL, type Paper } from "./site";
+import { blockIds, postToc } from "./research-headings";
 import { RETRY_JOB } from "./posts/retrying-agent-jobs";
 import { LLM_WIKI_V2 } from "./posts/llm-wiki-v2";
 import { BEAT_GREP_FIRST } from "./posts/beat-grep-first";
 import { RETRIEVAL_BUDGETS } from "./posts/retrieval-budgets";
 import { MULTI_HOP_EVIDENCE } from "./posts/multi-hop-evidence";
 import { LOCOMO_RETRIEVAL } from "./posts/locomo-retrieval";
+
+export { blockIds, headingId, postToc, type TocEntry } from "./research-headings";
 
 export const CATEGORIES = [
   { slug: "research", label: "Research" },
@@ -231,51 +234,6 @@ export function researchPaths(): string[] {
 
 export function longDate(iso: string): string {
   return new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
-}
-
-export function headingId(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/\[\^\d+\]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-export interface TocEntry {
-  id: string;
-  text: string;
-  children: { id: string; text: string }[];
-}
-
-export function blockIds(post: Post): Map<number, string> {
-  const ids = new Map<number, string>();
-  const seen = new Set(["reproduce-this", "references", "cite-this-article"]);
-  let parent = "";
-  post.body.forEach((b, i) => {
-    if (b.kind !== "h2" && b.kind !== "h3") return;
-    const base = b.kind === "h2" ? headingId(b.text) : `${parent}-${headingId(b.text)}`;
-    if (b.kind === "h2") parent = base;
-    let id = base;
-    for (let n = 2; seen.has(id); n++) id = `${base}-${n}`;
-    seen.add(id);
-    ids.set(i, id);
-  });
-  return ids;
-}
-
-export function postToc(post: Post): TocEntry[] {
-  const ids = blockIds(post);
-  const toc: TocEntry[] = [];
-  post.body.forEach((b, i) => {
-    const id = ids.get(i);
-    if (!id || (b.kind !== "h2" && b.kind !== "h3")) return;
-    if (b.kind === "h2") toc.push({ id, text: b.text, children: [] });
-    else if (toc.length) toc[toc.length - 1].children.push({ id, text: b.text });
-  });
-  if (post.reproduce) toc.push({ id: "reproduce-this", text: "Reproduce this", children: [] });
-  if (post.references.length) toc.push({ id: "references", text: "References", children: [] });
-  toc.push({ id: "cite-this-article", text: "Cite this article", children: [] });
-  return toc;
 }
 
 function blockText(b: Block): string {

@@ -1,7 +1,7 @@
 import type { IIIClient } from 'iii-sdk'
 import { isDeepStrictEqual } from 'node:util'
 import { isKeyedLockHeld, withKeyedLock } from './keyed-mutex.js'
-import { KV } from './schema.js'
+import { KV, type SingleFrameScope } from './schema.js'
 import { decodeCursor, encodeCursor } from './list-query.js'
 import { resolveGraphScope, notifyGraphGenerationChange } from './graph-generation.js'
 import { ensureGraphConsistency, noteGraphSnapshotWrite } from './graph-consistency.js'
@@ -116,10 +116,19 @@ export function orderLikeInsertion<T>(values: T[]): T[] {
     .map((entry) => entry.value)
 }
 
+// In-memory adapters predate paging and do not cross the engine transport.
+type ListOnlyStore = { iterate?: never; list<T>(scope: string): Promise<T[]> }
+
+export async function* readPages<T>(
+  kv: StateKV | ListOnlyStore, scope: string, options?: Parameters<StateKV['iterate']>[1],
+): AsyncGenerator<T[]> {
+  if (kv.iterate) yield* kv.iterate<T>(scope, options)
+  else yield await kv.list<T>(scope)
+}
+
 export async function collectAll<T = unknown>(kv: StateKV, scope: string): Promise<T[]> {
-  if (typeof kv.iterate !== 'function') return kv.list<T>(scope)
   const out: T[] = []
-  for await (const page of kv.iterate<T>(scope)) out.push(...page)
+  for await (const page of readPages<T>(kv, scope)) out.push(...page)
   if (kv.backend === 'redis') return orderLikeInsertion(out)
   return out
 }
@@ -279,7 +288,11 @@ export class StateKV {
     }, undefined, 'delete')
   }
 
-  async list<T = unknown>(scope: string): Promise<T[]> {
+  list<T = unknown>(scope: SingleFrameScope): Promise<T[]> {
+    return this.listFrame<T>(scope)
+  }
+
+  private async listFrame<T>(scope: string): Promise<T[]> {
     scope = await resolveGraphScope(this, scope)
     await ensureGraphConsistency(this, scope)
     const pending = this.pendingSlotReads(scope)
@@ -304,8 +317,15 @@ export class StateKV {
   async count(scope: string): Promise<number> {
     try {
       return (await this.listKeys(scope)).length
-    } catch {
-      return (await this.list(scope)).length
+    } catch (error) {
+      // Legacy engines without key listing still support value counts. A timeout
+      // or oversized frame must not fan out into a larger request.
+      const unsupported = error instanceof Error && (
+        /\bFunction state::list_keys not found\b/i.test(error.message) ||
+        /^(?:state::list_keys|key listing) (?:is )?(?:unsupported|unavailable)$/i.test(error.message)
+      )
+      if (!unsupported) throw error
+      return (await this.listFrame(scope)).length
     }
   }
 
