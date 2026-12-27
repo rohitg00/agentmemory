@@ -8,7 +8,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerRememberFunction } from "../src/functions/remember.js";
-import { registerReplayFunctions } from "../src/functions/replay.js";
+import { MAX_FILES_DEFAULT, MAX_FILES_UPPER_BOUND, registerReplayFunctions } from "../src/functions/replay.js";
 import { nameSession } from "../src/functions/session-title.js";
 import { KV } from "../src/state/schema.js";
 import {
@@ -108,6 +108,19 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     ];
     writeFileSync(join(dir, `${sessionId}.jsonl`), lines.join("\n") + "\n");
   }
+
+  it.each([
+    [2, 2],
+    [0, MAX_FILES_DEFAULT],
+    [2.75, MAX_FILES_DEFAULT],
+    [Number.MAX_SAFE_INTEGER, MAX_FILES_UPPER_BOUND],
+  ])("bounds maxFiles=%s before traversing the import directory", async (maxFiles, limit) => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const result = await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot, maxFiles });
+    expect(result).toMatchObject({ success: true, imported: 0, maxFiles: limit });
+  });
 
   it("re-imports a session whose stored row is missing the `id` field without aborting the batch", async () => {
     writeFixture("sess-no-id");

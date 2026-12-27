@@ -78,6 +78,7 @@ import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/
 import { registerCompressionApi } from "./compression.js";
 import {
   getFinalizeIdleMs,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isConsolidationEnabled,
   getConsolidationIntervalMs,
@@ -275,8 +276,19 @@ function parseOptionalPositiveInt(value: unknown): number | undefined | null {
 export function buildConfigFlags() {
   return [
     {
+      key: "AGENTMEMORY_GRAPH_AUTO_EXTRACT",
+      label: "Automatic graph extraction",
+      enabled: isGraphAutoExtractEnabled(),
+      default: true,
+      affects: ["Graph"],
+      needsLlm: false,
+      description: "Update the graph at session end. Manual extraction and graph builds remain available when off.",
+      enableHow: "Set AGENTMEMORY_GRAPH_AUTO_EXTRACT=true and restart.",
+      docsHref: "https://github.com/rohitg00/agentmemory#knowledge-graph",
+    },
+    {
       key: "GRAPH_EXTRACTION_ENABLED",
-      label: "Knowledge graph extraction",
+      label: "Model-based graph extraction",
       enabled: isGraphExtractionEnabled(),
       default: false,
       affects: ["Graph", "Dashboard"],
@@ -515,6 +527,7 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
       graph,
       graphIndex,
       graphCompaction: getGraphCompactBootStatus(),
+      graphAutoExtractEnabled: isGraphAutoExtractEnabled(),
       graphExtractionEnabled: isGraphExtractionEnabled(),
       auditLegacy: auditMigrationState
         ? { status: auditMigrationState.status, sizeBytes: auditMigrationState.legacySizeBytes }

@@ -88,6 +88,7 @@ export interface StatusInputs {
   };
   graph: GraphStatsInput | null;
   graphExtractionEnabled: boolean;
+  graphAutoExtractEnabled?: boolean;
   graphCompaction?: GraphCompactBootStatus | null;
   graphIndex?: GraphIndexMigrationStatus | null;
   auditLegacy: { status: string; sizeBytes?: number } | null;
@@ -135,7 +136,7 @@ export interface StatusReport {
   };
   index: StatusInputs["index"] & { breakdown: IndexBreakdown | null };
   indexPersistence: IndexPersistenceStatus | null;
-  graph: (GraphStatsInput & { ageSeconds: number | null; extractionEnabled: boolean }) | null;
+  graph: (GraphStatsInput & { ageSeconds: number | null; extractionEnabled: boolean; autoExtractEnabled: boolean }) | null;
   graphCompaction: GraphCompactBootStatus | null;
   graphIndex: GraphIndexMigrationStatus | null;
   capture: CaptureStatus | null;
@@ -438,8 +439,9 @@ export function evaluateStatus(input: StatusInputs): StatusReport {
   let graph: StatusReport["graph"] = null;
   if (input.graph) {
     const ageSeconds = secondsBetween(input.now, input.graph.updatedAt);
-    graph = { ...input.graph, ageSeconds, extractionEnabled: input.graphExtractionEnabled };
-    if (input.graphExtractionEnabled && !input.graph.fromSnapshot && !input.graph.fromIndex && !input.graphIndex) {
+    const autoExtractEnabled = input.graphAutoExtractEnabled ?? true;
+    graph = { ...input.graph, ageSeconds, extractionEnabled: input.graphExtractionEnabled, autoExtractEnabled };
+    if (autoExtractEnabled && input.graphExtractionEnabled && !input.graph.fromSnapshot && !input.graph.fromIndex && !input.graphIndex) {
       problems.push({
         level: "warn",
         code: "graph-no-snapshot",

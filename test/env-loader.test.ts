@@ -53,6 +53,21 @@ describe("loadEnvFile", () => {
     rmSync(sandboxHome, { recursive: true, force: true });
   });
 
+  it("defaults automatic graph extraction on and respects the daemon configuration", async () => {
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", undefined);
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(true);
+      writeEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT=false # avoid automatic writes");
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(false);
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "");
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(false);
+      vi.stubEnv("AGENTMEMORY_GRAPH_AUTO_EXTRACT", "true");
+      expect((await freshConfig()).isGraphAutoExtractEnabled()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("strips trailing inline # comments on unquoted values", async () => {
     writeEnv(
       [
@@ -121,6 +136,20 @@ describe("hydrateProcessEnvFromFile", () => {
     else process.env["USERPROFILE"] = ORIGINAL_USERPROFILE;
     for (const k of TOUCHED) delete process.env[k];
     rmSync(sandboxHome, { recursive: true, force: true });
+  });
+
+  it("uses finite search weights and budgets for nonnumeric settings", async () => {
+    vi.stubEnv("BM25_WEIGHT", "invalid");
+    vi.stubEnv("VECTOR_WEIGHT", "invalid");
+    vi.stubEnv("TOKEN_BUDGET", "invalid");
+    vi.stubEnv("MAX_OBS_PER_SESSION", "invalid");
+    try {
+      const { loadConfig, loadEmbeddingConfig } = await freshConfig();
+      expect(loadConfig()).toMatchObject({ tokenBudget: 2000, maxObservationsPerSession: 500 });
+      expect(loadEmbeddingConfig()).toMatchObject({ bm25Weight: 0.4, vectorWeight: 0.6 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("copies .env-only keys into process.env", async () => {
