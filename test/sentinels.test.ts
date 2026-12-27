@@ -4,7 +4,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { registerSentinelsFunction } from "../src/functions/sentinels.js";
+import { rearmTimerSentinels, registerSentinelsFunction } from "../src/functions/sentinels.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
 import type { Action, ActionEdge, Sentinel } from "../src/types.js";
 
@@ -25,6 +25,10 @@ function mockKV() {
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
       return entries ? (Array.from(entries.values()) as T[]) : [];
+    },
+    async *iterate<T>(scope: string) {
+      const entries = store.get(scope);
+      if (entries?.size) yield Array.from(entries.values()) as T[];
     },
   };
 }
@@ -431,6 +435,57 @@ describe("Sentinels Functions", () => {
       expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({
         status: "triggered", result: { reason: "timer_elapsed", durationMs: 30 * DAY_MS },
       });
+    });
+
+    it.each([100, 1100])("fires a stored timer on its own after restarting at %i ms", async (downtime) => {
+      const durationMs = 1000;
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "restored", type: "timer", config: { durationMs },
+      });
+      vi.clearAllTimers();
+      await vi.advanceTimersByTimeAsync(downtime);
+
+      const restartedSdk = mockSdk();
+      registerActionsFunction(restartedSdk as never, kv as never);
+      registerSentinelsFunction(restartedSdk as never, kv as never);
+      await rearmTimerSentinels(kv as never);
+      if (downtime < durationMs) {
+        await vi.advanceTimersByTimeAsync(durationMs - downtime - 1);
+        expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "watching" });
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({
+        status: "triggered", result: { reason: "timer_elapsed", durationMs },
+      });
+    });
+
+    it("re-arms only eligible timers and replaces an already armed callback", async () => {
+      const { action } = await sdk.trigger("mem::action-create", { title: "Gated task" });
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "timer", type: "timer", config: { durationMs: 1000 }, linkedActionIds: [action.id],
+      });
+      await sdk.trigger("mem::action-update", { actionId: action.id, status: "blocked" });
+      for (const excluded of [
+        { id: "webhook", type: "webhook" },
+        { id: "cancelled", status: "cancelled" },
+        { id: "no-deadline", config: {} },
+        { id: "incomplete", linkedActionIds: [action.id] },
+      ]) {
+        await kv.set("mem:sentinels", excluded.id, { ...sentinel, ...excluded });
+      }
+      await rearmTimerSentinels(kv as never);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "triggered" });
+      expect(await kv.get("mem:actions", action.id)).toMatchObject({ status: "pending" });
+      expect(await kv.get("mem:sentinels", "incomplete")).toMatchObject({ status: "watching" });
+    });
+
+    it("does nothing on empty state and surfaces a scan failure to startup", async () => {
+      await rearmTimerSentinels(kv as never);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.spyOn(kv, "iterate").mockImplementation(() => { throw new Error("state offline"); });
+      await expect(rearmTimerSentinels(kv as never)).rejects.toThrow("state offline");
     });
 
     it.each(["mem::sentinel-check", "mem::sentinel-expire", "mem::heal"])(

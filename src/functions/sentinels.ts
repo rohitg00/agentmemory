@@ -16,14 +16,19 @@ const VALID_TYPES: Sentinel["type"][] = [
 ];
 
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
+const armedTimers = new WeakMap<StateKV, Map<string, () => void>>();
 
-function setLongTimeout(callback: () => void, deadline: number): void {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) {
-    callback();
-    return;
+function setLongTimeout(callback: () => void, deadline: number): () => void {
+  let timer: ReturnType<typeof setTimeout>;
+  function schedule(remaining: number): void {
+    timer = setTimeout(() => {
+      const left = deadline - Date.now();
+      if (left <= 0) callback();
+      else schedule(left);
+    }, Math.min(Math.max(remaining, 0), MAX_TIMER_DELAY_MS)).unref();
   }
-  setTimeout(() => setLongTimeout(callback, deadline), Math.min(remaining, MAX_TIMER_DELAY_MS)).unref();
+  schedule(deadline - Date.now());
+  return () => clearTimeout(timer);
 }
 
 function timerDue(sentinel: Sentinel): number {
@@ -39,9 +44,46 @@ function timerDeadline(sentinel: Sentinel): number {
 }
 
 function armTimer(kv: StateKV, id: string, deadline: number): void {
-  setLongTimeout(() => {
+  if (!Number.isFinite(deadline)) return;
+  let timers = armedTimers.get(kv);
+  if (!timers) {
+    timers = new Map();
+    armedTimers.set(kv, timers);
+  }
+  timers.get(id)?.();
+  timers.set(id, setLongTimeout(() => {
+    timers.delete(id);
     checkTimer(kv, id, true).catch((err) => console.error("sentinel timer callback failed", id, err));
-  }, deadline);
+  }, deadline));
+}
+
+async function loadSentinelGates(kv: StateKV): Promise<Map<string, Set<string>>> {
+  const gates = new Map<string, Set<string>>();
+  for await (const page of kv.iterate<ActionEdge>(KV.actionEdges)) {
+    for (const edge of page) {
+      if (edge.type !== "gated_by") continue;
+      let sources = gates.get(edge.targetActionId);
+      if (!sources) gates.set(edge.targetActionId, sources = new Set());
+      sources.add(edge.sourceActionId);
+    }
+  }
+  return gates;
+}
+
+export async function rearmTimerSentinels(kv: StateKV): Promise<void> {
+  let gates: Map<string, Set<string>> | undefined;
+  for await (const page of kv.iterate<Sentinel>(KV.sentinels)) {
+    for (const sentinel of page) {
+      if (sentinel.type !== "timer" || sentinel.status !== "watching") continue;
+      const deadline = timerDeadline(sentinel);
+      if (!Number.isFinite(deadline)) continue;
+      if (sentinel.linkedActionIds.length > 0) {
+        const sources = (gates ??= await loadSentinelGates(kv)).get(sentinel.id);
+        if (!sentinel.linkedActionIds.every(id => sources?.has(id))) continue;
+      }
+      armTimer(kv, sentinel.id, deadline);
+    }
+  }
 }
 
 function pendingExpiry(sentinel: Sentinel): boolean {
