@@ -21,7 +21,7 @@ const TOKEN_SEPARATORS = /[^\p{L}\p{M}\p{N}\s/.\\_-]/gu;
 const FILE_TERM = /\.[a-zA-Z]\w*$/;
 const SLASH_WORDS = /^[\p{L}\p{M}\p{N}]+(?:\/[\p{L}\p{M}\p{N}]+)+$/u;
 const SLASH_VERSION = /^[\p{L}][\p{L}\p{N}]*\/\d+(?:\.\d+)*$/u;
-const SPACED_VERSION = /(?:^|\s)(\p{L}[\p{L}\p{N}]*)[ \t]+(\d+(?:\.\d+)*)\.?(?=$|\s)/gu;
+const PROSE_VERSION = /(?:^|\s)(\p{L}[\p{L}\p{N}]*)([ \t]+|\/)(\d+(?:\.\d+)*)(-\p{L}[\p{L}\p{M}\p{N}]*)*\.?(?=$|\s)/gu;
 type TokenSource = "query" | "prose" | "files";
 
 // A slash may join words, but folding marks inside a literal path can change its identity.
@@ -662,10 +662,11 @@ export class SearchIndex {
     const prose = parts.join("\n");
     const terms = this.tokenize(prose, "prose");
     if (!this.legacyFileStems && /\p{N}/u.test(prose)) {
-      // Separate fields and punctuation with newlines. Only horizontal space
-      // joins a name to its version, as in "HTTP 2.0".
+      // Keep field boundaries. A qualifier can end a version in prose
+      // ("HTTP 2.0-compatible"), but a filename or path must match literally.
       const words = prose.normalize("NFKC").replace(TOKEN_SEPARATORS, "\n");
-      for (const [, name, version] of words.matchAll(SPACED_VERSION)) {
+      for (const [, name, separator, version, qualifier] of words.matchAll(PROSE_VERSION)) {
+        if (separator === "/" && !qualifier) continue; // Already indexed by addPathTerms.
         terms.push(slashKey(`${name.toLowerCase()}/${version}`));
       }
     }

@@ -88,12 +88,18 @@ describe("lesson recall through the lesson index", () => {
     expect(res.lessons.map((lesson) => lesson.id)).toEqual([saved.lesson.id]);
   });
 
-  it.each(["HTTP/2.0", "HTTP 2.0"])("recalls %s by major version before and after rebuilding the lesson index", async (spelling) => {
+  it.each([
+    "HTTP/2.0", "HTTP 2.0", "HTTP 2.0-compatible", "HTTP/2.0-compatible",
+    "HTTP 2-ready-for-use", "HTTP/2-only", "HTTP 2.0.1-enabled.",
+  ])("recalls %s by major version before and after rebuilding the lesson index", async (spelling) => {
     const { sdk, resetLessonIndex } = await setup();
     const content = `Enable ${spelling} on the proxy`;
     await sdk.trigger("mem::lesson-save", { content });
     await sdk.trigger("mem::lesson-save", { content: "Proxies for HTTP/20.1" });
     await sdk.trigger("mem::lesson-save", { content: "Enable HTTPS/2.0 on the other proxy" });
+    await sdk.trigger("mem::lesson-save", { content: "Use HTTP 20.0-compatible or HTTPS/2.0-compatible" });
+    await sdk.trigger("mem::lesson-save", { content: "See HTTP 2.0-compatible.ts or HTTP/2.0-ready.md" });
+    await sdk.trigger("mem::lesson-save", { content: "Read ./HTTP/2.0-ready or HTTP 2-compatible/config" });
     const recall = () => sdk.trigger("mem::lesson-recall", { query: "HTTP/2" });
     const expected = { success: true, lessons: [{ content }] };
     expect(await recall()).toMatchObject(expected);
