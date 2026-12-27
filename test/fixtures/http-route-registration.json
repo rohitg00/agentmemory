@@ -38,6 +38,18 @@
   {
     "registration": {
       "type": "http",
+      "function_id": "api::workspace",
+      "config": {
+        "api_path": "/agentmemory/workspace",
+        "http_method": "POST"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
       "function_id": "api::liveness",
       "config": {
         "api_path": "/agentmemory/livez",
@@ -69,6 +81,21 @@
       "config": {
         "api_path": "/agentmemory/health",
         "http_method": "GET",
+        "middleware_function_ids": [
+          "middleware::api-auth"
+        ]
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
+      "function_id": "api::metrics-reset",
+      "config": {
+        "api_path": "/agentmemory/metrics/reset",
+        "http_method": "POST",
         "middleware_function_ids": [
           "middleware::api-auth"
         ]
@@ -1875,6 +1902,42 @@
       "config": {
         "api_path": "/agentmemory/mcp/prompts/get",
         "http_method": "POST"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
+      "function_id": "mcp::http",
+      "config": {
+        "api_path": "/agentmemory/mcp",
+        "http_method": "POST"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
+      "function_id": "mcp::http",
+      "config": {
+        "api_path": "/agentmemory/mcp",
+        "http_method": "GET"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
+      "function_id": "mcp::http",
+      "config": {
+        "api_path": "/agentmemory/mcp",
+        "http_method": "DELETE"
       }
     },
     "authRequiredWhenSecretConfigured": true,
