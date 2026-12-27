@@ -18,7 +18,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="7,900+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="8,300+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -600,14 +600,14 @@ Open **Replay** in the viewer and select a recorded session. The timeline shows 
 To bring in older Claude Code JSONL transcripts:
 
 ```bash
-# Scan the default ~/.claude/projects directory
+# Scan ~/.claude/projects, or $CLAUDE_CONFIG_DIR/projects when that variable is set
 npx -y @agentmemory/agentmemory@latest import-jsonl
 
 # Or import a single file
 npx -y @agentmemory/agentmemory@latest import-jsonl ~/.claude/projects/-my-project/abc123.jsonl
 ```
 
-The daemon must be running. Directory scans default to 200 files; use `--max-files <N>` (up to 1,000) or import one subdirectory at a time. Imported sessions appear alongside native sessions in Replay. Transcripts are indexed for search and marked with origin channel `import`; session processing can also produce crystals and lessons.
+The daemon must be running. With a custom `CLAUDE_CONFIG_DIR`, set the same absolute path in the environment that starts the daemon, or in `~/.agentmemory/.env`. Directory scans default to 200 files; use `--max-files <N>` (up to 1,000) or import one subdirectory at a time. Imported sessions appear alongside native sessions in Replay. Transcripts are indexed for search and marked with origin channel `import`; session processing can also produce crystals and lessons.
 
 > **Heads-up if you rely on `import-jsonl` as your primary capture path:** Claude Code's `cleanupPeriodDays` (in `~/.claude/settings.json`, default **30**) auto-deletes JSONL transcripts older than that window from `~/.claude/projects/`. If you install agentmemory fresh on a months-old Claude Code history, anything older than 30 days is already gone before the first import. Either run `import-jsonl` on a cron, raise `cleanupPeriodDays` to something higher, or wire the auto-capture hooks (the default plugin install path) so each turn lands in agentmemory while the session is live and the JSONL cleanup stops mattering.
 
@@ -1522,7 +1522,7 @@ The complete reference is [`.env.example`](.env.example), including provider cre
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-api.svg"><img src="assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-150 endpoints on port `3111`. The REST API binds to `127.0.0.1` by default. Protected personal endpoints use `Authorization: Bearer <secret>`. Mesh sync requires an explicitly set `AGENTMEMORY_SECRET` on both peers. The [workspace endpoints](docs/workspaces.md) require separate per-client tokens.
+151 endpoints on port `3111`. The REST API binds to `127.0.0.1` by default. Protected personal endpoints use `Authorization: Bearer <secret>`. Mesh sync requires an explicitly set `AGENTMEMORY_SECRET` on both peers. The [workspace endpoints](docs/workspaces.md) require separate per-client tokens.
 
 **Authentication is on by default.** Set `AGENTMEMORY_SECRET` in the server environment or `~/.agentmemory/.env`. If unset, the CLI generates a secret, stores it at `~/.agentmemory/secret` and mirrors it to `secret` in the [data directory](#data-storage) with mode `0600`. The CLI and hooks can read local credentials for loopback connections (`localhost`, `127.0.0.0/8`, `::1`). For a remote personal daemon, use HTTPS and supply its secret through the client's environment or secure settings. See the [deployment guide](deploy/README.md) for container credentials.
 
@@ -1538,7 +1538,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 **Request rules for writes.** `POST`, `PUT`, `PATCH` and `DELETE` requests to the REST API and the viewer must send `Content-Type: application/json` (a `charset` parameter is fine) whenever they carry a body, and an `Origin` header, when present, must be a loopback origin for the configured REST or viewer port or be listed in `VIEWER_ALLOWED_ORIGINS` (comma-separated, e.g. `https://memory.example.com`). Clients that send no `Origin` header (CLI, hooks, MCP, curl, server-to-server) are unaffected. The viewer also accepts its own origin.
 
-**File paths.** Endpoints that read or write files (`/compress-file`, `/replay/import-jsonl`, `/graph/import-graphify`) only accept paths under `~/.agentmemory`, the instance data directory, or a directory listed in `AGENTMEMORY_IMPORT_ROOT` (separate several with `:`, or `;` on Windows). `/replay/import-jsonl` also accepts its default `~/.claude/projects`. `/obsidian/export` stays inside `AGENTMEMORY_EXPORT_ROOT` and `/migrate` inside `~/.agentmemory`. Symlinks are resolved before every check.
+**File paths.** Endpoints that read or write files (`/compress-file`, `/replay/import-jsonl`, `/graph/import-graphify`) only accept paths under `~/.agentmemory`, the instance data directory, or a directory listed in `AGENTMEMORY_IMPORT_ROOT` (separate several with `:`, or `;` on Windows). `/replay/import-jsonl` also accepts `~/.claude/projects` and, when `CLAUDE_CONFIG_DIR` is set, `$CLAUDE_CONFIG_DIR/projects`. `/obsidian/export` stays inside `AGENTMEMORY_EXPORT_ROOT` and `/migrate` inside `~/.agentmemory`. Symlinks are resolved before every check.
 
 **Secret scrubbing.** API keys, bearer tokens, PEM private key blocks and credentials embedded in URLs (`scheme://user:password@host`) are redacted before text is stored, on every write path: observations, remember, evolve, slots, lessons, actions, sketches, signals, checkpoints, imports, jsonl replay, mesh sync, team shares, compression and summary output, crystals and graph nodes.
 
@@ -1600,7 +1600,17 @@ When the server is down, does not answer in time or returns a 5xx, the hook appe
 
 **Compacting graph provenance.** Legacy provenance compaction is deferred at startup because it reads complete legacy scopes. `/agentmemory/status` reports `deferred`, or `off` with `AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false`. Run the manual compaction below during maintenance. Retrieval index migration is separate: use `agentmemory graph-index migrate --allow-legacy-scan` as described in the [maintenance guide](docs/reliability/graph-index-migration.md).
 
-To run it by hand, call `POST /agentmemory/graph/compact`. It walks the name and edge-key indexes instead of listing every node and edge, and is safe to re-run. When it trims ids it writes a `graph_compact` audit entry.
+Compaction keeps the newest 32 unique source observation IDs per oversized record. It permanently discards older references. Normal snapshot restore also caps this list at 32. If you need to retain those references, keep a separate, verified copy of the original data before proceeding.
+
+Check your installed version before sending a preview. **Version 0.9.40 ignores `dryRun` on this endpoint and can trim records immediately.** On a build that supports previews, send `"dryRun": true` to `POST /agentmemory/graph/compact` for counts such as `nodesTrimmed` and `idsRemoved`. Send options in the JSON body. A preview skips writes and audit entries. If an import is pending or the graph changes during the scan, the preview returns HTTP 409. Finish recovery or wait for writes to settle, then retry. A POST with no body runs compaction and can remove references.
+
+A `graph-index-partial` warning can also come from long names, aliases, or properties. Compaction only helps with oversized source lists. The preview counts all records that would lose references, including records that fit the index.
+
+```bash
+curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{"dryRun":true}'
+```
+
+Pause graph writes, imports and resets before previewing. Keep them paused until compaction finishes. The live request reads the graph again, so intervening changes can move different records into the same slice. If the graph changed, repeat the preview before proceeding. Trimming writes a `graph_compact` audit entry.
 
 ```bash
 curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}" -H "Content-Type: application/json" -d '{}'
@@ -1624,7 +1634,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 7,900+ tests
+npm test                  # 8,300+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

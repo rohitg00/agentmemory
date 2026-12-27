@@ -4,6 +4,7 @@ import type { CreateRoutineInput } from "../functions/routines.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
 import { publicSession } from "../types.js";
 import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
@@ -55,6 +56,7 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
+import { isRebindSessionId } from "../replay/profile.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -77,6 +79,7 @@ import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-tit
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
+  claudeConfigDir,
   getFinalizeIdleMs,
   isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
@@ -1206,14 +1209,41 @@ export function registerApiTriggers(
     config: { api_path: "/agentmemory/replay/sessions", http_method: "GET" },
   });
 
+  sdk.registerFunction("api::replay::import-source", async (req: HttpRequest): Promise<Response> => {
+    const authErr = checkAuth(req, secret) ?? requireConfiguredSecret(secret, "Replay source lookup");
+    if (authErr) return authErr;
+    // The viewer adds its own bearer to loopback requests but does not forward this header.
+    const source = req.headers?.["x-agentmemory-source"] ?? req.headers?.["X-Agentmemory-Source"];
+    if (source !== "cli") return { status_code: 403, body: { error: "Use a direct CLI request for replay source lookup" } };
+    return {
+      status_code: 200,
+      headers: { "Cache-Control": "no-store" },
+      body: { path: resolve(claudeConfigDir(), "projects"), supportsProfileRebind: true },
+    };
+  });
+  sdk.registerTrigger({
+    type: "http",
+    function_id: "api::replay::import-source",
+    config: { api_path: "/agentmemory/replay/import-source", http_method: "GET" },
+  });
+
+  type ReplayImportRequest = { path?: string; maxFiles?: number; rebindProfile?: boolean; rebindSessionId?: string; agentId?: string };
   sdk.registerFunction("api::replay::import",
     async (
-      req: HttpRequest<{ path?: string; maxFiles?: number }>,
+      req: HttpRequest<ReplayImportRequest>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const payload: { path?: string; maxFiles?: number } = {};
+      const payload: ReplayImportRequest = {};
+      if (body.agentId !== undefined) {
+        const agentId = asNonEmptyString(body.agentId);
+        if (!agentId || agentId.length > 128) {
+          return { status_code: 400, body: { error: "agentId must be a non-empty string of at most 128 characters" } };
+        }
+        // Without a configured bearer, only the daemon can supply the agent identity.
+        if (secret) payload.agentId = agentId;
+      }
       if (body.path !== undefined) {
         if (typeof body.path !== "string" || body.path.trim().length === 0) {
           return {
@@ -1222,6 +1252,21 @@ export function registerApiTriggers(
           };
         }
         payload.path = body.path.trim();
+      }
+      if (body.rebindProfile !== undefined && typeof body.rebindProfile !== "boolean") {
+        return { status_code: 400, body: { error: "rebindProfile must be a boolean" } };
+      }
+      if (body.rebindProfile === true) {
+        if (!payload.path) {
+          return { status_code: 400, body: { error: "rebindProfile requires an explicit file path" } };
+        }
+        payload.rebindProfile = true;
+      }
+      if (body.rebindSessionId !== undefined) {
+        if (!payload.rebindProfile || !isRebindSessionId(body.rebindSessionId)) {
+          return { status_code: 400, body: { error: "rebindSessionId requires rebindProfile=true and a sess_ ID with 16 lowercase hexadecimal digits" } };
+        }
+        payload.rebindSessionId = body.rebindSessionId;
       }
       if (body.maxFiles !== undefined) {
         const n = body.maxFiles as number;
@@ -1296,6 +1341,8 @@ export function registerApiTriggers(
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
           ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
+          ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
+          ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
@@ -2556,8 +2603,17 @@ export function registerApiTriggers(
     async (req: HttpRequest): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const { scope, offset, limit } = body;
+      // The HTTP adapter represents both an empty POST and invalid JSON as null.
+      const length = req.headers?.["content-length"] ?? req.headers?.["Content-Length"];
+      const transfer = req.headers?.["transfer-encoding"] ?? req.headers?.["Transfer-Encoding"];
+      const omitted = !transfer && (length === "0" || (req.body === undefined && length === undefined));
+      const body = (omitted ? req.body ?? {} : req.body) as Record<string, unknown>;
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+          Object.keys(req.query_params ?? {}).length > 0 ||
+          Object.keys(body).some((key) => !["scope", "offset", "limit", "dryRun"].includes(key))) {
+        return { status_code: 400, body: { error: "Use a JSON body with only scope, offset, limit and dryRun" } };
+      }
+      const { scope, offset, limit, dryRun } = body;
       if (scope !== undefined && !COMPACT_SCOPES.includes(scope as GraphCompactScope)) {
         return { status_code: 400, body: { error: "scope must be nodes, edges, history or snapshot" } };
       }
@@ -2567,12 +2623,21 @@ export function registerApiTriggers(
       if (limit !== undefined && !(Number.isInteger(limit) && (limit as number) >= 1)) {
         return { status_code: 400, body: { error: "limit must be a positive integer" } };
       }
+      if (dryRun !== undefined && typeof dryRun !== "boolean") {
+        return { status_code: 400, body: { error: "dryRun must be a boolean" } };
+      }
       try {
-        const result = await sdk.trigger({
+        const result = await sdk.trigger<unknown, { success?: boolean; code?: string }>({
           function_id: "mem::graph-compact",
-          payload: { scope, offset, limit },
+          payload: { scope, offset, limit, dryRun },
         });
-        if ((result as { success?: boolean } | null)?.success === false) {
+        if (result?.success === false) {
+          if (dryRun && result.code === "pending-import") {
+            return { status_code: 409, body: { error: "Graph import pending. Complete recovery before previewing compaction." } };
+          }
+          if (dryRun && result.code === "graph-changed") {
+            return { status_code: 409, body: { error: "Graph changed during preview. Retry compaction preview." } };
+          }
           return { status_code: 500, body: { error: "Graph compaction failed" } };
         }
         return { status_code: 200, body: result };
