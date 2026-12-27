@@ -469,6 +469,40 @@ describe("import-jsonl indexes observations into BM25 AND vector", () => {
     writeFileSync(join(dir, `${sessionId}.jsonl`), lines.join("\n") + "\n");
   }
 
+  it("does not replace a newer import's crystal when the older embeddings finish last", async () => {
+    const sessionId = "sess-overlap";
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const path = join(tmpRoot, "overlap.jsonl");
+    const load = (text: string) => {
+      writeFileSync(path, JSON.stringify({
+        type: "user", uuid: "same", sessionId, timestamp: "2026-04-17T10:00:00.000Z",
+        cwd: tmpRoot, message: { role: "user", content: text },
+      }));
+      return sdk.trigger("mem::replay::import-jsonl", { path });
+    };
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    const embed = vi.spyOn(mockEmbedder, "embedBatch").mockImplementationOnce(async (texts) => {
+      await pending;
+      return texts.map(() => new Float32Array([0.1, 0.2, 0.3]));
+    });
+    const older = load("Review the cart.");
+    try {
+      await vi.waitFor(() => expect(embed).toHaveBeenCalled());
+      expect(await load("Always run the smoke test before deploying.")).toMatchObject({ success: true });
+      const [newer] = await kv.list<Crystal>(KV.crystals);
+      expect(newer.lessons).toHaveLength(1);
+      resume();
+      expect(await older).toMatchObject({ success: true });
+      expect(await kv.list(KV.crystals)).toEqual([newer]);
+    } finally {
+      resume();
+      embed.mockRestore();
+    }
+  });
+
   it("populates the vector index (regression: replay used to BM25-add only, leaving imports unsearchable by meaning)", async () => {
     writeFixture("sess-index");
     const kv = mockKV();

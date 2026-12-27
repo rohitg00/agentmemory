@@ -25,7 +25,7 @@ function splitNotes(prompt: string, truncated = false): { before: string; notes:
     const end = prompt.indexOf(close, start);
     const body = prompt.slice(start);
     const block = end === start || ((end >= 0 || truncated) &&
-      /^(?:[\r\n#\p{L}\p{N}_]|\s+(?:Browser tools\b|The user (?:opened|selected)\b))/u.test(body));
+      /^(?:[\r\n#\p{L}\p{N}_]|\s+(?:# |Browser tools\b|The user (?:opened|selected)\b))/u.test(body));
     if (!block && body && !HEADING.test(body)) break;
     before += notes.length ? marks.trimStart() : marks;
     offset = end < 0 ? prompt.length : end + close.length;

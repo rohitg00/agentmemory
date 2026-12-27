@@ -199,7 +199,7 @@ function excerpt(text: string): string {
 // The start of a prompt without the tags around pasted text. Empty when nobody typed it.
 export function promptPreview(prompt: string | undefined): string {
   const read = readPrompt(prompt);
-  return read ? excerpt(read.own || read.pasted) : "";
+  return read ? typedExcerpt(excerpt(read.own || read.pasted)) : "";
 }
 
 // Whether a prompt is older than the one that a text came from. A stored time that cannot be read loses against any that can.
@@ -217,15 +217,30 @@ function noteExcerpt(sent: string): string {
   return withoutEditorNotes(kept).trim() ? kept.slice(0, kept.indexOf(">") + 1) : kept;
 }
 
+// Old first prompts can end inside an editor note with no heading or closing tag.
+// Only a stored excerpt at the limit is evidence of a cut.
+function storedFirstPrompt(text: string | undefined): string | undefined {
+  if (typeof text !== "string" || text.length !== MAX_PREVIEW) return text;
+  const visible = withoutEditorNotes(text, { truncated: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim();
+  return visible ? text : undefined;
+}
+
+// Reserve the full length for legacy cuts when a literal question would
+// otherwise look exactly like a clipped note. Replay compares the same excerpt.
+function typedExcerpt(text: string): string {
+  return storedFirstPrompt(text) ?? text.slice(0, -1).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+}
+
 // The first prompt of a session is the earliest one a person sent and, until there is one, the earliest text their agent's harness sent.
 // Null when it stays as it is.
 // A prompt that is only a paste keeps its tags. Without them the paste would pass for the person's own words and name the session.
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
   const sent = withoutHost(prompt);
   // A long note that an editor puts in front must not push the paste out of what is kept.
-  const text = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || noteExcerpt(sent);
+  const kept = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || noteExcerpt(sent);
   const isTyped = Boolean(promptPreview(prompt));
-  const wasTyped = Boolean(promptPreview(firstPrompt));
+  const text = isTyped ? typedExcerpt(kept) : kept;
+  const wasTyped = Boolean(promptPreview(storedFirstPrompt(firstPrompt)));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
   return text && isBetter ? { firstPrompt: text, firstPromptAt: at } : null;
 }
@@ -239,7 +254,7 @@ export function givenTitle(title: unknown): string | undefined {
 // A session is named after its earliest prompt that says what it is about, whatever order the prompts arrive in.
 // A title without titleAt came from the agent itself, so it stays. A row from before titles counts as named by its first prompt.
 export function titleFromPrompt({ title, titleAt, firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "title" | "titleAt">> | null {
-  const [name, namedAt] = title ? [title, titleAt] : [promptTitle(firstPrompt), firstPromptAt];
+  const [name, namedAt] = title ? [title, titleAt] : [promptTitle(storedFirstPrompt(firstPrompt)), firstPromptAt];
   const next = name && !isEarlier(at, namedAt) ? undefined : promptTitle(prompt);
   return next ? { title: next, titleAt: at } : null;
 }
@@ -264,7 +279,7 @@ export function summaryTitle(session: Session, summary?: SessionSummary | null):
 // Undefined when nothing says what the session is about. A list then shows its project and its prompt.
 export function sessionTitle(session: Session, summary?: SessionSummary | null): string | undefined {
   if (session.title && !session.titleAt) return session.title;
-  return summaryTitle(session, summary) ?? session.title ?? promptTitle(session.firstPrompt) ?? session.fallbackTitle;
+  return summaryTitle(session, summary) ?? session.title ?? promptTitle(storedFirstPrompt(session.firstPrompt)) ?? session.fallbackTitle;
 }
 
 type Captured = Partial<Pick<ObservationSource, "userPrompt" | "payload" | "truncated">> & { hookType?: string };
@@ -312,23 +327,35 @@ function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boole
   const cut = firstPrompt.length === MAX_PREVIEW;
   const kept = excerpt(firstPrompt);
   // A shared note can fill the whole excerpt without identifying the request behind it.
-  if (cut && !withoutEditorNotes(kept, { truncated: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim()) return false;
+  if (!storedFirstPrompt(firstPrompt)) return false;
   // Cleaning a full-length excerpt can leave just a few letters of a request.
   // Only the entire excerpt is evidence of a shared prefix.
   const starts = cut ? [firstPrompt.replace(/\s+/g, " ").trimStart()] : [...new Set([kept, promptPreview(kept)].filter(Boolean))];
+  if (cut) {
+    // Some old previews kept attachment markers which the observation omitted.
+    // Keep the entire note in this comparison. A few letters after it are not enough.
+    const unmarked = firstPrompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ").replace(/\s+/g, " ").trimStart();
+    const visible = withoutEditorNotes(unmarked, { truncated: true });
+    if (unmarked !== starts[0] && (visible === unmarked || visible.trim().length >= MAX_PREVIEW / 2)) starts.push(unmarked);
+  }
   const matches = (text: string): boolean => {
     const words = text.replace(/\s+/g, " ").trim();
     const same = (start: string) => cut ? words.startsWith(start) : words === start;
     if (starts.some(same)) return true;
     if (!words.includes("[REDACTED")) return false;
-    const masked = words.split(" ");
     return starts.some((start) => {
-      if (same(stripImportData(start))) return true;
-      // A masked token can also lack a recognizable credential prefix in the old copy.
-      const tokens = start.split(" ");
-      const endsInSecret = cut && masked[tokens.length - 1] === "[REDACTED_SECRET]";
-      return tokens.length > 1 && (tokens.length === masked.length || endsInSecret)
-        && tokens.every((word, i) => masked[i] === "[REDACTED_SECRET]" || word === masked[i]);
+      const redacted = stripImportData(start);
+      if (same(redacted)) return true;
+      // Old copies also masked numbers explicitly labelled as keys. A mask alone
+      // cannot stand for an arbitrary word in an unrelated prompt.
+      if (same(redacted.replace(/\b(key is )\d{4,}\b/gi, "$1[REDACTED_SECRET]"))) return true;
+      if (!cut) return false;
+      // A cut inside a credential can leave too few characters for the redactor.
+      const last = redacted.lastIndexOf(" ") + 1;
+      const token = redacted.slice(last);
+      if (!token || !same(redacted.slice(0, last) + "[REDACTED_SECRET]")) return false;
+      return /^api[_-](?:k(?:e(?:y[=:]?)?)?)?$/i.test(token)
+        || stripImportData(token + "x".repeat(40)).startsWith("[REDACTED_SECRET]");
     });
   };
   const unattached = prompt.replace(ATTACHMENT, " ");
@@ -412,7 +439,7 @@ function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary }: Se
   const given = givenTitle(summary);
   if (given) return { title: given };
   // A full session drops its oldest observations, so its first prompt can be gone. It still names the session.
-  const first = promptTitle(firstPrompt);
+  const first = promptTitle(storedFirstPrompt(firstPrompt));
   if (first && !observations.some((observation) => (!firstPromptAt || firstPromptAt === observation.timestamp) && isPromptOf(observation, firstPrompt))) {
     return { title: first, titleAt: firstPromptAt ?? startedAt };
   }
