@@ -1,6 +1,6 @@
 {
   "name": "@agentmemory/pi",
-  "version": "0.9.39",
+  "version": "0.9.40",
   "description": "agentmemory extension for the pi coding agent: memory recall on agent start, capture on agent end, memory_search / memory_get_lesson / memory_save / memory_health tools, /agentmemory-status command",
   "type": "module",
   "license": "Apache-2.0",

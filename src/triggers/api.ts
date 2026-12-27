@@ -5,6 +5,7 @@ import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
 import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
+import { publicSession } from "../types.js";
 import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { KV } from "../state/schema.js";
@@ -30,6 +31,7 @@ import {
   getPendingVectorBackfillCount,
   getVectorBackfillState,
   getVectorBackfillReason,
+  getVectorsOffReason,
   getSearchIndex,
   getVectorIndex,
   isBm25RebuildIncomplete,
@@ -55,8 +57,10 @@ import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
-import { COMPACT_SCOPES, type GraphCompactScope } from "../functions/graph.js";
+import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
+import { COMPACT_SCOPES, GRAPH_BUILD_BUDGET_MS, type GraphBuildResult, type GraphCompactScope } from "../functions/graph.js";
 import { getGraphCompactBootStatus } from "../functions/graph-compact-boot.js";
+import { scopesNearSaveLimit } from "../state/scope-size.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
 import { GraphIndexError } from "../state/graph-retrieval-index.js";
 import { registerGraphIndexApi } from "./graph-index-api.js";
@@ -68,11 +72,13 @@ import { isValidEventId } from "../capture/event-id.js";
 import { getCaptureController, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
 import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
   getFinalizeIdleMs,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isConsolidationEnabled,
   getConsolidationIntervalMs,
@@ -184,6 +190,13 @@ function graphFailureResponse(err: unknown): Response {
   return { status_code: 500, body: { error: message } };
 }
 
+// The engine names the reason in `code`. Anything else, such as a timeout, means that
+// the function is there.
+function isNotRegistered(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === undefined || code === "function_not_found";
+}
+
 function graphDisabledResponse(): Response {
   return flagDisabledResponse({
     error: "Knowledge graph not enabled",
@@ -263,8 +276,19 @@ function parseOptionalPositiveInt(value: unknown): number | undefined | null {
 export function buildConfigFlags() {
   return [
     {
+      key: "AGENTMEMORY_GRAPH_AUTO_EXTRACT",
+      label: "Automatic graph extraction",
+      enabled: isGraphAutoExtractEnabled(),
+      default: true,
+      affects: ["Graph"],
+      needsLlm: false,
+      description: "Update the graph at session end. Manual extraction and graph builds remain available when off.",
+      enableHow: "Set AGENTMEMORY_GRAPH_AUTO_EXTRACT=true and restart.",
+      docsHref: "https://github.com/rohitg00/agentmemory#knowledge-graph",
+    },
+    {
       key: "GRAPH_EXTRACTION_ENABLED",
-      label: "Knowledge graph extraction",
+      label: "Model-based graph extraction",
       enabled: isGraphExtractionEnabled(),
       default: false,
       affects: ["Graph", "Dashboard"],
@@ -312,6 +336,8 @@ export function buildConfigFlags() {
 function sessionSortKey(s: Session): string {
   return s.startedAt || "";
 }
+
+const SUMMARY_GET_MAX = 100;
 
 async function summariesBySession(kv: StateKV): Promise<Map<string, SessionSummary>> {
   const summaries = await kv.list<SessionSummary>(KV.summaries);
@@ -429,7 +455,7 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
     const cached = scan.last && options.scanMaxAgeMs !== undefined && Date.now() - scan.last.at < options.scanMaxAgeMs
       ? scan.last.value
       : null;
-    const [health, functionMetrics, graph, unindexed, auditMigrationState, stateStore, capture, graphIndex] = await Promise.all([
+    const [health, functionMetrics, graph, unindexed, auditMigrationState, stateStore, capture, graphIndex, largeScopes] = await Promise.all([
       options.health !== undefined ? Promise.resolve(options.health) : valueWithin(getLatestHealth(kv), STATUS_CHECK_TIMEOUT_MS),
       deps.metricsStore ? valueWithin(deps.metricsStore.getAll(), STATUS_CHECK_TIMEOUT_MS) : Promise.resolve([]),
       valueWithin(
@@ -444,6 +470,7 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
       probeStateStore(kv),
       valueWithin(getCaptureController()?.status() ?? Promise.resolve(null), STATUS_CHECK_TIMEOUT_MS),
       valueWithin(getGraphIndexMigrationStatus(kv), STATUS_CHECK_TIMEOUT_MS),
+      valueWithin(scopesNearSaveLimit(kv), STATUS_CHECK_TIMEOUT_MS),
     ]);
     const observationsIndexed = [...idx.observationCountsBySession().values()].reduce((a, n) => a + n, 0);
     const documentKinds = idx.documentKindCounts();
@@ -500,12 +527,15 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
       graph,
       graphIndex,
       graphCompaction: getGraphCompactBootStatus(),
+      graphAutoExtractEnabled: isGraphAutoExtractEnabled(),
       graphExtractionEnabled: isGraphExtractionEnabled(),
       auditLegacy: auditMigrationState
         ? { status: auditMigrationState.status, sizeBytes: auditMigrationState.legacySizeBytes }
         : null,
       indexPersistence: getIndexPersistenceStatus(),
       stateStore,
+      largeScopes: largeScopes ?? null,
+      vectorsOffReason: getVectorsOffReason(),
       capture: capture ?? null,
       observeDedup: { skippedSinceStart: getDedupSkippedCount(), windowSeconds: Math.round(DEDUP_WINDOW_MS / 1000) },
     });
@@ -631,6 +661,7 @@ export function registerApiTriggers(
 ): void {
   registerGraphIndexApi(sdk, secret, checkAuth);
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-status", config: { api_path: "/agentmemory/graph/index", http_method: "GET" } });
+  sdk.registerTrigger({ type: "http", function_id: "api::graph-index-incomplete", config: { api_path: "/agentmemory/graph/index/incomplete", http_method: "GET" } });
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-migrate", config: { api_path: "/agentmemory/graph/index/migrate", http_method: "POST" } });
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-resume", config: { api_path: "/agentmemory/graph/index/resume", http_method: "POST" } });
   sdk.registerFunction(
@@ -826,6 +857,7 @@ export function registerApiTriggers(
       const project = asNonEmptyString(body.project);
       const cwd = asNonEmptyString(body.cwd);
       const timestamp = asNonEmptyString(body.timestamp);
+      const agentId = asNonEmptyString(body.agentId)?.trim().slice(0, 128);
       if (!hookType || !sessionId || !project || !cwd || !timestamp) {
         return {
           status_code: 400,
@@ -853,6 +885,7 @@ export function registerApiTriggers(
         cwd,
         timestamp,
         data: body.data,
+        ...(agentId ? { agentId } : {}),
       };
       const result = await sdk.trigger<unknown, CaptureResult>({
         function_id: "mem::capture",
@@ -1164,7 +1197,7 @@ export function registerApiTriggers(
       sessions.sort((a, b) =>
         (b.startedAt || "").localeCompare(a.startedAt || ""),
       );
-      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...session, title: sessionTitle(session) })) } };
+      return { status_code: 200, body: { success: true, sessions: sessions.map((session) => ({ ...publicSession(session), title: sessionTitle(session) })) } };
     },
   );
   sdk.registerTrigger({
@@ -1256,8 +1289,13 @@ export function registerApiTriggers(
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
+        if (sessionOwnerConflict(existing, project, agentId)) return null;
+        const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
+        const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
+          ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
+          ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
@@ -1272,6 +1310,9 @@ export function registerApiTriggers(
         await kv.set(KV.sessions, sessionId, merged);
         return merged;
       });
+      if (!session) {
+        return { status_code: 409, body: { error: SESSION_OWNER_ERROR } };
+      }
       await addSessionToProjectIndex(kv, project, {
         id: sessionId,
         startedAt: session.startedAt,
@@ -1292,7 +1333,7 @@ export function registerApiTriggers(
       });
       return {
         status_code: 200,
-        body: { session, context: contextResult.context },
+        body: { session: publicSession(session), context: contextResult.context },
       };
     },
   );
@@ -1307,7 +1348,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::session::end",
-    async (req: HttpRequest<{ sessionId: string; final?: boolean }>): Promise<Response> => {
+    async (req: HttpRequest<{ sessionId: string; project?: string; agentId?: string; final?: boolean }>): Promise<Response> => {
       const body = req.body as Record<string, unknown> | undefined;
       const sessionId = asNonEmptyString(body?.sessionId);
       if (!sessionId) {
@@ -1316,11 +1357,14 @@ export function registerApiTriggers(
           body: { error: "sessionId is required and must be a non-empty string" },
         };
       }
-      if (body?.final === false && getFinalizeIdleMs() > 0) {
-        const deferResult = await withKeyedLock(`obs:${sessionId}`, async () => {
-          const session = await kv.get<Session>(KV.sessions, sessionId);
-          if (!session || session.id !== sessionId) return "not_found" as const;
-          if (session.status === "completed") return "already_completed" as const;
+      const project = asNonEmptyString(body?.project) ?? undefined;
+      const agentId = asNonEmptyString(body?.agentId) ?? undefined;
+      const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
+        const session = await kv.get<Session>(KV.sessions, sessionId);
+        if (!session || session.id !== sessionId) return "not_found" as const;
+        if (sessionOwnerConflict(session, project, agentId)) return "conflict" as const;
+        if (session.status === "completed") return "already_completed" as const;
+        if (body?.final === false && getFinalizeIdleMs() > 0) {
           const updates: Array<{ type: "set" | "remove"; path: string; value?: unknown }> = [
             { type: "set", path: "updatedAt", value: new Date().toISOString() },
           ];
@@ -1330,13 +1374,18 @@ export function registerApiTriggers(
           }
           await kv.update(KV.sessions, sessionId, updates);
           return "deferred" as const;
-        });
-        if (deferResult !== "deferred") {
-          return {
-            status_code: 200,
-            body: { success: true, ended: false, reason: deferResult },
-          };
         }
+        await requestSummaryRefresh(kv, sessionId);
+        await kv.update(KV.sessions, sessionId, [
+          { type: "set", path: "endedAt", value: new Date().toISOString() },
+          { type: "set", path: "status", value: "completed" },
+        ]);
+        return "ended" as const;
+      });
+      if (endResult === "conflict") {
+        return { status_code: 409, body: { error: SESSION_OWNER_ERROR } };
+      }
+      if (endResult === "deferred") {
         const finalizeAt = await scheduleSessionFinalize(kv, sessionId);
         return {
           status_code: 200,
@@ -1348,18 +1397,6 @@ export function registerApiTriggers(
           },
         };
       }
-      const endResult = await withKeyedLock(`obs:${sessionId}`, async () => {
-        const session = await kv.get<Session>(KV.sessions, sessionId);
-        if (!session || session.id !== sessionId) return "not_found" as const;
-        if (session.status === "completed") return "already_completed" as const;
-
-        await requestSummaryRefresh(kv, sessionId);
-        await kv.update(KV.sessions, sessionId, [
-          { type: "set", path: "endedAt", value: new Date().toISOString() },
-          { type: "set", path: "status", value: "completed" },
-        ]);
-        return "ended" as const;
-      });
       if (endResult !== "ended") {
         return {
           status_code: 200,
@@ -1505,7 +1542,7 @@ export function registerApiTriggers(
       const fetched = await Promise.all(
         (link.sessionIds ?? []).map((sid) => kv.get<Session>(KV.sessions, sid)),
       );
-      const sessions = fetched.filter((s): s is Session => s !== null);
+      const sessions = fetched.filter((s): s is Session => s !== null).map(publicSession);
       return { status_code: 200, body: { commit: link, sessions } };
     },
   );
@@ -1614,6 +1651,10 @@ export function registerApiTriggers(
         filtered = paged.page;
         nextCursor = paged.nextCursor;
       }
+      // An unpaged list reads the summaries in one call. A store whose summaries
+      // are too large for one response still gets them below.
+      const pageSummaries = allSummaries ??
+        (filtered.length > SUMMARY_GET_MAX ? await summariesBySession(kv).catch(() => undefined) : undefined);
       // Bounded fan-out: each kv.get is a full engine invocation, so
       // Promise.all over hundreds of sessions saturates the invocation
       // pool. Batch in chunks of 10 (parallel within a chunk, sequential
@@ -1624,7 +1665,7 @@ export function registerApiTriggers(
         const chunk = filtered.slice(batch, batch + 10);
         const results = await Promise.all(
           chunk.map((s) =>
-            allSummaries ? allSummaries.get(s.id) ?? null : kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
+            pageSummaries ? pageSummaries.get(s.id) ?? null : kv.get<SessionSummary>(KV.summaries, s.id).catch(() => null),
           ),
         );
         summaries.push(...results);
@@ -1632,7 +1673,7 @@ export function registerApiTriggers(
       const rows = filtered.map((s, i) => {
         const summary = summaries[i];
         return {
-          ...s,
+          ...publicSession(s),
           // The viewer and the Rex palette name a session after its summary, so that title follows the same rules as the row's.
           ...(summary ? { summary: { ...summary, title: summaryTitle(s, summary) ?? "" } } : {}),
           title: sessionTitle(s, summary),
@@ -1891,7 +1932,21 @@ export function registerApiTriggers(
           body: { error: "sessionId or memoryId is required" },
         };
       }
-      const result = await sdk.trigger({ function_id: "mem::forget", payload: req.body });
+      const { sessionId, observationIds, memoryId } = req.body;
+      if (observationIds !== undefined && (
+        !Array.isArray(observationIds) || observationIds.length === 0 ||
+        !observationIds.every((id) => typeof id === "string" && id.trim())
+      )) {
+        // Dropping a malformed list would turn this into a whole-session delete.
+        return {
+          status_code: 400,
+          body: { error: "observationIds must be a non-empty array of observation IDs. Omit it to delete the whole session." },
+        };
+      }
+      const result = await sdk.trigger({
+        function_id: "mem::forget",
+        payload: { sessionId, observationIds, memoryId },
+      });
       return { status_code: 200, body: result };
     },
   );
@@ -2022,6 +2077,7 @@ export function registerApiTriggers(
         targetLayer?: SearchLayer;
         agentId?: string;
         callerAgentId?: string;
+        contextScope?: "default";
         sessionId?: string;
         source?: string;
       }>,
@@ -2075,7 +2131,7 @@ export function registerApiTriggers(
         project: req.body?.project,
         includeLessons: req.body?.includeLessons,
         targetLayer: req.body?.targetLayer ?? "all",
-        agentId: req.body?.agentId,
+        agentId: contextAgentFilter(body.agentId, body.contextScope),
         callerAgentId: req.body?.callerAgentId,
         sessionId: req.body?.sessionId,
         source: req.body?.source ?? sourceFromHeader,
@@ -2551,10 +2607,14 @@ export function registerApiTriggers(
         };
       }
       try {
-        const result = await sdk.trigger({ function_id: "mem::graph-extract", payload: req.body });
+        const result = await sdk.trigger({
+          function_id: "mem::graph-extract",
+          payload: { observations: req.body.observations },
+        });
         return { status_code: 200, body: result };
-      } catch {
-        return graphDisabledResponse();
+      } catch (err) {
+        if (isNotRegistered(err)) return graphDisabledResponse();
+        return { status_code: 500, body: { success: false, error: `The extraction gave no result and can still be running: ${errorText(err)}. What it stores is kept.` } };
       }
     },
   );
@@ -2565,57 +2625,24 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::graph-build",
-    async (req: HttpRequest<{ batchSize?: number }>): Promise<Response> => {
+    async (req: HttpRequest<{ batchSize?: number; timeBudgetMs?: number; cursor?: string }>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const batchSize = Math.max(
-        1,
-        Math.min(100, Number((req.body as { batchSize?: number })?.batchSize) || 25),
-      );
+      const cursor = req.body?.cursor;
+      if (cursor !== undefined && !asNonEmptyString(cursor)) {
+        return { status_code: 400, body: { error: "cursor must be the string that the previous call returned" } };
+      }
+      const batchSize = Math.max(1, Math.min(GRAPH_BATCH_MAX_OBSERVATIONS, Math.floor(Number(req.body?.batchSize)) || GRAPH_BATCH_MAX_OBSERVATIONS));
+      const budgetMs = Math.max(1000, Math.floor(Number(req.body?.timeBudgetMs)) || GRAPH_BUILD_BUDGET_MS);
       try {
-        const sessions = await kv.list<Session>(KV.sessions);
-        let totalNodes = 0;
-        let totalEdges = 0;
-        let batchesRun = 0;
-        for (const session of sessions) {
-          const sid = session?.id;
-          if (typeof sid !== "string" || sid.length === 0) continue;
-          const observations = await kv.list<CompressedObservation>(KV.observations(sid));
-          const compressed = observations.filter((o) => o && typeof o.title === "string" && o.title.length > 0);
-          if (compressed.length === 0) continue;
-          for (let i = 0; i < compressed.length; i += batchSize) {
-            const batch = compressed.slice(i, i + batchSize);
-            try {
-              const result = (await sdk.trigger({
-                function_id: "mem::graph-extract",
-                payload: { observations: batch },
-              })) as { success?: boolean; nodesAdded?: number; edgesAdded?: number };
-              if (result?.success) {
-                totalNodes += Number(result.nodesAdded) || 0;
-                totalEdges += Number(result.edgesAdded) || 0;
-              }
-              batchesRun++;
-            } catch (err) {
-              logger.warn("graph-build batch failed", {
-                sessionId: sid,
-                batchIndex: Math.floor(i / batchSize),
-                error: err instanceof Error ? err.message : String(err),
-              });
-            }
-          }
-        }
-        return {
-          status_code: 200,
-          body: {
-            success: true,
-            sessions: sessions.length,
-            batches: batchesRun,
-            nodes: totalNodes,
-            edges: totalEdges,
-          },
-        };
-      } catch {
-        return graphDisabledResponse();
+        const result = await sdk.trigger<unknown, GraphBuildResult>({
+          function_id: "mem::graph-build",
+          payload: { batchSize, budgetMs, ...(cursor !== undefined ? { cursor } : {}) },
+        });
+        return { status_code: result?.busy ? 409 : result?.success === false ? 500 : 200, body: result };
+      } catch (err) {
+        if (isNotRegistered(err)) return graphDisabledResponse();
+        return { status_code: 500, body: { success: false, error: `The build gave no result: ${errorText(err)}. What it stored is kept. Call it again to continue.` } };
       }
     },
   );
@@ -2797,7 +2824,11 @@ export function registerApiTriggers(
           body: { error: "memoryIds array is required" },
         };
       }
-      const result = await sdk.trigger({ function_id: "mem::governance-delete", payload: req.body });
+      const { memoryIds, reason } = req.body;
+      const result = await sdk.trigger({
+        function_id: "mem::governance-delete",
+        payload: { memoryIds, reason },
+      });
       return { status_code: 200, body: result };
     },
   );
@@ -2874,17 +2905,29 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::snapshot-restore", 
-    async (req: HttpRequest<{ commitHash: string }>): Promise<Response> => {
+    async (req: HttpRequest<{ commitHash: string; mode?: string; force?: boolean }>): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      if (!req.body?.commitHash) {
+      if (typeof req.body?.commitHash !== "string" || !req.body.commitHash) {
         return { status_code: 400, body: { error: "commitHash is required" } };
       }
+      const mode = typeof req.body.mode === "string" ? req.body.mode : undefined;
+      if (req.body.mode !== undefined && mode !== "merge" && mode !== "replace") {
+        return { status_code: 400, body: { error: "mode must be merge or replace" } };
+      }
       try {
-        const result = await sdk.trigger({ function_id: "mem::snapshot-restore", payload: req.body });
+        const result = await sdk.trigger({ function_id: "mem::snapshot-restore", payload: {
+          commitHash: req.body.commitHash,
+          mode,
+          force: req.body.force === true,
+        } });
         return { status_code: 200, body: result };
-      } catch {
-        return { status_code: 404, body: { error: "Snapshots not enabled" } };
+      } catch (err) {
+        if (isNotRegistered(err)) return { status_code: 404, body: { error: "Snapshots not enabled" } };
+        return { status_code: 500, body: {
+          success: false,
+          error: `The restore gave no result and can still be running: ${errorText(err)}. Before a replace changes anything, it saves the store as "Before restoring ${req.body.commitHash}", which GET /agentmemory/snapshots lists.`,
+        } };
       }
     },
   );
@@ -3145,7 +3188,8 @@ export function registerApiTriggers(
           body: { error: "queryText, queryImageRef, or queryImageBase64 required" },
         };
       }
-      const topKParsed = parseOptionalPositiveInt(body["topK"]);
+      const topKRaw = body["topK"] ?? body["limit"];
+      const topKParsed = parseOptionalPositiveInt(topKRaw);
       if (topKParsed === null) {
         return { status_code: 400, body: { error: "topK must be a positive integer" } };
       }
@@ -3540,14 +3584,24 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::lease-release", 
     async (
-      req: HttpRequest<{ actionId: string; agentId: string; result?: string }>,
+      req: HttpRequest<{ actionId: string; agentId: string; result?: string; leaseId?: string }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       if (!req.body?.actionId || !req.body?.agentId) {
         return { status_code: 400, body: { error: "actionId and agentId are required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::lease-release", payload: req.body });
+      if (req.body.leaseId !== undefined && (typeof req.body.leaseId !== "string" || req.body.leaseId.length === 0)) {
+        return { status_code: 400, body: { error: "leaseId must be a non-empty string" } };
+      }
+      if (req.body.result !== undefined && typeof req.body.result !== "string") {
+        return { status_code: 400, body: { error: "result must be a string" } };
+      }
+      const { actionId, agentId, result: releaseResult, leaseId } = req.body;
+      const result = await sdk.trigger({
+        function_id: "mem::lease-release",
+        payload: { actionId, agentId, result: releaseResult, leaseId },
+      });
       return { status_code: 200, body: result };
     },
   );

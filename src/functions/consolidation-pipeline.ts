@@ -27,6 +27,7 @@ import {
 import { getConsolidationDecayDays, getReflectBudgetMs, isConsolidationEnabled } from "../config.js";
 import { logger } from "../logger.js";
 import { REFLECT_CALL_GRACE_MS } from "./reflect.js";
+import { answerBlocks, answerText } from "../prompts/xml.js";
 
 // Covers reflect's reads and writes around its LLM calls.
 const REFLECT_TRIGGER_HEADROOM_MS = 60_000;
@@ -349,7 +350,10 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
     }
   }
 
-  const empty = /^<procedures>\s*<\/procedures>$/.test(response.trim());
+  const answer = answerText(response, "procedures");
+  const blocks = answerBlocks(response, "procedures");
+  const closed = blocks.every((block) => block.complete);
+  const empty = blocks.length > 0 && closed && !answer.trim();
   const existing = empty ? [] : await collectAll<ProceduralMemory>(kv, KV.procedural);
   const byWorkflow = new Map<string, ProceduralMemory>();
   for (const row of existing) {
@@ -362,9 +366,8 @@ async function extractProcedures(kv: StateKV, provider: MemoryProvider, identity
   const now = new Date().toISOString();
   let newProcedures = 0;
   const procRegex = /<procedure\s+name="([^"]+)"\s+trigger="([^"]+)">([\s\S]*?)<\/procedure>/g;
-  const remainder = response.replace(procRegex, "").trim();
-  let complete = !remainder || /^<procedures>\s*<\/procedures>$/.test(remainder);
-  for (const [, name, trigger, block] of response.matchAll(procRegex)) {
+  let complete = closed && !answer.replace(procRegex, "").trim();
+  for (const [, name, trigger, block] of answer.matchAll(procRegex)) {
     const stepRegex = /<step>([^<]+)<\/step>/g;
     const steps = [...block.matchAll(stepRegex)].map(m => m[1].trim()).filter(Boolean);
     if (!steps.length || block.replace(stepRegex, "").trim()) {
@@ -463,8 +466,10 @@ export function registerConsolidationPipelineFunction(
             let match;
             let newFacts = 0;
             const now = new Date().toISOString();
+            const touched = new Map<string, SemanticMemory>();
 
-            while ((match = factRegex.exec(response)) !== null) {
+            const answer = answerText(response, "facts");
+            while ((match = factRegex.exec(answer)) !== null) {
               const attrs = match[1];
               const parsedConf = parseFloat(/confidence="([^"]*)"/.exec(attrs)?.[1] ?? "");
               const confidence = Number.isNaN(parsedConf) ? 0.5 : Math.min(1, Math.max(0, parsedConf));
@@ -477,7 +482,7 @@ export function registerConsolidationPipelineFunction(
                 existing.lastAccessedAt = now;
                 existing.updatedAt = now;
                 existing.confidence = Math.max(existing.confidence, confidence);
-                await kv.set(KV.semantic, existing.id, existing);
+                touched.set(existing.id, existing);
               } else {
                 const sem: SemanticMemory = {
                   id: generateId("sem"),
@@ -491,11 +496,12 @@ export function registerConsolidationPipelineFunction(
                   createdAt: now,
                   updatedAt: now,
                 };
-                await kv.set(KV.semantic, sem.id, sem);
+                touched.set(sem.id, sem);
                 existingSemantic.push(sem);
                 newFacts++;
               }
             }
+            await Promise.all([...touched.values()].map((row) => kv.set(KV.semantic, row.id, row)));
             results.semantic = { newFacts, totalSummaries: summaries.length };
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);

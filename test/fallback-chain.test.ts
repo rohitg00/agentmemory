@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { FallbackChainProvider } from "../src/providers/fallback-chain.js";
+import { withLlmDeadline } from "../src/providers/_fetch.js";
 import type { MemoryProvider } from "../src/types.js";
 
 function makeProvider(
@@ -14,6 +15,17 @@ function makeProvider(
 }
 
 describe("FallbackChainProvider", () => {
+  it("does not start another provider after the caller has stopped waiting", async () => {
+    const backup = vi.fn(async () => "late answer");
+    const chain = new FallbackChainProvider([
+      makeProvider("slow", { compress: () => new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 30)) }),
+      makeProvider("backup", { compress: backup }),
+    ]);
+    await expect(withLlmDeadline(Date.now() + 10, () => chain.compress("sys", "user"))).rejects.toThrow("timed out");
+    expect(backup).not.toHaveBeenCalled();
+    expect(await withLlmDeadline(Date.now() + 10_000, () => chain.compress("sys", "user"))).toBe("late answer");
+  });
+
   it("returns result from first provider when it succeeds", async () => {
     const chain = new FallbackChainProvider([
       makeProvider("primary"),

@@ -197,7 +197,15 @@ describe("OpenRouter incomplete completion retry", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it.each([400, 401, 500])("does not add a completion retry on HTTP %s", async (status) => {
+  it("leaves HTTP 500 to the one transport retry, which keeps the output budget", async () => {
+    const failure = () => new Response("upstream failure", { status: 500 });
+    const fetch = respond(failure(), failure());
+    const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
+    await expect(provider.compress("s", "u")).rejects.toThrow("500");
+    expect(sentBudgets(fetch)).toEqual([4096, 4096]);
+  });
+
+  it.each([400, 401])("does not add a completion retry on HTTP %s", async (status) => {
     const fetch = respond(new Response("upstream failure", { status }));
     const provider = new OpenRouterProvider("k", "m", 4096, OPENROUTER_URL);
     await expect(provider.compress("s", "u")).rejects.toThrow(String(status));

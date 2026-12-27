@@ -15,6 +15,31 @@ export function longMemEvalSmoke(questions: Question[]): Question[] {
   }).flat();
 }
 
+type Paired<T> = { id: string; previous: T; candidate: T };
+
+// A gain on another question cannot compensate for losing previously available evidence.
+export function lostPassageEvidence(
+  dataset: string,
+  rows: readonly Paired<Record<string, boolean>>[],
+  cited: readonly Paired<boolean>[] = [],
+): string[] {
+  const losses = new Map<string, string[]>();
+  function record(id: string, metric: string) {
+    const metrics = losses.get(id) ?? [];
+    metrics.push(metric);
+    losses.set(id, metrics);
+  }
+  for (const { id, previous, candidate } of rows) {
+    for (const metric of Object.keys(previous)) {
+      if (previous[metric] && !candidate[metric]) record(id, metric);
+    }
+  }
+  for (const { id, previous, candidate } of cited) {
+    if (previous && !candidate) record(id, "cited");
+  }
+  return Array.from(losses, ([id, metrics]) => dataset + "/" + id + " (" + metrics.join(", ") + ")");
+}
+
 type Counts = { scored: number; baseline: number; candidate: number; gains: number; regressions: number };
 
 // Exact two-sided McNemar test on discordant pairs. At most 500 LongMemEval-S questions.

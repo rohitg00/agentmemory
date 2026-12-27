@@ -299,7 +299,7 @@ class AgentMemoryProvider(MemoryProvider):
         self._author = ContextVar("agentmemory_author", default=author.strip() if isinstance(author, str) else "")
         self._writes_enabled = kwargs.get("agent_context", "primary") == "primary"
         self._write_lock = threading.RLock()
-        self._sessions: dict[str, str] = {}
+        self._sessions: dict[str, tuple[str, str, str]] = {}
         self._ended: set[str] = set()
         self._stopped = False
         self._prefetched: tuple[str, str, str, str] | None = None
@@ -397,10 +397,11 @@ class AgentMemoryProvider(MemoryProvider):
         scoped_id = self._scoped_session_id(raw_id)
         if scoped_id in self._sessions and scoped_id not in self._ended:
             return
-        result = self._request("session/start", self._session_payload(raw_id))
+        payload = self._session_payload(raw_id)
+        result = self._request("session/start", payload)
         session = result.get("session")
         if isinstance(session, dict) and session.get("id") == scoped_id:
-            self._sessions[scoped_id] = raw_id
+            self._sessions[scoped_id] = (raw_id, payload["project"], payload["agentId"])
             self._ended.discard(scoped_id)
 
     def _bound_configuration(self) -> tuple[str, str]:
@@ -642,10 +643,10 @@ class AgentMemoryProvider(MemoryProvider):
     def on_session_end(self, messages: list, **kwargs: Any) -> None:
         with self._write_lock:
             raw_id = kwargs.get("session_id") or self._session_id
-            for scoped_id, session_id in list(self._sessions.items()):
+            for scoped_id, (session_id, project, agent_id) in list(self._sessions.items()):
                 if session_id != raw_id or scoped_id in self._ended:
                     continue
-                result = self._request("session/end", {"sessionId": scoped_id})
+                result = self._request("session/end", {"sessionId": scoped_id, "project": project, "agentId": agent_id})
                 if result.get("success"):
                     self._ended.add(scoped_id)
 

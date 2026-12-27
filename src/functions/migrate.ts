@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import { resolve } from "node:path";
+import { resolve, win32 } from "node:path";
 import { homedir } from "node:os";
 import { KV, generateId } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -137,6 +137,8 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
         let obsCount = 0;
         let summaryCount = 0;
 
+        const owners = new Map<string, { project: string; label: string } | null>();
+        const projectsByLabel = new Map<string, string | null>();
         const sessions = db
           .prepare("SELECT * FROM sessions ORDER BY created_at DESC")
           .all() as any[];
@@ -151,6 +153,14 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
             status: "completed",
             observationCount: 0,
           };
+          // Legacy summaries may name the project while sessions store its path.
+          // A duplicate session ID or a label shared by different projects is ambiguous.
+          const label = row.project || (typeof row.project_path === "string" ? win32.basename(row.project_path) : "");
+          if (session.id) owners.set(session.id, owners.has(session.id) ? null : { project: session.project, label });
+          if (label) {
+            const previous = projectsByLabel.get(label);
+            projectsByLabel.set(label, previous === undefined || previous === session.project ? session.project : null);
+          }
           await withKeyedLock(`obs:${session.id}`, () =>
             kv.set(KV.sessions, session.id, session),
           );
@@ -209,9 +219,12 @@ export function registerMigrateFunction(sdk: IIIClient, kv: StateKV): void {
         }
 
         for (const row of summaries) {
+          const owner = owners.get(row.session_id);
+          const matches = owner && (!row.project_path || row.project_path === owner.project) &&
+            (!row.project || (row.project === owner.label && projectsByLabel.get(row.project) === owner.project));
           const summary: SessionSummary = {
             sessionId: row.session_id,
-            project: row.project || "unknown",
+            project: matches ? owner.project : row.project || "unknown",
             createdAt: row.created_at || new Date().toISOString(),
             title: row.title || "Migrated session",
             narrative: row.narrative || row.summary || "",

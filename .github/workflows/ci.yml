@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &inputs
       - ".github/workflows/ci.yml"
+      - ".github/workflows/documentation.yml"
       - ".github/workflows/publish.yml"
       - ".github/workflows/release-gate.yml"
       - ".github/workflows/retrieval-benchmarks.yml"
@@ -40,6 +41,8 @@ on:
       - "docker-compose.yml"
       - "package*.json"
       - ".npmrc"
+      - ".npmignore"
+      - "website/public/icon.svg"
       - ".env.example"
       - "tsconfig*.json"
       - "tsdown.config.*"
@@ -51,6 +54,7 @@ on:
       - "website/public/comparison-runs.json"
       - "website/scripts/*-meta.mjs"
       - "website/lib/bench.ts"
+      - "website/lib/research-headings.ts"
       - "website/lib/releases.ts"
       - "website/lib/github-stats.mjs"
   pull_request:
@@ -91,7 +95,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
       # Lockfiles are gitignored, so `npm ci` (which strictly re-validates a
@@ -101,13 +105,29 @@ jobs:
       # on 24/26 only. A single lenient `npm install` resolves and installs
       # in one pass.
       - run: npm install --legacy-peer-deps --no-audit --no-fund
+      - name: Check types before the test suite
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        run: |
+          npm run typecheck
+          npm run typecheck:hooks
+          npm run typecheck:contracts
+          npx tsc --noEmit --project tsconfig.eval.json
+      - name: Check evaluation budgets, recovery and judge failures offline
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
+        working-directory: eval/runner/qa/enterpriseragbench
+        run: python3 -B -c 'import run; run.smoke_unit_tests(None)'
       # npm test already builds the package in pretest.
-      - run: npm test
-      - name: Check generated files and types once
+      # Git snapshot and CLI fixtures start subprocesses. Bound contention on shared runners.
+      - run: npm test -- --maxWorkers=2
+      - name: Check generated files
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == 22
         run: |
           npm run skills:check
           npm run docs:check
-          npm run typecheck
-          npm run typecheck:hooks
-          npx tsc --noEmit --project tsconfig.eval.json
+          # Marketplace installs run checked-in hooks without the pretest rebuild.
+          git diff --exit-code -- plugin/scripts
+          untracked=$(git ls-files --others --exclude-standard -- plugin/scripts)
+          if [ -n "$untracked" ]; then
+            printf 'Commit the new plugin scripts:\n%s\n' "$untracked"
+            exit 1
+          fi

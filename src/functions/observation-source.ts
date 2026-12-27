@@ -21,7 +21,9 @@ function prefixWithinBytes(text: string, budget: number): string {
   let high = text.length;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (bytes(text.slice(0, mid)) <= budget) low = mid;
+    // JSON escapes a lone high surrogate in six bytes, more than the whole pair needs.
+    const end = text.codePointAt(mid - 1)! > 0xffff ? mid + 1 : mid;
+    if (bytes(text.slice(0, end)) <= budget) low = end;
     else high = mid - 1;
   }
   if (low > 0 && /[\uD800-\uDBFF]/.test(text[low - 1])) low--;

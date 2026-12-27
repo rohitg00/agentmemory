@@ -199,6 +199,12 @@ describe("markdown content negotiation", () => {
     for (const q of questions) assert.ok(markdown.includes(`### ${q}`), `markdown is missing FAQ "${q}"`);
   });
 
+  test("renders project counts before client-side scripts run", async () => {
+    const home = text(await accept("/", "text/html").then((res) => res.text()));
+    assert.match(home, /\b[1-9][\d,]* GitHub stars\b/);
+    assert.match(home, /\b[1-9][\d,.]*[KMB]? Total npm downloads\b/i);
+  });
+
   test("/ still returns HTML to browsers and to Accept: text/html", async () => {
     for (const value of ["text/html", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "*/*"]) {
       const res = await accept("/", value);
@@ -1213,6 +1219,28 @@ describe("trust pages", () => {
       const res = await get(path);
       assert.equal(res.status, 200, path);
       assert.match(await res.text(), /\bAGENTMEMORY_WORKSPACE_TOKEN\b/, path);
+    }
+  });
+
+  test("the privacy page describes Google Analytics exactly when the site loads it", async () => {
+    const [home, privacy] = await Promise.all(["/", "/privacy"].map((path) => accept(path, "text/html").then((r) => r.text())));
+    const tag = 'src="https://www.googletagmanager.com/';
+    const loaded = home.includes(tag);
+    assert.equal(privacy.includes(tag), loaded, "every page shares the root layout");
+    const main = text(privacy.slice(privacy.indexOf("<main"), privacy.indexOf("</main>")));
+    assert.equal(/\bGoogle Analytics\b/.test(main), loaded);
+    assert.equal(privacy.includes('<h2 id="this-website">'), loaded, "the section is in the page index");
+  });
+
+  // Reads public/ so a fork that deletes its copy of the file still passes.
+  test("a Search Console verification file is served whatever the Accept header", async () => {
+    const names = readdirSync(join(websiteDir, "public")).filter((name) => /^google[0-9a-f]+\.html$/.test(name));
+    for (const name of names) {
+      for (const value of ["*/*", "text/html", "application/json", "text/markdown"]) {
+        const res = await accept(`/${name}`, value);
+        assert.equal(res.status, 200, `${name} ${value}`);
+        assert.equal((await res.text()).trim(), `google-site-verification: ${name}`, `${name} ${value}`);
+      }
     }
   });
 

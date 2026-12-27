@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { hookAgentId, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { RECOVERY_WARNING } from "../capture/client.js";
 import { deriveEventId, hasHostIdentity } from "../capture/event-id.js";
 import {
@@ -113,7 +113,8 @@ function startDrainChild(): void {
 export async function captureObservation(body: ObserveBody, timeoutMs: number): Promise<CaptureOutcome> {
   if (transportBlocked()) return "dropped";
   const eventId = body.eventId ?? deriveEventId(body.hookType, body.sessionId, null, body.data);
-  const payload = { ...body, eventId } as unknown as Record<string, unknown>;
+  const agentId = hookAgentId();
+  const payload = { ...body, eventId, ...(agentId ? { agentId } : {}) } as unknown as Record<string, unknown>;
   const queue = (reason: string): CaptureOutcome => appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
   const deadline = Date.now() + timeoutMs;
   let result: Awaited<ReturnType<typeof post>>;
@@ -124,6 +125,7 @@ export async function captureObservation(body: ObserveBody, timeoutMs: number): 
     return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");
   }
   const { outcome, mark, status } = result;
+  reportRejectedLogin(status);
   if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
   const requeued = mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0;
   if (requeued > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();

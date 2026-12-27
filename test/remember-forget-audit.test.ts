@@ -17,6 +17,7 @@ import {
   setIndexPersistence,
 } from "../src/functions/search.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
+import { KV } from "../src/state/schema.js";
 import { currentAuditScope } from "./helpers/mocks.js";
 import type { Memory } from "../src/types.js";
 
@@ -85,6 +86,45 @@ describe("mem::forget audit coverage", () => {
     expect(row.details.sessionDeleted).toBe(false);
   });
 
+  it("reports what it deleted when the audit row cannot be written", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerRememberFunction(sdk as never, kv as never);
+    for (const id of ["obs_a", "obs_b"]) await kv.set("mem:obs:sess_1", id, { id });
+    const set = kv.set;
+    kv.set = async (scope, key, data) => {
+      if (scope === currentAuditScope()) throw new Error("audit unavailable");
+      return set(scope, key, data);
+    };
+
+    expect(await sdk.trigger({
+      function_id: "mem::forget",
+      payload: { sessionId: "sess_1", observationIds: ["obs_a", "obs_gone"] },
+    })).toMatchObject({
+      success: true, deleted: 1, notFound: ["obs_gone"],
+      cleanupFailed: 1, cleanupFailures: [{ id: "sess_1", error: "audit_failed" }],
+    });
+    expect(await kv.list("mem:obs:sess_1")).toEqual([{ id: "obs_b" }]);
+  });
+
+  it("can be retried when the session's graph record could not be deleted", async () => {
+    const sdk = mockSdk();
+    const kv = mockKV();
+    registerRememberFunction(sdk as never, kv as never);
+    await kv.set("mem:sessions", "sess_1", { id: "sess_1" });
+    await kv.set(KV.graphCoverage, "sess_1", { sessionId: "sess_1", observations: {}, updatedAt: "" });
+    const remove = kv.delete;
+    kv.delete = async (scope, key) => {
+      if (scope === KV.graphCoverage) throw new Error("store unavailable");
+      return remove(scope, key);
+    };
+    const forget = () => sdk.trigger({ function_id: "mem::forget", payload: { sessionId: "sess_1" } });
+    expect(await forget()).toMatchObject({ success: false, deleted: 0, failures: [{ id: "sess_1", error: "delete_failed" }] });
+    kv.delete = remove;
+    expect(await forget()).toMatchObject({ success: true, deleted: 1 });
+    expect(await kv.get(KV.graphCoverage, "sess_1")).toBeNull();
+  });
+
   it("emits one batched audit row when an entire session is forgotten", async () => {
     const sdk = mockSdk();
     const kv = mockKV();
@@ -94,11 +134,13 @@ describe("mem::forget audit coverage", () => {
     await kv.set("mem:summaries", "sess_1", { id: "sess_1" });
     await kv.set("mem:obs:sess_1", "obs_a", { id: "obs_a" });
     await kv.set("mem:obs:sess_1", "obs_b", { id: "obs_b" });
+    await kv.set(KV.graphCoverage, "sess_1", { sessionId: "sess_1", observations: {}, updatedAt: "" });
 
     await sdk.trigger({
       function_id: "mem::forget",
       payload: { sessionId: "sess_1" },
     });
+    expect(await kv.get(KV.graphCoverage, "sess_1")).toBeNull();
 
     const auditRows = await kv.list<{
       targetIds: string[];

@@ -1,8 +1,24 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { execSync, spawn } from "node:child_process";
 import { createReadStream, realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.mjs";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
 function redactPrivateBlocks(input) {
@@ -119,6 +135,24 @@ function hookCwd(data) {
 		for (const root of roots) if (typeof root === "string" && root.trim()) return root;
 	}
 	return sessionStartDir();
+}
+//#endregion
+//#region src/hooks/_endpoint.ts
+const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+function filled(value) {
+	const trimmed = value?.trim();
+	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
+	return value;
+}
+function hookSetting(name, env = process.env) {
+	const optionKey = `${OPTION_PREFIX}${name}`;
+	const option = filled(env[optionKey])?.trim();
+	if (option) return option;
+	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
+	return filled(env[name]);
+}
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
 }
 //#endregion
 //#region src/hooks/session-end.ts
@@ -241,22 +275,16 @@ function handOff(input) {
 }
 async function main() {
 	if (isDrainChild()) return runDrainChild();
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data, input } = payload;
 	if (isSdkChildContext(data)) return;
 	if (data.hook_event_name === "SessionEnd" && await handOff(input)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
+	const cwd = hookCwd(data) || process.cwd();
+	const project = resolveProject(cwd);
 	const transcriptPrompts = await extractTranscriptPrompts(data);
 	if (transcriptPrompts.length > 0) {
-		const cwd = hookCwd(data) || process.cwd();
-		const project = resolveProject(cwd);
 		const timestamp = (/* @__PURE__ */ new Date()).toISOString();
 		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, truncated, timestamp: at }, index) => captureObservation(withEventId({
 			hookType: "prompt_submit",
@@ -292,6 +320,8 @@ async function main() {
 		headers: authHeaders(),
 		body: JSON.stringify({
 			sessionId,
+			project,
+			agentId: hookAgentId(),
 			final: true
 		}),
 		signal: AbortSignal.timeout(3e4)

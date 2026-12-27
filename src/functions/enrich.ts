@@ -12,6 +12,50 @@ const MAX_CONTEXT_LENGTH = 4000;
 const DEFAULT_ENRICH_TIMEOUT_MS = 2000;
 const ENRICH_RERANK_BUDGET_MS = 1000;
 const ENRICH_RESPONSE_RESERVE_MS = 100;
+const CLOSING_TAG = /\n<\/agentmemory-[a-z-]+>$/;
+
+function truncateBlocks(blocks: string[], limit: number): string {
+  let context = "";
+  for (const block of blocks) {
+    const prefix = context ? `${context}\n\n` : "";
+    const room = limit - prefix.length;
+    if (block.length <= room) {
+      context = prefix + block;
+      continue;
+    }
+    const closing = CLOSING_TAG.exec(block)?.[0] ?? "";
+    const opening = closing ? block.indexOf("\n") + 1 : 0;
+    // A block with no room for any body is dropped rather than emitted empty or half open.
+    let end = room - closing.length;
+    if (end <= opening) break;
+    if (/[\uD800-\uDBFF]/.test(block[end - 1]) && /[\uDC00-\uDFFF]/.test(block[end])) end--;
+    // escapeXml emits five named entities, each at most six characters long.
+    const amp = block.lastIndexOf("&", end - 1);
+    if (amp >= opening && end - amp < 6) {
+      const entity = /^&(?:amp|lt|gt|quot|apos);/.exec(block.slice(amp, amp + 6));
+      if (entity && amp + entity[0].length > end) end = amp;
+    }
+    if (end > opening) context = prefix + block.slice(0, end) + closing;
+    break;
+  }
+  return context;
+}
+
+function normalizeBugPath(file: string): string {
+  const normalized = file.replace(/\\/g, "/").replace(/^\/+|^(?:\.\/)+/g, "");
+  let end = normalized.length;
+  while (end > 0 && normalized[end - 1] === "/") end--;
+  return normalized.slice(0, end);
+}
+
+function matchesBugPath(stored: string, requested: string): boolean {
+  const left = normalizeBugPath(stored);
+  const right = normalizeBugPath(requested);
+  if (!left || !right) return false;
+  const leftSeg = `/${left}/`;
+  const rightSeg = `/${right}/`;
+  return leftSeg.includes(rightSeg) || rightSeg.includes(leftSeg);
+}
 
 function currentBug(row: Memory | null): row is Memory {
   return row?.type === "bug" && Boolean(row.isLatest);
@@ -30,16 +74,21 @@ async function stateWorkerId(sdk: IIIClient): Promise<string | undefined> {
   }
 }
 
+type BugRead = { memories: Memory[]; complete: boolean };
+
 function bugReader(sdk: IIIClient, kv: StateKV) {
-  const scan = async () => (await collectAll<Memory>(kv, KV.memories)).filter(currentBug);
+  const scan = async (): Promise<BugRead> => ({
+    memories: (await collectAll<Memory>(kv, KV.memories)).filter(currentBug),
+    complete: true,
+  });
   // Shared stores can have writers outside this worker.
   if (kv.backend !== "file" || !process.env.III_COMPOSE_FILE) return scan;
   const engine = getEnvVar("III_ENGINE_URL") || getEnvVar("III_URL");
   if (engine && !isLoopbackUrl(engine)) return scan;
   let candidates: { revision: number; worker: string; keys: string[] } | undefined;
-  let pending: { revision: number; result: Promise<Memory[]> } | undefined;
+  let pending: { revision: number; result: Promise<BugRead> } | undefined;
 
-  async function read(revision: number): Promise<Memory[]> {
+  async function read(revision: number): Promise<BugRead> {
     const cached = candidates?.revision === revision ? candidates : undefined;
     const worker = cached?.worker ?? await stateWorkerId(sdk);
     if (!worker) return scan();
@@ -51,12 +100,13 @@ function bugReader(sdk: IIIClient, kv: StateKV) {
       if (currentWorker !== worker && candidates === cached) candidates = undefined;
       return scan();
     }
-    if (!rows) return [];
+    if (!rows) return { memories: [], complete: false };
+    const complete = rows.length === keys.length && !rows.includes(null);
     // Retain only keys. A partial read must never exclude a memory from later calls.
-    if (!cached && !rows.includes(null)) {
+    if (!cached && complete) {
       candidates = { revision, worker, keys: keys.filter((_, i) => currentBug(rows[i])) };
     }
-    return rows.filter(currentBug);
+    return { memories: rows.filter(currentBug), complete };
   }
 
   return () => {
@@ -99,7 +149,6 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       const searchDeadline = started + Math.min(ENRICH_RERANK_BUDGET_MS, contextBudget);
 
       let fileContext = { context: "" };
-      let fileContextCompletedBeforeDeadline = false;
       const fileContextPromise = sdk
         .trigger<{ sessionId: string; files: string[]; project?: string }, { context: string }>({
           function_id: "mem::file-context",
@@ -110,13 +159,9 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
           },
         })
         .then((value) => {
+          if (Date.now() >= contextDeadline) return false;
           fileContext = value;
-          fileContextCompletedBeforeDeadline = Date.now() < contextDeadline;
-          return value;
-        })
-        .catch(() => {
-          fileContextCompletedBeforeDeadline = Date.now() < contextDeadline;
-          return fileContext;
+          return true;
         });
 
       const searchQueries: string[] = [
@@ -125,7 +170,6 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       ].filter((q) => q.length > 0);
 
       let searchResult: { results: Array<{ observation: { id: string; narrative: string } }> } = { results: [] };
-      let searchCompletedBeforeDeadline = searchQueries.length === 0;
       const searchPromise =
         searchQueries.length > 0
           ? sdk
@@ -144,70 +188,64 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
                 },
               })
               .then((value) => {
+                if (Date.now() >= contextDeadline) return false;
                 searchResult = value;
-                searchCompletedBeforeDeadline = Date.now() < contextDeadline;
-                return value;
+                return true;
               })
-              .catch(() => {
-                searchCompletedBeforeDeadline = Date.now() < contextDeadline;
-                return searchResult;
-              })
-          : Promise.resolve(searchResult);
+          : Promise.resolve(true);
 
       let bugMemories: Memory[] = [];
-      let bugMemoriesCompletedBeforeDeadline = data.files.length === 0;
-      const bugMemoriesPromise = (data.files.length ? readBugs() : Promise.resolve([]))
-        .then((memories) =>
-          memories
+      const bugMemoriesPromise = (data.files.length ? readBugs() : Promise.resolve({ memories: [], complete: true }))
+        .then(({ memories, complete }) => {
+          if (Date.now() >= contextDeadline) return false;
+          const matching = memories
             .filter(
               (m) =>
                 // Guard only when both sides have an explicit project; unscoped memories pass through.
                 (!project || !m.project || m.project === project) &&
                 m.files.some((f) =>
-                  data.files.some((df) => f.includes(df) || df.includes(f)),
+                  data.files.some((df) => matchesBugPath(f, df)),
                 ),
             )
             .sort(
               (a, b) =>
                 new Date(b.updatedAt || b.createdAt).getTime() -
                 new Date(a.updatedAt || a.createdAt).getTime(),
-            ),
-        )
-        .then((value) => {
-          bugMemories = value;
-          bugMemoriesCompletedBeforeDeadline = Date.now() < contextDeadline;
-          return value;
-        })
-        .catch(() => {
-          bugMemoriesCompletedBeforeDeadline = Date.now() < contextDeadline;
-          return bugMemories;
+            );
+          if (Date.now() >= contextDeadline) return false;
+          bugMemories = matching;
+          return complete;
         });
 
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const allSourcesCompleted = await Promise.race([
-        Promise.all([fileContextPromise, searchPromise, bugMemoriesPromise]).then(() => true),
+      const complete = await Promise.race([
+        Promise.allSettled([fileContextPromise, searchPromise, bugMemoriesPromise])
+          .then((sources) => sources.every((source) => source.status === "fulfilled" && source.value)),
         new Promise<boolean>((resolve) => {
           timer = setTimeout(() => resolve(false), Math.max(1, contextDeadline - Date.now()));
         }),
       ]);
       clearTimeout(timer);
-      const returnedSearchResults = searchCompletedBeforeDeadline ? searchResult.results : [];
 
       if (fileContext.context) {
         parts.push(fileContext.context);
       }
 
-      if (returnedSearchResults.length > 0) {
-        const observations = returnedSearchResults
-          .map((r) => r.observation?.narrative)
-          .filter(Boolean)
-          .map((n) => escapeXml(n as string))
-          .join("\n");
-        if (observations) {
-          parts.push(
-            `<agentmemory-relevant-context>\n${observations}\n</agentmemory-relevant-context>`,
-          );
+      const deliveredSearchIds: string[] = [];
+      if (searchResult.results.length > 0) {
+        const open = "<agentmemory-relevant-context>\n";
+        const close = "\n</agentmemory-relevant-context>";
+        const prefix = fileContext.context ? fileContext.context.length + 2 : 0;
+        const room = MAX_CONTEXT_LENGTH - prefix - open.length - close.length;
+        let body = "";
+        for (const { observation } of searchResult.results) {
+          if (!observation?.narrative) continue;
+          if (body) body += "\n";
+          body += escapeXml(observation.narrative);
+          // A repeated narrative in another block cannot prove this result was delivered.
+          if (observation.id && body.length <= room) deliveredSearchIds.push(observation.id);
         }
+        if (body) parts.push(open + body + close);
       }
 
       if (bugMemories.length > 0) {
@@ -221,11 +259,8 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       let context = parts.join("\n\n");
-      let truncated = false;
-      if (context.length > MAX_CONTEXT_LENGTH) {
-        context = context.slice(0, MAX_CONTEXT_LENGTH);
-        truncated = true;
-      }
+      const truncated = context.length > MAX_CONTEXT_LENGTH;
+      if (truncated) context = truncateBlocks(parts, MAX_CONTEXT_LENGTH);
 
       logger.info("Enrichment completed", {
         sessionId: data.sessionId,
@@ -235,15 +270,8 @@ export function registerEnrichFunction(sdk: IIIClient, kv: StateKV): void {
         truncated,
       });
 
-      const deliveredSearchIds = returnedSearchResults.length > 0
-        ? returnedSearchResults
-            .filter((result) => context.includes(escapeXml(result.observation.narrative)))
-            .map((result) => result.observation.id)
-        : [];
       if (deliveredSearchIds.length > 0) void recordAccessBatch(kv, deliveredSearchIds);
 
-      const complete = allSourcesCompleted && fileContextCompletedBeforeDeadline &&
-        searchCompletedBeforeDeadline && bugMemoriesCompletedBeforeDeadline;
       return { context, truncated, complete };
     },
   );

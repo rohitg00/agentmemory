@@ -16,6 +16,8 @@ on:
       - "integrations/rex/agentmemory/**"
       - "!integrations/**/README*.md"
       - "scripts/copy-assets.mjs"
+      - "scripts/build-mcp-app.mjs"
+      - "website/public/icon.svg"
       - "scripts/plugins/prepare-native.mjs"
       - "scripts/plugins/package-codex.mjs"
       - "scripts/release-gate/**"
