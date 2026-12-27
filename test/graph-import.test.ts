@@ -535,6 +535,99 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0, newEdges: 1 });
   });
 
+  it.each([1, 3])("keeps live snapshot counts when replacing a stale owner among %i nodes", async count => {
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes: numberedNodes(count), links: [],
+    }));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: count });
+    const old = await kv.get<string>(KV.graphNameIndex, "file|0.ts");
+    expect(old).toBeTruthy();
+    await kv.update(KV.graphNodes, old!, [{ type: "set", path: "stale", value: true }]);
+
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 1 });
+    const replacement = await kv.get<string>(KV.graphNameIndex, "file|0.ts");
+    expect(replacement).toBeTruthy();
+    expect(replacement).not.toBe(old);
+    expect(await kv.get(KV.graphNodes, old!)).toMatchObject({ stale: true });
+    const snapshot = await kv.get<GraphSnapshot>(KV.graphSnapshot, "current");
+    expect(snapshot?.stats).toMatchObject({ totalNodes: count, nodesByType: { file: count } });
+    expect(snapshot?.topNodes.map(n => n.id)).not.toContain(old);
+    expect(snapshot?.topDegrees).not.toHaveProperty(old!);
+    const visible = (await queryGraphIndex(kv, { limit: 500 })).nodes.map(n => n.id);
+    expect(visible).toHaveLength(count);
+    expect(visible).toContain(replacement);
+    expect(visible).not.toContain(old);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0 });
+  });
+
+  it("drops retired edge counts when a new delta follows a direct update", async () => {
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    const file = join(tmp, "graphify-out", "graph.json");
+    writeFileSync(file, JSON.stringify({
+      nodes: numberedNodes(2), links: [{ source: 0, target: 1, relation: "imports" }],
+    }));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newEdges: 1 });
+    const before = await kv.get<GraphSnapshot>(KV.graphSnapshot, "current");
+    const [edge] = before!.topEdges;
+    await kv.update(KV.graphEdges, edge.id, [{ type: "set", path: "stale", value: true }]);
+
+    writeFileSync(file, JSON.stringify({ nodes: numberedNodes(3), links: [] }));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 1 });
+    expect(await kv.get(KV.graphSnapshot, "current")).toMatchObject({
+      stats: { totalNodes: 3, totalEdges: 0, nodesByType: { file: 3 } },
+      topEdges: [], sampleIncomplete: true,
+    });
+    expect(await queryGraphIndex(kv, { limit: 500 })).toMatchObject({ edges: [] });
+  });
+
+  it.each(["stale", "superseded"])("keeps a %s edge for history and imports a live replacement", async reason => {
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes: numberedNodes(2), links: [{ source: 0, target: 1, relation: "imports" }],
+    }));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newEdges: 1 });
+    const [old] = (await queryGraphIndex(kv, { limit: 500 })).edges;
+    const path = reason === "stale" ? "stale" : "isLatest";
+    await kv.update(KV.graphEdges, old.id, [{ type: "set", path, value: reason === "stale" }]);
+
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newEdges: 1 });
+    expect(await kv.get(KV.graphEdges, old.id)).toMatchObject({ [path]: reason === "stale" });
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newEdges: 0 });
+    const { edges } = await queryGraphIndex(kv, { limit: 500 });
+    expect(edges).toHaveLength(1);
+    expect(edges[0].id).not.toBe(old.id);
+    const snap = await kv.get<GraphSnapshot>(KV.graphSnapshot, "current");
+    expect(snap?.stats).toMatchObject({ totalEdges: 1, edgesByType: { imports: 1 } });
+  });
+
+  it.each([
+    { relation: "imports", reverse: true, added: 1 },
+    { relation: "related_to", reverse: true, added: 0 },
+    { relation: "related_to", reverse: false, added: 1 },
+  ])("checks the $relation owner with a reverse link present: $reverse", async ({ relation, reverse, added }) => {
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    const file = join(tmp, "graphify-out", "graph.json");
+    const nodes = numberedNodes(3);
+    const links = [{ source: 1, target: 2, relation }];
+    if (reverse) links.push({ source: 0, target: 1, relation });
+    writeFileSync(file, JSON.stringify({ nodes, links }));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newEdges: links.length });
+    const [a, b, c] = await Promise.all([0, 1, 2].map(i => kv.get<string>(KV.graphNameIndex, "file|" + i + ".ts")));
+    const unrelated = await kv.get<string>(KV.graphEdgeKey, [b, c, relation].join("|"));
+    expect(unrelated).toBeTruthy();
+    await kv.set(KV.graphEdgeKey, [b, a, relation].join("|"), unrelated);
+
+    writeFileSync(file, JSON.stringify({ nodes, links: [{ source: 1, target: 0, relation }] }));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newEdges: added });
+    expect((await queryGraphIndex(kv, { limit: 500 })).edges).toHaveLength(links.length + added);
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newEdges: 0 });
+  });
+
   it.each(["stale", "wrong name", "wrong ID"])("replaces a %s index owner before resuming at a link", async damage => {
     const nodes = numberedNodes(512);
     writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({

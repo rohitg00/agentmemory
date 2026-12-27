@@ -623,10 +623,30 @@ export async function persistGraphDelta(
   });
 }
 
+async function snapshotForDelta(kv: StateKV): Promise<GraphSnapshot> {
+  const saved = await readSnapshotStrict(kv);
+  const index = await getGraphIndexStatus(kv);
+  if (!index?.snapshotStale || index.status !== "ready" || index.pending || index.batchPending || index.incompleteRecords) {
+    return structuredClone(saved) ?? emptySnapshot();
+  }
+
+  // Cascades can retire nodes outside the snapshot journal. Use the live
+  // counts and leave ranking to indexed reads until a rebuild certifies it.
+  const snap = emptySnapshot();
+  if (saved?.resetAt) snap.resetAt = saved.resetAt;
+  snap.countsFromCanonicalRows = true;
+  snap.stats = {
+    totalNodes: index.nodes, totalEdges: index.edges,
+    nodesByType: { ...index.nodesByType }, edgesByType: { ...index.edgesByType },
+  };
+  if (index.nodes || index.edges) snap.sampleIncomplete = true;
+  return snap;
+}
+
 async function persistGraphChunk(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], idRemap: Map<string, string>, capturedAt: string, deadline: number,
 ) {
-  const snap = structuredClone(await readSnapshotStrict(kv)) ?? emptySnapshot();
+  const snap = await snapshotForDelta(kv);
   const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
   let newNodeCount = 0;
   let newEdgeCount = 0;
@@ -687,24 +707,26 @@ async function persistGraphChunk(
       targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
     };
     const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
-    // "related_to" has no direction: a batch that names the pair in the other
-    // order means the same link.
-    const existingId = await batch.get<string>(KV.graphEdgeKey, eKey) ??
-      (edge.type === "related_to"
-        ? await batch.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type))
-        : null);
+    const keys = [eKey];
+    if (edge.type === "related_to" && edge.sourceNodeId !== edge.targetNodeId) {
+      keys.push(edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type));
+    }
 
+    // A direct update can retire a row without clearing its lookup key.
+    // A bad forward key must not hide a live undirected edge in reverse.
     let existing: GraphEdge | null = null;
-    if (existingId) {
-      existing = await batch.get<GraphEdge>(KV.graphEdges, existingId);
-      if (
-        existing &&
-        legacyResetAt &&
-        typeof existing.createdAt === "string" &&
-        existing.createdAt < legacyResetAt
-      ) {
-        existing = null;
-      }
+    for (const key of keys) {
+      const id = await batch.get<string>(KV.graphEdgeKey, key);
+      if (!id) continue;
+      const row = await batch.get<GraphEdge>(KV.graphEdges, id);
+      if (!row || row.id !== id || row.stale || row.isLatest === false || row.type !== edge.type) continue;
+      if (legacyResetAt && row.createdAt < legacyResetAt) continue;
+      const direct = row.sourceNodeId === edge.sourceNodeId && row.targetNodeId === edge.targetNodeId;
+      const reverse = edge.type === "related_to" &&
+        row.sourceNodeId === edge.targetNodeId && row.targetNodeId === edge.sourceNodeId;
+      if (!direct && !reverse) continue;
+      existing = row;
+      break;
     }
 
     if (existing) {
