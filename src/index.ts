@@ -110,7 +110,7 @@ import { registerFlowCompressFunction } from "./functions/flow-compress.js";
 import { registerMeshFunction } from "./functions/mesh.js";
 import { singleFlight } from "./functions/status.js";
 import { registerBranchAwareFunction } from "./functions/branch-aware.js";
-import { registerSentinelsFunction } from "./functions/sentinels.js";
+import { rearmTimerSentinels, registerSentinelsFunction } from "./functions/sentinels.js";
 import { registerSketchesFunction } from "./functions/sketches.js";
 import { registerCrystallizeFunction } from "./functions/crystallize.js";
 import { registerDiagnosticsFunction } from "./functions/diagnostics.js";
@@ -487,6 +487,9 @@ async function main() {
   setHybridRanker(hybridRanker);
   registerRecentSearchesSweepFunction(sdk, kv);
 
+  void rearmTimerSentinels(kv).catch((err) => {
+    bootWarn(`Timer sentinel recovery at boot failed: ${err instanceof Error ? err.message : String(err)}`);
+  });
   markKeywordRebuildPending();
   registerApiTriggers(sdk, kv, secret, metricsStore, provider);
   registerEventTriggers(sdk, kv);
