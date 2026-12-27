@@ -38,28 +38,52 @@ function timerDeadline(sentinel: Sentinel): number {
   return sentinel.expiresAt ? Math.min(due, Date.parse(sentinel.expiresAt)) : due;
 }
 
-// Caller holds the sentinel lock. Expiration wins ties with a timer firing.
-async function expireIfDue(kv: StateKV, sentinel: Sentinel, now: number): Promise<boolean> {
+function armTimer(kv: StateKV, id: string, deadline: number): void {
+  setLongTimeout(() => {
+    checkTimer(kv, id, true).catch((err) => console.error("sentinel timer callback failed", id, err));
+  }, deadline);
+}
+
+function pendingExpiry(sentinel: Sentinel): boolean {
+  return sentinel.status === "expired" && !!sentinel.triggerAuditPending;
+}
+
+// An overdue timer stays eligible for a check when it came due before expiry.
+// Expiry wins a tie, including after a restart or a delayed callback.
+export function shouldExpireSentinel(sentinel: Sentinel, now: number): boolean {
   if (sentinel.status !== "watching" || !sentinel.expiresAt) return false;
-  const deadline = Date.parse(sentinel.expiresAt);
-  if (!Number.isFinite(deadline) || deadline > now || timerDue(sentinel) < deadline) return false;
+  const expiry = Date.parse(sentinel.expiresAt);
+  const due = timerDue(sentinel);
+  return expiry <= now && (!Number.isFinite(due) || expiry <= due);
+}
+
+async function expireIfDue(kv: StateKV, sentinel: Sentinel, now: number): Promise<boolean> {
+  if (pendingExpiry(sentinel)) await finishSentinelTriggerAudit(kv, sentinel);
+  if (!shouldExpireSentinel(sentinel, now)) return false;
   sentinel.status = "expired";
   sentinel.triggeredAt = new Date(now).toISOString();
+  sentinel.triggerAuditPending = {
+    functionId: "mem::sentinel-expire",
+    details: { action: "sentinel.expire", status: "expired" },
+  };
   await kv.set(KV.sentinels, sentinel.id, sentinel);
-  await recordAudit(kv, "sentinel_trigger", "mem::sentinel-expire", [sentinel.id], {
-    action: "sentinel.expire",
-    status: "expired",
-  });
+  await finishSentinelTriggerAudit(kv, sentinel);
   return true;
 }
 
-async function checkTimer(kv: StateKV, id: string): Promise<boolean> {
+async function checkTimer(kv: StateKV, id: string, fromCallback = false): Promise<boolean> {
   return withKeyedLock(`mem:sentinel:${id}`, async () => {
     const fresh = await kv.get<Sentinel>(KV.sentinels, id);
     if (!fresh || fresh.type !== "timer" || fresh.status !== "watching") return false;
     const now = Date.now();
     const deadline = timerDeadline(fresh);
-    if (!Number.isFinite(deadline) || deadline > now || await expireIfDue(kv, fresh, now)) return false;
+    if (!Number.isFinite(deadline)) return false;
+    if (deadline > now) {
+      // The wall clock can move back while the final callback waits for the lock or the read.
+      if (fromCallback) armTimer(kv, id, deadline);
+      return false;
+    }
+    if (await expireIfDue(kv, fresh, now)) return false;
     const { durationMs } = fresh.config;
     fresh.status = "triggered";
     fresh.triggeredAt = new Date(now).toISOString();
@@ -208,12 +232,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
         }
       }
 
-      if (data.type === "timer") {
-        const { id } = sentinel;
-        setLongTimeout(() => {
-          checkTimer(kv, id).catch((err) => console.error("sentinel timer callback failed", id, err));
-        }, timerDeadline(sentinel));
-      }
+      if (data.type === "timer") armTimer(kv, sentinel.id, timerDeadline(sentinel));
 
       return { success: true, sentinel };
     },
@@ -275,13 +294,13 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
       const triggered: string[] = [];
 
       for (const sentinel of sentinels) {
-        if (sentinel.status !== "triggered" || !sentinel.unblockingPending) continue;
+        const pendingTrigger = sentinel.status === "triggered" && sentinel.unblockingPending;
+        if (!pendingTrigger && !pendingExpiry(sentinel)) continue;
         await withKeyedLock(`mem:sentinel:${sentinel.id}`, async () => {
           const fresh = await kv.get<Sentinel>(KV.sentinels, sentinel.id);
-          if (fresh?.status === "triggered" && fresh.unblockingPending) {
-            await finishSentinelTriggerAudit(kv, fresh);
-            await unblockLinkedActions(kv, fresh);
-          }
+          if (!fresh) return;
+          if (fresh.status === "expired" || fresh.status === "triggered") await finishSentinelTriggerAudit(kv, fresh);
+          if (fresh.status === "triggered" && fresh.unblockingPending) await unblockLinkedActions(kv, fresh);
         });
       }
 
@@ -458,11 +477,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
       let expired = 0;
 
       for (const sentinel of sentinels) {
-        if (
-          sentinel.status === "watching" &&
-          sentinel.expiresAt &&
-          new Date(sentinel.expiresAt).getTime() <= now
-        ) {
+        if (pendingExpiry(sentinel) || shouldExpireSentinel(sentinel, now)) {
           const didExpire = await withKeyedLock(
             `mem:sentinel:${sentinel.id}`,
             async () => {
@@ -470,7 +485,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
                 KV.sentinels,
                 sentinel.id,
               );
-              return fresh ? expireIfDue(kv, fresh, now) : false;
+              return fresh ? expireIfDue(kv, fresh, Date.now()) : false;
             },
           );
           if (didExpire) expired++;

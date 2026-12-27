@@ -433,7 +433,7 @@ describe("Sentinels Functions", () => {
       });
     });
 
-    it.each(["mem::sentinel-check", "mem::sentinel-expire"])(
+    it.each(["mem::sentinel-check", "mem::sentinel-expire", "mem::heal"])(
       "fires a timer that came due before its expiry when %s runs first after both passed",
       async (first) => {
         const { action } = await sdk.trigger("mem::action-create", { title: "Gated task" });
@@ -445,7 +445,14 @@ describe("Sentinels Functions", () => {
         vi.clearAllTimers();
         await vi.advanceTimersByTimeAsync(3 * DAY_MS);
 
-        await sdk.trigger(first, {});
+        if (first === "mem::heal") {
+          const { registerDiagnosticsFunction } = await import("../src/functions/diagnostics.js");
+          registerDiagnosticsFunction(sdk as never, kv as never);
+          const report = await sdk.trigger("mem::diagnose", { categories: ["sentinels"] });
+          expect(report.checks.some((c: { name: string }) => c.name === "expired-sentinel:" + sentinel.id)).toBe(false);
+          expect(await sdk.trigger(first, { categories: ["sentinels"], dryRun: true })).toMatchObject({ fixed: 0 });
+        }
+        await sdk.trigger(first, { categories: ["sentinels"] });
         await sdk.trigger("mem::sentinel-check", {});
 
         expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "triggered" });
@@ -464,6 +471,63 @@ describe("Sentinels Functions", () => {
       expect(await sdk.trigger("mem::sentinel-trigger", { sentinelId: sentinel.id })).toMatchObject({ success: false });
       expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "expired" });
     });
+
+    it.each([DAY_MS, 2 * DAY_MS])("lets healing expire timers when expiry comes first or ties (%i)", async durationMs => {
+      const { registerDiagnosticsFunction } = await import("../src/functions/diagnostics.js");
+      registerDiagnosticsFunction(sdk as never, kv as never);
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "cutoff", type: "timer", config: { durationMs }, expiresInMs: DAY_MS,
+      });
+      vi.clearAllTimers();
+      await vi.advanceTimersByTimeAsync(3 * DAY_MS);
+      expect(await sdk.trigger("mem::heal", { categories: ["sentinels"] })).toMatchObject({ fixed: 1 });
+      expect(await sdk.trigger("mem::sentinel-check", {})).toMatchObject({ triggered: [] });
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "expired" });
+    });
+
+    it("re-arms the final hop when the clock moves back during a state read", async () => {
+      const read = await createTimer(1_000);
+      const get = kv.get;
+      vi.spyOn(kv, "get").mockImplementationOnce(async (scope, key) => {
+        vi.setSystemTime(Date.now() - 500);
+        return get(scope, key);
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(499);
+      expect((await read())?.status).toBe("watching");
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await read())?.status).toBe("triggered");
+    });
+
+    it.each(["mem::sentinel-check", "mem::sentinel-trigger", "mem::sentinel-expire"])(
+      "recovers one expiry audit through %s after a failed write",
+      async method => {
+        const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+          name: "retry", type: "timer", config: { durationMs: 2 * DAY_MS }, expiresInMs: DAY_MS,
+        });
+        vi.clearAllTimers();
+        await vi.advanceTimersByTimeAsync(DAY_MS);
+        const set = kv.set;
+        let offline = true;
+        kv.set = async (scope, key, row) => {
+          if (offline && scope.startsWith("mem:audit:") && scope !== "mem:audit:months") {
+            // One path loses the acknowledgement after the audit actually persisted.
+            if (method === "mem::sentinel-trigger") await set(scope, key, row);
+            throw new Error("audit offline");
+          }
+          return set(scope, key, row);
+        };
+        await expect(sdk.trigger("mem::sentinel-check", {})).rejects.toThrow("audit offline");
+        const expired = await kv.get<Sentinel>("mem:sentinels", sentinel.id);
+        expect(expired?.status).toBe("expired");
+        offline = false;
+        await vi.advanceTimersByTimeAsync(32 * DAY_MS);
+        await Promise.all([1, 2].map(() => sdk.trigger(method, { sentinelId: sentinel.id })));
+        const rows = await kv.list<{ functionId: string }>("mem:audit:" + expired!.triggeredAt!.slice(0, 7));
+        expect(rows.filter(row => row.functionId === "mem::sentinel-expire")).toHaveLength(1);
+        expect(await kv.get("mem:sentinels", sentinel.id)).not.toHaveProperty("triggerAuditPending");
+      },
+    );
 
     it("does not revive a cancelled timer on the second hop or during a check", async () => {
       const { sentinel } = await sdk.trigger("mem::sentinel-create", {
