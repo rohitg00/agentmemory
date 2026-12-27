@@ -451,12 +451,13 @@ function parseGraphXml(
   }
 
   type Candidate = { node: GraphNode; sources: Set<string> };
-  type Endpoint = Candidate & { owners?: Candidate[] };
+  type Endpoint = Candidate | { sources: Set<string>; owners: Candidate[]; literal?: GraphNode };
   const resolveOwner = (endpoint: Endpoint, shared: string[]) => {
-    if (!endpoint.owners) return endpoint.node;
+    if ("node" in endpoint) return endpoint.node;
+    if (!endpoint.literal) return;
     // A literal can win only when both endpoints share evidence for that spelling.
     const supported = endpoint.owners.filter(owner => shared.some(id => owner.sources.has(id)));
-    return supported.length === 1 ? supported[0].node : supported.find(owner => owner.node === endpoint.node)?.node;
+    return supported.length === 1 ? supported[0].node : supported.find(owner => owner.node === endpoint.literal)?.node;
   };
   const exact = new Map<string, GraphNode>();
   const observedById = new Map(heuristicNodes.map(node => [node.id, node]));
@@ -507,10 +508,10 @@ function parseGraphXml(
       const owners = matches.filter(({ node, sources }) =>
         node.type === "concept" && sourceObservationIds.some(id => sources.has(id)));
       if (owners.length <= 1) return matches;
-      const literal = owners.find(({ node }) => node.name === name);
-      if (!literal) return [];
+      // Ambiguous concepts only compete with other types where both endpoints have evidence.
+      const literal = owners.find(({ node }) => node.name === name)?.node;
       const sources = new Set(owners.flatMap(owner => [...owner.sources]));
-      return [...matches.filter(({ node }) => node.type !== "concept"), { node: literal.node, sources, owners }];
+      return [...matches.filter(({ node }) => node.type !== "concept"), { literal, sources, owners }];
     };
     const targets = endpoints(targetName);
     let pair: { source: GraphNode; target: GraphNode; shared: string[] } | undefined;

@@ -325,13 +325,35 @@ describe("mem::graph-extract", () => {
     })]);
   });
 
-  it("counts an alias self-pair before choosing a same-name file", async () => {
+  it("keeps a same-name file link only when no concept pairing shares its evidence", async () => {
     const { kv, call, compress } = await setup();
-    compress.mockResolvedValueOnce(`<entities></entities><relationships>
-      <relationship type="depends_on" source="JWT" target="jwt" source_refs="1"/></relationships>`);
-    await call("mem::graph-extract", { observations: [observation("a", { files: ["jwt"], concepts: ["JWT", "jwt"] })] });
-    expect(await kv.list(KV.graphNodes)).toHaveLength(2);
-    expect((await kv.list<GraphEdge>(KV.graphEdges)).filter(e => e.type === "depends_on")).toEqual([]);
+    const observations = [
+      observation("a", { files: [], concepts: ["Readme", "readme"] }),
+      observation("b", { files: [], concepts: ["README", "readme"] }),
+      observation("c", { files: ["readme"] }),
+      observation("d", { files: ["jwt"], concepts: ["JWT", "jwt"] }),
+    ];
+    const refs = ["3", "1,3", "2,3", "1,2", "1,2,3"];
+    const functions = refs.map((ids, i) => `<entity type="function" name="loadDocs${i}" source_refs="${ids}"/>`);
+    const links = refs.map((_, i) => `
+      <relationship type="uses" source="loadDocs${i}" target="readme" source_refs="1,2,3"/>
+      <relationship type="depends_on" source="readme" target="loadDocs${i}" source_refs="1,2,3"/>`);
+    compress.mockResolvedValueOnce(`<entities>${functions.join("")}</entities><relationships>
+      <relationship type="depends_on" source="JWT" target="jwt" source_refs="4"/>
+      ${links.join("")}</relationships>`);
+    expect(await call("mem::graph-extract", { observations })).toMatchObject({ llm: true, failedBatches: 0 });
+    const nodes = await kv.list<GraphNode>(KV.graphNodes);
+    expect(nodes.filter(node => node.name.toLowerCase() === "jwt")).toHaveLength(2);
+    const file = nodes.find(node => node.type === "file" && node.name === "readme")!;
+    const fn = nodes.find(node => node.name === "loadDocs0")!;
+    const edges = (await kv.list<GraphEdge>(KV.graphEdges)).filter(edge => edge.type !== "related_to");
+    expect(edges).toHaveLength(2);
+    expect(edges.find(e => e.type === "uses")).toMatchObject({
+      sourceNodeId: fn.id, targetNodeId: file.id, sourceObservationIds: ["c"],
+    });
+    expect(edges.find(e => e.type === "depends_on")).toMatchObject({
+      sourceNodeId: file.id, targetNodeId: fn.id, sourceObservationIds: ["c"],
+    });
   });
 
   it("keeps an observed endpoint despite a missing entity type", async () => {
