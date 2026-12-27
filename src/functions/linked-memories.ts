@@ -1,10 +1,10 @@
 import type { SearchResult } from "../types.js";
-import { queryKeywords } from "../state/search-index.js";
+import { normalizeKeywordText, queryKeywords } from "../state/search-index.js";
 
 export const LINK_WINDOW = 20;
 
 export function memoryPhrase(value: string): string {
-  return " " + value.normalize("NFKC").toLowerCase().replaceAll("&amp;", "&").replace(/[^\p{L}\p{M}\p{N}_]+/gu, " ").trim() + " ";
+  return " " + normalizeKeywordText(value).toLowerCase().replaceAll("&amp;", "&").replace(/[^\p{L}\p{M}\p{N}_]+/gu, " ").trim() + " ";
 }
 
 export function memoryQuestion(query: string) {

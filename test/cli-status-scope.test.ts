@@ -22,6 +22,7 @@ it.each([
     const body = {
       "/agentmemory/health": { status: "healthy", version: "remote-fixture", viewerPort: reported },
       "/agentmemory/graph/stats": { totalNodes: 17, totalEdges: 34 },
+      "/agentmemory/sessions": { sessions: [{ observationCount: 4 }, { observationCount: 5 }] },
     }[req.url!];
     res.end(JSON.stringify(body ?? {}));
   });
@@ -53,6 +54,8 @@ it.each([
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("remote-fixture");
     expect(result.output).toContain("17 nodes, 34 edges");
+    expect(result.output).toMatch(/Sessions:\s+2\b/);
+    expect(result.output).toMatch(/Observations:\s+9\b/);
     expect(authenticated).toContain("/agentmemory/health");
     expect(authenticated).toContain("/agentmemory/sessions");
     expect(result.output).not.toContain(secret);

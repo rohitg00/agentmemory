@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { SearchIndex } from "../src/state/search-index.js";
+import { queryKeywords, SearchIndex } from "../src/state/search-index.js";
 import { segmentCjk } from "../src/state/cjk-segmenter.js";
 import type { CompressedObservation } from "../src/types.js";
 
@@ -48,6 +48,19 @@ describe("SearchIndex", () => {
     const results = index.search("auth");
     expect(results.length).toBe(1);
     expect(results[0].obsId).toBe("obs_1");
+  });
+
+  it("keeps combining marks with their words and symbols between words", () => {
+    const title = "परियोजना، المَشروع, Ｒｉｖｅｒ™Review \u0301\u0302";
+    expect(queryKeywords(title)).toEqual(["परियोजना", "المَشروع", "River", "Review"]);
+    index.add(makeObs({ title }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of ["परियोजना", "المَشروع", "River", "Review", "River™Review"]) {
+        expect(loaded.search(query).map(hit => hit.obsId), query).toEqual(["obs_1"]);
+      }
+      expect(loaded.search("rivertmreview")).toEqual([]);
+      expect(loaded.search("\u0301\u0302")).toEqual([]);
+    }
   });
 
   it("returns empty for no matches", () => {

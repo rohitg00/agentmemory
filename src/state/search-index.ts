@@ -17,7 +17,7 @@ interface IndexEntry {
 const USER_PROMPT_TERM_CAP = 2000;
 const ASSISTANT_RESPONSE_TERM_CAP = 1000;
 const TOOL_OUTPUT_TERM_CAP = 1000;
-const TOKEN_SEPARATORS = /[^\p{L}\p{N}\s/.\\_-]/gu;
+const TOKEN_SEPARATORS = /[^\p{L}\p{M}\p{N}\s/.\\_-]/gu;
 const FILE_TERM = /\.[a-zA-Z]\w*$/;
 
 function fileName(term: string): string {
@@ -65,8 +65,13 @@ const QUESTION_FILLERS = new Set(
     "there here with about many much").split(" "),
 );
 
+export function normalizeKeywordText(value: string): string {
+  // Keep symbols at word boundaries before compatibility folding turns ™ into TM.
+  return value.replace(/\p{S}\p{M}*/gu, " ").normalize("NFKC");
+}
+
 export function queryKeywords(query: string, minimumTokens = 4): string[] {
-  const tokens = splitTokens(query.normalize("NFKC"), true)
+  const tokens = splitTokens(normalizeKeywordText(query), true)
     .filter((token) => token.length >= 2 && /[\p{L}\p{N}]/u.test(token));
   if (tokens.length < minimumTokens) return [];
   return tokens.flatMap((token) => {
@@ -558,8 +563,8 @@ export class SearchIndex {
   private tokenize(text: string, query = true): string[] {
     if (this.legacyFileStems) text = text.replaceAll("-", " ");
     const out: string[] = [];
-    for (const raw of splitTokens(text.normalize("NFKC").toLowerCase(), query)) {
-      if (raw.length < 2) continue;
+    for (const raw of splitTokens(normalizeKeywordText(text).toLowerCase(), query)) {
+      if (raw.length < 2 || /^\p{M}+$/u.test(raw)) continue;
       const cjk = hasCjk(raw);
       if (!this.legacyFileStems && FILE_TERM.test(raw)) {
         out.push(raw);

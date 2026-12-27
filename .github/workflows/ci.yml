@@ -54,6 +54,7 @@ on:
       - "website/public/comparison-runs.json"
       - "website/scripts/*-meta.mjs"
       - "website/lib/bench.ts"
+      - "website/lib/research-headings.ts"
       - "website/lib/releases.ts"
       - "website/lib/github-stats.mjs"
   pull_request:

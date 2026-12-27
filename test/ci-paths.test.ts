@@ -44,6 +44,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       "docs/benchmarks/receipts/2026-10-28/coding/manifest.json",
       "website/scripts/gen-meta.mjs",
       "website/lib/bench.ts",
+      "website/lib/research-headings.ts",
     ]) expect(selected(file), file).toContain("ci");
   });
 

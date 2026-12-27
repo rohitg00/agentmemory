@@ -50,6 +50,11 @@ describe("linked saved memories", () => {
     expect(rankLinkedMemories(question, [root, other, partner])).toEqual([root, partner, other]);
   });
 
+  it("keeps a trademark suffix separate from the linked title", () => {
+    const source = memory("mem_a", "Quartz rollout", "The Quartz rollout requires River Review™.");
+    expect(rankLinkedMemories(question, [source, other, answer])).toEqual([source, answer, other]);
+  });
+
   it("pairs two subjects named by the question and preserves unrelated ties", () => {
     const before = memory("mem_d", "Cedar project", "The work ended in February.");
     const after = memory("mem_e", "Birch project", "The work ended in May.");

@@ -170,8 +170,8 @@ class ProviderContract(unittest.TestCase):
     def test_url_delimiters_fail_closed_without_rejecting_encoded_paths(self):
         module = self.load()
         module.urlopen = lambda *a, **k: self.fail('invalid endpoint reached the network')
-        for suffix in ['?', '#', '?query', '#fragment']:
-            endpoint = 'http://localhost:3111/base' + suffix
+        endpoints = ['http://localhost:3111/base' + suffix for suffix in ('?', '#', '?query', '#fragment')]
+        for endpoint in [*endpoints, 'ftp://localhost/base', 'file://localhost/base']:
             self.assertFalse(module._validate_url(endpoint), endpoint)
             self.assertEqual(module._api(endpoint, 'search')['errorCode'], 'invalid_url')
         for suffix in ['%3F', '%23']:
