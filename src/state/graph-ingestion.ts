@@ -1,7 +1,7 @@
 import type { GraphEdge, GraphNode, GraphSnapshot, GraphMutationWrite, GraphIndexMembership } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
-import { pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
+import { isLegacyGraphState, pinGraphState, replaceGraphGeneration } from "./graph-generation.js";
 import { isKeyedLockHeld, withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 
@@ -49,6 +49,14 @@ function changeCount(counts: Record<string, number>, type: string, amount: numbe
   else delete counts[type];
 }
 
+// A legacy reset leaves old rows in the same scopes. Modern generations
+// already isolate them and allow importing records with earlier dates.
+export function graphVisibility(resetAt?: string) {
+  const cutoff = resetAt ? Date.parse(resetAt) : undefined;
+  if (cutoff !== undefined && !Number.isFinite(cutoff)) throw new Error("Invalid graph reset timestamp");
+  return (row: GraphNode | GraphEdge) => !row.stale && (cutoff === undefined || Date.parse(row.createdAt) >= cutoff);
+}
+
 export class GraphJournalSizeError extends Error {}
 
 // Stage absolute writes so both extraction and import can replay a lost acknowledgement.
@@ -94,6 +102,8 @@ export async function persistGraphRecords(
     const initial = await target.get<GraphSnapshot>(KV.graphSnapshot, "current");
     if (initial && initial.version !== 1) throw new Error("Unsupported graph snapshot version");
     let snapshot = initial ?? emptySnapshot();
+    const resetAt = snapshot.resetAt && await isLegacyGraphState(target) ? snapshot.resetAt : undefined;
+    const current = graphVisibility(resetAt);
     if (fresh) await target.set(KV.graphSnapshot, "current", snapshot);
     const records: Array<{ row: GraphNode | GraphEdge; edge: boolean }> = [
       ...nodes.map((row) => ({ row, edge: false })), ...edges.map((row) => ({ row, edge: true })),
@@ -104,8 +114,8 @@ export async function persistGraphRecords(
         const next = structuredClone(snapshot);
         const batch = graphWriteBatch(target);
         const { get, set } = batch;
-        const candidates = new Map(next.topNodes.filter((n) => !n.stale).map((n) => [n.id, n]));
-        const topEdges = new Map(next.topEdges.filter((e) => !e.stale).map((e) => [e.id, e]));
+        const candidates = new Map(next.topNodes.filter(current).map((n) => [n.id, n]));
+        const topEdges = new Map(next.topEdges.filter(current).map((e) => [e.id, e]));
         const changedDegrees = new Map<string, number>();
         const degree = async (id: string) => changedDegrees.get(id) ?? (Object.hasOwn(next.topDegrees, id) ? next.topDegrees[id] : await get<number>(KV.graphNodeDegree, id) ?? 0);
         const adjustDegree = async (id: string, delta: number) => {
@@ -116,7 +126,7 @@ export async function persistGraphRecords(
           if (delta < 0 && next.stats.totalNodes > TOP_N) next.sampleIncomplete = true;
           if (!candidates.has(id)) {
             const node = await get<GraphNode>(KV.graphNodes, id);
-            if (node && !node.stale) candidates.set(id, node);
+            if (node && current(node)) candidates.set(id, node);
           }
         };
         const adjustDegrees = async (edge: GraphEdge, delta: number) => {
@@ -170,8 +180,8 @@ export async function persistGraphRecords(
           const oldCounted = old && (next.countsFromCanonicalRows || await get<string>(indexScope, keyFor(old)) === old.id ||
             (await get<GraphIndexMembership>(KV.graphMembership, membershipKey(indexScope, keyFor(old))))?.ids.includes(old.id) ||
             (item.edge ? topEdges.has(old.id) : candidates.has(old.id)));
-          const oldLive = old && !old.stale && oldCounted && (!item.edge || (old as GraphEdge).isLatest !== false);
-          const newLive = !row.stale && (!item.edge || (row as GraphEdge).isLatest !== false);
+          const oldLive = old && current(old) && oldCounted && (!item.edge || (old as GraphEdge).isLatest !== false);
+          const newLive = current(row) && (!item.edge || (row as GraphEdge).isLatest !== false);
           const counts = item.edge ? next.stats.edgesByType : next.stats.nodesByType;
           const total = item.edge ? "totalEdges" : "totalNodes";
           if (oldLive) { next.stats[total] = Math.max(0, next.stats[total] - 1); changeCount(counts, old.type, -1); }
@@ -213,7 +223,7 @@ export async function persistGraphRecords(
             if (topEdges.has(edgeId)) continue;
             if (remainingEdgeReads-- <= 0) { next.sampleIncomplete = true; break; }
             const edge = await get<GraphEdge>(KV.graphEdges, edgeId);
-            if (edge && !edge.stale && edge.isLatest !== false) topEdges.set(edge.id, edge);
+            if (edge && current(edge) && edge.isLatest !== false) topEdges.set(edge.id, edge);
           }
         }
         next.topEdges = [...topEdges.values()].filter((e) => ids.has(e.sourceNodeId) && ids.has(e.targetNodeId));

@@ -3,7 +3,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { getGraphIndexStatus, graphSnapshotReaderOverhead, withGraphSnapshotRebuild } from "../state/graph-retrieval-index.js";
 import { readUnrankedAdjacency, queryGraphIndex, GRAPH_OVERVIEW_BYTES, type IndexedGraphQuery } from "./graph-index-query.js";
 import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
-import { GraphJournalSizeError, graphWriteBatch } from "../state/graph-ingestion.js";
+import { GraphJournalSizeError, graphVisibility, graphWriteBatch } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -129,7 +129,7 @@ async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
 
 // Time out individual reads, never the loop or a write. A late response cannot
 // schedule another batch or publish a snapshot after the graph lock is released.
-async function* snapshotPages<T>(kv: StateKV, scope: string, deadline: number) {
+async function* snapshotPages<T extends GraphNode | GraphEdge>(kv: StateKV, scope: string, deadline: number) {
   const keys = await readBefore(deadline, () => kv.listKeys(scope));
   for (let i = 0; i < keys.length; i += REBUILD_BATCH_SIZE) {
     if (i && i % 1024 === 0) await yieldToEventLoop();
@@ -137,7 +137,11 @@ async function* snapshotPages<T>(kv: StateKV, scope: string, deadline: number) {
     const rows = await readBefore(deadline, () =>
       kv.getMany<T>(scope, batch, { concurrency: REBUILD_BATCH_SIZE }),
     );
-    yield rows.filter((row): row is T => row != null);
+    yield rows.filter((row, index): row is T => {
+      if (row == null) return false;
+      if (row.id !== batch[index]) throw new Error("Graph record ID does not match its storage key");
+      return true;
+    });
   }
 }
 
@@ -147,12 +151,15 @@ async function finishRepairs(writes: Promise<unknown>[]) {
   for (const result of results) if (result.status === "rejected") throw result.reason;
 }
 
-async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean): Promise<GraphSnapshot> {
+async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean, resetAt?: string): Promise<GraphSnapshot> {
   const deadline = Date.now() + (repairIndexes ? REBUILD_WITH_REPAIR_BUDGET_MS : LIVE_ENUMERATION_BUDGET_MS);
   const snap = emptySnapshot();
+  if (resetAt) snap.resetAt = resetAt;
+  const legacyResetAt = resetAt && await isLegacyGraphState(kv) ? resetAt : undefined;
+  const current = graphVisibility(legacyResetAt);
   const { stats } = snap;
   const degree = new Map<string, number>();
-  const live = (edge: GraphEdge) => !edge.stale && edge.isLatest !== false;
+  const live = (edge: GraphEdge) => current(edge) && edge.isLatest !== false;
 
   // The degree index can itself be stale. Keep counters, not edge payloads,
   // then revisit the edges once the final top 500 are known.
@@ -168,7 +175,7 @@ async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean): Promise<Gra
 
   const count = (node: GraphNode) => degree.get(node.id) ?? 0;
   for await (const page of snapshotPages<GraphNode>(kv, KV.graphNodes, deadline)) {
-    const nodes = page.filter(node => !node.stale);
+    const nodes = page.filter(current);
     stats.totalNodes += nodes.length;
     for (const node of nodes) stats.nodesByType[node.type] = (stats.nodesByType[node.type] ?? 0) + 1;
     snap.topNodes.push(...nodes);
@@ -234,6 +241,7 @@ async function applyDegreeDeltas(
   snap: GraphSnapshot,
   known: Set<string>,
   added: GraphEdge[],
+  current: ReturnType<typeof graphVisibility>,
 ) {
   // A rebuild corrects the ranking without rewriting auxiliary counters.
   // Keep the starting degrees until every endpoint in this batch is counted.
@@ -263,6 +271,7 @@ async function applyDegreeDeltas(
       }
     }
     for (const edge of adjacent?.values() ?? []) {
+      if (!current(edge)) continue;
       edges.set(edge.id, batch.staged<GraphEdge>(KV.graphEdges, edge.id) ?? edge);
       if (snap.selfLinksExcluded && edge.sourceNodeId === edge.targetNodeId) continue;
       for (const id of [edge.sourceNodeId, edge.targetNodeId]) {
@@ -277,7 +286,7 @@ async function applyDegreeDeltas(
     batch.set(KV.graphNodeDegree, id, degree);
     if (Object.hasOwn(snap.topDegrees, id) || degree <= cutoff) continue;
     const node = await batch.get<GraphNode>(KV.graphNodes, id);
-    if (node && !node.stale) snap.topNodes.push(node);
+    if (node && current(node)) snap.topNodes.push(node);
   }
   const count = (node: GraphNode) => degrees.get(node.id) ?? snap.topDegrees[node.id] ?? 0;
   snap.topNodes.sort((a, b) => count(b) - count(a));
@@ -533,7 +542,9 @@ function isNameOwner(row: GraphNode, id: string, key: string): boolean {
 // so restoring a cursor never requires replaying the entire node prefix.
 async function restoreEndpoints(
   kv: StateKV, earlier: ReadonlyMap<string, GraphNode>, remap: Map<string, string>, edges: GraphEdge[], deadline: number,
+  resetAt?: string,
 ) {
+  const current = graphVisibility(resetAt);
   const sliceEnd = Date.now() + ENDPOINT_SLICE_MS;
   for (const [index, edge] of edges.entries()) {
     if (index > 0 && Date.now() >= sliceEnd) return index;
@@ -545,7 +556,7 @@ async function restoreEndpoints(
       const owner = await kv.get<string>(KV.graphNameIndex, key);
       if (Date.now() >= deadline) return index;
       const row = owner && await kv.get<GraphNode>(KV.graphNodes, owner);
-      if (!owner || !row || !isNameOwner(row, owner, key)) {
+      if (!owner || !row || !current(row) || !isNameOwner(row, owner, key)) {
         await kv.delete(KV.graphControl, GRAPHIFY_CHECKPOINT);
         throw new Error("Graph endpoint changed during import. Repeat the import to reconcile the file.");
       }
@@ -581,6 +592,7 @@ export async function persistGraphDelta(
         typeof saved.stamp === "string" && saved.stamp === await importStamp(kv, importKey, saved.offset)) {
       completed = saved.offset;
     }
+    const resetAt = completed && await isLegacyGraphState(kv) ? (await readSnapshotStrict(kv))?.resetAt : undefined;
     const earlier = new Map(nodes.slice(0, completed).map(node => [node.id, node]));
     const apply = async (start: number, end: number): Promise<void> => {
       if (Date.now() >= deadline) return;
@@ -605,7 +617,7 @@ export async function persistGraphDelta(
       if (earlier.size && end > nodes.length) {
         const first = Math.max(nodes.length, completed);
         const links = edges.slice(first - nodes.length, end - nodes.length);
-        end = first + await restoreEndpoints(kv, earlier, idRemap, links, deadline);
+        end = first + await restoreEndpoints(kv, earlier, idRemap, links, deadline, resetAt);
       }
       if (end === completed) break;
       await apply(completed, end);
@@ -647,7 +659,8 @@ async function persistGraphChunk(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], idRemap: Map<string, string>, capturedAt: string, deadline: number,
 ) {
   const snap = await snapshotForDelta(kv);
-  const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
+  const legacyResetAt = snap.resetAt && await isLegacyGraphState(kv) ? snap.resetAt : undefined;
+  const current = graphVisibility(legacyResetAt);
   let newNodeCount = 0;
   let newEdgeCount = 0;
   const batch = graphWriteBatch(kv);
@@ -659,13 +672,14 @@ async function persistGraphChunk(
   for (const node of nodes) {
     if (Date.now() >= deadline) break;
     processed++;
+    if (legacyResetAt && !current(node)) continue;
     const indexKey = nameIndexKey(node.type, node.name);
     const existingId = await batch.get<string>(KV.graphNameIndex, indexKey);
 
     let existing: GraphNode | null = null;
     if (existingId) {
       const row = await batch.get<GraphNode>(KV.graphNodes, existingId);
-      if (row && isNameOwner(row, existingId, indexKey) && !(legacyResetAt && row.createdAt < legacyResetAt)) {
+      if (row && isNameOwner(row, existingId, indexKey) && current(row)) {
         existing = row;
       }
     }
@@ -701,6 +715,7 @@ async function persistGraphChunk(
   for (const rawEdge of edges) {
     if (processed < nodes.length || Date.now() >= deadline) break;
     processed++;
+    if (legacyResetAt && !current(rawEdge)) continue;
     const edge: GraphEdge = {
       ...rawEdge,
       sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
@@ -719,8 +734,7 @@ async function persistGraphChunk(
       const id = await batch.get<string>(KV.graphEdgeKey, key);
       if (!id) continue;
       const row = await batch.get<GraphEdge>(KV.graphEdges, id);
-      if (!row || row.id !== id || row.stale || row.isLatest === false || row.type !== edge.type) continue;
-      if (legacyResetAt && row.createdAt < legacyResetAt) continue;
+      if (!row || row.id !== id || !current(row) || row.isLatest === false || row.type !== edge.type) continue;
       const direct = row.sourceNodeId === edge.sourceNodeId && row.targetNodeId === edge.targetNodeId;
       const reverse = edge.type === "related_to" &&
         row.sourceNodeId === edge.targetNodeId && row.targetNodeId === edge.sourceNodeId;
@@ -748,7 +762,7 @@ async function persistGraphChunk(
     }
   }
 
-  if (addedEdges.length) await applyDegreeDeltas(kv, batch, snap, known, addedEdges);
+  if (addedEdges.length) await applyDegreeDeltas(kv, batch, snap, known, addedEdges, current);
 
   if (batch.size) {
     snap.updatedAt = capturedAt;
@@ -1204,7 +1218,7 @@ export function registerGraphFunction(
         const snap = await withGraphSnapshotRebuild(kv, async () => {
           const existing = await readSnapshotStrict(kv);
           if (!existing && data?.force !== true) return null;
-          return rebuildSnapshot(kv, data?.repairIndexes === true);
+          return rebuildSnapshot(kv, data?.repairIndexes === true, existing?.resetAt);
         });
         if (!snap) {
           return {
