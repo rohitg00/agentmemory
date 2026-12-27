@@ -119,6 +119,10 @@ function requireKnownSnapshot(raw: unknown): GraphSnapshot | null {
   );
 }
 
+async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
+  return requireKnownSnapshot(await readSnapshotWithRetry(kv));
+}
+
 // Links from a node to itself are never shown, so they do not help a node into the
 // top list.
 function degreesOf(liveEdges: GraphEdge[]): Map<string, number> {
@@ -487,7 +491,7 @@ export async function persistGraphDelta(
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
-    const snap = requireKnownSnapshot(await readSnapshotWithRetry(kv)) ?? emptySnapshot();
+    const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     const capturedAt = new Date().toISOString();
     let newNodeCount = 0;
@@ -761,7 +765,7 @@ async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<G
 
   const trimSnapshot = () =>
     withKeyedLock("graph:persist", async () => {
-      const snap = dryRun ? requireKnownSnapshot(await readSnapshotWithRetry(kv)) : await readSnapshot(kv);
+      const snap = dryRun ? await readSnapshotStrict(kv) : await readSnapshot(kv);
       if (!snap) return;
       const trimList = <R extends { sourceObservationIds: string[] }>(list: R[]) =>
         list.map((r) => {
