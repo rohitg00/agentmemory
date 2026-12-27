@@ -1,18 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { FilesystemWatcher, configFromEnv } from "../integrations/filesystem-watcher/watcher.mjs";
 
 function tempDir(): string {
   return mkdtempSync(join(tmpdir(), "fs-watch-"));
 }
 
-function wait(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-describe("FilesystemWatcher", { retry: 2 }, () => {
+describe("FilesystemWatcher", () => {
   let root: string;
   const originalFetch = globalThis.fetch;
   let captured: Array<{ url: string; body: unknown; headers: Record<string, string> }>;
@@ -40,26 +36,35 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
     } catch {}
   });
 
-  async function startWatching(w: FilesystemWatcher) {
-    w.start();
-    // macOS can miss the first change after fs.watch returns. Exercise the
-    // actual root with an ignored file before making the change under test.
-    await vi.waitFor(() => {
-      writeFileSync(join(root, "probe.lock"), "ready");
-      expect(w.logger.info).toHaveBeenCalledWith(`[fs-watcher] receiving events for ${root}`);
-    }, { interval: 75, timeout: 2500 });
+  // fs.watch can coalesce or drop individual changes. Drive the real filesystem
+  // only until Node delivers the event, then check the connector independently.
+  async function untilEvent(w: FilesystemWatcher, file: string, change: () => void) {
+    const handle = w.watchers[0];
+    const seen = vi.fn();
+    handle.on("change", seen);
+    try {
+      await vi.waitFor(() => {
+        if (!seen.mock.calls.some(([, name]) => name === file)) change();
+        expect(seen).toHaveBeenCalledWith(expect.any(String), file);
+      }, { interval: 100, timeout: 8000 });
+    } finally {
+      handle.off("change", seen);
+    }
   }
 
-  it("emits a post_tool_use observation with HookPayload shape on write", async () => {
+  it("delivers a write and subsequent deletion through the native watcher", async () => {
     const w = new FilesystemWatcher({
       roots: [root],
       baseUrl: "http://localhost:3111",
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
     });
     try {
-      await startWatching(w);
-      writeFileSync(join(root, "notes.md"), "hello world\n");
-      await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 2000 });
+      w.start();
+      await untilEvent(w, "probe.lock", () => writeFileSync(join(root, "probe.lock"), "ignored"));
+      expect(w.logger.info).toHaveBeenCalledWith(`[fs-watcher] receiving events for ${root}`);
+      const path = join(root, "notes.md");
+      await untilEvent(w, "notes.md", () => writeFileSync(path, "hello world\n"));
+      await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 8000 });
       const obs = captured[captured.length - 1];
       expect(obs.url).toBe("http://localhost:3111/agentmemory/observe");
       const body = obs.body as {
@@ -81,27 +86,50 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
       expect(body.data.changeKind).toBe("file_change");
       expect(body.data.files).toContain("notes.md");
       expect(body.data.content).toContain("hello world");
+      await untilEvent(w, "notes.md", () => {
+        writeFileSync(path, "temporary");
+        unlinkSync(path);
+      });
+      await vi.waitFor(() => {
+        expect(captured.at(-1)?.body).toMatchObject({ data: { changeKind: "file_delete", files: ["notes.md"] } });
+      }, { timeout: 8000 });
+      const messages = vi.mocked(w.logger.info).mock.calls;
+      expect(messages.filter(([line]) => line === `[fs-watcher] receiving events for ${root}`)).toHaveLength(1);
+      expect(captured.every(c => (c.body as { data: { files: string[] } }).data.files[0] === "notes.md")).toBe(true);
+    } finally {
+      w.stop();
+    }
+  }, 45_000);
+
+  it("distinguishes a root metadata change from a same-named child", () => {
+    const w = new FilesystemWatcher({ roots: [root], logger: { info: vi.fn() } });
+    const schedule = vi.spyOn(w, "schedule");
+    const child = basename(root);
+    try {
+      w.start();
+      const handle = w.watchers[0];
+      handle.emit("change", "change", child);
+      expect(schedule).not.toHaveBeenCalled();
+      expect(w.logger.info).not.toHaveBeenCalledWith(`[fs-watcher] receiving events for ${root}`);
+      writeFileSync(join(root, child), "before");
+      handle.emit("change", "change", child);
+      expect(schedule).toHaveBeenCalledWith(root, child);
+      schedule.mockClear();
+      unlinkSync(join(root, child));
+      handle.emit("change", "rename", child);
+      expect(schedule).toHaveBeenCalledWith(root, child);
     } finally {
       w.stop();
     }
   });
 
-  it("emits changeKind=file_delete when a watched file is removed", async () => {
+  it("reports a deletion when a queued file disappears before flush", async () => {
+    const w = new FilesystemWatcher({ roots: [root] });
     writeFileSync(join(root, "old.md"), "bye\n");
-    const w = new FilesystemWatcher({
-      roots: [root],
-      baseUrl: "http://localhost:3111",
-      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    });
-    try {
-      await startWatching(w);
-      unlinkSync(join(root, "old.md"));
-      await vi.waitFor(() => {
-        expect(captured[0]?.body).toMatchObject({ data: { changeKind: "file_delete", files: ["old.md"] } });
-      }, { timeout: 2000 });
-    } finally {
-      w.stop();
-    }
+    unlinkSync(join(root, "old.md"));
+    await w.flush(root, "old.md");
+    expect(captured).toHaveLength(1);
+    expect(captured[0].body).toMatchObject({ data: { changeKind: "file_delete", files: ["old.md"] } });
   });
 
   it("reports a queued deletion when a file replaces the parent directory", async () => {
@@ -156,43 +184,20 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
 
   it("ignores paths that match the default ignore set", async () => {
     mkdirSync(join(root, "node_modules"), { recursive: true });
-    const w = new FilesystemWatcher({
-      roots: [root],
-      baseUrl: "http://localhost:3111",
-      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    });
-    try {
-      await startWatching(w);
-      writeFileSync(join(root, "node_modules", "ignored.js"), "x");
-      writeFileSync(join(root, "visible.md"), "control");
-      await wait(1500);
-      const files = captured.flatMap((c) => (c.body as { data: { files: string[] } }).data.files);
-      expect(files).toContain("visible.md");
-      expect(files).not.toContain("node_modules/ignored.js");
-      expect(files).not.toContain("probe.lock");
-      const messages = vi.mocked(w.logger.info).mock.calls;
-      expect(messages.filter(([line]) => line === `[fs-watcher] receiving events for ${root}`)).toHaveLength(1);
-    } finally {
-      w.stop();
+    const w = new FilesystemWatcher({ roots: [root] });
+    for (const file of ["node_modules/ignored.js", "probe.lock", "visible.md"]) {
+      writeFileSync(join(root, file), "control");
+      await w.flush(root, file);
     }
+    expect(captured).toHaveLength(1);
+    expect(captured[0].body).toMatchObject({ data: { files: ["visible.md"] } });
   });
 
   it("attaches Bearer auth when a secret is configured", async () => {
-    const w = new FilesystemWatcher({
-      roots: [root],
-      baseUrl: "http://localhost:3111",
-      secret: "shhh",
-      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    });
-    try {
-      await startWatching(w);
-      writeFileSync(join(root, "secret.md"), "bearer test\n");
-      await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 2000 });
-      const headers = captured[captured.length - 1].headers as Record<string, string>;
-      expect(headers.authorization).toBe("Bearer shhh");
-    } finally {
-      w.stop();
-    }
+    const w = new FilesystemWatcher({ roots: [root], secret: "shhh" });
+    writeFileSync(join(root, "secret.md"), "bearer test\n");
+    await w.flush(root, "secret.md");
+    expect(captured[0].headers.authorization).toBe("Bearer shhh");
   });
 
   it("redacts sensitive dotenv preview values before sending observations", async () => {
@@ -379,27 +384,23 @@ describe("FilesystemWatcher", { retry: 2 }, () => {
   });
 
   it("debounces rapid writes to a single observation", async () => {
-    const w = new FilesystemWatcher({
-      roots: [root],
-      baseUrl: "http://localhost:3111",
-      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    });
+    const w = new FilesystemWatcher({ roots: [root] });
+    const flush = vi.spyOn(w, "flush");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      await startWatching(w);
-      const target = join(root, "burst.md");
-      writeFileSync(target, "1\n");
-      writeFileSync(target, "2\n");
-      writeFileSync(target, "3\n");
-      writeFileSync(target, "4\n");
-      await vi.waitFor(() => expect(captured.length).toBeGreaterThan(0), { timeout: 1500 });
-      await wait(600);
-      const hits = captured.filter((c) =>
-        (c.body as { data: { files: string[] } }).data?.files?.[0] === "burst.md",
-      );
-      expect(hits).toHaveLength(1);
-      expect(hits[0].body).toMatchObject({ data: { content: expect.stringContaining("4\n") } });
+      for (const version of ["1", "2", "3", "4"]) {
+        writeFileSync(join(root, "burst.md"), version + "\n");
+        w.schedule(root, "burst.md");
+      }
+      expect(flush).not.toHaveBeenCalled();
+      vi.runOnlyPendingTimers();
+      expect(flush).toHaveBeenCalledTimes(1);
+      await flush.mock.results[0].value;
+      expect(captured).toHaveLength(1);
+      expect(captured[0].body).toMatchObject({ data: { files: ["burst.md"], content: expect.stringContaining("4\n") } });
     } finally {
       w.stop();
+      vi.useRealTimers();
     }
   });
 });

@@ -35,7 +35,7 @@ The watcher sends a `post_tool_use` observation with `data.changeKind` set to `f
 
 Text previews include up to 4 KB in `data.content`. Larger files set `data.truncated` to `true`. Set `AGENTMEMORY_FS_WATCH_ALLOW_BINARY=1` to preview other file types.
 
-Session id and project are required by the observe endpoint — set them via env, or the watcher generates a per-process `fs-watcher-<ts>-<rand>` session id and uses the first root's directory name as the project.
+Session id and project are required by the observe endpoint — set them via env, or the watcher generates a per-process `fs-watcher-<ts>-<rand>` session id and derives the project from each watched root.
 
 Requires Node.js **>=20 LTS**. Recursive `fs.watch` needs Node 19.1.0+ on Linux; Node 20 is the minimum supported LTS line.
 
@@ -61,9 +61,9 @@ Writes are debounced 500 ms per path so a stream of saves from your editor becom
 
 ## Startup
 
-The `watching` message means Node accepted the directory. The operating system can still miss changes during startup, especially on macOS. The first named event in each root triggers a single `receiving events for` message, even if the file is ignored. An idle directory can stay silent indefinitely.
+The `watching` message means Node accepted a directory. The first named event in that root triggers a single `receiving events for` message, even for an ignored file. That event can predate startup on macOS. Changes to the root itself can also arrive under its own name. The watcher skips these when there is no child with that name.
 
-For automated checks, write to a disposable `.lock` file you own in each test root until that root reports an event. Set a timeout, then make the change you want to observe. The watcher never creates probe files itself. Filesystem events are best effort and the watcher does not replay missed changes.
+For an automated test, use a temporary directory and wait for a change to a specific test file to reach the receiver. Set a timeout. An idle root can stay silent indefinitely. The watcher never creates probe files and cannot replay changes the operating system drops.
 
 ## Notes
 
