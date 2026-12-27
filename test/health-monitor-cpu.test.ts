@@ -76,6 +76,19 @@ async function waitForSnapshot(
 }
 
 describe("registerHealthMonitor producer wiring", () => {
+  it("does not keep a worker alive solely to collect health snapshots", () => {
+    const schedule = vi.spyOn(globalThis, "setInterval");
+    const { stop } = registerHealthMonitor(mockSdk() as never, mockKV() as never);
+    try {
+      const timers = schedule.mock.results.map(result => result.value as NodeJS.Timeout);
+      expect(timers.length).toBeGreaterThan(0);
+      for (const timer of timers) expect(timer.hasRef()).toBe(false);
+    } finally {
+      stop();
+      schedule.mockRestore();
+    }
+  });
+
   it("reads the current connection state on every health snapshot", async () => {
     vi.useFakeTimers();
     const sdk = mockSdk();

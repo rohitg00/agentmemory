@@ -705,6 +705,40 @@ describe("api::graph-compact responses", () => {
     expect(calls.every(call => call.id === "state::get" || call.id === "state::list")).toBe(true);
   });
 
+  it.each(["missing", "paused"])("rejects a concurrent compaction with a %s retrieval index", async (state) => {
+    const { kv, intercept } = createGraphIndexState();
+    if (state === "paused") {
+      const index = await initializeGraphIndex(kv, { status: "ready" });
+      await kv.set(scopes.graphRetrievalControl, "current", { ...index, status: "paused" });
+    }
+    await seedNode(kv as never, "gn_1", "hub", ids("obs", 50));
+    await seedEdge(kv as never, "ge_1", "gn_1", "gn_2", ids("edge", 40));
+    const compact = registerCompact(kv as never);
+    const post = await route(async ({ payload }) => compact(payload));
+    intercept(async (id, { scope }) => {
+      if (id !== "state::list" || scope !== scopes.graphEdgeKey) return;
+      intercept();
+      // The preview has counted the old nodes and is about to read the new edges.
+      const applied = await compactGraphProvenance(kv);
+      expect(applied).toMatchObject({ nodesTrimmed: 1, edgesTrimmed: 1 });
+    });
+    const result = await post({ dryRun: true });
+    expect(result.status_code).toBe(409);
+    expect(result.body).not.toHaveProperty("idsRemoved");
+    expect(await post({ dryRun: true })).toMatchObject({ status_code: 200, body: { idsRemoved: 0 } });
+  });
+
+  it("rejects a preview during an unacknowledged graph write and allows retry after failure", async () => {
+    const { kv, intercept } = createGraphIndexState();
+    intercept(async (id, { scope }) => {
+      if (id !== "state::set" || scope !== scopes.graphNodes) return;
+      await expect(compactGraphProvenance(kv, { dryRun: true })).rejects.toMatchObject({ code: "graph-changed" });
+      throw new Error("write failed");
+    });
+    await expect(kv.set(scopes.graphNodes, "gn_1", {})).rejects.toThrow("write failed");
+    await expect(compactGraphProvenance(kv, { dryRun: true })).resolves.toMatchObject({ nodesScanned: 0 });
+  });
+
   it("reports a pending import as a conflict without applying it or exposing records", async () => {
     const kv = mockKV();
     const journal = { version: 1, pendingMutation: { writes: [{ key: "private" }] } };

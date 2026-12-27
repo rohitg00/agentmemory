@@ -677,10 +677,12 @@ export async function compactGraphProvenance(
       if (snapshot?.pendingMutation) throw new PreviewConflict("pending-import");
       const index = await getGraphIndexStatus(kv);
       const current = await kv.get<string>(KV.graphControl, "generation");
-      if ((current ?? null) !== await getGraphGeneration(kv) || index?.pending || index?.batchPending) {
+      const generation = await getGraphGeneration(kv);
+      const revision = kv.graphRevision;
+      if (revision === null || (current ?? null) !== generation || index?.pending || index?.batchPending) {
         throw new PreviewConflict("graph-changed");
       }
-      return JSON.stringify([index?.buildId, index?.revision, index?.status, snapshot?.updatedAt,
+      return JSON.stringify([revision, index?.buildId, index?.revision, index?.status, snapshot?.updatedAt,
         snapshot?.resetAt, snapshot?.dirty, snapshot?.stats]);
     });
     const before = await stamp();

@@ -199,6 +199,12 @@ describe("markdown content negotiation", () => {
     for (const q of questions) assert.ok(markdown.includes(`### ${q}`), `markdown is missing FAQ "${q}"`);
   });
 
+  test("renders project counts before client-side scripts run", async () => {
+    const home = text(await accept("/", "text/html").then((res) => res.text()));
+    assert.match(home, /\b[1-9][\d,]* GitHub stars\b/);
+    assert.match(home, /\b[1-9][\d,.]*[KMB]? Total npm downloads\b/i);
+  });
+
   test("/ still returns HTML to browsers and to Accept: text/html", async () => {
     for (const value of ["text/html", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "*/*"]) {
       const res = await accept("/", value);

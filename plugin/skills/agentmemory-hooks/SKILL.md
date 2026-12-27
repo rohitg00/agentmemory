@@ -29,6 +29,8 @@ In Claude Code, run these commands to install the plugin from its repository mar
 /plugin install agentmemory@agentmemory
 ```
 
+The marketplace follows the default branch. To install a fixed release, add its tag to the source, as in `rohitg00/agentmemory#v<release>`.
+
 For Devin CLI and Devin Desktop, install the plugin and start a new session:
 
 ```bash
@@ -55,6 +57,14 @@ The Claude Code plugin sends observations to the configured daemon.
 Retryable observation failures can enter the local capture spool. Its default limits are 5 MiB and 7 days. Expired, dropped or rejected events may be absent. Session registration and context lookups do not share this retry path.
 
 The plugin does not register a git post-commit hook, so commits are linked to sessions only when another integration records them.
+
+## Privacy and controls
+
+- Observations go to the daemon that `AGENTMEMORY_URL` names. The default is `http://localhost:3111` on the same machine. Its state stays in the local data directory (`--data-dir` or `AGENTMEMORY_DATA_DIR`).
+- To limit which tool results the hooks record, set `AGENTMEMORY_CAPTURE_ALLOW` to the only tool names or globs to capture, or add names to `AGENTMEMORY_CAPTURE_DENY`.
+- To stop capture, disable or remove the plugin in the host.
+- To delete stored records, use the forget skill. It deletes only the record IDs you confirm, and each deletion is written to the audit log.
+- Records stay until you delete them or a governance sweep removes them. The hourly sweep deletes memories past their `forgetAfter` time and prunes low-value observations. `AUTO_FORGET_ENABLED=false` stops it.
 
 ## Important
 
