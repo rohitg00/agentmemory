@@ -65,20 +65,22 @@ function parseTemporalGraphXml(
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const rejected: RejectedEntityCounts = {};
+  const rejectedNames = new Set<string>();
   const now = new Date().toISOString();
 
   const entityRegex =
-    /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/entity>/g;
+    /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^<>]*?(?:\/>|>([\s\S]*?)<\/entity>)/g;
   let match;
   while ((match = entityRegex.exec(xml)) !== null) {
     const type = match[1] as GraphNode["type"];
     const name = match[2];
     const reason = rejectedEntityReason(name, type);
     if (reason) {
+      rejectedNames.add(name.trim());
       countRejectedEntity(rejected, reason);
       continue;
     }
-    const propsBlock = match[3];
+    const propsBlock = match[3] ?? "";
     const properties: Record<string, string> = {};
     const aliases: string[] = [];
 
@@ -105,6 +107,24 @@ function parseTemporalGraphXml(
     });
   }
 
+  // Resolve against the entire response. Repeated declarations of one owner
+  // reconcile to the same stored node, but distinct owners are ambiguous.
+  const names = new Map<string, GraphNode | null>();
+  const aliases = new Map<string, GraphNode | null>();
+  function register(owners: typeof names, key: string, node: GraphNode) {
+    const prior = owners.get(key);
+    if (prior === undefined) owners.set(key, node);
+    else if (prior && (prior.name !== node.name || prior.type !== node.type)) owners.set(key, null);
+  }
+  for (const node of nodes) {
+    register(names, node.name, node);
+    for (const alias of node.aliases ?? []) register(aliases, alias, node);
+  }
+  function endpoint(name: string) {
+    if (names.has(name)) return names.get(name);
+    if (!rejectedNames.has(name.trim())) return aliases.get(name);
+  }
+
   const relRegex =
     /<relationship\s+type="([^"]+)"\s+source="([^"]+)"\s+target="([^"]+)"\s+weight="([^"]+)"(?:\s+valid_from="([^"]*)")?(?:\s+valid_to="([^"]*)")?[^>]*>([\s\S]*?)<\/relationship>/g;
   while ((match = relRegex.exec(xml)) !== null) {
@@ -117,16 +137,8 @@ function parseTemporalGraphXml(
     const validTo = match[6] || undefined;
     const metaBlock = match[7] || "";
 
-    const sourceNode = nodes.find(
-      (n) =>
-        n.name === sourceName ||
-        (n.aliases && n.aliases.includes(sourceName)),
-    );
-    const targetNode = nodes.find(
-      (n) =>
-        n.name === targetName ||
-        (n.aliases && n.aliases.includes(targetName)),
-    );
+    const sourceNode = endpoint(sourceName);
+    const targetNode = endpoint(targetName);
 
     if (sourceNode && targetNode) {
       const reasoning =

@@ -229,7 +229,17 @@ describe("TemporalGraph", () => {
     expect(await kv.list<GraphEdge>("mem:graph:edges")).toHaveLength(0);
   });
 
-  it("keeps a numeric alias of a file node", async () => {
+  it.each([
+    ["keeps a numeric file alias", "", "./404"],
+    ["blocks a rejected error", '<entity type="error" name="404"></entity>', null],
+    ["retains the next exact file after a self-closing rejection",
+      '<entity type="error" name="404"/><entity type="file" name="404"></entity>', "404"],
+    ["blocks a rejected concept with whitespace", '<entity type="concept" name=" 404 "></entity>', null],
+    ["prefers an exact file over a rejected concept and an alias",
+      '<entity type="concept" name="404"></entity><entity type="file" name="404"></entity>', "404"],
+    ["skips an ambiguous alias", '<entity type="file" name="index"><alias>404</alias></entity>', null],
+    ["accepts repeated aliases on the same owner", '<entity type="file" name="./404"><alias>404</alias></entity>', "./404"],
+  ])("%s when resolving temporal links", async (_, declarations, owner) => {
     const { registerTemporalGraphFunctions } = await import(
       "../src/functions/temporal-graph.js"
     );
@@ -237,10 +247,12 @@ describe("TemporalGraph", () => {
     const response = `<temporal_graph>
   <entities>
     <entity type="file" name="./404"><alias>404</alias></entity>
+    ${declarations}
     <entity type="concept" name="error page"></entity>
   </entities>
   <relationships>
     <relationship type="related_to" source="404" target="error page" weight="0.8"></relationship>
+    <relationship type="fixes" source="error page" target="404" weight="0.8"></relationship>
   </relationships>
 </temporal_graph>`;
 
@@ -269,9 +281,19 @@ describe("TemporalGraph", () => {
     })) as { success: boolean; nodesAdded: number; edgesAdded: number };
 
     expect(result.success).toBe(true);
-    expect(result.edgesAdded).toBe(1);
+    expect(result.edgesAdded).toBe(owner ? 2 : 0);
     const nodes = await kv.list<GraphNode>("mem:graph:nodes");
-    expect(nodes.find((n) => n.name === "./404")?.aliases).toEqual(["404"]);
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    expect(edges).toHaveLength(owner ? 2 : 0);
+    if (owner) {
+      const file = nodes.find((n) => n.name === owner);
+      expect(file).toBeDefined();
+      expect(edges).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "related_to", sourceNodeId: file!.id }),
+        expect.objectContaining({ type: "fixes", targetNodeId: file!.id }),
+      ]));
+      expect(nodes.find((n) => n.name === "./404")?.aliases).toEqual(["404"]);
+    }
   });
 
   it("appends new edge version instead of overwriting", async () => {
