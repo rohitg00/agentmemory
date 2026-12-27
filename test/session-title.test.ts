@@ -131,6 +131,9 @@ describe("a title from a prompt", () => {
   it.each([
     "<ide_selection>const line = 42; ",
     "<ide_selection>const line = ready? 42 : 43; ",
+    "<ide_selection>const ratio = total / count; // Is this needed? ",
+    "<ide_selection>const ratio = (total + tax) / count; // Is this needed? ",
+    "<ide_selection>const cents = 42; // Round down. Is this still needed? ",
     "<ide_selection>export const submit = true; // Is this needed? ",
     "<ide_selection>let submit = true; /* Is this needed? */ ",
     '<ide_selection>const copy = "Is this needed? Please confirm."; ',
@@ -156,8 +159,8 @@ describe("a title from a prompt", () => {
     "<ide_selection>const total = price * quantity;",
     '<ide_selection>const pattern = /"/;',
     "<ide_selection>const pattern = /['\"]/g;",
-    "<ide_selection>const pattern = /a\\/b/; // Match a path.",
-    "<ide_selection>const total = 42; // keep the last value",
+    "<ide_selection>const pattern = /a\\/b/; // Match a path.\n",
+    "<ide_selection>const total = 42; // keep the last value\n",
     "<ide_selection> export function total() {}",
     "<ide_selection>return cart.total",
     "<ide_opened_file>src/checkout.ts",
@@ -178,6 +181,23 @@ describe("a title from a prompt", () => {
     expect(sessionTitle(session({ firstPrompt: saved.firstPrompt }))).toBeDefined();
     expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!)).toBe(true);
     expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!.slice(0, 150))).toBe(false);
+  });
+
+  it("keeps a legacy question between two division operators", () => {
+    const sent = "<ide_selection>const ratio = total / count; Why does this round down? Compare total / 100. " + "More context. ".repeat(20);
+    const firstPrompt = sent.slice(0, 200);
+    expect(sessionTitle(session({ firstPrompt }))).toContain("Why does this round down?");
+    expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
+  });
+
+  it("uses a real line break to separate a question from a selection comment", () => {
+    const sent = "<ide_selection>const cents = 42; // Round down.\nIs this still needed? " + "More context. ".repeat(20);
+    const captured = takeFromPrompt({}, sent, "2026-12-19T10:00:00Z");
+    const next = (firstPrompt: string) => nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z");
+    expect(next(captured.firstPrompt!)).toBeNull();
+    expect(next(sent.slice(0, 200))).toBeNull();
+    // An old folded preview has lost the only evidence of the line break.
+    expect(next(sent.replace("\n", " ").slice(0, 200))?.firstPrompt).toBe("Fix the checkout total");
   });
 
   it.each(["<ide_selection>", "<browser_instruction>"])("keeps a long typed question starting with %s", (tag) => {
