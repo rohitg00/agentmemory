@@ -15,10 +15,13 @@ const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})
 // order so quotes in a regular expression and slashes in a string stay there.
 // A slash after an operand is division. Only start a pattern where a new
 // expression is expected, or a later slash could swallow an entire question.
-const REGEXP_LITERAL = /(?<=(?:^|[=(:,!&|?;{}\[]|=>|\b(?:return|throw|case|yield))\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
+const EXPRESSION_START = /(?:^|=>|[=(:,!&|?;{}\[]|\b(?:return|throw|case|yield|typeof|void|await)\b)/;
+const REGEXP_LITERAL = /\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
 const STRING_LITERAL = /(["\x60]|(?<!\p{L})')(?:\\.|(?!\1)[^\\])*(?:\1|$)/u;
-const COMMENT = /\/\*.*?(?:\*\/|$)|\/\/[^\r\n]*/;
-const CODE_TEXT = new RegExp([REGEXP_LITERAL, STRING_LITERAL, COMMENT].map((part) => part.source).join("|"), "gu");
+const COMMENT = /\/\*(?:[^*]|\*(?!\/))*(?:\*\/|$)|\/\/[^\r\n]*(?=[\r\n]|$)/;
+// Comments, like whitespace, leave the preceding significant token unchanged.
+const BEFORE_PATTERN = EXPRESSION_START.source + "(?:\\s|" + COMMENT.source + ")*";
+const CODE_TEXT = new RegExp([BEFORE_PATTERN + REGEXP_LITERAL.source, STRING_LITERAL.source, COMMENT.source].join("|"), "gu");
 
 // A stored first prompt may be a literal quotation. Require a recognizable
 // fragment of the corresponding editor output before dismissing an open tag.
