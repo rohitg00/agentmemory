@@ -141,12 +141,14 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
   let lookups: unknown[];
   let lookupStatus: number;
   let lookupPath: string;
+  let supportsProfileRebind: unknown;
 
   beforeEach(async () => {
     imports = [];
     lookups = [];
     lookupStatus = 200;
     lookupPath = join(custom, "projects");
+    supportsProfileRebind = undefined;
     result = { success: true, imported: 0, discovered: 1001, truncated: true, maxFilesUpperBound: 1000 };
     server = createServer((req, res) => {
       let body = "";
@@ -160,7 +162,7 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
             source: req.headers["x-agentmemory-source"],
           });
           res.statusCode = lookupStatus;
-          res.end(JSON.stringify({ path: lookupPath }));
+          res.end(JSON.stringify({ path: lookupPath, supportsProfileRebind }));
           return;
         }
         if (req.url === "/agentmemory/replay/import-jsonl") imports.push(JSON.parse(body));
@@ -248,12 +250,61 @@ describe("CLI with CLAUDE_CONFIG_DIR", () => {
     expect(imports).toEqual([{ agentId: "agent-a" }]);
   }, 30000);
 
-  it("requests a profile change only for the named transcript", async () => {
+  it("checks daemon support before requesting a profile change for the named transcript", async () => {
     const path = join(custom, "projects", "-work-app", "moved.jsonl");
+    supportsProfileRebind = true;
     result = { success: true, imported: 1, observations: 2, sessionIds: ["moved"] };
-    await runCli(["import-jsonl", "--rebind-profile", path], { AGENTMEMORY_SECRET: token });
-    expect(lookups).toEqual([]);
+    await runCli(["import-jsonl", "--rebind-profile", path], { AGENTMEMORY_SECRET: token, CLAUDE_CONFIG_DIR: custom });
+    expect(lookups).toEqual([{ method: "GET", authenticated: true, source: "cli" }]);
     expect(imports).toEqual([{ path, rebindProfile: true }]);
+  }, 30000);
+
+  const movedSessionId = "sess_0123456789abcdef";
+  it("forwards the original generated ID for a named transcript without an embedded ID", async () => {
+    const path = join(custom, "projects", "-work-app", "moved.jsonl");
+    supportsProfileRebind = true;
+    result = { success: true, imported: 1, observations: 2, sessionIds: [movedSessionId] };
+    await runCli(["import-jsonl", "--rebind-session", movedSessionId, path, "--rebind-profile"], { AGENTMEMORY_SECRET: token });
+    expect(lookups).toEqual([{ method: "GET", authenticated: true, source: "cli" }]);
+    expect(imports).toEqual([{ path, rebindProfile: true, rebindSessionId: movedSessionId }]);
+  }, 30000);
+
+  it.each([
+    ["moved.jsonl", "--rebind-session", movedSessionId],
+    ["--rebind-profile", "--rebind-session", movedSessionId],
+    ["moved.jsonl", "--rebind-profile", "--rebind-session"],
+    ["moved.jsonl", "--rebind-profile", "--rebind-session=sess_0123456789ABCDEF"],
+    ["moved.jsonl", "--rebind-profile", "--rebind-session", movedSessionId, `--rebind-session=${movedSessionId}`],
+    ["moved.jsonl", "--rebind-profile", "--rebind-profile"],
+  ])("rejects invalid or duplicate rebinding options before lookup (case %#)", async (...args) => {
+    supportsProfileRebind = true;
+    const output = await runCli(["import-jsonl", ...args], { AGENTMEMORY_SECRET: token }, 1);
+    expect(output).toMatch(/--rebind-(session|profile)/);
+    expect(lookups).toEqual([]);
+    expect(imports).toEqual([]);
+  }, 30000);
+
+  it.each([
+    { status: 404, support: undefined },
+    { status: 405, support: undefined },
+    { status: 200, support: undefined },
+    { status: 200, support: false },
+    { status: 200, support: "true" },
+  ])("never falls back to ordinary import when rebind support is unconfirmed (%j)", async ({ status, support }) => {
+    lookupStatus = status;
+    supportsProfileRebind = support;
+    const output = await runCli(["import-jsonl", "moved.jsonl", "--rebind-profile"], { AGENTMEMORY_SECRET: token }, 1);
+    expect(output).toContain("--rebind-profile requires an authenticated daemon");
+    expect(lookups).toHaveLength(1);
+    expect(imports).toEqual([]);
+  }, 30000);
+
+  it("refuses rebinding without credentials before sending an import", async () => {
+    supportsProfileRebind = true;
+    const output = await runCli(["import-jsonl", "--rebind-profile", "moved.jsonl"], {}, 1);
+    expect(output).toContain("AGENTMEMORY_SECRET");
+    expect(lookups).toEqual([]);
+    expect(imports).toEqual([]);
   }, 30000);
 
   it.each([[], ["projects"], ["a.jsonl", "b.jsonl"]])(

@@ -10,6 +10,8 @@ export interface Session {
   firstCwd?: string;
   // A fingerprint binds replay to one Claude projects root without storing its path.
   replayProfileId?: string;
+  // For a moved transcript without an embedded ID, remember its new path fingerprint.
+  replaySourceId?: string;
   updatedAt?: string;
   endedAt?: string;
   status: "active" | "completed" | "abandoned";
@@ -34,9 +36,9 @@ export interface Session {
 }
 
 // Keep the original path and replay identity in restorable state only.
-export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId"> {
-  if (session.firstCwd === undefined && session.replayProfileId === undefined) return session;
-  const { firstCwd: _firstCwd, replayProfileId: _replayProfileId, ...visible } = session;
+export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId"> {
+  if (session.firstCwd === undefined && session.replayProfileId === undefined && session.replaySourceId === undefined) return session;
+  const { firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId, ...visible } = session;
   return visible;
 }
 

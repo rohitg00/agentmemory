@@ -20,6 +20,7 @@ interface JsonlEntry {
 
 export interface ParsedTranscript {
   sessionId: string;
+  pathSessionId?: string;
   project: string;
   cwd: string;
   startedAt: string;
@@ -227,6 +228,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   const nowIso = new Date().toISOString();
   return {
     sessionId: effectiveSessionId,
+    ...(!sessionId && fallbackSessionId ? { pathSessionId: fallbackSessionId } : {}),
     project: deriveProject(cwd),
     cwd: cwd || process.cwd(),
     startedAt: firstTs || nowIso,

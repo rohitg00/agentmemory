@@ -188,8 +188,8 @@ describe("Diagnostics Functions", () => {
   });
 
   describe("mem::diagnose", () => {
-    it("empty system passes all checks", async () => {
-      const result = (await sdk.trigger("mem::diagnose", {})) as {
+    it.each([{}, { categories: [] }])("warns on a default check of an empty store with %j", async (options) => {
+      const result = (await sdk.trigger("mem::diagnose", options)) as {
         success: boolean;
         checks: DiagnosticCheck[];
         summary: { pass: number; warn: number; fail: number; fixable: number };
@@ -202,10 +202,33 @@ describe("Diagnostics Functions", () => {
       // 1 added in #memory-project-scope (memory-project-coverage) +
       // facets-ok.
       expect(result.summary.pass).toBe(16);
-      expect(result.summary.warn).toBe(0);
+      expect(result.summary.warn).toBe(1);
       expect(result.summary.fail).toBe(0);
       expect(result.summary.fixable).toBe(0);
-      expect(result.checks.every((c) => c.status === "pass")).toBe(true);
+      expect(result.checks.find((c) => c.name === "store-empty")).toMatchObject({
+        category: "store",
+        status: "warn",
+        fixable: false,
+      });
+    });
+
+    it.each([
+      [KV.sessions, makeSession()],
+      [KV.memories, makeMemory()],
+      [KV.summaries, { sessionId: "s", title: "summary" }],
+    ] as const)("uses the existing %s scan to recognize a populated store", async (scope, value) => {
+      await kv.set(scope, "one", value);
+      const list = vi.spyOn(kv, "list");
+      const result = await sdk.trigger("mem::diagnose", {}) as { checks: DiagnosticCheck[] };
+      expect(result.checks.some((c) => c.name === "store-empty")).toBe(false);
+      for (const key of [KV.sessions, KV.memories, KV.summaries]) {
+        expect(list.mock.calls.filter(([target]) => target === key)).toHaveLength(1);
+      }
+    });
+
+    it("does not infer an empty store from a filtered check", async () => {
+      const result = await sdk.trigger("mem::diagnose", { categories: ["sessions"] }) as { checks: DiagnosticCheck[] };
+      expect(result.checks.some((c) => c.name === "store-empty")).toBe(false);
     });
 
     it("active action with no lease produces warn", async () => {
@@ -405,6 +428,29 @@ describe("Diagnostics Functions", () => {
       expect(check).toBeDefined();
       expect(check!.status).toBe("warn");
       expect(check!.fixable).toBe(false);
+    });
+
+    it.each([
+      [0, "pass"],
+      [1, "warn"],
+      [10, "warn"],
+      [11, "fail"],
+    ] as const)("does not offer to heal project coverage with %i unscoped memories", async (count, status) => {
+      const scoped = makeMemory({ project: "test" });
+      await kv.set(KV.memories, scoped.id, scoped);
+      for (let i = 0; i < count; i++) {
+        const memory = makeMemory();
+        await kv.set(KV.memories, memory.id, memory);
+      }
+
+      const categories = ["memories"];
+      const result = await sdk.trigger("mem::diagnose", { categories });
+      expect(result.checks).toContainEqual(
+        expect.objectContaining({ name: "memory-project-coverage", status, fixable: false }),
+      );
+      expect(result.summary.fixable).toBe(0);
+      const preview = await sdk.trigger("mem::heal", { categories, dryRun: true });
+      expect(preview.fixed).toBe(0);
     });
 
     it("memory with stale isLatest produces fail (fixable)", async () => {

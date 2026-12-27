@@ -169,7 +169,7 @@ describe("REST request validation", () => {
       expect(await lookup({ ...direct, authorization: BEARER })).toEqual({
         status_code: 200,
         headers: { "Cache-Control": "no-store" },
-        body: { path: resolve("daemon profile", "projects") },
+        body: { path: resolve("daemon profile", "projects"), supportsProfileRebind: true },
       });
       registerApiTriggers(sdk as never, mockKV() as never);
       expect(await lookup({ ...direct, authorization: BEARER })).toMatchObject({ status_code: 503 });
@@ -185,6 +185,13 @@ describe("REST request validation", () => {
     { path: "session.jsonl", rebindProfile: null },
     { rebindProfile: true },
     { path: "  ", rebindProfile: true },
+    { path: "session.jsonl", rebindSessionId: "sess_0123456789abcdef" },
+    { path: "session.jsonl", rebindProfile: false, rebindSessionId: "sess_0123456789abcdef" },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: null },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: ["sess_0123456789abcdef"] },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789ABCDEF" },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789abcde" },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789abcdef " },
     { agentId: " " },
     { agentId: "a".repeat(129) },
     { agentId: 7 },
@@ -203,6 +210,13 @@ describe("REST request validation", () => {
     });
     expect(response).toEqual({ status_code: 202, body: { success: true } });
     expect(importer).toHaveBeenCalledWith({ path: "session.jsonl", maxFiles: 1, rebindProfile: true, agentId: "hook-agent" });
+  });
+
+  it("forwards only the validated prior session ID when rebinding a file", async () => {
+    const importer = mockImporter();
+    const request = { path: "moved.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789abcdef" };
+    expect(await replayImport({ ...request, replaySourceId: "foreign" })).toMatchObject({ status_code: 202 });
+    expect(importer).toHaveBeenCalledWith(request);
   });
 
   it("requires the configured bearer before dispatching replay", async () => {

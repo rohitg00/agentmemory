@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
@@ -8,7 +8,7 @@ import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
+import { captureKey, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
 import {
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
@@ -62,6 +62,7 @@ export interface InboxRecord {
 
 export type { CompletedEvent } from "../capture/event-record.js";
 export { captureEventShard } from "../capture/event-record.js";
+export { captureKey };
 
 export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
@@ -124,11 +125,6 @@ export function capturePolicy(): CapturePolicy {
     deadMax: positiveInt("AGENTMEMORY_CAPTURE_DEAD_MAX", 1000),
     eventsMax: positiveInt("AGENTMEMORY_CAPTURE_EVENTS_MAX", 100_000),
   };
-}
-
-export function captureKey(project: string, sessionId: string, eventId: string): string {
-  const hash = createHash("sha256").update(`${project}\u0000${sessionId}\u0000${eventId}`).digest("hex");
-  return `cap_${hash.slice(0, 40)}`;
 }
 
 const MIN_ID_TIME = Date.UTC(2020, 0, 1);

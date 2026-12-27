@@ -6,7 +6,7 @@ import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerSessionFinalizeFunction } from "../src/functions/session-finalize.js";
 import { KV } from "../src/state/schema.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
-import type { Session } from "../src/types.js";
+import type { Crystal, Session } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -50,7 +50,7 @@ function setup() {
   registerApiTriggers(sdk as never, kv as never);
   registerReplayFunctions(sdk as never, kv as never);
   registerSessionFinalizeFunction(sdk as never, kv as never);
-  const send = (payload: { path?: string; maxFiles?: number; rebindProfile?: boolean; agentId?: string }) =>
+  const send = (payload: { path?: string; maxFiles?: number; rebindProfile?: boolean; rebindSessionId?: string; agentId?: string }) =>
     sdk.trigger("mem::replay::import-jsonl", payload);
   const replay = (path?: string) => send({ path });
   const session = () => kv.get<Session>(KV.sessions, sessionId);
@@ -317,4 +317,85 @@ it("does not claim the profile or advance the session count on a failed observat
   expect(await session()).toEqual(before);
   expect(await replay(file)).toMatchObject({ success: true });
   expect((await session())?.observationCount).toBe(2);
+});
+
+it("extends a summarized historical session and refreshes the summary", async () => {
+  const { kv, replay, session } = setup();
+  const file = transcript("custom", ["first"]);
+  await replay(file);
+  await kv.set(KV.summaries, sessionId, { sessionId, project: "app" });
+  const timestamp = "2026-07-23T10:15:00.000Z";
+  writeFileSync(file, "\n" + JSON.stringify({ sessionId, cwd, timestamp, type: "user", uuid: "later",
+    message: { role: "user", content: "second" } }), { flag: "a" });
+  expect(await replay(file)).toMatchObject({ success: true, observations: 1 });
+  expect((await session())?.endedAt).toBe(timestamp);
+  expect(await kv.get(KV.summaryRepairs, sessionId)).toMatchObject({ sessionId });
+});
+
+it("keeps the native end time when the only observations were replayed and stop work is done", async () => {
+  const { kv, start, end, replay, session } = setup();
+  await start();
+  const file = transcript("custom", ["first"]);
+  await replay(file);
+  await end(true);
+  const endedAt = (await session())?.endedAt;
+  expect(endedAt).toBeTruthy();
+  await kv.delete(KV.summaryRepairs, sessionId);
+  writeFileSync(file, "\n" + JSON.stringify({ sessionId, cwd, timestamp: "2099-07-23T10:00:00.000Z", type: "user",
+    uuid: "more", message: { role: "user", content: "later" } }), { flag: "a" });
+  expect(await replay(file)).toMatchObject({ success: true, observations: 1 });
+  expect((await session())?.endedAt).toBe(endedAt);
+  expect(await kv.get(KV.summaryRepairs, sessionId)).toMatchObject({ sessionId });
+});
+
+it("preserves the parent's tool, file and lesson evidence when importing a separate subagent", async () => {
+  const { kv, replay, parent, child } = await legacyParent();
+  writeFileSync(parent, "\n" + JSON.stringify({ sessionId, cwd, type: "assistant", uuid: "edit",
+    timestamp: "2026-07-23T10:01:00.000Z", message: { role: "assistant", content: [
+      { type: "text", text: "Always run the smoke test before deploying." },
+      { type: "tool_use", id: "tool", name: "Edit", input: { file_path: "src/app.ts" } },
+    ] } }), { flag: "a" });
+  expect(await replay(parent)).toMatchObject({ success: true });
+  const [crystal] = await kv.list<Crystal>(KV.crystals);
+  expect(crystal!.lessons).toHaveLength(1);
+  expect(crystal!.keyOutcomes).toContain("Edit");
+  expect(await replay(child)).toMatchObject({ success: true });
+  expect(await kv.list(KV.crystals)).toMatchObject([{
+    filesAffected: ["src/app.ts"], keyOutcomes: crystal!.keyOutcomes, lessons: crystal!.lessons,
+  }]);
+  await kv.delete(KV.lessons, crystal!.lessons[0]!);
+  await replay(child);
+  expect(await kv.list(KV.crystals)).toMatchObject([{ lessons: [] }]);
+});
+
+it("moves a path-derived session only by explicit ID and reuses it on ordinary retries", async () => {
+  const { kv, send, replay, sdk } = setup();
+  const original = transcript(".claude", []);
+  const path = transcript("custom", []);
+  const line = (content: string) => JSON.stringify({ type: "user", uuid: "original", cwd,
+    message: { role: "user", content } });
+  writeFileSync(original, line("first"));
+  await replay(original);
+  const [saved] = await kv.list<Session>(KV.sessions);
+  const rebindSessionId = saved!.id;
+  const move = { path, rebindProfile: true, rebindSessionId };
+  const before = structuredClone(kv.store);
+  writeFileSync(path, line("edited"));
+  expect(await send(move)).toMatchObject({ success: false });
+  writeFileSync(path, line("first"));
+  expect(await send({ path, rebindSessionId })).toMatchObject({ success: false });
+  expect(await send({ ...move, rebindSessionId: "not-a-path-id" })).toMatchObject({ success: false });
+  expect(await send({ ...move, path: transcript("custom", ["first"], "embedded") })).toMatchObject({ success: false });
+  expect(kv.store).toEqual(before);
+  expect(await send(move)).toMatchObject({ success: true, observations: 0, sessionIds: [rebindSessionId] });
+  expect(await replay(original)).toMatchObject({ success: false });
+  writeFileSync(path, "\n" + JSON.stringify({ type: "user", cwd, uuid: "extra",
+    message: { role: "user", content: "later" } }), { flag: "a" });
+  expect(await replay(path)).toMatchObject({ success: true, observations: 1, sessionIds: [rebindSessionId] });
+  expect(await kv.list(KV.sessions)).toHaveLength(1);
+  const loaded = await sdk.trigger("mem::replay::load", { sessionId: rebindSessionId });
+  expect(JSON.stringify(loaded)).not.toContain("replaySourceId");
+  expect(await kv.list(KV.observations(rebindSessionId))).toMatchObject([
+    { sessionId: rebindSessionId }, { sessionId: rebindSessionId },
+  ]);
 });

@@ -25,6 +25,33 @@ it("keeps successful replay counts and links visible alongside skipped conflicts
   expect(status.html).toContain("different profile, project or agent");
   expect(status.html).toContain('href="#replay/app%2Fone"');
   expect(status.html).toContain("maxFiles");
+  expect(status.html).not.toContain("traversal safety cap");
+});
+
+it("explains the traversal cap without losing partial results or suggesting a higher file limit", async () => {
+  const status = await importResult({
+    success: true, imported: 1, observations: 2, conflicts: 1, sessionIds: ["app/one"],
+    truncated: true, traversalCapped: true, maxFiles: 200,
+  });
+  expect(status.err).toBe(true);
+  expect(status.html).toContain("Imported 1 file with 2 observations");
+  expect(status.html).toContain("Skipped 1 file");
+  expect(status.html).toContain('href="#replay/app%2Fone"');
+  expect(status.html).toContain("traversal safety cap");
+  expect(status.html).toContain("smaller subdirectories");
+  expect(status.html).not.toContain("maxFiles");
+  expect(status.html).not.toContain("200 files");
+});
+
+it("does not call a folder empty when the scan stopped before finding any transcripts", async () => {
+  const status = await importResult({
+    success: true, imported: 0, observations: 0, truncated: true, traversalCapped: true, maxFiles: 200,
+  });
+  expect(status.err).toBe(true);
+  expect(status.html).toContain("Imported 0 files with 0 observations");
+  expect(status.html).toContain("traversal safety cap");
+  expect(status.html).not.toContain("No .jsonl transcripts");
+  expect(status.html).not.toContain("maxFiles");
 });
 
 it("distinguishes a batch of conflicts from an empty folder", async () => {

@@ -11152,7 +11152,7 @@
         var reason = res && res.error ? String(res.error) : 'the request failed. Check that agentmemory is running.';
         var hint = /not found/.test(reason) ? ' Check the path; it is read on the machine agentmemory runs on.' : /\.jsonl/.test(reason) ? ' Point it at one .jsonl file or a folder that contains them.' : '';
         r.importStatus = { err: true, html: 'Import failed: ' + esc(reason.replace(/[.\s]+$/, '')) + '.' + hint };
-      } else if (!conflicts && !res.imported) {
+      } else if (!conflicts && !res.imported && !res.traversalCapped) {
         r.importStatus = { err: true, html: 'No .jsonl transcripts found under ' + esc(pathVal || 'the Claude Code projects folder') + '. Nothing was imported.' };
       } else {
         var ids = res.sessionIds || [];
@@ -11162,13 +11162,14 @@
           html += ' Skipped ' + fmtNum(conflicts) + (conflicts === 1 ? ' file because its session ID belongs' : ' files because their session IDs belong') +
             ' to a different profile, project or agent. Check the source folder and retry with the matching transcripts.';
         }
-        if (res.truncated) html += ' Stopped at ' + fmtNum(res.maxFiles) + ' files. Pass maxFiles to import more.';
+        if (res.traversalCapped) html += ' The scan stopped at the traversal safety cap. More files may remain. Import smaller subdirectories one at a time.';
+        else if (res.truncated) html += ' Stopped at ' + fmtNum(res.maxFiles) + ' files. Pass maxFiles to import more.';
         if (ids.length) {
           html += ' Imported sessions: ' + ids.slice(0, 6).map(function(id) {
             return '<a class="entity-link" href="#replay/' + encodeURIComponent(id) + '">' + esc(shortId(id, 18)) + '</a>';
           }).join(' ') + (ids.length > 6 ? ' +' + (ids.length - 6) + ' more' : '') + '. They also appear on Sessions.';
         }
-        r.importStatus = { err: !!conflicts, html: html };
+        r.importStatus = { err: !!conflicts || !!res.traversalCapped, html: html };
       }
       renderReplay();
     }

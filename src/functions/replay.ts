@@ -2,7 +2,8 @@ import { homedir } from "node:os";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { claudeConfigDir, getAgentId } from "../config.js";
-import { promptContentKey } from "../capture/prompt-ledger.js";
+import { isRebindSessionId } from "../replay/profile.js";
+import { coversNativePrompts, isUntyped } from "../replay/native-prompts.js";
 import { stableStringify } from "../capture/event-id.js";
 import { allowedFileRoots, confinePath } from "./path-guard.js";
 import { scrubRecord } from "./privacy.js";
@@ -30,7 +31,7 @@ import { buildSyntheticCompression } from "./compress-synthetic.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { requestSummaryRefresh } from "./summary-state.js";
-import { rawFromObservationSource, sourcePromptCut } from "./observation-source.js";
+import { rawFromObservationSource } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -110,13 +111,6 @@ async function deriveCrystalAndLessons(
   // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
   const firstPrompt = promptPreview(takeFromTranscript({}, rawObs).firstPrompt);
 
-  const files = new Set<string>();
-  const tools = new Set<string>();
-  for (const c of compressed) {
-    for (const f of c.files || []) files.add(f);
-    if (c.type && c.type !== "conversation" && c.title) tools.add(c.title);
-  }
-
   const assistantTexts: string[] = [];
   const userPrompts: string[] = [];
   for (const r of rawObs) {
@@ -193,24 +187,45 @@ async function deriveCrystalAndLessons(
     .join(" · ")
     .slice(0, 300);
 
-  try {
-    const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
-    // A subagent's transcript has the id of its session, but nobody typed a prompt in it. A crystal that tells a prompt of the session keeps it.
-    const told = firstPrompt ? undefined : existingCrystal?.narrative;
-    const kept = told && isTypedPromptOf(await kv.list<CompressedObservation>(KV.observations(sessionId)), told) ? told : "";
+  await withKeyedLock(`replay-crystal:${sessionId}`, async () => {
+    const existing = await kv.get<Crystal>(KV.crystals, crystalId);
+    // Parent and child files share a crystal. Only retain details backed by
+    // surviving replay rows and live lessons from this project.
+    const rows = existing ? await kv.list<CompressedObservation>(KV.observations(sessionId)) : compressed;
+    const files = new Set<string>();
+    const tools = new Set<string>();
+    const current = new Set(compressed.map(row => row.id));
+    let partial = false;
+    for (const row of rows) {
+      if (!isReplayRow(row)) continue;
+      if (!current.has(row.id)) partial = true;
+      for (const file of row.files || []) files.add(file);
+      if (row.type && row.type !== "conversation" && row.title) tools.add(row.title);
+    }
+    if (partial && existing?.project === project) {
+      const prior = existing.lessons.filter(id => !lessonIds.includes(id)).slice(0, 20);
+      const lessons = await Promise.all(prior.map(id => kv.get<Lesson>(KV.lessons, id)));
+      for (const lesson of lessons) {
+        if (lesson && !lesson.deleted && lesson.project === project && lesson.sourceIds?.includes(sessionId)) {
+          lessonIds.push(lesson.id);
+        }
+      }
+    }
+    const told = existing?.narrative;
+    const kept = !firstPrompt && told && isTypedPromptOf(rows, told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
       narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
-      lessons: lessonIds,
-      sourceActionIds: existingCrystal?.sourceActionIds ?? [],
+      lessons: lessonIds.slice(0, 20),
+      sourceActionIds: existing?.sourceActionIds ?? [],
       sessionId,
       project,
-      createdAt: existingCrystal?.createdAt ?? createdAt,
+      createdAt: existing?.createdAt ?? createdAt,
     };
     await kv.set(KV.crystals, crystalId, crystal);
-  } catch {}
+  }).catch(() => {});
 }
 
 function isRawShape(o: unknown): o is RawObservation {
@@ -258,22 +273,6 @@ function isReplayRow({ origin }: CompressedObservation): boolean {
   return origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT);
 }
 
-// Native hooks use different event IDs and capture times. Require all retained
-// user prompts, never summaries, truncated previews or synthetic agent tasks.
-function coversNativePrompts(saved: CompressedObservation[], observations: RawObservation[]): boolean {
-  const prompts = new Set(observations.flatMap(obs =>
-    obs.userPrompt && !isUntyped(obs) ? [promptContentKey(obs.userPrompt)] : []));
-  let matched = false;
-  for (const { source } of saved) {
-    if (source?.hookType !== "prompt_submit" || !source.userPrompt || sourcePromptCut(source)) continue;
-    const key = promptContentKey(source.userPrompt);
-    if (!key) continue;
-    if (!prompts.has(key)) return false;
-    matched = true;
-  }
-  return matched;
-}
-
 async function relatedTranscript(file: string, sessionId: string, profileId: string, roots: string[]) {
   try {
     if (isSensitive(file) || !(await lstat(file)).isFile()) return;
@@ -290,7 +289,7 @@ async function relatedTranscript(file: string, sessionId: string, profileId: str
 
 async function coversHistory(
   file: string, profileId: string, roots: string[], parsed: ParsedTranscript,
-  incoming: CompressedObservation[], saved: CompressedObservation[], native: boolean,
+  incoming: CompressedObservation[], saved: CompressedObservation[], native: boolean, project: string,
 ): Promise<boolean> {
   const { sessionId } = parsed;
   // Derive related paths from the canonical filename, never from JSONL text.
@@ -300,7 +299,7 @@ async function coversHistory(
   const readParent = () => relatedTranscript(sessionDir + ".jsonl", sessionId, profileId, roots);
   if (native) {
     const main = child ? await readParent() : parsed;
-    return !!main && coversNativePrompts(saved, main.observations);
+    return !!main && coversNativePrompts(saved, main.observations, project);
   }
 
   const prior = new Map(saved.map(row => [row.id, row]));
@@ -404,12 +403,6 @@ async function findJsonlFiles(
   };
 }
 
-// A transcript marks the prompts that nobody typed: an expanded command, the task of a subagent, the summary of a resumed session.
-function isUntyped({ userPrompt, raw }: RawObservation): boolean {
-  const { isMeta, isSidechain, isCompactSummary } = raw as { isMeta?: boolean; isSidechain?: boolean; isCompactSummary?: boolean };
-  return Boolean(userPrompt && (isMeta || isSidechain || isCompactSummary));
-}
-
 // What a session takes from the prompts that a person typed in a transcript.
 function takeFromTranscript(session: Partial<Session>, observations: RawObservation[]): Partial<Session> {
   const taken: Partial<Session> = {};
@@ -449,7 +442,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction(
     "mem::replay::import-jsonl",
     async (
-      data: { path?: string; maxFiles?: number; rebindProfile?: boolean; agentId?: string } = {},
+      data: { path?: string; maxFiles?: number; rebindProfile?: boolean; rebindSessionId?: string; agentId?: string } = {},
     ): Promise<
       | {
           success: true;
@@ -468,6 +461,10 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       | { success: false; error: string; imported?: number; conflicts?: number; sessionIds?: string[]; observations?: number }
     > => {
       const rebind = data.rebindProfile === true;
+      const target = data.rebindSessionId;
+      if (target !== undefined && (!rebind || !isRebindSessionId(target))) {
+        return { success: false, error: "A saved path-based session ID requires explicit profile rebinding." };
+      }
       const requestAgentId = typeof data.agentId === "string" ? data.agentId.trim().slice(0, 128) || undefined : undefined;
       const defaultRoot = resolve(claudeConfigDir(), "projects");
       const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
@@ -581,12 +578,15 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         if (parsed.observations.length === 0) continue;
         parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
+        if (target && !parsed.pathSessionId) {
+          return { success: false, error: "Cannot override a session ID recorded in the transcript." };
+        }
         const incoming = parsed.observations.map((obs) => {
           const synthetic = buildSyntheticCompression(obs);
           synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
           return synthetic;
         });
-        const committed = await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+        const commit = () => withKeyedLock(`obs:${parsed.sessionId}`, async () => {
           const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
           if (existing) {
             const sameCwd = parsed.project !== "unknown" && (existing.cwd === parsed.cwd || existing.firstCwd === parsed.cwd);
@@ -601,12 +601,13 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           const byId = new Map(existingRows.map(row => [row.id, row]));
           if (replayProfileId && (rebind || !existing?.replayProfileId)) {
             const replayRows = existingRows.filter(isReplayRow);
+            if (target && !replayRows.length) return profileConflict;
             const native = !replayRows.length && !existing?.tags?.includes("jsonl-import");
             if (native && existing && (parsed.project === "unknown" ||
                 (existing.cwd !== parsed.cwd && existing.firstCwd !== parsed.cwd))) return profileConflict;
             const saved = replayRows.length ? replayRows : existingRows;
             if (rebind || !native || saved.length || existing?.observationCount) {
-              if (!await coversHistory(canonicalFile, replayProfileId, projectRoots, parsed, incoming, saved, native)) {
+              if (!await coversHistory(canonicalFile, replayProfileId, projectRoots, parsed, incoming, saved, native, existing?.project ?? parsed.project)) {
                 return profileConflict;
               }
             }
@@ -637,17 +638,17 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           };
           sessionRow.id ||= parsed.sessionId;
           if (replayProfileId) sessionRow.replayProfileId = replayProfileId;
+          if (rebind && parsed.pathSessionId) sessionRow.replaySourceId = parsed.pathSessionId;
           const added = new Set(planned.observations.filter(row => !byId.has(row.id)).map(row => row.id)).size;
           sessionRow.observationCount = Math.max(sessionRow.observationCount || 0, byId.size) + added;
           if (existing && existing.status !== "active" && added) {
-            // A completed native run owns its end time. Pure historical imports
-            // have no native summary lifecycle to start on a later import.
-            const native = !existing.tags?.includes("jsonl-import") || existingRows.some(row => !isReplayRow(row)) ||
-              await kv.get(KV.summaries, parsed.sessionId) || await kv.get(KV.summaryRepairs, parsed.sessionId);
-            if (native) await requestSummaryRefresh(kv, parsed.sessionId);
-            else if (parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
+            // Summarizing an import does not transfer ownership of the session clock.
+            const native = !existing.tags?.includes("jsonl-import") || existingRows.some(row => !isReplayRow(row));
+            if (native || await kv.get(KV.summaries, parsed.sessionId) || await kv.get(KV.summaryRepairs, parsed.sessionId)) {
+              await requestSummaryRefresh(kv, parsed.sessionId);
+            }
+            if (!native && parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
           }
-          if (!sessionRow.tags?.includes("jsonl-import")) sessionRow.tags = [...(sessionRow.tags || []), "jsonl-import"];
           Object.assign(sessionRow, takeFromTranscript(sessionRow, parsed.observations));
           for (let i = 0; i < planned.observations.length; i += 20) {
             const batch = planned.observations.slice(i, i + 20);
@@ -658,6 +659,20 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           return { ...planned, sessionRow, added };
         });
+        // Only path-derived IDs need an alias lookup. Serialize the lookup and write
+        // so an ordinary import cannot create a second session during a move.
+        const pathId = parsed.pathSessionId;
+        const committed = pathId && replayProfileId ? await withKeyedLock(`replay-path:${pathId}`, async () => {
+          const owners = (await kv.list<Session>(KV.sessions)).filter(s => s.id === pathId || s.replaySourceId === pathId);
+          if (owners.length > 1 || (target && owners.length && owners[0]!.id !== target)) return profileConflict;
+          const id = target ?? owners[0]?.id ?? pathId;
+          if (id !== pathId) {
+            parsed.sessionId = id;
+            for (const row of parsed.observations) row.sessionId = id;
+            for (const row of incoming) row.sessionId = id;
+          }
+          return commit();
+        }) : await commit();
         if (!committed.success) {
           if (stat.isDirectory() && "conflicts" in committed) {
             conflicts++;

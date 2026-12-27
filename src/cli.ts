@@ -94,6 +94,7 @@ import { runOnboarding, shouldSkipInteractiveOnboarding } from "./cli/onboarding
 import { setBootVerbose } from "./logger.js";
 import { customClaudeConfigDir, envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
 import { hookAgentId } from "./hooks/_endpoint.js";
+import { isRebindSessionId } from "./replay/profile.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
@@ -270,8 +271,11 @@ Commands:
   import-jsonl [p]   Import Claude Code JSONL transcripts from the given path.
                      Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
                      otherwise use the daemon's Claude Code projects directory.
-                     --rebind-profile lets one explicitly named .jsonl file move
-                     between profiles if its saved events match.
+                     --rebind-profile moves one named .jsonl transcript between
+                     profiles when saved events match. Requires an authenticated daemon.
+                     If the transcript lacks sessionId, add --rebind-session <id>
+                     with the original sess_ ID from the viewer's Copy ID button
+                     or authenticated GET /agentmemory/replay/sessions.
                      Session conflicts skip affected files and exit with status 1.
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
@@ -1990,7 +1994,9 @@ async function runStatus() {
     else if (connection === "unrecognized") lines = unrecognizedServiceLines(base);
     else lines = [`A server answers at ${base}, but /agentmemory/livez and /agentmemory/health did not respond.`, "Check the agentmemory logs, then run status again."];
     p.log.error(lines.join("\n"));
-    process.exit(1);
+    // On Windows, Node aborts when process.exit() follows several fetch() calls, so let the process end by itself.
+    process.exitCode = 1;
+    return;
   }
 
   try {
@@ -2112,7 +2118,7 @@ async function runStatus() {
     }
   } catch (err) {
     p.log.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -3516,7 +3522,7 @@ async function runConnectCmd(): Promise<void> {
   await runConnect(args.slice(1));
 }
 
-async function daemonImportSource(base: string, headers: Record<string, string>): Promise<string | undefined> {
+async function daemonImportSource(base: string, headers: Record<string, string>) {
   if (!headers.Authorization) return undefined;
   const res = await fetch(`${base}/agentmemory/replay/import-source`, {
     method: "GET",
@@ -3528,11 +3534,11 @@ async function daemonImportSource(base: string, headers: Record<string, string>)
   if (res.status === 404 || res.status === 405) return undefined;
   if (res.status === 401) throw new Error("Replay source lookup failed. Set AGENTMEMORY_SECRET to match the server's secret.");
   if (!res.ok) throw new Error(`Replay source lookup failed (HTTP ${res.status}).`);
-  const source = await res.json() as { path?: unknown };
+  const source = await res.json() as { path?: unknown; supportsProfileRebind?: unknown };
   if (typeof source?.path !== "string" || !isAbsolute(source.path)) {
     throw new Error("The daemon returned an invalid replay source. Pass an explicit file or directory.");
   }
-  return source.path;
+  return { path: source.path, supportsProfileRebind: source.supportsProfileRebind === true };
 }
 
 async function runImportJsonl(): Promise<void> {
@@ -3543,17 +3549,31 @@ async function runImportJsonl(): Promise<void> {
   const VALUE_FLAGS = new Set(["--port", "--instance", "--tools", "--data-dir"]);
   let maxFiles: number | undefined;
   let rebindProfile = false;
+  let rebindSessionId: string | undefined;
   const tail = args.slice(1);
   const positional: string[] = [];
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]!;
     if (a === "--rebind-profile") {
+      if (rebindProfile) {
+        p.log.error("Pass --rebind-profile only once.");
+        process.exit(1);
+      }
       rebindProfile = true;
       continue;
     }
     if (a.startsWith("--rebind-profile=")) {
       p.log.error("--rebind-profile takes no value. Pass the .jsonl file as a separate argument.");
       process.exit(1);
+    }
+    if (a === "--rebind-session" || a.startsWith("--rebind-session=")) {
+      const id = a === "--rebind-session" ? tail[++i] : a.slice("--rebind-session=".length);
+      if (rebindSessionId !== undefined || !isRebindSessionId(id)) {
+        p.log.error("Pass --rebind-session once with an ID consisting of sess_ followed by 16 lowercase hexadecimal digits.");
+        process.exit(1);
+      }
+      rebindSessionId = id;
+      continue;
     }
     if (a === "--max-files" || a.startsWith("--max-files=")) {
       const raw = a === "--max-files" ? tail[++i] : a.slice("--max-files=".length);
@@ -3573,6 +3593,10 @@ async function runImportJsonl(): Promise<void> {
     positional.push(a);
   }
   const pathArg = positional[0];
+  if (rebindSessionId && !rebindProfile) {
+    p.log.error("--rebind-session requires --rebind-profile and one explicit .jsonl file path.");
+    process.exit(1);
+  }
   if (rebindProfile && (positional.length !== 1 || !pathArg?.endsWith(".jsonl"))) {
     p.log.error("--rebind-profile requires one explicit .jsonl file path.");
     process.exit(1);
@@ -3606,14 +3630,21 @@ async function runImportJsonl(): Promise<void> {
 
   const headers: Record<string, string> = { "content-type": "application/json", ...bearerHeaders(base) };
   const customConfigDir = customClaudeConfigDir();
+  const daemonSource = rebindProfile || (!pathArg && !customConfigDir)
+    ? await daemonImportSource(base, headers)
+    : undefined;
+  if (rebindProfile && !daemonSource?.supportsProfileRebind) {
+    throw new Error("--rebind-profile requires an authenticated daemon that supports profile rebinding. Check AGENTMEMORY_SECRET and update the daemon.");
+  }
   const path = pathArg
     ? resolve(pathArg.startsWith("~") ? join(homedir(), pathArg.slice(1)) : pathArg)
-    : customConfigDir ? resolve(customConfigDir, "projects") : await daemonImportSource(base, headers);
+    : customConfigDir ? resolve(customConfigDir, "projects") : daemonSource?.path;
   const source = pathArg || path || "the daemon's Claude Code projects directory";
   const body: Record<string, unknown> = {};
   if (path) body["path"] = path;
   if (maxFiles !== undefined) body["maxFiles"] = maxFiles;
   if (rebindProfile) body["rebindProfile"] = true;
+  if (rebindSessionId) body["rebindSessionId"] = rebindSessionId;
   const agentId = hookAgentId();
   if (agentId) body["agentId"] = agentId;
 
@@ -3906,13 +3937,13 @@ function captureSpoolDirs(): string[] {
 }
 
 async function runCapture(): Promise<void> {
-  const code = await runCaptureCommand({
+  // Not process.exit(): on Windows, Node aborts when it follows several fetch() calls, as a drain makes.
+  process.exitCode = await runCaptureCommand({
     base: getBaseUrl(),
     args: args.slice(1),
     secret: resolveClientSecret(getBaseUrl()),
     dirs: captureSpoolDirs(),
   });
-  process.exit(code);
 }
 
 async function runCompression(): Promise<void> {

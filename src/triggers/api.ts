@@ -56,6 +56,7 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
+import { isRebindSessionId } from "../replay/profile.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -1217,7 +1218,7 @@ export function registerApiTriggers(
     return {
       status_code: 200,
       headers: { "Cache-Control": "no-store" },
-      body: { path: resolve(claudeConfigDir(), "projects") },
+      body: { path: resolve(claudeConfigDir(), "projects"), supportsProfileRebind: true },
     };
   });
   sdk.registerTrigger({
@@ -1226,7 +1227,7 @@ export function registerApiTriggers(
     config: { api_path: "/agentmemory/replay/import-source", http_method: "GET" },
   });
 
-  type ReplayImportRequest = { path?: string; maxFiles?: number; rebindProfile?: boolean; agentId?: string };
+  type ReplayImportRequest = { path?: string; maxFiles?: number; rebindProfile?: boolean; rebindSessionId?: string; agentId?: string };
   sdk.registerFunction("api::replay::import",
     async (
       req: HttpRequest<ReplayImportRequest>,
@@ -1260,6 +1261,12 @@ export function registerApiTriggers(
           return { status_code: 400, body: { error: "rebindProfile requires an explicit file path" } };
         }
         payload.rebindProfile = true;
+      }
+      if (body.rebindSessionId !== undefined) {
+        if (!payload.rebindProfile || !isRebindSessionId(body.rebindSessionId)) {
+          return { status_code: 400, body: { error: "rebindSessionId requires rebindProfile=true and a sess_ ID with 16 lowercase hexadecimal digits" } };
+        }
+        payload.rebindSessionId = body.rebindSessionId;
       }
       if (body.maxFiles !== undefined) {
         const n = body.maxFiles as number;
@@ -1335,6 +1342,7 @@ export function registerApiTriggers(
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
           ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
           ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
+          ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
@@ -2589,8 +2597,17 @@ export function registerApiTriggers(
     async (req: HttpRequest): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const { scope, offset, limit } = body;
+      // The HTTP adapter represents both an empty POST and invalid JSON as null.
+      const length = req.headers?.["content-length"] ?? req.headers?.["Content-Length"];
+      const transfer = req.headers?.["transfer-encoding"] ?? req.headers?.["Transfer-Encoding"];
+      const omitted = !transfer && (length === "0" || (req.body === undefined && length === undefined));
+      const body = (omitted ? req.body ?? {} : req.body) as Record<string, unknown>;
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+          Object.keys(req.query_params ?? {}).length > 0 ||
+          Object.keys(body).some((key) => !["scope", "offset", "limit", "dryRun"].includes(key))) {
+        return { status_code: 400, body: { error: "Use a JSON body with only scope, offset, limit and dryRun" } };
+      }
+      const { scope, offset, limit, dryRun } = body;
       if (scope !== undefined && !COMPACT_SCOPES.includes(scope as GraphCompactScope)) {
         return { status_code: 400, body: { error: "scope must be nodes, edges, history or snapshot" } };
       }
@@ -2600,12 +2617,21 @@ export function registerApiTriggers(
       if (limit !== undefined && !(Number.isInteger(limit) && (limit as number) >= 1)) {
         return { status_code: 400, body: { error: "limit must be a positive integer" } };
       }
+      if (dryRun !== undefined && typeof dryRun !== "boolean") {
+        return { status_code: 400, body: { error: "dryRun must be a boolean" } };
+      }
       try {
-        const result = await sdk.trigger({
+        const result = await sdk.trigger<unknown, { success?: boolean; code?: string }>({
           function_id: "mem::graph-compact",
-          payload: { scope, offset, limit },
+          payload: { scope, offset, limit, dryRun },
         });
-        if ((result as { success?: boolean } | null)?.success === false) {
+        if (result?.success === false) {
+          if (dryRun && result.code === "pending-import") {
+            return { status_code: 409, body: { error: "Graph import pending. Complete recovery before previewing compaction." } };
+          }
+          if (dryRun && result.code === "graph-changed") {
+            return { status_code: 409, body: { error: "Graph changed during preview. Retry compaction preview." } };
+          }
           return { status_code: 500, body: { error: "Graph compaction failed" } };
         }
         return { status_code: 200, body: result };
