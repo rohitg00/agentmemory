@@ -9,12 +9,15 @@ import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLay
 import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
 import { VectorIndex } from '../state/vector-index.js'
 import type { EmbeddingProvider } from '../types.js'
-import { memoryToObservation, observationEmbedText } from '../state/memory-utils.js'
-import { buildRecallResponse, type RecallFormat } from "./recall-response.js";
+import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
+import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "./linked-memories.js";
+import { buildRecallResponse, MAX_RECALL_LIMIT, type RecallFormat } from "./recall-response.js";
+import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "./recall-evidence.js";
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
 import { withoutObservationSource } from "./observation-source.js";
-import { withKeyedLocks } from "../state/keyed-mutex.js";
+import { withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { recordAudit } from "./audit.js";
 import {
   getAgentId,
   getVectorBackfillMax,
@@ -81,8 +84,24 @@ let vectorBackfillState: VectorBackfillState = "idle"
 export function getVectorBackfillState(): VectorBackfillState {
   return vectorBackfillState
 }
-export function setVectorBackfillState(state: VectorBackfillState): void {
+let vectorBackfillReason: string | null = null
+export function getVectorBackfillReason(): string | null {
+  return vectorBackfillReason
+}
+let vectorsOffReason: string | null = null
+export function getVectorsOffReason(): string | null {
+  return vectorsOffReason
+}
+// Runs like a server without an embedding provider: search uses keywords and the
+// saved vectors stay untouched. Deletions are journaled for when they return.
+export function turnVectorsOff(reason: string): void {
+  vectorsOffReason = reason
+  setVectorIndex(null)
+  setEmbeddingProvider(null)
+}
+export function setVectorBackfillState(state: VectorBackfillState, reason?: string): void {
   vectorBackfillState = state
+  vectorBackfillReason = state === "paused" ? reason ?? null : null
 }
 export function getPendingVectorBackfillCount(): number {
   return pendingVectorBackfill
@@ -110,6 +129,11 @@ export function setEmbeddingProvider(provider: EmbeddingProvider | null): void {
 
 export function getEmbeddingProvider(): EmbeddingProvider | null {
   return currentEmbeddingProvider
+}
+
+export function describeEmbeddingProvider(): string {
+  const active = getEmbeddingProvider()
+  return active ? `${active.name} (${active.dimensions} dims)` : "none"
 }
 
 const RANK_FUSION_K = 60
@@ -150,6 +174,7 @@ export async function rankMemoryIds(
 
 export function vectorIndexRemove(id: string): void {
   getSearchIndex().invalidateRevision(id);
+  if (!vectorIndex?.has(id)) indexPersistence?.removeWhileDisabled?.(id);
   vectorIndex?.remove(id);
 }
 
@@ -160,6 +185,7 @@ export function vectorIndexRemove(id: string): void {
 // until then so unit tests that exercise the delete paths in
 // isolation don't need to wire persistence.
 type IndexPersistenceHook = {
+  removeWhileDisabled?: (id: string) => void;
   scheduleSave: () => void;
   save: () => Promise<void>;
   status?: () => IndexPersistenceStatus;
@@ -220,7 +246,7 @@ export async function indexMemory(kv: StateKV, memory: Memory): Promise<void> {
       return null
     }
     try {
-      getSearchIndex().add(memoryToObservation(current), "memory")
+      getSearchIndex().add(memoryToObservation(current), "memory", current.project)
       scheduleIndexSave()
     } catch (err) {
       logger.warn("Failed to index memory into BM25", {
@@ -422,7 +448,7 @@ export async function indexRecords(
   let count = 0
   for (const memory of memories) {
     if (memory.isLatest === false || !memory.title || !memory.content) continue
-    idx.add(memoryToObservation(memory), "memory")
+    idx.add(memoryToObservation(memory), "memory", memory.project)
     if (vectorEnabled) revisions.set(memory, idx.watchRevision(memory.id))
     count++
   }
@@ -617,6 +643,35 @@ export async function rebuildKeywordIndex(
   }
 }
 
+async function demoteInterruptedSupersedes(kv: StateKV, pairs: Array<{ id: string; successorId: string }>): Promise<void> {
+  const demoted: string[] = []
+  for (const { id, successorId } of pairs) {
+    const stillCurrent = await withReentrantKeyedLock("mem:remember", async () => {
+      const [current, successor] = await Promise.all([
+        kv.get<Memory>(KV.memories, id),
+        kv.get<Memory>(KV.memories, successorId),
+      ])
+      if (!current || current.isLatest === false) return null
+      if (!successor || successor.isLatest === false) return current
+      await kv.set(KV.memories, id, { ...current, isLatest: false, updatedAt: supersededAt(current.updatedAt, new Date().toISOString()) })
+      demoted.push(id)
+      return null
+    }).catch(() => null)
+    if (stillCurrent) await indexMemory(kv, stillCurrent).catch(() => {})
+  }
+  if (demoted.length === 0) return
+  logger.warn('rebuildKeywordIndex: demoted memories left current by an interrupted supersede', { count: demoted.length })
+  await recordAudit(kv, "heal", "mem::rebuild-keyword-index", demoted, { reason: "interrupted_supersede" }).catch(() => {})
+}
+
+function setAsideInterruptedSupersedes(kv: StateKV, memories: Memory[]): Set<string> {
+  const interrupted = supersededButLatest(memories)
+  const ids = new Set(interrupted.map((pair) => pair.id))
+  for (const id of ids) unindexMemory(id)
+  if (interrupted.length > 0) void demoteInterruptedSupersedes(kv, interrupted)
+  return ids
+}
+
 async function runKeywordRebuild(
   kv: StateKV,
   vectorBackfillSince?: string | null,
@@ -666,10 +721,11 @@ async function runKeywordRebuild(
     keywordRetry.memories = true
   } else {
     memoriesLoaded = true
+    const interruptedIds = setAsideInterruptedSupersedes(kv, memories)
     for (const memory of memories) {
-      if (memory.isLatest === false) continue
+      if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
       if (!memory.title || !memory.content) continue
-      idx.add(memoryToObservation(memory), "memory")
+      idx.add(memoryToObservation(memory), "memory", memory.project)
       consider(memory.id, memory.sessionIds?.[0] ?? 'memory', observationEmbedText({ title: memory.title, narrative: memory.content, concepts: memory.concepts }), memory.createdAt, "memory")
       documents++
     }
@@ -698,6 +754,7 @@ async function runKeywordRebuild(
     for (const obs of results.flat()) {
       if (!obs.title || !obs.narrative) continue
       idx.add(obs)
+      if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
       consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
       documents++
     }
@@ -806,7 +863,7 @@ function scheduleKeywordRetry(kv: StateKV): void {
   keywordRetry.timer.unref?.()
 }
 
-async function listSessionObservations(kv: StateKV, scope: string, pageSize: number): Promise<CompressedObservation[]> {
+async function listSessionObservations(kv: StateKV, scope: ReturnType<typeof KV.observations>, pageSize: number): Promise<CompressedObservation[]> {
   if (typeof kv.iterate !== 'function') return kv.list<CompressedObservation>(scope)
   const out: CompressedObservation[] = []
   for await (const page of kv.iterate<CompressedObservation>(scope, { pageSize })) out.push(...page)
@@ -825,9 +882,11 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
       const memories = await collectAll<Memory>(kv, KV.memories).catch(() => null)
       if (!current()) return
       if (memories) {
+        const interruptedIds = setAsideInterruptedSupersedes(kv, memories)
         for (const memory of memories) {
-          if (memory.isLatest === false || !memory.title || !memory.content || idx.has(memory.id)) continue
-          idx.add(memoryToObservation(memory), "memory")
+          if (memory.isLatest === false || interruptedIds.has(memory.id)) continue
+          if (!memory.title || !memory.content || idx.has(memory.id)) continue
+          idx.add(memoryToObservation(memory), "memory", memory.project)
           added++
         }
         keywordRetry.memories = false
@@ -962,6 +1021,16 @@ export async function backfillVectorBacklog(
   return { added, failed, remaining, complete: remaining === 0 }
 }
 
+export function vectorBacklogPauseReason(result: VectorBacklogResult, deferred: number): string {
+  if (result.complete) return "The finished backfill could not be saved to the vector checkpoint."
+  if (result.failed > 0) return `${result.failed} documents did not get a vector in the last run: the embedding provider returned none, or the vector could not be stored. Check the server log.`
+  if (deferred > 0) {
+    return `This start reached its limit of ${getVectorBackfillMax()} documents (AGENTMEMORY_VECTOR_BACKFILL_MAX) and ${result.remaining} documents are left. ` +
+      "Run agentmemory stop, then start it again, to embed the next batch. Starting the CLI while the daemon is running does not restart the worker."
+  }
+  return `${result.remaining} documents changed or were skipped while the run was in progress.`
+}
+
 export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction(
     'mem::search',
@@ -974,6 +1043,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       token_budget?: number
       targetLayer?: SearchLayer
       agentId?: string
+      callerAgentId?: string
     }) => {
       const idx = getSearchIndex()
 
@@ -986,14 +1056,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         throw new Error("mem::search: targetLayer must be one of 'all', 'memory', or 'observation'")
       }
       const targetLayer = data.targetLayer ?? 'all'
-      const MAX_LIMIT = 100
       const MAX_CANDIDATES = 1000
       let effectiveLimit = 20
       if (data.limit !== undefined) {
         if (!Number.isInteger(data.limit) || data.limit < 1) {
           throw new Error('mem::search: limit must be a positive integer')
         }
-        effectiveLimit = Math.min(data.limit, MAX_LIMIT)
+        effectiveLimit = Math.min(data.limit, MAX_RECALL_LIMIT)
       }
       const projectFilter = typeof data.project === 'string' && data.project.trim().length > 0 ? data.project.trim() : undefined
       const cwdFilter = typeof data.cwd === 'string' && data.cwd.trim().length > 0 ? data.cwd.trim() : undefined
@@ -1004,9 +1073,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
+      const callerAgentId =
+        !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
+          ? data.callerAgentId.trim().slice(0, 128)
+          : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
-        : explicitAgentId ?? envAgentId;
+        : explicitAgentId ?? envAgentId ?? callerAgentId;
       if (
         isolated &&
         !wildcardAgent &&
@@ -1021,8 +1094,8 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         );
       }
       const format = typeof data.format === 'string' ? data.format : 'full'
-      if (!['full', 'compact', 'narrative'].includes(format)) {
-        throw new Error("mem::search: format must be one of 'full', 'compact', or 'narrative'")
+      if (!['full', 'compact', 'narrative', 'evidence'].includes(format)) {
+        throw new Error("mem::search: format must be one of 'full', 'compact', 'narrative', or 'evidence'")
       }
       let tokenBudget: number | undefined
       if (data.token_budget !== undefined) {
@@ -1031,6 +1104,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         }
         tokenBudget = data.token_budget
       }
+      if (format === "evidence" && invalidEvidenceBudget(tokenBudget)) throw new Error(EVIDENCE_BUDGET_ERROR)
 
       if (idx.size === 0) {
         // Share one rebuild across concurrent cold-start queries so they
@@ -1054,15 +1128,14 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         await rebuildPromise
       }
 
-      // When filtering by project/cwd, over-fetch from the index so the
-      // post-filter still has a chance of returning `effectiveLimit` results.
-      // Over-fetch whenever ANY post-index filter is active. agentId
-      // is dropped after the observation/memory is loaded (BM25 index
-      // doesn't carry it), so without the over-fetch isolated-mode
-      // queries return underfilled pages when same-agent matches
-      // rank lower than cross-agent ones in the hybrid score.
+      // Legacy entries and session-derived scopes still need post-ranking checks.
+      const accepts = idx.scopeFilter(projectFilter, filterAgentId)
       const filtering = !!(projectFilter || cwdFilter || filterAgentId)
       let fetchLimit = filtering ? Math.max(effectiveLimit * 10, 100) : Math.max(effectiveLimit * 4, effectiveLimit + 20)
+      const question = targetLayer === "memory" && effectiveLimit > 1 && !currentEmbeddingProvider && process.env.RERANK_ENABLED !== "true"
+        ? memoryQuestion(query)
+        : undefined
+      const window = question ? Math.max(effectiveLimit, LINK_WINDOW) : effectiveLimit
       let hybridLimit = filtering ? fetchLimit : effectiveLimit
       // Hybrid results carry the observation the ranker already loaded,
       // so the load pass below doesn't refetch every record it just
@@ -1108,9 +1181,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         observation: CompressedObservation
         layer: SearchResultLayer
       } | null>>()
-      const hybridRequest: HybridSearchRequest = {}
+      const hybridRequest: HybridSearchRequest = { accepts }
+      if (window > hybridLimit) hybridRequest.candidateWindow = window
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null
+      const searchKeyword = () => hybridRequest.literalFallback
+        ? idx.searchLiteralFallback(query, fetchLimit, targetLayer, accepts)
+        : idx.search(query, fetchLimit, targetLayer, accepts)
       while (true) {
         hybridRequest.candidateCount = undefined
         if (useHybridRanker && hybridRanker) {
@@ -1130,15 +1207,15 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
             })
             if (enriched.length > 0) break
             useHybridRanker = false
-            results = idx.search(query, fetchLimit, targetLayer)
+            results = searchKeyword()
           }
         } else {
-          results = idx.search(query, fetchLimit, targetLayer)
+          results = searchKeyword()
         }
 
         enriched = []
-        let batchSize = Math.min(10, effectiveLimit)
-        for (let offset = 0; offset < Math.min(results.length, fetchLimit) && enriched.length < effectiveLimit;) {
+        let batchSize = Math.min(10, window)
+        for (let offset = 0; offset < Math.min(results.length, fetchLimit) && enriched.length < window;) {
           const batch = results.slice(offset, Math.min(offset + batchSize, fetchLimit))
           offset += batch.length
           const obsResults = await Promise.all(
@@ -1150,7 +1227,9 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
                   ? await loadMemoryProject(r.obsId)
                   : null
                 if (projectFilter && memoryProject !== null && memoryProject !== projectFilter) return null
-                const session = projectFilter || cwdFilter ? await loadSession(r.sessionId) : null
+                const session = cwdFilter || (projectFilter && memoryProject === null)
+                  ? await loadSession(r.sessionId)
+                  : null
                 if (projectFilter && memoryProject === null && !session) return null
                 if (cwdFilter && layer === "observation" && !session) return null
                 if (session) {
@@ -1184,7 +1263,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
             const obs = resolved.observation
             if (!matchesSearchLayer(obs.id, obs.sessionId, targetLayer, resolved.layer)) continue
             if (filterAgentId !== undefined && obs.agentId !== filterAgentId) continue
-            if (enriched.length >= effectiveLimit) break
+            if (enriched.length >= window) break
             enriched.push({
               observation: withoutObservationSource(obs),
               layer: resolved.layer,
@@ -1192,23 +1271,41 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
               sessionId: batch[i].sessionId,
             })
           }
-          batchSize = Math.min(10, Math.max(effectiveLimit - enriched.length, batchSize * 2))
+          batchSize = Math.min(10, Math.max(window - enriched.length, batchSize * 2))
         }
         const candidateLimit = useHybridRanker ? hybridLimit : fetchLimit
-        if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) break
+        if (enriched.length >= effectiveLimit || (hybridRequest.candidateCount ?? results.length) < candidateLimit || fetchLimit >= MAX_CANDIDATES) {
+          if (!filtering || enriched.length > 0 || !idx.canSearchLiteralFallback(query)) break
+          if (!hybridRequest.literalFallback) {
+            hybridRequest.literalFallback = true
+          } else if (useHybridRanker && (hybridRequest.candidateCount ?? results.length) >= candidateLimit) {
+            // Vector-only matches can displace a local literal result before scope checks.
+            useHybridRanker = false
+          } else break
+          continue
+        }
         fetchLimit = Math.min(fetchLimit * 2, MAX_CANDIDATES)
         hybridLimit = fetchLimit
       }
 
-      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget)
+      if (question) enriched = rankLinkedMemories(question, enriched).slice(0, effectiveLimit)
+      if (format === "evidence") {
+        const packet = await buildEvidenceResponse(enriched, query, tokenBudget, hybridRequest.graphSkipped, undefined, data.limit)
+        void recordAccessBatch(kv, packet.evidence.map(([source]) => typeof source === "string" ? source : source.obsId))
+        return packet
+      }
+      const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query, data.limit)
       void recordAccessBatch(
         kv,
         enriched.slice(0, response.results.length).map((result) => result.observation.id),
       )
 
+      if (hybridRequest.graphSkipped) response.graph_skipped = true
+
       logger.info('Search completed', {
-        query,
+        queryLength: query.length,
         results: response.results.length,
+        ...(hybridRequest.graphSkipped && { graphSkipped: true }),
         hasProjectFilter: !!projectFilter,
         hasCwdFilter: !!cwdFilter,
       })

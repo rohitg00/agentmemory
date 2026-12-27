@@ -7,8 +7,10 @@ import {
   loadFallbackConfig,
   embeddingOptInHint,
   loadClaudeBridgeConfig,
+  loadAgentScope,
   loadTeamConfig,
   loadSnapshotConfig,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isAutoCompressEnabled,
   isConsolidationEnabled,
@@ -23,13 +25,16 @@ import {
   isGraphCompactOnBootEnabled,
   getSessionSweepStaleHours,
   getFinalizeIdleMs,
+  getAutoForgetIntervalMs,
 } from "./config.js";
 import {
   createProvider,
   createFallbackProvider,
+  extractionProviderIdentity,
   createEmbeddingProvider,
   createImageEmbeddingProvider,
 } from "./providers/index.js";
+import { fingerprintId } from "./state/schema.js";
 import { StateKV } from "./state/kv.js";
 import { assertStateReady, waitForStateReady } from "./state/state-readiness.js";
 import { VectorIndex } from "./state/vector-index.js";
@@ -56,11 +61,13 @@ import {
   markKeywordRebuildPending,
   getSearchIndex,
   setVectorIndex,
+  turnVectorsOff,
   setEmbeddingProvider,
   setIndexPersistence,
   setHybridRanker,
   setPendingVectorBackfillCount,
   setVectorBackfillState,
+  vectorBacklogPauseReason,
 } from "./functions/search.js";
 import { registerContextFunction } from "./functions/context.js";
 import { registerSessionIndexMaintenanceFunction } from "./functions/session-index-maintenance.js";
@@ -78,6 +85,7 @@ import { registerSmartSearchFunction } from "./functions/smart-search.js";
 import { registerRecentSearchesSweepFunction } from "./functions/recent-searches-sweep.js";
 import { registerSessionSweepFunction } from "./functions/session-sweep.js";
 import { FINALIZE_TICK_MS, registerSessionFinalizeFunction } from "./functions/session-finalize.js";
+import { nameOlderSessions } from "./functions/session-title.js";
 import { registerProfileFunction } from "./functions/profile.js";
 import { registerAutoForgetFunction } from "./functions/auto-forget.js";
 import { registerExportImportFunction } from "./functions/export-import.js";
@@ -88,6 +96,7 @@ import { registerGraphIndexMigrationFunctions } from "./state/graph-index-migrat
 import { GRAPH_COMPACT_BOOT_DELAY_MS, runGraphCompactOnBoot, setGraphCompactBootDisabled } from "./functions/graph-compact-boot.js";
 import { registerGraphImportFunction } from "./functions/graph-import.js";
 import { registerConsolidationPipelineFunction } from "./functions/consolidation-pipeline.js";
+import { registerWorkspaceFunction } from "./functions/workspace.js";
 import { registerTeamFunction } from "./functions/team.js";
 import { registerGovernanceFunction } from "./functions/governance.js";
 import { registerSnapshotFunction } from "./functions/snapshot.js";
@@ -99,6 +108,7 @@ import { registerSignalsFunction } from "./functions/signals.js";
 import { registerCheckpointsFunction } from "./functions/checkpoints.js";
 import { registerFlowCompressFunction } from "./functions/flow-compress.js";
 import { registerMeshFunction } from "./functions/mesh.js";
+import { singleFlight } from "./functions/status.js";
 import { registerBranchAwareFunction } from "./functions/branch-aware.js";
 import { registerSentinelsFunction } from "./functions/sentinels.js";
 import { registerSketchesFunction } from "./functions/sketches.js";
@@ -106,7 +116,7 @@ import { registerCrystallizeFunction } from "./functions/crystallize.js";
 import { registerDiagnosticsFunction } from "./functions/diagnostics.js";
 import { registerFacetsFunction } from "./functions/facets.js";
 import { registerVerifyFunction } from "./functions/verify.js";
-import { registerCascadeFunction } from "./functions/cascade.js";
+import { registerCascadeFunction, replayDeferredCascades } from "./functions/cascade.js";
 import { registerLessonsFunctions } from "./functions/lessons.js";
 import { registerObsidianExportFunction } from "./functions/obsidian-export.js";
 import { registerReflectFunctions } from "./functions/reflect.js";
@@ -123,7 +133,7 @@ import { registerApiTriggers } from "./triggers/api.js";
 import { registerEventTriggers } from "./triggers/events.js";
 import { registerViewerStreamTriggers } from "./triggers/viewer-streams.js";
 import { registerViewerSse } from "./triggers/viewer-sse.js";
-import { registerMcpEndpoints } from "./mcp/server.js";
+import { registerMcpEndpoints, registerWorkspaceMcp } from "./mcp/server.js";
 import { getAllTools } from "./mcp/tools-registry.js";
 import { startViewerServer } from "./viewer/server.js";
 import { MetricsStore } from "./eval/metrics-store.js";
@@ -214,7 +224,7 @@ async function main() {
       ? createFallbackProvider(config.provider, fallbackConfig)
       : createProvider(config.provider);
 
-  const embeddingProvider = createEmbeddingProvider();
+  const embeddingProvider = await createEmbeddingProvider();
   const imageEmbeddingProvider = createImageEmbeddingProvider();
 
   bootLog(`Starting worker v${VERSION}...`);
@@ -296,7 +306,7 @@ async function main() {
 
   registerPrivacyFunction(sdk);
   registerObserveFunction(sdk, kv, dedupMap, config.maxObservationsPerSession);
-  const capture = registerCaptureFunctions(sdk, kv, { restPort: config.restPort });
+  const capture = registerCaptureFunctions(sdk, kv, { restPort: config.restPort, secret });
   registerImageQuotaCleanup(sdk, kv);
   registerVisionSearchFunctions(sdk, kv, imageEmbeddingProvider);
   if (isSlotsEnabled()) {
@@ -317,6 +327,13 @@ async function main() {
     })
     .catch((err) => {
       console.warn(`[agentmemory] Failed to rebuild session index at boot:`, err);
+    })
+    .then(() => nameOlderSessions(kv))
+    .then((named) => {
+      if (named > 0) bootLog(`Named ${named} older sessions from their prompts`);
+    })
+    .catch((err) => {
+      console.warn(`[agentmemory] Failed to name older sessions at boot:`, err);
     });
   registerSummarizeFunction(sdk, kv, provider, metricsStore);
   registerMigrateFunction(sdk, kv);
@@ -347,10 +364,16 @@ async function main() {
   const graphIndexMigration = registerGraphIndexMigrationFunctions(sdk, kv);
   registerGraphImportFunction(sdk, kv);
   bootLog(
-    `Knowledge graph: structural extraction on (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
+    `Knowledge graph: ${isGraphAutoExtractEnabled() ? "automatic extraction on" : "manual extraction only"} (LLM relations ${isGraphExtractionEnabled() ? "enabled" : "off"})`,
   );
 
-  registerConsolidationPipelineFunction(sdk, kv, provider);
+  const teamConfig = loadTeamConfig();
+  const extractionIdentity = fingerprintId("extract", JSON.stringify({
+    provider: extractionProviderIdentity(config.provider, fallbackConfig),
+    agent: loadAgentScope(),
+    team: teamConfig,
+  }));
+  registerConsolidationPipelineFunction(sdk, kv, provider, extractionIdentity);
   bootLog(`Consolidation pipeline: registered (CONSOLIDATION_ENABLED=${isConsolidationEnabled() ? "true" : "false"})`);
 
   if (isAutoCompressEnabled()) {
@@ -373,7 +396,7 @@ async function main() {
     );
   }
 
-  const teamConfig = loadTeamConfig();
+  registerWorkspaceFunction(sdk, kv);
   if (teamConfig) {
     registerTeamFunction(sdk, kv, teamConfig);
     bootLog(
@@ -470,10 +493,12 @@ async function main() {
   registerViewerStreamTriggers(sdk, kv, { secret, metricsStore, provider });
   registerViewerSse(sdk);
   registerMcpEndpoints(sdk, kv, secret);
+  registerWorkspaceMcp(sdk, secret);
 
   const healthMonitor = registerHealthMonitor(sdk, kv);
 
-  const indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
+  let vectorsOff = false;
+  let indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
   setIndexPersistence(indexPersistence);
 
   const loaded = await indexPersistence.load().catch((err) => {
@@ -489,8 +514,8 @@ async function main() {
     // restoring would silently corrupt search: cosineSimilarity returns
     // 0 on cross-dim pairs, so affected observations stop matching
     // anything and recall degrades without an error. Walk every stored
-    // vector instead of trusting the first; refuse to load if anything
-    // is off.
+    // vector instead of trusting the first, and leave the vectors on disk
+    // if anything is off.
     const activeDim = embeddingProvider?.dimensions ?? 0;
     const { mismatches, seenDimensions } =
       activeDim > 0
@@ -516,18 +541,30 @@ async function main() {
             `vectors. Live observations will rebuild the index over time.`,
         );
       } else {
-        throw new Error(
-          `[agentmemory] Refusing to start: persisted vector index has ` +
-            `${mismatches.length} of ${loaded.vector.size} vectors with the ` +
-            `wrong dimension. Active provider (${embeddingProvider?.name}) ` +
-            `declares ${activeDim}; dimensions seen on disk: ${distinct}. ` +
-            `First mismatched obsIds: ${sample}. Loading would silently corrupt ` +
-            `search (cross-dimension cosine returns 0). Choose one:\n` +
-            `  - Re-embed the existing index against the new provider, then start.\n` +
-            `  - Set AGENTMEMORY_DROP_STALE_INDEX=true to discard the persisted ` +
-            `vectors and rebuild from live observations.\n` +
-            `  - Switch the embedding provider back to the one that wrote the index.`,
+        const reason =
+          `${mismatches.length} of ${loaded.vector.size} saved vectors do not fit ` +
+          `the active embedding provider (${embeddingProvider?.name}, ${activeDim} ` +
+          `dimensions; saved: ${distinct}).`;
+        console.warn(
+          `[agentmemory] ${reason} Starting with keyword and graph search only. ` +
+            `The saved vectors stay on disk. First mismatched IDs: ${sample}. ` +
+            `To use vectors again, choose one and restart:\n` +
+            `  - Switch the embedding provider back to the one that wrote the index.\n` +
+            `  - Set AGENTMEMORY_DROP_STALE_INDEX=true and ` +
+            `AGENTMEMORY_VECTOR_BACKFILL=all to discard the saved vectors and ` +
+            `embed every record again.`,
         );
+        indexPersistence.stop();
+        await indexPersistence.flushPendingLog();
+        vectorIndex.setChangeListener(null);
+        // Clearing must not delete the vectors that captures stored on disk.
+        vectorIndex.captureVectors = undefined;
+        vectorIndex.clear();
+        turnVectorsOff(reason);
+        vectorBackfillSince = undefined;
+        vectorsOff = true;
+        indexPersistence = new IndexPersistence(kv, null);
+        setIndexPersistence(indexPersistence);
       }
     } else {
       vectorIndex.restoreFrom(loaded.vector);
@@ -537,7 +574,7 @@ async function main() {
     }
   }
 
-  if (vectorIndex && loaded && loaded.state !== "unavailable") {
+  if (vectorIndex && !vectorsOff && loaded && loaded.state !== "unavailable") {
     const replay = await indexPersistence.replayPendingLog(embeddingProvider?.dimensions ?? 0);
     if (replay.skipped > 0) vectorBackfillSince = null;
     if (indexPersistence.isRecoveryPaused()) vectorBackfillSince = undefined;
@@ -585,24 +622,30 @@ async function main() {
     const hasVector = (id: string) => Boolean(vectorIndex?.has(id));
     const countRemaining = () => bm25Index.countMissingDocuments(hasVector, vectorBackfillSince, activeIds);
     setPendingVectorBackfillCount(indexPersistence.isRecoveryPaused() || supersededReleaseFailed ? countRemaining() : pending);
+    const scanIncomplete = "The keyword index rebuild did not finish, so the list of documents that need vectors is incomplete.";
     if (supersededReleaseFailed || indexPersistence.isRecoveryPaused()) {
-      setVectorBackfillState("paused");
+      setVectorBackfillState("paused", supersededReleaseFailed
+        ? "A superseded vector revision could not be released."
+        : indexPersistence.recoveryPauseReason() ?? undefined);
     } else if (vectorBackfillSince !== undefined) {
-      setVectorBackfillState(!backlogScanComplete ? "paused" : keyword.fullBackfillPending > 0 && !optedIn ? "waiting-for-opt-in" : "idle");
+      if (!backlogScanComplete) setVectorBackfillState("paused", scanIncomplete);
+      else setVectorBackfillState(keyword.fullBackfillPending > 0 && !optedIn ? "waiting-for-opt-in" : "idle");
     }
     if (keyword.fullBackfillPending > 0) {
       bootLog(optedIn
-        ? `Vector backfill has ${keyword.fullBackfillPending} additional documents beyond this start's limit; restart to resume.`
+        ? `Vector backfill has ${keyword.fullBackfillPending} additional documents beyond this start's limit; run agentmemory stop, then start it again, to resume.`
         : `Vector backfill needs ${keyword.fullBackfillPending} embeddings (set AGENTMEMORY_VECTOR_BACKFILL=all to opt in). See /agentmemory/status.`);
     }
     if (!supersededReleaseFailed && vectorBackfillSince !== undefined && backlogScanComplete && pending === 0) {
       if (!(await indexPersistence.completeBackfill(() => countRemaining() === 0))) {
         setPendingVectorBackfillCount(countRemaining());
-        setVectorBackfillState("paused");
+        setVectorBackfillState("paused", indexPersistence.recoveryPauseReason() ?? "The finished backfill could not be saved to the vector checkpoint.");
       }
     }
     if (keyword.vectorJobs.length > 0 && (!backlogScanComplete || !(await indexPersistence.beginBackfill()))) {
-      setVectorBackfillState("paused");
+      setVectorBackfillState("paused", !backlogScanComplete
+        ? scanIncomplete
+        : indexPersistence.recoveryPauseReason() ?? "The backfill could not be marked as started.");
       activeIds.clear();
       for (const job of keyword.vectorJobs) job.revision?.release();
     } else if (keyword.vectorJobs.length > 0) {
@@ -616,12 +659,17 @@ async function main() {
           const complete = result.complete && backlogScanComplete && await indexPersistence.completeBackfill(() => countRemaining() === 0);
           const remaining = countRemaining();
           setPendingVectorBackfillCount(remaining);
-          setVectorBackfillState(complete ? "idle" : "paused");
           if (result.added > 0) bootLog(`Vector index backfilled: ${result.added} entries`);
-          if (!complete) bootWarn(`Vector recovery remains incomplete (${remaining} documents pending); it resumes on the next start.`);
+          if (complete) {
+            setVectorBackfillState("idle");
+            return;
+          }
+          const reason = indexPersistence.recoveryPauseReason() ?? vectorBacklogPauseReason({ ...result, remaining }, keyword.fullBackfillPending);
+          setVectorBackfillState("paused", reason);
+          bootWarn(`Vector recovery remains incomplete (${remaining} documents pending). ${reason}`);
         })
         .catch((err) => {
-          setVectorBackfillState("paused");
+          setVectorBackfillState("paused", `The backfill run failed: ${err instanceof Error ? err.message : String(err)}`);
           console.warn(`[agentmemory] Failed to backfill vectors:`, err);
         })
         .finally(() => {
@@ -630,7 +678,7 @@ async function main() {
         });
     }
   } catch (err) {
-    setVectorBackfillState("paused");
+    setVectorBackfillState("paused", `The keyword index rebuild failed: ${err instanceof Error ? err.message : String(err)}`);
     console.warn(`[agentmemory] Failed to rebuild the BM25 index:`, err);
   }
 
@@ -639,10 +687,10 @@ async function main() {
   // CLI surfaces a compact summary when it sees the worker reach
   // ready state.
   bootLog(
-    `Ready. ${embeddingProvider ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
+    `Ready. ${embeddingProvider && !vectorsOff ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 147 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 150 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,
@@ -678,6 +726,8 @@ async function main() {
 
   void graphIndexMigration.resumeOnBoot().catch(() => {
     bootWarn("Graph index migration could not resume. Run agentmemory graph-index status for recovery instructions.");
+  }).then(() => replayDeferredCascades(sdk, kv)).catch(() => {
+    bootWarn("Deferred graph cascades could not run. They are retried at the next start.");
   });
 
   if (isGraphCompactOnBootEnabled()) {
@@ -689,13 +739,17 @@ async function main() {
     setGraphCompactBootDisabled();
   }
 
-  const autoForgetIntervalMs = parseInt(process.env.AUTO_FORGET_INTERVAL_MS || "3600000", 10);
+  const autoForgetIntervalMs = getAutoForgetIntervalMs();
   const consolidationIntervalMs = getConsolidationIntervalMs();
 
   if (process.env.AUTO_FORGET_ENABLED !== "false") {
+    const runAutoForget = singleFlight(
+      () => sdk.trigger({ function_id: "mem::auto-forget", payload: { dryRun: false } }),
+      0,
+    );
     const autoForgetTimer = setInterval(async () => {
       try {
-        await sdk.trigger({ function_id: "mem::auto-forget", payload: { dryRun: false } });
+        await runAutoForget();
       } catch {}
     }, autoForgetIntervalMs);
     autoForgetTimer.unref();
@@ -729,12 +783,11 @@ async function main() {
   }
 
   if (process.env.INSIGHT_DECAY_ENABLED !== "false") {
-    const insightDecayTimer = setInterval(async () => {
-      try {
-        await sdk.trigger({ function_id: "mem::insight-decay-sweep", payload: {} });
-      } catch {}
-    }, 86400000);
-    insightDecayTimer.unref();
+    const sweepInsights = () =>
+      sdk.trigger({ function_id: "mem::insight-decay-sweep", payload: {}, action: TriggerAction.Void() }).catch(() => {});
+    // A daemon that restarts every day would never reach the interval.
+    setTimeout(sweepInsights, 600_000).unref();
+    setInterval(sweepInsights, 86400000).unref();
   }
 
   const recentSearchesSweepTimer = setInterval(async () => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import {
   captureOutputMax,
   shouldCaptureTool,
@@ -18,19 +19,9 @@ const EXIT_CAP_MS = 3500;
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
   if (isSdkChildContext(data)) return;
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
@@ -38,6 +29,10 @@ async function main() {
   if (!shouldCaptureTool(toolName)) return;
 
   const toolInput = data.tool_input ?? data.toolArgs;
+  const agent = {
+    ...(typeof data.agent_id === "string" && data.agent_id ? { agent_id: data.agent_id } : {}),
+    ...(typeof data.agent_type === "string" && data.agent_type ? { agent_type: data.agent_type } : {}),
+  };
 
   const { imageData, cleanOutput } = extractImageData(toolOutput(data));
   const cwd = hookCwd(data) || process.cwd();
@@ -52,6 +47,7 @@ async function main() {
       cwd,
       timestamp: new Date().toISOString(),
       data: {
+        ...agent,
         tool_name: toolName,
         tool_input: toolInput,
         tool_output: toolOutputText,
@@ -59,7 +55,7 @@ async function main() {
       },
     },
     data,
-    { tool_name: toolName, tool_input: toolInput, tool_output: toolOutputText, image_data: imageData },
+    { ...agent, tool_name: toolName, tool_input: toolInput, tool_output: toolOutputText, image_data: imageData },
   );
   void captureObservation(body, OBSERVE_TIMEOUT_MS);
   setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();

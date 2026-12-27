@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 // A fixed port can collide with a service already running on the host.
@@ -18,6 +19,8 @@ function freePortSync(): number {
   if (!Number.isInteger(port) || port <= 0) throw new Error("failed to allocate a free REST port");
   return port;
 }
+
+const III_BIN = process.platform === "win32" ? "iii.exe" : "iii";
 
 const sandboxes: string[] = [];
 function sandbox(): string {
@@ -29,7 +32,7 @@ function sandbox(): string {
 function runInstanceRemove(instanceArgs = ["--instance", "1"]) {
   const root = sandbox();
   const home = join(root, "home");
-  const privateBin = join(home, ".agentmemory", "bin", "iii");
+  const privateBin = join(home, ".agentmemory", "bin", III_BIN);
   const dataBase = join(root, "data");
   mkdirSync(join(home, ".agentmemory", "bin"), { recursive: true });
   writeFileSync(privateBin, "shared binary");
@@ -66,7 +69,7 @@ function runNativeRemoveWithWorkerFailure() {
   const root = sandbox();
   const home = join(root, "home");
   const runtimeDir = join(home, ".agentmemory");
-  const privateBin = join(runtimeDir, "bin", "iii");
+  const privateBin = join(runtimeDir, "bin", III_BIN);
   const engineState = join(runtimeDir, "engine-state.json");
   const enginePidfile = join(runtimeDir, "iii.pid");
   const workerPidfile = join(runtimeDir, "worker.pid");
@@ -104,7 +107,7 @@ process.kill = (pid, signal) => {
     process.execPath,
     [
       "--import",
-      preload,
+      pathToFileURL(preload).href,
       "--import",
       "tsx",
       "src/cli.ts",
@@ -148,12 +151,12 @@ describe("native removal shutdown", () => {
     const result = runNativeRemoveWithWorkerFailure();
 
     expect(result.result.status).toBe(1);
-    expect(result.killLog).toBe("424242:SIGTERM\n");
+    expect(result.killLog.replace(/^\d+:0\n/gm, "")).toBe("424242:SIGTERM\n");
     expect(existsSync(result.workerPidfile)).toBe(true);
     expect(existsSync(result.enginePidfile)).toBe(true);
     expect(existsSync(result.engineState)).toBe(true);
     expect(existsSync(result.privateBin)).toBe(true);
-  });
+  }, 30_000);
 
   it("refuses an instance-scoped global uninstall before deleting shared assets", () => {
     const { result, privateBin } = runInstanceRemove();

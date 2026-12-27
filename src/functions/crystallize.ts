@@ -1,5 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
+import { supersededAt } from "../state/memory-utils.js";
 import { KV, generateId } from "../state/schema.js";
 import type { Action, ActionEdge, Crystal, MemoryProvider } from "../types.js";
 import { scrubRecord } from "./privacy.js";
@@ -91,9 +93,16 @@ export function registerCrystallizeFunction(
           ),
         );
 
-        for (const action of actions) {
-          const updated = { ...action, crystallizedInto: crystal.id };
-          await kv.set(KV.actions, action.id, updated);
+        for (const id of idSet) {
+          await withKeyedLock(`mem:action:${id}`, async () => {
+            const latest = await kv.get<Action>(KV.actions, id);
+            if (!latest) return;
+            await kv.set(KV.actions, id, {
+              ...latest,
+              crystallizedInto: crystal.id,
+              updatedAt: supersededAt(latest.updatedAt, new Date().toISOString()),
+            });
+          });
         }
 
         return { success: true, crystal };
@@ -110,10 +119,17 @@ export function registerCrystallizeFunction(
     async (data: {
       project?: string;
       sessionId?: string;
+      crystalId?: string;
       limit?: number;
     }) => {
       const limit = data.limit ?? 20;
-      let crystals = await kv.list<Crystal>(KV.crystals);
+      let crystals: Crystal[];
+      if (data.crystalId !== undefined) {
+        const crystal = await kv.get<Crystal>(KV.crystals, data.crystalId);
+        crystals = crystal ? [crystal] : [];
+      } else {
+        crystals = await kv.list<Crystal>(KV.crystals);
+      }
 
       if (data.project) {
         crystals = crystals.filter((c) => c.project === data.project);
@@ -259,6 +275,12 @@ function buildChainText(actions: Action[], edges: ActionEdge[]): string {
   return lines.join("\n");
 }
 
+function stringItems(value: unknown): string[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : [];
+}
+
 function parseDigest(response: string): CrystalDigest {
   try {
     const jsonMatch = response.match(/\{[\s\S]*\}/);
@@ -274,15 +296,9 @@ function parseDigest(response: string): CrystalDigest {
     return {
       narrative:
         typeof parsed.narrative === "string" ? parsed.narrative : response,
-      keyOutcomes: Array.isArray(parsed.keyOutcomes)
-        ? (parsed.keyOutcomes as string[])
-        : [],
-      filesAffected: Array.isArray(parsed.filesAffected)
-        ? (parsed.filesAffected as string[])
-        : [],
-      lessons: Array.isArray(parsed.lessons)
-        ? (parsed.lessons as string[])
-        : [],
+      keyOutcomes: stringItems(parsed.keyOutcomes),
+      filesAffected: stringItems(parsed.filesAffected),
+      lessons: stringItems(parsed.lessons),
     };
   } catch {
     return {

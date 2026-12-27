@@ -30,6 +30,7 @@ vi.mock("../src/functions/audit.js", () => ({
 }));
 
 import { registerSummarizeFunction } from "../src/functions/summarize.js";
+import { llmCallerDeadline } from "../src/providers/_fetch.js";
 import { REDUCE_SYSTEM, SUMMARY_SYSTEM } from "../src/prompts/summary.js";
 import type { CompressedObservation, MemoryProvider, Session, SessionSummary } from "../src/types.js";
 
@@ -140,6 +141,21 @@ describe("mem::summarize watermark", () => {
     expect(result).not.toHaveProperty("unchanged", true);
     expect(t.provider.calls[1].user).toContain("obs 99");
     expect((await t.stored()).observationCount).toBe(6);
+  });
+
+  it("hands the summary deadline to the provider so retries can stop in time", async () => {
+    const t = await setup("ses_deadline");
+    await t.addObs(1, 3, (i) => i);
+    const seen: Array<number | undefined> = [];
+    const summarize = t.provider.summarize;
+    t.provider.summarize = async (system, user) => {
+      seen.push(llmCallerDeadline());
+      return summarize(system, user);
+    };
+    const before = Date.now();
+    await t.handler({ sessionId: "ses_deadline" });
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((d) => typeof d === "number" && d > before)).toBe(true);
   });
 
   it("records how far the stored summary reaches", async () => {

@@ -1,8 +1,24 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { execSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.mjs";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
 function redactPrivateBlocks(input) {
@@ -27,6 +43,7 @@ function redactPrivateBlocks(input) {
 	if (depth > 0) return `${out}[REDACTED]`;
 	return out + input.slice(cursor);
 }
+const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
 const SECRET_PATTERN_SOURCES = [
 	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
 	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
@@ -44,13 +61,18 @@ const SECRET_PATTERN_SOURCES = [
 	/dop_v1_[A-Za-z0-9]{64}/g
 ];
 const PRIVATE_KEY_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
+const URL_CREDENTIALS_RE = /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
 function stripPrivateData(input) {
 	return stripSecrets(redactPrivateBlocks(input));
 }
 function stripSecrets(input) {
+	return redactSecrets(input, false);
+}
+function redactSecrets(input, importing) {
 	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "$1[REDACTED_SECRET]@");
+	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1[REDACTED_SECRET]\"");
+	if (importing) result = result.replace(/\b(?:[\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, "[REDACTED_SECRET]");
 	for (const source of SECRET_PATTERN_SOURCES) {
 		const pattern = new RegExp(source.source, source.flags);
 		result = result.replace(pattern, "[REDACTED_SECRET]");
@@ -174,13 +196,21 @@ function truncateJson(value, max) {
 }
 //#endregion
 //#region src/hooks/_project.ts
-function resolveProject(cwd) {
+function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
 	if (explicit && explicit.trim()) return explicit.trim();
 	const dir = cwd && cwd.trim() ? cwd : process.cwd();
+	const startDir = sessionStartDir();
+	return repositoryName(dir, gitEnv) ?? (startDir && repositoryName(startDir, gitEnv)) ?? basename(startDir ?? dir);
+}
+function sessionStartDir() {
+	return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
+}
+function repositoryName(dir, env) {
 	try {
 		const [top, gitDir, commonDir] = execSync("git rev-parse --show-toplevel --git-dir --git-common-dir", {
 			cwd: dir,
+			env,
 			stdio: [
 				"ignore",
 				"pipe",
@@ -190,7 +220,6 @@ function resolveProject(cwd) {
 		}).toString().trim().split(/\r?\n/);
 		if (top) return basename(repositoryRoot(dir, top, gitDir, commonDir));
 	} catch {}
-	return basename(dir);
 }
 function repositoryRoot(dir, top, gitDir, commonDir) {
 	if (!gitDir || !commonDir) return top;
@@ -206,8 +235,7 @@ function hookCwd(data) {
 	if (Array.isArray(roots)) {
 		for (const root of roots) if (typeof root === "string" && root.trim()) return root;
 	}
-	const projectDir = process.env["DEVIN_PROJECT_DIR"] || process.env["CLAUDE_PROJECT_DIR"];
-	if (projectDir && projectDir.trim()) return projectDir;
+	return sessionStartDir();
 }
 //#endregion
 //#region src/hooks/post-tool-failure.ts
@@ -220,15 +248,9 @@ const OBSERVE_TIMEOUT_MS = 3e3;
 const EXIT_CAP_MS = 3500;
 async function main() {
 	if (isDrainChild()) return runDrainChild();
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data } = payload;
 	if (isSdkChildContext(data)) return;
 	if (data.is_interrupt || data.isInterrupt) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
@@ -244,6 +266,8 @@ async function main() {
 		cwd,
 		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 		data: {
+			...typeof data.agent_id === "string" && data.agent_id ? { agent_id: data.agent_id } : {},
+			...typeof data.agent_type === "string" && data.agent_type ? { agent_type: data.agent_type } : {},
 			tool_name: toolName,
 			tool_input: typeof toolInput === "string" ? truncateText(toolInput, 4e3) : truncateJson(toolInput ?? "", 4e3),
 			error: typeof error === "string" ? truncateText(error, 4e3) : truncateJson(error ?? "", 4e3)

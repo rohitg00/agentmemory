@@ -5,23 +5,59 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import type { Action, Routine, RoutineStep, RoutineRun } from "../types.js";
 import { recordAudit } from "./audit.js";
 
+export interface CreateRoutineInput {
+  name: string;
+  description?: string;
+  steps: Array<Pick<RoutineStep, "title"> & Partial<RoutineStep>>;
+  tags?: string[];
+  frozen?: boolean;
+  sourceProceduralIds?: string[];
+}
+
 export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
-  sdk.registerFunction("mem::routine-create", 
-    async (data: {
-      name: string;
-      description?: string;
-      steps: RoutineStep[];
-      tags?: string[];
-      frozen?: boolean;
-      sourceProceduralIds?: string[];
-    }) => {
-      if (!data.name || !Array.isArray(data.steps) || data.steps.length === 0) {
+  sdk.registerFunction("mem::routine-create",
+    async (data: CreateRoutineInput) => {
+      if (
+        typeof data.name !== "string" || !data.name.trim() ||
+        !Array.isArray(data.steps) || data.steps.length === 0
+      ) {
         return { success: false, error: "name and steps are required" };
+      }
+      if (data.description !== undefined && typeof data.description !== "string") {
+        return { success: false, error: "description must be a string" };
+      }
+      if (data.frozen !== undefined && typeof data.frozen !== "boolean") {
+        return { success: false, error: "frozen must be a boolean" };
+      }
+      for (const key of ["tags", "sourceProceduralIds"] as const) {
+        const values = data[key];
+        if (values !== undefined && (!Array.isArray(values) || values.some((v) => typeof v !== "string"))) {
+          return { success: false, error: `${key} must be an array of strings` };
+        }
       }
 
       for (let i = 0; i < data.steps.length; i++) {
-        if (!data.steps[i].title?.trim()) {
+        const step = data.steps[i];
+        if (typeof step?.title !== "string" || !step.title.trim()) {
           return { success: false, error: `step ${i} must have a title` };
+        }
+        if (step.order !== undefined && !Number.isInteger(step.order)) {
+          return { success: false, error: `step ${i} order must be an integer` };
+        }
+        if (step.description !== undefined && typeof step.description !== "string") {
+          return { success: false, error: `step ${i} description must be a string` };
+        }
+        if (
+          step.actionTemplate !== undefined &&
+          (!step.actionTemplate || typeof step.actionTemplate !== "object" || Array.isArray(step.actionTemplate))
+        ) {
+          return { success: false, error: `step ${i} actionTemplate must be an object` };
+        }
+        if (
+          step.dependsOn !== undefined &&
+          (!Array.isArray(step.dependsOn) || !step.dependsOn.every(Number.isInteger))
+        ) {
+          return { success: false, error: `step ${i} dependsOn must be an array of integers` };
         }
       }
 

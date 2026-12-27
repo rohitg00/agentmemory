@@ -21,7 +21,9 @@ function prefixWithinBytes(text: string, budget: number): string {
   let high = text.length;
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
-    if (bytes(text.slice(0, mid)) <= budget) low = mid;
+    // JSON escapes a lone high surrogate in six bytes, more than the whole pair needs.
+    const end = text.codePointAt(mid - 1)! > 0xffff ? mid + 1 : mid;
+    if (bytes(text.slice(0, end)) <= budget) low = end;
     else high = mid - 1;
   }
   if (low > 0 && /[\uD800-\uDBFF]/.test(text[low - 1])) low--;
@@ -41,7 +43,11 @@ export function createObservationSource(
     assistantResponse: raw.assistantResponse,
   };
   if (Object.values(fields).every((value) => value === undefined)) fields.payload = raw.raw;
-  const retained = sanitize(fields) as Record<string, unknown>;
+  const retained = sanitize({
+    ...(typeof raw.executionAgentId === "string" && raw.executionAgentId ? { executionAgentId: raw.executionAgentId } : {}),
+    ...(typeof raw.executionAgentType === "string" && raw.executionAgentType ? { executionAgentType: raw.executionAgentType } : {}),
+    ...fields,
+  }) as Record<string, unknown>;
   const hookType = prefixWithinBytes(stripPrivateData(raw.hookType), 128) as HookType;
   const dropped = raw.assistantResponseBytes === undefined
     ? 0
@@ -58,6 +64,8 @@ export function createObservationSource(
       Object.assign(bounded, { [key]: value });
       continue;
     }
+    // A prefix would falsely attribute the event to a different identity.
+    if (key === "executionAgentId" || key === "executionAgentType") continue;
     const budget = maxBytes - bytes({ ...bounded, [key]: "" }) + 2;
     if (budget >= 2) {
       const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -68,6 +76,17 @@ export function createObservationSource(
   return bounded;
 }
 
+const PREFIX_SLACK_BYTES = 12;
+
+export function sourcePromptCut(source: ObservationSource): boolean {
+  if (source.truncated !== true || typeof source.userPrompt !== "string") return false;
+  const { hookType, executionAgentId, executionAgentType, userPrompt, ...rest } = source;
+  const missing = source.originalBytes - bytes({ hookType, executionAgentId, executionAgentType, userPrompt });
+  if (missing <= 0) return false;
+  const promptField = bytes(source) - bytes({ hookType, executionAgentId, executionAgentType, ...rest });
+  return missing <= promptField || bytes(source) > OBSERVATION_SOURCE_MAX_BYTES - PREFIX_SLACK_BYTES;
+}
+
 export function normalizeObservationSource(value: unknown, maxBytes = OBSERVATION_SOURCE_MAX_BYTES): ObservationSource | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const source = value as Record<string, unknown>;
@@ -75,6 +94,8 @@ export function normalizeObservationSource(value: unknown, maxBytes = OBSERVATIO
   return createObservationSource({
     id: "", sessionId: "", timestamp: "",
     hookType: source.hookType as HookType,
+    executionAgentId: typeof source.executionAgentId === "string" ? source.executionAgentId : undefined,
+    executionAgentType: typeof source.executionAgentType === "string" ? source.executionAgentType : undefined,
     toolName: typeof source.toolName === "string" ? source.toolName : undefined,
     toolInput: source.toolInput,
     toolOutput: source.toolOutput,
@@ -101,6 +122,8 @@ export function rawFromObservationSource(observation: CompressedObservation): Ra
     sessionId: observation.sessionId,
     timestamp: observation.timestamp,
     hookType: source.hookType,
+    executionAgentId: source.executionAgentId,
+    executionAgentType: source.executionAgentType,
     toolName: source.toolName,
     toolInput: source.toolInput,
     toolOutput: source.toolOutput,

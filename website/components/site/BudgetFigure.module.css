@@ -1,0 +1,36 @@
+.figure {
+  margin: 0;
+  color: var(--ink);
+  font-size: .8125rem;
+  container-type: inline-size;
+}
+.figure figcaption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: var(--t-20);
+  font-weight: 550;
+  letter-spacing: var(--track-head);
+  border-bottom: 1px solid var(--line-2);
+  padding-bottom: 8px;
+}
+.figure figcaption span, .figure td {
+  color: var(--muted);
+  font: var(--t-12)/1.4 var(--font-mono), monospace;
+  letter-spacing: normal;
+}
+.figure table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.figure th, .figure td { padding: 8px 0; text-align: left; }
+.figure th { font-weight: 500; line-height: 1.35; }
+.figure thead th { color: var(--muted); font-size: var(--t-12); }
+.figure tr > :first-child { width: 30%; }
+.figure tr > :last-child { padding-left: 4%; width: 37%; }
+.figure svg { width: 100%; margin-bottom: 6px; }
+.figure tbody tr:first-child svg { color: var(--accent-strong); }
+.figure tbody tr:first-child td { color: var(--accent-ink); }
+@container (max-width: 380px) {
+  .figure table { font-size: .75rem; }
+  .figure tr > :first-child { width: 33%; padding-right: 4px; overflow-wrap: anywhere; }
+  .figure tr > :last-child { padding-left: 3%; width: 35%; }
+  .figure figcaption span { font-size: .6875rem; }
+}

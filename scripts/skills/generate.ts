@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getAllTools, ESSENTIAL_TOOLS } from "../../src/mcp/tools-registry.js";
+import { getAllTools, ESSENTIAL_TOOLS, V010_SLOTS_TOOLS } from "../../src/mcp/tools-registry.js";
 import { ADAPTERS } from "../../src/cli/connect/index.js";
 import { collectRestEndpointsInDirectory } from "./rest-endpoints.js";
 
@@ -65,21 +65,41 @@ function mdEscape(s: string): string {
   return clean(s.replace(/\|/g, "\\|").replace(/\n/g, " ")).trim();
 }
 
+function parameters(t: ReturnType<typeof getAllTools>[number]): string {
+  const required = new Set(t.inputSchema.required ?? []);
+  return mdEscape(Object.entries(t.inputSchema.properties ?? {})
+    .map(([name, field]) => `\`${name}\`${required.has(name) ? "*" : ""}: ${field.type ?? field.anyOf?.map(option => option.type).join(" or ")}`)
+    .join(", ") || "none");
+}
+
+function workspaceTools(): string {
+  const tools = getAllTools("workspace");
+  return [
+    "# Workspace MCP tools",
+    "",
+    `The workspace connection has ${tools.length} tools. Authenticate at \`/agentmemory/workspace/mcp\` with a workspace token. The server checks grants on every call. Use \`tools/list\` for full schemas, including nested fields.`,
+    "",
+    "Use the same project and team throughout a task. Omit team for private access. An asterisk marks a required parameter.",
+    "",
+    "| Tool | Parameters | Purpose |",
+    "| --- | --- | --- |",
+    ...tools.map(t => `| \`${t.name}\` | ${parameters(t)} | ${mdEscape(t.description)} |`),
+  ].join("\n");
+}
+
 function tools(): string {
   const all = getAllTools();
   const lines = [
-    `agentmemory exposes ${all.length} MCP tools. ${ESSENTIAL_TOOLS.size} are in the lean core set (\`--tools core\` or \`AGENTMEMORY_TOOLS=core\`); the rest load with \`--tools all\` (default).`,
+    `The personal registry contains ${all.length} MCP tools. The default daemon advertises ${all.length - V010_SLOTS_TOOLS.length}. Enable \`AGENTMEMORY_SLOTS=true\` with \`--tools all\` to include the ${V010_SLOTS_TOOLS.length} slot tools. Use \`--tools core\` for ${ESSENTIAL_TOOLS.size} essentials. Check \`tools/list\` on the active connection.`,
+    "",
+    "Workspace tools use a separate connection and principal token. See the agentmemory-workspaces skill.",
     "",
     "| Tool | Core | Parameters | Purpose |",
     "| --- | --- | --- | --- |",
   ];
   for (const t of all.sort((a, b) => a.name.localeCompare(b.name))) {
-    const required = new Set(t.inputSchema.required ?? []);
-    const params = Object.entries(t.inputSchema.properties ?? {})
-      .map(([n, s]) => `\`${n}\`${required.has(n) ? "*" : ""}: ${s.type}`)
-      .join(", ") || "none";
     const core = ESSENTIAL_TOOLS.has(t.name) ? "yes" : "";
-    lines.push(`| \`${t.name}\` | ${core} | ${mdEscape(params)} | ${mdEscape(t.description)} |`);
+    lines.push(`| \`${t.name}\` | ${core} | ${parameters(t)} | ${mdEscape(t.description)} |`);
   }
   lines.push("", "`*` marks required parameters.");
   return lines.join("\n");
@@ -88,9 +108,23 @@ function tools(): string {
 function rest(): string {
   const rows = collectRestEndpointsInDirectory(join(SRC, "triggers"));
   const lines = [
-    `The REST API is the primary surface. All paths are under \`http://localhost:3111\` (override with \`--port\`). Send \`Authorization: Bearer <secret>\`: the value of \`AGENTMEMORY_SECRET\`, or the one generated into \`~/.agentmemory/secret\` on first start when it is unset. Writes must use \`Content-Type: application/json\`.`,
+    `REST paths use \`http://localhost:3111\` by default (override with \`--port\`). Send \`Content-Type: application/json\` with JSON writes. Use the server bearer secret for personal routes. The server reads \`AGENTMEMORY_SECRET\` or generates a secret in \`~/.agentmemory/secret\`. The workspace route requires a separate bearer token for each principal. Liveness is public.`,
     "",
     `${rows.length} registered endpoints:`,
+    "",
+    "| Method | Path |",
+    "| --- | --- |",
+    ...rows.map((e) => `| ${e.method} | \`${e.path}\` |`),
+  ];
+  return lines.join("\n");
+}
+
+function mcpHttp(): string {
+  const rows = collectRestEndpointsInDirectory(join(SRC, "mcp"));
+  const lines = [
+    `Use Streamable HTTP at \`POST /agentmemory/mcp\` with the server bearer secret for personal tools, or \`POST /agentmemory/workspace/mcp\` with a separate workspace bearer token for scoped tools. Both endpoints are stateless and return \`405\` for \`GET\` and \`DELETE\`. The remaining routes wrap personal tools, resources and prompts.`,
+    "",
+    `${rows.length} registered routes:`,
     "",
     "| Method | Path |",
     "| --- | --- |",
@@ -112,9 +146,54 @@ function env(): string {
   }
   const sorted = [...vars].sort();
   const lines = [
-    `Configuration is read from the environment and from \`~/.agentmemory/.env\` (no \`export\` prefix). ${sorted.length} recognized variables:`,
+    `The source mentions ${sorted.length} prefixed names, including internal flags. The daemon reads its environment and \`~/.agentmemory/.env\`. Client settings such as \`AGENTMEMORY_WORKSPACE_TOKEN\` belong in the MCP client process.`,
     "",
     ...sorted.map((v) => `- \`${v}\``),
+  ];
+  return lines.join("\n");
+}
+
+const DAEMON_CONFIG_FILES = ["config.ts", "index.ts", "auth.ts"].map((name) => join(SRC, name));
+
+function plainEnv(): string {
+  const vars = new Set<string>();
+  const add = (text: string, re: RegExp): void => {
+    for (const m of text.matchAll(re)) {
+      if (!m[1]!.startsWith("AGENTMEMORY_")) vars.add(m[1]!);
+    }
+  };
+  for (const f of walk(SRC)) {
+    const text = readFileSync(f, "utf8");
+    add(text, /getEnvVar\(\s*"([A-Z][A-Z0-9_]+)"/g);
+    if (DAEMON_CONFIG_FILES.includes(f)) add(text, /\benv(?:\.|\[")([A-Z][A-Z0-9_]+)/g);
+  }
+  const sorted = [...vars].sort();
+  const lines = [
+    `The source also references ${sorted.length} names without the \`AGENTMEMORY_\` prefix, including provider keys, model names, search weights and feature switches.`,
+    "",
+    ...sorted.map((v) => `- \`${v}\``),
+  ];
+  return lines.join("\n");
+}
+
+function cli(): string {
+  const source = readFileSync(join(SRC, "cli.ts"), "utf8");
+  const start = source.indexOf("\nCommands:\n");
+  const end = source.indexOf("\nEnvironment:\n", start);
+  if (start === -1 || end === -1) throw new Error("cli.ts help text: Commands or Environment heading not found");
+  const all = getAllTools();
+  const help = source
+    .slice(start + 1, end)
+    .replace("(${wrapList(knownAgents(), 21)}).", "(agent names are in the agentmemory-agents reference).")
+    .replace("${ALL_TOOLS_COUNT}", String(all.length))
+    .replace("${CORE_TOOLS_COUNT}", String(all.filter((t) => ESSENTIAL_TOOLS.has(t.name)).length));
+  if (help.includes("${")) throw new Error("cli.ts help text has an interpolation that scripts/skills/generate.ts does not resolve");
+  const lines = [
+    "`agentmemory [command] [options]`. With no command it starts the memory server. This is the text of `agentmemory --help`:",
+    "",
+    "```text",
+    clean(help).trimEnd(),
+    "```",
   ];
   return lines.join("\n");
 }
@@ -145,9 +224,13 @@ function hooks(): string {
   return lines.join("\n");
 }
 
+applyBlock(join(SKILLS, "agentmemory-workspaces", "REFERENCE.md"), "workspace-tools", workspaceTools());
 applyBlock(join(SKILLS, "agentmemory-mcp-tools", "REFERENCE.md"), "tools", tools());
 applyBlock(join(SKILLS, "agentmemory-rest-api", "REFERENCE.md"), "rest", rest());
+applyBlock(join(SKILLS, "agentmemory-rest-api", "REFERENCE.md"), "mcp-http", mcpHttp());
 applyBlock(join(SKILLS, "agentmemory-config", "REFERENCE.md"), "env", env());
+applyBlock(join(SKILLS, "agentmemory-config", "REFERENCE.md"), "plain-env", plainEnv());
+applyBlock(join(SKILLS, "agentmemory-config", "REFERENCE.md"), "cli", cli());
 applyBlock(join(SKILLS, "agentmemory-agents", "REFERENCE.md"), "agents", agents());
 applyBlock(join(SKILLS, "agentmemory-hooks", "REFERENCE.md"), "hooks", hooks());
 

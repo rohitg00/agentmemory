@@ -10,6 +10,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
+  readJsonForUpdate,
   readJsonSafe,
   writeJsonAtomic,
 } from "./util.js";
@@ -103,7 +104,7 @@ export const adapter: ConnectAdapter = {
 
     // Branch 2: legacy json present — modify in place.
     if (jsonExists) {
-      const existing = readJsonSafe<ContinueJsonConfig>(JSON_PATH);
+      const existing = readJsonForUpdate<ContinueJsonConfig>(JSON_PATH);
       const next: ContinueJsonConfig = existing ? { ...existing } : {};
       const servers = Array.isArray(next.mcpServers)
         ? [...next.mcpServers]

@@ -2,6 +2,7 @@ import type { IIIClient } from "iii-sdk";
 import type { MemoryProvider, QueryExpansion } from "../types.js";
 import { logger } from "../logger.js";
 import { segmentCjk } from "../state/cjk-segmenter.js";
+import { lastAnswerText } from "../prompts/xml.js";
 
 const QUERY_EXPANSION_SYSTEM = `You are a query expansion engine for a memory retrieval system. Given a user query, generate diverse reformulations to maximize recall.
 
@@ -29,7 +30,8 @@ Rules:
 - Each reformulation should capture a distinct facet of intent
 - Keep reformulations concise (under 100 chars each)`;
 
-function parseExpansionXml(xml: string): QueryExpansion | null {
+function parseExpansionXml(response: string): QueryExpansion | null {
+  const xml = lastAnswerText(response, "expansion");
   const reformulations: string[] = [];
   const queryRegex =
     /<reformulations>[\s\S]*?<\/reformulations>/;
@@ -107,15 +109,14 @@ export function registerQueryExpansionFunction(
         parsed.reformulations = parsed.reformulations.slice(0, maxR);
 
         logger.info("Query expanded", {
-          original: query,
+          queryLength: query.length,
           reformulations: parsed.reformulations.length,
           entities: parsed.entityExtractions.length,
         });
 
         return { success: true, expansion: parsed };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error("Query expansion failed", { error: msg });
+      } catch {
+        logger.error("Query expansion failed", { queryLength: query.length });
         return {
           success: true,
           expansion: {

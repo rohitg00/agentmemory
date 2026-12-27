@@ -91,6 +91,15 @@ describe("stripPrivateData", () => {
     ).toBe("Authorization: [REDACTED_SECRET]");
   });
 
+  it("redacts URL credentials across short, compound and long schemes without rescanning hyphenated text", () => {
+    const long = "segment-".repeat(15_000);
+    const input = `${long} X://guest:pass@host git+ssh.v2-test://user:a:b@host/path ${long}db://:pass@host`;
+    const expected = `${long} X://[REDACTED_SECRET]@host git+ssh.v2-test://[REDACTED_SECRET]@host/path ${long}db://[REDACTED_SECRET]@host`;
+    const start = performance.now();
+    expect(stripPrivateData(input)).toBe(expected);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
+
   it("handles multiple secrets in one string", () => {
     const input =
       "sk-abcdefghijklmnopqrstuv and ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij";

@@ -85,7 +85,7 @@ export const adapter: ConnectAdapter = {
           const runtime = nativeMcpEntry(root);
           const env = { ...(runtime.env as Record<string, string>), ...(record(migrated.env) ? migrated.env : {}) } as Record<string, unknown>;
           for (const [key, value] of Object.entries(env)) {
-            if ((key === "AGENTMEMORY_URL" && value === "${AGENTMEMORY_URL:-http://localhost:3111}") ||
+            if ((key === "AGENTMEMORY_URL" && (value === "${AGENTMEMORY_URL:-http://localhost:3111}" || value === "${AGENTMEMORY_URL:-}")) ||
                 (key === "AGENTMEMORY_SECRET" && value === "${AGENTMEMORY_SECRET:-}")) delete env[key];
             if (key === "AGENTMEMORY_TOOLS" && value === "${AGENTMEMORY_TOOLS:-all}") env[key] = "all";
           }

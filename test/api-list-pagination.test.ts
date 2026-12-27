@@ -13,7 +13,7 @@ function mockKV(seed: Record<string, Record<string, unknown>>) {
   for (const [scope, rows] of Object.entries(seed)) store.set(scope, new Map(Object.entries(rows)));
   return {
     get: vi.fn(async (scope: string, key: string) => store.get(scope)?.get(key) ?? null),
-    set: vi.fn(async (scope: string, key: string, value: unknown) => value),
+    set: vi.fn(async (_scope: string, _key: string, value: unknown) => value),
     delete: vi.fn(async () => {}),
     list: vi.fn(async (scope: string) => Array.from(store.get(scope)?.values() ?? [])),
   };
@@ -41,7 +41,7 @@ function setup(seed: Record<string, Record<string, unknown>>) {
   const handlers = new Map<string, Handler>();
   const sdk = {
     registerFunction: (id: string, fn: Handler) => handlers.set(id, fn),
-    registerTrigger: () => {},
+    registerTrigger: vi.fn(),
     trigger: vi.fn(async () => ({})),
     on: () => {},
   };
@@ -58,6 +58,19 @@ describe("paginated and filtered list endpoints", () => {
   beforeEach(() => {
     setVectorIndex(null);
     setEmbeddingProvider(null);
+  });
+
+  it("retrieves the listed memory by id and distinguishes a malformed lookup from an absent record", async () => {
+    const item = memory("mem_1", "2026-09-01T00:00:00Z");
+    const { handlers, sdk } = setup({ [KV.memories]: { [item.id]: item } });
+    expect(sdk.registerTrigger).toHaveBeenCalledWith(expect.objectContaining({
+      type: "http", function_id: "api::memory-by-id",
+      config: expect.objectContaining({ api_path: "/agentmemory/memories/:id", http_method: "GET" }),
+    }));
+    const get = (id?: string) => handlers.get("api::memory-by-id")!({ headers: {}, path_params: { id } });
+    expect(await get(item.id)).toMatchObject({ status_code: 200, body: { memory: item } });
+    expect((await get("absent")).status_code).toBe(404);
+    expect((await get()).status_code).toBe(400);
   });
 
   it("walks memories with a cursor, newest first, applying project and type filters", async () => {
@@ -88,6 +101,26 @@ describe("paginated and filtered list endpoints", () => {
     const everything = await call(handlers, "api::memories", {});
     expect((everything.body.memories as Memory[]).length).toBe(7);
     expect(everything.body.nextCursor).toBeNull();
+  });
+
+  it.each([
+    ["Ｃａｆｅ", "CAFE"],
+    ["deploy", "Ｄｅｐｌｏｙ"],
+    ["Café", "Cafe\u0301"],
+    ["ｶﾀｶﾅ", "カタカナ"],
+  ])("finds %s when the viewer searches for %s without changing the stored text", async (title, q) => {
+    const item = memory("mem_unicode", "2026-09-01T00:00:00Z", { title, content: "checklist", project: "web" });
+    const index = getSearchIndex();
+    index.add(memoryToObservation(item), "memory");
+    try {
+      const { handlers } = setup({ [KV.memories]: { [item.id]: item } });
+      const res = await call(handlers, "api::memories", { q, project: "web" });
+      expect(res.body.memories).toMatchObject([{ id: item.id, title }]);
+      const outside = await call(handlers, "api::memories", { q, project: "ｗｅｂ" });
+      expect(outside.body.memories).toEqual([]);
+    } finally {
+      index.remove(item.id);
+    }
   });
 
   it("ranks memories with the search index when q is set, keeping filters", async () => {
@@ -196,6 +229,74 @@ describe("paginated and filtered list endpoints", () => {
     expect((active.body.sessions as Array<{ id: string }>).map((s) => s.id)).toEqual(["s0"]);
     const search = await call(handlers, "api::sessions", { q: "login" });
     expect((search.body.sessions as Array<{ id: string }>).map((s) => s.id)).toEqual(["s2"]);
+  });
+
+  it("gives every session a title and finds it by that title", async () => {
+    const row = (id: string, over: Record<string, unknown>) => ({ id, startedAt: `2026-09-0${id}T00:00:00Z`, ...over });
+    const { handlers } = setup({
+      [KV.sessions]: {
+        1: row("1", { title: "Fix the cart total", titleAt: "2026-09-01T00:00:00Z", firstPrompt: "status?" }),
+        2: row("2", { firstPrompt: "[Image #1] add a cart page" }),
+        3: row("3", { title: "Login work", titleAt: "2026-09-03T00:00:00Z" }),
+        4: row("4", { firstPrompt: "<task-notification> <task-id>b9</task-id>" }),
+        5: row("5", { firstPrompt: "status?", fallbackTitle: "Edited tax.ts" }),
+        6: row("6", { firstPrompt: { text: "from another tool" } }),
+      },
+      [KV.summaries]: { 3: { sessionId: "3", title: "Login redirect fixed" } },
+    });
+    const titles = async (query: Record<string, string>) =>
+      Object.fromEntries(((await call(handlers, "api::sessions", query)).body.sessions as Array<{ id: string; title?: string }>).map((s) => [s.id, s.title]));
+    expect(await titles({})).toEqual({ 1: "Fix the cart total", 2: "add a cart page", 3: "Login redirect fixed", 4: undefined, 5: "Edited tax.ts", 6: undefined });
+    expect(await titles({ q: "cart total", limit: "1" })).toEqual({ 1: "Fix the cart total" });
+    expect(await titles({ q: "redirect fixed", limit: "1" })).toEqual({ 3: "Login redirect fixed" });
+    expect(await titles({ q: "login work", limit: "1" })).toEqual({ 3: "Login redirect fixed" });
+    expect(await titles({ q: "edited tax", limit: "1" })).toEqual({ 5: "Edited tax.ts" });
+  });
+
+  it("cleans the title of a summary too, because the viewer names the session after that one", async () => {
+    const titles = {
+      s1: ["Refunded order 123456789012345678", "Refunded order …"],
+      s2: ["New session - 2026-09-01T10:00:00.000Z", ""],
+      s3: ["Login redirect fixed", "Login redirect fixed"],
+    };
+    const { handlers } = setup({
+      [KV.sessions]: Object.fromEntries(Object.keys(titles).map((id) => [id, { id, startedAt: "2026-09-01T00:00:00Z", firstPrompt: "refund the order" }])),
+      [KV.summaries]: Object.fromEntries(Object.entries(titles).map(([id, [title]]) => [id, { sessionId: id, title, narrative: "The order was refunded." }])),
+    });
+    const queries: Record<string, string>[] = [{}, { q: "refund" }];
+    for (const query of queries) {
+      const rows = (await call(handlers, "api::sessions", query)).body.sessions as Array<{ id: keyof typeof titles; title?: string; summary: { title: string; narrative: string } }>;
+      expect(rows).toHaveLength(3);
+      for (const { id, title, summary } of rows) {
+        expect(summary).toMatchObject({ title: titles[id][1], narrative: "The order was refunded." });
+        expect(title).toBe(titles[id][1] || "refund the order");
+      }
+    }
+  });
+
+  it("leaves the title of a summary out once something in its session was forgotten", async () => {
+    const summary = { sessionId: "s1", title: "Called Ada", narrative: "A call.", createdAt: "2026-09-01T10:00:00Z" };
+    const titleAfter = async (forgottenAt: string) => {
+      const { handlers } = setup({
+        [KV.sessions]: { s1: { id: "s1", startedAt: "2026-09-01T00:00:00Z", forgottenAt } },
+        [KV.summaries]: { s1: summary },
+      });
+      const [row] = (await call(handlers, "api::sessions", {})).body.sessions as Array<{ title?: string; summary: typeof summary }>;
+      return [row.title, row.summary.title];
+    };
+    expect(await titleAfter("2026-09-01T11:00:00Z")).toEqual([undefined, ""]);
+    expect(await titleAfter("2026-09-01T09:00:00Z")).toEqual(["Called Ada", "Called Ada"]);
+  });
+
+  it("fails a session search that cannot read the summaries, instead of finding nothing", async () => {
+    const { handlers, kv } = setup({ [KV.sessions]: { s1: { id: "s1", startedAt: "2026-09-01T00:00:00Z" } } });
+    const list = kv.list;
+    kv.list = (async (scope: string) => {
+      if (scope === KV.summaries) throw new Error("the store is busy");
+      return list(scope);
+    }) as typeof kv.list;
+    await expect(call(handlers, "api::sessions", { q: "cart" })).rejects.toThrow("the store is busy");
+    expect((await call(handlers, "api::sessions", {})).status_code).toBe(200);
   });
 
   it("applies session time bounds before paging and rejects invalid ones", async () => {

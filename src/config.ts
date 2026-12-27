@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import pc from "picocolors";
 import type {
@@ -22,7 +22,7 @@ function safeParseInt(value: string | undefined, fallback: number): number {
 }
 
 const DATA_DIR = process.env["AGENTMEMORY_DATA_DIR"] || join(homedir(), ".agentmemory");
-const ENV_FILE = process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+const ENV_FILE = envFilePath();
 
 let warnPremiumModelShown = false;
 let providerNoticeShown = false;
@@ -53,6 +53,11 @@ function loadEnvFile(): Record<string, string> {
   return envFileCache;
 }
 
+/** The settings file: ~/.agentmemory/.env, or the one that AGENTMEMORY_ENV_FILE names. */
+export function envFilePath(): string {
+  return process.env["AGENTMEMORY_ENV_FILE"] || join(homedir(), ".agentmemory", ".env");
+}
+
 export function parseEnvContent(content: string): Record<string, string> {
   const vars: Record<string, string> = {};
   for (const line of content.split("\n")) {
@@ -75,10 +80,9 @@ export function parseEnvContent(content: string): Record<string, string> {
   return vars;
 }
 
-// Test hook: clears the memoized .env so the next loadEnvFile() re-reads disk
-// within the same module instance. vi.resetModules() reloads this module and
-// resets the cache on its own; this exists for tests that mutate the file
-// without a module reload.
+// Clears the memoized .env so the next loadEnvFile() re-reads disk within the
+// same module instance. For code that edits the file: setup, and tests that
+// don't reload the module.
 export function __resetEnvFileCache(): void {
   envFileCache = undefined;
 }
@@ -190,26 +194,67 @@ function llmProviderHasKey(env: Record<string, string | undefined>, name: LlmPro
 }
 
 export function envFileLabel(path: string = ENV_FILE): string {
-  const home = homedir();
-  return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+  const parts = sep === "\\" ? path.split(/[\\/]/) : path.split(sep);
+  if (parts.includes("..")) return path;
+  const inside = relative(homedir(), path);
+  if (!inside || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return path;
+  return `~/${inside.split(sep).join("/")}`;
+}
+
+function embeddingClaimedKeys(env: Record<string, string | undefined>): readonly string[] {
+  const embedding = (env["EMBEDDING_PROVIDER"] || "").trim().toLowerCase();
+  if (embedding === "openai" && env["OPENAI_EMBEDDING_API_KEY"]?.trim()) return ["OPENAI_EMBEDDING_API_KEY"];
+  return REMOTE_EMBEDDING_PROVIDER_KEYS[embedding] ?? [];
+}
+
+function unclaimedChatKey(env: Record<string, string | undefined>, name: LlmProviderName, claimed: readonly string[]): string | undefined {
+  const chatKey = LLM_PROVIDER_KEYS[name].find((k) => isRealProviderKey(env, k));
+  return chatKey && !claimed.includes(chatKey) ? chatKey : undefined;
+}
+
+type LlmChoice =
+  | { kind: "provider"; name: LlmProviderName }
+  | { kind: "agent-sdk" }
+  | { kind: "noop"; hint: string | null; warn?: boolean };
+
+function resolveLlmChoice(env: Record<string, string | undefined>): LlmChoice {
+  const selected = selectedLlmProviderValue(env);
+  const allowed = env["AGENTMEMORY_ALLOW_AGENT_SDK"] === "true";
+  if (selected === "agent-sdk") {
+    return allowed
+      ? { kind: "agent-sdk" }
+      : { kind: "noop", hint: `AGENTMEMORY_LLM_PROVIDER=agent-sdk also needs AGENTMEMORY_ALLOW_AGENT_SDK=true in ${envFileLabel()}.` };
+  }
+  if (selected) {
+    if (!isLlmProviderName(selected)) {
+      return { kind: "noop", hint: `AGENTMEMORY_LLM_PROVIDER=${selected} is not a known provider. Use one of: ${LLM_PROVIDER_NAMES.join(", ")}.` };
+    }
+    if (!llmProviderHasKey(env, selected)) {
+      return { kind: "noop", hint: `AGENTMEMORY_LLM_PROVIDER=${selected} is set, but ${LLM_PROVIDER_KEYS[selected].join(" or ")} is not. Add the key to ${envFileLabel()}.` };
+    }
+    return { kind: "provider", name: selected };
+  }
+  const claimed = allowed ? embeddingClaimedKeys(env) : [];
+  const keyed = LLM_PROVIDER_NAMES.filter((name) => unclaimedChatKey(env, name, claimed));
+  if (allowed && keyed.length === 0) return { kind: "agent-sdk" };
+  if (keyed.length === 0) return { kind: "noop", hint: null };
+  const keys = keyed.map((name) => unclaimedChatKey(env, name, claimed)).join(", ");
+  if (allowed) {
+    return {
+      kind: "noop",
+      warn: true,
+      hint: `Found ${keys} and AGENTMEMORY_ALLOW_AGENT_SDK=true, but no AGENTMEMORY_LLM_PROVIDER, so agentmemory does not guess which one to use and sends nothing to an LLM. Add AGENTMEMORY_LLM_PROVIDER=${keyed[0]} to ${envFileLabel()} to use that key, or AGENTMEMORY_LLM_PROVIDER=agent-sdk to keep the Claude Agent SDK fallback.`,
+    };
+  }
+  return {
+    kind: "noop",
+    hint: `Found ${keys}, but agentmemory sends nothing to an LLM provider until you choose one for it. To turn on LLM summaries and compression, add AGENTMEMORY_LLM_PROVIDER=${keyed[0]} to ${envFileLabel()}.`,
+  };
 }
 
 export function llmOptInHint(env: Record<string, string | undefined> = getMergedEnv()): string | null {
-  const selected = selectedLlmProviderValue(env);
-  if (selected) {
-    if (!isLlmProviderName(selected)) {
-      return `AGENTMEMORY_LLM_PROVIDER=${selected} is not a known provider. Use one of: ${LLM_PROVIDER_NAMES.join(", ")}.`;
-    }
-    if (!llmProviderHasKey(env, selected)) {
-      return `AGENTMEMORY_LLM_PROVIDER=${selected} is set, but ${LLM_PROVIDER_KEYS[selected].join(" or ")} is not. Add the key to ${envFileLabel()}.`;
-    }
-    return null;
-  }
-  if (env["AGENTMEMORY_ALLOW_AGENT_SDK"] === "true") return null;
-  const withKey = LLM_PROVIDER_NAMES.filter((name) => llmProviderHasKey(env, name));
-  if (withKey.length === 0) return null;
-  const keys = withKey.flatMap((name) => LLM_PROVIDER_KEYS[name].filter((k) => isRealProviderKey(env, k)));
-  return `Found ${keys.join(", ")}, but agentmemory sends nothing to an LLM provider until you choose one for it. To turn on LLM summaries and compression, add AGENTMEMORY_LLM_PROVIDER=${withKey[0]} to ${envFileLabel()}.`;
+  const choice = resolveLlmChoice(env);
+  return choice.kind === "noop" ? choice.hint : null;
 }
 
 export function embeddingOptInHint(env: Record<string, string | undefined> = getMergedEnv()): string | null {
@@ -230,15 +275,21 @@ export function embeddingOptInHint(env: Record<string, string | undefined> = get
 
 function detectProvider(env: Record<string, string>): ProviderConfig {
   const maxTokens = parseInt(env["MAX_TOKENS"] || "4096", 10);
-  const noop: ProviderConfig = { provider: "noop", model: "noop", maxTokens };
-  const selected = selectedLlmProviderValue(env);
-
-  if (selected) {
-    if (!isLlmProviderName(selected) || !llmProviderHasKey(env, selected)) {
-      writeProviderNoticeOnce(`[agentmemory] ${llmOptInHint(env)} Running zero-LLM.\n`);
-      return noop;
-    }
-    switch (selected) {
+  const choice = resolveLlmChoice(env);
+  if (choice.kind === "noop") {
+    writeProviderNoticeOnce(
+      choice.hint
+        ? `[agentmemory] ${choice.warn ? "WARNING: " : ""}${choice.hint} Running zero-LLM.\n`
+        : pc.dim(
+            "[agentmemory] No LLM provider chosen, so agentmemory runs zero-LLM: no LLM compression or summaries, and no session content leaves this machine for an LLM. " +
+              "Search uses BM25 plus any embedding provider you set with EMBEDDING_PROVIDER (EMBEDDING_PROVIDER=local runs on-device). " +
+              "To turn on LLM summaries, set AGENTMEMORY_LLM_PROVIDER (anthropic, openai, gemini, openrouter or minimax) and that provider's key in ~/.agentmemory/.env.\n",
+          ),
+    );
+    return { provider: "noop", model: "noop", maxTokens };
+  }
+  if (choice.kind === "provider") {
+    switch (choice.name) {
       case "openai": {
         const model = env["OPENAI_MODEL"] || "gpt-5.6-luna";
         warnIfPremiumModel(env, "OPENAI_MODEL", model);
@@ -267,21 +318,6 @@ function detectProvider(env: Record<string, string>): ProviderConfig {
         return { provider: "openrouter", model, maxTokens };
       }
     }
-  }
-
-  const allowAgentSdk = env["AGENTMEMORY_ALLOW_AGENT_SDK"] === "true";
-  if (!allowAgentSdk) {
-    const hint = llmOptInHint(env);
-    writeProviderNoticeOnce(
-      hint
-        ? `[agentmemory] ${hint}\n`
-        : pc.dim(
-            "[agentmemory] No LLM provider chosen, so agentmemory runs zero-LLM: no LLM compression or summaries, and no session content leaves this machine for an LLM. " +
-              "Search uses BM25 plus any embedding provider you set with EMBEDDING_PROVIDER (EMBEDDING_PROVIDER=local runs on-device). " +
-              "To turn on LLM summaries, set AGENTMEMORY_LLM_PROVIDER (anthropic, openai, gemini, openrouter or minimax) and that provider's key in ~/.agentmemory/.env.\n",
-          ),
-    );
-    return noop;
   }
 
   writeProviderNoticeOnce(
@@ -433,12 +469,7 @@ export function getAuditMigrateMaxBytes(): number {
 export function detectLlmProviderKind(
   env: Record<string, string | undefined> = getMergedEnv(),
 ): "llm" | "noop" {
-  const selected = selectedLlmProviderValue(env);
-  if (selected && isLlmProviderName(selected) && llmProviderHasKey(env, selected)) {
-    return "llm";
-  }
-  if (!selected && env["AGENTMEMORY_ALLOW_AGENT_SDK"] === "true") return "llm";
-  return "noop";
+  return resolveLlmChoice(env).kind === "noop" ? "noop" : "llm";
 }
 
 export function describeLlmRoute(provider: ProviderConfig): string | null {
@@ -573,6 +604,12 @@ export function loadSnapshotConfig(): {
   };
 }
 
+export function isGraphAutoExtractEnabled(): boolean {
+  // Compose passes an empty string when the host has no override.
+  const key = "AGENTMEMORY_GRAPH_AUTO_EXTRACT";
+  return (process.env[key]?.trim() || loadEnvFile()[key]) !== "false";
+}
+
 export function isGraphExtractionEnabled(): boolean {
   return getMergedEnv()["GRAPH_EXTRACTION_ENABLED"] === "true";
 }
@@ -632,6 +669,35 @@ export const CONSOLIDATION_INTERVAL_DEFAULT_MS = 7200000;
 export function getConsolidationIntervalMs(): number {
   const raw = parseInt(process.env.CONSOLIDATION_INTERVAL_MS || String(CONSOLIDATION_INTERVAL_DEFAULT_MS), 10);
   return Number.isFinite(raw) && raw > 0 ? raw : CONSOLIDATION_INTERVAL_DEFAULT_MS;
+}
+
+// Time the scheduled consolidation gives reflect for its LLM calls. Reflect
+// stops starting clusters when the next call no longer fits and leaves the
+// rest for the next run, so a slow provider spreads the work over runs.
+// Budgets below the floor are raised to it, so reflect can always start at
+// least one call.
+export const REFLECT_BUDGET_DEFAULT_MS = 600_000;
+export const REFLECT_BUDGET_MIN_MS = 60_000;
+
+export function getReflectBudgetMs(): number {
+  const parsed = safeParseInt(getMergedEnv()["AGENTMEMORY_REFLECT_BUDGET_MS"], REFLECT_BUDGET_DEFAULT_MS);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) return REFLECT_BUDGET_DEFAULT_MS;
+  return Math.max(parsed, REFLECT_BUDGET_MIN_MS);
+}
+
+export const AUTO_FORGET_INTERVAL_DEFAULT_MS = 3600000;
+export const AUTO_FORGET_INTERVAL_MIN_MS = 60000;
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+export function getAutoForgetIntervalMs(): number {
+  const raw = getMergedEnv()["AUTO_FORGET_INTERVAL_MS"]?.trim();
+  if (!raw) return AUTO_FORGET_INTERVAL_DEFAULT_MS;
+  const parsed = Number(raw);
+  if (Number.isFinite(parsed) && parsed >= AUTO_FORGET_INTERVAL_MIN_MS && parsed <= MAX_TIMER_DELAY_MS) return Math.floor(parsed);
+  process.stderr.write(
+    `[agentmemory] AUTO_FORGET_INTERVAL_MS=${JSON.stringify(raw)} is not a number of milliseconds between ${AUTO_FORGET_INTERVAL_MIN_MS} and ${MAX_TIMER_DELAY_MS}; using ${AUTO_FORGET_INTERVAL_DEFAULT_MS}.\n`,
+  );
+  return AUTO_FORGET_INTERVAL_DEFAULT_MS;
 }
 
 export function getConsolidationDecayDays(): number {

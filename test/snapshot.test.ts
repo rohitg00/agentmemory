@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { writeFileSync } from "node:fs";
 
 const snapshotContent = vi.hoisted(() => vi.fn(() => '{"version":"0.4.0","sessions":[],"memories":[]}'));
+const gitCalls = vi.hoisted(() => vi.fn());
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -21,7 +23,10 @@ vi.mock("node:util", async () => {
   >;
   return {
     ...actual,
-    promisify: () => async (_file: string, args: string[]) => ({ stdout: args[0] === "show" ? snapshotContent() : "abc1234\n", stderr: "" }),
+    promisify: () => async (_file: string, args: string[]) => {
+      gitCalls(args);
+      return { stdout: args[0] === "show" ? snapshotContent() : "abc1234\n", stderr: "" };
+    },
   };
 });
 
@@ -48,6 +53,11 @@ function mockKV() {
       if (!store.has(scope)) store.set(scope, new Map());
       store.get(scope)!.set(key, data);
       return data;
+    },
+    update: async (scope: string, key: string, ops: Array<{ path: string; value?: unknown }>): Promise<void> => {
+      const row = { ...(store.get(scope)?.get(key) as Record<string, unknown>) };
+      for (const { path, value } of ops) row[path] = value;
+      store.get(scope)?.set(key, row);
     },
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
@@ -126,6 +136,45 @@ describe("Snapshot Functions", () => {
     expect(result.snapshot.message).toBe("Test snapshot");
     expect(result.snapshot.stats.sessions).toBe(1);
     expect(result.snapshot.stats.memories).toBe(1);
+    expect(result.snapshot.stats.observations).toBe(0);
+    const archive = JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    expect(archive.observations).toEqual({});
+    expect(archive.accessLogs).toEqual([]);
+  });
+
+  it.each([
+    ["observations", KV.observations("ses_1")],
+    ["access logs", KV.accessLog],
+  ])("snapshot-create fails without publishing when %s cannot be read", async (_name, failedScope) => {
+    const observation = { id: "obs_1", sessionId: "ses_1", title: "Keep this observation" };
+    const accessLog = { memoryId: "mem_1", accessCount: 1 };
+    await kv.set(KV.observations("ses_1"), observation.id, observation);
+    await kv.set(KV.accessLog, accessLog.memoryId, accessLog);
+    const list = kv.list.bind(kv);
+    let readFails = true;
+    vi.spyOn(kv, "list").mockImplementation(async <T>(scope: string): Promise<T[]> => {
+      if (readFails && scope === failedScope) throw new Error("State read failed");
+      return list<T>(scope);
+    });
+
+    const result = await sdk.trigger("mem::snapshot-create", {});
+
+    expect(result).toEqual({ success: false, error: "State read failed" });
+    expect(writeFileSync).not.toHaveBeenCalled();
+    expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["add"]));
+    expect(gitCalls).not.toHaveBeenCalledWith(expect.arrayContaining(["commit"]));
+    expect(await kv.get(KV.observations("ses_1"), observation.id)).toEqual(observation);
+
+    readFails = false;
+    const retry = await sdk.trigger("mem::snapshot-create", {}) as {
+      success: boolean;
+      snapshot: SnapshotMeta;
+    };
+    expect(retry.success).toBe(true);
+    expect(retry.snapshot.stats.observations).toBe(1);
+    const archive = JSON.parse(vi.mocked(writeFileSync).mock.calls[0][1] as string);
+    expect(archive.observations.ses_1).toEqual([observation]);
+    expect(archive.accessLogs).toEqual([accessLog]);
   });
 
   it("snapshot-list returns snapshots from git log", async () => {
@@ -188,6 +237,14 @@ describe("Snapshot Functions", () => {
     expect(result.success).toBe(true);
     const index = await getProjectSessionIndex(kv as never, "proj-restored");
     expect(index?.map((e) => e.id)).toEqual(["ses_restored"]);
+  });
+
+  it("names the restored sessions that had no title when the snapshot was made", async () => {
+    const session = { id: "ses_old", project: "test", cwd: "/tmp", startedAt: "2026-02-01T00:00:00Z", status: "completed", observationCount: 1, firstPrompt: "status?" };
+    const prompt = { id: "obs_old", sessionId: "ses_old", timestamp: "2026-02-01T00:01:00Z", type: "conversation", title: "prompt_submit", facts: [], narrative: "fix the login redirect", concepts: [], files: [], importance: 5 };
+    snapshotContent.mockReturnValueOnce(JSON.stringify({ version: "0.9.38", sessions: [session], memories: [], observations: { ses_old: [prompt] } }));
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash: "abc1234" })).toMatchObject({ success: true });
+    expect(await kv.get(KV.sessions, "ses_old")).toMatchObject({ ...session, title: "fix the login redirect" });
   });
 
   it("waits for summary publication before replacing restored observation content", async () => {

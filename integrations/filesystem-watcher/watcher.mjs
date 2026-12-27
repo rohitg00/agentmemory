@@ -1,4 +1,4 @@
-import { watch, promises as fsp, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, watch, promises as fsp, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, relative, join, extname, sep, basename, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -190,6 +190,16 @@ function isLoopbackUrl(url) {
   }
 }
 
+export function secretTransportAllowed(url) {
+  try {
+    const parsed = new URL(url);
+    return !parsed.username && !parsed.password &&
+      (parsed.protocol === "https:" || (parsed.protocol === "http:" && isLoopbackUrl(url)));
+  } catch {
+    return false;
+  }
+}
+
 export function resolveSecret(url, explicit) {
   const configured = usableSecret(explicit);
   if (configured) return configured;
@@ -202,6 +212,13 @@ export class FilesystemWatcher {
     this.roots = (config.roots || []).map((r) => resolve(r));
     this.baseUrl = (config.baseUrl || "http://localhost:3111").replace(/\/+$/, "");
     this.secret = resolveSecret(this.baseUrl, config.secret);
+    if (!secretTransportAllowed(this.baseUrl)) {
+      throw new Error(
+        "Refusing to send memory data or credentials to an invalid or insecure URL. " +
+          "Use an https:// AGENTMEMORY_URL, or reach the server through a loopback address " +
+          "(for example an SSH tunnel to http://localhost:3111).",
+      );
+    }
     this.project =
       config.project ||
       (this.roots[0] ? deriveProjectName(this.roots[0]) : "filesystem-watcher");
@@ -252,6 +269,7 @@ export class FilesystemWatcher {
     try {
       const res = await fetch(`${this.baseUrl}/agentmemory/observe`, {
         method: "POST",
+        redirect: "error",
         headers,
         body: JSON.stringify(event),
         signal: AbortSignal.timeout(5000),
@@ -288,7 +306,11 @@ export class FilesystemWatcher {
       const st = statSync(absPath);
       if (!st.isFile()) return;
       size = st.size;
-    } catch {
+    } catch (err) {
+      if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") {
+        this.logger.warn?.(`[fs-watcher] skipping change after stat failed (${err?.code ?? "unknown"})`);
+        return;
+      }
       exists = false;
     }
     const changeKind = exists ? "file_change" : "file_delete";
@@ -347,11 +369,19 @@ export class FilesystemWatcher {
         if (!st.isDirectory()) {
           throw new Error("not a directory");
         }
+        let receiving = false;
         const handle = watch(
           root,
           { recursive: true, persistent: true },
-          (_eventType, filename) => {
+          (eventType, filename) => {
             if (!filename) return;
+            // FSEvents can report the root itself as a change to its basename.
+            // A rename can be a real deletion, even when no child remains.
+            if (eventType === "change" && filename === basename(root) && !existsSync(join(root, filename))) return;
+            if (!receiving) {
+              receiving = true;
+              this.logger.info?.(`[fs-watcher] receiving events for ${root}`);
+            }
             const rel = filename.split(sep).join("/");
             if (this.isIgnored(rel)) return;
             this.schedule(root, rel);

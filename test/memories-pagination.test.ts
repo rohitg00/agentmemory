@@ -37,8 +37,9 @@ describe("memories + export pagination", () => {
   it("viewer pages memories by cursor and takes counts from the stream instead of re-counting", () => {
     const viewer = readFileSync("src/viewer/index.html", "utf-8");
     expect(viewer).toMatch(/var path = 'memories\?latest=true&limit=100';/);
-    expect(viewer).toMatch(/memoryQueryPath\('&cursor=' \+ encodeURIComponent\(cursor\)\)/);
-    expect(viewer).toMatch(/memoryQueryPath\('&q=' \+ encodeURIComponent\(query\)\)/);
+    expect(viewer).toContain("memoryQueryPath(term ? '&q=' + encodeURIComponent(term) : '')");
+    expect(viewer).toContain("var path = page.path || memoryQueryPath();");
+    expect(viewer).toContain("apiGet(path + '&cursor=' + encodeURIComponent(cursor))");
     expect(viewer).not.toMatch(/memories\?latest=true&count=true/);
     expect(viewer).not.toMatch(/memories\?latest=true&limit=2000/);
   });

@@ -2,7 +2,7 @@ import type { IIIClient } from "iii-sdk";
 import type { MemorySlot, CompressedObservation } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
@@ -146,7 +146,7 @@ function validateScope(raw: unknown): SlotScope | null {
   return null;
 }
 
-function validateSizeLimit(raw: unknown): number | null | undefined {
+function validateSizeLimit(raw: unknown): number | null {
   if (raw === undefined || raw === null) return DEFAULT_SIZE_LIMIT;
   if (typeof raw !== "number") return null;
   if (!Number.isInteger(raw) || raw < 1 || raw > 20000) return null;
@@ -257,7 +257,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
         const slot: MemorySlot = {
           label,
           content,
-          sizeLimit: sizeLimit as number,
+          sizeLimit,
           description,
           pinned,
           readOnly: false,
@@ -314,26 +314,27 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
     async (data: { label?: string; content?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required" };
-      if (typeof data?.content !== "string") return { success: false, error: "content required (string)" };
+      const content = data.content;
+      if (typeof content !== "string") return { success: false, error: "content required (string)" };
       return withKeyedLock(`slot:${label}`, async () => {
         const { slot, scope } = await readSlot(kv, label);
         if (!slot) return { success: false, error: "slot not found (use mem::slot-create first)" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
-        if (data.content.length > slot.sizeLimit) {
+        if (content.length > slot.sizeLimit) {
           return {
             success: false,
-            error: `content exceeds sizeLimit (${data.content.length} > ${slot.sizeLimit})`,
+            error: `content exceeds sizeLimit (${content.length} > ${slot.sizeLimit})`,
             sizeLimit: slot.sizeLimit,
           };
         }
-        const updated: MemorySlot = { ...slot, content: data.content, updatedAt: nowIso() };
+        const updated: MemorySlot = { ...slot, content, updatedAt: nowIso() };
         await kv.set(scopeKv(scope), label, updated);
         await recordAudit(kv, "slot_replace", "mem::slot-replace", [label], {
           scope,
           before: slot.content.length,
-          after: data.content.length,
+          after: content.length,
         });
-        return { success: true, slot: updated, size: data.content.length };
+        return { success: true, slot: updated, size: content.length };
       });
     },
   );
@@ -343,14 +344,15 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
     async (data: { label?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required" };
-      return withKeyedLock(`slot:${label}`, async () => {
+      const lock = `slot:${label}`;
+      return withKeyedLock(lock, async () => {
         const { slot, scope } = await readSlot(kv, label);
         if (!slot) return { success: false, error: "slot not found" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
         await kv.delete(scopeKv(scope), label);
-        await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], {
-          scope,
-          size: slot.content.length,
+        // Snapshot verification only needs the deletion. The caller still awaits the audit.
+        afterKeyedLock(lock, async () => {
+          await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], { scope, size: slot.content.length });
         });
         return { success: true };
       });

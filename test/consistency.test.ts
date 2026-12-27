@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 
@@ -8,7 +9,10 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { getAllTools } from "../src/mcp/tools-registry.js";
-import { VERSION } from "../src/version.js";
+import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
+import { retainExportVersion } from "../scripts/docs-sync-versions.js";
+import { renderReadmeDiagrams } from "../scripts/readme-diagrams.js";
+import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -16,6 +20,9 @@ const ROOT = join(import.meta.dirname, "..");
 function readText(relativePath: string): string {
   return readFileSync(join(ROOT, relativePath), "utf-8");
 }
+
+const tracked = execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" }).split("\n");
+const manifestVersion = (path: string): unknown => parse(readText(path)).version;
 
 function countRestApiEndpoints(): number {
   return collectRestEndpointsInDirectory(join(ROOT, "src/triggers")).length;
@@ -25,34 +32,84 @@ describe("Consistency checks", () => {
   const toolCount = getAllTools().length;
   const restEndpointCount = countRestApiEndpoints();
 
+  it("retains an export version exactly once across interrupted release retries", () => {
+    const before = readText("src/version.ts");
+    const once = retainExportVersion(before, "0.0.0-preview.1");
+    expect(once).toContain('"0.0.0-preview.1"');
+    expect(retainExportVersion(once, "0.0.0-preview.1")).toBe(once);
+    expect(retainExportVersion(before, EXPORT_VERSIONS[0])).toBe(before);
+    expect(() => retainExportVersion("", VERSION)).toThrow(/previous export version/);
+  });
+
+  it("keeps the original drawing and swaps both ports in one docs sync", () => {
+    const facts = {
+      restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
+      resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
+    };
+    const svg = (rest: number, ui: number, tools: number, endpoints: number, k: number) =>
+      `<svg><path id="original"/><text>:${rest}</text><text>Server :${rest}</text>` +
+      `<text>:${ui}</text><text>Web UI :${ui}</text><text>${tools} registered MCP tools, ` +
+      `${endpoints} REST endpoints (k = ${k}) today</text></svg>`;
+    const update = (input: string) => renderReadmeDiagrams(facts, input)["assets/diagrams/architecture.svg"];
+    const once = update(svg(4001, 4002, 20, 70, 40));
+    expect(once).toBe(svg(4002, 4001, 30, 90, 60));
+    expect(update(once)).toBe(once);
+  });
+
   it("version.ts matches package.json", () => {
     const pkg = JSON.parse(readText("package.json"));
     expect(VERSION).toBe(pkg.version);
+    expect(EXPORT_VERSIONS.at(-1)).toBe(VERSION);
+    expect(new Set(EXPORT_VERSIONS).size).toBe(EXPORT_VERSIONS.length);
   });
 
-  it("plugin.json version matches package.json", () => {
-    const pkg = JSON.parse(readText("package.json"));
-    const plugin = JSON.parse(readText("plugin/.claude-plugin/plugin.json"));
-    expect(plugin.version).toBe(pkg.version);
+  it("gives every plugin and package manifest the release version", () => {
+    const manifests = tracked.filter(carriesReleaseVersion);
+    expect(manifests).toEqual(expect.arrayContaining([
+      "gemini-extension.json",
+      ".cursor-plugin/plugin.json",
+      "plugin/.claude-plugin/plugin.json",
+      "packages/mcp/package.json",
+      "integrations/openclaw/openclaw.plugin.json",
+      "integrations/openclaw/plugin.yaml",
+      "integrations/pi/package.json",
+      "integrations/filesystem-watcher/package.json",
+    ]));
+    expect(manifests.filter((path) => manifestVersion(path) !== VERSION)).toEqual([]);
   });
 
-  it("packages/mcp version matches package.json", () => {
-    // The mcp package publishes in lockstep with the main package but its
-    // version lives in its own manifest; without this guard a release bump
-    // can silently ship a stale @agentmemory/mcp (it slipped in 0.9.29).
-    const pkg = JSON.parse(readText("package.json"));
-    const mcp = JSON.parse(readText("packages/mcp/package.json"));
-    expect(mcp.version).toBe(pkg.version);
+  it("lists only real manifests as having their own version", () => {
+    for (const path of ["integrations/hermes/plugin.yaml", "integrations/orca/orca-plugin.json"]) {
+      expect(carriesReleaseVersion(path), path).toBe(false);
+    }
+    for (const path of OWN_VERSION) {
+      expect(tracked).toContain(path);
+      expect(carriesReleaseVersion(path)).toBe(false);
+      expect(manifestVersion(path)).toMatch(/^\d+\.\d+\.\d+$/);
+    }
   });
 
-  it.each(["hermes", "openclaw"])("%s YAML plugin version matches the release", (integration) => {
-    const plugin = parse(readText(`integrations/${integration}/plugin.yaml`));
-    expect(plugin.version).toBe(VERSION);
+  it("keeps install commands in the guides free of a fixed version", () => {
+    const dated = /^(CHANGELOG\.md$|benchmark\/|eval\/|docs\/(benchmarks|upgrades)\/)/;
+    const guides = tracked.filter((path) => path.endsWith(".md") && !dated.test(path));
+    expect(guides.filter((path) => /@agentmemory\/[\w-]+@\d/.test(readText(path)))).toEqual([]);
   });
 
-  it("export-import.ts supports current version", () => {
-    const src = readText("src/functions/export-import.ts");
-    expect(src).toContain(`"${VERSION}"`);
+  it("agrees with the generated test count in the guides and both badge themes", () => {
+    const count = JSON.parse(readText("scripts/docs-sync.state.json")).facts.tests[0];
+    const guide = readText("AGENTS.md").split("## Current Stats")[1];
+    const readme = readText("README.md");
+    const counts = [
+      guide?.match(/^- ([\d,]+\+?) tests\b/m),
+      readme.match(/alt="([\d,]+\+?) tests passing"/),
+      readme.match(/^npm test\s+# ([\d,]+\+?) tests\b/m),
+    ];
+    for (const match of counts) expect(match?.[1].replaceAll(",", "")).toBe(count);
+    for (const folder of ["assets/tags", "assets/tags/light"]) {
+      const badge = readText(`${folder}/stat-tests.svg`);
+      expect(badge).toContain(`>${count}</text>`);
+      expect(badge).toContain(`aria-label="TESTS PASSING: ${count}"`);
+    }
   });
 
   it("README mentions correct MCP tool count", () => {
@@ -61,6 +118,34 @@ describe("Consistency checks", () => {
     expect(readme).toMatch(toolCountPattern);
     const toolResourcePattern = new RegExp(`${toolCount}\\s+tools,\\s+6\\s+resources`);
     expect(readme).toMatch(toolResourcePattern);
+  });
+
+  it("keeps motion and theme selection separate in every GitHub viewer preview", () => {
+    const guides = readdirSync(join(ROOT, "READMEs")).filter((name) => /^README\..+\.md$/.test(name));
+    for (const path of ["README.md", ...guides.map((name) => "READMEs/" + name)]) {
+      const pictures = readText(path).match(/<picture>[\s\S]*?<\/picture>/g) ?? [];
+      const tour = pictures.find((picture) => picture.includes("assets/demo.gif"));
+      // GitHub rewrites the entire query on sources that specify a color scheme.
+      const queries = Array.from(tour?.matchAll(/<source\b[^>]*\bmedia="([^"]+)"/g) ?? [], (m) => m[1]);
+      expect(queries, path).toEqual(["(prefers-reduced-motion: reduce)", "(prefers-color-scheme: light)"]);
+    }
+  });
+
+  it("keeps translated setup guides on authenticated health and the shared tool inventory", () => {
+    const locales = readdirSync(join(ROOT, "READMEs")).filter((name) => /^README\..+\.md$/.test(name));
+    expect(locales.length).toBeGreaterThan(0);
+    for (const locale of locales) {
+      const text = readText(`READMEs/${locale}`);
+      expect(text, locale).toContain("<!-- mcp-visibility -->");
+      expect(text, locale).toContain("../plugin/skills/agentmemory-workspaces/SKILL.md");
+      expect(text, locale).toContain("curl -fsS http://localhost:3111/agentmemory/livez");
+      const healthCalls = text.replace(/\\\r?\n/g, "").split(/\r?\n/)
+        .filter((line) => /\bcurl\b.*\/agentmemory\/health\b/.test(line));
+      expect(healthCalls.length, locale).toBeGreaterThan(0);
+      for (const call of healthCalls) {
+        expect(call, locale).toMatch(/(?:-H|--header)\s+"Authorization: Bearer \$\{AGENTMEMORY_SECRET\b/);
+      }
+    }
   });
 
   it("documented REST endpoint counts match registered API paths", () => {

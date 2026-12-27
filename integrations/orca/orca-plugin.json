@@ -1,0 +1,138 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "agentmemory",
+  "name": "agentmemory",
+  "version": "0.2.1",
+  "description": "Persistent memory for the coding agents you run in Orca. Every agent Orca launches gets agentmemory's MCP tools, and a sidebar panel lets you browse, search and save memories or send one to an agent.",
+  "author": {
+    "name": "Rohit Ghumare",
+    "url": "https://github.com/rohitg00"
+  },
+  "license": "Apache-2.0",
+  "repository": "https://github.com/rohitg00/agentmemory",
+  "homepage": "https://www.agent-memory.dev",
+  "icon": "images/icon.png",
+  "cover": {
+    "path": "images/cover.png",
+    "alt": "The agentmemory panel in Orca listing the latest memories of the storefront project"
+  },
+  "screenshots": [
+    {
+      "path": "images/chat.png",
+      "alt": "A Claude chat in Orca answering from agentmemory, beside the agentmemory panel",
+      "caption": "Ask any agent in Orca. The plugin gives it agentmemory's tools."
+    },
+    {
+      "path": "images/memory.png",
+      "alt": "The agentmemory panel with one memory open, showing its file and the Send to agent button",
+      "caption": "Open a memory to read it, open its files or send it to an agent."
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.276"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "memory",
+        "title": "agentmemory",
+        "icon": "book",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "agentmemory.openViewer",
+        "title": "agentmemory: Open viewer"
+      },
+      {
+        "id": "agentmemory.refresh",
+        "title": "agentmemory: Refresh status"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "agentmemory",
+        "icon": "book",
+        "tooltip": "agentmemory",
+        "command": "agentmemory.openViewer"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.launch.before"
+      },
+      {
+        "event": "agent.tool.after"
+      }
+    ],
+    "settings": [
+      {
+        "key": "url",
+        "title": "Server URL",
+        "description": "Where the panel finds the agentmemory server. The bearer secret is read from AGENTMEMORY_SECRET, ~/.agentmemory/.env or ~/.agentmemory/secret, and is only sent to a loopback address or over HTTPS.",
+        "type": "string",
+        "default": "http://localhost:3111",
+        "placeholder": "http://localhost:3111"
+      },
+      {
+        "key": "viewerUrl",
+        "title": "Viewer URL",
+        "description": "Opened in an Orca browser tab by Open viewer and by the status bar item.",
+        "type": "string",
+        "default": "http://localhost:3113"
+      },
+      {
+        "key": "capture",
+        "title": "Capture agent tool calls",
+        "description": "Send the tool calls of agents running in Orca to agentmemory. Leave this off for agents you connected with agentmemory connect, which capture through their own hooks; turning it on for them records each call twice.",
+        "type": "boolean",
+        "default": false
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "agentmemory",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@agentmemory/mcp"
+        ],
+        "env": {
+          "AGENTMEMORY_PROJECT_FROM_CWD": "1"
+        }
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    }
+  ]
+}

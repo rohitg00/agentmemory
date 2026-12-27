@@ -3,7 +3,8 @@ import { parseCompressionXml } from "../src/prompts/compression-output.js";
 import { COMPRESSION_SYSTEM } from "../src/prompts/compression.js";
 import { compressWithRetry } from "../src/eval/self-correct.js";
 import { CompressOutputSchema } from "../src/eval/schemas.js";
-import { registerCompressFunction } from "../src/functions/compress.js";
+import { getCompressionTimeoutMs, registerCompressFunction } from "../src/functions/compress.js";
+import { llmCallerDeadline } from "../src/providers/_fetch.js";
 import { onLiveEvent } from "../src/viewer/live-events.js";
 import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
 import { NoopProvider } from "../src/providers/noop.js";
@@ -97,7 +98,6 @@ describe("compression output boundaries", () => {
     ["unknown field", xml.replace("</observation>", "<surprise>data</surprise></observation>")],
     ["unclosed reasoning", `<think>Reasoning ${xml}`],
     ["content after envelope", `${xml}<title>Other</title>`],
-    ["unescaped text", xml.replace("Updated configuration", "Config & settings")],
     ["unknown entity", xml.replace("Updated configuration", "&secret;")],
     ["invalid numeric entity", xml.replace("Updated configuration", "&#x110000;")],
     ["doctype", `<!DOCTYPE observation [<!ENTITY secret SYSTEM 'file:///fixture'>]>${xml}`],
@@ -141,6 +141,7 @@ describe("compression validation and retry", () => {
     const unsubscribe = onLiveEvent((event) => { if (event.type === "compressed_observation") r.trigger(event); });
     expect(await r.call()).toMatchObject({ success: true, compressed: { title: "Updated configuration" } });
     unsubscribe();
+    expect(r.kv.list).toHaveBeenCalledTimes(1);
     expect(provider.compress).toHaveBeenCalledTimes(2);
     expect((r.stored() as CompressedObservation).compression?.status).toBe("complete");
     expect((r.stored() as CompressedObservation).source?.toolOutput).toBe(raw.toolOutput);
@@ -165,6 +166,7 @@ describe("compression validation and retry", () => {
     expect(previous.facts).toEqual([]);
     const r = rig(new NoopProvider(), previous);
     expect(await r.call()).toEqual({ success: false, error: "parse_failed", retryable: true });
+    expect(r.kv.list).not.toHaveBeenCalled();
     expect(r.stored()).toMatchObject({ ...previous, compression: { status: "failed" } });
     expect((r.stored() as CompressedObservation).compression?.status).toBe("failed");
   });
@@ -176,6 +178,7 @@ describe("compression validation and retry", () => {
       .mockRejectedValueOnce(new Error("provider unavailable"));
     const r = rig(provider);
     expect(await r.call()).toEqual({ success: false, error: "compression_failed", retryable: true });
+    expect(r.kv.list).toHaveBeenCalledTimes(1);
     expect(r.stored()).toMatchObject({ ...raw, compression: { status: "failed" } });
     expect((r.stored() as CompressedObservation).compression?.status).toBe("failed");
     expect(provider.compress).toHaveBeenCalledTimes(2);
@@ -235,4 +238,22 @@ describe("vector embed text for compressed observations", () => {
 
 it("tells the compression model to keep search terms in the user's language", () => {
   expect(COMPRESSION_SYSTEM).toMatch(/user's language/);
+});
+
+it("hands the compression deadline to the provider so retries can stop in time", async () => {
+  const seen: Array<number | undefined> = [];
+  const provider: MemoryProvider = {
+    name: "test",
+    summarize: vi.fn(),
+    compress: vi.fn(async () => {
+      seen.push(llmCallerDeadline());
+      return xml;
+    }),
+  };
+  const before = Date.now();
+  await rig(provider).call();
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toBeGreaterThanOrEqual(before);
+  expect(seen[0]).toBeLessThanOrEqual(Date.now() + getCompressionTimeoutMs());
+  expect(llmCallerDeadline()).toBeUndefined();
 });

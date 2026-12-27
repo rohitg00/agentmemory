@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": ".", "noEmit": true, "allowJs": true, "types": ["node"] },
+  "include": [
+    "test/types/**/*.ts",
+    "test/**/*-contract*.test.ts",
+    "test/**/*-paging.test.ts",
+    "test/**/*-paged.test.ts",
+    "test/api-*.test.ts",
+    "test/capture-*.test.ts",
+    "test/ci-*.test.ts",
+    "test/embedding-*.test.ts",
+    "test/eval-*.test.ts",
+    "test/hook-*.test.ts",
+    "test/import-*.test.ts",
+    "test/mcp-*.test.ts",
+    "test/observe-*.test.ts",
+    "test/printed-commands.test.ts",
+    "test/provider-*.test.ts",
+    "test/schema*.test.ts"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

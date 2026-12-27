@@ -491,6 +491,30 @@ describe("RetentionScoring", () => {
     expect(entry.details.semantic).toBe(1);
   });
 
+  it("defers a legacy eviction when the first namespace cannot be read", async () => {
+    const { registerRetentionFunctions } = await import("../src/functions/retention.js");
+    const sdk = mockSdk();
+    const memory = makeSemanticMemory("sem_retry", 500, 0);
+    const kv = mockKV([], [memory]);
+    const score = { memoryId: memory.id, score: 0.01 };
+    await kv.set("mem:retention", memory.id, score);
+    const get = kv.get;
+    kv.get = async (scope, key) => {
+      if (scope === "mem:memories" && key === memory.id) throw new Error("unavailable");
+      return get(scope, key);
+    };
+    registerRetentionFunctions(sdk as never, kv as never);
+    const evict = () => sdk.trigger({ function_id: "mem::retention-evict", payload: { threshold: 0.5 } });
+
+    await expect(evict()).resolves.toMatchObject({ evicted: 0 });
+    expect(await kv.get("mem:retention", memory.id)).toEqual(score);
+    expect(await kv.get("mem:semantic", memory.id)).toEqual(memory);
+
+    kv.get = get;
+    await expect(evict()).resolves.toMatchObject({ evicted: 1, evictedSemantic: 1 });
+    expect(await kv.get("mem:semantic", memory.id)).toBeNull();
+  });
+
   it("mem::retention-evict probes namespaces for legacy semantic rows (backwards-compat)", async () => {
     const { registerRetentionFunctions } = await import(
       "../src/functions/retention.js"

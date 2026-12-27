@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { OutOfTime, withLlmDeadline } from "../src/providers/_fetch.js";
 import { ResilientProvider } from "../src/providers/resilient.js";
 import type { MemoryProvider } from "../src/types.js";
 
@@ -34,20 +35,45 @@ function rateLimited(): Error {
 }
 
 describe("ResilientProvider concurrency", () => {
-  it("never runs more than the configured number of calls at once", async () => {
-    const inner = countingProvider(
-      () => new Promise((resolve) => setTimeout(() => resolve("ok"), 5)),
-    );
+  it("shares capacity across image, compression and summary requests", async () => {
+    const inner = countingProvider();
+    inner.describeImage = () => inner.compress("image", "prompt");
     const provider = new ResilientProvider(inner, { maxConcurrent: 3 });
-
     const results = await Promise.all(
-      Array.from({ length: 24 }, () => provider.compress("sys", "user")),
+      Array.from({ length: 8 }, () => [
+        provider.compress("sys", "user"),
+        provider.summarize("sys", "user"),
+        provider.describeImage!("data", "image/png", "prompt"),
+      ]).flat(),
     );
-
-    expect(inner.peak).toBeLessThanOrEqual(3);
-    // Bounding must not drop work: every call still ran and still resolved.
+    expect(inner.peak).toBe(3);
     expect(inner.calls).toBe(24);
     expect(results.every((r) => r === "ok")).toBe(true);
+  });
+
+  it("skips expired queued requests without charging the breaker or leaking a slot", async () => {
+    vi.useFakeTimers();
+    try {
+      let release!: () => void;
+      const hold = new Promise<void>((resolve) => { release = resolve; });
+      const inner = countingProvider(async (n) => {
+        if (n === 1) await hold;
+        return "ok";
+      });
+      const provider = new ResilientProvider(inner, { maxConcurrent: 1 });
+      const first = provider.compress("sys", "user");
+      const expired = withLlmDeadline(Date.now() + 50, () => provider.summarize("sys", "stale"));
+      await Promise.resolve();
+      vi.advanceTimersByTime(100);
+      release();
+      await first;
+      await expect(expired).rejects.toBeInstanceOf(OutOfTime);
+      expect(provider.circuitState.failures).toBe(0);
+      await expect(provider.compress("sys", "fresh")).resolves.toBe("ok");
+      expect(inner.calls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("releases its slot when a call throws", async () => {
@@ -128,16 +154,11 @@ describe("ResilientProvider rate limiting", () => {
 });
 
 describe("ResilientProvider rate-limit classification", () => {
-  it("still opens the breaker when a real failure merely mentions a rate limit", async () => {
-    // The filter matches on message text, and providers interpolate the whole
-    // upstream body. A 500 whose body carries a docs link like
-    // /docs/guides/rate-limits would otherwise be excused forever, leaving the
-    // breaker permanently blind to a genuinely broken provider.
-    const inner = countingProvider(async () => {
-      throw new Error(
-        "HTTP 500 upstream failure, see https://example.com/docs/guides/rate-limits",
-      );
-    });
+  it.each([
+    "HTTP 500 upstream failure, see https://example.com/docs/guides/rate-limits",
+    'OpenAI API error (502): {"message":"upstream returned 429 rate_limit_exceeded"}',
+  ])("counts the outer HTTP failure even if the body mentions a rate limit: %s", async (message) => {
+    const inner = countingProvider(async () => { throw new Error(message); });
     const provider = new ResilientProvider(inner);
 
     for (let i = 0; i < 3; i++) {
@@ -183,11 +204,29 @@ describe("ResilientProvider rate-limit classification", () => {
 });
 
 describe("ResilientProvider half-open probe", () => {
+  it("admits exactly one simultaneous recovery probe and reopens capacity on success", async () => {
+    vi.useFakeTimers();
+    try {
+      const inner = countingProvider(async (n) => {
+        if (n <= 3) throw new Error("offline");
+        return "ok";
+      });
+      const provider = new ResilientProvider(inner, { maxConcurrent: 2 });
+      for (let i = 0; i < 3; i++) await expect(provider.compress("s", "u")).rejects.toThrow("offline");
+      vi.advanceTimersByTime(31_000);
+      const probe = provider.summarize("s", "probe");
+      const concurrent = provider.compress("s", "other");
+      await expect(concurrent).rejects.toThrow("circuit_breaker_open");
+      await expect(probe).resolves.toBe("ok");
+      expect(inner.calls).toBe(4);
+      expect(provider.circuitState.state).toBe("closed");
+      await expect(provider.compress("s", "again")).resolves.toBe("ok");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not get stuck in half-open when the probe is rate limited", async () => {
-    // Nothing else records an outcome for the probe, so excusing a
-    // rate-limited one leaves the breaker in half-open admitting every call,
-    // with no path back to open or closed. Half-open must never be a state you
-    // can enter and not leave.
     let mode: "fail" | "ratelimit" = "fail";
     const inner = countingProvider(async () => {
       throw mode === "fail"
@@ -201,24 +240,12 @@ describe("ResilientProvider half-open probe", () => {
     }
     expect(provider.circuitState.state).toBe("open");
 
-    // Move the clock past the 30s recovery window so the next call is the
-    // probe. Sleeping a few milliseconds instead would leave the breaker still
-    // open, the probe would never happen, and this test would pass without
-    // exercising anything — it did exactly that before this was fixed.
     vi.useFakeTimers();
-    vi.setSystemTime(Date.now() + 31_000);
+    vi.advanceTimersByTime(31_000);
     try {
       mode = "ratelimit";
-      await provider.compress("sys", "user").catch(() => undefined);
-
-      // Assert the probe actually dispatched. Without this the test passes
-      // vacuously if the clock advance does not take: the breaker would still
-      // be open, the first isAllowed check would throw before reaching fn(),
-      // and "open" !== "half-open" would hold while nothing was exercised.
+      await expect(provider.compress("sys", "user")).rejects.toThrow("429");
       expect(inner.calls).toBe(4);
-      // Must be exactly open. `not.toBe("half-open")` would also accept
-      // "closed", which is the worse bug — a rate-limited probe mistaken for
-      // full recovery.
       expect(provider.circuitState.state).toBe("open");
     } finally {
       vi.useRealTimers();
@@ -228,7 +255,7 @@ describe("ResilientProvider half-open probe", () => {
   it("does not reopen on a content-filter rejection during the probe", async () => {
     // The probe rule above counts a rate-limited probe as a failure. A
     // content-filter rejection is different: the provider answered, and the
-    // refusal is about the payload (#1277), so the probe must not reopen the
+    // refusal is about the payload, so the probe must not reopen the
     // breaker. It stays half-open, and the next call decides.
     let mode: "fail" | "filtered" | "ok" = "fail";
     const inner = countingProvider(async () => {
@@ -265,7 +292,7 @@ describe("ResilientProvider half-open probe", () => {
   });
 
   it("fails a call queued before the breaker opened, without calling the provider", async () => {
-    // The post-acquire re-check. A call admitted while the breaker was closed
+    // A call queued while the breaker was closed
     // can wait behind others that fail and open it; without the re-check it is
     // still handed to a provider already known to be down.
     let release!: () => void;

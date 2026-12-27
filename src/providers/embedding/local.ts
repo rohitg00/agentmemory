@@ -1,5 +1,8 @@
 import type { EmbeddingProvider } from "../../types.js";
 
+export const LOCAL_EMBEDDING_MODEL = "Xenova/all-MiniLM-L6-v2";
+export const LOCAL_EMBEDDING_DTYPE = "q8";
+
 type FeatureExtractor = (
   texts: string[],
   options: { pooling: string; normalize: boolean },
@@ -9,6 +12,8 @@ export class LocalEmbeddingProvider implements EmbeddingProvider {
   readonly name = "local";
   readonly dimensions = 384;
   private extractor: FeatureExtractor | null = null;
+
+  constructor(private readonly options: { revision?: string; local_files_only?: boolean } = {}) {}
 
   async embed(text: string): Promise<Float32Array> {
     const [result] = await this.embedBatch([text]);
@@ -39,8 +44,8 @@ export class LocalEmbeddingProvider implements EmbeddingProvider {
     }
     this.extractor = (await transformers.pipeline(
       "feature-extraction",
-      "Xenova/all-MiniLM-L6-v2",
-      { dtype: "q8" },
+      LOCAL_EMBEDDING_MODEL,
+      { ...this.options, dtype: LOCAL_EMBEDDING_DTYPE },
     )) as FeatureExtractor;
     return this.extractor;
   }

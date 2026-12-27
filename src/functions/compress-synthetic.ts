@@ -3,6 +3,7 @@ import type {
   CompressedObservation,
   ObservationType,
 } from "../types.js";
+import { stableStringify } from "../capture/event-id.js";
 import { createObservationSource } from "./observation-source.js";
 
 function inferType(
@@ -61,7 +62,8 @@ function stringifyForNarrative(v: unknown): string {
   if (v == null) return "";
   if (typeof v === "string") return v;
   try {
-    return JSON.stringify(v);
+    // HTTP and spool replay can deliver identical tool objects in different key orders.
+    return stableStringify(v);
   } catch {
     return String(v);
   }

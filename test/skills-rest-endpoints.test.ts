@@ -8,6 +8,7 @@ describe("generated REST endpoint methods", () => {
     const source = readFileSync(new URL("../src/triggers/api.ts", import.meta.url), "utf8");
     expect(collectRestEndpoints(source).filter(({ path }) => path.startsWith("/agentmemory/graph/index"))).toEqual([
       { path: "/agentmemory/graph/index", method: "GET" },
+      { path: "/agentmemory/graph/index/incomplete", method: "GET" },
       { path: "/agentmemory/graph/index/migrate", method: "POST" },
       { path: "/agentmemory/graph/index/resume", method: "POST" },
     ]);
@@ -15,7 +16,8 @@ describe("generated REST endpoint methods", () => {
 
   it("documents HTTP routes from every trigger module", () => {
     const rows = collectRestEndpointsInDirectory(fileURLToPath(new URL("../src/triggers", import.meta.url)));
-    expect(rows).toHaveLength(147);
+    expect(rows).toHaveLength(150);
+    expect(rows).toContainEqual({ path: "/agentmemory/workspace", method: "POST" });
     expect(rows).toEqual(expect.arrayContaining([
       { path: "/agentmemory/viewer/events", method: "GET" },
       { path: "/agentmemory/viewer/snapshot", method: "GET" },
@@ -39,6 +41,36 @@ describe("generated REST endpoint methods", () => {
       { path: "/first", method: "GET" },
       { path: "/second", method: "POST" },
       { path: "/third", method: "PATCH" },
+    ]);
+  });
+
+  it("documents the MCP routes, including the Streamable HTTP endpoint", () => {
+    const rows = collectRestEndpointsInDirectory(fileURLToPath(new URL("../src/mcp", import.meta.url)));
+    expect(rows).toHaveLength(12);
+    expect(rows).toEqual(expect.arrayContaining([
+      { path: "/agentmemory/workspace/mcp", method: "POST" },
+      { path: "/agentmemory/workspace/mcp", method: "GET" },
+      { path: "/agentmemory/workspace/mcp", method: "DELETE" },
+      { path: "/agentmemory/mcp", method: "POST" },
+      { path: "/agentmemory/mcp", method: "GET" },
+      { path: "/agentmemory/mcp", method: "DELETE" },
+      { path: "/agentmemory/mcp/call", method: "POST" },
+    ]));
+  });
+
+  it("resolves a path constant and a method taken from a loop", () => {
+    const source = `
+      const ROUTE = "/looped";
+      for (const http_method of ["POST", "GET"] as const) {
+        sdk.registerTrigger({ type: "http", config: { api_path: ROUTE, http_method } });
+      }
+      for (const other of ["PUT"]) {
+        sdk.registerTrigger({ type: "http", config: { api_path: UNKNOWN, http_method: other } });
+      }
+    `;
+    expect(collectRestEndpoints(source)).toEqual([
+      { path: "/looped", method: "GET" },
+      { path: "/looped", method: "POST" },
     ]);
   });
 

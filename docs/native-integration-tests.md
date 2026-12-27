@@ -1,21 +1,23 @@
 # Native integration tests
 
-Build and install the candidate before testing. Use fresh output directories and isolated host installations; do not run the fixtures against a personal daemon or host profile. The gates use synthetic content and local deterministic model responses. They do not need an external model key.
+Build and install the candidate from the repository root after [installing dependencies](../CONTRIBUTING.md#before-you-open-a-pr). Use fresh output directories and isolated host installations. Keep personal daemons and profiles out of the fixtures. Only the optional [live conversations](#live-model-conversations) require an external model account.
 
 ```bash
 npm run build
-npm run skills:gen
-npm run docs:sync
 npm run skills:check
+npm run docs:check
 npm test
-npm pack --pack-destination /path/to/artifacts
-npm pack ./packages/mcp --pack-destination /path/to/artifacts
-npm install --prefix /path/to/isolated-runtime --no-package-lock \
-  /path/to/artifacts/agentmemory-agentmemory-<version>.tgz \
-  /path/to/artifacts/agentmemory-mcp-<version>.tgz
+candidate="$(mktemp -d)"
+version="$(node -p 'require("./package.json").version')"
+npm pack --pack-destination "$candidate"
+npm pack ./packages/mcp --pack-destination "$candidate"
+npm install --prefix "$candidate/runtime" --no-package-lock --legacy-peer-deps \
+  "$candidate/agentmemory-agentmemory-$version.tgz" \
+  "$candidate/agentmemory-mcp-$version.tgz"
+packages="$candidate/runtime/node_modules/@agentmemory"
 ```
 
-The root tarball must include `integrations/hermes`, `integrations/openclaw` and `plugin/skills`; the OpenClaw directory also contains its own 17 skills and supporting files. `npm pack` prepares those resources automatically. `npm run plugin:pack:openclaw` creates the standalone plugin archive for native installation. Python cache files must not be included. Install both tarballs together so the MCP shim resolves the candidate package rather than an older registry release. The pinned iii engine can be cached by the standard release gate.
+Keep this terminal open for the following commands. Replace the paths to external tools with your local paths. The root tarball includes `integrations/hermes`, `integrations/openclaw` and `plugin/skills`. `npm pack` prepares the bundled OpenClaw skills and supporting files. `npm run plugin:pack:openclaw` creates the standalone plugin archive for native installation. Check for stray Python cache files. Install both tarballs together so the MCP shim resolves the candidate package. The standard release gate can cache the pinned iii engine.
 
 ## Skills and HTTP/MCP contracts
 
@@ -23,14 +25,16 @@ Use an installed `skills` CLI supporting the `hermes-agent` and `openclaw` targe
 
 ```bash
 npm run test:skills:packaged -- \
-  --package-root /path/to/isolated-runtime/node_modules/@agentmemory/agentmemory \
-  --mcp-cli /path/to/isolated-runtime/node_modules/@agentmemory/mcp/bin.mjs \
+  --package-root "$packages/agentmemory" \
+  --mcp-cli "$packages/mcp/bin.mjs" \
   --skills-cli /path/to/skills/bin/cli.mjs \
   --engine /path/to/iii \
-  --out /tmp/agentmemory-skills-gate
+  --out "$candidate/skills-gate"
 ```
 
 The wire checks cover generated-secret authentication, advertised tool arguments, durable save/recall, agent and project filtering, actual deletion counts, and session pagination through REST, daemon MCP and stdio MCP. They compare returned IDs and cursor pages, not just successful exit codes.
+
+Test the workspace connection separately using `node --import tsx eval/runner/workspace-mcp.ts` from a built checkout. It exercises authenticated HTTP and stdio tools with disposable credentials. A successful personal tool call does not verify team permissions.
 
 ## Hermes
 
@@ -38,11 +42,11 @@ Use a real Hermes checkout with its Python dependencies installed. Run once for 
 
 ```bash
 python3 test/hermes-native-e2e.py \
-  --package /path/to/isolated-runtime/node_modules/@agentmemory/agentmemory \
+  --package "$packages/agentmemory" \
   --host /path/to/hermes-agent \
   --python /path/to/hermes-venv/bin/python \
   --engine /path/to/iii \
-  --out /tmp/agentmemory-hermes-gate
+  --out "$candidate/hermes-gate"
 ```
 
 The harness runs the packaged `connect hermes` command with dry-run and repeat-install checks, loads its installed provider through Hermes, invokes native memory tools and lifecycle dispatch, runs its actual CLI against a deterministic model, and verifies full recalled content in model requests and captured records in the daemon. It also checks skills and the optional `--with-mcp` connection, missing and incorrect credentials, rotation and endpoint changes, session switching, compression, replacement and restart. Gateway tests isolate two authors within one session and reject anonymous writes. Use `--python-path` if the host needs an additional isolated dependency directory.
@@ -55,11 +59,11 @@ The native gate uses POSIX process groups for cleanup and runs on macOS, Linux, 
 
 ```bash
 npm run test:openclaw:packaged -- \
-  --package-root /path/to/isolated-runtime/node_modules/@agentmemory/agentmemory \
+  --package-root "$packages/agentmemory" \
   --node /path/to/node \
   --openclaw-cli /path/to/openclaw/openclaw.mjs \
   --engine /path/to/iii \
-  --out /tmp/agentmemory-openclaw-gate
+  --out "$candidate/openclaw-gate"
 ```
 
 The gate uses the native connector, config validation, plugin loader, agent runner and model wire. Checks include scoped full-content recall, conversation capture, skills, disabled recall, budget limits, conversation-access denial, authentication failures and recovery, and daemon restart. Native hook unit tests additionally exercise duplicate callbacks, key-only sessions, in-flight capture completion and malformed message content.
@@ -70,22 +74,22 @@ These opt-in gates make real model requests and consume the connected account's 
 
 ```bash
 python3 test/hermes-live-model.py \
-  --package /path/to/isolated-runtime/node_modules/@agentmemory/agentmemory \
+  --package "$packages/agentmemory" \
   --host /path/to/hermes-agent \
   --python /path/to/hermes-venv/bin/python \
   --engine /path/to/iii \
   --codex-auth /path/to/codex/auth.json \
   --model gpt-6-luna \
-  --out /tmp/agentmemory-hermes-live
+  --out "$candidate/hermes-live"
 
 node scripts/release-gate/openclaw-live.mjs \
-  --package-root /path/to/isolated-runtime/node_modules/@agentmemory/agentmemory \
+  --package-root "$packages/agentmemory" \
   --node /path/to/node \
   --openclaw-cli /path/to/openclaw/openclaw.mjs \
   --engine /path/to/iii \
   --codex-auth /path/to/codex/auth.json \
   --model openai/gpt-6-luna \
-  --out /tmp/agentmemory-openclaw-live
+  --out "$candidate/openclaw-live"
 ```
 
 Both gates generate random synthetic facts, verify automatic capture in the daemon, then ask for the withheld facts in fresh sessions before and after restarting the daemon. Model input and stored observation IDs establish that recall came from AgentMemory rather than prior chat history. The foreign-profile check uses the same OS home, workspace and backend with a different native profile directory. That profile must exclude the captured fact; returning to the original profile must recover it. Foreign project or agent facts must also stay out of recalled context. Hermes additionally exercises the remember skill, native save metadata and returned memory ID. Host responses come from the real provider without response substitution.

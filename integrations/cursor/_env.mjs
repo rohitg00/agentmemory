@@ -64,7 +64,7 @@ export function requireConnection(path = ENV_PATH) {
       try { secret = usable(readFileSync(join(homedir(), '.agentmemory/secret'), 'utf8')); } catch {}
     }
   }
-  if (secret && !local && parsed.protocol !== 'https:') throw new Error('Remote daemon credentials require HTTPS.');
+  if (!local && parsed.protocol !== 'https:') throw new Error('Remote daemon connections require HTTPS.');
   return { url: url.replace(/\/+$/, ''), secret };
 }
 

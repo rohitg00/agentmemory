@@ -107,6 +107,34 @@ describe("mem::search", () => {
     await rebuildIndex(kv as never);
   });
 
+  it.for(["full", "compact", "narrative", "evidence"])("discloses only clamped limits in %s", async (format, { onTestFinished }) => {
+    vi.stubEnv("AGENTMEMORY_EVIDENCE_TOKENIZER_DIR", "");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const request = { query: "auth middleware", format, token_budget: 128 };
+    const capped = await sdk.trigger("mem::search", { ...request, limit: 500 });
+    expect(capped).toMatchObject({ applied_limit: 100 });
+    if (format === "evidence") expect(Buffer.byteLength(JSON.stringify(capped))).toBeLessThanOrEqual(128);
+    const regular = await sdk.trigger("mem::search", { ...request, limit: 100 });
+    expect(regular).not.toHaveProperty("applied_limit");
+  });
+
+  it("caps the returned observations as well as the reported limit", async () => {
+    const scope = KV.observations("ses_1");
+    const original = await kv.get<CompressedObservation>(scope, "obs_a");
+    for (let i = 0; i < 101; i++) {
+      const observation = { ...original!, id: `obs_limit_${i}`, title: "Capacity" };
+      await kv.set(scope, observation.id, observation);
+      getSearchIndex().add(observation);
+    }
+    const result = await sdk.trigger("mem::search", { query: "Capacity", limit: 500 });
+    expect(result.applied_limit).toBe(100);
+    expect(result.results).toHaveLength(100);
+  });
+
+  it.each([0, -1, 1.5])("rejects a non-positive or fractional result limit of %s", async limit => {
+    await expect(sdk.trigger("mem::search", { query: "auth", limit })).rejects.toThrow("positive integer");
+  });
+
   it("returns full format by default", async () => {
     const result = (await sdk.trigger("mem::search", {
       query: "auth middleware",

@@ -1,6 +1,8 @@
 # @agentmemory/fs-watcher
 
-Filesystem connector for agentmemory. Watches one or more directories and emits an observation to the running agentmemory server every time a file changes.
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
+Filesystem connector for agentmemory. Watches one or more directories and sends observations about detected changes to the running agentmemory server.
 
 Part of the data-source-connectors effort tracked in issue #62.
 
@@ -29,9 +31,11 @@ export AGENTMEMORY_SECRET=...   # only if the server requires auth
 agentmemory-fs-watcher
 ```
 
-Every file change inside the watched roots becomes a `post_tool_use` observation whose `data.changeKind` is `file_change` or `file_delete`. The first 4 KB of each text file is included as `data.content` so retrieval can match by substring; larger files are truncated with `data.truncated: true`. Binary files are not read (set `AGENTMEMORY_FS_WATCH_ALLOW_BINARY=1` to override).
+The watcher sends a `post_tool_use` observation with `data.changeKind` set to `file_change` or `file_delete`. It reports a deletion when the path is missing (`ENOENT`) or a file has replaced a parent directory (`ENOTDIR`). If a permission or I/O error prevents checking the file, the watcher logs a warning and skips that event.
 
-Session id and project are required by the observe endpoint — set them via env, or the watcher generates a per-process `fs-watcher-<ts>-<rand>` session id and uses the first root's directory name as the project.
+Text previews include up to 4 KB in `data.content`. Larger files set `data.truncated` to `true`. Set `AGENTMEMORY_FS_WATCH_ALLOW_BINARY=1` to preview other file types.
+
+Session id and project are required by the observe endpoint — set them via env, or the watcher generates a per-process `fs-watcher-<ts>-<rand>` session id and derives the project from each watched root.
 
 Requires Node.js **>=20 LTS**. Recursive `fs.watch` needs Node 19.1.0+ on Linux; Node 20 is the minimum supported LTS line.
 
@@ -42,8 +46,8 @@ Requires Node.js **>=20 LTS**. Recursive `fs.watch` needs Node 19.1.0+ on Linux;
 | `AGENTMEMORY_FS_WATCH_DIRS` | — | Comma-separated list of directories to watch |
 | `AGENTMEMORY_FS_WATCH_IGNORE` | — | Comma-separated regex patterns to ignore (applied to relative paths) |
 | `AGENTMEMORY_FS_WATCH_ALLOW_BINARY` | `0` | `1` to include binary files in the preview read |
-| `AGENTMEMORY_URL` | `http://localhost:3111` | agentmemory server URL |
-| `AGENTMEMORY_SECRET` | — | Bearer token, required if the server has `AGENTMEMORY_SECRET` set |
+| `AGENTMEMORY_URL` | `http://localhost:3111` | Server URL. Use HTTPS for remote servers or HTTP on loopback. Redirects are refused. |
+| `AGENTMEMORY_SECRET` | — | Bearer token, required if the server has `AGENTMEMORY_SECRET` set. |
 | `AGENTMEMORY_PROJECT` | — | Optional project label attached to each observation |
 | `AGENTMEMORY_SESSION_ID` | — | Optional session id to attribute observations to |
 
@@ -54,6 +58,12 @@ Ignored out of the box: `.git/`, `node_modules/`, `dist/`, `build/`, `.next/`, `
 Text extensions read for preview: common source, config, and docs (`.ts/.js/.py/.go/.rs/.md/.yaml/...`). Unknown extensions are recorded as a path-only observation without content.
 
 Writes are debounced 500 ms per path so a stream of saves from your editor becomes a single observation.
+
+## Startup
+
+The `watching` message means Node accepted a directory. The first named event in that root triggers a single `receiving events for` message, even for an ignored file. That event can predate startup on macOS. Changes to the root itself can also arrive under its own name. The watcher skips these when there is no child with that name.
+
+For an automated test, use a temporary directory and wait for a change to a specific test file to reach the receiver. Set a timeout. An idle root can stay silent indefinitely. The watcher never creates probe files and cannot replay changes the operating system drops.
 
 ## Notes
 

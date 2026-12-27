@@ -4,7 +4,30 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertCommandCompleted, assertValidationRejected, runCommand } from "../scripts/release-gate/command.mjs";
+import { type QueryResult, assertCommandCompleted, assertValidationRejected, runCommand, windowsLeftovers } from "../scripts/release-gate/command.mjs";
+
+describe("Windows release cleanup", () => {
+  it("distinguishes a failed process query from an empty result", () => {
+    const query = (result: QueryResult) => windowsLeftovers("root", 3900, () => result);
+    expect(query({ status: 0, stdout: "" })).toEqual([]);
+    expect(() => query({ status: 1, stderr: "CIM failed" })).toThrow("CIM failed");
+    expect(() => query({ status: null, error: new Error("timed out") })).toThrow("timed out");
+  });
+
+  it("checks the worker executable as well as its arguments and ports", () => {
+    const rows = windowsLeftovers("C:\\O'Neil", 49123, (_file: string, args: string[]) => {
+      const script = args.at(-1)!;
+      expect(script).toContain("$ErrorActionPreference = 'Stop'");
+      expect(script).toContain("$env:PSModulePath = $PSHOME + '\\Modules'");
+      expect(script).toContain("C:\\O''Neil");
+      expect(script).toContain("$_.CommandLine");
+      expect(script).toContain("$_.ExecutablePath");
+      expect(script).toContain("49123");
+      return { status: 0, stdout: " 41 node.exe\r\n42 port:49123\r\n" };
+    });
+    expect(rows).toEqual(["41 node.exe", "42 port:49123"]);
+  });
+});
 
 describe.skipIf(process.platform === "win32")("release gate validator outcomes", () => {
   it("does not mistake a timed-out validator for a rejected configuration", async () => {
@@ -18,6 +41,7 @@ describe.skipIf(process.platform === "win32")("release gate validator outcomes",
   it("accepts an actual validator failure and retains both diagnostic streams", async () => {
     const result = await runCommand(process.execPath, ["-e", 'console.log("validation started"); console.error("invalid min_confidence"); process.exitCode = 2;']);
     expect(result).toMatchObject({ code: 2, signal: null, timedOut: false });
+    expect(result.stdout).toBe("validation started\n");
     expect(result.output).toContain("validation started");
     expect(result.output).toContain("invalid min_confidence");
     expect(() => assertValidationRejected(result)).not.toThrow();

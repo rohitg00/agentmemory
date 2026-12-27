@@ -6,6 +6,7 @@ import { registerSummarizeFunction } from "../src/functions/summarize.js";
 import { registerSessionFinalizeFunction } from "../src/functions/session-finalize.js";
 import { registerSessionSweepFunction } from "../src/functions/session-sweep.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerEventTriggers } from "../src/triggers/events.js";
 import { getSearchIndex, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
@@ -66,9 +67,11 @@ function rig(model = provider(), kv = store()) {
   registerSummarizeFunction(sdk as never, kv as never, model);
   registerSessionFinalizeFunction(sdk as never, kv as never);
   registerRememberFunction(sdk as never, kv as never);
+  registerReplayFunctions(sdk as never, kv as never);
   registerSessionSweepFunction(sdk as never, kv as never);
   registerApiTriggers(sdk as never, kv as never);
   registerEventTriggers(sdk as never, kv as never);
+  handlers.set("mem::context", async () => ({ context: "" }));
   handlers.set("test::close-session", async ({ sessionId }: { sessionId: string }) => {
     const session = await kv.get(KV.sessions, sessionId);
     if (!session) return;
@@ -79,13 +82,16 @@ function rig(model = provider(), kv = store()) {
     ]);
   });
   const call = (id: string, input: any) => handlers.get(id)!(input);
-  const observe = (eventId: string, text: string, sessionId = "summary-session") => call("api::observe", { headers: {}, body: {
-    sessionId, eventId, project: "summary-project", cwd: "/fixture", hookType: "post_tool_use",
+  const start = (options: { agentId?: string; project?: string; cwd?: string } = {}) => call("api::session::start", { headers: {}, body: {
+    sessionId: "summary-session", project: "summary-project", cwd: "/fixture", ...options,
+  } });
+  const observe = (eventId: string, text: string, sessionId = "summary-session", cwd = "/fixture") => call("api::observe", { headers: {}, body: {
+    sessionId, eventId, project: "summary-project", cwd, hookType: "post_tool_use",
     timestamp: new Date().toISOString(), data: { tool_name: "Read", tool_output: text },
   } });
   const sessions = () => call("api::sessions", { headers: {}, query_params: { agentId: "*" } });
   const flush = async () => { while (pending.size) await Promise.allSettled([...pending]); };
-  return { kv, sdk, call, model, observe, sessions, flush, close: capture.stop };
+  return { kv, sdk, call, model, start, observe, sessions, flush, close: capture.stop };
 }
 
 beforeEach(() => {
@@ -99,6 +105,85 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.useRealTimers(); });
 
 describe("session summary recovery", () => {
+  it.each([
+    { cwd: "/fixture", agentId: undefined },
+    { cwd: "/fixture/src", agentId: "agent-a" },
+  ])("reuses covered observations across repeated starts in $cwd while keeping the session recent", async ({ cwd, agentId }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const r = rig();
+    const sessionId = "summary-session";
+    const summarize = () => r.call("mem::summarize", { sessionId });
+    const model = vi.mocked(r.model.summarize);
+    try {
+      const original = (await r.start({ agentId })).body.session.startedAt;
+      await r.observe("resume-event-0001", "Original investigation");
+      expect(await summarize()).toMatchObject({ success: true });
+      model.mockClear();
+
+      vi.setSystemTime(Date.now() + 60_000);
+      const active = (await r.start({ agentId, cwd })).body.session;
+      const sha = "abc123def";
+      await r.call("api::session::commit", { body: { sessionId, sha } });
+      const publicSessions = {
+        start: active,
+        list: (await r.sessions()).body.sessions[0],
+        replay: (await r.call("api::replay::sessions", { headers: {} })).body.sessions[0],
+        replayList: (await r.call("mem::replay::sessions", {})).sessions[0],
+        replayLoad: (await r.call("api::replay::load", { headers: {}, query_params: { sessionId } })).body.session,
+        byCommit: (await r.call("api::session::by-commit", { headers: {}, query_params: { sha } })).body.sessions[0],
+      };
+      for (const [source, row] of Object.entries(publicSessions)) {
+        expect(row, source).toMatchObject({ id: sessionId, cwd, startedAt: new Date().toISOString() });
+        expect.soft(row, source).not.toHaveProperty("firstCwd");
+      }
+      expect(await summarize()).toMatchObject({ success: true, unchanged: true });
+      expect(model).not.toHaveBeenCalled();
+
+      await r.call("test::close-session", { sessionId });
+      vi.setSystemTime(Date.now() + 86_400_000);
+      const resumed = (await r.start({ agentId, cwd })).body.session;
+      expect(resumed).toMatchObject({
+        status: "active", cwd, startedAt: new Date().toISOString(), firstStartedAt: original, observationCount: 1,
+      });
+      expect(resumed.endedAt).toBeUndefined();
+      await r.observe("resume-event-0002", "Verified conclusion", sessionId, cwd);
+      expect(await summarize()).toMatchObject({ success: true, incremental: true, summary: { observationCount: 2 } });
+      expect(model).toHaveBeenCalledTimes(2);
+      expect(model.mock.calls[0][1]).toContain("Verified conclusion");
+      expect(model.mock.calls[0][1]).not.toContain("Original investigation");
+
+      vi.setSystemTime(Date.now() + 60_000);
+      const returned = (await r.start({ agentId })).body.session;
+      expect(returned).toMatchObject({ cwd: "/fixture", startedAt: new Date().toISOString() });
+      expect(await summarize()).toMatchObject({ success: true, unchanged: true });
+      expect(model).toHaveBeenCalledTimes(2);
+
+      const [first] = await r.kv.list(KV.observations(sessionId));
+      await r.kv.set(KV.observations(sessionId), first.id, { ...first, narrative: "Corrected investigation" });
+      expect(await summarize()).toMatchObject({ success: true, incremental: false });
+      expect(model.mock.calls[2][1]).toContain("Corrected investigation");
+    } finally { r.close(); }
+  });
+
+  it.each([
+    { agentId: "agent-b" },
+    { agentId: "agent-a", project: "other-project" },
+  ])("drops previous coverage when a session ID switches to %o and back", async (other) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const r = rig();
+    const summarize = () => r.call("mem::summarize", { sessionId: "summary-session" });
+    try {
+      await r.start({ agentId: "agent-a" });
+      await r.observe("agent-event-0001", "Original investigation");
+      expect(await summarize()).toMatchObject({ success: true });
+      vi.setSystemTime(Date.now() + 60_000);
+      await r.start(other);
+      vi.setSystemTime(Date.now() + 60_000);
+      await r.start({ agentId: "agent-a" });
+      expect(await summarize()).toMatchObject({ success: true, incremental: false });
+    } finally { r.close(); }
+  });
+
   it("rechecks source coverage before acknowledging a finished repair", async () => {
     const r = rig();
     await r.observe("ack-event-0001", "Original investigation");
@@ -130,7 +215,7 @@ describe("session summary recovery", () => {
       if (replacement === "session") {
         const session = await r.kv.get(KV.sessions, "summary-session");
         await r.kv.delete(KV.sessions, session.id);
-        await r.kv.set(KV.sessions, session.id, { ...session, startedAt: "2040-01-01T00:00:00.000Z", project: "new-project", agentId: "new-agent" });
+        await r.kv.set(KV.sessions, session.id, { ...session, startedAt: "2040-01-01T00:00:00.000Z" });
       } else await r.kv.set(KV.summaries, "summary-session", { title: "Imported summary" });
       held.resolve(summaryXml(false));
       expect(await task).toMatchObject({ success: false, error: "source_changed" });
@@ -229,6 +314,46 @@ describe("session summary recovery", () => {
     expect((await r.sessions()).body.sessions[0].summary.narrative).toContain("final cobalt fix passed verification");
     expect(await r.kv.get(KV.summaryRepairs, "summary-session")).toBeNull();
     r.close();
+  });
+
+  it.each([
+    ["an empty tool payload", "post_tool_use", {}],
+    ["a tool name without input or output", "post_tool_use", { tool_name: "Bash" }],
+    ["an empty tool input", "post_tool_use", { tool_name: "Read", tool_input: {} }],
+    ["an empty prompt", "prompt_submit", { prompt: "" }],
+  ])("keeps %s out of compression recovery", async (_label, hookType, data) => {
+    const r = rig();
+    vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", "true");
+    try {
+      await r.call("api::observe", { headers: {}, body: {
+        sessionId: "summary-session", eventId: "empty-source-event-0001",
+        project: "summary-project", cwd: "/fixture", hookType,
+        timestamp: new Date().toISOString(), data,
+      } });
+      await r.flush();
+      const [row] = await r.kv.list(KV.observations("summary-session"));
+      expect(getSearchIndex().has(row.id)).toBe(true);
+      expect(r.model.compress).not.toHaveBeenCalled();
+
+      await r.call("test::close-session", { sessionId: "summary-session" });
+      await r.call("mem::session-finalize", { now: Date.now() });
+      await r.flush();
+      expect(await r.kv.get(KV.summaryRepairs, "summary-session")).toBeNull();
+      expect(row.compression).toBeUndefined();
+
+      await r.observe("late-empty-source-event-0002", "Verified conclusion");
+      await r.flush();
+      await r.call("mem::session-finalize", { now: Date.now() + 600_000 });
+      await r.flush();
+      expect(r.model.compress).toHaveBeenCalledOnce();
+      expect((await r.sessions()).body.sessions[0].summary).toMatchObject({
+        title: "Verified conclusion", observationCount: 2,
+      });
+      expect(await r.kv.get(KV.summaryRepairs, "summary-session")).toBeNull();
+      expect(await r.kv.get(KV.observations("summary-session"), row.id)).toEqual(row);
+    } finally {
+      r.close();
+    }
   });
 
   it("retains actionable source-unavailable state with slow retries", async () => {
@@ -456,5 +581,110 @@ describe("session summary recovery", () => {
       status: "completed", summary: { title: "Verified conclusion", observationCount: 2 },
     });
     r.close();
+  });
+});
+
+describe("automatic compression opt-in during summary recovery", () => {
+  async function failedCapture() {
+    const model = provider();
+    model.compress = vi.fn(async () => "invalid");
+    const r = rig(model);
+    vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", "true");
+    await r.observe("opt-in-event-0001", "Retained cobalt evidence");
+    await r.flush();
+    await r.call("test::close-session", { sessionId: "summary-session" });
+    const [row] = await r.kv.list(KV.observations("summary-session"));
+    expect(row.compression.status).toBe("failed");
+    expect(row.source).toBeDefined();
+    model.compress = vi.fn(async () => finalCompression);
+    vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", "false");
+    r.sdk.trigger.mockClear();
+    return { r, row };
+  }
+
+  it.each(["false", undefined])("retains pending work without automatic compression when opt-in is %s", async (flag) => {
+    const { r, row } = await failedCapture();
+    try {
+      const intent = await r.kv.get(KV.summaryRepairs, "summary-session");
+      vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", flag);
+      await r.call("mem::summary-recover", { now: Date.now() + 600_000 });
+      await r.flush();
+      expect(r.model.compress).not.toHaveBeenCalled();
+      expect(r.model.summarize).not.toHaveBeenCalled();
+      expect(r.sdk.trigger.mock.calls.some(([input]) => input.function_id === "mem::compression-retry")).toBe(false);
+      expect(await r.kv.list(KV.observations("summary-session"))).toEqual([row]);
+      expect(await r.kv.get(KV.summaryRepairs, "summary-session")).toMatchObject({
+        token: intent.token, lastError: "compression_pending", attempts: 1,
+      });
+    } finally { r.close(); }
+  });
+
+  it("recovers retained work when automatic compression is enabled", async () => {
+    const { r, row } = await failedCapture();
+    try {
+      vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", "true");
+      await r.call("mem::summary-recover", { now: Date.now() + 600_000 });
+      await r.flush();
+      expect(r.model.compress).toHaveBeenCalledOnce();
+      expect(r.model.summarize).toHaveBeenCalledOnce();
+      expect(await r.kv.get(KV.observations("summary-session"), row.id)).toMatchObject({
+        id: row.id, timestamp: row.timestamp, source: row.source, compression: { status: "complete" },
+      });
+      expect(await r.kv.get(KV.summaryRepairs, "summary-session")).toBeNull();
+    } finally { r.close(); }
+  });
+
+  it("preserves disabled recovery across restart and resumes after re-enabling", async () => {
+    const { r, row } = await failedCapture();
+    r.close();
+    const restarted = rig(r.model, r.kv.restart());
+    try {
+      await restarted.call("mem::summary-recover", { now: Date.now() + 600_000 });
+      await restarted.flush();
+      expect(restarted.model.compress).not.toHaveBeenCalled();
+      expect(await restarted.kv.list(KV.observations("summary-session"))).toEqual([row]);
+      expect(await restarted.kv.get(KV.summaryRepairs, "summary-session")).not.toBeNull();
+      vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", "true");
+      await restarted.call("mem::summary-recover", { now: Date.now() + 3_600_000 });
+      await restarted.flush();
+      expect(restarted.model.compress).toHaveBeenCalledOnce();
+      expect(restarted.model.summarize).toHaveBeenCalledOnce();
+      expect(await restarted.kv.get(KV.observations("summary-session"), row.id)).toMatchObject({
+        id: row.id, timestamp: row.timestamp, source: row.source, compression: { status: "complete" },
+      });
+      expect(await restarted.kv.get(KV.sessions, "summary-session")).toMatchObject({ observationCount: 1 });
+      expect(await restarted.kv.get(KV.summaryRepairs, "summary-session")).toBeNull();
+    } finally { restarted.close(); }
+  });
+
+  it("allows an explicit manual compression retry while automatic compression is disabled", async () => {
+    const { r, row } = await failedCapture();
+    try {
+      expect(await r.call("mem::compression-retry", { sessionId: "summary-session", limit: 1 }))
+        .toMatchObject({ success: true, attempted: 1, recovered: 1, failed: 0 });
+      expect(r.model.compress).toHaveBeenCalledOnce();
+      expect(await r.kv.get(KV.observations("summary-session"), row.id)).toMatchObject({
+        id: row.id, timestamp: row.timestamp, source: row.source, compression: { status: "complete" },
+      });
+      await r.call("mem::summary-recover", { now: Date.now() + 600_000 });
+      await r.flush();
+      expect(r.model.compress).toHaveBeenCalledOnce();
+      expect(r.model.summarize).toHaveBeenCalledOnce();
+      expect(await r.kv.get(KV.summaryRepairs, "summary-session")).toBeNull();
+    } finally { r.close(); }
+  });
+
+  it("keeps new captures synthetic and still summarizes them with the configured provider", async () => {
+    const r = rig();
+    try {
+      await r.observe("synthetic-opt-in-event", "Original investigation");
+      await r.flush();
+      await r.call("test::close-session", { sessionId: "summary-session" });
+      await r.call("mem::summary-recover", { now: Date.now() + 600_000 });
+      await r.flush();
+      expect(r.model.compress).not.toHaveBeenCalled();
+      expect(r.model.summarize).toHaveBeenCalledOnce();
+      expect(await r.kv.get(KV.summaryRepairs, "summary-session")).toBeNull();
+    } finally { r.close(); }
   });
 });

@@ -1,5 +1,7 @@
 # agentmemory for Cursor
 
+[**The AgentMemory 0.9.37 candidate ranked first in six local retrieval comparisons**](https://www.agent-memory.dev/benchmarks#retrieval) on HotpotQA and LoCoMo against archived peer runs.
+
 Cursor-native plugin: **lifecycle hooks**, **MCP**, and shared **skills**.
 
 The hooks are the canonical ones. `plugin/scripts/*.mjs` — compiled from

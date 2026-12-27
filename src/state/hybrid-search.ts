@@ -22,12 +22,25 @@ import { rerank } from "./reranker.js";
 import { logger } from "../logger.js";
 
 const RRF_K = 60;
-const GRAPH_BUDGET_MS = 500;
+export const GRAPH_BUDGET_MS = 500;
+const MIN_GRAPH_BUDGET_MS = 100;
+const MAX_GRAPH_BUDGET_MS = 10_000;
+
+export function graphBudgetMs(): number {
+  const raw = process.env.AGENTMEMORY_GRAPH_BUDGET_MS?.trim() ?? "";
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
+  return n >= MIN_GRAPH_BUDGET_MS && n <= MAX_GRAPH_BUDGET_MS ? n : GRAPH_BUDGET_MS;
+}
 const MIN_FUSION_POOL = 40;
 
 export interface HybridSearchRequest {
   embedding?: { query: string; value: Promise<Float32Array> };
+  literalFallback?: boolean | "bm25";
+  accepts?: (obsId: string) => boolean;
   candidateCount?: number;
+  candidateWindow?: number;
+  graphSkipped?: boolean;
+  graphSpentMs?: number;
 }
 
 export class HybridSearch {
@@ -105,7 +118,16 @@ export class HybridSearch {
   ): Promise<HybridSearchResult[]> {
     const retrievalLimit = this.rerankEnabled ? Math.max(limit, 20) : limit;
     const poolLimit = Math.max(retrievalLimit * 2, MIN_FUSION_POOL);
-    const bm25Results = this.bm25.search(query, poolLimit, targetLayer);
+    if (request?.literalFallback === "bm25") {
+      const hits = this.bm25.searchLiteralFallback(query, limit, targetLayer, request.accepts);
+      request.candidateCount = hits.length;
+      return this.enrichResults(hits.map(({ obsId, sessionId, score }) => ({
+        obsId, sessionId, bm25Score: score, vectorScore: 0, graphScore: 0, combinedScore: score,
+      })), limit);
+    }
+    const bm25Results = request?.literalFallback
+      ? this.bm25.searchLiteralFallback(query, poolLimit, targetLayer, request.accepts)
+      : this.bm25.search(query, poolLimit, targetLayer, request?.accepts);
 
     let vectorResults: Array<{
       obsId: string;
@@ -130,7 +152,9 @@ export class HybridSearch {
         } else {
           queryEmbedding = await this.embeddingProvider.embed(query);
         }
-        vectorResults = this.vector.search(queryEmbedding, poolLimit, targetLayer, (id) => this.bm25.layerOf(id));
+        vectorResults = this.vector.search(
+          queryEmbedding, poolLimit, targetLayer, (id) => this.bm25.layerOf(id), request?.accepts,
+        );
       } catch {
         // fall through to BM25-only
       }
@@ -142,7 +166,7 @@ export class HybridSearch {
         : extractEntitiesFromQuery(query);
     const topVectorObs = vectorResults.slice(0, 5).map((r) => r.obsId);
     const graphResults = this.graphWeight > 0
-      ? await this.graphResults(graphQuery, entities, topVectorObs, retrievalLimit, targetLayer)
+      ? await this.graphResults(graphQuery, entities, topVectorObs, retrievalLimit, targetLayer, request)
       : [];
 
     const scores = new Map<
@@ -260,7 +284,9 @@ export class HybridSearch {
     const diversified = this.diversifyBySession(combined, combined.length);
     const enriched = await this.enrichResults(diversified, retrievalDepth);
 
-    return applyReranking ? this.rerankResults(query, enriched, limit) : enriched.slice(0, limit);
+    // Linked recall can inspect the already enriched tail without widening graph search or fusion.
+    const outputLimit = Math.max(limit, request?.candidateWindow ?? 0);
+    return applyReranking ? this.rerankResults(query, enriched, outputLimit) : enriched.slice(0, limit);
   }
 
   private async graphResults(
@@ -269,8 +295,16 @@ export class HybridSearch {
     observations: string[],
     limit: number,
     layer: SearchLayer,
+    request?: HybridSearchRequest,
   ): Promise<GraphRetrievalResult[]> {
     if (!entities.length && !observations.length) return [];
+    if (request?.graphSkipped) return [];
+    const budgetMs = graphBudgetMs() - (request?.graphSpentMs ?? 0);
+    if (budgetMs <= 0) {
+      if (request) request.graphSkipped = true;
+      return [];
+    }
+    const started = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const work = Promise.all([
@@ -282,12 +316,13 @@ export class HybridSearch {
         new Promise<GraphRetrievalResult[]>((resolve) => {
           timer = setTimeout(() => {
             query.cancel();
+            if (request) request.graphSkipped = true;
             if (Date.now() - this.lastGraphTimeoutWarningAt >= 60_000) {
               this.lastGraphTimeoutWarningAt = Date.now();
-              logger.warn("Graph enrichment exceeded its budget; returning keyword and vector results", { budgetMs: GRAPH_BUDGET_MS });
+              logger.warn("Graph enrichment exceeded its budget; returning keyword and vector results. Raise AGENTMEMORY_GRAPH_BUDGET_MS on a slow machine or a large graph", { budgetMs });
             }
             resolve([]);
-          }, GRAPH_BUDGET_MS);
+          }, budgetMs);
         }),
       ]);
       const diagnostic = query.diagnostics();
@@ -297,6 +332,7 @@ export class HybridSearch {
       }
       return results;
     } finally {
+      if (request) request.graphSpentMs = (request.graphSpentMs ?? 0) + Math.max(0, performance.now() - started);
       clearTimeout(timer);
     }
   }

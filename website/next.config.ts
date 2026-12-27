@@ -7,6 +7,20 @@ const here = dirname(fileURLToPath(import.meta.url));
 const config: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  async redirects() {
+    return [
+      { source: "/logo.svg", destination: "/icon.svg", permanent: true },
+      { source: "/agents/rovo-dev-cli", destination: "/agents/rovo-cli", permanent: true },
+      { source: "/agents/rovo-dev-cli.md", destination: "/agents/rovo-cli.md", permanent: true },
+      // Plain Next.js previews run without the documentation rewrites in vercel.json.
+      {
+        source: "/docs/:path*",
+        has: [{ type: "host", value: "(?:localhost|127[.]0[.]0[.]1)" }],
+        destination: "https://www.agent-memory.dev/docs/:path*",
+        permanent: false,
+      },
+    ];
+  },
   turbopack: {
     root: here,
   },

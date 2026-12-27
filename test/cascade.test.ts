@@ -4,7 +4,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-import { registerCascadeFunction } from "../src/functions/cascade.js";
+import { registerCascadeFunction, replayDeferredCascades } from "../src/functions/cascade.js";
 import type { Memory, GraphNode, GraphEdge } from "../src/types.js";
 import { mockSdk } from "./helpers/mocks.js";
 import { createGraphIndexState } from "./helpers/graph-index-state.js";
@@ -291,6 +291,48 @@ describe("Cascade Update Function", () => {
     expect(result).toMatchObject({ success: true, graphDeferred: true, retryable: true, progressSaved: true, total: 0 });
     expect(legacy.calls.some((c) => c.id === "state::list" || c.scope === KV.graphSnapshot)).toBe(false);
     expect([...legacy.store.get(KV.graphControl)!.keys()].some((key) => key.startsWith("cascade:"))).toBe(true);
+  });
+
+  it("replays a cascade that was deferred while the graph index was unavailable", async () => {
+    const legacy = createGraphIndexState();
+    registerCascadeFunction(sdk as never, legacy.kv);
+    await legacy.kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
+    expect(await sdk.trigger("mem::cascade-update", { supersededMemoryId: "superseded" })).toMatchObject({ graphDeferred: true });
+    await initializeGraphIndex(legacy.kv, { status: "ready" });
+    await legacy.kv.set(KV.graphNodes, "backed", graphNode("backed"));
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(1);
+    expect(legacy.store.get(KV.graphNodes)!.get("backed")).toMatchObject({ stale: true });
+    expect([...legacy.store.get(KV.graphControl)!.keys()].some((key) => key.startsWith("cascade:"))).toBe(false);
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(0);
+  });
+
+  it("waits for a ready index and replays progress saved by earlier releases without a memory ID", async () => {
+    const legacy = createGraphIndexState();
+    registerCascadeFunction(sdk as never, legacy.kv);
+    await legacy.kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
+    await sdk.trigger("mem::cascade-update", { supersededMemoryId: "superseded" });
+    const progress = legacy.store.get(KV.graphControl)!;
+    const [key] = [...progress.keys()].filter((candidate) => candidate.startsWith("cascade:"));
+    const { supersededMemoryId: _, ...earlier } = progress.get(key!) as Record<string, unknown>;
+    progress.set(key!, earlier);
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(0);
+    await initializeGraphIndex(legacy.kv, { status: "ready" });
+    await legacy.kv.set(KV.graphNodes, "backed", graphNode("backed"));
+    expect(await replayDeferredCascades(sdk as never, legacy.kv)).toBe(1);
+    expect(legacy.store.get(KV.graphNodes)!.get("backed")).toMatchObject({ stale: true });
+    expect(progress.has(key!)).toBe(false);
+  });
+
+  it("replays named progress even when the lookup for unnamed progress fails", async () => {
+    await kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
+    await kv.set(KV.graphNodes, "backed", graphNode("backed"));
+    await kv.set(KV.graphControl, "cascade:named", { schema: 1, generation: null, sourceFingerprint: "x", offset: 0, reason: "deferred", updatedAt: "now", supersededMemoryId: "superseded" });
+    await kv.set(KV.graphControl, "cascade:unnamed", { schema: 1, generation: null, sourceFingerprint: "x", offset: 0, reason: "deferred", updatedAt: "now" });
+    fixture.intercept(async (id, payload) => { if (id === "state::list_keys" && payload.scope === KV.memories) throw new Error("listing failed"); });
+    await expect(replayDeferredCascades(sdk as never, kv)).rejects.toThrow("listing failed");
+    fixture.intercept();
+    expect(fixture.store.get(KV.graphNodes)!.get("backed")).toMatchObject({ stale: true });
+    expect(fixture.store.get(KV.graphControl)!.has("cascade:unnamed")).toBe(true);
   });
 
   it("drains a high-degree cascade in yielding batches without whole graph reads", async () => {

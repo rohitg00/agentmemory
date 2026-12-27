@@ -1,8 +1,24 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { execSync, spawn } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { createReadStream, realpathSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, transportBlocked, withEventId } from "./_capture.mjs";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
 function redactPrivateBlocks(input) {
@@ -27,6 +43,7 @@ function redactPrivateBlocks(input) {
 	if (depth > 0) return `${out}[REDACTED]`;
 	return out + input.slice(cursor);
 }
+const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
 const SECRET_PATTERN_SOURCES = [
 	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
 	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
@@ -44,13 +61,18 @@ const SECRET_PATTERN_SOURCES = [
 	/dop_v1_[A-Za-z0-9]{64}/g
 ];
 const PRIVATE_KEY_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
+const URL_CREDENTIALS_RE = /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
 function stripPrivateData(input) {
 	return stripSecrets(redactPrivateBlocks(input));
 }
 function stripSecrets(input) {
+	return redactSecrets(input, false);
+}
+function redactSecrets(input, importing) {
 	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "$1[REDACTED_SECRET]@");
+	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1[REDACTED_SECRET]\"");
+	if (importing) result = result.replace(/\b(?:[\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, "[REDACTED_SECRET]");
 	for (const source of SECRET_PATTERN_SOURCES) {
 		const pattern = new RegExp(source.source, source.flags);
 		result = result.replace(pattern, "[REDACTED_SECRET]");
@@ -69,14 +91,25 @@ function truncateText(value, max) {
 	return cut(stripPrivateData(value), max);
 }
 //#endregion
+//#region src/capture/harness-text.ts
+const HARNESS_TEXT = /^(?:(?:Another Claude session sent a message(?: while you were working)?:\s*)?<(?:agent-message|teammate-message|cross-session-message)(?=[\s>])|<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|system-reminder|ci-monitor-event|scheduled-task)(?=[\s>])|\[[A-Z -]+ - NOT USER INPUT\]|\[Request interrupted)/;
+//#endregion
 //#region src/hooks/_project.ts
-function resolveProject(cwd) {
+function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
 	if (explicit && explicit.trim()) return explicit.trim();
 	const dir = cwd && cwd.trim() ? cwd : process.cwd();
+	const startDir = sessionStartDir();
+	return repositoryName(dir, gitEnv) ?? (startDir && repositoryName(startDir, gitEnv)) ?? basename(startDir ?? dir);
+}
+function sessionStartDir() {
+	return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
+}
+function repositoryName(dir, env) {
 	try {
 		const [top, gitDir, commonDir] = execSync("git rev-parse --show-toplevel --git-dir --git-common-dir", {
 			cwd: dir,
+			env,
 			stdio: [
 				"ignore",
 				"pipe",
@@ -86,7 +119,6 @@ function resolveProject(cwd) {
 		}).toString().trim().split(/\r?\n/);
 		if (top) return basename(repositoryRoot(dir, top, gitDir, commonDir));
 	} catch {}
-	return basename(dir);
 }
 function repositoryRoot(dir, top, gitDir, commonDir) {
 	if (!gitDir || !commonDir) return top;
@@ -102,8 +134,25 @@ function hookCwd(data) {
 	if (Array.isArray(roots)) {
 		for (const root of roots) if (typeof root === "string" && root.trim()) return root;
 	}
-	const projectDir = process.env["DEVIN_PROJECT_DIR"] || process.env["CLAUDE_PROJECT_DIR"];
-	if (projectDir && projectDir.trim()) return projectDir;
+	return sessionStartDir();
+}
+//#endregion
+//#region src/hooks/_endpoint.ts
+const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
+function filled(value) {
+	const trimmed = value?.trim();
+	if (!trimmed || trimmed.startsWith("${") && trimmed.endsWith("}")) return void 0;
+	return value;
+}
+function hookSetting(name, env = process.env) {
+	const optionKey = `${OPTION_PREFIX}${name}`;
+	const option = filled(env[optionKey])?.trim();
+	if (option) return option;
+	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
+	return filled(env[name]);
+}
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
 }
 //#endregion
 //#region src/hooks/session-end.ts
@@ -112,13 +161,12 @@ function isSdkChildContext(payload) {
 	if (!payload || typeof payload !== "object") return false;
 	return payload.entrypoint === "sdk-ts";
 }
-const HARNESS_TEXT = /^(?:<(?:command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|task-notification|system-reminder|ci-monitor-event|cross-session-message|scheduled-task)(?=[\s>])|\[Request interrupted)/;
 function isUserTurn(msg) {
 	if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
 	return msg.role === "user" || msg.type === "user" || msg.message?.role === "user";
 }
-function promptText(raw) {
-	const m = raw.match(/<user_query>\n?([\s\S]*?)\n?<\/user_query>/);
+function promptText(raw, unwrap) {
+	const m = unwrap ? raw.match(/<user_query>\n?([\s\S]*?)\n?<\/user_query>/) : null;
 	const text = (m ? m[1] : raw).trim();
 	return HARNESS_TEXT.test(text) ? "" : text;
 }
@@ -129,43 +177,68 @@ function turnTexts(content) {
 	for (const block of content) if (block?.type === "text" && typeof block.text === "string") texts.push(block.text);
 	return texts;
 }
-function extractTranscriptPrompts(data) {
-	const path = data.transcript_path;
-	if (typeof path !== "string" || !path.endsWith(".jsonl")) return [];
-	let raw;
+const MAX_BACKFILL_PROMPTS = 50;
+function linePrompts(line, limit) {
+	if (!line.trim()) return [];
+	let parsed;
 	try {
-		raw = readFileSync(path, "utf-8");
+		parsed = JSON.parse(line);
 	} catch {
 		return [];
 	}
+	if (!parsed || typeof parsed !== "object") return [];
+	const msg = parsed;
+	if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
+		const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
+		const text = (match ? match[1] : msg.content).trim();
+		return text ? [{ prompt: truncateText(text, 8e3) }] : [];
+	}
+	if (!isUserTurn(msg)) return [];
+	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
+	const texts = turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)).filter(Boolean);
+	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
+	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => ({
+		prompt: truncateText(text, 8e3),
+		promptId,
+		fullText: text,
+		truncated: text.length > 8e3 && stripPrivateData(text).length > 8e3,
+		timestamp
+	}));
+}
+function decodeRecord(parts) {
+	const text = Buffer.concat(parts).toString("utf8");
+	return text.endsWith("\r") ? text.slice(0, -1) : text;
+}
+async function* jsonlRecords(path) {
+	const stream = createReadStream(path);
+	let parts = [];
+	try {
+		for await (const chunk of stream) {
+			let start = 0;
+			for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+				parts.push(chunk.subarray(start, end));
+				yield decodeRecord(parts);
+				parts = [];
+				start = end + 1;
+			}
+			if (start < chunk.length) parts.push(chunk.subarray(start));
+		}
+		if (parts.length > 0) yield decodeRecord(parts);
+	} finally {
+		stream.destroy();
+	}
+}
+async function extractTranscriptPrompts(data) {
+	const path = data.transcript_path;
+	if (typeof path !== "string" || !path.endsWith(".jsonl")) return [];
 	const prompts = [];
-	for (const line of raw.split("\n")) {
-		if (!line.trim()) continue;
-		let msg;
-		try {
-			msg = JSON.parse(line);
-		} catch {
-			continue;
+	try {
+		for await (const record of jsonlRecords(path)) {
+			prompts.push(...linePrompts(record, MAX_BACKFILL_PROMPTS - prompts.length));
+			if (prompts.length >= MAX_BACKFILL_PROMPTS) break;
 		}
-		if (msg.type === "USER_INPUT" && msg.source === "USER_EXPLICIT" && typeof msg.content === "string") {
-			if (prompts.length >= 50) return prompts;
-			const match = msg.content.match(/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/);
-			const text = (match ? match[1] : msg.content).trim();
-			if (text) prompts.push({ prompt: truncateText(text, 8e3) });
-			continue;
-		}
-		if (!isUserTurn(msg)) continue;
-		const texts = turnTexts(msg.message?.content).map(promptText).filter(Boolean);
-		const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
-		const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
-		for (const text of promptId ? [texts.join("\n\n")].filter(Boolean) : texts) {
-			if (prompts.length >= 50) return prompts;
-			prompts.push({
-				prompt: truncateText(text, 8e3),
-				promptId,
-				timestamp
-			});
-		}
+	} catch {
+		return [];
 	}
 	return prompts;
 }
@@ -202,24 +275,18 @@ function handOff(input) {
 }
 async function main() {
 	if (isDrainChild()) return runDrainChild();
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data, input } = payload;
 	if (isSdkChildContext(data)) return;
 	if (data.hook_event_name === "SessionEnd" && await handOff(input)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
-	const transcriptPrompts = extractTranscriptPrompts(data);
+	const cwd = hookCwd(data) || process.cwd();
+	const project = resolveProject(cwd);
+	const transcriptPrompts = await extractTranscriptPrompts(data);
 	if (transcriptPrompts.length > 0) {
-		const cwd = hookCwd(data) || process.cwd();
-		const project = resolveProject(cwd);
 		const timestamp = (/* @__PURE__ */ new Date()).toISOString();
-		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, timestamp: at }, index) => captureObservation(withEventId({
+		await Promise.allSettled(transcriptPrompts.map(({ prompt, promptId, fullText, truncated, timestamp: at }, index) => captureObservation(withEventId({
 			hookType: "prompt_submit",
 			sessionId,
 			project,
@@ -227,9 +294,16 @@ async function main() {
 			timestamp: at ?? timestamp,
 			data: {
 				prompt,
-				backfill: true
+				backfill: true,
+				...promptId ? {
+					prompt_id: promptId,
+					...truncated ? { prompt_truncated: true } : {}
+				} : {}
 			}
-		}, promptId ? { prompt_id: promptId } : {}, {
+		}, promptId ? {
+			prompt_id: promptId,
+			prompt: fullText
+		} : {}, {
 			source: "transcript",
 			transcript: data.transcript_path,
 			index,
@@ -241,15 +315,19 @@ async function main() {
 		return;
 	}
 	fetch(`${REST_URL}/agentmemory/session/end`, {
+		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		body: JSON.stringify({
 			sessionId,
+			project,
+			agentId: hookAgentId(),
 			final: true
 		}),
 		signal: AbortSignal.timeout(3e4)
 	}).catch(() => {});
 	if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
 		signal: AbortSignal.timeout(3e4)

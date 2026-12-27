@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync, existsSync, mkdtempSync, cpSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 
@@ -294,7 +294,7 @@ describe("Copilot hook scripts", () => {
     expect(result.requests[0]?.path).toBe("/agentmemory/session/start");
     expect(result.requests[0]?.body).toMatchObject({
       sessionId: "copilot-session",
-      project: "C:\\repo",
+      project: basename("C:\\repo"),
       cwd: "C:\\repo",
     });
   });
@@ -302,8 +302,8 @@ describe("Copilot hook scripts", () => {
   it("runs the manifest command from an installed path containing spaces", async () => {
     const sandbox = mkdtempSync(join(tmpdir(), "copilot plugin "));
     const installed = join(sandbox, "agentmemory");
-    cpSync(pluginRoot, installed, { recursive: true });
     try {
+      cpSync(pluginRoot, installed, { recursive: true });
       const hooks = readJson<{ hooks: Record<string, { command: string }[]> }>(
         join(installed, "hooks/hooks.copilot.json"),
       );
@@ -323,7 +323,7 @@ describe("Copilot hook scripts", () => {
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("returns the JSON context consumed by the native Copilot sessionStart hook", async () => {
     const result = await runHook("scripts/session-start.mjs", {

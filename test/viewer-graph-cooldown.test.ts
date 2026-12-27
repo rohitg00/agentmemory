@@ -25,6 +25,6 @@ describe("viewer graph layout and rendering", () => {
 
   it("labels nodes at rest by degree with collision checks", () => {
     expect(viewer).toMatch(/graphDegree\(q\.id\) - graphDegree\(p\.id\)/);
-    expect(viewer).toMatch(/if \(strong \|\| free\(rect\)\) \{ spot = rect; break; \}/);
+    expect(viewer).toMatch(/if \(free\(rect\)\) \{ spot = rect; break; \}\s*\}\s*if \(!spot && strong\)/);
   });
 });

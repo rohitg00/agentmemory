@@ -1,17 +1,11 @@
 import type { MemoryProvider, CircuitBreakerState } from "../types.js";
+import { llmCallerDeadline, OutOfTime } from "./_fetch.js";
 import { CircuitBreaker } from "./circuit-breaker.js";
 import { getEnvVar } from "../config.js";
 
-// Matches CHUNK_CONCURRENCY_DEFAULT in src/functions/summarize.ts on purpose.
-// That value is tuned so a ~100-chunk session finishes inside the 180s
-// invocation budget at roughly 8s per call; a global gate below it would push
-// that past the budget and silently make SUMMARIZE_CHUNK_CONCURRENCY a no-op
-// above the gate. Raise them together, never one alone.
+// Keep the default summary chunk fan-out available within a single worker.
 const DEFAULT_MAX_CONCURRENT = 6;
-
-// A queued call still holds its prompts alive, so an unbounded queue is a
-// memory leak on a service that is already memory-constrained. Compression is
-// dispatched fire-and-forget, so nothing upstream applies backpressure for us.
+// Waiting compression calls retain their prompts until dispatch.
 const MAX_QUEUED = 512;
 
 class Semaphore {
@@ -40,22 +34,15 @@ class Semaphore {
 
 function isBackpressure(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
-  // Quota exhaustion and billing failures also come back as 429, but they are
-  // persistent states rather than backpressure. Excusing them would mean the
-  // breaker could never open for a provider that will not recover on its own,
-  // so they are checked first and fall through to a genuine failure.
   if (/insufficient_quota|exceeded your current quota|billing/i.test(message)) {
     return false;
   }
-  // Status codes and API error codes only. `rate.?limit` also matched the
-  // hyphenated form in a docs URL, so a genuine 500 whose body linked to
-  // /docs/guides/rate-limits was excused and the breaker stayed blind to a
-  // provider that was actually broken. `rate[ _]limit` covers prose and the
-  // rate_limit_error / rate_limit_exceeded codes without matching the URL.
-  // 529 / overloaded_error is Anthropic's form of the same backpressure signal.
-  return /\b429\b|\b529\b|rate[ _]limit|too many (concurrent )?requests|overloaded_error/i.test(
-    message,
-  );
+  // A gateway failure can quote an upstream rate-limit error in its body.
+  const status = err && typeof err === "object" && "status" in err && typeof err.status === "number"
+    ? err.status
+    : Number(/^(?:[^({]*?\bAPI error\s*|HTTP\s+)?\(?([45]\d\d)\b/i.exec(message)?.[1]);
+  if (Number.isFinite(status)) return status === 429 || status === 529;
+  return /rate[ _]limit|too many (concurrent )?requests|overloaded_error/i.test(message);
 }
 
 function resolveMaxConcurrent(configured: number | undefined): number {
@@ -76,52 +63,50 @@ export function isPayloadRejection(err: unknown): boolean {
 }
 
 export class ResilientProvider implements MemoryProvider {
-  private breaker: CircuitBreaker;
-  private gate: Semaphore;
+  private readonly breaker = new CircuitBreaker();
+  private readonly gate: Semaphore;
   name: string;
+  declare readonly describeImage?: MemoryProvider["describeImage"];
 
   constructor(
     private inner: MemoryProvider,
     options: { maxConcurrent?: number } = {},
   ) {
-    this.breaker = new CircuitBreaker();
     this.gate = new Semaphore(resolveMaxConcurrent(options.maxConcurrent));
     this.name = `resilient(${inner.name})`;
+    const describeImage = inner.describeImage;
+    if (typeof describeImage === "function") {
+      this.describeImage = (imageData, mimeType, prompt) =>
+        this.call(() => describeImage.call(inner, imageData, mimeType, prompt));
+    }
   }
 
   private async call(fn: () => Promise<string>): Promise<string> {
-    if (!this.breaker.isAllowed) {
-      throw new Error("circuit_breaker_open");
-    }
+    if (this.breaker.getState().state === "open") throw new Error("circuit_breaker_open");
     await this.gate.acquire();
-    // Re-checked after queueing. A call that passed the first check may have
-    // waited while the running calls failed and opened the breaker; without
-    // this it would still be sent to a provider already known to be down, and
-    // each such failure pushes the recovery window further out.
-    if (!this.breaker.isAllowed) {
-      this.gate.release();
-      throw new Error("circuit_breaker_open");
-    }
-    // Read after the isAllowed checks, which are what move open -> half-open.
-    const probing = this.breaker.getState().state === "half-open";
     try {
-      const result = await fn();
-      this.breaker.recordSuccess();
-      return result;
-    } catch (err) {
-      // Backpressure normally must not open the breaker. The half-open probe is
-      // the exception: nothing else records an outcome for it, so excusing a
-      // rate-limited probe leaves the breaker sitting in half-open admitting
-      // every call, with no path back to either open or closed. A probe that
-      // came back rate-limited has still failed as a probe.
-      // A content-filter rejection is about the payload, not the provider, so
-      // it never counts (#1277).
-      if (!isPayloadRejection(err) && (probing || !isBackpressure(err))) {
-        this.breaker.recordFailure();
-      }
-      throw err;
+      if (Date.now() >= (llmCallerDeadline() ?? Infinity)) throw new OutOfTime();
+      return await this.dispatch(fn);
     } finally {
       this.gate.release();
+    }
+  }
+
+  private async dispatch(fn: () => Promise<string>): Promise<string> {
+    // Admission reserves the one recovery probe, so claim it only after waiting.
+    const probe = this.breaker.admit();
+    if (probe === null) throw new Error("circuit_breaker_open");
+    try {
+      const result = await fn();
+      this.breaker.recordSuccess(probe);
+      return result;
+    } catch (err) {
+      if (isPayloadRejection(err)) {
+        this.breaker.releaseProbe(probe);
+      } else if (probe !== 0 || !isBackpressure(err)) {
+        this.breaker.recordFailure(probe);
+      }
+      throw err;
     }
   }
 
