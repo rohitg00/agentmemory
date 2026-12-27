@@ -243,9 +243,9 @@ describe("placeholder provider keys", () => {
     );
   });
 
-  it("sends GOOGLE_API_KEY when GEMINI_API_KEY is a placeholder", async () => {
+  it.each(["your-key-here", "", "  "])("sends GOOGLE_API_KEY when GEMINI_API_KEY is %j", async (key) => {
     process.env["AGENTMEMORY_LLM_PROVIDER"] = "gemini";
-    process.env["GEMINI_API_KEY"] = "your-key-here";
+    process.env["GEMINI_API_KEY"] = key;
     process.env["GOOGLE_API_KEY"] = "AIzaRealKey123";
     const fetchMock = vi.fn(async () =>
       new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), {

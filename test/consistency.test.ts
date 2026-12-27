@@ -11,6 +11,7 @@ vi.mock("../src/logger.js", () => ({
 import { getAllTools } from "../src/mcp/tools-registry.js";
 import { EXPORT_VERSIONS, VERSION } from "../src/version.js";
 import { retainExportVersion } from "../scripts/docs-sync-versions.js";
+import { renderReadmeDiagrams } from "../scripts/readme-diagrams.js";
 import { carriesReleaseVersion, OWN_VERSION } from "../scripts/release/surfaces.mjs";
 import { collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
 
@@ -38,6 +39,21 @@ describe("Consistency checks", () => {
     expect(retainExportVersion(once, "0.0.0-preview.1")).toBe(once);
     expect(retainExportVersion(before, EXPORT_VERSIONS[0])).toBe(before);
     expect(() => retainExportVersion("", VERSION)).toThrow(/previous export version/);
+  });
+
+  it("keeps the original drawing and swaps both ports in one docs sync", () => {
+    const facts = {
+      restPort: 4002, viewerPort: 4001, mcpTools: 30, restEndpoints: 90,
+      resources: 4, prompts: 5, hooks: 6, rrfK: 60, tokenBudget: 1000,
+    };
+    const svg = (rest: number, ui: number, tools: number, endpoints: number, k: number) =>
+      `<svg><path id="original"/><text>:${rest}</text><text>Server :${rest}</text>` +
+      `<text>:${ui}</text><text>Web UI :${ui}</text><text>${tools} registered MCP tools, ` +
+      `${endpoints} REST endpoints (k = ${k}) today</text></svg>`;
+    const update = (input: string) => renderReadmeDiagrams(facts, input)["assets/diagrams/architecture.svg"];
+    const once = update(svg(4001, 4002, 20, 70, 40));
+    expect(once).toBe(svg(4002, 4001, 30, 90, 60));
+    expect(update(once)).toBe(once);
   });
 
   it("version.ts matches package.json", () => {
