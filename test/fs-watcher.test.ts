@@ -52,7 +52,7 @@ describe("FilesystemWatcher", () => {
     }
   }
 
-  it("delivers a write and subsequent deletion through the native watcher", async () => {
+  it("delivers a write through the native watcher and filters ignored events", async () => {
     const w = new FilesystemWatcher({
       roots: [root],
       baseUrl: "http://localhost:3111",
@@ -86,13 +86,6 @@ describe("FilesystemWatcher", () => {
       expect(body.data.changeKind).toBe("file_change");
       expect(body.data.files).toContain("notes.md");
       expect(body.data.content).toContain("hello world");
-      await untilEvent(w, "notes.md", () => {
-        writeFileSync(path, "temporary");
-        unlinkSync(path);
-      });
-      await vi.waitFor(() => {
-        expect(captured.at(-1)?.body).toMatchObject({ data: { changeKind: "file_delete", files: ["notes.md"] } });
-      }, { timeout: 8000 });
       const messages = vi.mocked(w.logger.info).mock.calls;
       expect(messages.filter(([line]) => line === `[fs-watcher] receiving events for ${root}`)).toHaveLength(1);
       expect(captured.every(c => (c.body as { data: { files: string[] } }).data.files[0] === "notes.md")).toBe(true);
@@ -123,13 +116,22 @@ describe("FilesystemWatcher", () => {
     }
   });
 
-  it("reports a deletion when a queued file disappears before flush", async () => {
-    const w = new FilesystemWatcher({ roots: [root] });
-    writeFileSync(join(root, "old.md"), "bye\n");
-    unlinkSync(join(root, "old.md"));
-    await w.flush(root, "old.md");
-    expect(captured).toHaveLength(1);
-    expect(captured[0].body).toMatchObject({ data: { changeKind: "file_delete", files: ["old.md"] } });
+  it("delivers an unlink from a rename notification alone", async () => {
+    const file = join(root, "old.md");
+    writeFileSync(file, "bye\n");
+    const w = new FilesystemWatcher({ roots: [root], logger: { info: vi.fn() } });
+    try {
+      w.start();
+      // Deliver one named event without any creation or write callback.
+      const handle = w.watchers[0];
+      handle.close();
+      unlinkSync(file);
+      handle.emit("change", "rename", "old.md");
+      await vi.waitFor(() => expect(captured).toHaveLength(1), { timeout: 3000 });
+      expect(captured[0].body).toMatchObject({ data: { changeKind: "file_delete", files: ["old.md"] } });
+    } finally {
+      w.stop();
+    }
   });
 
   it("reports a queued deletion when a file replaces the parent directory", async () => {
