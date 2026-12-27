@@ -95,6 +95,7 @@ export interface ObservationSource {
   toolInput?: unknown;
   toolOutput?: unknown;
   userPrompt?: string;
+  searchPrompt?: string;
   assistantResponse?: string;
   payload?: unknown;
 }

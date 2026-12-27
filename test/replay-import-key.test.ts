@@ -11,6 +11,11 @@ import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerReplayFunctions } from "../src/functions/replay.js";
 import { nameSession } from "../src/functions/session-title.js";
 import { KV } from "../src/state/schema.js";
+import { isKeyedLockHeld } from "../src/state/keyed-mutex.js";
+import { withoutObservationSource } from "../src/functions/observation-source.js";
+import { ownWordsFirst } from "../src/capture/editor-notes.js";
+import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
+import type { CompressedObservation, Crystal } from "../src/types.js";
 import {
   getSearchIndex,
   setVectorIndex,
@@ -263,6 +268,78 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
       if (row.narrative.includes("call Ada")) await kv.delete(KV.observations("sess-alike"), row.id);
     }
     expect(await load(answer)).toBe("The totals are fine.");
+  });
+
+  it.each(["source", "original", "reordered", "cut", "ide", "paste", "partial"] as const)("checks the whole crystal against a surviving prompt (%s)", async (shape) => {
+    const sessionId = "sess-notes";
+    const scope = KV.observations(sessionId);
+    const note = shape === "ide" ? "<ide_opened_file>The user opened checkout.ts</ide_opened_file>" :
+      `<browser_instruction>Browser tools for checkout${" instructions".repeat(shape === "partial" ? 1600 : shape === "cut" ? 50 : 0)}</browser_instruction>`;
+    const typed = "Fix the checkout total";
+    const paste = shape === "paste" ? "\n<pasted_content>log</pasted_content>" : "";
+    const prompt = `[Image #1] ${note}\n[File #2] ${typed}${paste}`;
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const path = join(tmpRoot, "notes.jsonl");
+    const load = async (sidechain: boolean) => {
+      writeFileSync(path, JSON.stringify({
+        type: "user", uuid: sidechain ? "task" : "prompt", sessionId, isSidechain: sidechain,
+        timestamp: "2026-04-17T10:00:00.000Z", cwd: tmpRoot,
+        message: { role: "user", content: sidechain ? "Review the patch" : prompt },
+      }));
+      expect(await sdk.trigger("mem::replay::import-jsonl", { path })).toMatchObject({ success: true });
+      return (await kv.list<Crystal>(KV.crystals))[0];
+    };
+    const crystal = await load(false);
+    expect(crystal.narrative).toBe(typed);
+    const [row] = await kv.list<CompressedObservation>(scope);
+    if (shape !== "source") {
+      const { id, timestamp } = row;
+      const copy = buildSyntheticCompression({ id, sessionId, timestamp, hookType: "prompt_submit", userPrompt: ownWordsFirst(prompt), raw: {} });
+      if (shape === "cut" || shape === "partial") expect(copy.narrative).toMatch(/…$/);
+      if (shape === "partial") {
+        expect(row.source?.truncated).toBe(true);
+        expect(row.source?.userPrompt).not.toContain(typed);
+        await kv.set(scope, row.id, { ...row, narrative: copy.narrative });
+      } else {
+        await kv.set(scope, row.id, { ...withoutObservationSource(row), narrative: shape === "original" || shape === "ide" ? prompt : copy.narrative });
+      }
+    }
+    expect((await load(true)).narrative).toBe(typed);
+    if (shape !== "cut" && shape !== "partial" && shape !== "paste") {
+      const legacy = `${note} ${typed}`;
+      await kv.set(KV.crystals, crystal.id, { ...crystal, narrative: legacy });
+      expect((await load(true)).narrative).toBe(legacy);
+    }
+    const stale = "<browser_instruction>Browser tools for a forgotten page</browser_instruction>";
+    await kv.set(KV.crystals, crystal.id, { ...crystal, narrative: `${stale} ${typed}` });
+    expect((await load(true)).narrative).toBe("Review the patch");
+  });
+
+  it.each([false, true])("excludes a forgotten prompt from the crystal and its fallback (all rows forgotten: %s)", async (all) => {
+    const sessionId = "sess-race";
+    writeFixture(sessionId, undefined, `<browser_instruction>${"Browser tools ".repeat(50)}</browser_instruction>\nForgotten request`);
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    registerRememberFunction(sdk, kv as never);
+    const set = kv.set;
+    const writes: boolean[] = [];
+    kv.set = async (scope, key, value) => {
+      if (scope === KV.projectSessionsIndex) {
+        const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
+        const prompt = rows.find(row => row.title === "prompt_submit")!;
+        await sdk.trigger("mem::forget", { sessionId, observationIds: all ? rows.map(row => row.id) : [prompt.id] });
+      }
+      if (scope === KV.crystals) writes.push(isKeyedLockHeld(`obs:${sessionId}`));
+      return set(scope, key, value);
+    };
+    expect(await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot })).toMatchObject({ success: true });
+    expect(await kv.list(KV.observations(sessionId))).toMatchObject(all ? [] : [{ narrative: "world" }]);
+    expect(getSearchIndex().search("Forgotten")).toHaveLength(0);
+    expect(await kv.list(KV.crystals)).toMatchObject([{ narrative: all ? "Session sess-race (0 observations)" : "world" }]);
+    expect(writes).toEqual([true]);
   });
 
   it("makes the crystal of a transcript without prompts again when the transcript has grown", async () => {

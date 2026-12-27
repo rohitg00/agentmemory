@@ -14,7 +14,7 @@ import { registerSmartSearchFunction } from "../src/functions/smart-search.js";
 import { registerTimelineFunction } from "../src/functions/timeline.js";
 import { registerTeamFunction } from "../src/functions/team.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
-import { getSearchIndex, registerSearchFunction, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
+import { getSearchIndex, rebuildIndex, registerSearchFunction, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
 import { createObservationSource, normalizeObservationSource, OBSERVATION_SOURCE_MAX_BYTES } from "../src/functions/observation-source.js";
 import { buildSummaryPrompt } from "../src/prompts/summary.js";
 import { budgetImportedObservationSources, SESSION_SOURCE_MAX_BYTES } from "../src/functions/observation-source-budget.js";
@@ -196,6 +196,19 @@ describe("retained observation source", () => {
     expect(replay.timeline.events[1].toolOutput).toBe(tool.source?.toolOutput);
     expect(replay.timeline.events[2].body).toBe(long);
     expect(replay.sourceRetention.every((entry: any) => entry.retained && !entry.truncated)).toBe(true);
+  });
+
+  it("rebuilds the prompt index behind an oversized editor note without exposing the source", async () => {
+    const { observe, kv, call } = rig();
+    const prompt = `<browser_instruction>ledger ${"context ".repeat(3000)}</browser_instruction>\n${"detail ".repeat(100)} lighthouse`;
+    const saved = await observe("prompt_submit", { prompt });
+    await kv.set(KV.observations(saved.sessionId), saved.id, { ...saved, narrative: "An unrelated summary" });
+    await rebuildIndex(kv as never);
+    expect(getSearchIndex().search("lighthouse").map((hit) => hit.obsId)).toEqual([saved.id]);
+    const response = JSON.stringify(await call("mem::search", { query: "lighthouse" }));
+    expect(response).toContain(saved.id);
+    expect(response).not.toContain('"source":');
+    expect(response).not.toContain("ledger");
   });
 
   it("keeps retained source out of search, expansion, listings, timeline and summary prompts", async () => {

@@ -93,14 +93,24 @@ export function rawFromCompressed(obs: CompressedObservation): RawObservation {
   };
 }
 
+async function indexImported(observations: CompressedObservation[]): Promise<void> {
+  try {
+    await indexRecords(observations, []);
+  } catch (err) {
+    logger.warn("Import indexing failed; restart rebuild will recover", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 async function deriveCrystalAndLessons(
   kv: StateKV,
   sessionId: string,
   project: string,
   rawObs: RawObservation[],
   compressed: CompressedObservation[],
+  surviving: CompressedObservation[],
 ): Promise<void> {
-  if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
   // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
   const firstPrompt = promptPreview(takeFromTranscript({}, rawObs).firstPrompt);
@@ -192,7 +202,7 @@ async function deriveCrystalAndLessons(
     const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
     // A subagent's transcript has the id of its session, but nobody typed a prompt in it. A crystal that tells a prompt of the session keeps it.
     const told = firstPrompt ? undefined : existingCrystal?.narrative;
-    const kept = told && isTypedPromptOf(await kv.list<CompressedObservation>(KV.observations(sessionId)), told) ? told : "";
+    const kept = told && isTypedPromptOf(surviving, told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
       narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
@@ -485,7 +495,10 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             const failure = results.find((result) => result.status === "rejected");
             if (failure) throw failure.reason;
           }
-          return { ...planned, sessionRow, added };
+          // Add the rows and register their vector revisions before a forget can remove them.
+          // The embedding work can finish outside the lock. A removed revision is discarded.
+          const indexing = indexImported(planned.observations);
+          return { ...planned, sessionRow, added, indexing };
         });
         if (!committed.success) return { ...committed, imported: sessionIds.length, sessionIds, observations: observationCount };
         const { sessionRow, observations: compressed } = committed;
@@ -499,25 +512,29 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
         }).catch(() => {});
 
-        // BM25 + vector in one path so jsonl-imported observations are
-        // reachable by semantic search, not just keyword.
-        try {
-          await indexRecords(compressed, []);
-        } catch (err) {
-          logger.warn("Import indexing failed; restart rebuild will recover", {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+        await committed.indexing;
         observationCount += committed.added;
         sessionIds.push(parsed.sessionId);
 
-        await deriveCrystalAndLessons(
-          kv,
-          parsed.sessionId,
-          sessionRow.project || parsed.project,
-          parsed.observations,
-          compressed,
-        );
+        // Indexing leaves time for a forget or another import to replace rows with the same transcript UUID.
+        await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+          const surviving = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
+          if (!surviving.length && !(await kv.get(KV.sessions, parsed.sessionId))) return;
+          const current = new Map(surviving.map(row => [row.id, row]));
+          const liveRaw: RawObservation[] = [];
+          const liveCompressed: CompressedObservation[] = [];
+          for (const [i, row] of compressed.entries()) {
+            const live = current.get(row.id);
+            if (!live || live.compressedAt !== row.compressedAt || live.narrative !== row.narrative ||
+                live.source?.userPrompt !== row.source?.userPrompt || live.source?.searchPrompt !== row.source?.searchPrompt ||
+                live.origin?.detail !== row.origin?.detail) continue;
+            liveRaw.push(parsed.observations[i]);
+            liveCompressed.push(live);
+          }
+          await deriveCrystalAndLessons(kv, parsed.sessionId, sessionRow.project || parsed.project, liveRaw, liveCompressed, surviving);
+        }).catch((err) => {
+          logger.warn("Replay summary failed", { sessionId: parsed.sessionId, error: err instanceof Error ? err.message : String(err) });
+        });
       }
 
       await safeAudit(kv, "import", "mem::replay::import-jsonl", sessionIds, {
