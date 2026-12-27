@@ -389,7 +389,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             category: "memories",
             status: "warn",
             message: `${unscopedCount} of ${latestMemories.length} latest memories have no project scope — run POST /agentmemory/migrate {"step":"infer-memory-projects"} to backfill`,
-            fixable: true,
+            fixable: false,
           });
         } else {
           checks.push({
@@ -397,7 +397,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             category: "memories",
             status: "fail",
             message: `${unscopedCount} of ${latestMemories.length} latest memories have no project scope — run POST /agentmemory/migrate {"step":"infer-memory-projects"} to backfill`,
-            fixable: true,
+            fixable: false,
           });
         }
 

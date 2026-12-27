@@ -407,6 +407,29 @@ describe("Diagnostics Functions", () => {
       expect(check!.fixable).toBe(false);
     });
 
+    it.each([
+      [0, "pass"],
+      [1, "warn"],
+      [10, "warn"],
+      [11, "fail"],
+    ] as const)("does not offer to heal project coverage with %i unscoped memories", async (count, status) => {
+      const scoped = makeMemory({ project: "test" });
+      await kv.set(KV.memories, scoped.id, scoped);
+      for (let i = 0; i < count; i++) {
+        const memory = makeMemory();
+        await kv.set(KV.memories, memory.id, memory);
+      }
+
+      const categories = ["memories"];
+      const result = await sdk.trigger("mem::diagnose", { categories });
+      expect(result.checks).toContainEqual(
+        expect.objectContaining({ name: "memory-project-coverage", status, fixable: false }),
+      );
+      expect(result.summary.fixable).toBe(0);
+      const preview = await sdk.trigger("mem::heal", { categories, dryRun: true });
+      expect(preview.fixed).toBe(0);
+    });
+
     it("memory with stale isLatest produces fail (fixable)", async () => {
       const oldMemory = makeMemory({ isLatest: true });
       const newMemory = makeMemory({ supersedes: [oldMemory.id] });
