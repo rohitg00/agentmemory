@@ -282,6 +282,25 @@ describe("Obsidian Export", () => {
     expect(notes()).toEqual(firstExport);
   });
 
+  it("does not split surrogate pairs when truncating base or suffixed stems", async () => {
+    const prefix = "x".repeat(97);
+    const longPrefix = "y".repeat(99);
+    const ids = [`${prefix}😀_`, `${prefix}😀/`, `${prefix}𠀀_`, `${prefix}𠀀/`, `${longPrefix}😀`];
+    for (const id of ids) await kv.set("mem:sessions", id, makeSession(id));
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+
+    expect(result).toMatchObject({ success: true, exported: { sessions: ids.length } });
+    expect(result.errors).toBeUndefined();
+    const stems = [...writtenFiles.keys()]
+      .filter((path) => dirname(path) === join(exportRoot, "vault", "sessions"))
+      .map((path) => basename(path, ".md"));
+    expect(stems).toHaveLength(ids.length);
+    expect(new Set(stems.map((stem) => Buffer.from(stem).toString())).size).toBe(ids.length);
+    for (const stem of stems) expect(Buffer.from(stem).toString()).toBe(stem);
+    expect(stems).toContain(longPrefix);
+  });
+
   it("uses allocated paths for links to exported memory, crystal, and session notes", async () => {
     for (const id of ["source/team", "source_team"]) {
       await kv.set("mem:memories", id, makeMemory(id));
@@ -339,9 +358,12 @@ describe("Obsidian Export", () => {
       await kv.set("mem:crystals", id, makeCrystal(id));
     }
     await kv.set("mem:crystals", "crystal_only", makeCrystal("crystal_only"));
+    for (const id of ["memory/source", "memory_source", "crystal_only"]) {
+      await kv.set("mem:memories", id, makeMemory(id));
+    }
     await kv.set("mem:lessons", "manual", {
       ...makeLesson("manual"),
-      sourceIds: ["source/team", "source_team", "crystal_only", "unexported"],
+      sourceIds: ["source/team", "source_team", "crystal_only", "memory/source", "unexported"],
     });
 
     await sdk.trigger("mem::obsidian-export", {});
@@ -352,6 +374,7 @@ describe("Obsidian Export", () => {
       "- [[sessions/source_team-2]]",
       "- [[sessions/source_team]]",
       "- [[crystals/crystal_only]]",
+      "- [[memories/memory_source-2]]",
       "- [[unexported]]",
     ].join("\n"));
   });

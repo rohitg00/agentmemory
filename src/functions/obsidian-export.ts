@@ -26,8 +26,14 @@ async function resolveVaultDir(vaultDir?: string): Promise<string | null> {
   return confined.ok ? confined.path : null;
 }
 
+function truncateSafe(str: string, maxLen: number): string {
+  const truncated = str.slice(0, maxLen);
+  const last = truncated.charCodeAt(truncated.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? truncated.slice(0, -1) : truncated;
+}
+
 function sanitize(name: string): string {
-  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, MAX_NOTE_STEM_LENGTH);
+  return truncateSafe(name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_"), MAX_NOTE_STEM_LENGTH);
 }
 
 function noteStemKey(stem: string): string {
@@ -59,7 +65,7 @@ function allocateNoteStems(records: readonly { id: string }[]): Map<string, stri
     if (suffix !== undefined) {
       do {
         const ending = `-${suffix++}`;
-        stem = base.slice(0, MAX_NOTE_STEM_LENGTH - ending.length) + ending;
+        stem = truncateSafe(base, MAX_NOTE_STEM_LENGTH - ending.length) + ending;
       } while (used.has(noteStemKey(stem)));
       used.add(noteStemKey(stem));
     }
@@ -382,9 +388,9 @@ export function registerObsidianExportFunction(
             const sourceTarget = (id: string) => {
               if (l.source === "crystal") return noteTarget(id, "crystals", crystalStems);
               if (l.source === "consolidation") return noteTarget(id, "sessions", sessionStems);
-              return sessionStems.has(id)
-                ? noteTarget(id, "sessions", sessionStems)
-                : noteTarget(id, "crystals", crystalStems);
+              if (sessionStems.has(id)) return noteTarget(id, "sessions", sessionStems);
+              if (crystalStems.has(id)) return noteTarget(id, "crystals", crystalStems);
+              return noteTarget(id, "memories", memoryStems);
             };
             await writeConfinedFile(filepath, lessonToMd(l, sourceTarget), roots);
             stats.lessons++;
