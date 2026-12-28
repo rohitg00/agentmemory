@@ -136,18 +136,22 @@ async function checkTimer(kv: StateKV, id: string, fromCallback = false): Promis
       return false;
     }
     if (await expireIfDue(kv, fresh, now)) return false;
-    const { durationMs } = fresh.config;
-    fresh.status = "triggered";
-    fresh.triggeredAt = new Date(now).toISOString();
-    fresh.result = { reason: "timer_elapsed", durationMs };
-    await saveTriggeredSentinel(kv, fresh, "mem::sentinel-create", {
-      action: "sentinel.timer_trigger",
-      reason: "timer_elapsed",
-      durationMs,
-    });
-    await unblockLinkedActions(kv, fresh);
+    await fireTimer(kv, fresh, now);
     return true;
   });
+}
+
+async function fireTimer(kv: StateKV, sentinel: Sentinel, now: number): Promise<void> {
+  const { durationMs } = sentinel.config;
+  sentinel.status = "triggered";
+  sentinel.triggeredAt = new Date(now).toISOString();
+  sentinel.result = { reason: "timer_elapsed", durationMs };
+  await saveTriggeredSentinel(kv, sentinel, "mem::sentinel-create", {
+    action: "sentinel.timer_trigger",
+    reason: "timer_elapsed",
+    durationMs,
+  });
+  await unblockLinkedActions(kv, sentinel);
 }
 
 export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
@@ -311,7 +315,11 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
             const unblockedCount = await unblockLinkedActions(kv, sentinel);
             return { success: true, sentinel, unblockedCount };
           }
-          await expireIfDue(kv, sentinel, Date.now());
+          const now = Date.now();
+          await expireIfDue(kv, sentinel, now);
+          if (sentinel.status === "watching" && timerDue(sentinel) <= now) {
+            await fireTimer(kv, sentinel, now);
+          }
           if (sentinel.status !== "watching") {
             return {
               success: false,
