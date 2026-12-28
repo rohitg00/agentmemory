@@ -1,4 +1,4 @@
-export const VERSION = "0.9.40";
+export const VERSION = "0.9.41";
 export const III_PINNED_VERSION = "0.25.1";
 
 // docs:sync retains the previous version here on each release.
@@ -15,5 +15,6 @@ export const EXPORT_VERSIONS = [
   "0.9.27", "0.9.28", "0.9.29", "0.9.30", "0.9.31", "0.9.32",
   "0.9.33", "0.9.34", "0.9.35", "0.9.36", "0.9.37", "0.9.38",
   "0.9.39",
+  "0.9.40",
   VERSION,
 ] as const;
