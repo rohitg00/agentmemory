@@ -10,9 +10,9 @@ import type { StateKV } from "../state/kv.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
+import { captureKey, codexHost, codexEvent, contentPrompt, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
 import {
-  guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
+  turnSlotDeleted, guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
   captureEventScope as eventScope,
@@ -80,7 +80,7 @@ export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
   | { status: "accepted"; state: "retrying"; eventId: string; observationId: string; attempts: number; nextAttemptAt: string; error: string }
   | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true; deleted?: true }
-  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" | "ambiguous_prompt" };
+  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" | "ambiguous_prompt" | "prompt_identity" };
 
 export interface CapturePolicy {
   maxAttempts: number;
@@ -487,6 +487,10 @@ export function registerCaptureFunctions(
     const turn = enabled && payload.data && typeof payload.data === "object"
       ? codexEvent(payload.project, payload.sessionId, payload.hookType, payload.data as Record<string, unknown>)
       : undefined;
+    if (contentPrompt(input.eventId, payload) && (!turn || input.eventId !== turn.eventId)) {
+      return { status: "rejected", eventId: input.eventId ?? "", error: "Codex prompt identity unavailable",
+        code: "prompt_identity", retryable: true };
+    }
     if (!turn && enabled && (payload.hookType === "prompt_submit" || payload.hookType === "stop")
       && payload.data && typeof payload.data === "object" && codexHost(payload.data as Record<string, unknown>)) {
       return { status: "rejected", eventId: input.eventId ?? "", error: "Not a final Codex event", retryable: false };
@@ -529,7 +533,7 @@ export function registerCaptureFunctions(
       const sentAt = typeof input.spooledAt === "string" ? input.spooledAt : undefined;
       const queuedAt = acceptedAt && (!sentAt || Date.parse(acceptedAt) < Date.parse(sentAt)) ? acceptedAt : sentAt;
       if ((queuedAt && await wasForgotten(kv, payload.sessionId, queuedAt)) ||
-          (!maskedLegacy && await eventDeleted(key)) || (prior && await eventDeleted(prior))) {
+          (!maskedLegacy && await eventDeleted(key)) || (prior && turnSlotDeleted(await kv.get<CompletedEvent>(eventScope(prior), prior)))) {
         // Old hooks replay ordinary events without a queue time. Preserve
         // their duplicate result but do not issue a new durability mark.
         if (input.spooledAt === undefined) {
@@ -610,15 +614,16 @@ export function registerCaptureFunctions(
       if (prior) {
         // A pre-follow-up deletion covered the whole prompt slot.
         const marker = await kv.get<CompletedEvent>(eventScope(prior), prior);
-        if (marker?.state === "deleted") return duplicate("completed", marker.observationId);
+        if (marker && turnSlotDeleted(marker)) return duplicate("completed", marker.observationId);
         const pending = knownEmpty() ? null : await queuedRecord(prior);
         const data = payload.data as Record<string, unknown>;
         const prompt = data.prompt ?? data.userPrompt;
         if (pending && queuedPriorPrompt(pending, key)) {
           return duplicate(pending.status, pending.observationId, { acceptedAt: pending.acceptedAt });
         }
-        const stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, data.maskKinds, pending)
-          .catch(error => error === ambiguousPrompt ? ambiguousPrompt : null);
+        const stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, {
+          maskKinds: data.maskKinds, pending, legacyDelivery: input.eventId === turn?.legacyEventId,
+        }).catch(error => error === ambiguousPrompt ? ambiguousPrompt : null);
         if (stored instanceof Error) return { status: "rejected", eventId, error: stored.message, code: "ambiguous_prompt", retryable: true };
         if (stored === null) return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true };
         if (stored) return duplicate("completed", stored.id, {
@@ -803,9 +808,14 @@ export function registerCaptureFunctions(
   async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "retry-record" | "rejected"> {
     const payload = spoolPayload(record.body);
     if (!payload) return "rejected";
+    // Use the same address as an HTTP submission of this prompt.
+    if (contentPrompt(record.eventId, record.body)) {
+      payload.sessionId = payload.sessionId.trim();
+      payload.project = payload.project.trim();
+    }
     const outcome = await capture({ payload, eventId: record.eventId, spooledAt: record.body["spooledAt"] });
     if (outcome.status === "rejected") {
-      if (outcome.code === "ambiguous_prompt") return "retry-record";
+      if (outcome.code === "ambiguous_prompt" || outcome.code === "prompt_identity") return "retry-record";
       return outcome.retryable ? "retry" : "rejected";
     }
     return { outcome: outcome.status === "duplicate" ? "duplicate" : "delivered", mark };
@@ -935,8 +945,8 @@ export function registerCaptureFunctions(
         const { project, sessionId, key: prior, prompt } = input.priorPrompt;
         if (!isCaptureKey(prior)) throw new Error("Invalid capture key");
         return withKeyedLock(`obs:${sessionId}`, async () => {
-          if ((await kv.get<CompletedEvent>(eventScope(prior), prior))?.state === "deleted") return {};
-          const live = await priorTurnPrompt(kv, project, sessionId, prior, key, prompt);
+          if (turnSlotDeleted(await kv.get<CompletedEvent>(eventScope(prior), prior)) || await eventDeleted(key)) return {};
+          const live = await priorTurnPrompt(kv, project, sessionId, prior, key, prompt, { confirm: true });
           return live ? { observationId: live.id } : {};
         });
       }

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codexEvent, legacyTurnPromptId } from "../src/capture/event-id.js";
+import { codexEvent, deriveEventId, legacyTurnPromptId } from "../src/capture/event-id.js";
 import {
   appendSpool,
   drainSpool,
@@ -147,6 +147,56 @@ describe("capture spool", () => {
     expect(spoolSummary(URL, { dir, policy }).stats.lastDrainDelivered).toBe(3);
   });
 
+  function followup() {
+    const data = { turn_id: "turn", prompt: "follow up" };
+    const { eventId, legacyEventId } = codexEvent("proj", "ses_spool", "prompt_submit", data)!;
+    return { eventId, legacyEventId, payload: { ...body("prompt"), eventId, hookType: "prompt_submit", data } };
+  }
+
+  it.each([200, 201, 202])("refuses a %i acknowledgment for the wrong Codex prompt", status => {
+    const { eventId, legacyEventId, payload } = followup();
+    for (const reply of [{ eventId: legacyEventId }, {}, { eventId: "evc_another_prompt" }]) {
+      expect(sendOutcome(status, JSON.stringify(reply), payload)).toBe("retry-record");
+      expect(sendOutcome(status, reply, payload)).toBe("retry-record");
+    }
+    expect(sendOutcome(status, { eventId }, payload)).toBe(status === 200 ? "duplicate" : "delivered");
+    expect(sendOutcome(200, { eventId: legacyEventId }, body("ordinary"))).toBe("duplicate");
+  });
+
+  it("keeps prompt files out of old drainers while sharing a single byte limit", async () => {
+    const { eventId, payload } = followup();
+    const paths = spoolPaths(URL, dir);
+    const visibleToOldReaders = () => readdirSync(dir).filter(name => name === paths.name + ".jsonl" ||
+      name.startsWith(paths.name + ".sent-") || name.startsWith(paths.name + ".draining-"));
+    expect(appendSpool(URL, eventId, payload, "offline", { dir, policy })).toEqual({ spooled: true });
+    expect(visibleToOldReaders()).toEqual([]);
+    const summary = spoolSummary(URL, { dir, policy });
+    expect(summary.records).toBe(1);
+    expect(summary.bytes).toBeGreaterThan(0);
+    expect(spoolHasRecords(URL, dir)).toBe(true);
+    const exact = { ...policy, maxBytes: summary.bytes };
+    expect(appendSpool(URL, "other", body("fresh"), "offline", { dir, policy: exact })).toMatchObject({ dropped: "full" });
+    const mark = { bootId: "workerAAA", durableAfterMs: 10_000 };
+    const pending = await drainSpool(URL, async rec => ({
+      outcome: sendOutcome(200, { eventId: "wrong" }, rec.body), mark: null,
+    }), { dir, policy });
+    expect(pending).toMatchObject({ remaining: 1, delivered: 0, duplicates: 0 });
+    expect(visibleToOldReaders()).toEqual([]);
+    await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+    expect(visibleToOldReaders()).toEqual([]);
+    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ retained: 1, records: 0 });
+    expect(reconcileSent(URL, "workerBBB", { dir, policy }).requeued).toBe(1);
+    expect(visibleToOldReaders()).toEqual([]);
+    const delivered: string[] = [];
+    const recovered = await drainSpool(URL, async rec => {
+      delivered.push(rec.eventId);
+      return "delivered";
+    }, { dir, policy });
+    expect(recovered).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(delivered).toEqual([eventId]);
+    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 0, retained: 0, bytes: 0 });
+  });
+
   it("deduplicates old spooled Codex prompts by content even when their turn address is shared", async () => {
     const key = legacyTurnPromptId("proj", "ses_spool", "old");
     for (const prompt of ["first", "next", "first"]) {
@@ -168,13 +218,42 @@ describe("capture spool", () => {
     for (const id of [old, version === "legacy" ? old : fresh]) {
       appendSpool(URL, id, { ...body(id), hookType: "prompt_submit", data }, "offline", { dir, policy });
     }
-    const file = spoolPaths(URL, dir).file;
-    const [before, after] = lines(file);
+    const { file, name } = spoolPaths(URL, dir);
+    const other = version === "fresh" ? join(dir, name + ".prompts.jsonl") : file;
+    const [before, after] = other === file ? lines(file) : [...lines(file), ...lines(other)];
+    expect(after?.eventId).toBe(version === "fresh" ? fresh : old);
     const fence = Date.now() - 1000;
-    writeFileSync(file, JSON.stringify({ ...before, spooledAt: new Date(fence - 1).toISOString() }) + "\n" +
-      JSON.stringify({ ...after, spooledAt: new Date(fence + 1).toISOString() }) + "\n");
+    const record = (row: SpoolRecord, at: number) => JSON.stringify({ ...row, spooledAt: new Date(at).toISOString() }) + "\n";
+    writeFileSync(file, record(before!, fence - 1));
+    writeFileSync(other, record(after!, fence + 1), { flag: other === file ? "a" : "w" });
     const result = await drainSpool(URL, async rec => Date.parse(rec.spooledAt) <= fence ? "rejected" : "delivered", { dir, policy });
-    expect(result).toMatchObject({ delivered: 1, rejected: 1, duplicates: 0 });
+    expect(result).toMatchObject({ delivered: 1, rejected: 1, duplicates: 0, corrupt: 0 });
+  });
+
+  it("keeps ordinary content hashes in the legacy file after retry", async () => {
+    const data = { prompt: "ordinary" };
+    const eventId = deriveEventId("prompt_submit", "ses_spool", {}, data);
+    expect(eventId).toMatch(/^evc_/);
+    appendSpool(URL, eventId, { ...body(eventId), hookType: "prompt_submit", data }, "offline", { dir, policy });
+    await drainSpool(URL, async () => "retry", { dir, policy });
+    expect(lines(spoolPaths(URL, dir).file)).toMatchObject([{ eventId }]);
+  });
+
+  it("rotates a deferred old prompt behind a new prompt across queue files", async () => {
+    const old = legacyTurnPromptId("proj", "ses_spool", "old");
+    const first = { ...body(old), hookType: "prompt_submit", data: { turn_id: "old", prompt: "clipped" } };
+    const { eventId, payload } = followup();
+    appendSpool(URL, old, first, "offline", { dir, policy });
+    appendSpool(URL, eventId, payload, "offline", { dir, policy });
+    const sent: string[] = [];
+    const next = () => drainSpool(URL, async rec => {
+      sent.push(rec.eventId);
+      return rec.eventId === old ? "retry-record" : "delivered";
+    }, { dir, policy, maxRecords: 1 });
+    await next();
+    await next();
+    expect(sent).toEqual([old, eventId]);
+    expect(spoolSummary(URL, { dir, policy }).records).toBe(1);
   });
 
   it("rotates an ambiguous prompt behind unsent work when just one send fits", async () => {

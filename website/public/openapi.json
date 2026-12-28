@@ -59,6 +59,10 @@
       "description": "Endpoints under /agentmemory/claude-bridge"
     },
     {
+      "name": "codex",
+      "description": "Endpoints under /agentmemory/codex"
+    },
+    {
       "name": "commits",
       "description": "Endpoints under /agentmemory/commits"
     },
@@ -1703,6 +1707,163 @@
           },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agentmemory/codex/observe": {
+      "post": {
+        "operationId": "postCodexObserve",
+        "summary": "Capture a content-addressed Codex user prompt with the same authentication as /agentmemory/observe",
+        "description": "Capture a content-addressed Codex user prompt with the same authentication as /agentmemory/observe. Handled by the iii function `api::observe`, which calls `mem::capture`. Requires the bearer secret.",
+        "tags": [
+          "codex"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
+                  "cwd": {
+                    "type": "string"
+                  },
+                  "data": {},
+                  "eventId": {
+                    "type": "string"
+                  },
+                  "hookType": {
+                    "type": "string"
+                  },
+                  "project": {
+                    "type": "string"
+                  },
+                  "sessionId": {
+                    "type": "string"
+                  },
+                  "spooledAt": {
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "cwd",
+                  "hookType",
+                  "project",
+                  "sessionId",
+                  "timestamp"
+                ],
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable or feature disabled",
             "content": {
               "application/json": {
                 "schema": {

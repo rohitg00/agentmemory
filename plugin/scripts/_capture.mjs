@@ -391,7 +391,8 @@ function maskHint(field, qualified) {
 	const previous = stripSecrets(field);
 	const at = previous.indexOf("[REDACTED_SECRET]");
 	if (at < 0 || at + 17 === previous.length) return kind;
-	return kind + (/[:=][ \t]*(["'])/.exec(field)?.[1] ?? "~");
+	const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+	return kind + (quote === "\"" ? "1" : quote === "'" ? "2" : "~");
 }
 function redactPass(input, importing, classify) {
 	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
@@ -514,14 +515,21 @@ function legacyTurnPromptId(project, sessionId, turnId) {
 		"prompt_submit"
 	])]);
 }
+function promptSlot(eventId, body) {
+	const { hookType, project, sessionId, data } = body;
+	if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) || hookType !== "prompt_submit" || typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object") return;
+	const turn = hostScalar(data, ["turn_id", "turnId"]);
+	return turn ? legacyTurnPromptId(project, sessionId, turn) : void 0;
+}
+function contentPrompt(eventId, body) {
+	const prior = promptSlot(eventId, body);
+	return !!prior && eventId !== prior;
+}
 function spoolDeliveryKey(eventId, body) {
-	const { project, sessionId, hookType, data } = body;
-	if (hookType !== "prompt_submit" || typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object" || !eventId.startsWith("evc_")) return eventId;
-	const host = data;
-	const turn = hostScalar(host, ["turn_id", "turnId"]);
-	const prompt = host.prompt ?? host.userPrompt;
-	if (!turn || typeof prompt !== "string" || eventId !== legacyTurnPromptId(project, sessionId, turn)) return eventId;
-	return eventId + "\0" + digest([prompt]);
+	if (eventId !== promptSlot(eventId, body)) return eventId;
+	const data = body.data;
+	const prompt = data.prompt ?? data.userPrompt;
+	return typeof prompt === "string" ? eventId + "\0" + digest([prompt]) : eventId;
 }
 //#endregion
 //#region src/capture/spool.ts
@@ -536,10 +544,22 @@ function rejectionBody(body) {
 	const record = value;
 	if (record.status !== "rejected") return false;
 	if (record.retryable !== true) return "rejected";
-	return record.code === "ambiguous_prompt" ? "retry-record" : false;
+	return record.code === "ambiguous_prompt" || record.code === "prompt_identity" ? "retry-record" : false;
 }
-function sendOutcome(status, body) {
-	if (status >= 200 && status < 300) return status === 200 || body?.status === "duplicate" ? "duplicate" : "delivered";
+function observePath(body) {
+	return contentPrompt(body.eventId, body) ? "/codex/observe" : "/observe";
+}
+function sendOutcome(status, body, request) {
+	const prompt = request && contentPrompt(request.eventId, request);
+	if (prompt && (status === 404 || status === 405)) return "retry-record";
+	if (status >= 200 && status < 300) {
+		if (prompt) try {
+			if ((typeof body === "string" ? JSON.parse(body) : body)?.eventId !== request.eventId) return "retry-record";
+		} catch {
+			return "retry-record";
+		}
+		return status === 200 || body?.status === "duplicate" ? "duplicate" : "delivered";
+	}
 	if (status === 413) return "rejected";
 	if (status === 400 || status === 422 || status === 503) {
 		const reason = rejectionBody(body);
@@ -647,6 +667,20 @@ function spoolPaths(url, dir = spoolDir()) {
 		drainLock: join(dir, `${name}.drain.lock`),
 		stats: join(dir, `${name}.stats.json`)
 	};
+}
+function promptPaths(paths) {
+	const name = paths.name + ".prompts";
+	return {
+		...paths,
+		name,
+		file: join(paths.dir, name + ".jsonl")
+	};
+}
+function queues(paths) {
+	return [paths, promptPaths(paths)];
+}
+function queueFor(paths, rec) {
+	return contentPrompt(rec.eventId, rec.body) ? promptPaths(paths) : paths;
 }
 function ensureDir(dir) {
 	mkdirSync(dir, {
@@ -885,7 +919,7 @@ function appendSpool(url, eventId, body, reason, options = {}) {
 		if (bytes > policy.maxRecordBytes) return note("too-large", bytes);
 		return withLock(paths.lock, (locked) => {
 			let expired = 0;
-			if (locked && fileSize(paths.file) + claimBytes(paths) + bytes > policy.maxBytes) expired = pruneExpiredLocked(paths, policy);
+			if (locked && pendingBytes(paths) + bytes > policy.maxBytes) for (const queue of queues(paths)) expired += pruneExpiredLocked(queue, policy);
 			const held = heldBytes(paths);
 			const over = held + bytes - policy.maxBytes;
 			if (locked && held <= policy.maxBytes && over > 0 && !drainInProgress(url, paths.dir)) evictSent(paths, over, policy.maxRecordBytes);
@@ -893,7 +927,7 @@ function appendSpool(url, eventId, body, reason, options = {}) {
 				if (expired) writeStats(paths, (s) => void (s.expired += expired));
 				return note("full", bytes);
 			}
-			const fd = openSync(paths.file, "a", 384);
+			const fd = openSync(queueFor(paths, record).file, "a", 384);
 			try {
 				writeSync(fd, line);
 				fsyncSync(fd);
@@ -938,9 +972,6 @@ function listSent(paths) {
 	}
 	return segments;
 }
-function sentBytes(paths) {
-	return listSent(paths).reduce((n, s) => n + s.bytes, 0);
-}
 function listClaims(paths) {
 	const claims = [];
 	let entries;
@@ -967,12 +998,15 @@ function listClaims(paths) {
 function claimBytes(paths) {
 	return listClaims(paths).reduce((n, c) => n + c.bytes, 0);
 }
+function pendingBytes(paths) {
+	return queues(paths).reduce((n, queue) => n + fileSize(queue.file) + claimBytes(queue), 0);
+}
 function heldBytes(paths) {
-	return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
+	return queues(paths).flatMap(listSent).reduce((n, s) => n + s.bytes, pendingBytes(paths));
 }
 function evictSent(paths, need, maxRecordBytes) {
 	const files = [];
-	for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
+	for (const seg of queues(paths).flatMap(listSent).sort((a, b) => a.dueAt - b.dueAt)) {
 		if (seg.file.endsWith(".held.jsonl")) continue;
 		try {
 			if (readFileSync(seg.file, "utf-8").split("\n").some((line) => line && (Buffer.byteLength(line) + 1 > maxRecordBytes || JSON.parse(line).reason === "held"))) continue;
@@ -1022,7 +1056,7 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 		ensureDir(paths.dir);
 		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
 		const suffix = copy.reason === "held" ? ".held.jsonl" : ".jsonl";
-		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
+		const file = join(paths.dir, `${queueFor(paths, copy).name}.sent-${mark.bootId}-${dueAt}${suffix}`);
 		const full = encodeRecord({
 			...copy,
 			bootId: mark.bootId
@@ -1070,7 +1104,7 @@ function reconcileSent(url, bootId, options = {}) {
 	if (!(options.policy ?? spoolPolicy()).enabled) return result;
 	const paths = spoolPaths(url, options.dir);
 	const now = options.now ?? Date.now();
-	for (const seg of listSent(paths)) {
+	for (const queue of queues(paths)) for (const seg of listSent(queue)) {
 		if (seg.bootId === bootId) {
 			if (seg.dueAt > now) continue;
 			try {
@@ -1080,7 +1114,7 @@ function reconcileSent(url, bootId, options = {}) {
 			continue;
 		}
 		if (options.releaseOnly) continue;
-		const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
+		const target = join(paths.dir, `${queue.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
 		try {
 			renameSync(seg.file, target);
 		} catch {
@@ -1131,8 +1165,7 @@ function eligibleClaims(paths, now = Date.now()) {
 	return listClaims(paths).filter((claim) => now - claim.mtimeMs > ORPHAN_CLAIM_MS);
 }
 function spoolHasRecords(url, dir) {
-	const paths = spoolPaths(url, dir);
-	return fileSize(paths.file) > 0 || eligibleClaims(paths).length > 0;
+	return queues(spoolPaths(url, dir)).some((queue) => fileSize(queue.file) > 0 || eligibleClaims(queue).length > 0);
 }
 function drainInProgress(url, dir) {
 	const paths = spoolPaths(url, dir);
@@ -1161,7 +1194,7 @@ async function waitForDrainLock(paths) {
 	if (!reserve() && (existsSync(waiter) || !reserve())) return false;
 	const ownsWait = ownsFile(waiter);
 	try {
-		while (Date.now() < end && ownsWait() && fileSize(paths.file) > 0) {
+		while (Date.now() < end && ownsWait() && queues(paths).some((queue) => fileSize(queue.file) > 0)) {
 			if (tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return true;
 			await new Promise((resolve) => setTimeout(resolve, 150));
 		}
@@ -1204,7 +1237,7 @@ async function drainSpool(url, send, options = {}) {
 			dir: paths.dir,
 			policy
 		});
-		else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && listSent(paths).length) {
+		else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && queues(paths).some((queue) => listSent(queue).length)) {
 			const status = await options.readCaptureStatus?.();
 			if (!ownsDrain()) return {
 				...result,
@@ -1218,7 +1251,7 @@ async function drainSpool(url, send, options = {}) {
 				releaseOnly: options.releaseOnlyThrough !== void 0
 			});
 		}
-		const files = claimFiles(paths, sameFile && options.replayRetained);
+		const files = queues(paths).flatMap((queue) => claimFiles(queue, sameFile && options.replayRetained));
 		if (files.length === 0) return {
 			...result,
 			skipped: "empty"
@@ -1337,8 +1370,11 @@ async function drainSpool(url, send, options = {}) {
 		result.remaining = leftover.length;
 		if (!withLock(paths.lock, (locked) => {
 			if (!ownsDrain() || [...read.values()].some((valid) => !valid())) return false;
-			if (locked) requeueLocked(paths, leftover);
-			else requeueUnlocked(paths, leftover);
+			const requeue = locked ? requeueLocked : requeueUnlocked;
+			const prompts = [], ordinary = [];
+			for (const rec of leftover) (promptSlot(rec.eventId, rec.body) ? prompts : ordinary).push(rec);
+			requeue(paths, ordinary);
+			requeue(promptPaths(paths), prompts);
 			for (const file of read.keys()) try {
 				unlinkSync(file);
 			} catch {}
@@ -1395,7 +1431,7 @@ function largeTurn(body, encoded) {
 }
 async function post(body, timeoutMs, encoded = JSON.stringify(body)) {
 	if (transportBlocked()) throw new Error("insecure transport");
-	const res = await fetch(`${REST_URL}/agentmemory/observe`, {
+	const res = await fetch(`${REST_URL}/agentmemory${observePath(body)}`, {
 		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
@@ -1404,7 +1440,7 @@ async function post(body, timeoutMs, encoded = JSON.stringify(body)) {
 	});
 	const text = await res.text().catch(() => "");
 	if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
-	const outcome = sendOutcome(res.status, text);
+	const outcome = sendOutcome(res.status, text, body);
 	let mark = null;
 	if (outcome === "delivered" || outcome === "duplicate") try {
 		mark = parseSentMark(JSON.parse(text));

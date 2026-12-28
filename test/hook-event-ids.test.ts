@@ -61,7 +61,7 @@ describe("hook event ids for distinct events under one prompt", () => {
           received.push(JSON.parse(raw));
         } catch {}
         res.writeHead(201, { "content-type": "application/json" });
-        res.end(JSON.stringify({ status: "accepted" }));
+        res.end(JSON.stringify({ status: "accepted", eventId: received.at(-1)?.eventId }));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -168,6 +168,19 @@ describe("hook event ids for distinct events under one prompt", () => {
       const live = await submit('keep <private\freason="x">CANARY</private> rest');
       expect(live.data).toEqual({ turn_id: "private", prompt: "keep [REDACTED] rest" });
       expect(live.eventId).toEqual((await submit("keep [REDACTED] rest")).eventId);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("uses the REST session spelling in Codex prompt IDs before spooling", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const prompt = { ...turn, hook_event_name: "UserPromptSubmit", turn_id: "padded", prompt: "follow up" };
+      const original = await send("prompt-submit.mjs", prompt);
+      const padded = await send("prompt-submit.mjs", { ...prompt, session_id: " " + SESSION + " " });
+      expect(padded.sessionId).toBe(SESSION);
+      expect(padded.eventId).toBe(original.eventId);
     } finally {
       delete env.AGENTMEMORY_CODEX_TURNS;
     }

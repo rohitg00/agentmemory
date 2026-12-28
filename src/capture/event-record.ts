@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { captureKey, legacyTurnPromptId } from "./event-id.js";
 import { logger } from "../logger.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
@@ -51,6 +52,7 @@ export interface CompletedEvent {
   state?: "deleted";
   deletedAt?: string;
   turnCleanupTracked?: true;
+  legacyOnly?: true;
 }
 
 export function captureEventShard(key: string): string {
@@ -96,9 +98,55 @@ export async function deferTurnPageCleanup(
   await writeCleanupMarker(kv, sessionId, obsId, reindex).catch(() => {});
 }
 
+// A worker predating follow-ups reads only the turn-wide address. Keep
+// that reader from resurrecting a forgotten prompt, without treating its
+// siblings as deleted on workers that can distinguish their content.
+export function turnSlotDeleted(event: CompletedEvent | null | undefined): boolean {
+  return event?.state === "deleted" && !event.legacyOnly;
+}
+
+type DeletionTarget = {
+  id: string; sessionId?: string; captureKey?: unknown; turnText?: unknown;
+  codexTurn?: CompressedObservation["codexTurn"]; captureProject?: string;
+};
+
+async function protectLegacySlot(kv: StateKV, target: DeletionTarget, marker: CompletedEvent) {
+  const { sessionId, key } = marker;
+  if (!sessionId || target.id !== "obs_turn_" + key.slice(4)) return;
+  const row = target.codexTurn ? target : await kv.get<CompressedObservation>(KV.observations(sessionId), target.id);
+  const turn = row?.codexTurn;
+  const project = row?.captureProject || marker.project;
+  if (turn?.role !== "user" || !project || row?.captureKey !== key) return;
+  const eventId = legacyTurnPromptId(project, sessionId, turn.turnId);
+  const prior = captureKey(project, sessionId, eventId);
+  if (prior === key) return;
+  const scope = captureEventScope(prior);
+  const existing = await kv.get<CompletedEvent>(scope, prior);
+  if (turnSlotDeleted(existing)) return;
+  const observationId = "obs_turn_" + prior.slice(4);
+  // A live or queued legacy prompt owns this slot. Its own forget
+  // operation writes the original, turn-wide deletion marker.
+  if (await kv.get(KV.observations(sessionId), observationId)) return;
+  for (const inbox of inboxScopes) {
+    const queued = await kv.get<QueuedCapture>(inbox, prior);
+    if (queued?.key !== prior || queued.sessionId !== sessionId || queued.observationId !== observationId) continue;
+    // A legacy reader treats a receipt without an observation as already
+    // handled. Reserve the slot even if the queued owner is later excluded
+    // or pruned. A deletion here would cancel its own legitimate retry.
+    const reservation: CompletedEvent = {
+      key: prior, eventId, sessionId, project, observationId: "", legacyOnly: true,
+      acceptedAt: queued.acceptedAt, completedAt: marker.deletedAt ?? marker.completedAt, attempts: 0,
+    };
+    await kv.set(scope, prior, reservation);
+    return;
+  }
+  await kv.set(scope, prior, { ...marker, key: prior, project, eventId, observationId,
+    legacyOnly: true, turnCleanupTracked: true });
+}
+
 export async function markCaptureEventDeleted(
   kv: StateKV,
-  observation: { id: string; sessionId?: string; captureKey?: unknown; turnText?: unknown } | null | undefined,
+  observation: DeletionTarget | null | undefined,
 ): Promise<void> {
   const key = observation?.captureKey;
   if (!observation) return;
@@ -110,7 +158,10 @@ export async function markCaptureEventDeleted(
   if (!isCaptureKey(key)) return;
   const scope = captureEventScope(key);
   const existing = await kv.get<CompletedEvent>(scope, key);
-  if (existing?.state === "deleted") return;
+  if (existing && turnSlotDeleted(existing)) {
+    await protectLegacySlot(kv, observation, existing);
+    return;
+  }
   const now = new Date().toISOString();
   const marker: CompletedEvent = {
     key,
@@ -125,6 +176,7 @@ export async function markCaptureEventDeleted(
     deletedAt: now,
     ...(observation.turnText && observation.sessionId ? { turnCleanupTracked: true } : {}),
   };
+  await protectLegacySlot(kv, observation, marker);
   await kv.set(scope, key, marker);
 }
 

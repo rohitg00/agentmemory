@@ -6,6 +6,7 @@ import {
   appendSpool,
   drainInProgress,
   drainSpool,
+  observePath,
   parseSentMark,
   reconcileSent,
   retainSentOutcome,
@@ -66,7 +67,7 @@ function largeTurn(body: Record<string, unknown>, encoded: string): boolean {
 
 async function post(body: Record<string, unknown>, timeoutMs: number, encoded = JSON.stringify(body)): Promise<{ outcome: SendOutcome; mark: SentMark | null; status: number }> {
   if (transportBlocked()) throw new Error("insecure transport");
-  const res = await fetch(`${REST_URL}/agentmemory/observe`, {
+  const res = await fetch(`${REST_URL}/agentmemory${observePath(body)}`, {
     redirect: "error",
     method: "POST",
     headers: authHeaders(),
@@ -77,7 +78,7 @@ async function post(body: Record<string, unknown>, timeoutMs: number, encoded = 
   if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) {
     process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
   }
-  const outcome = sendOutcome(res.status, text);
+  const outcome = sendOutcome(res.status, text, body);
   let mark: SentMark | null = null;
   if (outcome === "delivered" || outcome === "duplicate") {
     try { mark = parseSentMark(JSON.parse(text)); } catch {}

@@ -980,6 +980,18 @@ export function registerApiTriggers(
     },
   });
 
+  // A pre-follow-up daemon has no such route and cannot consume the
+  // request under the older turn-wide key.
+  sdk.registerTrigger({
+    type: "http",
+    function_id: "api::observe",
+    config: {
+      api_path: "/agentmemory/codex/observe",
+      http_method: "POST",
+      middleware_function_ids: ["middleware::api-auth"],
+    },
+  });
+
   sdk.registerFunction("api::context",
     async (
       req: HttpRequest<{

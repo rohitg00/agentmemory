@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanCapture, createCapture } from "../integrations/omp/capture.js";
+import { codexEvent } from "../src/capture/event-id.js";
 import { appendSpool } from "../src/capture/spool.js";
 
 const url = "http://127.0.0.1:43392";
@@ -38,6 +39,18 @@ describe("OMP capture recovery", () => {
     await capture.replay(); capture.stop();
     expect(send).toHaveBeenCalledTimes(1);
     expect(capture.status().records).toBe(2);
+  });
+  it("leaves Codex prompts to a version-aware drainer on the same endpoint", async () => {
+    const data = { turn_id: "a", prompt: "second" };
+    const eventId = codexEvent(body.project, body.sessionId, "prompt_submit", data)!.eventId;
+    const prompt = { ...body, eventId, hookType: "prompt_submit", data };
+    expect(appendSpool(url, prompt.eventId, prompt, "offline").spooled).toBe(true);
+    expect(appendSpool(url, body.eventId, body, "offline").spooled).toBe(true);
+    const send = vi.fn(async (_record: Record<string, unknown>) => ({ status: 201, body: {} }));
+    const capture = createCapture(url, send);
+    await capture.flush(); capture.stop();
+    expect(send.mock.calls.map(([record]) => record.eventId)).toEqual([body.eventId]);
+    expect(capture.status().records).toBe(1);
   });
   it("bounds replay of slow successful requests and leaves the remaining events queued", async () => {
     for (let i = 0; i < 10; i++) appendSpool(url, `event-${i}`, { ...body, eventId: `event-${i}` }, "offline");

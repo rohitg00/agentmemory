@@ -141,7 +141,7 @@ function maskedPrefix(preview: string, prompt: string, maskKinds: unknown, compl
       if (tail === '"' || tail === "'") {
         ordinal++;
         while (i < preview.length && preview[i] !== tail) i += preview[i] === "\\" ? 2 : 1;
-        if (i >= preview.length) return !complete;
+        if (i >= preview.length) return !complete || j === prompt.length;
         i++;
       } else if (tail === "~" || (!complete && !kind && (j === prompt.length || /[\s,;]/.test(prompt[j])))) {
         if (tail === "~") ordinal++;
@@ -183,10 +183,11 @@ function matchesPreview(input: string, preview: string, maskKinds: unknown) {
 // Before follow-ups, one key identified every user message in the turn.
 // An expired receipt must not cause a second observation on replay.
 export async function priorTurnPrompt(
-  kv: StateKV, project: string, sessionId: string, prior: string, key: string, input: unknown, maskKinds?: unknown,
-  pending?: InboxRecord | null,
+  kv: StateKV, project: string, sessionId: string, prior: string, key: string, input: unknown,
+  options: { maskKinds?: unknown; pending?: InboxRecord | null; legacyDelivery?: boolean; confirm?: boolean } = {},
 ) {
   if (typeof input !== "string") return;
+  const { maskKinds, pending, legacyDelivery, confirm } = options;
   const data = pending?.payload?.data as Record<string, unknown> | undefined;
   const queued = data?.prompt ?? data?.userPrompt;
   if (typeof queued === "string" && !guardedRecovery.legacyId(key) && ambiguousMask(queued, input, maskKinds)) {
@@ -202,11 +203,27 @@ export async function priorTurnPrompt(
   if (!binding?.legacyEventId || captureKey(project, sessionId, binding.legacyEventId) !== prior ||
       captureKey(project, sessionId, binding.eventId) !== key) return;
   const legacyId = guardedRecovery.legacyId(key);
-  const known = (id?: string) => !!id && (id === binding.eventId || id === legacyId);
+  const turn = row.codexTurn;
+  // Once a guard has bound the old spelling, only a turn-wide delivery
+  // can use that spelling as an alias. A literal follow-up is distinct.
+  if (!legacyDelivery && turn.promptEventId && turn.verifiedPromptEventId &&
+      turn.verifiedPromptEventId !== binding.eventId) return;
+  const known = (id?: string) => !!id && (id === binding.eventId || id === legacyId ||
+    (turn.verifiedPromptEventId === binding.eventId && turn.promptEventId === id));
+  // Only the guarded transcript drain, holding the observation lock, can
+  // bind a different spelling to a proven, complete legacy source.
+  const matched = (actual: string) => {
+    if (!confirm || actual !== guardedRecovery.legacyId(key, true)) return row;
+    if ((turn.promptEventId && turn.promptEventId !== actual) ||
+        (turn.verifiedPromptEventId && turn.verifiedPromptEventId !== binding.eventId)) throw ambiguousPrompt;
+    if (turn.verifiedPromptEventId === binding.eventId) return row;
+    const codexTurn = { ...turn, promptEventId: actual, verifiedPromptEventId: binding.eventId };
+    return kv.set(KV.observations(sessionId), id, { ...row, codexTurn }).then(() => row);
+  };
   const same = (text: string) => {
-    if (known(bind(text)?.eventId)) return true;
+    const actual = bind(text)?.eventId;
+    if (actual && known(actual)) return matched(actual);
     if (!legacyId && ambiguousMask(text, input, maskKinds)) throw ambiguousPrompt;
-    return false;
   };
   const source = row.source;
   const preview = source?.userPrompt;
@@ -214,7 +231,7 @@ export async function priorTurnPrompt(
   const recorded = typeof alias === "string" && /^evc_[a-f0-9]{32}$/.test(alias) ? alias : undefined;
   if (row.turnText) {
     try {
-      return same(await readTurnText(kv, row)) ? row : undefined;
+      return same(await readTurnText(kv, row));
     } catch (error) {
       if (error === ambiguousPrompt) throw error;
       // The page checksum covers raw bytes. Equivalent CRLF/NFC replays
@@ -222,13 +239,14 @@ export async function priorTurnPrompt(
       if (validTurnText(row, stripPrivateData(input)) || known(recorded)) throw error;
       if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
       if (preview && validTurnText(row, preview)) {
-        if (same(preview)) throw error;
+        if (known(bind(preview)?.eventId)) throw error;
+        if (!legacyId && ambiguousMask(preview, input, maskKinds)) throw ambiguousPrompt;
         return;
       }
     }
   } else {
-    if (preview && !source.truncated) return same(preview) ? row : undefined;
-    if (known(recorded)) return row;
+    if (preview && !source.truncated) return same(preview);
+    if (recorded && known(recorded)) return matched(recorded);
     if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
   }
   // Pre-upgrade previews may rule out a match. Neither their byte count

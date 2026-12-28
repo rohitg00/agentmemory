@@ -115,17 +115,19 @@ function scrubImportText(text) {
 	return stripImportData(normalizeImportText(text));
 }
 function scrubHookPrompt(text) {
+	const prompt = scrubImportText(text);
+	if (!prompt.includes("[REDACTED_SECRET]")) return { prompt };
 	const tagged = redactSecrets(redactPrivateBlocks(normalizeImportText(text)), true, true);
-	if (!tagged.includes("[REDACTED_SECRET")) return { prompt: tagged };
+	if (tagged.replace(/\0[qbs][12~]?/g, "") !== prompt) return { prompt };
 	let maskKinds = "";
-	for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs]["'~]?))?\]/g)) {
+	for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs][12~]?))?\]/g)) {
 		if (maskKinds.length >= 4095) break;
-		maskKinds += marker[1] ?? "?";
+		maskKinds += marker[1]?.replace("1", "\"").replace("2", "'") ?? "?";
 	}
 	return maskKinds ? {
-		prompt: tagged.replace(/\0[qbs]["'~]?/g, ""),
+		prompt,
 		maskKinds
-	} : { prompt: tagged };
+	} : { prompt };
 }
 function stripSecrets(input) {
 	return redactSecrets(input, false);
@@ -146,7 +148,8 @@ function maskHint(field, qualified) {
 	const previous = stripSecrets(field);
 	const at = previous.indexOf("[REDACTED_SECRET]");
 	if (at < 0 || at + 17 === previous.length) return kind;
-	return kind + (/[:=][ \t]*(["'])/.exec(field)?.[1] ?? "~");
+	const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+	return kind + (quote === "\"" ? "1" : quote === "'" ? "2" : "~");
 }
 function redactPass(input, importing, classify) {
 	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
@@ -205,7 +208,8 @@ function hookSessionId(host, codexTurns) {
 		host.conversation_id
 	];
 	if (codexTurns) ids.push(host.thread_id, host.threadId);
-	return ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+	const id = ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+	return codexTurns ? id.trim() : id;
 }
 function legacyTurnPromptId(project, sessionId, turnId) {
 	return "evc_" + digest([JSON.stringify([
@@ -412,7 +416,7 @@ async function main() {
 	const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
 	const sessionId = hookSessionId(data, enabled);
 	const cwd = hookCwd(data) || process.cwd();
-	const project = resolveProject(cwd);
+	const project = enabled ? resolveProject(cwd).trim() : resolveProject(cwd);
 	const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : void 0;
 	if (enabled && codexHost(data) && !bound) return;
 	const prompt = data.prompt ?? data.userPrompt;

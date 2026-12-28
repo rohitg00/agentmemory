@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { drainSpool, endpointSpoolDir, parseSentMark, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
+import { drainSpool, endpointSpoolDir, observePath, parseSentMark, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
 import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { CURL_AUTH_HEADER } from "../functions/status.js";
 
@@ -70,15 +70,16 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   const drainDir = (target?: string, scoped = false): Promise<DrainResult> =>
     drainSpool(spoolUrl, async (record: SpoolRecord) => {
       status = undefined;
-      const res = await fetch(`${options.base}/agentmemory/observe`, {
+      const body = { ...record.body, eventId: record.eventId };
+      const res = await fetch(`${options.base}/agentmemory${observePath(body)}`, {
         redirect: "error",
         method: "POST",
         headers: headers(options.secret),
-        body: JSON.stringify({ ...record.body, eventId: record.eventId }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(10_000),
       });
       const text = await res.text().catch(() => "");
-      const outcome = sendOutcome(res.status, text);
+      const outcome = sendOutcome(res.status, text, body);
       if (outcome === "delivered" || outcome === "duplicate") {
         let mark = null;
         try {
@@ -130,6 +131,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   if (drain) log(drainLine(output["drain"] as DrainResult));
   log(`Local spool: ${spool.enabled ? `${spool.records} waiting, ${spool.bytes} bytes` : "off (AGENTMEMORY_CAPTURE_SPOOL=false)"}`);
   log(`  file: ${spool.path}`);
+  if (spool.promptPath) log(`  Codex prompt file: ${spool.promptPath}`);
   if (spool.retained) log(`  retained for recovery: ${spool.retained}`);
   log(`  limits: ${spool.maxBytes} bytes, ${spool.maxAgeHours} h`);
   log(`  totals: ${spool.stats.spooled} spooled, ${spool.stats.delivered} delivered, ${spool.stats.duplicates} duplicates, ${spool.stats.dropped} dropped, ${spool.stats.expired} expired`);
@@ -140,6 +142,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     const label = scoped.includes(item) ? "Endpoint spool folder" : "Earlier spool folder";
     log(`${label}: ${item.spool.records} waiting, ${item.spool.bytes} bytes`);
     log(`  file: ${item.spool.path}`);
+    if (item.spool.promptPath) log(`  Codex prompt file: ${item.spool.promptPath}`);
     if (item.spool.retained) log(`  retained for recovery: ${item.spool.retained}`);
     if (item.drain) log(`  ${drainLine(item.drain)}`);
   }

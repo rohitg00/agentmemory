@@ -91,7 +91,8 @@ function maskHint(field, qualified) {
 	const previous = stripSecrets(field);
 	const at = previous.indexOf("[REDACTED_SECRET]");
 	if (at < 0 || at + 17 === previous.length) return kind;
-	return kind + (/[:=][ \t]*(["'])/.exec(field)?.[1] ?? "~");
+	const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+	return kind + (quote === "\"" ? "1" : quote === "'" ? "2" : "~");
 }
 function redactPass(input, importing, classify) {
 	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";

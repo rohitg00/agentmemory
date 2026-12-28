@@ -107,24 +107,36 @@ export function codexHost(host: Record<string, unknown>) {
 export function hookSessionId(host: Record<string, unknown>, codexTurns: boolean): string {
   const ids = [host.session_id, host.sessionId, host.conversation_id];
   if (codexTurns) ids.push(host.thread_id, host.threadId);
-  return ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+  const id = ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+  return codexTurns ? id.trim() : id;
 }
 
 export function legacyTurnPromptId(project: string, sessionId: string, turnId: string) {
   return "evc_" + digest([JSON.stringify([project, sessionId, turnId, "user", "prompt_submit"])]);
 }
 
+// An ordinary content hash also starts with evc_. Only a Codex turn
+// has a second, turn-wide prompt address.
+export function promptSlot(eventId: unknown, body: Record<string, unknown>) {
+  const { hookType, project, sessionId, data } = body;
+  if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) || hookType !== "prompt_submit" ||
+      typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object") return;
+  const turn = hostScalar(data as Record<string, unknown>, ["turn_id", "turnId"]);
+  return turn ? legacyTurnPromptId(project, sessionId, turn) : undefined;
+}
+
+export function contentPrompt(eventId: unknown, body: Record<string, unknown>): boolean {
+  const prior = promptSlot(eventId, body);
+  return !!prior && eventId !== prior;
+}
+
 // Only collapse exact resends of old, turn-wide spool records. The daemon
 // handles semantic equivalence and applies the forget fence at delivery.
 export function spoolDeliveryKey(eventId: string, body: Record<string, unknown>): string {
-  const { project, sessionId, hookType, data } = body;
-  if (hookType !== "prompt_submit" || typeof project !== "string" || typeof sessionId !== "string" ||
-      !data || typeof data !== "object" || !eventId.startsWith("evc_")) return eventId;
-  const host = data as Record<string, unknown>;
-  const turn = hostScalar(host, ["turn_id", "turnId"]);
-  const prompt = host.prompt ?? host.userPrompt;
-  if (!turn || typeof prompt !== "string" || eventId !== legacyTurnPromptId(project, sessionId, turn)) return eventId;
-  return eventId + "\0" + digest([prompt]);
+  if (eventId !== promptSlot(eventId, body)) return eventId;
+  const data = body.data as Record<string, unknown>;
+  const prompt = data.prompt ?? data.userPrompt;
+  return typeof prompt === "string" ? eventId + "\0" + digest([prompt]) : eventId;
 }
 
 /** Multiple user messages can share a turn. The final answer still has a single address. */

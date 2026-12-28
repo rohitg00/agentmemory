@@ -27,7 +27,7 @@ async function main() {
   const sessionId = hookSessionId(data, enabled);
 
   const cwd = hookCwd(data) || process.cwd();
-  const project = resolveProject(cwd);
+  const project = enabled ? resolveProject(cwd).trim() : resolveProject(cwd);
   const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : undefined;
   if (enabled && codexHost(data) && !bound) return;
 

@@ -176,6 +176,151 @@ async function oldMaskedPrompt(input: string, path: string) {
   return { ...fixture, reconcile };
 }
 
+it.each(["retained", "preview"])("keeps literal follow-ups distinct after verifying a %s legacy mask", async path => {
+  const input = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const literal = stripPrivateData(input);
+  const { sdk, kv, rec, send, observationId, reconcile } = await oldMaskedPrompt(input, path);
+  expect(await reconcile(input)).toMatchObject({ confirmed: 1 });
+  // A legacy hook still means the original. A current, literal prompt has its own ID.
+  const replay = () => sdk.trigger("mem::capture", { payload: rec.payload, eventId: rec.eventId });
+  expect(await replay()).toMatchObject({ status: "duplicate", observationId });
+  const other = await send(literal, "?");
+  expect(other.status).toBe("accepted");
+  expect(other.observationId).not.toBe(observationId);
+  expect(await reconcile(literal)).toMatchObject({ confirmed: 1 });
+  expect(await replay()).toMatchObject({ status: "duplicate", observationId });
+  expect(await send(literal, "?")).toMatchObject({ status: "duplicate", observationId: other.observationId });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+});
+
+it.each([false, true])("never falls back to ordinary capture on a disabled Codex worker (deleted=%s)", async deleted => {
+  const { sdk, kv, rec } = legacyPrompt("offline follow up");
+  const { payload } = rec;
+  const eventId = codexEvent("p", "s", "prompt_submit", payload.data as Record<string, unknown>)!.eventId;
+  if (deleted) await kv.set(captureEventScope(rec.key), rec.key, { state: "deleted", observationId: rec.observationId });
+  vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "false");
+  expect(await sdk.trigger("mem::capture", { payload, eventId })).toMatchObject({ status: "rejected", retryable: true });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(await kv.listKeys(KV.captureInbox)).toEqual([]);
+  vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "true");
+  expect(await sdk.trigger("mem::capture", { payload, eventId })).toMatchObject({ status: deleted ? "duplicate" : "accepted" });
+});
+
+it.each(["pending", "recovery"])("protects a separate legacy %s prompt while forgetting a follow-up", async path => {
+  const { registerRememberFunction } = await import("../src/functions/remember.js");
+  const { sdk, kv, send, rec, reconcile, observationId } = await oldMaskedPrompt("survivor", path);
+  registerRememberFunction(sdk as never, kv as never);
+  const second = await send("forget me");
+  expect(second.status).toBe("accepted");
+  const deleted = await sdk.trigger("mem::forget", { sessionId: "s", observationIds: [second.observationId] });
+  expect(deleted).toMatchObject({ deleted: 1 });
+  expect(await kv.get(captureEventScope(rec.key), rec.key)).not.toMatchObject({ state: "deleted" });
+  if (path === "recovery") expect(await reconcile("survivor")).toMatchObject({ confirmed: 1 });
+  else await sdk.trigger("mem::capture-retry", { key: rec.key });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+  expect(await send("forget me")).toMatchObject({ status: "duplicate" });
+});
+
+it("retains a downgrade guard when an unrelated pending recovery is discarded", async () => {
+  const { registerRememberFunction } = await import("../src/functions/remember.js");
+  const { sdk, kv, send, rec } = await oldMaskedPrompt("excluded", "recovery");
+  registerRememberFunction(sdk as never, kv as never);
+  const other = await send("remove");
+  expect(await sdk.trigger("mem::forget", { sessionId: "s", observationIds: [other.observationId] }))
+    .toMatchObject({ deleted: 1 });
+  writeFileSync(options().path, line("session_meta", { id: "s" }) +
+    line("event_msg", { type: "user_message", turn_id: "a", message: "excluded" }));
+  await reconcileTurns({ ...options(), dryRun: false }, {
+    withExclusionGuard: async () => "excluded", invoke: (name, arg) => sdk.trigger(name, arg), save: async () => {},
+  });
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+  expect(await kv.get(captureEventScope(rec.key), rec.key)).toMatchObject({ legacyOnly: true, observationId: "" });
+  expect(await send("remove")).toMatchObject({ status: "duplicate" });
+  expect(await send("survivor")).toMatchObject({ status: "accepted" });
+});
+
+it.each(["retained", "preview", "pending", "recovery"])("binds a %s legacy prompt only once when the literal arrives first", async path => {
+  const original = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const literal = stripPrivateData(original);
+  const { kv, send, reconcile, observationId } = await oldMaskedPrompt(original, path);
+  for (const prompt of [literal, original, literal, original]) expect(await reconcile(prompt)).toMatchObject({ confirmed: 1 });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  const hook = scrubHookPrompt(original);
+  expect(await send(literal, "?")).toMatchObject({ status: "duplicate", observationId });
+  const other = await send(hook.prompt, hook.maskKinds);
+  expect(other.status).toBe("duplicate");
+  expect(other.observationId).not.toBe(observationId);
+});
+
+it.each(["retained", "preview"])("admits a live masked follow-up after confirming a %s literal first", async path => {
+  const original = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const literal = stripPrivateData(original);
+  const { kv, send, reconcile, observationId } = await oldMaskedPrompt(original, path);
+  expect(await reconcile(literal)).toMatchObject({ confirmed: 1 });
+  const hook = scrubHookPrompt(original);
+  const live = await send(hook.prompt, hook.maskKinds);
+  expect(live.status).toBe("accepted");
+  expect(live.observationId).not.toBe(observationId);
+  expect(await send(literal, "?")).toMatchObject({ status: "duplicate", observationId });
+  expect(await reconcile(original)).toMatchObject({ confirmed: 1 });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+});
+
+it.each([true, false])("never binds or duplicates a damaged masked source after proof=%s", async proof => {
+  const input = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const { kv, send, observationId, reconcile, rec } = await oldMaskedPrompt(input, "retained");
+  const hook = scrubHookPrompt(input);
+  if (proof) {
+    expect(await reconcile(input)).toMatchObject({ confirmed: 1 });
+    await kv.delete(captureEventScope(rec.key), rec.key);
+    expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "duplicate", observationId });
+  }
+  const scope = KV.turnText("s", observationId);
+  await kv.delete(scope, (await kv.listKeys(scope))[0]!);
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "rejected", retryable: true });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+});
+
+it("does not confirm transcript recovery when writing its verified binding fails", async () => {
+  const input = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const { kv, send, rec, observationId, reconcile } = await oldMaskedPrompt(input, "preview");
+  const hook = scrubHookPrompt(input);
+  const set = kv.set;
+  kv.set = async (scope, key, value) => {
+    if (scope === KV.observations("s") && key === observationId) throw new Error("failed binding");
+    return set(scope, key, value);
+  };
+  await expect(reconcile(input)).rejects.toThrow();
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ code: "ambiguous_prompt" });
+  kv.set = set;
+  expect(await reconcile(input)).toMatchObject({ confirmed: 1 });
+  await kv.delete(captureEventScope(rec.key), rec.key);
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "duplicate", observationId });
+});
+
+it.each(['"', "'"])("defers an unterminated quoted legacy tail with %s until a transcript proves it", async quote => {
+  const input = "read password=" + quote + "x".repeat(24) + " tail";
+  const hook = scrubHookPrompt(input);
+  const { kv, send, observationId, reconcile } = await oldMaskedPrompt(input, "pending");
+  expect(hook.maskKinds).toBe("b" + quote);
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "rejected", code: "ambiguous_prompt" });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(0);
+  expect(await reconcile(input)).toMatchObject({ confirmed: 1 });
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "duplicate", observationId });
+  expect(await send(hook.prompt + " visible", hook.maskKinds)).toMatchObject({ status: "accepted" });
+});
+
+it.each(['"', "'"])("keeps mask hints outside subsequent redaction passes for %s", quote => {
+  const input = "inspect AKIA" + "1".repeat(16) + "password=" + quote + "read password=" +
+    quote + "x".repeat(24) + " tail" + quote + " more";
+  const hook = scrubHookPrompt(input);
+  expect(scrubImportText(input)).toBe("inspect [REDACTED_SECRET][REDACTED_SECRET]");
+  expect(hook.prompt).toBe(scrubImportText(input));
+  expect(hook.maskKinds).toBe("sb");
+  expect(codexEvent("p", "s", "prompt_submit", { turn_id: "a", prompt: input })?.eventId)
+    .toBe(codexEvent("p", "s", "prompt_submit", { turn_id: "a", ...hook })?.eventId);
+});
+
 it.each(["retained", "preview", "pending", "recovery"])(
   "recognizes the complete legacy mask on a %s prompt without consuming changed text", async path => {
     const input = 'inspect APP_TOKEN=' + 'x'.repeat(32) + ' then password="' + 'y'.repeat(24) + ' tail" next';
@@ -185,6 +330,8 @@ it.each(["retained", "preview", "pending", "recovery"])(
     // Hints alone cannot prove a duplicate. The original can.
     expect(await send(clean.prompt, clean.maskKinds)).toMatchObject({ status: "rejected", code: "ambiguous_prompt" });
     expect(await reconcile(input)).toMatchObject({ confirmed: 1 });
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+    expect(await send(clean.prompt, clean.maskKinds)).toMatchObject({ status: "duplicate", observationId });
     expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
     expect(await send(clean.prompt + " action", clean.maskKinds)).toMatchObject({ status: "accepted" });
   },

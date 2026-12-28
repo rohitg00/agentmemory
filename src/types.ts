@@ -158,7 +158,9 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
-  codexTurn?: { turnId: string; role: string; event: string; promptEventId?: string };
+  // Session projects can change after the capture receipt is pruned.
+  captureProject?: string;
+  codexTurn?: { turnId: string; role: string; event: string; promptEventId?: string; verifiedPromptEventId?: string };
   compressedAt?: string;
   compression?: ObservationCompression;
 }

@@ -6,7 +6,7 @@ import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { registerObserveFunction, checkTurnCapacity } from "../src/functions/observe.js";
 import { registerCaptureFunctions } from "../src/functions/capture.js";
-import { captureKey, codexEvent, hookSessionId } from "../src/capture/event-id.js";
+import { captureKey, codexEvent, hookSessionId, legacyTurnPromptId } from "../src/capture/event-id.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
 afterEach(() => vi.unstubAllEnvs());
@@ -566,10 +566,17 @@ it.each([false, true])("delivers large turns over HTTP if spooling fails, retent
   const dir = mkdtempSync(join(tmpdir(), "large-hook-"));
   const { createServer } = await import("node:http");
   const received: string[] = [];
+  const routes: string[] = [];
   const server = createServer((req, res) => {
+    routes.push(req.url!);
     let body = "";
     req.on("data", chunk => { body += chunk; });
-    req.on("end", () => { received.push(JSON.parse(body).data.prompt); res.statusCode = 202; res.end("{}"); });
+    req.on("end", () => {
+      const { data, eventId } = JSON.parse(body);
+      received.push(data.prompt);
+      res.statusCode = 202;
+      res.end(JSON.stringify({ status: "accepted", eventId }));
+    });
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
@@ -582,9 +589,12 @@ it.each([false, true])("delivers large turns over HTTP if spooling fails, retent
     vi.resetModules();
     const { captureObservation } = await import("../src/hooks/_capture.js");
     const prompt = "x".repeat(300 * 1024);
+    const data = { turn_id: "a", prompt };
+    const eventId = codexEvent("p", "s", "prompt_submit", data)!.eventId;
     expect(await captureObservation({ project: "p", sessionId: "s", cwd: "/p", hookType: "prompt_submit",
-      timestamp: new Date().toISOString(), eventId: "evc_1234567890", data: { turn_id: "a", prompt } }, 3000)).toBe("delivered");
+      timestamp: new Date().toISOString(), eventId, data }, 3000)).toBe("delivered");
     expect(received).toEqual([prompt]);
+    expect(routes).toEqual(["/agentmemory/codex/observe"]);
     expect(stderr).not.toHaveBeenCalledWith(expect.stringContaining("not delivered"));
   } finally {
     stderr.mockRestore();
@@ -631,6 +641,43 @@ it("forgets pending capacity retries but allows genuinely new captures", async (
   expect(await kv.list(KV.turnText("s", pending.observationId))).toHaveLength(0);
   expect(await kv.get(captureEventScope(pending.key), pending.key)).toMatchObject({ state: "deleted" });
   expect(await send("new")).toMatchObject({ state: "completed" });
+});
+
+it.each(["present", "pruned"])("keeps selective forget visible to a turn-wide reader with the receipt %s", async receipt => {
+  const { sdk, kv, send } = setup();
+  registerRememberFunction(sdk as never, kv as never);
+  const first = await send("turn", "prompt_submit", "forget this");
+  const key = captureKey("p", "s", first.eventId);
+  const prior = captureKey("p", "s", legacyTurnPromptId("p", "s", "turn"));
+  if (receipt === "pruned") await kv.delete(captureEventScope(key), key);
+  expect(await sdk.trigger("mem::forget", { sessionId: "s", observationIds: [first.observationId] }))
+    .toMatchObject({ success: true, deleted: 1 });
+  // A pre-upgrade daemon checks only the turn-wide address, even
+  // when the sender supplies the new content-specific event ID.
+  expect(await kv.get(captureEventScope(prior), prior)).toMatchObject({ state: "deleted", key: prior });
+  expect(await send("turn", "prompt_submit", "forget this")).toMatchObject({ status: "duplicate" });
+  const sibling = await send("turn", "prompt_submit", "keep this");
+  expect(sibling).toMatchObject({ status: "accepted", state: "completed" });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([sibling.observationId]);
+  expect(await send("turn", "stop")).toMatchObject({ status: "accepted" });
+});
+
+it("does not remove a prompt before its turn-wide deletion guard is durable", async () => {
+  const { sdk, kv, send } = setup();
+  registerRememberFunction(sdk as never, kv as never);
+  const first = await send("turn", "prompt_submit", "forget this");
+  const prior = captureKey("p", "s", legacyTurnPromptId("p", "s", "turn"));
+  const set = kv.set;
+  kv.set = async (scope, key, value) => {
+    if (scope === captureEventScope(prior) && key === prior) throw new Error("legacy marker not saved");
+    return set(scope, key, value);
+  };
+  const forget = () => sdk.trigger("mem::forget", { sessionId: "s", observationIds: [first.observationId] });
+  expect(await forget()).toMatchObject({ deleted: 0 });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([first.observationId]);
+  kv.set = set;
+  expect(await forget()).toMatchObject({ deleted: 1 });
+  expect(await kv.get(captureEventScope(prior), prior)).toMatchObject({ state: "deleted", key: prior });
 });
 
 it.each(["before receipt", "during retry"])("preserves selective forget %s on a retained turn", async timing => {

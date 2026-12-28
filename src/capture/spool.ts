@@ -20,7 +20,7 @@ import { basename, join, resolve } from "node:path";
 import { readEnvFileValue } from "../secret-store.js";
 import { resolveDataDir } from "../cli-data-dir.js";
 import { scrubRecord } from "../functions/privacy.js";
-import { spoolDeliveryKey } from "./event-id.js";
+import { contentPrompt, promptSlot, spoolDeliveryKey } from "./event-id.js";
 
 export interface SpoolRecord {
   v: 1;
@@ -86,6 +86,7 @@ export interface SpoolPaths {
 export interface SpoolSummary {
   enabled: boolean;
   path: string;
+  promptPath?: string;
   records: number;
   bytes: number;
   oldestAt: string | null;
@@ -110,11 +111,26 @@ function rejectionBody(body: unknown) {
   const record = value as Record<string, unknown>;
   if (record.status !== "rejected") return false;
   if (record.retryable !== true) return "rejected";
-  return record.code === "ambiguous_prompt" ? "retry-record" : false;
+  return record.code === "ambiguous_prompt" || record.code === "prompt_identity" ? "retry-record" : false;
 }
 
-export function sendOutcome(status: number, body: unknown): SendOutcome {
+// A legacy daemon must reject the request before it can store a different
+// observation. Never fall back to the unversioned route for these prompts.
+export function observePath(body: Record<string, unknown>) {
+  return contentPrompt(body.eventId, body) ? "/codex/observe" : "/observe";
+}
+
+export function sendOutcome(status: number, body: unknown, request?: Record<string, unknown>): SendOutcome {
+  const prompt = request && contentPrompt(request.eventId, request);
+  if (prompt && (status === 404 || status === 405)) return "retry-record";
   if (status >= 200 && status < 300) {
+    if (prompt) {
+      // A v1 duplicate can acknowledge a different prompt in this turn.
+      try {
+        const reply = typeof body === "string" ? JSON.parse(body) : body;
+        if ((reply as { eventId?: unknown } | null)?.eventId !== request.eventId) return "retry-record";
+      } catch { return "retry-record"; }
+    }
     return status === 200 || (body as { status?: unknown } | null)?.status === "duplicate" ? "duplicate" : "delivered";
   }
   if (status === 413) return "rejected";
@@ -235,6 +251,21 @@ export function spoolPaths(url: string, dir: string = spoolDir()): SpoolPaths {
     drainLock: join(dir, `${name}.drain.lock`),
     stats: join(dir, `${name}.stats.json`),
   };
+}
+
+// Keep content-addressed prompts outside the filenames a turn-wide
+// worker can claim on rollback. Both files share locks, stats and quota.
+function promptPaths(paths: SpoolPaths): SpoolPaths {
+  const name = paths.name + ".prompts";
+  return { ...paths, name, file: join(paths.dir, name + ".jsonl") };
+}
+
+function queues(paths: SpoolPaths) {
+  return [paths, promptPaths(paths)];
+}
+
+function queueFor(paths: SpoolPaths, rec: Pick<SpoolRecord, "eventId" | "body">) {
+  return contentPrompt(rec.eventId, rec.body) ? promptPaths(paths) : paths;
 }
 
 function ensureDir(dir: string): void {
@@ -473,7 +504,9 @@ export function appendSpool(
     if (bytes > policy.maxRecordBytes) return note("too-large", bytes);
     return withLock(paths.lock, (locked) => {
       let expired = 0;
-      if (locked && fileSize(paths.file) + claimBytes(paths) + bytes > policy.maxBytes) expired = pruneExpiredLocked(paths, policy);
+      if (locked && pendingBytes(paths) + bytes > policy.maxBytes) {
+        for (const queue of queues(paths)) expired += pruneExpiredLocked(queue, policy);
+      }
       const held = heldBytes(paths);
       const over = held + bytes - policy.maxBytes;
       if (locked && held <= policy.maxBytes && over > 0 && !drainInProgress(url, paths.dir)) {
@@ -483,7 +516,7 @@ export function appendSpool(
         if (expired) writeStats(paths, (s) => void (s.expired += expired));
         return note("full", bytes);
       }
-      const fd = openSync(paths.file, "a", 0o600);
+      const fd = openSync(queueFor(paths, record).file, "a", 0o600);
       try {
         writeSync(fd, line);
         fsyncSync(fd);
@@ -529,10 +562,6 @@ function listSent(paths: SpoolPaths): SentSegment[] {
   return segments;
 }
 
-function sentBytes(paths: SpoolPaths): number {
-  return listSent(paths).reduce((n, s) => n + s.bytes, 0);
-}
-
 interface ClaimFile {
   file: string;
   bytes: number;
@@ -563,13 +592,17 @@ function claimBytes(paths: SpoolPaths): number {
   return listClaims(paths).reduce((n, c) => n + c.bytes, 0);
 }
 
+function pendingBytes(paths: SpoolPaths): number {
+  return queues(paths).reduce((n, queue) => n + fileSize(queue.file) + claimBytes(queue), 0);
+}
+
 function heldBytes(paths: SpoolPaths): number {
-  return fileSize(paths.file) + sentBytes(paths) + claimBytes(paths);
+  return queues(paths).flatMap(listSent).reduce((n, s) => n + s.bytes, pendingBytes(paths));
 }
 
 function evictSent(paths: SpoolPaths, need: number, maxRecordBytes: number): void {
   const files: string[] = [];
-  for (const seg of listSent(paths).sort((a, b) => a.dueAt - b.dueAt)) {
+  for (const seg of queues(paths).flatMap(listSent).sort((a, b) => a.dueAt - b.dueAt)) {
     if (seg.file.endsWith(".held.jsonl")) continue;
     // A later writer can have a larger limit. Only a matching boot can release a held copy.
     try {
@@ -638,7 +671,7 @@ function saveRecoveryCopy(
     const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
     // Older writers evict any segment they recognize, without inspecting the rows.
     const suffix = copy.reason === "held" ? ".held.jsonl" : ".jsonl";
-    const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
+    const file = join(paths.dir, `${queueFor(paths, copy).name}.sent-${mark.bootId}-${dueAt}${suffix}`);
     const full = encodeRecord({ ...copy, bootId: mark.bootId }, true) + "\n";
     return withLock(paths.lock, (locked) => {
       if (!locked || (replacement && !replacement.valid())) return "failed";
@@ -708,7 +741,7 @@ export function reconcileSent(
   if (!policy.enabled) return result;
   const paths = spoolPaths(url, options.dir);
   const now = options.now ?? Date.now();
-  for (const seg of listSent(paths)) {
+  for (const queue of queues(paths)) for (const seg of listSent(queue)) {
     if (seg.bootId === bootId) {
       if (seg.dueAt > now) continue;
       try {
@@ -718,7 +751,7 @@ export function reconcileSent(
       continue;
     }
     if (options.releaseOnly) continue;
-    const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
+    const target = join(paths.dir, `${queue.name}.draining-${process.pid}-${now}-${result.requeued}.jsonl`);
     try {
       renameSync(seg.file, target);
     } catch {
@@ -775,7 +808,7 @@ function eligibleClaims(paths: SpoolPaths, now = Date.now()): ClaimFile[] {
 
 export function spoolHasRecords(url: string, dir?: string): boolean {
   const paths = spoolPaths(url, dir);
-  return fileSize(paths.file) > 0 || eligibleClaims(paths).length > 0;
+  return queues(paths).some(queue => fileSize(queue.file) > 0 || eligibleClaims(queue).length > 0);
 }
 
 export function drainInProgress(url: string, dir?: string): boolean {
@@ -811,7 +844,7 @@ async function waitForDrainLock(paths: SpoolPaths): Promise<boolean> {
   if (!reserve() && (existsSync(waiter) || !reserve())) return false;
   const ownsWait = ownsFile(waiter);
   try {
-    while (Date.now() < end && ownsWait() && fileSize(paths.file) > 0) {
+    while (Date.now() < end && ownsWait() && queues(paths).some(queue => fileSize(queue.file) > 0)) {
       if (tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return true;
       await new Promise(resolve => setTimeout(resolve, 150));
     }
@@ -856,7 +889,7 @@ export async function drainSpool(
   try {
     // An HTTP upgrade on the same port shares a queue with the destination's new acknowledgements.
     if (options.replayRetained && !sameFile) reconcileSent(url, null, { dir: paths.dir, policy });
-    else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && listSent(paths).length) {
+    else if ((options.readCaptureStatus || options.replayRetained) && policy.enabled && queues(paths).some(queue => listSent(queue).length)) {
       const status = await options.readCaptureStatus?.() as { capture?: { durability?: unknown } } | undefined;
       if (!ownsDrain()) return { ...result, skipped: "locked" };
       const mark = parseSentMark(status?.capture?.durability);
@@ -867,7 +900,7 @@ export async function drainSpool(
       }
     }
     // On older servers without boot status, don't replay the migrated prefix ahead of unsent records.
-    const files = claimFiles(paths, sameFile && options.replayRetained);
+    const files = queues(paths).flatMap(queue => claimFiles(queue, sameFile && options.replayRetained));
     if (files.length === 0) return { ...result, skipped: "empty" };
     const records: Array<{ rec: SpoolRecord; bytes: number; valid: () => boolean }> = [];
     const read = new Map<string, () => boolean>();
@@ -967,8 +1000,16 @@ export async function drainSpool(
     result.remaining = leftover.length;
     const finished = withLock(paths.lock, (locked) => {
       if (!ownsDrain() || [...read.values()].some(valid => !valid())) return false;
-      if (locked) requeueLocked(paths, leftover);
-      else requeueUnlocked(paths, leftover);
+      const requeue = locked ? requeueLocked : requeueUnlocked;
+      const prompts: SpoolRecord[] = [], ordinary: SpoolRecord[] = [];
+      // Keep retrying turn-wide prompts behind other work, even when
+      // a one-record drain moves between the two queue files.
+      for (const rec of leftover) {
+        const prompt = promptSlot(rec.eventId, rec.body);
+        (prompt ? prompts : ordinary).push(rec);
+      }
+      requeue(paths, ordinary);
+      requeue(promptPaths(paths), prompts);
       for (const file of read.keys()) {
         try {
           unlinkSync(file);
@@ -1012,7 +1053,7 @@ export function spoolSummary(url: string, options: { policy?: SpoolPolicy; dir?:
   } catch (err) {
     noteError(err);
   }
-  const files = [paths.file, ...listClaims(paths).map((claim) => claim.file)];
+  const files = queues(paths).flatMap(queue => [queue.file, ...listClaims(queue).map(claim => claim.file)]);
   for (const file of files) {
     let text: string;
     try {
@@ -1029,7 +1070,7 @@ export function spoolSummary(url: string, options: { policy?: SpoolPolicy; dir?:
   }
   let retained = 0;
   let retainedBytes = 0;
-  for (const seg of listSent(paths)) {
+  for (const seg of queues(paths).flatMap(listSent)) {
     try {
       const text = readFileSync(seg.file, "utf-8");
       retainedBytes += Buffer.byteLength(text);
@@ -1039,6 +1080,7 @@ export function spoolSummary(url: string, options: { policy?: SpoolPolicy; dir?:
   return {
     enabled: policy.enabled,
     path: paths.file,
+    promptPath: promptPaths(paths).file,
     records,
     bytes,
     oldestAt,

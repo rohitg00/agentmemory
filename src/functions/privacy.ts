@@ -83,16 +83,19 @@ export function scrubImportText(text: string): string {
 // (s), or a literal placeholder (?). An optional delimiter indicates
 // where a partially masked legacy value ends. No field names or values.
 export function scrubHookPrompt(text: string): { prompt: string; maskKinds?: string } {
+  // Hints may guide legacy comparisons, but must never affect the text
+  // used for identity or expose a suffix hidden by a later redaction pass.
+  const prompt = scrubImportText(text);
+  if (!prompt.includes("[REDACTED_SECRET]")) return { prompt };
   const tagged = redactSecrets(redactPrivateBlocks(normalizeImportText(text)), true, true);
-  if (!tagged.includes("[REDACTED_SECRET")) return { prompt: tagged };
+  if (tagged.replace(/\0[qbs][12~]?/g, "") !== prompt) return { prompt };
   let maskKinds = "";
-  for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs]["'~]?))?\]/g)) {
+  for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs][12~]?))?\]/g)) {
     // Even the shortest field takes more than four bytes in a 16 KiB preview.
     if (maskKinds.length >= 4095) break;
-    maskKinds += marker[1] ?? "?";
+    maskKinds += marker[1]?.replace("1", '"').replace("2", "'") ?? "?";
   }
-  // Normalization removed user-supplied NULs before redaction.
-  return maskKinds ? { prompt: tagged.replace(/\0[qbs]["'~]?/g, ""), maskKinds } : { prompt: tagged };
+  return maskKinds ? { prompt, maskKinds } : { prompt };
 }
 
 export function stripSecrets(input: string): string {
@@ -122,7 +125,10 @@ function maskHint(field: string, qualified: boolean): string {
   const marker = "[REDACTED_SECRET]";
   const at = previous.indexOf(marker);
   if (at < 0 || at + marker.length === previous.length) return kind;
-  return kind + (/[:=][ \t]*(["'])/.exec(field)?.[1] ?? "~");
+  // Use neutral tags until all passes finish. A literal quote in a hint
+  // would prematurely terminate a surrounding credential on the next pass.
+  const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+  return kind + (quote === '"' ? "1" : quote === "'" ? "2" : "~");
 }
 
 function redactPass(input: string, importing: boolean, classify: boolean): string {

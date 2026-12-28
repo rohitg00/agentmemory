@@ -13,7 +13,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
+import { turnSlotDeleted, captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -354,7 +354,7 @@ export function registerObserveFunction(
           const prior = captureKey(payload.project, payload.sessionId,
             legacyTurnPromptId(payload.project, payload.sessionId, payload.codexTurn.turnId));
           if (prior !== raw.captureKey &&
-              (await kv.get<CompletedEvent>(captureEventScope(prior), prior))?.state === "deleted") {
+              turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(prior), prior))) {
             return { deduplicated: true, sessionId: payload.sessionId };
           }
         }
@@ -436,6 +436,7 @@ export function registerObserveFunction(
         if (payload.codexTurn) {
           const turn = payload.codexTurn;
           synthetic.codexTurn = turn;
+          if (turn.role === "user" && raw.captureKey) synthetic.captureProject = payload.project;
           // Old inbox records have a turn-wide address. Save the canonical
           // content address before the source is clipped or the ledger expires.
           if (turn.role === "user" && submittedPrompt &&

@@ -6,6 +6,8 @@ import { appendSpool, drainSpool, parseSentMark, sendOutcome, spoolSummary } fro
 import { registerCaptureFunctions, type InboxRecord } from "../src/functions/capture.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { codexEvent } from "../src/capture/event-id.js";
+import { runCaptureCommand } from "../src/cli/capture.js";
 import { KV } from "../src/state/schema.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
@@ -33,6 +35,68 @@ function setup(dir?: string) {
     sdk.trigger("api::observe", { body, headers: {}, query_params: {} }) as Promise<{ status_code: number; body: unknown }>;
   return { sdk, kv, controller, post };
 }
+
+it("keeps the Codex prompt route behind the observe authentication middleware", () => {
+  const { sdk } = setup();
+  expect(sdk.registerTrigger).toHaveBeenCalledWith({
+    type: "http", function_id: "api::observe",
+    config: { api_path: "/agentmemory/codex/observe", http_method: "POST", middleware_function_ids: ["middleware::api-auth"] },
+  });
+});
+
+it("keeps a mismatched content address out of both the HTTP and local worker queues", async () => {
+  const { kv, post, sdk } = setup();
+  const data = { turn_id: "a", prompt: "original" };
+  const eventId = codexEvent("p", "s", "prompt_submit", data)!.eventId;
+  const payload = { project: "p", sessionId: "s", timestamp: new Date().toISOString(), cwd: "/p",
+    hookType: "prompt_submit", data: { ...data, prompt: "other" } };
+  const result = await post({ ...payload, eventId });
+  expect(result).toMatchObject({ status_code: 503, body: { status: "rejected", code: "prompt_identity" } });
+  expect(sendOutcome(result.status_code, result.body)).toBe("retry-record");
+  expect(await sdk.trigger("mem::capture", { payload, eventId, spooledAt: payload.timestamp }))
+    .toMatchObject({ status: "rejected", retryable: true, code: "prompt_identity" });
+  for (const scope of [KV.captureInbox, KV.captureCodexInbox, KV.observations("s")]) expect(await kv.listKeys(scope)).toEqual([]);
+});
+
+it("drains healthy work around a legacy refusal without handing a separate prompt to a downgraded daemon", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "remote-prompts-"));
+  const data = { turn_id: "a", prompt: "first" };
+  const base = { project: "p", sessionId: "s", cwd: "/p", timestamp: new Date().toISOString(), hookType: "prompt_submit" };
+  const original = codexEvent("p", "s", "prompt_submit", data)!.legacyEventId!;
+  const next = { ...data, prompt: "another" };
+  const followup = codexEvent("p", "s", "prompt_submit", next)!.eventId;
+  const sent: string[] = [];
+  let ready = false;
+  vi.stubGlobal("fetch", async (target: string, req: RequestInit) => {
+    if (req.method !== "POST") return Response.json({});
+    const { eventId } = JSON.parse(String(req.body));
+    sent.push(target.replace(url, "") + "/" + eventId);
+    if (eventId === original && !ready) {
+      return Response.json({ status: "rejected", retryable: true, code: "ambiguous_prompt" }, { status: 503 });
+    }
+    if (target.endsWith("/codex/observe") && !ready) return new Response(null, { status: 404 });
+    return Response.json({ status: "accepted", eventId }, { status: 201 });
+  });
+  const drain = async () => {
+    const output: string[] = [];
+    expect(await runCaptureCommand({ base: url, args: ["--drain", "--json"], dirs: [dir], log: line => output.push(line) })).toBe(0);
+    return JSON.parse(output.join(""));
+  };
+  try {
+    for (const item of [{ ...base, eventId: original, data }, { ...base, eventId: followup, data: next },
+      { ...base, eventId: "healthy-event", hookType: "post_tool_use", data: { tool_name: "Read" } }]) {
+      expect(appendSpool(url, item.eventId, item, "offline", { dir }).spooled).toBe(true);
+    }
+    const result = await drain();
+    expect(sent).toEqual(["/agentmemory/observe/" + original, "/agentmemory/observe/healthy-event", "/agentmemory/codex/observe/" + followup]);
+    expect(result).toMatchObject({ drain: { delivered: 1, remaining: 2 }, spool: { records: 2, promptPath: expect.stringMatching(/\.prompts\.jsonl$/) } });
+    ready = true;
+    expect(await drain()).toMatchObject({ drain: { delivered: 2, remaining: 0 }, spool: { records: 0 } });
+  } finally {
+    vi.unstubAllGlobals();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it.each(["same", "different"])("retries a blocked turn after project changes only for the same agent (%s agent)", async owner => {
   vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "shared");
@@ -122,7 +186,8 @@ it.each(["hook", "daemon"])("does not restore a forgotten turn on first delivery
       timestamp: new Date().toISOString(), data: { turn_id: "t", prompt: "queued turn" },
     };
     const future = new Date(now + 3 * 3600_000).toISOString();
-    expect(appendSpool(url, "evc_spooled", { ...body, spooledAt: future }, "large-turn", { dir }).spooled).toBe(true);
+    const eventId = codexEvent("p", "s", "prompt_submit", body.data)!.eventId;
+    expect(appendSpool(url, eventId, { ...body, spooledAt: future }, "large-turn", { dir }).spooled).toBe(true);
     await sdk.trigger("mem::forget", { sessionId: "s" });
     vi.useRealTimers();
     await controller.prune();

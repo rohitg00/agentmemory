@@ -97,7 +97,8 @@ function maskHint(field, qualified) {
 	const previous = stripSecrets(field);
 	const at = previous.indexOf("[REDACTED_SECRET]");
 	if (at < 0 || at + 17 === previous.length) return kind;
-	return kind + (/[:=][ \t]*(["'])/.exec(field)?.[1] ?? "~");
+	const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+	return kind + (quote === "\"" ? "1" : quote === "'" ? "2" : "~");
 }
 function redactPass(input, importing, classify) {
 	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
@@ -156,7 +157,8 @@ function hookSessionId(host, codexTurns) {
 		host.conversation_id
 	];
 	if (codexTurns) ids.push(host.thread_id, host.threadId);
-	return ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+	const id = ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+	return codexTurns ? id.trim() : id;
 }
 function legacyTurnPromptId(project, sessionId, turnId) {
 	return "evc_" + digest([JSON.stringify([
