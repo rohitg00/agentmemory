@@ -48,6 +48,40 @@ const seed = (store: Map<string, Map<string, unknown>>, scope: string, entries: 
 const id = (time36: string, suffix: string) => `mem_x_kwghexc${time36}_${suffix}`;
 
 describe("StateKV paged reads", () => {
+  it.each(["state::list_keys timed out", "payload too large", "access denied", "Function state::get not found"])(
+    "does not fetch unbounded values when a key count fails: %s", async (message) => {
+      const failure = new Error(message);
+      const trigger = vi.fn(async ({ function_id }: Call) => {
+        if (function_id === "state::list_keys") throw failure;
+        return [{ id: "a" }];
+      });
+      const kv = new StateKV({ trigger } as never);
+      for (const scope of [KV.actions, KV.memories, KV.semantic, KV.procedural, KV.insights, "mem:new-scope"]) {
+        await expect(kv.count(scope)).rejects.toBe(failure);
+      }
+      expect(trigger.mock.calls.every(([call]) => call.function_id === "state::list_keys")).toBe(true);
+    },
+  );
+
+  it("does not fetch values after a malformed key response", async () => {
+    const trigger = vi.fn(async (_call: Call) => ({ keys: ["key", 0] }));
+    await expect(new StateKV({ trigger } as never).count(KV.memories)).rejects.toThrow("unexpected shape");
+    expect(trigger).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "Function state::list_keys not found",
+    "function_not_found: Function state::list_keys not found in namespace agentmemory-3111.",
+  ])("supports engines without key listing: %s", async (message) => {
+    const trigger = vi.fn(async ({ function_id }: Call) => {
+      if (function_id === "state::list_keys") throw new Error(message);
+      return [null, { id: "a" }];
+    });
+    const kv = new StateKV({ trigger } as never);
+    await expect(kv.count(KV.memories)).resolves.toBe(2);
+    expect(trigger.mock.calls.map(([call]) => call.function_id)).toEqual(["state::list_keys", "state::list"]);
+  });
+
   it("listKeys accepts both {keys} and bare-array responses", async () => {
     const store = new Map();
     seed(store, KV.insights, { a: { id: "a" }, b: { id: "b" } });
@@ -57,6 +91,15 @@ describe("StateKV paged reads", () => {
     const raw = bare.trigger;
     bare.trigger = async (req: Call) => req.function_id === "state::list_keys" ? [...store.get(KV.insights)!.keys()] : raw(req);
     expect(await new StateKV(bare as never).listKeys(KV.insights)).toEqual(["a", "b"]);
+  });
+
+  it("rejects a malformed inventory instead of caching an empty or incomplete scope", async () => {
+    for (const result of [undefined, null, {}, { keys: "abc" }, { keys: ["a", 0] }, ["a", null]]) {
+      const kv = new StateKV({ trigger: async () => result } as never);
+      await expect(kv.iterate("jobs").next()).rejects.toThrow("state::list_keys");
+    }
+    const empty = new StateKV({ trigger: async () => ({ keys: [] }) } as never);
+    expect((await empty.iterate("jobs").next()).done).toBe(true);
   });
 
   it("getMany preserves input key order and reports null holes", async () => {
@@ -145,18 +188,17 @@ describe("StateKV paged reads", () => {
 });
 
 describe("collectAll redis ordering", () => {
-  it("orders the whole result like list() even across page boundaries", async () => {
+  it("restores insertion order across reversed Redis pages", async () => {
     const store = new Map();
     const entries: Record<string, unknown> = {};
-    for (let i = 0; i < 250; i++) {
+    for (let i = 249; i >= 0; i--) {
       const key = `k${i}`;
       entries[key] = { id: key, createdAt: new Date(1700000000000 + i * 1000).toISOString() };
     }
     seed(store, KV.insights, entries);
     const kv = new StateKV(fakeSdk(store) as never, { backend: "redis" });
-    const listed = await kv.list<{ id: string }>(KV.insights);
     const { collectAll } = await import("../src/state/kv.js");
     const collected = await collectAll<{ id: string }>(kv, KV.insights);
-    expect(collected.map((r) => r.id)).toEqual(listed.map((r) => r.id));
+    expect(collected.map((r) => r.id)).toEqual(Object.keys(entries).reverse());
   });
 });

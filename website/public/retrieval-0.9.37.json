@@ -1,0 +1,135 @@
+{
+  "title": "AgentMemory retrieval on HotpotQA and LoCoMo",
+  "date": "2026-12-15",
+  "version": "0.9.37",
+  "candidate": "6b6f8a007f1cbc30c2b599c0214c3fe286fb2b01",
+  "baseline": "d82d75da76a93c84a9be7044c8b8a4b18aa5168a",
+  "tag": "v0.9.36",
+  "peerDate": "2026-12-12",
+  "peerRevision": "b1bf403b4a255fe4e617e3639e28fa17106edd61",
+  "peerFile": "comparison-runs.json",
+  "metric": "A hit requires every annotated source text in full after whitespace normalization. Identical text can match more than one source.",
+  "limits": {
+    "five": "First five results",
+    "short": "First 400 tokens",
+    "long": "First 1,200 tokens"
+  },
+  "tokenizer": "Qwen3-0.6B at c1899de289a04d12100db370d81485cdf75e47ca, newline separators, no special tokens",
+  "scope": "Local retrieval in original order. AgentMemory versions rerun on samples used in development. Other rows use archived local configurations. No answers generated. The same questions are scored at three cutoffs.",
+  "datasets": [
+    {
+      "name": "HotpotQA",
+      "n": 200,
+      "sample": "First 200 distractor validation questions. Each search covers only the supplied articles for that question, split into passages of up to 900 UTF-16 units.",
+      "sha256": "ca689cf286f864e9751e32a527474573e2f96c1d77e9470f821c340e7b9c272c",
+      "rows": [
+        {
+          "tool": "AgentMemory",
+          "archived": false,
+          "five": 188,
+          "short": 175,
+          "long": 193
+        },
+        {
+          "tool": "Mem0",
+          "archived": true,
+          "five": 170,
+          "short": 145,
+          "long": 192
+        },
+        {
+          "tool": "Supermemory Local",
+          "archived": true,
+          "five": 152,
+          "short": 133,
+          "long": 182
+        },
+        {
+          "tool": "LangGraph",
+          "archived": true,
+          "five": 158,
+          "short": 138,
+          "long": 188
+        },
+        {
+          "tool": "Hindsight",
+          "archived": true,
+          "five": 122,
+          "short": 79,
+          "long": 183
+        },
+        {
+          "tool": "SQLite FTS5",
+          "archived": true,
+          "five": 147,
+          "short": 111,
+          "long": 183
+        },
+        {
+          "tool": "AgentMemory 0.9.36",
+          "archived": false,
+          "five": 143,
+          "short": 118,
+          "long": 180
+        }
+      ]
+    },
+    {
+      "name": "LoCoMo",
+      "n": 1531,
+      "sample": "10 conversations, 5,882 turns. Of 1,540 non-adversarial questions, four had no evidence and five had unresolved turn IDs.",
+      "sha256": "9f710ea4345813015ed84db1fba326e0984a05f95fd7b2b9d1576dae9d99af67",
+      "rows": [
+        {
+          "tool": "AgentMemory",
+          "archived": false,
+          "five": 859,
+          "short": 978,
+          "long": 1133
+        },
+        {
+          "tool": "Mem0",
+          "archived": true,
+          "five": 822,
+          "short": 914,
+          "long": 1081
+        },
+        {
+          "tool": "Supermemory Local",
+          "archived": true,
+          "five": 680,
+          "short": 850,
+          "long": 1035
+        },
+        {
+          "tool": "LangGraph",
+          "archived": true,
+          "five": 671,
+          "short": 833,
+          "long": 1055
+        },
+        {
+          "tool": "Hindsight",
+          "archived": true,
+          "five": 350,
+          "short": 555,
+          "long": 952
+        },
+        {
+          "tool": "SQLite FTS5",
+          "archived": true,
+          "five": 655,
+          "short": 768,
+          "long": 939
+        },
+        {
+          "tool": "AgentMemory 0.9.36",
+          "archived": false,
+          "five": 758,
+          "short": 881,
+          "long": 1066
+        }
+      ]
+    }
+  ]
+}

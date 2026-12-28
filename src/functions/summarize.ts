@@ -13,19 +13,20 @@ import {
   buildSummaryPrompt,
   REDUCE_SYSTEM,
   buildReducePrompt,
+  readSummaryFields,
 } from "../prompts/summary.js";
-import { getXmlTag, getXmlChildren } from "../prompts/xml.js";
 import { SummaryOutputSchema } from "../eval/schemas.js";
 import { validateOutput } from "../eval/validator.js";
 import { scoreSummary } from "../eval/quality.js";
 import { isNoopProvider } from "../providers/noop.js";
+import { withLlmDeadline } from "../providers/_fetch.js";
 import type { MetricsStore } from "../eval/metrics-store.js";
 import { safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
 import { scrubRecord } from "./privacy.js";
 import { registerSummaryRecoveryFunction } from "./summary-recovery.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import { getSummaryTimeoutMs, summaryFingerprint, summaryObservations } from "./summary-state.js";
+import { getSummaryTimeoutMs, summaryFingerprint, summaryObservations, summaryRunFingerprint, type SummaryTarget } from "./summary-state.js";
 
 // Per-chunk observation budget when a session is too large to fit in one
 // LLM call. Default ≈ 50k input tokens per chunk at ~110 tok/obs — fits
@@ -37,6 +38,8 @@ const CHUNK_CONCURRENCY_DEFAULT = 6;
 // Bail on the merged summary if more than this fraction of chunks fail
 // to parse — a half-blind narrative is worse than a clean error.
 const MAX_SKIP_RATIO = 0.5;
+
+type SummarizeRequest = SummaryTarget & { force?: boolean };
 
 function getChunkSize(): number {
   const raw = process.env.SUMMARIZE_CHUNK_SIZE;
@@ -52,14 +55,7 @@ function getChunkConcurrency(): number {
   return Number.isFinite(n) && n > 0 ? n : CHUNK_CONCURRENCY_DEFAULT;
 }
 
-// One chunk call with retry-once. Returns null when both attempts fail —
-// whether by parse failure, provider 4xx (content rejected by upstream
-// filters), or transient network/5xx errors that didn't recover on retry.
-// All failure modes are equivalent at this layer: the chunk is unusable,
-// skip it and let the caller decide via the skip-ratio bailout whether
-// the overall summary is still trustworthy. Errors that affect every
-// chunk (auth, model down) will trip the bailout naturally.
-async function summarizeChunkWithRetry(
+async function summarizeChunk(
   provider: MemoryProvider,
   chunk: CompressedObservation[],
   sessionId: string,
@@ -67,36 +63,21 @@ async function summarizeChunkWithRetry(
   idx: number,
   total: number,
 ): Promise<SessionSummary | null> {
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    try {
-      const xml = await provider.summarize(
-        SUMMARY_SYSTEM,
-        buildSummaryPrompt(chunk),
-      );
-      const parsed = parseSummaryXml(xml, sessionId, project, chunk.length);
-      if (parsed) return parsed;
-      logger.warn("Summarize chunk parse failed", {
-        sessionId,
-        chunk: `${idx + 1}/${total}`,
-        attempt,
-      });
-    } catch (err) {
-      logger.warn("Summarize chunk LLM call failed", {
-        sessionId,
-        chunk: `${idx + 1}/${total}`,
-        attempt,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+  try {
+    const xml = await provider.summarize(SUMMARY_SYSTEM, buildSummaryPrompt(chunk));
+    const parsed = parseSummaryXml(xml, sessionId, project, chunk.length);
+    if (!parsed) logger.warn("Summarize chunk parse failed", { sessionId, chunk: `${idx + 1}/${total}` });
+    return parsed;
+  } catch (err) {
+    logger.warn("Summarize chunk LLM call failed", {
+      sessionId,
+      chunk: `${idx + 1}/${total}`,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
   }
-  return null;
 }
 
-// Returns the final summary XML string. For sessions ≤ chunk size, this is
-// a single LLM call (legacy behavior). For larger sessions, observations
-// are split into chunks processed in parallel batches, each chunk retried
-// once on parse failure, persistently-bad chunks skipped, and remaining
-// partials merged via a reduce call.
 async function produceSummaryXml(
   provider: MemoryProvider,
   compressed: CompressedObservation[],
@@ -139,7 +120,7 @@ async function produceSummaryXml(
     await Promise.all(
       batch.map(async (chunk, j) => {
         const idx = batchStart + j;
-        partialByIdx[idx] = await summarizeChunkWithRetry(
+        partialByIdx[idx] = await summarizeChunk(
           provider,
           chunk,
           sessionId,
@@ -156,7 +137,7 @@ async function produceSummaryXml(
 
   if (skipped > Math.floor(chunks.length * MAX_SKIP_RATIO)) {
     throw new Error(
-      `too_many_chunks_skipped: ${skipped}/${chunks.length} chunks failed to parse after retry`,
+      `too_many_chunks_skipped: ${skipped}/${chunks.length} chunks failed`,
     );
   }
   if (skipped > 0) {
@@ -186,40 +167,20 @@ async function produceSummaryXml(
   return { response, mode: "chunked", chunks: chunks.length, skipped };
 }
 
-function stripXmlWrappers(raw: string): string {
-  if (!raw) return "";
-  let cleaned = raw.trim();
-  // ```xml ... ``` or ``` ... ``` fences (anywhere in the payload).
-  cleaned = cleaned.replace(/```\s*xml\s*\n?/gi, "");
-  cleaned = cleaned.replace(/```/g, "");
-  cleaned = cleaned.trim();
-  // If preamble / postamble surrounds the XML root, peel it off.
-  const rootMatch = cleaned.match(
-    /(<[a-zA-Z_][a-zA-Z0-9_-]*>[\s\S]*<\/[a-zA-Z_][a-zA-Z0-9_-]*>)/,
-  );
-  if (rootMatch && rootMatch[1]) return rootMatch[1].trim();
-  return cleaned;
-}
-
 function parseSummaryXml(
   xml: string,
   sessionId: string,
   project: string,
   obsCount: number,
 ): SessionSummary | null {
-  const cleaned = stripXmlWrappers(xml);
-  const title = getXmlTag(cleaned, "title");
-  if (!title) return null;
+  const fields = readSummaryFields(xml);
+  if (!fields.title) return null;
 
   return {
     sessionId,
     project,
     createdAt: new Date().toISOString(),
-    title,
-    narrative: getXmlTag(cleaned, "narrative"),
-    keyDecisions: getXmlChildren(cleaned, "decisions", "decision"),
-    filesModified: getXmlChildren(cleaned, "files", "file"),
-    concepts: getXmlChildren(cleaned, "concepts", "concept"),
+    ...fields,
     observationCount: obsCount,
   };
 }
@@ -261,25 +222,34 @@ export function registerSummarizeFunction(
 ): void {
   registerSummaryRecoveryFunction(sdk, kv, () => !isNoopProvider(provider));
   const lockPrefix = `summary:${randomUUID()}`;
-  const summarize = async (data: { sessionId: string; force?: boolean } | undefined) => {
+  const summarize = async (data: SummarizeRequest | undefined) => {
       const startMs = Date.now();
       if (!data || typeof data.sessionId !== "string" || !data.sessionId.trim()) {
         return { success: false, error: "sessionId is required" };
       }
       const sessionId = data.sessionId.trim();
 
-      const session = await kv.get<Session>(KV.sessions, sessionId);
-      if (!session) {
+      const readSnapshot = async () => {
+        const session = await kv.get<Session>(KV.sessions, sessionId);
+        if (!session) return null;
+        if (data.expectedRun !== undefined && summaryRunFingerprint(session) !== data.expectedRun) return "stale_run" as const;
+        const compressed = summaryObservations(await kv.list<CompressedObservation>(KV.observations(sessionId)));
+        const storedSummary = compressed.length ? await kv.get<SessionSummary>(KV.summaries, sessionId) : null;
+        return { session, compressed, storedSummary };
+      };
+      // Session start uses this lock. Release it before calling the provider.
+      const snapshot = data.expectedRun === undefined
+        ? await readSnapshot()
+        : await withKeyedLock(`obs:${sessionId}`, readSnapshot);
+      if (!snapshot) {
         logger.warn("Session not found for summarize", {
           sessionId,
         });
         return { success: false, error: "session_not_found" };
       }
 
-      const observations = await kv.list<CompressedObservation>(
-        KV.observations(sessionId),
-      );
-      const compressed = summaryObservations(observations);
+      if (snapshot === "stale_run") return { success: false, error: snapshot };
+      const { session, compressed, storedSummary } = snapshot;
 
       if (compressed.length === 0) {
         logger.info("No observations to summarize", {
@@ -288,7 +258,6 @@ export function registerSummarizeFunction(
         return { success: false, error: "no_observations" };
       }
 
-      const storedSummary = await kv.get<SessionSummary>(KV.summaries, sessionId);
       const summaryRevision = JSON.stringify(storedSummary);
       const existing = data.force === true ? null : storedSummary;
       const fingerprint = summaryFingerprint(session, compressed);
@@ -315,64 +284,52 @@ export function registerSummarizeFunction(
         };
       }
 
-      const timeoutMs = getSummaryTimeoutMs();
+      const deadline = startMs + getSummaryTimeoutMs();
+      const call = async (system: string, prompt: string) => {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error("summary_timeout");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            withLlmDeadline(deadline, () => provider.summarize(system, prompt)),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error("summary_timeout")), remaining);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
       const boundedProvider: MemoryProvider = {
         name: provider.name,
         compress: (system, prompt) => provider.compress(system, prompt),
         summarize: async (system, prompt) => {
-          const remaining = timeoutMs - (Date.now() - startMs);
-          if (remaining <= 0) throw new Error("summary_timeout");
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          try {
-            return await Promise.race([provider.summarize(system, prompt), new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error("summary_timeout")), remaining);
-            })]);
-          } finally { clearTimeout(timer); }
+          // Transport retries belong to the provider. Retry only the malformed
+          // stage so a broken merge never replays all the successful chunks.
+          const xml = await call(system, prompt);
+          if (xml && readSummaryFields(xml).title) return xml;
+          const delay = 500 + Math.floor(Math.random() * 250);
+          if (deadline - Date.now() <= delay) return xml;
+          logger.warn("Retrying malformed summary XML", { sessionId, provider: provider.name, delay });
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          return call(system, prompt);
         },
       };
       try {
-        let summary: SessionSummary | null = null;
-        let response = "";
-        let mode = "single";
-        let chunks = 1;
-        let incomplete = false;
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          const produced = await produceSummaryXml(
-            boundedProvider,
-            input,
-            sessionId,
-            session.project,
-          );
-          response = produced.response;
-          mode = incremental ? "incremental" : produced.mode;
-          chunks = produced.chunks;
-          incomplete = (produced.skipped ?? 0) > 0;
-          if (!response || !response.trim()) {
-            logger.warn("Empty provider response on summarize", {
-              sessionId,
-              provider: provider.name,
-              mode,
-              chunks,
-              observationCount: input.length,
-              attempt,
-            });
-            continue;
-          }
-          summary = parseSummaryXml(
-            response,
-            sessionId,
-            session.project,
-            input.length,
-          );
-          if (summary && incremental) {
-            response = await reduceWithExisting(boundedProvider, incremental, summary, compressed.length);
-            summary = parseSummaryXml(response, sessionId, session.project, compressed.length);
-          }
-          if (summary) break;
-          logger.warn("Failed to parse summary XML", { sessionId, attempt });
+        const produced = await produceSummaryXml(boundedProvider, input, sessionId, session.project);
+        const incomplete = (produced.skipped ?? 0) > 0;
+        let response = produced.response;
+        let summary = parseSummaryXml(response, sessionId, session.project, input.length);
+        if (summary && incremental) {
+          response = await reduceWithExisting(boundedProvider, incremental, summary, compressed.length);
+          summary = parseSummaryXml(response, sessionId, session.project, compressed.length);
         }
 
         if (!response || !response.trim()) {
+          logger.warn("Empty provider response on summarize", {
+            sessionId, provider: provider.name, mode: incremental ? "incremental" : produced.mode,
+            chunks: produced.chunks, observationCount: input.length,
+          });
           const latencyMs = Date.now() - startMs;
           if (metricsStore) {
             await metricsStore.record("mem::summarize", latencyMs, false);
@@ -421,6 +378,7 @@ export function registerSummarizeFunction(
         const published = await withKeyedLock(`obs:${sessionId}`, async () => {
           const currentSession = await kv.get<Session>(KV.sessions, sessionId);
           if (!currentSession || currentSession.id !== sessionId) return false;
+          if (data.expectedRun !== undefined && summaryRunFingerprint(currentSession) !== data.expectedRun) return false;
           const currentObservations = summaryObservations(await kv.list<CompressedObservation>(KV.observations(sessionId)));
           if (summaryFingerprint(currentSession, currentObservations) !== fingerprint ||
               JSON.stringify(await kv.get(KV.summaries, sessionId)) !== summaryRevision) return false;
@@ -466,7 +424,7 @@ export function registerSummarizeFunction(
         return { success: false, error: msg };
       }
     };
-  sdk.registerFunction("mem::summarize", (data: { sessionId: string; force?: boolean } | undefined) =>
+  sdk.registerFunction("mem::summarize", (data: SummarizeRequest | undefined) =>
     typeof data?.sessionId === "string" && data.sessionId.trim()
       ? withKeyedLock(`${lockPrefix}:${data.sessionId.trim()}`, () => summarize(data))
       : summarize(data),

@@ -248,6 +248,42 @@ describe("pending vector log", () => {
     expect(vector.has("obs_wide")).toBe(false);
   });
 
+  it.each([false, true])("keeps live changes made during a stale checkpoint reset (live clear: %s)", async (clear) => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("stale", "s", new Float32Array(2));
+    await first.persistence.save();
+    first.vector.clear();
+    for (const id of ["replace", "forget", "untouched"]) first.vector.add(id, "s", v(1));
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const persistence = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true, now: () => 1000 });
+    const loaded = await persistence.load();
+    await persistence.prepareBackfill(loaded);
+    expect(loaded.vector!.validateDimensions(3).mismatches).toHaveLength(1);
+    const reset = persistence.prepareBackfill(loaded, true);
+    vector.add("new", "s", v(2));
+    if (clear) vector.clear();
+    vector.add("replace", "s", v(3));
+    persistence.removeWhileDisabled("forget");
+    await persistence.save();
+    expect(pendingRows(kv).get("forget")).toMatchObject({ t: 1 });
+    await reset;
+    for (const [id] of loaded.vector!.entries()) vector.markRemoved(id);
+    await persistence.replayPendingLog(3);
+    expect(vector.get("replace")?.embedding).toEqual(v(3));
+    await persistence.save();
+    persistence.stop();
+    expect(pendingRows(kv).size).toBe(0);
+    const restarted = await boot(kv);
+    expect(restarted.vector.get("replace")?.embedding).toEqual(v(3));
+    expect(restarted.vector.has("forget")).toBe(false);
+    expect(restarted.vector.has("untouched")).toBe(!clear);
+    expect(restarted.vector.has("new")).toBe(!clear);
+  });
+
   it("clears only the entries a snapshot covered", async () => {
     const kv = mockKV();
     let release: () => void = () => undefined;

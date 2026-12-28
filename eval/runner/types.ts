@@ -1,7 +1,14 @@
+export interface Turn {
+  role: string;
+  content: string;
+}
+
 export interface Session {
   id: string;
   timestamp?: string;
+  additionalTimestamps?: string[];
   content: string;
+  turns?: Turn[];
 }
 
 export interface Question {

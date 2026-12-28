@@ -97,6 +97,7 @@ describe("evaluation integrity", () => {
     expect(loaded.haystack).toHaveLength(2);
     expect(loaded.haystack[1].timestamp).toBe("2025-01-02");
     expect(loaded.haystack[1].content).toContain("[Additional source session date: 2025-01-03]");
+    expect(loaded.haystack[1].additionalTimestamps).toEqual(["2025-01-03"]);
     expect(loaded.goldSessionIds).toHaveLength(2);
   });
 

@@ -2,115 +2,157 @@
   position: sticky;
   top: 0;
   z-index: 50;
-  background: var(--bg);
-  backdrop-filter: saturate(1.4) blur(12px);
-  -webkit-backdrop-filter: saturate(1.4) blur(12px);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  backdrop-filter: saturate(1.4) blur(14px);
+  -webkit-backdrop-filter: saturate(1.4) blur(14px);
   border-bottom: 1px solid var(--line);
 }
 
-.inner {
-  height: 60px;
+.skip {
+  position: absolute;
+  left: 10px;
+  top: 8px;
+  z-index: 2;
+  transform: translateY(-160%);
+  background: var(--ink);
+  color: var(--bg);
+  padding: 8px 16px;
+  border-radius: 6px;
+}
+.skip:focus { transform: none; }
+.end { position: absolute; bottom: 0; outline: none; }
+.inner, .brand, .links, .actions, .star {
   display: flex;
   align-items: center;
-  gap: var(--s-6);
 }
 
+.inner { height: calc(var(--header-height) - 1px); justify-content: space-between; gap: 18px; }
 .brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
+  gap: 9px;
   color: var(--ink);
-  font-weight: 600;
-  font-size: var(--t-16);
-  letter-spacing: -0.01em;
+  font-weight: 620;
+  font-size: 1.125rem;
+  letter-spacing: -.035em;
 }
-
+.toggle, .links small { display: none; }
 .links {
-  display: flex;
-  gap: var(--s-5);
+  gap: clamp(16px, 1.55vw, 34px);
   font-size: var(--t-14);
-  color: var(--muted);
+  color: var(--ink-2);
 }
 
 .links a {
-  transition: color var(--dur-1) ease;
-}
-
-.links a:hover {
-  color: var(--ink);
-}
-
-.actions {
-  margin-left: auto;
   display: flex;
   align-items: center;
-  gap: var(--s-2);
+  position: relative;
+  min-height: 44px;
+  white-space: nowrap;
+  font-weight: 485;
+  transition: color var(--dur-1) ease;
 }
-
-.star {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+.links a span { margin-left: 3px; color: var(--muted); font-size: .8125rem; }
+.links a[aria-current] { color: var(--ink); }
+@media (min-width: 1021px) {
+  .links a::after {
+    content: "";
+    position: absolute;
+    bottom: 3px;
+    height: 2px;
+    background: var(--accent);
+    width: 100%;
+    transform: scaleX(0);
+    transition: transform 190ms var(--ease-out);
+  }
+  .links a[aria-current]::after { transform: scaleX(1); }
+}
+.actions { gap: 6px; }
+.star, .icon, .toggle {
   color: var(--ink);
-  font-size: var(--t-14);
-  transition: border-color var(--dur-1) ease;
+  border-radius: 8px;
+  height: 38px;
+  transition: background-color var(--dur-1) ease, transform var(--dur-1) var(--ease-out);
 }
 
-.star:hover {
-  border-color: var(--line-2);
+.star { gap: 6px; padding: 0 6px; font-size: .8125rem; font-weight: 550; }
+.star svg { width: 16px; height: 16px; }
+.icon { display: grid; place-items: center; width: 38px; }
+.icon svg { width: 18px; height: 18px; }
+.actions .cta { height: 38px; border-radius: 8px; padding: 0 15px; gap: 10px; }
+.cta span { font-size: 1.05em; }
+@media (hover: hover) and (pointer: fine) {
+  .links a:hover { color: var(--accent-ink); }
+  .star:hover, .icon:hover, .toggle:hover { background: var(--sunk); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .icon:active, .toggle:active { transform: scale(.96); }
 }
 
-.icon {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  color: var(--ink);
-  transition: border-color var(--dur-1) ease, transform var(--dur-1) var(--ease-out);
+@media (min-width: 1021px) and (max-width: 1160px) {
+  .links { gap: 14px; font-size: .8125rem; }
+  .inner { gap: 12px; padding-inline: 22px; }
+  .star { padding-inline: 3px; }
+  .actions { gap: 4px; }
+  .actions .cta { padding: 0 11px; }
 }
 
-.icon:hover {
-  border-color: var(--line-2);
-}
-
-.icon:active {
-  transform: scale(0.94);
-}
-
-.cta {
-  height: 36px;
-  padding: 0 14px;
-}
-
-@media (max-width: 860px) {
+@media (max-width: 1020px) {
+  .inner { gap: 6px; }
+  .primary { order: 1; }
+  .actions { margin-left: auto; }
+  .toggle { display: grid; place-items: center; width: 38px; }
+  .toggle[aria-expanded=true] { background: var(--sunk); }
   .links {
     display: none;
+    grid-template-columns: repeat(2,minmax(0,1fr));
+    position: absolute;
+    top: calc(100% + 6px);
+    right: var(--gutter);
+    width: min(410px, 100% - 2 * var(--gutter));
+    max-height: calc(100dvh - 82px);
+    overflow-y: auto;
+    padding: 8px;
+    gap: 4px;
+    border: 1px solid var(--line-2);
+    border-radius: 14px;
+    background: var(--surface);
+    box-shadow: var(--shadow), 0 26px 54px -22px #10090042;
+    font-size: 1rem;
+    color: var(--ink);
   }
+  .toggle[aria-expanded=true] + .links { display: grid; }
+  .links a {
+    display: block;
+    padding: 12px;
+    line-height: 1.4;
+    font-weight: 550;
+    border-radius: 8px;
+    white-space: normal;
+  }
+  .links small {
+    display: block;
+    font-size: .75rem;
+    margin-top: 3px;
+    color: var(--muted);
+    font-weight: 420;
+  }
+  .links a[aria-current] { color: var(--accent-ink); background: var(--accent-soft); }
 }
-
-@media (max-width: 420px) {
-  .inner {
-    gap: var(--s-3);
-  }
-  .brand span {
-    font-size: var(--t-14);
-  }
-  .star {
-    padding: 0 8px;
-  }
-  .cta {
-    padding: 0 12px;
-  }
+@media (prefers-reduced-motion: no-preference) {
+  .toggle[aria-expanded=true] + .links { animation: enter 180ms var(--ease-out); }
+  @keyframes enter { from { opacity: .15; transform: translateY(-5px); } }
 }
-
-@media (max-width: 350px) {
-  .brand span {
-    display: none;
-  }
+@media (max-width: 520px) {
+  .inner, .actions { gap: 2px; }
+  .inner { padding-inline: 14px 8px; }
+  .brand { gap: 7px; font-size: 1rem; }
+  .brand img { width: 24px; height: 24px; }
+  .star { width: 36px; padding: 0; justify-content: center; }
+  .star span { display: none; }
+  .actions .cta { padding: 0 12px; margin-inline: 4px; gap: 6px; }
+  .links a { padding-inline: 9px; }
+}
+@media (max-width: 374px) {
+  .star, .cta span { display: none; }
+  .links { font-size: .9375rem; }
+  .links small { font-size: .6875rem; }
 }

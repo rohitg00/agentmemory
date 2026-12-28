@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerProfileFunction } from "../src/functions/profile.js";
+import { KV } from "../src/state/schema.js";
 import type {
   CompressedObservation,
   Session,
@@ -110,6 +111,31 @@ describe("Profile Function", () => {
     await kv.set("mem:obs:ses_1", "obs_1", obs1);
     await kv.set("mem:obs:ses_1", "obs_2", obs2);
     await kv.set("mem:obs:ses_1", "obs_3", obs3);
+  });
+
+  it("overlaps independent observation reads and bounds the number of sessions", async () => {
+    const session = await kv.get<Session>(KV.sessions, "ses_1");
+    for (let i = 2; i <= 25; i++) {
+      const id = `ses_${i}`;
+      await kv.set(KV.sessions, id, { ...session, id });
+    }
+
+    const list = kv.list;
+    let reads = 0;
+    let pending = 0;
+    let peak = 0;
+    kv.list = async <T>(scope: string) => {
+      if (!scope.startsWith(KV.observations(""))) return list<T>(scope);
+      reads++;
+      peak = Math.max(peak, ++pending);
+      const rows = await list<T>(scope);
+      pending--;
+      return rows;
+    };
+
+    await sdk.trigger("mem::profile", { project: "my-project" });
+    expect(reads).toBe(20);
+    expect(peak).toBeGreaterThan(1);
   });
 
   it("generates profile with topConcepts sorted by frequency", async () => {

@@ -45,6 +45,29 @@ function defaultModelFor(providerType: ProviderConfig["provider"]): string {
   }
 }
 
+// Include request settings read directly by the providers, outside ProviderConfig.
+export function extractionProviderIdentity(config: ProviderConfig, fallbacks: FallbackConfig) {
+  const names = new Set([config.provider, ...fallbacks.providers]);
+  return {
+    config,
+    fallbacks: fallbacks.providers.map(name => [name, defaultModelFor(name)]),
+    // Without an explicit endpoint the Anthropic SDK reads the process environment.
+    anthropic: names.has("anthropic") &&
+      ((config.provider === "anthropic" && config.baseURL) || process.env["ANTHROPIC_BASE_URL"]),
+    openai: names.has("openai") && {
+      baseURL: (config.provider === "openai" && config.baseURL) || getEnvVar("OPENAI_BASE_URL"),
+      apiVersion: getEnvVar("OPENAI_API_VERSION"),
+      reasoningEffort: getEnvVar("OPENAI_REASONING_EFFORT"),
+    },
+    minimax: names.has("minimax") && getEnvVar("MINIMAX_BASE_URL"),
+    openrouter: names.has("openrouter") && {
+      reasoningEffort: getEnvVar("OPENROUTER_REASONING_EFFORT"),
+      includeReasoning: getEnvVar("OPENROUTER_INCLUDE_REASONING"),
+      retryIncomplete: getEnvVar("OPENROUTER_RETRY_INCOMPLETE"),
+    },
+  };
+}
+
 export function createProvider(config: ProviderConfig): ResilientProvider {
   return new ResilientProvider(createBaseProvider(config));
 }

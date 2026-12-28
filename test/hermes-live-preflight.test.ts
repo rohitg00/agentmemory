@@ -5,7 +5,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const roots: string[] = [];
-const PYTHON = execFileSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim();
+// Cold Python startup can take more than five seconds on shared Windows runners.
+const PYTHON_TIMEOUT_MS = 15_000;
+const SINGLE_RUN_MS = PYTHON_TIMEOUT_MS + 5_000;
+const TWO_RUNS_MS = 2 * PYTHON_TIMEOUT_MS + 5_000;
+const PYTHON = execFileSync("python3", ["-I", "-S", "-c", "import sys; print(sys.executable)"], {
+  encoding: "utf8", timeout: PYTHON_TIMEOUT_MS,
+}).trim();
 const token = (payload: unknown) => `synthetic.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.signature`;
 
 afterEach(() => {
@@ -19,7 +25,7 @@ function fixture() {
   const out = join(root, "evidence");
   const pkg = join(root, "missing-package");
   const run = () => spawnSync(PYTHON, [
-    resolve("test/hermes-live-model.py"),
+    "-I", "-S", "-B", resolve("test/hermes-live-model.py"),
     "--package", pkg,
     "--host", join(root, "unused-host"),
     "--python", "python3",
@@ -30,8 +36,8 @@ function fixture() {
     "--out", out,
   ], {
     encoding: "utf8",
-    timeout: 5_000,
-    env: { PATH: process.env.PATH, HOME: root, PYTHONDONTWRITEBYTECODE: "1" },
+    timeout: PYTHON_TIMEOUT_MS,
+    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root },
   });
   return { auth, out, pkg, run };
 }
@@ -69,7 +75,7 @@ describe("Hermes live-model preflight", () => {
       expect(existsSync(out)).toBe(false);
       expect(readFileSync(auth, "utf8")).toBe(contents);
     }
-  }, 15_000);
+  }, TWO_RUNS_MS);
 
   it.each(["missing", "directory"])("does not create output for an unreadable %s auth store", (kind) => {
     const { auth, out, run } = fixture();
@@ -78,7 +84,7 @@ describe("Hermes live-model preflight", () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(1);
     expect(existsSync(out)).toBe(false);
-  }, 10_000);
+  }, SINGLE_RUN_MS);
 
   it("allows corrected credentials to reach the package preflight on the same output path", () => {
     const { auth, out, run } = fixture();
@@ -93,7 +99,7 @@ describe("Hermes live-model preflight", () => {
     expect(result.stderr).not.toContain("Use a fresh output directory");
     expect(existsSync(out)).toBe(false);
     expect(readFileSync(auth, "utf8")).toBe(corrected);
-  }, 15_000);
+  }, TWO_RUNS_MS);
 
   it("preserves existing evidence before checking credentials", () => {
     const { out, run } = fixture();
@@ -103,7 +109,7 @@ describe("Hermes live-model preflight", () => {
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain("Use a fresh output directory");
     expect(readFileSync(join(out, "previous.json"), "utf8")).toBe("previous evidence");
-  }, 10_000);
+  }, SINGLE_RUN_MS);
 
   it.each(["provider", "engine"])("does not create output before the %s input is readable", (missing) => {
     const { auth, out, pkg, run } = fixture();
@@ -121,5 +127,5 @@ describe("Hermes live-model preflight", () => {
     expect(result.stderr).toContain(missing === "provider" ? "__init__.py" : "unused-engine");
     expect(existsSync(out)).toBe(false);
     expect(readFileSync(auth, "utf8")).toBe(credentials);
-  }, 10_000);
+  }, SINGLE_RUN_MS);
 });

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { hookAgentId, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
+import { RECOVERY_WARNING } from "../capture/client.js";
 import { deriveEventId, hasHostIdentity } from "../capture/event-id.js";
 import {
   appendSpool,
@@ -7,8 +8,11 @@ import {
   drainSpool,
   parseSentMark,
   reconcileSent,
-  retainSent,
+  retainSentOutcome,
+  sendOutcome,
   spoolHasRecords,
+  spoolPolicy,
+  spoolReadDirs,
   type SendOutcome,
   type SentMark,
   type SpoolRecord,
@@ -56,33 +60,45 @@ export function withEventId(
   };
 }
 
-function classify(status: number): SendOutcome {
-  if (status >= 200 && status < 300) return status === 200 ? "duplicate" : "delivered";
-  if (status === 408 || status === 429 || status >= 500) return "retry";
-  return "rejected";
+function largeTurn(body: Record<string, unknown>, encoded: string): boolean {
+  return Boolean((body.data as { turn_id?: string })?.turn_id) && Buffer.byteLength(encoded) > 256 * 1024;
 }
 
-async function post(body: Record<string, unknown>, timeoutMs: number): Promise<{ outcome: SendOutcome; mark: SentMark | null }> {
+async function post(body: Record<string, unknown>, timeoutMs: number, encoded = JSON.stringify(body)): Promise<{ outcome: SendOutcome; mark: SentMark | null; status: number }> {
   if (transportBlocked()) throw new Error("insecure transport");
   const res = await fetch(`${REST_URL}/agentmemory/observe`, {
+    redirect: "error",
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
+    body: encoded,
+    signal: AbortSignal.timeout(isDrainChild() && largeTurn(body, encoded) ? 25_000 : timeoutMs),
   });
   const text = await res.text().catch(() => "");
-  const outcome = classify(res.status);
-  if (outcome !== "delivered" && outcome !== "duplicate") return { outcome, mark: null };
-  try {
-    return { outcome, mark: parseSentMark(JSON.parse(text)) };
-  } catch {
-    return { outcome, mark: null };
+  if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) {
+    process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
   }
+  const outcome = sendOutcome(res.status, text);
+  let mark: SentMark | null = null;
+  if (outcome === "delivered" || outcome === "duplicate") {
+    try { mark = parseSentMark(JSON.parse(text)); } catch {}
+  }
+  return { outcome, mark, status: res.status };
 }
 
-function keepUntilDurable(eventId: string, body: Record<string, unknown>, mark: SentMark): number {
-  const { requeued } = reconcileSent(REST_URL, mark.bootId);
-  retainSent(REST_URL, eventId, body, mark);
+let warnedRecovery = false;
+
+function keepUntilDurable(eventId: string, body: Record<string, unknown>, mark: SentMark, deadline: number): number {
+  const policy = spoolPolicy();
+  if (!policy.enabled) return 0;
+  const { requeued } = reconcileSent(REST_URL, mark.bootId, { policy });
+  const save = () => retainSentOutcome(REST_URL, eventId, body, mark, { policy });
+  let saved = save();
+  // Hooks allow one lock wait beyond the request timeout. Only retry with time left.
+  if (saved === "failed" && Date.now() < deadline) saved = save();
+  if (saved !== "retained" && !warnedRecovery) {
+    warnedRecovery = true;
+    process.stderr.write(`[agentmemory] ${RECOVERY_WARNING}\n`);
+  }
   return requeued;
 }
 
@@ -104,21 +120,35 @@ function startDrainChild(): void {
 export async function captureObservation(body: ObserveBody, timeoutMs: number): Promise<CaptureOutcome> {
   if (transportBlocked()) return "dropped";
   const eventId = body.eventId ?? deriveEventId(body.hookType, body.sessionId, null, body.data);
-  const payload = { ...body, eventId } as unknown as Record<string, unknown>;
-  let reason: string;
-  try {
-    const { outcome, mark } = await post(payload, timeoutMs);
-    if (outcome !== "retry") {
-      const requeued = mark ? keepUntilDurable(eventId, payload, mark) : 0;
-      if (requeued > 0 || spoolHasRecords(REST_URL)) startDrainChild();
-      return outcome;
+  const agentId = hookAgentId();
+  const payload = { ...body, eventId, ...(agentId ? { agentId } : {}) } as unknown as Record<string, unknown>;
+  const queue = (reason: string): CaptureOutcome => {
+    if (appendSpool(REST_URL, eventId, payload, reason).spooled) return "spooled";
+    if (eventId.startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn was not delivered or spooled.\n");
+    return "dropped";
+  };
+  const encoded = JSON.stringify(payload);
+  if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
+    if (appendSpool(REST_URL, eventId, payload, "large-turn").spooled) {
+      startDrainChild();
+      return "spooled";
     }
-    reason = "server-error";
+    // A full spool (or its smaller non-retained limit) need not mean the daemon is down.
+  }
+  const deadline = Date.now() + timeoutMs;
+  let result: Awaited<ReturnType<typeof post>>;
+  try {
+    result = await post(payload, timeoutMs, encoded);
   } catch (err) {
     const name = err instanceof Error ? err.name : "";
-    reason = name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable";
+    return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");
   }
-  return appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+  const { outcome, mark, status } = result;
+  reportRejectedLogin(status);
+  if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
+  const requeued = mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0;
+  if (requeued > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
+  return outcome;
 }
 
 export function isDrainChild(): boolean {
@@ -126,13 +156,11 @@ export function isDrainChild(): boolean {
 }
 
 export async function runDrainChild(): Promise<void> {
-  await drainSpool(
-    REST_URL,
-    async (record: SpoolRecord) => {
-      const { outcome, mark } = await post({ ...record.body, eventId: record.eventId }, DRAIN_REQUEST_TIMEOUT_MS);
-      if (mark) retainSent(REST_URL, record.eventId, record.body, mark);
-      return outcome;
-    },
-    { maxRecords: DRAIN_MAX_RECORDS, deadlineMs: DRAIN_DEADLINE_MS },
-  ).catch(() => undefined);
+  for (const dir of spoolReadDirs()) {
+    await drainSpool(
+      REST_URL,
+      (record: SpoolRecord) => post({ ...record.body, eventId: record.eventId }, DRAIN_REQUEST_TIMEOUT_MS),
+      { dir, recovery: { url: REST_URL }, maxRecords: DRAIN_MAX_RECORDS, deadlineMs: DRAIN_DEADLINE_MS },
+    ).catch(() => undefined);
+  }
 }

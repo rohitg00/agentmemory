@@ -16,7 +16,8 @@ export type AutoCapture =
   | "built-in"
   | "with-hooks"
   | "plugin"
-  | "plugin-or-with-hooks";
+  | "plugin-or-with-hooks"
+  | "by-agent";
 
 export type ConnectAdapter = {
   name: string;
@@ -37,8 +38,9 @@ export type ConnectAdapter = {
 
 export type HookState = "installed" | "skipped";
 
+// `next` is what the user does now, for an adapter where restarting an agent isn't it.
 export type ConnectResult =
-  | { kind: "installed"; mutatedPath?: string; backupPath?: string; hooks?: HookState }
-  | { kind: "already-wired"; mutatedPath?: string; hooks?: HookState }
+  | { kind: "installed"; mutatedPath?: string; backupPath?: string; hooks?: HookState; next?: string }
+  | { kind: "already-wired"; mutatedPath?: string; hooks?: HookState; next?: string }
   | { kind: "stub"; reason: string }
   | { kind: "skipped"; reason: string };

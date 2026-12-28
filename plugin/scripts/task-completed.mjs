@@ -1,8 +1,25 @@
 #!/usr/bin/env node
+import { text } from "node:stream/consumers";
 import { execSync } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { opendirSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { homedir } from "node:os";
 import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.mjs";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
 function redactPrivateBlocks(input) {
@@ -27,6 +44,7 @@ function redactPrivateBlocks(input) {
 	if (depth > 0) return `${out}[REDACTED]`;
 	return out + input.slice(cursor);
 }
+const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
 const SECRET_PATTERN_SOURCES = [
 	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
 	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
@@ -44,13 +62,18 @@ const SECRET_PATTERN_SOURCES = [
 	/dop_v1_[A-Za-z0-9]{64}/g
 ];
 const PRIVATE_KEY_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
-const URL_CREDENTIALS_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
+const URL_CREDENTIALS_RE = /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
 function stripPrivateData(input) {
 	return stripSecrets(redactPrivateBlocks(input));
 }
 function stripSecrets(input) {
+	return redactSecrets(input, false);
+}
+function redactSecrets(input, importing) {
 	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "$1[REDACTED_SECRET]@");
+	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1[REDACTED_SECRET]\"");
+	if (importing) result = result.replace(/\b(?:[\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, "[REDACTED_SECRET]");
 	for (const source of SECRET_PATTERN_SOURCES) {
 		const pattern = new RegExp(source.source, source.flags);
 		result = result.replace(pattern, "[REDACTED_SECRET]");
@@ -70,13 +93,21 @@ function truncateText(value, max) {
 }
 //#endregion
 //#region src/hooks/_project.ts
-function resolveProject(cwd) {
+function resolveProject(cwd, gitEnv) {
 	const explicit = process.env["AGENTMEMORY_PROJECT_NAME"];
 	if (explicit && explicit.trim()) return explicit.trim();
 	const dir = cwd && cwd.trim() ? cwd : process.cwd();
+	const startDir = sessionStartDir();
+	return repositoryName(dir, gitEnv) ?? (startDir && repositoryName(startDir, gitEnv)) ?? basename(startDir ?? dir);
+}
+function sessionStartDir() {
+	return [process.env["DEVIN_PROJECT_DIR"], process.env["CLAUDE_PROJECT_DIR"]].find((dir) => dir?.trim());
+}
+function repositoryName(dir, env) {
 	try {
 		const [top, gitDir, commonDir] = execSync("git rev-parse --show-toplevel --git-dir --git-common-dir", {
 			cwd: dir,
+			env,
 			stdio: [
 				"ignore",
 				"pipe",
@@ -86,7 +117,6 @@ function resolveProject(cwd) {
 		}).toString().trim().split(/\r?\n/);
 		if (top) return basename(repositoryRoot(dir, top, gitDir, commonDir));
 	} catch {}
-	return basename(dir);
 }
 function repositoryRoot(dir, top, gitDir, commonDir) {
 	if (!gitDir || !commonDir) return top;
@@ -102,8 +132,142 @@ function hookCwd(data) {
 	if (Array.isArray(roots)) {
 		for (const root of roots) if (typeof root === "string" && root.trim()) return root;
 	}
-	const projectDir = process.env["DEVIN_PROJECT_DIR"] || process.env["CLAUDE_PROJECT_DIR"];
-	if (projectDir && projectDir.trim()) return projectDir;
+	return sessionStartDir();
+}
+//#endregion
+//#region src/secret-store.ts
+function unquote(value) {
+	const quote = value[0];
+	if ((quote === "\"" || quote === "'") && value.length > 1) {
+		const close = value.indexOf(quote, 1);
+		if (close !== -1) return value.slice(1, close);
+	}
+	const hash = value.indexOf(" #");
+	return hash === -1 ? value : value.slice(0, hash).trim();
+}
+function readEnvFile(path = process.env["AGENTMEMORY_ENV_FILE"]) {
+	try {
+		const content = readFileSync(path || join(homedir(), ".agentmemory", ".env"), "utf-8");
+		return typeof content === "string" ? content : "";
+	} catch {
+		return "";
+	}
+}
+function readEnvFileValue(name, content = readEnvFile()) {
+	let found = "";
+	for (const line of content.split("\n")) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith("#")) continue;
+		const eq = trimmed.indexOf("=");
+		if (eq === -1) continue;
+		if (trimmed.slice(0, eq).replace(/^export\s+/, "").trim() !== name) continue;
+		found = unquote(trimmed.slice(eq + 1).trim());
+	}
+	return found;
+}
+//#endregion
+//#region src/hooks/_capture-paths.ts
+const SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+const LAST_COMPONENT = process.platform === "win32" ? /[^\\/]*$/ : /[^/]*$/;
+const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
+function normalizePath(path) {
+	const trimmed = (process.platform === "win32" ? path.replace(/\\/g, "/") : path).replace(/\/+$/, "");
+	return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
+}
+function missingPath(error) {
+	const code = error.code;
+	return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+function physicalPath(path, strict = false) {
+	if (!isAbsolute(path)) return path;
+	try {
+		return realpathSync.native(path);
+	} catch (error) {
+		if (strict && !missingPath(error)) throw error;
+		const parent = dirname(path);
+		return parent === path ? path : join(physicalPath(parent, strict), basename(path));
+	}
+}
+function expandHome(pattern) {
+	return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
+}
+const LITERAL_STAR = "\0";
+const hideStars = (path) => path.replaceAll("*", LITERAL_STAR);
+function patternForms(pattern, sessionDir) {
+	const named = expandHome(pattern);
+	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(hideStars(sessionDir), named);
+	const star = expanded.indexOf("*");
+	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(LAST_COMPONENT, "");
+	if (!fixed) return [expanded];
+	const rest = expanded.slice(fixed.length);
+	const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*"), true));
+	return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
+}
+function folderRegExp(pattern) {
+	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*").replaceAll(LITERAL_STAR, "\\*");
+	return new RegExp(`^${source}(?:/.*)?$`, "s");
+}
+function matchesAlias(patterns, matches) {
+	let directories = 128;
+	let entries = 4096;
+	for (const pattern of patterns) {
+		const star = pattern.indexOf("*");
+		if (star === -1 || !isAbsolute(pattern)) continue;
+		const fixed = pattern.slice(0, star).replace(LAST_COMPONENT, "");
+		const [component, ...rest] = pattern.slice(fixed.length).split(SEPARATORS);
+		if (component.includes("**")) continue;
+		const accepts = folderRegExp(component);
+		const parent = fixed.replaceAll(LITERAL_STAR, "*");
+		if (--directories < 0) return true;
+		let dir;
+		try {
+			dir = opendirSync(parent);
+			for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+				if (--entries < 0) return true;
+				if (!entry.isSymbolicLink() && !entry.isDirectory()) continue;
+				if (!accepts.test(normalizePath(entry.name))) continue;
+				if (!rest.length && !entry.isSymbolicLink()) continue;
+				const [, physical] = patternForms(join(hideStars(parent), hideStars(entry.name), ...rest), parent);
+				if (matches(physical)) return true;
+				if (physical.includes("*")) patterns.add(physical);
+			}
+		} catch (error) {
+			if (!missingPath(error)) return true;
+		} finally {
+			dir?.closeSync();
+		}
+	}
+	return false;
+}
+function isPathDenied(path, patterns) {
+	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+	if (list.length === 0) return false;
+	try {
+		return matchesDeniedPath(path, list);
+	} catch {
+		return true;
+	}
+}
+function matchesDeniedPath(path, list) {
+	const folders = [...new Set([path, physicalPath(path, true)])];
+	const forms = folders.map(normalizePath);
+	const matches = (pattern) => {
+		const re = folderRegExp(pattern);
+		return forms.some((form) => re.test(form));
+	};
+	const aliases = /* @__PURE__ */ new Set();
+	for (const pattern of list) for (const folder of folders) {
+		const [named, physical] = patternForms(pattern, folder);
+		if (matches(named) || physical && matches(physical)) return true;
+		if (physical?.includes("*")) aliases.add(physical);
+	}
+	return matchesAlias(aliases, matches);
+}
+function isCaptureDeniedHere(data, fallback) {
+	const name = "AGENTMEMORY_CAPTURE_DENY_PATHS";
+	const patterns = process.env[name] ?? readEnvFileValue(name);
+	if (!patterns?.trim()) return false;
+	return isPathDenied(sessionStartDir() ?? hookCwd(data) ?? (fallback || process.cwd()), patterns);
 }
 //#endregion
 //#region src/hooks/task-completed.ts
@@ -116,16 +280,10 @@ const OBSERVE_TIMEOUT_MS = 2e3;
 const EXIT_CAP_MS = 2500;
 async function main() {
 	if (isDrainChild()) return runDrainChild();
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
-	if (isSdkChildContext(data)) return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data } = payload;
+	if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
 	const cwd = hookCwd(data) || process.cwd();
 	captureObservation(withEventId({

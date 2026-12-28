@@ -61,6 +61,65 @@ describe("lesson recall through the lesson index", () => {
     expect(res.lessons[0].score).toBeGreaterThan(res.lessons[1].score);
   });
 
+  it.each([
+    { filter: "project", queryFilters: { project: "web" }, otherProject: "infra", otherConfidence: 0.9 },
+    { filter: "confidence", queryFilters: { minConfidence: 0.8 }, otherProject: "web", otherConfidence: 0.3 },
+  ])("recalls a matching lesson below the global candidate limit when filtered by $filter", async ({ queryFilters, otherProject, otherConfidence }) => {
+    const { sdk } = await setup();
+    for (let i = 0; i < 101; i++) {
+      await sdk.trigger("mem::lesson-save", {
+        content: `calibration reading ${i}`,
+        project: otherProject,
+        confidence: otherConfidence,
+      });
+    }
+    const saved = (await sdk.trigger("mem::lesson-save", {
+      content: "Review the operating instructions with the team and verify the machine is ready before starting.",
+      context: "calibration",
+      project: "web",
+      confidence: 0.9,
+    })) as { lesson: { id: string } };
+
+    const res = (await sdk.trigger("mem::lesson-recall", {
+      query: "calibration",
+      limit: 1,
+      ...queryFilters,
+    })) as { lessons: Array<{ id: string }> };
+    expect(res.lessons.map((lesson) => lesson.id)).toEqual([saved.lesson.id]);
+  });
+
+  it.each([
+    "HTTP/2.0", "HTTP 2.0", "HTTP 2.0-compatible", "HTTP/2.0-compatible",
+    "HTTP 2-ready-for-use", "HTTP/2-only", "HTTP 2.0.1-enabled.",
+  ])("recalls %s by major version before and after rebuilding the lesson index", async (spelling) => {
+    const { sdk, resetLessonIndex } = await setup();
+    const content = `Enable ${spelling} on the proxy`;
+    await sdk.trigger("mem::lesson-save", { content });
+    await sdk.trigger("mem::lesson-save", { content: "Proxies for HTTP/20.1" });
+    await sdk.trigger("mem::lesson-save", { content: "Enable HTTPS/2.0 on the other proxy" });
+    await sdk.trigger("mem::lesson-save", { content: "Use HTTP 20.0-compatible or HTTPS/2.0-compatible" });
+    await sdk.trigger("mem::lesson-save", { content: "See HTTP 2.0-compatible.ts or HTTP/2.0-ready.md" });
+    await sdk.trigger("mem::lesson-save", { content: "Read ./HTTP/2.0-ready or HTTP 2-compatible/config" });
+    const recall = () => sdk.trigger("mem::lesson-recall", { query: "HTTP/2" });
+    const expected = { success: true, lessons: [{ content }] };
+    expect(await recall()).toMatchObject(expected);
+    resetLessonIndex();
+    expect(await recall()).toMatchObject(expected);
+  });
+
+  it("matches unspaced Chinese keywords within a longer lesson query before and after reindexing", async () => {
+    const { sdk, resetLessonIndex } = await setup();
+    const content = "处理会话日志时拒绝未注册的事件。";
+    await sdk.trigger("mem::lesson-save", { content, project: "client" });
+    await sdk.trigger("mem::lesson-save", { content: "数据库迁移完成后验证索引。", project: "client" });
+
+    const recall = () => sdk.trigger("mem::lesson-recall", { query: "会话日志加载被拒", project: "client" });
+    const expected = { success: true, lessons: [{ content }] };
+    expect(await recall()).toMatchObject(expected);
+    resetLessonIndex();
+    expect(await recall()).toMatchObject(expected);
+  });
+
   it("recalls lessons that existed before the index was built (lazy rebuild)", async () => {
     const { sdk, kv } = await setup();
     await kv.set("mem:lessons", "lsn_pre", {

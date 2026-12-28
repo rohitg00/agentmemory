@@ -81,22 +81,6 @@ function computeReinforcementBoost(
   return boost * sigma;
 }
 
-function computeRetention(
-  salience: number,
-  createdAt: string,
-  accessTimestamps: number[],
-  config: DecayConfig,
-): number {
-  const deltaT =
-    (Date.now() - new Date(createdAt).getTime()) / (1000 * 60 * 60 * 24);
-  const temporalDecay = Math.exp(-config.lambda * deltaT);
-  const reinforcementBoost = computeReinforcementBoost(
-    accessTimestamps,
-    config.sigma,
-  );
-  return Math.min(1, salience * temporalDecay + reinforcementBoost);
-}
-
 function computeSalience(
   memory: Memory | SemanticMemory,
   accessCount: number,
@@ -388,7 +372,13 @@ export function registerRetentionFunctions(
           await deleteAccessLog(kv, candidate.memoryId);
           getSearchIndex().remove(candidate.memoryId);
           vectorIndexRemove(candidate.memoryId);
-        } catch {
+        } catch (err) {
+          logger.warn("Retention delete failed", {
+            resource: "memory",
+            id: candidate.memoryId,
+            reason: "retention_eviction",
+            error: err instanceof Error ? err.message : String(err),
+          });
           continue;
         }
       }

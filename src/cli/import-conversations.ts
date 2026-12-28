@@ -1,0 +1,469 @@
+import { createHash } from "node:crypto";
+import { codexTurnsEnabled } from "../config.js";
+import { dirname, resolve } from "node:path";
+import { guardedRecovery } from "../capture/event-record.js";
+import { captureKey, codexEvent } from "../capture/event-id.js";
+import type { HookPayload } from "../types.js";
+import { HARNESS_TEXT } from "../capture/harness-text.js";
+import { readImportFile, filterImportText, object, parseJson, parseJsonLines, restrictedMetadata, type Row } from "./import-input.js";
+
+export const conversationSources = [
+  "claude-code", "codex", "copilot", "cursor", "antigravity", "pi", "openclaw",
+  "gemini", "opencode", "continue", "cline", "chatgpt", "claude", "messages",
+] as const;
+
+function invalid(): never {
+  throw new Error("Invalid conversation export. Check the source and file format.");
+}
+
+function rows(value: unknown): Row[] {
+  if (!Array.isArray(value) || value.length > 100_000 || !value.every(object)) invalid();
+  return value;
+}
+
+function restricted(row: Row): boolean {
+  const excluded = (value: unknown) => typeof value === "string" && /^(private|deleted|hidden|removed|sensitive|restricted)$/i.test(value.trim());
+  return Boolean(row.isPrivate || row.is_private || row.private || row.isDeleted || row.is_deleted ||
+    row.sensitive || row.isSensitive || row.is_sensitive || row.restricted || row.isRestricted || row.is_restricted ||
+    row.deleted || row.deleted_at || row.deletedAt || row.hidden || row.isHidden || row.is_hidden ||
+    row.is_visually_hidden_from_conversation || row.visible === false || row.isVisible === false ||
+    row.is_visible === false || excluded(row.visibility) || excluded(row.status));
+}
+
+function hidden(row: Row): boolean {
+  if (row.isMeta || row.isSidechain || row.isCompactSummary || row.synthetic || row.ignored ||
+    (object(row.provenance) && row.provenance.kind !== "external_user") || restricted(row)) return true;
+  return restrictedMetadata(row, restricted);
+}
+
+function text(value: unknown, generic = false): string {
+  if (typeof value !== "string") invalid();
+  let result = value.trim();
+  if (/^# (?:Files mentioned by the user|Context from my IDE setup):/i.test(result)) {
+    const request = /^#+ My request(?: for Codex)?:/im.exec(result);
+    if (!request || /<private[\s>]/i.test(result.slice(0, request.index))) return "";
+    result = result.slice(request.index + request[0].length).trim();
+  }
+  // Native logs can embed harness context mid-turn. Generic messages can quote these tags.
+  const wrapper = generic ? result.split(/[\r\n]/, 1)[0] : result;
+  if (HARNESS_TEXT.test(result) || /^<instructions\b/i.test(result) ||
+      /^(?:#\s*AGENTS\.md instructions\b|\[redacted:text:)/im.test(result) ||
+      /^<(?:environment_context|session_context|hook_context|turn_aborted|subagent_notification|permissions instructions|app-context|collaboration_mode|skills_instructions|user_instructions|system-reminder|task-notification)\b/im.test(wrapper)) return "";
+  return result;
+}
+
+function parts(content: unknown, source?: "gemini" | "messages"): string {
+  const gemini = source === "gemini";
+  const generic = source === "messages";
+  if (typeof content === "string") return text(content, generic);
+  if (content == null) return "";
+  const blocks = gemini && object(content) ? [content] : content;
+  if (!Array.isArray(blocks)) invalid();
+  const chunks: string[] = [];
+  for (const part of blocks) {
+    if (typeof part === "string") {
+      chunks.push(text(part, generic));
+    } else if (!object(part)) {
+      invalid();
+    } else if (!hidden(part) && !part.thought && !part.functionResponse && !part.functionCall &&
+      (part.type === "text" || part.type === "input_text" || (gemini && part.type === undefined && "text" in part))) {
+      chunks.push(text(part.text, generic));
+    }
+  }
+  return chunks.filter(Boolean).join("\n");
+}
+
+function unwrap(content: string, tag: string): string {
+  const begin = content.indexOf("<" + tag + ">");
+  if (begin === -1) return /^<(?:timestamp|ADDITIONAL_METADATA|open_and_recently_viewed_files)>/i.test(content) ? "" : content;
+  const end = content.indexOf("</" + tag + ">", begin);
+  if (end === -1 || /<private[\s>]/i.test(content.slice(0, begin))) return "";
+  return text(content.slice(begin + tag.length + 2, end));
+}
+
+function userMessage(value: unknown, source?: "messages"): string {
+  if (!object(value) || typeof value.role !== "string") invalid();
+  if (value.role !== "user" || hidden(value) || value.tool_call_id) return "";
+  if (value.tool_calls != null && (!Array.isArray(value.tool_calls) || value.tool_calls.length > 0)) return "";
+  if (!("content" in value)) invalid();
+  return parts(value.content, source);
+}
+
+function codex(entries: Row[]): string[] {
+  // A rollout records both the displayed user event and an augmented model input.
+  const hasEvents = entries.some(row => row.type === "event_msg" &&
+    object(row.payload) && row.payload.type === "user_message");
+  const prompts: string[] = [];
+  for (const row of entries) {
+    const { type, payload } = row;
+    if (typeof type !== "string" || !object(payload)) invalid();
+    if (type === "session_meta" && (hidden(row) || hidden(payload) || payload.source === "subagent" ||
+      (object(payload.source) && "subagent" in payload.source))) return [];
+    if (type === "event_msg" && payload.type === "user_message") {
+      prompts.push(hidden(row) || hidden(payload) ? "" : text(payload.message));
+    } else if (!hasEvents && type === "response_item" && payload.type === "message" && payload.role === "user") {
+      prompts.push(hidden(row) ? "" : userMessage(payload));
+    } else if (type === "event_msg" && payload.type === "thread_rolled_back") {
+      const count = payload.num_turns;
+      if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) invalid();
+      prompts.length = Math.max(0, prompts.length - count);
+    }
+  }
+  return prompts;
+}
+
+function sessionLine(source: string, row: Row): string {
+  if (hidden(row)) return "";
+  if (source === "cursor") {
+    if (typeof row.role !== "string") invalid();
+    if (row.role !== "user") return "";
+    if (!object(row.message)) invalid();
+    if (hidden(row.message) || (row.message.role && row.message.role !== "user")) return "";
+    return unwrap(parts(row.message.content), "user_query");
+  }
+  if (typeof row.type !== "string") invalid();
+  if (source === "antigravity") {
+    return row.type === "USER_INPUT" && row.source === "USER_EXPLICIT"
+      ? unwrap(text(row.content), "USER_REQUEST") : "";
+  }
+  if (source === "copilot") {
+    if (row.type !== "user.message") return "";
+    const data = row.data;
+    if (!object(data)) invalid();
+    if (data.agentAuthored || data.isAutopilotContinuation || data.parentAgentTaskId || data.hasSubmittedTask === false ||
+      (data.source && data.source !== "user") || hidden(data)) return "";
+    return text(data.content);
+  }
+  if (source === "claude-code") {
+    if (row.type !== "user") return "";
+    if (!object(row.message)) invalid();
+    return userMessage({ role: "user", ...row.message });
+  }
+  if (row.type !== "message") return "";
+  const prompt = userMessage(row.message);
+  if (source === "openclaw" && /^(?:Conversation info|Sender \(untrusted metadata\)|\[Queued messages|\[Inter-session message|System:|\[cron:)/im.test(prompt)) return "";
+  return prompt;
+}
+
+// Edited turns may leave old prompts in the same export. Only follow the active branch.
+function branch(nodes: Row, cursor: unknown, parent: string): Row[] {
+  const seen = new Set<string>();
+  const path: Row[] = [];
+  while (cursor != null) {
+    if (seen.size >= 100_000 || typeof cursor !== "string" || seen.has(cursor) || !Object.hasOwn(nodes, cursor)) invalid();
+    const node = nodes[cursor];
+    if (!object(node)) invalid();
+    seen.add(cursor);
+    path.push(node);
+    cursor = node[parent];
+  }
+  return path.reverse();
+}
+
+function pi(entries: Row[]): Row[] {
+  if (entries.some(row => row.type === "session" && hidden(row))) return [];
+  const records = entries.filter(row => row.type !== "session");
+  if (records.some(row => "parentId" in row)) {
+    const nodes: Row = Object.create(null);
+    for (const row of records) {
+      if (typeof row.id !== "string" || Object.hasOwn(nodes, row.id)) invalid();
+      nodes[row.id] = row;
+    }
+    entries = branch(nodes, records.at(-1)?.id, "parentId");
+  }
+  const edited = new Set(entries.filter(row => row.type === "context_edit").map(row => row.targetId));
+  return entries.filter(row => !edited.has(row.id));
+}
+
+function chatgpt(conversation: Row): string[] {
+  const mapping = conversation.mapping;
+  if (!object(mapping)) invalid();
+  const path = conversation.current_node == null
+    ? rows(Object.values(mapping))
+    : branch(mapping, conversation.current_node, "parent");
+  if (conversation.current_node == null && path.some(node =>
+    node.parent != null || (Array.isArray(node.children) && node.children.length))) invalid();
+  return path.map(node => {
+    const { message } = node;
+    if (message == null || hidden(node)) return "";
+    if (!object(message) || !object(message.author)) invalid();
+    if (message.author.role !== "user" || hidden(message) || hidden(message.author)) return "";
+    const content = message.content;
+    if (!object(content)) invalid();
+    if (hidden(content)) return "";
+    if (content.content_type !== undefined && content.content_type !== "text" && content.content_type !== "multimodal_text") return "";
+    if (!Array.isArray(content.parts)) invalid();
+    return content.parts.filter(part => typeof part === "string").map(part => text(part)).filter(Boolean).join("\n");
+  });
+}
+
+function gemini(entries: Row[]): string[] {
+  const active = new Map<string | number, Row>();
+  let rewindBudget = 1_000_000;
+  for (const [index, row] of entries.entries()) {
+    const meta = object(row.$set) ? row.$set : row;
+    if (meta.kind === "subagent" || meta.subagentMetadata ||
+      (!row.type && (hidden(row) || hidden(meta)))) return [];
+    if ("messages" in meta) {
+      active.clear();
+      for (const message of rows(meta.messages)) {
+        if (typeof message.id !== "string") invalid();
+        active.set(message.id, message);
+      }
+      continue;
+    }
+    if ("$rewindTo" in row) {
+      if (typeof row.$rewindTo !== "string" || !active.has(row.$rewindTo)) invalid();
+      let remove = false;
+      for (const id of active.keys()) {
+        if (--rewindBudget < 0) throw new Error("Too many edits. Export the current Gemini session as JSON.");
+        if (id === row.$rewindTo) remove = true;
+        if (remove) active.delete(id);
+      }
+    } else if ("$patch" in row) {
+      const patch = row.$patch;
+      if (!object(patch)) invalid();
+      // Keep the rewind target and its position, but discard both the original and augmented input.
+      for (const update of [patch, ...rows(patch.updates ?? [])]) {
+        if (typeof update.id === "string" && active.has(update.id) && ("content" in update || hidden(update))) {
+          active.set(update.id, { hidden: true });
+        }
+      }
+      for (const key of ["removeIds", "orderIds"]) {
+        const ids = patch[key] ?? [];
+        if (!Array.isArray(ids)) invalid();
+        for (const id of ids) {
+          if (typeof id !== "string") invalid();
+          const entry = active.get(id);
+          active.delete(id);
+          if (key === "orderIds" && entry) active.set(id, entry);
+        }
+      }
+    } else if (typeof row.type === "string") {
+      active.set(typeof row.id === "string" ? row.id : index, row);
+    } else if (!("sessionId" in row || "$set" in row)) invalid();
+  }
+  const prompts: string[] = [];
+  for (const row of active.values()) {
+    if (row.type !== "user" || hidden(row)) continue;
+    const content = row.displayContent ?? row.content;
+    if (content === undefined) invalid();
+    prompts.push(parts(content, "gemini"));
+  }
+  return prompts;
+}
+
+function messages(input: string): Row[] {
+  let value: unknown;
+  try {
+    value = parseJson(input);
+  } catch {
+    return rows(parseJsonLines(input));
+  }
+  if (object(value) && "messages" in value) {
+    if (hidden(value) || value.kind === "subagent" || value.subagentMetadata) return [];
+    return rows(value.messages);
+  }
+  return rows(Array.isArray(value) ? value : [value]);
+}
+
+export function parseConversation(source: string, input: string): string[] {
+  let turns: string[];
+  switch (source) {
+    case "codex":
+      turns = codex(rows(parseJsonLines(input)));
+      break;
+    case "pi": case "openclaw":
+      turns = pi(rows(parseJsonLines(input))).map(row => sessionLine(source, row));
+      break;
+    case "claude-code": case "copilot": case "cursor": case "antigravity":
+      turns = rows(parseJsonLines(input)).map(row => sessionLine(source, row));
+      break;
+    case "chatgpt": case "claude": {
+      const data = parseJson(input);
+      turns = rows(Array.isArray(data) ? data : [data]).filter(row => !hidden(row)).flatMap(conversation => {
+        if (source === "chatgpt") return chatgpt(conversation);
+        return rows(conversation.chat_messages).map(message => {
+          if (typeof message.sender !== "string") invalid();
+          if (message.sender !== "human" || hidden(message)) return "";
+          return message.text ? text(message.text) : parts(message.content);
+        });
+      });
+      break;
+    }
+    case "gemini":
+      turns = gemini(messages(input));
+      break;
+    case "messages":
+      turns = messages(input).map(row => userMessage(row, "messages"));
+      break;
+    case "opencode": case "continue": {
+      const data = parseJson(input);
+      if (!object(data)) invalid();
+      if (hidden(data) || (object(data.info) && (data.info.parentID || hidden(data.info)))) return [];
+      if (source === "continue") {
+        turns = rows(data.history).map(row => hidden(row) ? "" : userMessage(row.message));
+      } else {
+        turns = rows(data.messages).map(row => {
+          if (!object(row.info) || typeof row.info.role !== "string") invalid();
+          if (row.info.role !== "user" || hidden(row.info) || hidden(row)) return "";
+          if (!Array.isArray(row.parts)) invalid();
+          return parts(row.parts);
+        });
+      }
+      break;
+    }
+    case "cline":
+      turns = rows(parseJson(input)).map((row, index) => {
+        if (row.type !== "say" && row.type !== "ask") invalid();
+        if (row.type !== "say" || row.partial || hidden(row)) return "";
+        return row.say === "user_feedback" || (index === 0 && (row.say === "task" || row.say === "text"))
+          ? text(row.text ?? "") : "";
+      });
+      break;
+    default:
+      invalid();
+  }
+  return turns.filter(Boolean);
+}
+
+export interface TurnCheckpoint {
+  index: number;
+  eventId: string;
+  prefix: string;
+}
+
+interface TurnSelection {
+  path: string;
+  session: string;
+  project: string;
+  from: string;
+  to: string;
+  dryRun?: boolean;
+  cursor?: TurnCheckpoint;
+}
+
+interface RecoveryService {
+  // Installed by the deletion/exclusion owner in-process. Never supplied by CLI flags or a transcript.
+  withExclusionGuard: (address: { project: string; session: string; turn: string; eventId: string },
+    apply: () => Promise<void>) => Promise<void | "allowed" | "excluded">;
+  invoke: (name: string, input: unknown) => Promise<unknown>;
+  save: (checkpoint: TurnCheckpoint) => Promise<void>;
+}
+
+function instant(input: unknown) {
+  if (typeof input !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(input) || !Number.isFinite(Date.parse(input))) invalid();
+  return Date.parse(input);
+}
+
+// Validate the entire stable snapshot before attempting the first write. Prefix hashes
+// bind the selection, intervening non-message rows and the last confirmed event.
+export async function reconcileTurns(o: TurnSelection, service?: RecoveryService) {
+  const dryRun = o.dryRun !== false;
+  if (!dryRun && typeof service?.withExclusionGuard !== "function") throw new Error("Missing deletion/exclusion guard");
+  if (!dryRun && !codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
+  if (!o.path?.trim() || !o.session?.trim() || !o.project?.trim() || !o.from || !o.to) invalid();
+  const start = instant(o.from);
+  const end = instant(o.to);
+  if (end <= start) invalid();
+  const file = resolve(o.path);
+  const input = await readImportFile(file, /\.(zst|zstd)$/i.test(file));
+  if (!input.endsWith("\n")) throw new Error("Incomplete JSONL tail");
+  const hash = createHash("sha256").update(JSON.stringify([file, o.project, o.session, start, end]));
+  const entries = rows(parseJsonLines(input));
+  const lines = input.match(/[^\n]*\n/g) ?? [];
+  const events = new Map<string, { turn: string; digest: string; prefix: string; payload: HookPayload }>();
+  const cancelled = new Set<string>();
+  let current: string | undefined;
+  let sessionSeen = false;
+  let index = 0;
+  for (const line of lines) {
+    hash.update(line);
+    if (!line.trim()) continue;
+    const row = entries[index++]!;
+    const p = row.payload;
+    if (!object(p) || typeof row.type !== "string") invalid();
+    if (row.type === "session_meta") {
+      if (sessionSeen || p.id !== o.session || hidden(row) || hidden(p) || p.source === "subagent" ||
+          (object(p.source) && "subagent" in p.source) || p.parent_thread_id || p.entrypoint === "sdk-ts" || p.internal || p.source === "sdk-ts") invalid();
+      sessionSeen = true;
+      continue;
+    }
+    if (!sessionSeen || (p.session_id !== undefined && p.session_id !== o.session)) invalid();
+    if (row.type === "turn_context" || (row.type === "event_msg" && p.type === "task_started")) {
+      current = !hidden(row) && !hidden(p) && typeof p.turn_id === "string" ? p.turn_id : undefined;
+      continue;
+    }
+    if (row.type !== "event_msg") continue;
+    if (p.type === "thread_rolled_back") throw new Error("Rolled back transcript requires exclusion review");
+    const turn = typeof p.turn_id === "string" ? p.turn_id : current;
+    if (p.type === "turn_aborted" || p.type === "task_cancelled" || p.cancelled || p.canceled) {
+      if (turn) cancelled.add(turn);
+      current = undefined;
+      continue;
+    }
+    const final = p.type === "task_complete";
+    if (final) current = undefined;
+    if (!turn || hidden(row) || hidden(p) || row.internal || p.internal) continue;
+    const user = p.type === "user_message";
+    if (!user && !final && !(p.type === "agent_message" && p.phase === "final_answer")) continue;
+    const content = final ? p.last_agent_message : p.message;
+    if (typeof content !== "string" || !content.trim() || (user && !text(content))) continue;
+    // Compare before redaction, but never put this digest or the original in the payload.
+    const digest = createHash("sha256").update(content.replace(/\r\n?/g, "\n")
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC").trim()).digest("hex");
+    const filtered = filterImportText(content);
+    if (!filtered) continue;
+    const at = instant(row.timestamp);
+    if (at < start || at >= end) continue;
+    const hookType = user ? "prompt_submit" : "stop";
+    const field = user ? "prompt" : "last_assistant_message";
+    const data = { turn_id: turn, [field]: filtered };
+    const binding = codexEvent(o.project, o.session, hookType, { ...p, ...data });
+    if (!binding) continue;
+    const known = events.get(binding.eventId);
+    if (known) {
+      if (known.digest !== digest || String((known.payload.data as Row)[field]).trim() !== filtered.trim()) {
+        throw new Error("Conflicting Codex turn records");
+      }
+      continue;
+    }
+    events.set(binding.eventId, {
+      turn, digest, prefix: hash.copy().digest("hex"),
+      payload: { hookType, project: o.project, sessionId: o.session, cwd: dirname(file),
+        timestamp: new Date(at).toISOString(), data },
+    });
+  }
+  if (!sessionSeen) invalid();
+  const selected = [...events].filter(([, event]) => !cancelled.has(event.turn));
+  const offset = o.cursor?.index ?? 0;
+  if (o.cursor && (!Number.isSafeInteger(offset) || offset < 1 || selected[offset - 1]?.[0] !== o.cursor.eventId ||
+      selected[offset - 1]?.[1].prefix !== o.cursor.prefix)) throw new Error("Turn history or selection changed");
+  let confirmed = 0;
+  let excluded = 0;
+  if (!dryRun && service) {
+    for (const [eventId, { payload, turn, prefix }] of selected.slice(offset)) {
+      let applied = false;
+      const key = captureKey(o.project, o.session, eventId);
+      const address = { project: o.project, session: o.session, turn, eventId };
+      const decision = await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
+        const result = await service.invoke("mem::capture", { payload, eventId, recovery: true });
+        if (!object(result) || result.status === "rejected" || result.eventId !== eventId ||
+            typeof result.observationId !== "string" || !result.observationId.startsWith("obs_turn_")) {
+          throw new Error("Codex capture refused");
+        }
+        if (result.state !== "completed") await service.invoke("mem::capture-retry", { key });
+        const drained = await service.invoke("mem::capture-drain", { key });
+        if (!object(drained) || drained.observationId !== result.observationId) throw new Error("Capture pending");
+        applied = true;
+      }));
+      if (decision === "excluded" && !applied) {
+        await guardedRecovery.run(key, () => service.invoke("mem::capture-drain", { key, discard: true }));
+        excluded++;
+      } else if (applied && (decision === undefined || decision === "allowed")) confirmed++;
+      else throw new Error("Turn blocked by exclusion policy");
+      await service.save({ index: offset + confirmed + excluded, eventId, prefix });
+    }
+  }
+  return { dryRun, fingerprint: hash.digest("hex"), candidates: selected.length - offset, confirmed, excluded };
+}

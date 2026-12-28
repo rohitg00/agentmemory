@@ -25,6 +25,12 @@ Launch the host with `AGENTMEMORY_URL` for a custom daemon endpoint and
 inherits the process environment. Local clients also read the daemon-generated
 credential. Do not paste secrets into committed configuration.
 
+## Verify a save and recall
+
+Use the [two-session check](terminal.md#verify-a-handoff). In headless mode inspect
+`denied_actions` and the MCP result. A successful CLI exit can still mean the host
+denied a tool. Approve only the required save and recall tools for this check.
+
 ## Capture behavior
 
 - The first model invocation opens the session. With
@@ -38,10 +44,11 @@ credential. Do not paste secrets into committed configuration.
 - Idle Stop closes the session once. Stops with pending background work do not
   close it.
 
-Keep the installed package path free of spaces for Antigravity hook command
-compatibility. The installer warns and skips hooks when that condition is not met.
-MCP can still be configured. Re-run `connect ... --with-hooks` after moving or
-upgrading the package so absolute script paths stay current.
+Antigravity hook commands require a path without spaces. On Windows the
+connector tries the short (8.3) path first. If no suitable path is available,
+it prints manual hook setup instructions; MCP can still be configured. Re-run
+`connect ... --with-hooks` after moving or upgrading the package so absolute
+script paths stay current.
 
 ## Repeat the native CLI test
 
@@ -54,7 +61,7 @@ Verified with Antigravity CLI 1.3.0. The test uses a temporary profile, a synthe
 local Gemini endpoint, and a generated sample file. It checks connector discovery,
 inherited MCP environment, recalled context reaching the model, native tool capture,
 transcript prompt backfill, and one session lifecycle. It launches the bundled MCP
-bridge from the checkout because the release-prep runtime is not yet published.
+bridge from the checkout so the test exercises the built candidate.
 No Google account credentials or paid model calls are used.
 
 The live daemon suite also exercises this bridge with the pinned iii engine,

@@ -1,0 +1,2 @@
+{"fixture-bike":[{"role":"user","content":"I tried a new recipe."},{"role":"assistant","content":"How did it taste?"},{"role":"user","content":"It was delicious."},{"role":"assistant","content":"Wonderful!"},{"role":"user","content":"My bike is named Aspen."},{"role":"user","content":"My bike is named Juniper now."}]}
+{"fixture-kayak":[{"role":"user","content":"My kayak is named Osprey."},{"role":"assistant","content":"A fitting name."},{"role":"user","content":"My kayak is named Loon now."}]}

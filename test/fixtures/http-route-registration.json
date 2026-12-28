@@ -14,6 +14,18 @@
   {
     "registration": {
       "type": "http",
+      "function_id": "api::graph-index-incomplete",
+      "config": {
+        "api_path": "/agentmemory/graph/index/incomplete",
+        "http_method": "GET"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
       "function_id": "api::graph-index-migrate",
       "config": {
         "api_path": "/agentmemory/graph/index/migrate",
@@ -251,6 +263,18 @@
       "function_id": "api::replay::sessions",
       "config": {
         "api_path": "/agentmemory/replay/sessions",
+        "http_method": "GET"
+      }
+    },
+    "authRequiredWhenSecretConfigured": true,
+    "wrongBearerStatus": 401
+  },
+  {
+    "registration": {
+      "type": "http",
+      "function_id": "api::replay::import-source",
+      "config": {
+        "api_path": "/agentmemory/replay/import-source",
         "http_method": "GET"
       }
     },

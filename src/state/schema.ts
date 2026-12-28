@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
 import { hasCjk, segmentCjk } from "./cjk-segmenter.js";
 
+const BM25_INDEX = "mem:index:bm25";
+
 export const KV = {
   sessions: "mem:sessions",
-  observations: (sessionId: string) => `mem:obs:${sessionId}`,
+  turnText: (session: string, id: string) =>
+    "mem:turn-text:" + createHash("sha256").update(JSON.stringify([session, id])).digest("hex"),
+  observations: (sessionId: string) => `mem:obs:${sessionId}` as const,
   memories: "mem:memories",
   summaries: "mem:summaries",
   summaryRepairs: "mem:summary:repairs",
@@ -11,7 +15,9 @@ export const KV = {
   metrics: "mem:metrics",
   health: "mem:health",
   embeddings: (obsId: string) => `mem:emb:${obsId}`,
-  bm25Index: "mem:index:bm25",
+  bm25Index: BM25_INDEX,
+  vectorBucket: (bucket: number) => `${BM25_INDEX}:vec:${String(bucket).padStart(4, "0")}` as const,
+  coreMemory: "mem:core-memory",
   vectorPendingLog: "mem:index:vec-pending",
   relations: "mem:relations",
   profiles: "mem:profiles",
@@ -24,13 +30,17 @@ export const KV = {
   graphEdgeKey: "mem:graph:edge-key",
   graphNodeDegree: "mem:graph:node-degree",
   graphMembership: "mem:graph:membership",
+  graphCoverage: "mem:graph:coverage",
   graphRetrievalControl: "mem:graph:retrieval-control",
   graphRetrievalData: "mem:graph:retrieval-data",
+  graphRetrievalDataShard: (index: number) => `mem:graph:retrieval-data:shard:${index.toString(16).padStart(2, "0")}`,
   graphIndexMigration: "mem:graph:index-migration",
   graphIndexManifest: "mem:graph:index-manifest",
   semantic: "mem:semantic",
   procedural: "mem:procedural",
-  teamShared: (teamId: string) => `mem:team:${teamId}:shared`,
+  workspace: (id: string) => `mem:workspace:${id}`,
+  workspaceJobs: (scope: string) => `${scope}:jobs`,
+  teamShared: (teamId: string) => `mem:team:${teamId}:shared` as const,
   teamUsers: (teamId: string, userId: string) =>
     `mem:team:${teamId}:users:${userId}`,
   teamProfile: (teamId: string) => `mem:team:${teamId}:profile`,
@@ -51,6 +61,7 @@ export const KV = {
   crystals: "mem:crystals",
   lessons: "mem:lessons",
   insights: "mem:insights",
+  reflectClusters: "mem:reflect-clusters",
   graphEdgeHistory: "mem:graph:edge-history",
   enrichedChunks: (sessionId: string) => `mem:enriched:${sessionId}`,
   latentEmbeddings: (obsId: string) => `mem:latent:${obsId}`,
@@ -65,10 +76,24 @@ export const KV = {
   recentSearches: "mem:recent-searches",
   projectSessionsIndex: "mem:idx:project-sessions",
   obsSessionIndex: (shard: number) => `mem:idx:obs:${shard}`,
+  turnPageCleanup: "mem:turn-page-cleanup",
+  captureSessionForgotten: "mem:capture:session-forgotten",
+  captureCodexInbox: "mem:capture:codex-inbox",
   captureInbox: "mem:capture:inbox",
-  captureEvents: (shard: string) => `mem:capture:events:${shard}`,
+  captureRecoveryInbox: "mem:capture:recovery-inbox",
+  captureEvents: (shard: string) => `mem:capture:events:${shard}` as const,
   capturePrompts: "mem:capture:prompts",
 } as const;
+
+// New scopes require paging unless explicitly reviewed for a single state::list response.
+// A wrapper that widens a scope to string must also take the paged path.
+export type SingleFrameScope = (typeof KV)[
+  | "sessions" | "summaries" | "summaryRepairs" | "profiles" | "metrics" | "lessons"
+  | "actions" | "actionEdges" | "leases" | "routines" | "signals" | "checkpoints"
+  | "mesh" | "sketches" | "facets" | "sentinels" | "crystals" | "auditMonths"
+  | "accessLog" | "imageEmbeddings" | "slots" | "globalSlots" | "commits" | "retentionScores"
+  | "captureInbox" | "capturePrompts" | "graphNameIndex" | "graphEdgeKey" | "vectorPendingLog" | "coreMemory"
+] | ReturnType<typeof KV.observations | typeof KV.teamShared | typeof KV.captureEvents | typeof KV.vectorBucket>;
 
 export function generateId(prefix: string): string {
   const ts = Date.now().toString(36);

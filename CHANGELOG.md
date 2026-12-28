@@ -6,6 +6,263 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `AGENTMEMORY_CAPTURE_DENY_PATHS` takes a comma-separated list of folders or globs, for example `/tmp,~/scratch/**`. Hooks do not record a session that starts in one of them, so no summary call is made for it (#1834).
+
+## [0.9.40] — 2026-12-23
+
+### Added
+
+- In clients that support MCP Apps, you can [explore results in the conversation](https://github.com/rohitg00/agentmemory/blob/main/packages/mcp/README.md#explore-results-in-the-conversation). Compare two recalled sources, browse a session timeline or inspect workspace jobs. Switching views keeps the same search results (#2049).
+- The [Convex component](https://github.com/rohitg00/agentmemory/tree/main/integrations/convex) lets a Convex app save and search memories on your server with a workspace token. A reactive query shows when each save completes. This release includes the source. The `@agentmemory/convex` package has its own version and release schedule (#2043).
+- `agentmemory connect t3code` adds agentmemory to the MCP servers that T3 Code gives the agents it runs: Claude, Codex, Grok Build, OpenCode and ACP agents. It follows `T3CODE_HOME`, keeps every other setting, and recognizes its entry after T3 Code saves it in its own format. A server you switched off or set up yourself stays unchanged unless you pass `--force`. Each agent keeps its own connection for automatic capture.
+- `agentmemory connect muse-code` adds agentmemory to Muse Code's `mcp_servers` as an optional server, so a stopped AgentMemory never aborts a run. A bridge entry that is already there becomes optional too, also one you switched off, which stays off. A server you set up yourself stays as it is. It follows `XDG_CONFIG_HOME`, creates the settings file with the `schema_version` Muse Code requires, and finds a new install by its `muse` program when no settings directory exists yet.
+- `agentmemory connect lumo` adds agentmemory to Lumo Code's MCP servers in `~/.lumo/mcp.json`. A remote agentmemory server you added there stays unless you pass `--force`, and the command stops without a write when the file changes while it runs. The entry has no `env` block, so add one yourself for a remote server.
+- A Perplexity plugin in `integrations/perplexity` with a `project-memory` skill, and a guide for adding a hosted AgentMemory server to Perplexity Computer and the Perplexity CLI as a remote connector.
+- A setup guide for Raycast AI and Raycast Agents in `docs/plugins/raycast.md`.
+- `POST /agentmemory/snapshot/restore` accepts `"mode": "replace"`, which returns every store that a snapshot holds to its saved state and first commits the state it replaces. Workspaces, team records and audit entries are not part of a snapshot. Snapshots now also hold lessons, insights, facts, procedures, actions, routine runs, slots, image vectors and link history. `merge` stays the default and says what it leaves in place. See [Git snapshots](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#git-snapshots) (#1190 reported by @Tomauskasz).
+- `AGENTMEMORY_COMPRESS_CONCURRENCY` limits how many observations live capture compresses at once. The default is 4. A call that times out keeps its place until the provider request ends (#1603 reported by @herjarsa).
+- `agentmemory status` warns when the file of a whole collection, such as memories, insights or the graph, passes half of the 1 GiB that the state worker can save (#1548 reported by @7889545).
+- `npm run release:status` checks the official MCP Registry listing against the release version, npm package and stdio configuration (#2031).
+
+### Changed
+
+- `POST /agentmemory/graph/build` starts new batches for up to 90 seconds per call, gives the last one up to 60 more to finish, and reports `truncated` and `remainingSessions`. Send the returned `cursor` with the next call to continue where it stopped. It skips observations that are already in the graph and answers 409 while another build runs. The viewer repeats the call until the build is done (#1339 reported by @sageri, #1127 reported by @deemaxx).
+- A provider call that gets a 429 is retried once, and only when the requested wait is five seconds or less. 408, 500, 502 and 504 are now retried once; 503 and 529 up to twice. Anthropic calls stop after 170 seconds, or after `AGENTMEMORY_LLM_TIMEOUT_MS` when it is set (#2035 reported by @7889545).
+- `POST /agentmemory/forget` rejects an empty or malformed `observationIds` list. An empty list used to delete the whole session.
+- With `AGENTMEMORY_AGENT_SCOPE=isolated`, the project you supply must match the session's project. If the session has an owner, `agentId` must match it. If you omit `agentId`, the server uses its `AGENT_ID`. A mismatch returns HTTP 409 on `/agentmemory/session/start` and `/agentmemory/session/end`, or HTTP 422 on `/agentmemory/observe`. Use a new session ID for a different owner. Shared mode still allows handoffs and project moves.
+- On a start conflict, the session start hook can still fetch context without taking over the session. Update the Hermes provider with `agentmemory connect hermes` so it sends the owner when ending an isolated session.
+- Recall skips summaries with mismatched session or project IDs. SQLite imports reconcile summary projects with verified session records.
+- `agentmemory import-jsonl` warns when it imports no session logs and explains how to enable live capture in Claude Code (#927 by sham-jadhav03).
+- `memory_vision_search` and `POST /agentmemory/vision-search` accept `limit` as an alias for `topK`. If you supply both, `topK` wins (#1255 by huuhungn).
+
+### Fixed
+
+- After compaction or resume, changing folders within the same project and agent no longer sends the entire session back to the model. If the history is unchanged, summarization makes no model call (#2055 reported by x777).
+- Project and global slots you delete during a `replace` restore stay deleted, even if the undo snapshot is still being saved. Slots deleted before the restore began can still be recovered.
+- `agentmemory connect lumo` and other connectors that share its JSON installer leave the file untouched if the root or server map is an array, `null` or another non-object value, even with `--force`.
+- Image search finds a shared screenshot in each session that captured it, tracking up to 500 captures per image. Forgetting one capture keeps the others searchable, even when the image is still being embedded (#2054).
+- A replacement import keeps each session until its observations are cleared, so a retry after an interruption can find the remaining observations (#1938 by M-T-D-N).
+- Hooks report HTTP 401 and 403 responses once per invocation on stderr and point to `AGENTMEMORY_SECRET` (#2046 by adityabrabb).
+- Reflection skips non-string lessons in older or imported crystals so one malformed entry no longer stops the run (#2047 by TanmayShah29).
+- A long session no longer goes to the graph model as one oversized prompt. Extraction sends batches of up to 25 observations and 24 KiB, skips observations that are done, tries failed ones up to three times, and reports `llm`, `llmFailed` and `failedBatches` when the model failed and only file and concept links were stored (#2037 reported by @7889545).
+- Rebuilding the graph snapshot has 60 seconds to read the graph instead of 6, and a link from a node to itself no longer turns off the ranked overview (#2036 reported by @VisionCrizzal).
+- Facts, procedures, insights, graph entities, skills and summaries are read from the model's answer only. A draft, an example or reasoning before the answer is no longer stored (#1271 reported by @Giperzvuk).
+- Observations keep the `agentId` sent with them, and capture hooks send the `AGENT_ID` of their own machine, so agents that share a remote server are told apart (#1159 reported by @benjaml4).
+- `memory_governance_delete` also deletes captured observations by their `obs_` IDs (#833 reported by @moo0oong).
+- After a change of embedding model, agentmemory starts with keyword and graph search and keeps the saved vectors, instead of refusing to start (#455 reported by @nickdesi).
+- Insight records written before their source lists were capped shrink automatically, and listing, searching and sweeping insights read the collection in pages instead of one large message (#1548 reported by @7889545).
+- Listing every session reads the summaries in one call (#1326 reported by @jensenxu3).
+- An API key with a pasted dash or quote is reported by header name and position instead of as a "ByteString" error (#637 reported by @zalkrifa).
+- Semantic consolidation writes its facts together instead of one after another (#655 reported by @ftr5672227).
+- A session started from T3 Code is named after the request you typed. The instructions T3 Code puts in front of a prompt no longer become the session's name or first prompt.
+
+## [0.9.39] — 2026-12-20
+
+### Upgrade notes
+
+- Update the CLI and MCP bridge together. Restart any running local daemon and reconnect MCP clients to load the new worker and skill catalog (#2017).
+- When `--port` or `--instance` switches servers, `agentmemory status` and imports no longer forward a credential from another URL. If you use explicit credentials, set `AGENTMEMORY_URL` to the local server and supply its matching `AGENTMEMORY_SECRET`. Status now reports an unknown embedding mode when the server does not provide one (#2014).
+- Before downgrading after offline deletions, finish recovery, verify that the vector checkpoint was saved and pin the model's output width. See the [recovery steps](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/source-and-vector-recovery.md#downgrading-after-offline-deletions) (#2018).
+
+### Added
+
+- MCP clients that support Skills over MCP can discover all 18 bundled skills over personal stdio or Streamable HTTP. Loading a skill grants no extra tool permissions (#2017).
+- `agentmemory import <source> <file>` brings notes, user messages and memory exports into a project. Preview filtered text offline with `--dry-run --json` and pass the returned `previewId` to `--expect-preview` when saving. Repeated imports skip identical text within that project and agent scope. See the [file import guide](https://github.com/rohitg00/agentmemory/blob/main/docs/import.md) (#2015).
+- `agentmemory import entire` saves selected Entire checkpoints as project memories on a local server. Preview with `--dry-run --json`, then choose a checkpoint by ID or import up to 50 at once. Use `--require-on-device` to restrict indexing during import to keyword search or local embeddings. Repeated imports skip IDs already saved in the same project. A global installation also provides `entire agentmemory`. See the [Entire import guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/entire/README.md) (#2014).
+- The viewer adds searchable Replay sessions, tabbed memory and session inspectors, and activity charts. The graph overview can find connected nodes even when a ranking snapshot is unavailable (#2005, #2006, #2009, #1901).
+
+### Fixed
+
+- Setup detects outdated global installs, honors the chosen provider and avoids duplicate capture hooks. Session names reflect the task, and forgetting an observation removes names and summaries derived from it (#2007, #2016).
+- MCP and capture clients respect the selected daemon and its credentials. OpenCode setup recognizes both native and legacy MCP entries. Lowering the capture queue limit still lets previously accepted records drain to their original server (#2019, #2023).
+- Unknown OpenAI-compatible and OpenRouter embedding models get a startup width check. If detection fails, keyword search stays available and saved vectors stay on disk (#2018).
+- DSH applies the same project and agent scope on startup and retry. Update both the daemon and plugin to share project history in shared mode (#2025).
+- Repeating procedural consolidation with unchanged evidence no longer inflates skill rankings. The worker reuses the last matching extraction across restarts. Set `AGENTMEMORY_EXTRACT_CACHE=false` to rerun inference while retaining duplicate protection for recent evidence (#2028).
+- The Orca plugin's Start button launches the latest package. The setup guide now covers `rovo mcp` and the Rovo CLI configuration file (#2013, #2020).
+
+### Changed
+
+- Enrichment, compression and viewer counts read less state. The viewer also does less work at startup and when drawing charts (#2010, #2026).
+- CI selects checks by changed paths. Retrieval checks compare against the PR base, fail when a previously retrieved gold source drops out of the top five and retain completed comparisons if a later benchmark fails (#2021, #2027, #2029).
+
+## [0.9.38] — 2026-12-19
+
+### Upgrade notes
+
+- `@agentmemory/pi` and `@agentmemory/fs-watcher` now carry the agentmemory version, up from 0.1.1 and 0.2.1. Update both: 0.9.36 made HTTPS mandatory for remote servers, and their npm packages get that rule with this release (#1999).
+
+### Added
+
+- The Orca plugin (0.2.0) gives every agent Orca launches agentmemory's MCP tools. Agents you already connected with `agentmemory connect` keep their own server. The panel can start a local server when it is offline, and opening the viewer works on Linux. The plugin now needs Orca 1.4.276 or later. See [the Orca guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/orca/README.md) (#1998).
+- `agentmemory connect rex` adds memory actions to the command palette of the Rex terminal. Search the project's memories and paste one into the pane, save a decision, or continue one agent's session in another agent beside it. An optional `rex-team` skill coordinates agents in panes. See [the Rex guide](https://github.com/rohitg00/agentmemory/blob/main/integrations/rex/README.md) (#1997).
+- Set `AGENTMEMORY_PROJECT_FROM_CWD=1` in an MCP client that starts the bridge in the agent's workspace. `memory_save` calls that name no project then use that folder's project. The default is unchanged (#1998).
+- Recall requests with `limit > 100` return `applied_limit: 100` so callers can tell when results were capped. In `evidence` format at tight token budgets, `graph_skipped` takes priority over `applied_limit` (#1992, fixes #1937 reported by @7889545).
+- Set `OPENROUTER_INCLUDE_REASONING=true` to recover a complete, schema-validated observation or summary XML document from OpenRouter reasoning fields when `message.content` is blank; set it to `false` to ask OpenRouter to exclude reasoning. Free-form reasoning is never used, incomplete drafts fall back to the next provider or request a correction, and Docker / Compose templates forward the setting (#1992, fixes #808 reported by @lukeaus, addressing #810).
+
+### Fixed
+
+- On Windows, starting agentmemory while it already runs no longer waits for PowerShell to read every installed module. On GitHub's Windows runners that start now takes 5.5 to 8.5 seconds instead of 24 to 44 (#2000).
+- Prefix search maintains sorted vocabulary pages after index edits instead of re-sorting the entire vocabulary on each lookup. MCP proxy calls now surface failed `/livez` probes (`4xx`/`5xx`), stopped worker invocations and empty or invalid search responses instead of silently returning local results, and retry the connection on the next call (#1992, related to #1593 reported by @chanfox7).
+- Session summarization retries only a stage with malformed XML once after a 500–750 ms delay, leaving transport retries (timeouts and 429s) to the provider and avoiding replaying completed chunks (#1992, fixes #1936 reported by @7889545).
+- Viewer shows internal engine services with status `available` in green instead of grey, and the health monitor reads `sdk.getConnectionState()` on every sample (#1992, fixes #1988 reported by @Voltaire-By).
+- `POST /agentmemory/routines` validates routine and step fields, whitelists the forwarded payload and returns HTTP 400 on invalid input, matching the generated OpenAPI spec. Slot replacement snapshots its content before awaiting the lock (#1992).
+- Resolved all 24 root TypeScript diagnostics and added `npm run typecheck` to Linux CI. Website footer and trust pages identify `agent-memory.dev` as the only official AgentMemory site (#1992).
+
+### Issues closed
+
+#808, #1936, #1937, #1988.
+
+## [0.9.37] — 2026-12-15
+
+### Upgrade notes
+
+- Upgrade the daemon and MCP bridge together to use session-qualified evidence references. The engine, SDK and helpers stay on iii 0.25.1.
+- For file-backed workspaces, stop the daemon before a backup and include `state_store.db/.workspace-recovery/` with its matching store. Use one writer per data directory. Recovery covers a process crash with the disk intact. See [state storage](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md).
+
+### Added
+
+- Recall can return verbatim passages with source references and UTF-16 offsets under a caller-supplied budget. Set `AGENTMEMORY_EVIDENCE_TOKENIZER_DIR` to count tokens locally. The default limit counts UTF-8 bytes. See [recall](https://github.com/rohitg00/agentmemory/blob/main/docs/recall.md) (#1983, #1984, #1986).
+- File-backed workspaces sync records, job leases and checkpoints before acknowledgment. Workers polling for jobs skip repeated scans of idle workspaces and verify each due job before leasing it (#1985, #1986).
+- Evaluation reports track recall, multi-hop evidence and changes from the previous release. The comparison charts distinguish archived results from fresh runs (#1981, #1983, #1984, #1986).
+
+### Fixed
+
+- Git snapshots now commit only `state.json`. Previously staged files stay staged. Earlier commits are unchanged.
+- The worker retries failed deletion of encrypted vector receipts and preserves completed receipts during shutdown. Custom OpenAI-compatible endpoints skip receipt reuse because model weights can change under the same name. A restart may require another embedding call. See [vector recovery](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/source-and-vector-recovery.md).
+- Evidence packets omit claims cut off after an abbreviation. MCP advertises both ID lists and structured observation references. Docker forwards the tokenizer directory and a failed tokenizer load can be retried without restarting.
+- The crash benchmark checks the worker's explicit vector checkpoint status before falling back to bucket counts on older workers.
+
+## [0.9.36] — 2026-12-13
+
+### Security
+
+- Agent integrations, the CLI and the filesystem watcher now require HTTPS for remote memory servers, even without a token. Clients refuse redirects so conversation data cannot be forwarded to another endpoint. Replace remote HTTP URLs with HTTPS or use a loopback SSH tunnel. The previous `AGENTMEMORY_REQUIRE_HTTPS` setting is no longer needed.
+
+### Upgrade notes
+
+- Workspaces are opt-in. Existing personal memory stays separate. Give each client its own workspace token and grant team access explicitly. See [workspace setup](https://github.com/rohitg00/agentmemory/blob/main/docs/workspaces.md) (#1956, #1958).
+- Check `AGENTMEMORY_INJECT_CONTEXT` before upgrading. Hooks now honor the value saved by the installer. Set it to `true` to inject recalled context (#1967).
+- The viewer keeps the server secret in the current tab by default. Selecting **Remember on this device** saves it in browser local storage. Choose **Forget saved secret** to remove it (#1928).
+
+### Added
+
+- [Terminal plugins and extensions](https://github.com/rohitg00/agentmemory/blob/main/docs/plugins/terminal.md) let you save a project decision in Grok Build TUI, Kimi Code CLI, Qwen Code or legacy Gemini CLI and recall it in another client. Installation leaves background capture off (#1974).
+- Local agents, cloud workers and scheduled bots can share project records over HTTP or MCP, with private and team scopes, leased jobs and separate workspace permissions (#1956, #1957, #1958).
+- In the [cross-language handoff](https://github.com/rohitg00/agentmemory/tree/main/examples/workers), Python saves a decision, Go finds it after a restart and Rust reads it by ID (#1959).
+- Workspace search can combine lexical and vector results and return supporting passages. Personal recall previews keep matching paths, commands and quoted phrases in view (#1955, #1959).
+- `POST /agentmemory/file-context` returns structured file history in `files` alongside the existing Markdown context (#1921).
+- Set `AGENTMEMORY_WORKER_HEAP_MIB` to a positive integer to limit the Compose worker's Node heap in MiB (#1912).
+- The evaluation harness adds EnterpriseRAG-Bench and ATM-Bench, local hybrid retrieval for ATM-Bench, additional LongMemEval-S and LoCoMo reader modes and an [eight-suite workspace smoke test](https://github.com/rohitg00/agentmemory/blob/main/eval/README.md#test-workspaces-across-all-eight-benchmarks). The smoke test checks integration with local fixtures and stubs. It does not measure answer quality (#1908, #1909, #1910, #1911, #1912, #1913, #1914, #1915, #1916, #1920, #1960).
+
+### Fixed
+
+- The viewer distinguishes rejected credentials from connectivity failures, clears a rejected saved secret and reconnects when you enter a new one (#1928, reported in #1926 by @anotherdoesnm).
+- Search logs omit query expansion input. Backups preserve access logs for observations and lessons, including when a restore resumes after interruption (#1966, #1968).
+- Cleanup and consolidation process observations in bounded batches. The upgrade command skips unrelated package manifests (#1969, #1935).
+- MemoryAgentBench uses an isolated tokenizer cache (#1971).
+
+### Documentation
+
+- Each client in the [agent directory](https://www.agent-memory.dev/agents) now has a shareable setup guide. Tools can read the same instructions in [Markdown](https://www.agent-memory.dev/agents.md) or [JSON](https://www.agent-memory.dev/agents.json) (#1974).
+- Added [agent workflows](https://github.com/rohitg00/agentmemory/blob/main/INSTALL_FOR_AGENTS.md), the [workspace skill](https://github.com/rohitg00/agentmemory/blob/main/plugin/skills/agentmemory-workspaces/SKILL.md), Docker Sandbox instructions, research articles and an interactive benchmark explorer (#1933, #1918, #1963, #1972).
+
+## [0.9.35] — 2026-12-06
+
+### Upgrade notes
+
+- **Data directory.** When the platform data dir (for example `~/Library/Application Support/agentmemory` on macOS or `%APPDATA%\agentmemory` on Windows) holds sessions or memories, the CLI uses it even when the folder you start from has a legacy `./data` store. Before, the legacy store in the current folder won without a word, so a populated store looked empty. Each start now warns that the second store is ignored; pass `--data-dir` or set `AGENTMEMORY_DATA_DIR` to pick the legacy one. When the platform store is missing or empty, the legacy store is still used, with a one-time warning that the choice depends on the current folder. A capture spool left in an ignored legacy folder is still drained (#1877, fixes #1857 reported by @nickdesi, based on #1859 by @DimitriChrysafis).
+- **`AGENTMEMORY_SECRET` is never sent over plain HTTP to a remote host.** With a secret set and an `http://` URL that is not loopback (`localhost`, `127.0.0.0/8`, `::1`), the CLI, the MCP REST proxy and `@agentmemory/mcp`, the fs-watcher and the OpenCode capture plugin now refuse instead of sending the bearer in clear text. The Claude Code plugin bridge and the hooks already refused and now use the same rule. Use an `https://` URL or a loopback tunnel, such as SSH to `http://localhost:3111`. `status`, `doctor` and the other CLI commands exit 1 with that message before sending any request, so `doctor` no longer runs its checks or repairs against such a URL. MCP tool calls fail with the message instead of falling back to the local in-memory store, `agentmemory-fs-watcher` exits, and the OpenCode plugin logs it once and sends nothing. Without a secret, plain-HTTP LAN and Docker URLs such as `http://agentmemory:3111` work as before. `http://localhost.:3111` (trailing dot) no longer counts as loopback for the plugin bridge. The OpenClaw, Hermes and omp integrations still only warn unless `AGENTMEMORY_REQUIRE_HTTPS=1` (#1883, supersedes #1779 by @DimitriChrysafis).
+- **Graph retrieval indexes upgrade to a compact layout (`schema` 5) at startup.** On a synthetic graph where each record cites 32 observations, the index takes about 2.6 KB per graph record instead of 19.1 KB in the 0.9.34 layout. At startup, agentmemory rebuilds a ready or building index from 0.9.34 or earlier in the new layout without a command. It first removes the old index data record by record, without listing the index scopes, then builds the new index, so disk and worker memory do not grow past their starting size. Graph retrieval is unavailable until the rebuild finishes; keyword search, vector search and capture keep working, and an interrupted rebuild continues at the next start. A paused index, or one with an unrecovered graph transaction, still needs `agentmemory graph-index migrate --allow-legacy-scan`. A migration that replaces any earlier build now removes that build's data too. When a rebuilt index becomes ready, `cascade-update` runs that were deferred because the index was unavailable run again, so graph facts of memories superseded during the rebuild are marked stale. 0.9.34 and earlier cannot read the new layout, so a downgrade needs a rebuild. See `docs/reliability/graph-index-migration.md` (#1855, #1884, fixes #1854 reported by @jkph99-netizen, with Windows data from @7889545).
+- **`agentmemory stop --force` no longer signals other programs.** `stop`, `remove` and the `doctor` restart fixes signal only a process verified as the iii engine or the agentmemory worker. A process known to be something else, such as Docker Desktop's `com.docker.backend` holding a published port, is never signalled, even with `--force`; `--force` now only covers a PID whose identity cannot be read. On macOS, `ps` cannot show argument boundaries, so a foreground worker started with extra arguments (for example `agentmemory --port ...`) cannot be verified and needs `stop --force`. Workers that the CLI starts in the background are stopped as before (#1879, fixes #1151 reported by @pwflint).
+- **OpenRouter retries an incomplete answer once.** When an OpenRouter completion stops at the token limit, or stops with a blank answer, agentmemory retries once with `max(4096, 2 × MAX_TOKENS)` tokens, capped at 16384, within the same deadline. That can cost one more completion per incomplete answer on paid models; `OPENROUTER_RETRY_INCOMPLETE=false` turns it off. `OPENROUTER_REASONING_EFFORT` (`max`, `xhigh`, `high`, `medium`, `low`, `minimal` or `none`) sends OpenRouter's `reasoning: { effort }` field; when it is unset the request is unchanged. Gemini is unchanged (#1882, builds on #1860 by @tvd2, part of #808 by @lukeaus).
+- **`status` and `doctor` report a state store that is not on disk.** For a managed engine, `agentmemory status` prints `State store: <path>` and exits 1 when the engine keeps state in memory: the state adapter is not file based, its `file_path` is relative, or no store file appeared after the worker ran past the flush window. `doctor` reports the same as `state-store-not-persistent`. Nothing changes when the store is healthy (#1880, fixes #913 reported by @DaveCole).
+- **Lessons.** Replay import keeps whole sentences, so fewer lessons come out of each import. Re-importing the same session no longer reinforces its lessons, and a lesson with no reinforcements that sits at the 0.05 confidence floor, including one saved by hand, is now retired by the decay sweep. Re-importing a transcript without a `sessionId` merges into its earlier session instead of adding a copy. Fragments that older imports pinned with inflated reinforcements are counted by `memory_diagnose` (category `lessons`); `memory_heal` with `categories: ["lessons"]` resets them so the sweep retires them, and `dryRun: true` shows what it would change (#1886, part of #1292 reported by @ericwalisko).
+
+### Added
+
+- `AGENTMEMORY_GRAPH_BUDGET_MS` sets how long a search waits for its graph part, in whole milliseconds from 100 to 10000, default 500. When the budget runs out, `mem::search` returns `graph_skipped: true` and `mem::smart-search` returns `graphSkipped: true`, and the log line names the setting. The Compose project, `docker-compose.yml`, the Coolify manifest and `worker-compose.yaml` forward it (#1852).
+- `OPENROUTER_REASONING_EFFORT` and `OPENROUTER_RETRY_INCOMPLETE`, see the upgrade notes (#1882).
+- `memory_diagnose` and `memory_heal` handle the `lessons` category, see the upgrade notes (#1886).
+- **Benchmarks.** `npm run eval:longmemeval:qa`, `npm run eval:locomo` and `npm run eval:beam -- --tier 100K|500K|1M|10M` run LongMemEval-S, LoCoMo-10 and BEAM end to end: retrieval, an answer model and the benchmark's own judge, with pinned and SHA256-checked datasets. Each run writes a manifest, per-question receipts and a summary that says whether the result is comparable with published scores. `npm run eval:qa:smoke` and `npm run eval:beam -- --smoke` run without an API key against a mock model. No real-model scores are published with this release (#1895, #1897).
+
+### Fixed
+
+- **Capture:** different prompts that Claude Code or Devin send under one `prompt_id`, such as a message typed while the agent is working, are each stored instead of the second one being dropped as a duplicate (#1876, fixes #1874 reported by @ANGU0521). The session-end back-fill gives each prompt the event id of its own live capture, keeps literal `<user_query>` markup in Claude Code prompts, and recognizes prompts stored by earlier releases under the old id, so resuming a session after the upgrade does not store them twice (#1885). The session-end hook streams the transcript and stops reading once it has 50 prompts instead of loading the whole file; on a 67 MB transcript peak memory went from 319 MB to 63 MB (#1878, fixes #1856 reported by @fernandezbaptiste, replaces #1858 by @DimitriChrysafis).
+- **CLI:** inline `#` comments in `.env` values, as in the commented examples of `.env.example`, are stripped before the worker sees them; quoted `#` is kept (#1863 by @DimitriChrysafis, fixes #1861 reported by @Hybrid-Force). The generated Compose project refuses a relative data dir, and on Windows `--data-dir` and `AGENTMEMORY_DATA_DIR` get a drive and an `APPDATA` without a drive or UNC prefix is ignored (#1880). `agentmemory connect` reads agent config files that contain comments or trailing commas, such as Zed's default `settings.json`, and keeps the existing settings instead of replacing them; a file it cannot parse is left unchanged and named. Comments are not written back, and the backup `connect` makes keeps the original (#1849, from #953 by @IgorArkhipov and #966 by @Sushanth012, fixes #952). A stale `iii.pid` no longer keeps `stop` from reaching an orphaned worker, and when no engine is found `stop` no longer suggests killing every port holder (#1879).
+- **Security:** one rule decides where `AGENTMEMORY_SECRET` may be sent, shared by every client, and the local secret files are read only for loopback URLs (#1883).
+- **Graph and search:** the retrieval index stores short posting lists inside their root and derives posting digests from the record, so short lists cost one read instead of one per member (#1855, #1884). The `mem::remember` duplicate check searches only memories, so observations no longer crowd real candidates out of its top 50, and a save on a store with 84,640 indexed documents went from 2,654 ms to 474 ms at p50 (#1872 by @gaodes). `GET /agentmemory/graph/query` and `/agentmemory/graph/stats` answer 500 with the real error for a timeout or state error; only a missing graph function still answers 503 "Knowledge graph not enabled" (#1849, from #341 by @wyh0626).
+- **Reflect and lessons:** `mem::reflect` no longer blocks the worker for 30 to 100 s in its Jaccard clustering fallback. Clusters are built from an integer term index and the work yields to the event loop every 20 ms; the output is the same as before, and 60,000 facts cluster in under a second instead of about 89 s (#1881, fixes #1865 reported by @aberenyi). Replay import keeps a lesson only as a whole sentence, ignores trigger words inside identifiers, wiki links and code, and rejects broken shapes such as unbalanced `**` or brackets (#1886). Facet cleanup on lesson retire and delete runs under the lesson lock, list-item code fences follow CommonMark containment and tab stops, a paragraph after a nested list returns to its parent item, and escaped brackets no longer reject a lesson (#1889, #1894, #1903). Refs #1292 by @ericwalisko; replaces #1864 by @DimitriChrysafis and #1303 by @ericwalisko.
+- **Providers:** OpenAI models that reject `max_tokens` are retried once with `max_completion_tokens`, which is then kept, within the original deadline (#1849, from #1275 by @dKaulig, fixes #1219). An OpenRouter answer without content says whether the token limit cut it off or the model returned only reasoning (#1849, from #810 by @lukeaus, part of #808).
+- **REST:** `POST /agentmemory/consolidate` forwards only `project` (non-empty string) and `minObservations` (positive integer), answers 400 for other values, and answers 500 with the message when a run fails (#1849, from #1041 by @ziishanahmad, fixes #1008).
+- **Hooks:** hooks fall back to `AGENTMEMORY_URL` in `~/.agentmemory/.env`, as the secret already did; the HTTPS rule for remote URLs still applies (#1849, from #975 by @SSgumS). PreToolUse reads the file names of a Codex `apply_patch` call and sends them to enrichment (#1849, from #1016 by @nikitakarimoffaipro-png).
+- **pi:** `memory_health`, `/agentmemory-status` and the status bar say what the health probe saw (auth needed, wrong route, server error, timeout, a name that does not resolve or a failed connection) instead of calling every failure "unreachable". A server that answered with an HTTP status is never called unreachable (#1871 by @gaodes, for #1862).
+- **Windows:** the Hermes provider mirrors native memory writes on Windows by locking with `msvcrt` when `fcntl` is missing. Hints print `~/.agentmemory/.env` instead of the full `C:\Users\...` path. The Codex plugin packaging script uses the system `tar.exe` when `zip` is not installed. `.gitattributes` checks text files out with LF, so a CRLF checkout no longer rewrites the generated hook scripts (#1851, supersedes #1262, #1263 and #1265 by @anhtahaylove).
+
+### Infrastructure
+
+- CI runs the unit tests on Windows (`windows-latest`, Node 24) (#1851, for #1264 by @anhtahaylove). The Windows release gate saves a memory, restarts the worker from `%SystemRoot%\System32` and checks the memory survived (#1880). The graph index release gate sets `AGENTMEMORY_GRAPH_BUDGET_MS=5000` and checks the automatic upgrade from a planted schema 3 index (#1852, #1884). The OpenAI retry budget tests use a controlled clock (#1850). The reflect yield tests bound the event-loop gap by run time, and a session-end test pairs back-fills by event id instead of arrival order (#1888, #1891). Documented counts and README diagrams are synced with the source (#1875, #1888).
+- The npm package description now says what agentmemory does instead of naming the engine it runs on.
+- Website: agent-memory.dev answers `Accept: text/markdown` with Markdown, serves an OpenAPI 3.1 description of the local REST API generated from the route registrations (`npm run docs:check` fails when it is stale), an RFC 9727 API catalog, JSON-LD, `/about` and `/contact` pages, and RFC 9457 problem details for 404s; `llms.txt` describes when and how an agent should use agentmemory and names the official CLI. The footer has assistant logos and a Gemini option, and every page and the docs get their own dark social preview card (#1890, #1892, #1893, #1902, #1904).
+
+### Issues closed
+
+#913, #952, #1008, #1151, #1219, #1854, #1856, #1857, #1861, #1865, #1874. Addressed and still open: #1264 (#1851), #1862 (#1871). Partly addressed and still open: #808 (#1849, #1882), #1292 (#1886, #1889, #1894, #1903).
+
+## [0.9.34] — 2026-11-28
+
+### Upgrade notes
+
+- `MAX_OBS_PER_SESSION` no longer refuses writes once a session reaches its cap. The lowest-value observations of that session are evicted to make room, so late observations in long sessions are kept (#1174 by @sbynode-ux).
+- `POST /agentmemory/graph/import-graphify` reports `truncated`, `limits`, `droppedNodes` and `droppedEdges` when a graph is larger than `AGENTMEMORY_GRAPH_IMPORT_MAX_NODES` (default 5000) or `AGENTMEMORY_GRAPH_IMPORT_MAX_EDGES` (default 20000) (#1757).
+- `AUTO_FORGET_INTERVAL_MS` values below 60000 or that are not numbers fall back to the hourly default instead of running the sweep every millisecond (#1744).
+- The Hermes plugin manifest declares `provides_hooks: []` and `requires_hermes: ">=0.21.6"`, so `hermes plugins doctor` passes (#1759).
+- With `AGENTMEMORY_ALLOW_AGENT_SDK=true`, a provider key such as `OPENAI_API_KEY` and no `AGENTMEMORY_LLM_PROVIDER`, agentmemory now runs zero-LLM instead of starting Claude Agent SDK sessions. Set `AGENTMEMORY_LLM_PROVIDER` to the provider whose key you want to use, or to `agent-sdk` to keep the fallback. Boot, `doctor`, `status` and the viewer name both choices. A key that `EMBEDDING_PROVIDER` reads does not count as a provider key here, so when that is the only key the fallback still starts Agent SDK sessions (#1762).
+- The core tool set (`AGENTMEMORY_TOOLS=core`) lists 9 tools instead of 8: `memory_lesson_recall` joins `memory_lesson_save`, so a core-mode client can read the lessons it saves (#1837).
+- New graph retrieval indexes are stored in 64 state scopes instead of one. Each scope holds about one 64th of the index, so the 1 GiB limit of a file-backed scope is reached far later; a very large index can still reach it. 0.9.33 and earlier cannot read the new layout, so a downgrade needs a rebuild. An index built by an earlier release keeps its single scope until you run `agentmemory graph-index migrate --allow-legacy-scan`; `/agentmemory/status` reports `graph-index-scope-limit` when that scope grows past 512 MiB. See `docs/reliability/graph-index-migration.md` (#1840).
+- A stdio MCP bridge with its own `AGENT_ID` now sends it to the server. On a shared server, memories and actions saved through that bridge carry the bridge agent, and a bridge with `AGENTMEMORY_AGENT_SCOPE=isolated` filters recall, smart search and sessions by its own agent. Memories saved through such a bridge before this release have no bridge agent; pass `agentId: "*"` to read them. A server that runs isolated is unchanged (#1846).
+
+### Added
+
+- **Orca plugin.** `integrations/orca` adds an agentmemory panel to Orca: server status, search and the latest memories of the open project, sending a memory to an agent, opening the viewer, and optional capture of agent tool calls (#1774).
+- **README diagrams.** Architecture, pipeline and stack diagrams that `npm run docs:sync` keeps in step with the source (#1800).
+- The audit log supports more than one listener; `addAuditListener` returns its unsubscribe (#1788 by @zack-dev-cm, step 1 of #1741).
+- `POST /agentmemory/metrics/reset` (optional `functionId`) clears the function counters and records a `metrics_reset` audit entry (#1794).
+- `AGENTMEMORY_COMPRESS_TIMEOUT_MS` sets the time budget for one `mem::compress` run, 1000 to 600000, default 60000. Raise it for slow or local models (#1822).
+- `/agentmemory/status` returns `index.vectorBackfillReason` when the vector backfill is paused, and the status page shows it (#1820).
+- **MCP over Streamable HTTP.** `POST /agentmemory/mcp` is one JSON-RPC endpoint for clients that connect to an MCP server by URL. It serves the same tools, resources and prompts as the stdio bridge, answers each request with one JSON response instead of an event stream, answers notifications with an empty `202`, and keeps no session state. It accepts protocol revisions `2025-03-26` to `2025-11-25` and `2026-07-28` (#1842).
+- `AGENTMEMORY_REFLECT_BUDGET_MS` sets the time budget of a scheduled reflect run, default 600000, at least 60000 (#1832 by @MatejZeman02).
+
+### Fixed
+
+- **Search and indexes:** superseded and wiped memories leave the search index (#1704 by @DimitriChrysafis). Flow-compressed and auto-paged memories are indexed, so they are searchable (#1709 by @DimitriChrysafis, #1811). Keyword index sessions that failed to load at boot are retried in the background (#1755). Graph queries keep their bounded matches when the byte budget runs out instead of returning nothing (#1767 by @zack-dev-cm). Compact smart-search uses the indexed `memoryType` instead of reading each memory (#1761 by @reevesc88). Scoped recall skips session reads it does not need (#1723 by @reevesc88). Lesson recall applies its filters before the candidate limit (#1721 by @Mike-Animal-Counseling). `mem::insight-list` keeps only the requested top results while paging (#1783 by @zack-dev-cm).
+- **Memory safety:** the governance delete, evict, auto-forget and retention delete paths hold the `mem:remember` lock (#1746). The auto-forget contradiction pass only compares memories in the same project and agent scope, and image references are released only after the memory delete succeeds (#1744). Snapshots fail when a state read fails instead of saving a partial snapshot (#1768 by @DimitriChrysafis). `mem::relate` and the auto-forget supersede step run under the `mem:remember` lock, so related ids and superseded flags are not lost when two writers touch the same memory (#1824 by @orshih6).
+- **Capture:** the spool drain keeps files it could not read instead of deleting them (#1748). Empty observations skip compression (#1771 by @DimitriChrysafis). OpenCode sends a stable event ID, so replayed capture events are stored once (#1751 by @gezerui888). Durable capture replays do a point read before listing the session (#1773 by @zack-dev-cm). A `404` from the HTTP worker during a stop or restart no longer deletes the live observation and the spool: only agentmemory's own rejection and 413 are permanent, and 401, 403 and 404 keep the record for a later retry (#1808). Hooks no longer write the spool into a project that has a legacy `data/` folder, and the spool an earlier version left there is still read (#1810). A daemon with a custom data directory drains the folder the hooks write to (#1809). A drain replay keeps a record queued when its durability copy could not be written. Capture clears the pending compression marker when the session cap removes the observation source (#1812). Tool observations keep the subagent id and type that Claude Code hooks send (#1818 by @jtl4098).
+- **Providers:** a half-open circuit breaker lets one probe through instead of every caller (#1749). Provider wrappers keep optional vision support (#1798 by @zack-dev-cm). Summary recovery honors the compression opt-in (#1770 by @zack-dev-cm). The Claude Agent SDK fallback no longer overrides a configured provider key; a key that `EMBEDDING_PROVIDER` reads does not count (#1762).
+- **MCP:** `memory_save` accepts `concepts` and `files` as arrays and forwards `ttlDays` and `sourceObservationIds` (#1745). The stdio transport treats a stdout `EPIPE` as a client disconnect, not a crash, so normal client shutdowns no longer write `mcp-crash.log` entries (#1797 by @m1l0rdz). The status resource and consolidation status use key counts instead of loading every record (#1789, #1772 by @zack-dev-cm). The `memory_recall` description says that it does not return lessons and names `memory_lesson_recall` and `memory_smart_search` (#1829).
+- **Compression:** a raw `&` or `<` that the model did not escape, as in `2>&1`, `git status && npm test` or `Vec<Row>`, no longer makes `parse_failed` permanent. The retry prompt names the escaping rule, the real error is logged, and a timeout is stored as `compression_timeout` (#1822).
+- **Reflect:** without a concept graph, reflect builds every cluster instead of stopping at the first word that already joined one (#1833). The scheduled consolidation gives reflect a time budget: reflect starts another LLM call only while it still fits, answers before the pipeline stops waiting, and skips clusters whose evidence has not changed, so a run that was cut short continues on the next one (#1832 by @MatejZeman02).
+- **MCP bridge identity:** the stdio bridge sends its `AGENT_ID` and scope to the server, so bridged saves and actions are no longer stored without an agent and an isolated bridge filters its reads. An explicit `agentId` in the call wins, then the agent of a server that runs isolated, then the bridge agent. A configured `AGENT_ID` of `*` is an agent name, not the wildcard (#1846, based on #1830 by @LuckVd).
+- **Graph index:** new retrieval index builds spread their data over 64 state scopes and rewrite only the scopes that changed, instead of one scope that the file-backed state worker stops saving near 1 GiB (#1840).
+- **Consolidation:** the semantic tier shows the model the known facts with their ids and reinforces a fact the model marks as a restatement, or one that only adds filler words, instead of storing a reworded copy. A changed number, a swapped word or an added negation stores a new fact (#1793).
+- **Status:** function health follows the last 10 calls, so a fixed provider clears the warning. The status page and the viewer name that window next to the failure rate (#1794).
+- The pi extension keeps the previous working directory when a host omits `ctx.cwd` (#1807). Pi recall injects the narrative of each hit instead of the title only, and saved memories lead the block ahead of raw observations (#1826 by @jmlheureux).
+- **Audit:** the recall query stored in a `lesson_recall` or `insight_search` audit row is capped at 500 characters, with the original length kept (#1804 by @b84330808, part of #1792).
+- **Index and recall:** `GET /agentmemory/status` reports why the vector backfill is paused (#1820). A supersede that stopped between its two writes is repaired at the next keyword rebuild, for the whole version chain, and each repair writes a `heal` audit row. Memory import rejects a repeated memory id. File history reads the project session index and no longer scans every session (#1725, #1733). `memory_lesson_recall` is part of the core tool set, which now has 9 tools (#1837). (#1841)
+- PreToolUse enrichment passes the project to file-context and loads session history concurrently (#1747).
+- **CLI:** `agentmemory connect` works on native Windows (#1754). `connect` and `status` say when an agent is connected with MCP only and captures nothing on its own (#1756). `status` explains an iii engine that runs without the agentmemory worker (#1758). `agentmemory demo` waits until seeded observations are searchable (#1760). Generated Compose YAML no longer repeats env-file values, including provider keys, as explicit worker overrides (#1769 by @zack-dev-cm). A stale Compose PID from before a reboot no longer blocks startup when the process identity cannot be read (#1805).
+
+### Infrastructure
+
+- CI typechecks `src/hooks` (`npm run typecheck:hooks`) and runs `docs:check` (#1785 by @zack-dev-cm, #1800). The release gate forces the dead-letter capture failure with `AGENTMEMORY_RELEASE_GATE_FAIL_OBSERVE__` instead of the session cap (#1766).
+- The skills references are generated for MCP over HTTP routes, variables without the `AGENTMEMORY_` prefix and the `agentmemory --help` text, so `npm run skills:check` catches drift in them (#1845).
+- Website: shorter home page with an agent strip, a walkthrough of how a memory is stored and recalled, and install tabs (#1843).
+
+### Issues closed
+
+#1724, #1726, #1727, #1728, #1729, #1730, #1731, #1732, #1736, #1762, #1763, #1764, #1793, #1794, #1795, #1805, #1807, #1808, #1809, #1810, #1819, #1822, #1825, #1828, #1829, #1831, #1833. Partly addressed and still open: #1733 (#1747), #1735 (#1789, #1772), #1741 (#1788), #1815 (#1840), #1820 (#1836).
+
 ## [0.9.33] — 2026-11-09
 
 ### Upgrade notes
@@ -374,6 +631,13 @@ Wave release closing several breaking regressions reported against v0.9.26, plus
 - `/agentmemory:forget` skill still calls `memory_governance_delete` which only touches `KV.memories` and never observations ([#833](https://github.com/rohitg00/agentmemory/issues/833)). Skill rewrite + new `memory_forget` MCP tool tracked separately.
 - `crypto.randomUUID()` global-only on Node <19 ([#715](https://github.com/rohitg00/agentmemory/issues/715)). Drop-in import fix tracked.
 
+[0.9.40]: https://github.com/rohitg00/agentmemory/compare/v0.9.39...v0.9.40
+[0.9.39]: https://github.com/rohitg00/agentmemory/compare/v0.9.38...v0.9.39
+[0.9.38]: https://github.com/rohitg00/agentmemory/compare/v0.9.37...v0.9.38
+[0.9.37]: https://github.com/rohitg00/agentmemory/compare/v0.9.36...v0.9.37
+[0.9.36]: https://github.com/rohitg00/agentmemory/compare/v0.9.35...v0.9.36
+[0.9.35]: https://github.com/rohitg00/agentmemory/compare/v0.9.34...v0.9.35
+[0.9.34]: https://github.com/rohitg00/agentmemory/compare/v0.9.33...v0.9.34
 [0.9.33]: https://github.com/rohitg00/agentmemory/compare/v0.9.32...v0.9.33
 [0.9.32]: https://github.com/rohitg00/agentmemory/compare/v0.9.31...v0.9.32
 [0.9.31]: https://github.com/rohitg00/agentmemory/compare/v0.9.30...v0.9.31

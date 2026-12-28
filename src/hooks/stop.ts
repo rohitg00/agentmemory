@@ -1,5 +1,9 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
+import { codexEvent, codexHost, hookSessionId, internalCodexHost } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
+import { codexHookEnabled, hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
 
 // Inlined — see src/hooks/sdk-guard.ts for canonical version. Kept local
@@ -28,52 +32,49 @@ function boundReply(reply: string): { text: string; bytes?: number } {
 
 async function main() {
   if (isDrainChild()) return runDrainChild();
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
-  if (isSdkChildContext(data)) {
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) {
     // Do not summarize from inside a Claude Agent SDK child session;
     // would re-enter agent-sdk provider and loop (see sdk-guard.ts).
     return;
   }
 
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+  const sessionId = hookSessionId(data, enabled);
+  const cwd = hookCwd(data) || process.cwd();
+  const project = resolveProject(cwd);
+  const bound = enabled ? codexEvent(project, sessionId, "stop", data) : undefined;
+  if (enabled && internalCodexHost(data)) return;
   const reply = data.last_assistant_message;
-  if (typeof reply === "string" && reply.trim()) {
+  if ((!enabled || !codexHost(data) || bound) && typeof reply === "string" && reply.trim()) {
     const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-    const cwd = hookCwd(data) || process.cwd();
-    const bounded = boundReply(reply);
+    const retain = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT");
+    const bounded = retain ? { text: stripPrivateData(reply), bytes: undefined } : boundReply(reply);
     const body = {
       hookType: "stop",
       sessionId,
-      project: resolveProject(cwd),
+      project,
       cwd,
       timestamp: new Date().toISOString(),
       data: {
+        ...(bound ? { turn_id: bound.turn.turnId } : {}),
         last_assistant_message: bounded.text,
         ...(bounded.bytes === undefined ? {} : { last_assistant_message_bytes: bounded.bytes }),
       },
     };
-    await captureObservation(withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
+    await captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
     clearTimeout(capture);
   }
 
   setTimeout(() => process.exit(0), END_CAP_MS).unref();
   if (transportBlocked()) return;
   fetch(`${REST_URL}/agentmemory/session/end`, {
+    redirect: "error",
     method: "POST",
     headers: authHeaders(),
-    body: JSON.stringify({ sessionId, final: false }),
+    body: JSON.stringify({ sessionId, project, agentId: hookAgentId(), final: false }),
     signal: AbortSignal.timeout(5000),
   }).catch(() => {});
 }

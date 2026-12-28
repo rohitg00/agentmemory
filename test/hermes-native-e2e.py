@@ -48,11 +48,14 @@ def probe(out):
     add_result = memory_tool(**add_args, store=native_store)
     assert json.loads(add_result).get('success'), add_result
     manager.notify_memory_tool_write(add_result, add_args)
-    replace_args = {'action': 'replace', 'target': 'memory', 'old_text': 'NATIVE_OLD_WOMBAT', 'content': 'NATIVE_REPLACEMENT_OTTER uses corrected storage semantics.'}
+    # Newer hosts patch a span, so use the full entry to test the same replacement.
+    action = 'patch' if callable(getattr(native_store, 'patch', None)) else 'replace'
+    replace_args = {'action': action, 'target': 'memory', 'old_text': old_native, 'content': 'NATIVE_REPLACEMENT_OTTER uses corrected storage semantics.'}
     replace_result = memory_tool(**replace_args, store=native_store)
     assert json.loads(replace_result).get('success'), replace_result
     manager.notify_memory_tool_write(replace_result, replace_args)
-    has_previous_entry = isinstance(json.loads(replace_result).get('replaced_entry'), str)
+    previous_key = 'patched_entry_before' if action == 'patch' else 'replaced_entry'
+    has_previous_entry = isinstance(json.loads(replace_result).get(previous_key), str)
     old_recalled = 'NATIVE_OLD_WOMBAT' in json.dumps(api(base, 'smart-search', {'query': 'NATIVE_OLD_WOMBAT', 'project': 'hermes-native-e2e'}))
     if has_previous_entry:
         assert not old_recalled, 'Native replacement left the old active record searchable.'
@@ -258,6 +261,8 @@ def run(args):
   api_mode: chat_completions
 security:
   allow_lazy_installs: false
+gateway:
+  unmanaged_idle_exit_seconds: 2
 agent:
   max_turns: 6
   reasoning_effort: none
@@ -295,6 +300,13 @@ display:
     def host_run(command, name, timeout=90):
         result = subprocess.run([str(args.python), *command], cwd=out, env=env, text=True, capture_output=True, timeout=timeout)
         (out / f'{name}.log').write_text(result.stdout + result.stderr)
+        # Gateway-backed hosts retain the previous MCP config and credentials across CLI runs.
+        if command[:2] == ['-m', 'hermes_cli.main']:
+            deadline = time.monotonic() + 30
+            while (hh / 'gateway.pid').exists():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f'{name} gateway did not release the isolated profile')
+                time.sleep(0.2)
         assert result.returncode == 0, f'{name} exited {result.returncode}; inspect its log.'
     def local_api(path, body=None):
         with patch_environment(env):

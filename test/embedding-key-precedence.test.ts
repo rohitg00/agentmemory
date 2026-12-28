@@ -45,7 +45,7 @@ describe("OpenAI embedding key precedence", () => {
     const { createEmbeddingProvider } = await import(
       "../src/providers/embedding/index.js"
     );
-    const provider = createEmbeddingProvider();
+    const provider = await createEmbeddingProvider();
     expect(provider?.name).toBe("openai");
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")

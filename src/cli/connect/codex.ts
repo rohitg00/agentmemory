@@ -11,7 +11,7 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
-  readJsonSafe,
+  tryReadJsonForUpdate,
   writeJsonAtomic,
 } from "./util.js";
 import {
@@ -27,9 +27,6 @@ const CODEX_HOOKS = join(CODEX_DIR, "hooks.json");
 const TOML_BLOCK = `[mcp_servers.agentmemory]
 command = ${JSON.stringify(AGENTMEMORY_MCP_BLOCK.command)}
 args = [${AGENTMEMORY_MCP_BLOCK.args.map((arg) => JSON.stringify(arg)).join(", ")}]
-
-[mcp_servers.agentmemory.env]
-AGENTMEMORY_URL = "http://localhost:3111"
 `;
 
 const SECTION_HEADER = "[mcp_servers.agentmemory]";
@@ -247,8 +244,10 @@ function installCodexHooks(opts: ConnectOptions): ConnectResult {
     };
   }
 
-  const existing = readJsonSafe<HookManifest>(CODEX_HOOKS);
-  const merged = buildMergedHooks(existing, pluginRoot);
+  const hooksRead = tryReadJsonForUpdate<HookManifest>(CODEX_HOOKS);
+  if (!hooksRead.ok) return { kind: "skipped", reason: hooksRead.reason };
+  const existing = hooksRead.value;
+  const merged = { ...existing, ...buildMergedHooks(existing, pluginRoot) };
 
   if (opts.dryRun) {
     p.log.info(

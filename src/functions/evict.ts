@@ -1,5 +1,5 @@
 import type { IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type {
   Session,
   CompressedObservation,
@@ -59,6 +59,11 @@ function isCompressedObservation(
     typeof observation.title === "string" &&
     observation.title.length > 0
   );
+}
+
+// Recovery names a session that has no title yet. That is no new activity.
+function sessionRevision({ title: _title, titleAt: _titleAt, agentTitleAt: _agentTitleAt, fallbackTitle: _fallbackTitle, ...rest }: Session): string {
+  return JSON.stringify(rest);
 }
 
 async function recoverStaleSession(
@@ -127,6 +132,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
         if (!current || !eligible(current)) return null;
         await markCaptureEventDeleted(kv, current);
         await kv.delete(KV.observations(sessionId), selected.id);
+        await clearDeletedTurnPages(kv, sessionId, selected.id, current.turnText);
         getSearchIndex().remove(selected.id);
         vectorIndexRemove(selected.id);
         indexCleaned = true;
@@ -176,7 +182,7 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
               });
             if (!observations) continue;
 
-            const sessionRevision = JSON.stringify(session);
+            const revision = sessionRevision(session);
             const observationsRevision = JSON.stringify(observations);
             let recovered = false;
             const hasCompressedObservations = observations.some(
@@ -196,11 +202,12 @@ export function registerEvictFunction(sdk: IIIClient, kv: StateKV): void {
             try {
               const removed = await withKeyedLock(`obs:${session.id}`, async () => {
                 const current = await kv.get<Session>(KV.sessions, session.id);
-                if (!current || JSON.stringify(current) !== sessionRevision) return false;
+                if (!current || sessionRevision(current) !== revision) return false;
                 const currentObservations = await kv.list(KV.observations(session.id));
                 if (JSON.stringify(currentObservations) !== observationsRevision) return false;
-                await kv.delete(KV.sessions, session.id);
                 await kv.delete(KV.summaryRepairs, session.id);
+                await kv.delete(KV.graphCoverage, session.id);
+                await kv.delete(KV.sessions, session.id);
                 return true;
               });
               if (!removed) continue;

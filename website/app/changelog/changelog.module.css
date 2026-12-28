@@ -1,13 +1,15 @@
 .layout {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: clamp(24px, 5vw, 72px);
+  grid-template-columns: minmax(200px, 23%) minmax(0, 48rem);
+  gap: clamp(28px, 6vw, 88px);
   align-items: start;
 }
 
 .toc {
   position: sticky;
-  top: 84px;
+  top: 86px;
+  max-height: calc(100dvh - 110px);
+  overflow-y: auto;
   display: grid;
   gap: var(--s-3);
 }
@@ -19,7 +21,9 @@
   color: var(--muted);
 }
 
-.toc ul {
+.jump { display: none; }
+
+.toc ul, .jump ul {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -28,13 +32,13 @@
   border-left: 1px solid var(--line);
 }
 
-.toc a {
+.toc a, .jump a {
   display: flex;
   justify-content: space-between;
   gap: var(--s-2);
-  padding: 4px 0 4px 12px;
+  padding: 7px 10px 7px 12px;
   margin-left: -1px;
-  border-left: 1px solid transparent;
+  border-left: 2px solid transparent;
   font-size: var(--t-12);
   color: var(--muted);
   transition: color var(--dur-1) ease, border-color var(--dur-1) ease;
@@ -44,9 +48,13 @@
   color: var(--ink-2);
 }
 
-.toc a:hover {
-  color: var(--ink);
-  border-left-color: var(--ink);
+.toc a:focus-visible { outline-offset: -2px; }
+
+.toc a:hover, .jump a:hover,
+.toc a[aria-current="location"],
+.toc a[aria-current="location"] :global(.mono) {
+  color: var(--accent-ink);
+  border-left-color: var(--accent);
 }
 
 .releases {
@@ -58,13 +66,15 @@
 .release {
   display: grid;
   gap: var(--s-4);
-  scroll-margin-top: 84px;
+  scroll-margin-top: 12px;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 
 .head {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--s-4);
   padding-bottom: var(--s-3);
   border-bottom: 1px solid var(--line);
@@ -81,6 +91,7 @@
 }
 
 .head time {
+  margin-left: auto;
   font-size: var(--t-12);
   color: var(--muted);
 }
@@ -101,16 +112,27 @@
   .layout {
     grid-template-columns: minmax(0, 1fr);
   }
-  .toc {
-    position: static;
+  .toc { display: none; }
+  .jump {
+    padding: 0 14px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--radius);
+    background: var(--surface);
   }
-  .toc ul {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .jump summary {
+    font-size: var(--t-14);
+    font-weight: 530;
+    line-height: 44px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .jump { display: block; }
+  .jump summary::marker { color: var(--accent-ink); }
+  .jump ul {
+    max-height: 40dvh;
+    overflow-y: auto;
     border-left: 0;
-    gap: 0 var(--s-4);
+    margin-bottom: 12px;
   }
-  .toc a {
-    padding-left: 0;
-    border-left: 0;
-  }
+  .jump a { padding-block: 10px; }
 }

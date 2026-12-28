@@ -114,6 +114,7 @@ describe("first vector checkpoint", () => {
     const vector = new VectorIndex();
     const persistence = new IndexPersistence(kv as never, vector, { saveIntervalMs: 60_000 });
     vector.restoreFrom((await persistence.load()).vector!);
+    expect(persistence.status().hasVectorCheckpoint).toBe(true);
     kv.writes.length = 0;
     add(vector, "obs_new");
     persistence.scheduleSave();
@@ -157,13 +158,14 @@ describe("first vector checkpoint", () => {
       await persistence.prepareBackfill(await persistence.load());
       expect(await persistence.completeBackfill()).toBe(true);
     }
+    expect(persistence.status().hasVectorCheckpoint).toBe(false);
     const previousMeta = await kv.get(INDEX_SCOPE, META_KEY);
     const previousSavedAt = persistence.status().vector?.lastSavedAt;
     fail = true;
     add(vector, "obs_1");
     persistence.scheduleSave();
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(persistence.status()).toMatchObject({ firstCheckpointPending: true, pendingChanges: 1 });
+    expect(persistence.status()).toMatchObject({ buckets: 1, hasVectorCheckpoint: false, firstCheckpointPending: true, pendingChanges: 1 });
     expect(persistence.status().vector?.lastSavedAt).toBe(previousSavedAt);
     expect(await kv.get(INDEX_SCOPE, META_KEY)).toEqual(previousMeta);
     const writesAfterFailure = kv.writes.length;
@@ -171,7 +173,7 @@ describe("first vector checkpoint", () => {
     await vi.advanceTimersByTimeAsync(59_999);
     expect(kv.writes).toHaveLength(writesAfterFailure);
     await vi.advanceTimersByTimeAsync(1);
-    expect(persistence.status()).toMatchObject({ firstCheckpointPending: false, pendingChanges: 0 });
+    expect(persistence.status()).toMatchObject({ hasVectorCheckpoint: true, firstCheckpointPending: false, pendingChanges: 0 });
     expect(persistence.status().vector?.lastError).toBeNull();
     expect((await new IndexPersistence(kv as never, new VectorIndex()).load()).vector?.size).toBe(1);
   });
@@ -189,7 +191,10 @@ describe("first vector checkpoint", () => {
     const vector = new VectorIndex();
     const persistence = new IndexPersistence(failingKV as never, vector, { bucketSize: 1, saveIntervalMs: 60_000 });
     add(vector, "obs_1");
-    await persistence.save();
+    const saving = persistence.save();
+    expect(persistence.status()).toMatchObject({ buckets: 1, saving: true, hasVectorCheckpoint: false });
+    await saving;
+    expect(persistence.status().hasVectorCheckpoint).toBe(true);
     add(vector, "obs_2");
     fail = true;
     await persistence.save();

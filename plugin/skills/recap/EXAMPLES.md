@@ -1,62 +1,46 @@
-# recap worked examples
+# Recap worked examples
 
-## 1. This week
+## Recent work
 
-User: "Recap this week."
-
-Window: last 7 days. Invocation:
-
-```json
-memory_sessions { "project": "app", "limit": 30 }
+```text
+memory_sessions {"project":"app","limit":30}
 ```
 
-Response (after filtering to cwd and the 7-day window):
+Suppose the following two sessions fall inside the requested local window.
+These are selected fields from the response.
 
 ```json
 {
   "sessions": [
-    { "id": "7f3a9c21", "cwd": "/Users/dev/app", "title": "Auth refresh rework",
-      "startedAt": "2026-06-07T09:00:00Z", "observationCount": 14, "status": "completed",
-      "concepts": ["jwt-refresh-rotation", "auth-flow"] },
-    { "id": "b21d004e", "cwd": "/Users/dev/app", "title": "Rate limiter audit",
-      "startedAt": "2026-06-05T14:00:00Z", "observationCount": 9, "status": "completed",
-      "concepts": ["rate-limiter", "per-ip-bug"] }
-  ]
+    {"id":"7f3a9c21","project":"app","cwd":"/Users/dev/app","status":"completed",
+     "startedAt":"2026-06-07T09:00:00Z","observationCount":14,
+     "title":"Refresh rotation",
+     "summary":{"title":"Refresh rotation","keyDecisions":["Rotate tokens on use."]}},
+    {"id":"b21d004e","project":"app","cwd":"/Users/dev/app","status":"completed",
+     "startedAt":"2026-06-05T14:00:00Z","observationCount":9,
+     "title":"Audit rate limits","firstPrompt":"Audit rate limits."}
+  ],
+  "nextCursor": null
 }
 ```
 
-Per session, pull highlights:
+For a UTC user, report two sessions across two days and 23 observations.
+Attribute the rotation decision to `7f3a9c21`. The second prompt names an
+audit but gives no findings. Search for supporting observations if needed.
 
-```json
-memory_recall { "query": "jwt-refresh-rotation auth-flow", "project": "app", "limit": 3 }
+```text
+memory_recall {"query":"rate limits","project":"app","targetLayer":"observation","limit":3}
 ```
 
-Present:
+Use only hits whose `sessionId` matches `b21d004e` for the audit.
 
-> **2026-06-07**
-> - `7f3a9c2` Auth refresh rework, 14 obs, completed
->   - [8] Rotate refresh tokens on every use
->
-> **2026-06-05**
-> - `b21d004e` Rate limiter audit, 9 obs, completed
->   - [7] limit.ts counts per-IP, not per-user
->
-> 2 sessions across 2 days, 23 observations.
+## A count instead of a date
 
-## 2. Bare number
+For the last three sessions in a known project, request the three most recent
+matches. If the identifier is unknown, page through results and check the
+directory boundary before selecting three.
 
-User: "recap 3"
+## No matches today
 
-Treat as `last 3`. Call `memory_sessions { "project": "app", "limit": 3 }`
-using the recorded project identifier, then group by date. If the identifier is
-unknown, page through results and filter by directory before selecting three.
-
-## 3. Empty window
-
-User: "Recap today."
-
-If `memory_sessions` returns no session whose `startedAt` is today and whose
-`cwd` matches:
-
-> No sessions today for this project. The most recent was yesterday, `7f3a9c2`
-> Auth refresh rework. Want a recap of that instead?
+Report no recorded sessions for the requested project today after checking
+the relevant pages. Do not infer the most recent date without a matching row.

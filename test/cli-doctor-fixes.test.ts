@@ -52,6 +52,8 @@ function stubEffects(overrides: Partial<DoctorEffects> = {}): DoctorEffects {
     runStop: async () => ({ ok: true, message: "stopped" }),
     runStart: async () => ({ ok: true, message: "started" }),
     clearEnginePidAndState: () => {},
+    claudeHooks: () => ({ state: "ok", from: "/opt/agentmemory" }),
+    installClaudeHooks: async () => ({ ok: true, message: "installed" }),
     ...overrides,
   };
 }
@@ -101,16 +103,16 @@ describe("doctor v2 diagnostic catalog", () => {
     expect(status.ok).toBe(true);
   });
 
-  it("no-llm-provider-key fails when env has only placeholders", async () => {
+  it("leaves a placeholder key to env-placeholder-keys, because running without an LLM is fine", async () => {
     const diagnostics = buildDiagnostics(
       stubEffects({
         envFileExists: () => true,
         readEnvFile: () => ({ ANTHROPIC_API_KEY: "your-key-here" }),
       }),
     );
-    const check = diagnostics.find((d) => d.id === "no-llm-provider-key")!;
-    const status = await check.check(stubCtx());
-    expect(status.ok).toBe(false);
+    const statusOf = (id: string) => diagnostics.find((d) => d.id === id)!.check(stubCtx());
+    expect((await statusOf("no-llm-provider-key")).ok).toBe(true);
+    expect((await statusOf("env-placeholder-keys")).ok).toBe(false);
   });
 
   it("no-llm-provider-key passes when one real key is set", async () => {
@@ -245,25 +247,33 @@ describe("doctor v2 diagnostic catalog", () => {
       });
     });
 
-    it("points at the env-missing fix when neither the file nor the environment has a key", async () => {
-      const diagnostics = buildDiagnostics(
-        stubEffects({
-          envFileExists: () => false,
-          readEnvFile: () => ({}),
-          processEnv: () => ({}),
-        }),
-      );
-      const check = diagnostics.find((d) => d.id === "no-llm-provider-key")!;
-      const status = await check.check(stubCtx());
-      expect(status.ok).toBe(false);
-      expect(status.detail).toContain("env-missing");
-      expect(await statusFor({}, {})).toEqual({ ok: false, detail: "no provider chosen" });
+    it("passes when no provider is chosen, because LLM features are optional", async () => {
+      expect(await statusFor({}, {})).toEqual({ ok: true, detail: "none chosen; LLM features are optional" });
     });
 
     it("keeps the agent-sdk label when the only key is reserved for embeddings", async () => {
       expect(
         await statusFor(
-          { OPENAI_API_KEY: "sk-real-openai-key", OPENAI_API_KEY_FOR_LLM: "false" },
+          { OPENAI_API_KEY: "sk-real-openai-key", EMBEDDING_PROVIDER: "openai" },
+          { AGENTMEMORY_ALLOW_AGENT_SDK: "true" },
+        ),
+      ).toEqual({ ok: true, detail: "agent-sdk fallback, no API key" });
+    });
+
+    it("refuses to pick agent-sdk over an unclaimed LLM key and names both choices", async () => {
+      const result = await statusFor(
+        { OPENAI_API_KEY: "sk-real-openai-key", OPENAI_BASE_URL: "https://api.deepseek.com" },
+        { AGENTMEMORY_ALLOW_AGENT_SDK: "true" },
+      );
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain("AGENTMEMORY_LLM_PROVIDER=openai");
+      expect(result.detail).toContain("AGENTMEMORY_LLM_PROVIDER=agent-sdk");
+    });
+
+    it("uses agent-sdk when it is selected explicitly next to another key", async () => {
+      expect(
+        await statusFor(
+          { OPENAI_API_KEY: "sk-real-openai-key", AGENTMEMORY_LLM_PROVIDER: "agent-sdk" },
           { AGENTMEMORY_ALLOW_AGENT_SDK: "true" },
         ),
       ).toEqual({ ok: true, detail: "agent-sdk fallback, no API key" });
@@ -321,6 +331,31 @@ describe("doctor v2 diagnostic catalog", () => {
     const check = diagnostics.find((d) => d.id === "viewer-unreachable")!;
     const status = await check.check(stubCtx());
     expect(status.ok).toBe(false);
+  });
+
+  it("claude-code-hooks fails only when the hooks run twice or their files are gone", async () => {
+    const statusOf = (hooks: ReturnType<DoctorEffects["claudeHooks"]>) =>
+      buildDiagnostics(stubEffects({ claudeHooks: () => hooks })).find((d) => d.id === "claude-code-hooks")!.check(stubCtx());
+    expect((await statusOf({ state: "no-claude" })).ok).toBe(true);
+    expect((await statusOf({ state: "off" })).detail).toContain("connect claude-code --with-hooks");
+    expect(await statusOf({ state: "ok", from: "/opt/a" })).toEqual({ ok: true, detail: "from /opt/a" });
+    expect(await statusOf({ state: "missing", from: ["/opt/a"] })).toEqual({ ok: false, detail: "their files are gone from /opt/a" });
+    expect(await statusOf({ state: "doubled", from: ["/opt/a", "/opt/b"] })).toEqual({
+      ok: false,
+      detail: "hooks run more than once, from /opt/a and /opt/b",
+    });
+    expect(await statusOf({ state: "disabled" })).toMatchObject({ ok: true, detail: expect.stringContaining("disableAllHooks") });
+    expect(await statusOf({ state: "unreadable", reason: "settings.json is not valid JSON" })).toMatchObject({ ok: false, manualFix: "settings.json is not valid JSON" });
+    expect(await statusOf({ state: "plugin-missing", plugin: "agentmemory@agentmemory" })).toMatchObject({
+      ok: false,
+      manualFix: expect.stringContaining("/plugin install agentmemory@agentmemory"),
+    });
+  });
+
+  it("claude-code-hooks prints a command that runs this release", async () => {
+    const off = buildDiagnostics(stubEffects({ claudeHooks: () => ({ state: "off" }) })).find((d) => d.id === "claude-code-hooks")!;
+    const { detail } = await off.check({ ...stubCtx(), command: "npx -y @agentmemory/agentmemory@latest" });
+    expect(detail).toContain("npx -y @agentmemory/agentmemory@latest connect claude-code --with-hooks");
   });
 
   it("stale-pidfile passes when no pidfile exists", async () => {
@@ -414,6 +449,18 @@ describe("doctor v2 diagnostic catalog", () => {
     expect(fixResult.ok).toBe(true);
     const after = await check.check(stubCtx());
     expect(after.ok).toBe(true);
+  });
+
+  it("does not start the engine when the version fix could not stop the old one", async () => {
+    const start = vi.fn(async () => ({ ok: true, message: "started" }));
+    const diagnostics = buildDiagnostics(stubEffects({
+      runStop: async () => ({ ok: false, message: "Refusing to signal pid 4242 com.docker.backend" }),
+      runStart: start,
+    }));
+    const check = diagnostics.find((d) => d.id === "engine-version-mismatch")!;
+    const result = await check.fix(stubCtx());
+    expect(result).toEqual({ ok: false, message: "Refusing to signal pid 4242 com.docker.backend" });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it("does not infer an external engine version from a pinned private install", async () => {
@@ -523,6 +570,16 @@ describe("doctor v2 diagnostic catalog", () => {
     expect(status.manualFix).toContain("agentmemory status --instance 1 ");
     expect(status.manualFix).toContain("agentmemory stop --instance 1 ");
     expect(status.manualFix).toContain("start again with: npx -y @agentmemory/agentmemory@latest --instance 1.");
+  });
+
+  it("reports refused redirects without claiming a 404 and accounts for --port", async () => {
+    const diagnostics = buildDiagnostics(stubEffects({ workerConnection: async () => "redirected" }));
+    const check = diagnostics.find((d) => d.id === "worker-not-connected")!;
+    const report = failureReport(check, await check.check({ ...stubCtx(), targetArgs: " --port 4111" }));
+    expect(report.problem).toContain("refused a redirect");
+    expect(report.problem).not.toContain("404");
+    expect(report.fix).toContain("--port");
+    expect(report.fix).toContain("AGENTMEMORY_URL");
   });
 
   it("worker-not-connected does not call an unrecognized service an engine", async () => {

@@ -9,7 +9,7 @@ import { KV } from "../src/state/schema.js";
 import { memoryToObservation } from "../src/state/memory-utils.js";
 import type { CompressedObservation, Memory } from "../src/types.js";
 
-function fixture() {
+function fixture(vectorIds: string[] = []) {
   const store = new Map<string, Map<string, unknown>>();
   const kv = {
     get: async (scope: string, key: string) => store.get(scope)?.get(key) ?? null,
@@ -24,7 +24,10 @@ function fixture() {
     list: async (scope: string) => Array.from(store.get(scope)?.values() ?? []),
   };
   const index = getSearchIndex();
-  const hybrid = new HybridSearch(index, null, null, kv as never, 0.4, 0.6, 0);
+  const hybrid = new HybridSearch(index, vectorIds.length ? {
+    size: vectorIds.length,
+    search: (_v: unknown, k: number) => vectorIds.slice(0, k).map(obsId => ({ obsId, sessionId: "memory", score: 1 })),
+  } as never : null, { embed: async () => new Float32Array([1]) } as never, kv as never, 0.4, 0.6, 0);
   const searchFn = vi.fn((...args: Parameters<HybridSearch["search"]>) => hybrid.search(...args));
   let handle!: (data: Record<string, unknown>) => Promise<{ results: Array<{ obsId: string }> }>;
   const sdk = {
@@ -63,7 +66,12 @@ function fixture() {
 }
 
 describe("smart search scoped ranking", () => {
-  afterEach(() => getSearchIndex().clear());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    getSearchIndex().clear();
+  });
 
   const weaker = "deploy rollback notes kept for the alpha service while the staging cluster was drained overnight";
 
@@ -95,6 +103,27 @@ describe("smart search scoped ranking", () => {
     expect(f.searchFn).toHaveBeenCalledTimes(6);
   });
 
+  it("retries literal terms only when project checks remove the keyword hits", async () => {
+    const f = fixture();
+    await f.add("obs_a", "ses_a", "alpha", "agent-a", "Schedule a job with at");
+    await f.add("obs_b", "ses_b", "beta", "agent-a", "use");
+    const question = { query: "How do I use at?", project: "alpha", targetLayer: "observation" };
+    expect(await f.query(question)).toEqual(["obs_a"]);
+    expect(f.searchFn).toHaveBeenCalledTimes(2);
+    expect(f.searchFn.mock.calls[1][4]).toMatchObject({ literalFallback: true });
+    await f.add("obs_c", "ses_a", "alpha", "agent-a", "use");
+    expect(await f.query(question)).toEqual(["obs_c"]);
+    expect(f.searchFn).toHaveBeenCalledTimes(3);
+  });
+
+  it("recovers a literal result after project filtering rejects the entire vector window", async () => {
+    const ids = Array.from({ length: 2000 }, (_, i) => "mem_b_" + i);
+    const f = fixture(ids);
+    for (const [i, id] of ids.entries()) await f.addMemory(id, "beta", "agent-a", i < 700 ? "use at" : "other");
+    await f.addMemory("mem_a", "alpha", "agent-a", "Schedule a job with at");
+    expect(await f.query({ query: "How do I use at?", project: "alpha" })).toEqual(["mem_a"]);
+  });
+
   it("completes a page that the first window left one row short", async () => {
     const f = fixture();
     for (let i = 0; i < 181; i++) await f.add(`obs_b_${i}`, `ses_b_${i}`, "beta", "agent-b", "deploy rollback");
@@ -112,6 +141,7 @@ describe("smart search scoped ranking", () => {
 
     expect(await f.query({ project: "alpha", limit: 20 })).toEqual(["obs_a_0", "obs_a_1", "obs_a_2"]);
   });
+
 
   it("keeps first-pass hits when the deeper ranking returns fewer", async () => {
     const f = fixture();

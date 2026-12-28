@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMPOSE_WORKER_VERSIONS, renderWorkerCompose } from "../src/cli/compose-project.js";
+import { join } from "node:path";
 
 describe("native Worker Compose runtime configuration", () => {
   it("pins state/http workers at the reviewed registry versions", () => {
@@ -21,7 +22,7 @@ describe("native Worker Compose runtime configuration", () => {
     expect(rendered).toContain("version: '0.22.8'");
     expect(rendered).toContain("port: 3211");
     expect(rendered).toContain("port: 49234");
-    expect(rendered).toContain("file_path: '/tmp/agentmemory/state_store.db'");
+    expect(rendered).toContain(`file_path: '${join("/tmp/agentmemory", "state_store.db")}'`);
     expect(rendered).toContain("namespace: agentmemory-3211");
     // The generated Compose project no longer emits the legacy engine config.
     expect(rendered).not.toContain("iii-config.yaml");

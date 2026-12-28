@@ -2,7 +2,13 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ESSENTIAL_TOOLS, getAllTools } from "../src/mcp/tools-registry.js";
+import { collectRestEndpointsInDirectory } from "./skills/rest-endpoints.js";
+import { ESSENTIAL_TOOLS, getAllTools, V010_SLOTS_TOOLS } from "../src/mcp/tools-registry.js";
+import { renderReadmeDiagrams, type DiagramFacts } from "./readme-diagrams.js";
+import { sourceMeta, parseChangelog, releaseAnchor } from "../website/scripts/source-meta.mjs";
+import { retainExportVersion } from "./docs-sync-versions.js";
+import { renderOpenApi } from "./openapi.js";
+import { carriesReleaseVersion } from "./release/surfaces.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const STATE_PATH = "scripts/docs-sync.state.json";
@@ -31,10 +37,6 @@ function trackedFiles(): string[] {
     .filter((f) => f && existsSync(join(ROOT, f)));
 }
 
-function countMatches(path: string, pattern: RegExp): number {
-  return read(path).match(pattern)?.length ?? 0;
-}
-
 function floorTo(n: number, step: number): number {
   return Math.floor(n / step) * step;
 }
@@ -54,6 +56,48 @@ function countFallbackTools(): number {
   const src = read("src/mcp/standalone.ts");
   const body = src.slice(src.indexOf("const IMPLEMENTED_TOOLS = new Set(["));
   return (body.slice(0, body.indexOf("]);")).match(/"memory_\w+"/g) ?? []).length;
+}
+
+function sourceNumber(path: string, pattern: RegExp, problems: string[]): number {
+  const match = read(path).match(pattern);
+  if (!match) problems.push(`${path} no longer matches ${pattern}`);
+  return match ? Number(match[1]) : 0;
+}
+
+function countInBlock(path: string, start: string, item: RegExp, problems: string[]): number {
+  const src = read(path);
+  const at = src.indexOf(start);
+  if (at < 0) {
+    problems.push(`${path} no longer contains ${start}`);
+    return 0;
+  }
+  const body = src.slice(at, src.indexOf("\n  ];", at));
+  return body.match(item)?.length ?? 0;
+}
+
+function diagramFacts(problems: string[]): DiagramFacts {
+  const restPort = sourceNumber("src/config.ts", /env\["III_REST_PORT"\] \|\| "(\d+)"/, problems);
+  return {
+    restPort,
+    viewerPort: restPort + sourceNumber("src/config.ts", /\|\| restPort \+ (\d+);/, problems),
+    restEndpoints: Number(FACTS.find((f) => f.key === "restEndpoints")!.value()),
+    mcpTools: getAllTools().length,
+    resources: countInBlock("src/mcp/server.ts", "const MCP_RESOURCES = [", /uri: "agentmemory:\/\//g, problems),
+    prompts: countInBlock("src/mcp/server.ts", "const MCP_PROMPTS = [", /^ {4}\{/gm, problems),
+    hooks: countHookTypes(),
+    rrfK: sourceNumber("src/state/hybrid-search.ts", /const RRF_K = (\d+);/, problems),
+    tokenBudget: sourceNumber("src/config.ts", /tokenBudget: safeParseInt\(env\["TOKEN_BUDGET"\], (\d+)\)/, problems),
+  };
+}
+
+function checkDiagramNames(svgs: Record<string, string>, problems: string[]): void {
+  const source = sourceFiles().map(read).join("\n");
+  for (const [path, svg] of Object.entries(svgs)) {
+    const names = new Set(svg.replace(/<style>[\s\S]*?<\/style>/, "").match(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b/g) ?? []);
+    for (const name of names) {
+      if (!new RegExp(`\\b${name}\\b`).test(source)) problems.push(`${path} names ${name}, which no longer appears in src/`);
+    }
+  }
 }
 
 function sourceFiles(): string[] {
@@ -89,10 +133,22 @@ const FACTS: Fact[] = [
     badge: "stat-tools.svg",
   },
   {
+    key: "defaultTools",
+    label: "default personal tools",
+    value: () => String(getAllTools().length - V010_SLOTS_TOOLS.length),
+    nouns: ["tools by default", "personal tools by default"],
+  },
+  {
+    key: "workspaceTools",
+    label: "workspace tools",
+    value: () => String(getAllTools("workspace").length),
+    nouns: ["workspace tools"],
+  },
+  {
     key: "coreTools",
     label: "core tools",
     value: () => String(ESSENTIAL_TOOLS.size),
-    nouns: ["core tools", "visible by default", "个必备工具", ...TOOL_NOUNS],
+    nouns: ["core tools", "essentials", "visible by default", "个必备工具", ...TOOL_NOUNS],
     before: "(?:\"core\" \\(|core\\) \\(|AGENTMEMORY_TOOLS=core`[^\\n]{0,40}?|lean |The |\\()",
   },
   {
@@ -104,11 +160,7 @@ const FACTS: Fact[] = [
   {
     key: "restEndpoints",
     label: "REST endpoints",
-    value: () => String(
-      countMatches("src/triggers/api.ts", /api_path:\s*["`]/g) +
-      countMatches("src/triggers/viewer-sse.ts", /api_path:\s*["`]/g) +
-      countMatches("src/triggers/viewer-streams.ts", /api_path:\s*["`]/g),
-    ),
+    value: () => String(collectRestEndpointsInDirectory(join(ROOT, "src/triggers")).length),
     nouns: [
       "REST endpoints", "REST API endpoints", "endpoints", "endpoint", "Endpunkte", "эндпоинт", "个端点", "個端點", "개 엔드포인트", "개의 엔드포인트", "エンドポイント",
       "uç nokta", "एंडपॉइंट", "endepunkt", "de endpoint", "ендпоінт", "na endpoint", "اینڈ پوائنٹ", "نقطة نهاية", "এন্ডপয়েন্ট", "개",
@@ -119,7 +171,7 @@ const FACTS: Fact[] = [
     label: "skills",
     value: () => String(trackedFiles().filter((f) => /^plugin\/skills\/[^/_][^/]*\/SKILL\.md$/.test(f)).length),
     nouns: [
-      "native skills", "skills", "skill", "SKILL", "個の skills", "個 skills", "個 Skills", "개의 skills", "개 skills", "навык", "个 skill", "個 skill",
+      "native skills", "bundled skills", "shared skills", "skills", "skill", "SKILL", "個の skills", "個 skills", "個 Skills", "개의 skills", "개 skills", "навык", "个 skill", "個 skill",
       "個の skill", "개의 skill", "fichiers SKILL", "ficheros SKILL", "ficheiros SKILL", "arquivos SKILL", "archivos SKILL", "file SKILL", "plików SKILL",
       "fișiere SKILL", "файлов SKILL", "файлів SKILL", "αρχεία SKILL", "nativních skill", "souborů SKILL", "taitoa", "скіл", "اسکل", "مهار",
       "টি স্কিল", "টি SKILL", "স্কিল", "ไฟล์", "ตัว", "na skill", "ה-skill", "קבצי", "skilli",
@@ -155,7 +207,7 @@ const FACTS: Fact[] = [
   {
     key: "functions",
     label: "iii functions",
-    legacyValues: ["324"],
+    legacyValues: ["322", "324"],
     value: () => String(sourceFiles().reduce((n, f) => n + (read(f).match(/registerFunction\(/g)?.length ?? 0), 0)),
     nouns: [
       "iii functions", "functions", "funciones", "funções", "fonctions", "Funktionen", "функци", "個函式", "个函数", "개 함수", "개의 함수", "fonksiyon", "funkc",
@@ -203,7 +255,7 @@ const EXCLUDED = [
   /^docs\/benchmarks\//,
   /^docs\/upgrades\//,
   /^eval\//,
-  /^website\/lib\/generated-meta\.json$/,
+  /^website\/lib\/generated-.*\.json$/,
   /(^|\/)package-lock\.json$/,
   /^scripts\/docs-sync/,
 ];
@@ -253,12 +305,8 @@ function replaceFact(text: string, fact: Fact, olds: string[], next: string): st
 }
 
 const VERSION_FILES: Array<{ file: RegExp; pattern: (v: string) => RegExp; replace: (v: string) => string }> = [
-  { file: /(^|\/)(package|plugin|openclaw\.plugin)\.json$/, pattern: (v) => new RegExp(`("version":\\s*")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
-  { file: /^deploy\/.*(Dockerfile|\.ya?ml)$/, pattern: (v) => new RegExp(`(AGENTMEMORY_VERSION[=:]\\s*"?|value:\\s*")${escapeRegex(v)}\\b`, "g"), replace: (v) => `$1${v}` },
   { file: /^src\/version\.ts$/, pattern: (v) => new RegExp(`(VERSION = ")${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
   { file: /^AGENTS\.md$/, pattern: (v) => new RegExp(`(## Current Stats \\(v)${escapeRegex(v)}(\\))`), replace: (v) => `$1${v}$2` },
-  { file: /^packages\/mcp\/package\.json$/, pattern: (v) => new RegExp(`("@agentmemory/agentmemory":\\s*"~?)${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
-  { file: /^plugin\/\.devin-plugin\/plugin\.json$/, pattern: (v) => new RegExp(`("@agentmemory/mcp@)${escapeRegex(v)}(")`), replace: (v) => `$1${v}$2` },
 ];
 
 function syncVersion(files: Map<string, string>, from: string, to: string): void {
@@ -267,29 +315,34 @@ function syncVersion(files: Map<string, string>, from: string, to: string): void
     for (const rule of VERSION_FILES.filter((r) => r.file.test(path))) next = next.replace(rule.pattern(from), rule.replace(to));
     if (next !== text) files.set(path, next);
   }
-  const types = files.get("src/types.ts");
-  if (types && !types.includes(`"${to}"`)) {
-    files.set("src/types.ts", types.replace(new RegExp(`(version: [^\\n]*"${escapeRegex(from)}")`), `$1 | "${to}"`));
-  }
-  const exportImport = files.get("src/functions/export-import.ts");
-  if (exportImport && !exportImport.includes(`"${to}"`)) {
-    files.set(
-      "src/functions/export-import.ts",
-      exportImport.replace(new RegExp(`(supportedVersions = new Set\\(\\[[^\\]]*"${escapeRegex(from)}")`), `$1, "${to}"`),
-    );
-  }
+  const versions = files.get("src/version.ts")!;
+  files.set("src/version.ts", retainExportVersion(versions, from));
   const changelog = files.get("CHANGELOG.md");
   if (changelog && !changelog.includes(`## [${to}]`)) {
     const date = new Date().toISOString().slice(0, 10);
-    let next = changelog.replace(/^## \[Unreleased\]\s*$/m, `## [Unreleased]\n\n## [${to}] — ${date}`);
+    let next = changelog.replace(/^## \[Unreleased\][ \t]*$/m, `## [Unreleased]\n\n## [${to}] — ${date}`);
     next = next.replace(/^(\[[0-9][^\]]*\]: )/m, `[${to}]: ${REPO_URL}/compare/v${from}...v${to}\n$1`);
     files.set("CHANGELOG.md", next);
   }
 }
 
+function localizedMcpTable({ facts }: State): string {
+  return [
+    "<!-- mcp-visibility -->",
+    "| [MCP](../plugin/skills/agentmemory-mcp-tools/REFERENCE.md) | `tools/list` |",
+    "| --- | ---: |",
+    `| \`AGENTMEMORY_TOOLS=all\` | ${facts.defaultTools[0]} |`,
+    `| \`AGENTMEMORY_TOOLS=all\` + \`AGENTMEMORY_SLOTS=true\` | ${facts.mcpTools[0]} |`,
+    `| \`AGENTMEMORY_TOOLS=core\` | ${facts.coreTools[0]} |`,
+    `| [\`/agentmemory/workspace/mcp\`](../docs/workspaces.md#connect-an-mcp-client) | ${facts.workspaceTools[0]} |`,
+    `| [\`@agentmemory/mcp\`](../plugin/skills/agentmemory-mcp-tools/SKILL.md#transports) · \`standalone.json\` | ${facts.fallbackTools[0]} |`,
+    "<!-- /mcp-visibility -->",
+  ].join("\n");
+}
+
 function main(): void {
   const state = JSON.parse(read(STATE_PATH)) as State;
-  const paths = trackedFiles().filter((f) => (TEXT_FILE.test(f) || /Dockerfile$/.test(f) || /stat-[a-z]+\.svg$/.test(f)) && !EXCLUDED.some((r) => r.test(f)));
+  const paths = trackedFiles().filter((f) => (TEXT_FILE.test(f) || f === ".env.example" || /Dockerfile$/.test(f) || /stat-[a-z]+\.svg$/.test(f)) && !EXCLUDED.some((r) => r.test(f)));
   const files = new Map(paths.map((p) => [p, read(p)] as const));
   const original = new Map(files);
   const nextState: State = { version: state.version, facts: { ...state.facts } };
@@ -316,20 +369,17 @@ function main(): void {
     report.push(`engine: ${previousEngineVersion} -> ${engineVersion}`);
   }
   nextState.engineVersion = engineVersion;
-  const ompPath = "integrations/omp/package.json";
-  const ompManifest = files.get(ompPath);
-  if (ompManifest) {
-    files.set(ompPath, ompManifest.replace(/("version":\s*")[^"]+(")/, `$1${version}$2`));
-  }
-  for (const path of ["integrations/hermes/plugin.yaml", "integrations/openclaw/plugin.yaml"]) {
-    const pluginManifest = files.get(path);
-    if (pluginManifest) files.set(path, pluginManifest.replace(/^(version:\s*)[^\r\n]+$/m, `$1${version}`));
+  // Set every manifest, not only those at the previous version, so one added mid-release cannot keep its own.
+  for (const [path, text] of files) {
+    if (!carriesReleaseVersion(path)) continue;
+    files.set(path, text
+      .replace(/^( {2}"version":\s*"|version:\s*"?)\d[\w.+-]*/m, `$1${version}`) // Top level only.
+      .replace(/("@agentmemory\/agentmemory":\s*")[^"]+/, `$1${version}`));
   }
   if (version !== state.version) {
-    for (const extra of ["src/types.ts", "src/functions/export-import.ts", "CHANGELOG.md"]) {
-      if (!files.has(extra)) files.set(extra, read(extra));
-      if (!original.has(extra)) original.set(extra, read(extra));
-    }
+    const changelog = read("CHANGELOG.md");
+    files.set("CHANGELOG.md", changelog);
+    original.set("CHANGELOG.md", changelog);
     syncVersion(files, state.version, version);
     report.push(`version: ${state.version} -> ${version}`);
     nextState.version = version;
@@ -352,6 +402,50 @@ function main(): void {
     report.push(`${fact.label}: ${olds.join(", ")} -> ${next}`);
     nextState.facts[fact.key] = [next];
   }
+
+  const visibility = localizedMcpTable(nextState);
+  for (const [path, text] of files) {
+    if (!path.startsWith("READMEs/README.")) continue;
+    files.set(path, text.replace(/<!-- mcp-visibility -->[\s\S]*?<!-- \/mcp-visibility -->/, visibility));
+  }
+
+  // The checked-in site snapshot is also used without a networked website build.
+  const metaPath = "website/lib/generated-meta.json";
+  const changelogPath = "website/lib/generated-changelog.json";
+  original.set(metaPath, read(metaPath));
+  original.set(changelogPath, read(changelogPath));
+  const meta = { ...JSON.parse(read(metaPath)), ...sourceMeta(nextState) };
+  const changelog = files.get("CHANGELOG.md") ?? read("CHANGELOG.md");
+  const releases = parseChangelog(changelog).slice(0, 12);
+  const readme = files.get("README.md");
+  const anchor = releaseAnchor(changelog, version);
+  if (readme && releases[0]?.version === version && anchor) {
+    files.set("README.md", readme
+      .replace(/^### What's new in \d+\.\d+\.\d+$/m, `### What's new in ${version}`)
+      .replace(/\[Upgrade notes and changes\]\(CHANGELOG\.md#[^)]+\)/, `[Upgrade notes and changes](CHANGELOG.md#${anchor})`));
+  }
+  files.set(metaPath, JSON.stringify(meta, null, 2) + "\n");
+  files.set(changelogPath, JSON.stringify(releases, null, 2) + "\n");
+
+  const diagramProblems: string[] = [];
+  const diagrams = renderReadmeDiagrams(diagramFacts(diagramProblems), read("assets/diagrams/architecture.svg"));
+  checkDiagramNames(diagrams, diagramProblems);
+  if (diagramProblems.length > 0) {
+    for (const problem of diagramProblems) console.error(`docs-sync: README diagrams: ${problem}`);
+    console.error("Update scripts/readme-diagrams.ts or the source patterns in scripts/docs-sync.ts.");
+    process.exit(1);
+  }
+  for (const [path, svg] of Object.entries(diagrams)) {
+    if (!original.has(path)) original.set(path, existsSync(join(ROOT, path)) ? read(path) : "");
+    files.set(path, svg);
+    if (original.get(path) !== svg) report.push(`diagram: ${path}`);
+  }
+
+  const openApiPath = "website/public/openapi.json";
+  const openApi = renderOpenApi(ROOT, files.get("README.md"));
+  if (!original.has(openApiPath)) original.set(openApiPath, existsSync(join(ROOT, openApiPath)) ? read(openApiPath) : "");
+  files.set(openApiPath, openApi);
+  if (original.get(openApiPath) !== openApi) report.push(`openapi: ${openApiPath}`);
 
   const changed = [...files].filter(([p, t]) => original.get(p) !== t).map(([p]) => p);
   const stateChanged = JSON.stringify(nextState) !== JSON.stringify(state);

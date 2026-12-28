@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EXPORT_VERSIONS } from "../version.js";
 
 const HookTypeEnum = z.enum([
   "session_start",
@@ -112,8 +113,8 @@ export const EvolveInputSchema = z.object({
 });
 
 export const ExportImportInputSchema = z.object({
-  exportData: z.object({
-    version: z.union([z.literal("0.3.0"), z.literal("0.4.0")]),
+  exportData: z.looseObject({
+    version: z.enum(EXPORT_VERSIONS),
     exportedAt: z.string(),
     sessions: z.array(z.unknown()),
     observations: z.record(z.string(), z.array(z.unknown())),

@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "agentmemory",
-      "description": "Persistent memory for AI coding agents -- captures tool usage, compresses via LLM, injects context into future sessions",
+      "description": "Use a local AgentMemory server to capture work and recall project decisions across sessions. Model-based compression and context injection are optional.",
       "source": "./plugin"
     }
   ]

@@ -3,16 +3,23 @@ import type { HttpRequest } from "@iii-dev/helpers/http";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
+import { oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import type { SessionSummary, Memory, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { getAllTools, getVisibleTools } from "./tools-registry.js";
 import { parseSearchExpansionIds } from "./search-arguments.js";
+import { EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { parseSessionArguments } from "./session-arguments.js";
+import { normalizeRememberFields, normalizeStringList as parseCsvList, rememberFieldsError } from "./remember-arguments.js";
 import { isSearchLayer } from "../state/search-layer.js";
 import { insightHttpResponse } from "../state/insight-response.js";
-import { checkAuth, slotsDisabledResponse } from "../triggers/api.js";
+import { authorizedWorkspace } from "../functions/workspace.js";
+import { workspaceArguments } from "./workspace-tools.js";
+import { checkAuth, checkRestRequest, handleWorkspace, slotsDisabledResponse } from "../triggers/api.js";
 import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
+import { MCP_HTTP_PATH, createMcpHttpHandler } from "./streamable-http.js";
 type McpResponse = {
   status_code: number;
   headers?: Record<string, string>;
@@ -29,18 +36,6 @@ function asNumber(value: unknown, fallback?: number): number | undefined {
   return fallback;
 }
 
-function parseCsvList(value: unknown): string[] {
-  if (typeof value === "string") {
-    return value.split(",").map((v) => v.trim()).filter(Boolean);
-  }
-  if (Array.isArray(value)) {
-    return value
-      .map((v) => (typeof v === "string" ? v.trim() : ""))
-      .filter(Boolean);
-  }
-  return [];
-}
-
 const SLOT_TOOL_NAMES = new Set(
   getAllTools().filter((t) => t.name.startsWith("memory_slot_")).map((t) => t.name),
 );
@@ -49,29 +44,82 @@ function isSlotTool(name: string): boolean {
   return SLOT_TOOL_NAMES.has(name);
 }
 
+export function registerWorkspaceMcp(sdk: IIIClient, secret?: string): void {
+  const tools = getAllTools("workspace");
+  const known = new Set(tools.map(tool => tool.name));
+  const unavailable = async () => ({ status_code: 404, body: { error: "Unavailable in workspace mode" } });
+  const handler = createMcpHttpHandler({
+    isKnownTool: name => known.has(name),
+    singleRequestTools: new Set(tools.filter(tool => !tool.annotations?.readOnlyHint).map(tool => tool.name)),
+    rest: {
+      listTools: async () => ({ status_code: 200, body: { tools } }),
+      listResources: async () => ({ status_code: 200, body: { resources: [] } }),
+      listPrompts: async () => ({ status_code: 200, body: { prompts: [] } }),
+      readResource: unavailable,
+      getPrompt: unavailable,
+      async callTool(req) {
+        const { name, arguments: args } = req.body as { name: string; arguments: Record<string, unknown> };
+        if (Object.hasOwn(args, "op")) return { status_code: 400, body: { error: "Unexpected operation" } };
+        return handleWorkspace(sdk, { ...req, body: workspaceArguments(name, args) });
+      },
+    },
+  });
+
+  sdk.registerFunction("mcp::workspace", async (req: HttpRequest) => {
+    const guard = checkRestRequest(req.method, req.headers);
+    if (guard) return guard;
+    if (!secret || !await authorizedWorkspace(req.headers?.authorization ?? req.headers?.Authorization)) {
+      return { status_code: 401, body: { error: "Workspace token required" },
+        headers: { "WWW-Authenticate": 'Bearer realm="workspace"' } };
+    }
+    const response = await handler(req);
+    // Tool JSON is escaped again in the MCP envelope. Count batch replies separately
+    // so an oversized batch never needs to be serialized into a single JS string.
+    const bytes = Array.isArray(response.body)
+      ? response.body.reduce((sum, reply, i) => sum + payloadByteLength(reply) + (i ? 1 : 0), payloadByteLength({ ...response, body: [] }))
+      : payloadByteLength(response);
+    if (bytes > SAFE_PAYLOAD_BYTES) {
+      return { status_code: 413, body: oversizedPayloadError(bytes, "split the batch or export via /agentmemory/workspace") };
+    }
+    return response;
+  });
+  for (const http_method of ["POST", "GET", "DELETE"]) {
+    sdk.registerTrigger({
+      type: "http", function_id: "mcp::workspace",
+      config: { api_path: "/agentmemory/workspace/mcp", http_method },
+    });
+  }
+}
+
 export function registerMcpEndpoints(
   sdk: IIIClient,
   kv: StateKV,
   secret?: string,
 ): void {
   const slotsEnabled = isSlotsEnabled();
-  sdk.registerFunction("mcp::tools::list",
+  const listTools =
     async (req: HttpRequest): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const tools = getVisibleTools().filter((t) => slotsEnabled || !isSlotTool(t.name));
       return { status_code: 200, body: { tools } };
-    },
-  );
+    };
+  sdk.registerFunction("mcp::tools::list", listTools);
   sdk.registerTrigger({
     type: "http",
     function_id: "mcp::tools::list",
     config: { api_path: "/agentmemory/mcp/tools", http_method: "GET" },
   });
 
-  sdk.registerFunction("mcp::tools::call", 
+  const callTool =
     async (
-      req: HttpRequest<{ name: string; arguments: Record<string, unknown> }>,
+      req: HttpRequest<{
+        name: string;
+        arguments: Record<string, unknown>;
+        agentId?: string;
+        agentScope?: string;
+        appFileHistory?: boolean;
+      }>,
     ): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
@@ -81,6 +129,13 @@ export function registerMcpEndpoints(
       }
 
       const { name, arguments: args = {} } = req.body;
+
+      const proxyAgentId =
+        typeof req.body.agentId === "string" && req.body.agentId.trim()
+          ? req.body.agentId.trim().slice(0, 128)
+          : undefined;
+      const proxyIsolated =
+        req.body.agentScope === "isolated" && proxyAgentId !== undefined;
 
       if (isSlotTool(name) && !slotsEnabled) return slotsDisabledResponse();
 
@@ -103,11 +158,11 @@ export function registerMcpEndpoints(
             }
             const format =
               typeof args.format === "string" ? args.format.trim().toLowerCase() : "full";
-            if (!["full", "compact", "narrative"].includes(format)) {
+            if (!["full", "compact", "narrative", "evidence"].includes(format)) {
               return {
                 status_code: 400,
                 body: {
-                  error: "format must be one of: full, compact, narrative",
+                  error: "format must be one of: full, compact, narrative, evidence",
                 },
               };
             }
@@ -121,6 +176,9 @@ export function registerMcpEndpoints(
                 body: { error: "token_budget must be a positive integer" },
               };
             }
+            if (format === "evidence" && invalidEvidenceBudget(tokenBudget)) {
+              return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
+            }
             const recallAgentId =
               typeof args.agentId === "string" && args.agentId.trim().length > 0
                 ? (args.agentId as string).trim()
@@ -131,11 +189,12 @@ export function registerMcpEndpoints(
               format,
               token_budget: tokenBudget,
               agentId: recallAgentId,
+              callerAgentId: proxyIsolated ? proxyAgentId : undefined,
               project: asNonEmptyString(args.project),
               cwd: asNonEmptyString(args.cwd),
               targetLayer: args.targetLayer ?? "all",
             } });
-            const text = JSON.stringify(result, null, 2);
+            const text = JSON.stringify(result, null, format === "evidence" ? 0 : 2);
             return {
               status_code: 200,
               body: {
@@ -172,15 +231,9 @@ export function registerMcpEndpoints(
                 body: { error: "content is required for memory_save" },
               };
             }
+            const fieldError = rememberFieldsError(args);
+            if (fieldError) return { status_code: 400, body: { error: fieldError } };
             const type = (args.type as string) || "fact";
-            const concepts =
-              typeof args.concepts === "string"
-                ? args.concepts.split(",").map((c: string) => c.trim()).filter(Boolean)
-                : [];
-            const files =
-              typeof args.files === "string"
-                ? args.files.split(",").map((f: string) => f.trim()).filter(Boolean)
-                : [];
 
             const project =
               typeof args.project === "string" && args.project.trim().length > 0
@@ -194,10 +247,10 @@ export function registerMcpEndpoints(
             const result = await sdk.trigger({ function_id: "mem::remember", payload: {
               content: args.content,
               type,
-              concepts,
-              files,
+              ...normalizeRememberFields(args),
               ...(project !== undefined && { project }),
               ...(saveAgentId !== undefined && { agentId: saveAgentId }),
+              ...(proxyAgentId !== undefined && { callerAgentId: proxyAgentId }),
             } });
             return {
               status_code: 200,
@@ -227,20 +280,25 @@ export function registerMcpEndpoints(
             const result = await sdk.trigger({
               function_id: "mem::file-context",
               payload,
-            });
-            return {
-              status_code: 200,
-              body: {
-                content: [
-                  {
-                    type: "text",
-                    text:
-                      (result as { context: string }).context ||
-                      "No history found.",
-                  },
-                ],
-              },
-            };
+            }) as { context: string; files?: unknown };
+            const content = [{ type: "text", text: result.context || "No history found." }];
+            const plain = { status_code: 200, body: { content } };
+            if (req.body.appFileHistory !== true || !Array.isArray(result.files)) return plain;
+
+            const files = [];
+            for (const entry of result.files) {
+              if (typeof entry?.file !== "string" || !Array.isArray(entry.observations)) return plain;
+              const observations = [];
+              for (const obs of entry.observations) {
+                if (typeof obs?.type !== "string" || typeof obs.title !== "string" || typeof obs.narrative !== "string") {
+                  return plain;
+                }
+                observations.push({ type: obs.type, title: obs.title, narrative: obs.narrative });
+              }
+              files.push({ file: entry.file, observations });
+            }
+            const response = { status_code: 200, body: { content, structuredContent: { files } } };
+            return payloadByteLength(response) <= SAFE_PAYLOAD_BYTES ? response : plain;
           }
 
           case "memory_patterns": {
@@ -266,7 +324,10 @@ export function registerMcpEndpoints(
             }
             const result = await sdk.trigger({
               function_id: "api::sessions",
-              payload: { headers: req.headers, query_params: query },
+              payload: {
+                headers: req.headers,
+                query_params: proxyIsolated ? { ...query, callerAgentId: proxyAgentId } : query,
+              },
             }) as McpResponse;
             if (result.status_code !== 200) return result;
             return {
@@ -304,6 +365,7 @@ export function registerMcpEndpoints(
                 limit,
                 project: asNonEmptyString(args.project),
                 agentId: asNonEmptyString(args.agentId),
+                callerAgentId: proxyIsolated ? proxyAgentId : undefined,
                 sessionId: asNonEmptyString(args.sessionId),
                 source: asNonEmptyString(args.source),
                 includeLessons: typeof args.includeLessons === "boolean" ? args.includeLessons : undefined,
@@ -330,7 +392,7 @@ export function registerMcpEndpoints(
                 body: { error: "queryText, queryImageRef, or queryImageBase64 required" },
               };
             }
-            const topK = Math.max(1, Math.min(50, asNumber(args.topK, 10) ?? 10));
+            const topK = Math.max(1, Math.min(50, asNumber(args.topK ?? args.limit, 10) ?? 10));
             const sessionId = typeof args.sessionId === "string" ? args.sessionId : undefined;
             const result = await sdk.trigger({
               function_id: "mem::vision-search",
@@ -475,6 +537,7 @@ export function registerMcpEndpoints(
                       text: "Claude bridge not enabled. Set CLAUDE_MEMORY_BRIDGE=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -518,6 +581,7 @@ export function registerMcpEndpoints(
                       text: "Knowledge graph not enabled. Set GRAPH_EXTRACTION_ENABLED=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -546,6 +610,7 @@ export function registerMcpEndpoints(
                       text: "Consolidation not enabled. Set CONSOLIDATION_ENABLED=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -584,6 +649,7 @@ export function registerMcpEndpoints(
                       text: "Team memory not enabled. Set TEAM_ID and USER_ID",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -612,6 +678,7 @@ export function registerMcpEndpoints(
                       text: "Team memory not enabled. Set TEAM_ID and USER_ID",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -700,6 +767,7 @@ export function registerMcpEndpoints(
                       text: "Snapshots not enabled. Set SNAPSHOT_ENABLED=true",
                     },
                   ],
+                  isError: true,
                 },
               };
             }
@@ -736,7 +804,7 @@ export function registerMcpEndpoints(
               tags,
               parentId: args.parentId,
               edges: edges.length > 0 ? edges : undefined,
-              createdBy: creatorId || getAgentId(),
+              createdBy: creatorId || proxyAgentId || getAgentId(),
             } });
             return {
               status_code: 200,
@@ -826,6 +894,7 @@ export function registerMcpEndpoints(
                 actionId: args.actionId,
                 agentId: args.agentId,
                 result: args.result,
+                leaseId: args.leaseId,
               } });
             } else if (op === "renew") {
               leaseResult = await sdk.trigger({ function_id: "mem::lease-renew", payload: {
@@ -1302,9 +1371,9 @@ export function registerMcpEndpoints(
             }
             const linkRecord = link as { sessionIds?: string[] };
             const fetched = await Promise.all(
-              (linkRecord.sessionIds ?? []).map((sid) => kv.get(KV.sessions, sid)),
+              (linkRecord.sessionIds ?? []).map((sid) => kv.get<Session>(KV.sessions, sid)),
             );
-            const sessions = fetched.filter((s) => s !== null);
+            const sessions = fetched.filter((s) => s !== null).map(publicSession);
             return {
               status_code: 200,
               body: { content: [{ type: "text", text: JSON.stringify({ commit: link, sessions }, null, 2) }] },
@@ -1341,8 +1410,8 @@ export function registerMcpEndpoints(
           },
         };
       }
-    },
-  );
+    };
+  sdk.registerFunction("mcp::tools::call", callTool);
   sdk.registerTrigger({
     type: "http",
     function_id: "mcp::tools::call",
@@ -1389,20 +1458,20 @@ export function registerMcpEndpoints(
     },
   ];
 
-  sdk.registerFunction("mcp::resources::list", 
+  const listResources =
     async (req: HttpRequest): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       return { status_code: 200, body: { resources: MCP_RESOURCES } };
-    },
-  );
+    };
+  sdk.registerFunction("mcp::resources::list", listResources);
   sdk.registerTrigger({
     type: "http",
     function_id: "mcp::resources::list",
     config: { api_path: "/agentmemory/mcp/resources", http_method: "GET" },
   });
 
-  sdk.registerFunction("mcp::resources::read", 
+  const readResource =
     async (req: HttpRequest<{ uri: string }>): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
@@ -1414,9 +1483,13 @@ export function registerMcpEndpoints(
 
       try {
         if (uri === "agentmemory://status") {
-          const sessions = await kv.list<Session>(KV.sessions);
-          const memories = await collectAll<Memory>(kv, KV.memories);
-          const healthData = await kv.list(KV.health).catch(() => []);
+          const countScope = async (scope: string): Promise<number> =>
+            typeof kv.count === "function"
+              ? kv.count(scope)
+              : (await collectAll(kv, scope)).length;
+          const sessionCount = await countScope(KV.sessions);
+          const memoryCount = await countScope(KV.memories);
+          const healthCount = await countScope(KV.health).catch(() => 0);
           return {
             status_code: 200,
             body: {
@@ -1425,10 +1498,10 @@ export function registerMcpEndpoints(
                   uri,
                   mimeType: "application/json",
                   text: JSON.stringify({
-                    sessionCount: sessions.length,
-                    memoryCount: memories.length,
+                    sessionCount,
+                    memoryCount,
                     healthStatus:
-                      healthData.length > 0 ? "available" : "no-data",
+                      healthCount > 0 ? "available" : "no-data",
                   }),
                 },
               ],
@@ -1624,8 +1697,8 @@ export function registerMcpEndpoints(
       } catch {
         return { status_code: 500, body: { error: "Internal error" } };
       }
-    },
-  );
+    };
+  sdk.registerFunction("mcp::resources::read", readResource);
   sdk.registerTrigger({
     type: "http",
     function_id: "mcp::resources::read",
@@ -1673,20 +1746,20 @@ export function registerMcpEndpoints(
     },
   ];
 
-  sdk.registerFunction("mcp::prompts::list", 
+  const listPrompts =
     async (req: HttpRequest): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       return { status_code: 200, body: { prompts: MCP_PROMPTS } };
-    },
-  );
+    };
+  sdk.registerFunction("mcp::prompts::list", listPrompts);
   sdk.registerTrigger({
     type: "http",
     function_id: "mcp::prompts::list",
     config: { api_path: "/agentmemory/mcp/prompts", http_method: "GET" },
   });
 
-  sdk.registerFunction("mcp::prompts::get", 
+  const getPrompt =
     async (
       req: HttpRequest<{ name: string; arguments?: Record<string, string> }>,
     ): Promise<McpResponse> => {
@@ -1770,7 +1843,7 @@ export function registerMcpEndpoints(
                     role: "user",
                     content: {
                       type: "text",
-                      text: `## Session Handoff\n\n### Session\n${JSON.stringify(session, null, 2)}\n\n### Summary\n${JSON.stringify(summary || "No summary available", null, 2)}`,
+                      text: `## Session Handoff\n\n### Session\n${JSON.stringify(session && publicSession(session), null, 2)}\n\n### Summary\n${JSON.stringify(summary || "No summary available", null, 2)}`,
                     },
                   },
                 ],
@@ -1816,11 +1889,29 @@ export function registerMcpEndpoints(
       } catch {
         return { status_code: 500, body: { error: "Internal error" } };
       }
-    },
-  );
+    };
+  sdk.registerFunction("mcp::prompts::get", getPrompt);
   sdk.registerTrigger({
     type: "http",
     function_id: "mcp::prompts::get",
     config: { api_path: "/agentmemory/mcp/prompts/get", http_method: "POST" },
   });
+
+  const knownTools = new Set(getAllTools().map((t) => t.name));
+  sdk.registerFunction(
+    "mcp::http",
+    createMcpHttpHandler({
+      secret,
+      skills: true,
+      isKnownTool: (name) => knownTools.has(name),
+      rest: { listTools, callTool, listResources, readResource, listPrompts, getPrompt },
+    }),
+  );
+  for (const http_method of ["POST", "GET", "DELETE"]) {
+    sdk.registerTrigger({
+      type: "http",
+      function_id: "mcp::http",
+      config: { api_path: MCP_HTTP_PATH, http_method },
+    });
+  }
 }

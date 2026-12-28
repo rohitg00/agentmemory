@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { resolveDataDir } from "../src/cli-data-dir.js";
 
 describe("resolveDataDir", () => {
@@ -17,7 +17,7 @@ describe("resolveDataDir", () => {
     });
 
     expect(resolved).toEqual({
-      dataDir: join(home, "flag-state"),
+      dataDir: resolve(cwd, join(home, "flag-state")),
       source: "flag",
     });
   });
@@ -34,7 +34,7 @@ describe("resolveDataDir", () => {
     });
 
     expect(resolved).toEqual({
-      dataDir: join(home, "env-state"),
+      dataDir: resolve(cwd, join(home, "env-state")),
       source: "env",
     });
   });
@@ -93,13 +93,13 @@ describe("resolveDataDir", () => {
     mkdirSync(join(cwd, ".git"));
     mkdirSync(join(cwd, "data"));
     writeFileSync(join(cwd, "data", "iii-config.yaml"), ""); // Legacy marker recognized during data-dir migration.
-    const home = "/home/alex";
+    const home = join(cwd, "home");
     const base = { cwd, home, platform: "linux" as const };
     const defaultDir = join(home, ".local", "share", "agentmemory");
     try {
       expect(resolveDataDir({ args: [], env: {}, ...base })).toEqual({
         dataDir: join(cwd, "data"),
-        source: "default",
+        source: "legacy",
       });
       expect(
         resolveDataDir({
@@ -114,6 +114,47 @@ describe("resolveDataDir", () => {
       });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a populated platform store ahead of a legacy cwd store", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+    const home = mkdtempSync(join(tmpdir(), "agentmemory-home-"));
+    mkdirSync(join(cwd, "data", "state_store.db"), { recursive: true });
+    writeFileSync(join(cwd, "data", "state_store.db", "mem%3Amemories.bin"), "old");
+    const defaultDir = join(home, ".local", "share", "agentmemory");
+    mkdirSync(join(defaultDir, "state_store.db"), { recursive: true });
+    writeFileSync(join(defaultDir, "state_store.db", "mem%3Amemories.bin"), "real");
+    try {
+      expect(resolveDataDir({ args: [], env: {}, cwd, home, platform: "linux" })).toEqual({
+        dataDir: defaultDir,
+        source: "default",
+        ignoredLegacy: join(cwd, "data"),
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the legacy cwd store when the platform store holds no sessions or memories", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "agentmemory-cwd-"));
+    const home = mkdtempSync(join(tmpdir(), "agentmemory-home-"));
+    mkdirSync(join(cwd, "data", "state_store.db"), { recursive: true });
+    writeFileSync(join(cwd, "data", "state_store.db", "mem%3Amemories.bin"), "legacy");
+    const defaultDir = join(home, ".local", "share", "agentmemory");
+    mkdirSync(join(defaultDir, "state_store.db"), { recursive: true });
+    writeFileSync(join(defaultDir, "iii-config.yaml"), "");
+    writeFileSync(join(defaultDir, "state_store.db", "mem%3Aconfig.bin"), "x");
+    writeFileSync(join(defaultDir, "state_store.db", "mem%3Asessions.bin"), "");
+    try {
+      expect(resolveDataDir({ args: [], env: {}, cwd, home, platform: "linux" })).toEqual({
+        dataDir: join(cwd, "data"),
+        source: "legacy",
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

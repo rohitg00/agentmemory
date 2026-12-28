@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { describe, it, expect, beforeEach, vi } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   parseSentMark,
   reconcileSent,
   retainSent,
+  spoolHasRecords,
   spoolPaths,
   spoolPolicy,
   spoolSummary,
@@ -54,8 +55,10 @@ describe("capture spool", () => {
   it("appends records to a private file in a private folder", () => {
     expect(appendSpool(URL, "evc_aaaaaaaaaaaa", body("m1"), "unreachable", { dir, policy }).spooled).toBe(true);
     const paths = spoolPaths(URL, dir);
-    expect(statSync(paths.file).mode & 0o777).toBe(0o600);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") {
+      expect(statSync(paths.file).mode & 0o777).toBe(0o600);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
     const [rec] = lines(paths.file);
     expect(rec!.eventId).toBe("evc_aaaaaaaaaaaa");
     expect(rec!.reason).toBe("unreachable");
@@ -81,27 +84,30 @@ describe("capture spool", () => {
   });
 
   it("stops at the byte limit and reports the overflow", () => {
-    let spooled = 0;
-    let dropped = 0;
-    for (let i = 0; i < 400; i++) {
-      const r = appendSpool(URL, `evc_${String(i).padStart(12, "0")}`, body(`m${i}`), "unreachable", { dir, policy });
-      if (r.spooled) spooled++;
-      else dropped++;
+    const append = (id: string, limits: SpoolPolicy) =>
+      appendSpool(URL, id, body("café"), "unreachable", { dir, policy: limits });
+
+    expect(append("evc_000000000001", policy).spooled).toBe(true);
+    const recordBytes = statSync(spoolPaths(URL, dir).file).size;
+    const limits = { ...policy, maxBytes: 2 * recordBytes, maxRecordBytes: recordBytes };
+    expect(append("evc_000000000002", limits).spooled).toBe(true);
+    for (const id of ["evc_000000000003", "evc_000000000004"]) {
+      expect(append(id, limits)).toEqual({ spooled: false, dropped: "full" });
     }
-    const summary = spoolSummary(URL, { dir, policy });
-    expect(summary.bytes).toBeLessThanOrEqual(policy.maxBytes);
-    expect(summary.records).toBe(spooled);
-    expect(dropped).toBeGreaterThan(0);
-    expect(summary.stats.dropped).toBe(dropped);
-    expect(summary.stats.lastDropReason).toBe("full");
+
+    expect(spoolSummary(URL, { dir, policy: limits })).toMatchObject({
+      bytes: limits.maxBytes,
+      records: 2,
+      stats: { spooled: 2, dropped: 2, droppedBytes: 2 * recordBytes, lastDropReason: "full" },
+    });
   });
 
   it("flags a spool it cannot read instead of reporting it empty", () => {
-    expect(spoolSummary(URL, { dir: join(dir, "missing"), policy }).unreadable).toBeUndefined();
+    expect(spoolSummary(URL, { dir: join(dir, "missing"), policy }).unreadable).toBe(0);
     mkdirSync(spoolPaths(URL, dir).file, { recursive: true });
     const summary = spoolSummary(URL, { dir, policy });
     expect(summary.records).toBe(0);
-    expect(summary.unreadable).toBe(true);
+    expect(summary.unreadable).toBe(1);
   });
 
   it("does nothing when the spool is disabled", () => {
@@ -185,6 +191,37 @@ describe("capture spool", () => {
     expect((await first).delivered).toBe(1);
   });
 
+  it("commits a slow batch before its lease expires and resumes at the first unsent record", async () => {
+    const mark = { bootId: "slowBoot", durableAfterMs: 240_000 };
+    retainSent(URL, "accepted", body("accepted"), mark, { dir, policy });
+    const ids = Array.from({ length: 13 }, (_, i) => `slow-${i}`);
+    for (const id of ids) appendSpool(URL, id, body(id), "timeout", { dir, policy });
+    const sent: string[] = [];
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const first = await drainSpool(URL, async rec => {
+        sent.push(rec.eventId);
+        now += 9500;
+        return { outcome: "delivered", mark };
+      }, { dir, policy, readCaptureStatus: async () => {
+        now += 5000;
+        return { capture: { durability: mark } };
+      } });
+      expect(first).toMatchObject({ delivered: 10, remaining: 3 });
+      expect(lines(spoolPaths(URL, dir).file).map(r => r.eventId)).toEqual(ids.slice(10));
+      expect(existsSync(spoolPaths(URL, dir).drainLock)).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
+    await drainSpool(URL, async rec => {
+      sent.push(rec.eventId);
+      return { outcome: "delivered", mark };
+    }, { dir, policy });
+    expect(sent).toEqual(ids);
+    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 0, retained: 14 });
+  });
+
   it("recovers records from a drain that crashed mid-way", async () => {
     appendSpool(URL, "evc_jjjjjjjjjjjj", body("orphan"), "timeout", { dir, policy });
     const paths = spoolPaths(URL, dir);
@@ -198,6 +235,165 @@ describe("capture spool", () => {
     await drainSpool(URL, async (rec) => (seen.push(rec.eventId), "delivered"), { dir, policy });
     expect(seen).toEqual(["evc_jjjjjjjjjjjj"]);
     expect(existsSync(orphan)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a claimed file it cannot read and reports it",
+    async () => {
+      appendSpool(URL, "evc_kkkkkkkkkkkk", body("locked"), "timeout", { dir, policy });
+      const paths = spoolPaths(URL, dir);
+      const blocked = join(dir, `${paths.name}.draining-99998-1.jsonl`);
+      writeFileSync(blocked, readFileSync(paths.file, "utf-8"));
+      writeFileSync(paths.file, "");
+      appendSpool(URL, "evc_llllllllllll", body("readable"), "timeout", { dir, policy });
+      const { chmodSync } = await import("node:fs");
+      const old = new Date(Date.now() - 10 * 60_000);
+      utimesSync(blocked, old, old);
+      chmodSync(blocked, 0o000);
+      try {
+        const seen: string[] = [];
+        const result = await drainSpool(URL, async (rec) => (seen.push(rec.eventId), "delivered"), { dir, policy });
+        expect(seen).toEqual(["evc_llllllllllll"]);
+        expect(result).toMatchObject({ delivered: 1, unreadable: 1 });
+        expect(existsSync(blocked)).toBe(true);
+        expect(spoolSummary(URL, { dir, policy }).stats.lastDrainUnreadable).toBe(1);
+        expect(spoolSummary(URL, { dir, policy }).unreadable).toBe(1);
+
+        const fresh = new Date();
+        utimesSync(blocked, fresh, fresh);
+        appendSpool(URL, "evc_mmmmmmmmmmmm", body("later"), "timeout", { dir, policy });
+        await drainSpool(URL, async () => "delivered", { dir, policy });
+        const summary = spoolSummary(URL, { dir, policy });
+        expect(summary.stats.lastDrainUnreadable).toBe(0);
+        expect(summary.unreadable).toBe(1);
+
+        chmodSync(blocked, 0o600);
+        utimesSync(blocked, old, old);
+        seen.length = 0;
+        await drainSpool(URL, async (rec) => (seen.push(rec.eventId), "delivered"), { dir, policy });
+        expect(seen).toEqual(["evc_kkkkkkkkkkkk"]);
+        expect(existsSync(blocked)).toBe(false);
+      } finally {
+        if (existsSync(blocked)) chmodSync(blocked, 0o600);
+      }
+    },
+  );
+});
+
+describe("capture spool retained claims", () => {
+  let dir: string;
+  const policy: SpoolPolicy = { enabled: true, maxBytes: 64 * 1024, maxAgeMs: 3600_000, maxRecordBytes: 16 * 1024 };
+
+  beforeEach(() => {
+    dir = join(mkdtempSync(join(tmpdir(), "am-spool-claims-")), "capture-spool");
+  });
+
+  function writeClaim(name: string, content: string, ageMs: number): string {
+    const paths = spoolPaths(URL, dir);
+    mkdirSync(dir, { recursive: true });
+    const claim = join(dir, `${paths.name}.draining-${name}.jsonl`);
+    writeFileSync(claim, content);
+    const at = new Date(Date.now() - ageMs);
+    utimesSync(claim, at, at);
+    return claim;
+  }
+
+  it("reports records waiting when only an eligible retained claim is left", () => {
+    expect(spoolHasRecords(URL, dir)).toBe(false);
+    const claim = writeClaim("99997-1", "", 0);
+    writeFileSync(claim, `${JSON.stringify({ v: 1, eventId: "evc_nnnnnnnnnnnn", spooledAt: new Date().toISOString(), reason: "timeout", attempts: 0, body: body("n") })}\n`);
+    expect(spoolHasRecords(URL, dir)).toBe(false);
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(claim, old, old);
+    expect(spoolHasRecords(URL, dir)).toBe(true);
+  });
+
+  it("counts retained claim bytes against the spool size limit and keeps the claim", () => {
+    const claim = writeClaim("99996-1", "x".repeat(policy.maxBytes - 100), 10 * 60_000);
+    const result = appendSpool(URL, "evc_oooooooooooo", body("over"), "timeout", { dir, policy });
+    expect(result).toEqual({ spooled: false, dropped: "full" });
+    expect(existsSync(claim)).toBe(true);
+    expect(existsSync(spoolPaths(URL, dir).file)).toBe(false);
+  });
+
+  it("keeps a delivered record's backup even when the claim being drained nearly fills the spool", async () => {
+    const now = new Date().toISOString();
+    const records = Array.from({ length: 6 }, (_, i) =>
+      `${JSON.stringify({ v: 1, eventId: `evc_drn${String(i).padStart(9, "0")}`, spooledAt: now, reason: "timeout", attempts: 0, body: body(`d${i}`, { pad: "p".repeat(10 * 1024) }) })}\n`).join("");
+    writeClaim("99995-1", records, 10 * 60_000);
+    const kept: boolean[] = [];
+    const result = await drainSpool(URL, async (rec) => {
+      kept.push(retainSent(URL, rec.eventId, { hookType: "post_tool_use", sessionId: "ses_spool", marker: rec.eventId }, { bootId: "aaaaaaaaaaaaaaaaaaaaaaaa", durableAfterMs: 60_000 }, { dir, policy }));
+      return "delivered";
+    }, { dir, policy });
+    expect(result.delivered).toBe(6);
+    expect(kept).toEqual([true, true, true, true, true, true]);
+  });
+
+  it("counts a claim no drain is reading against the limit for sent backups", () => {
+    writeClaim("99996-1", "x".repeat(60 * 1024), 10 * 60_000);
+    let kept = 0;
+    for (let i = 0; i < 20; i++) {
+      if (retainSent(URL, `evc_u${String(i).padStart(11, "0")}`, body(`u${i}`), { bootId: "aaaaaaaaaaaaaaaaaaaaaaaa", durableAfterMs: 60_000 }, { dir, policy })) kept++;
+    }
+    const held = readdirSync(dir).reduce((n, f) => n + statSync(join(dir, f)).size, 0);
+    expect(kept).toBeLessThan(20);
+    expect(held).toBeLessThanOrEqual(policy.maxBytes + 1024);
+  });
+
+  it("reserves only the queued line for replacement, never a fresh write during its send", async () => {
+    const eventId = "evc_claim0000001";
+    const mark = { bootId: "claimBoot", durableAfterMs: 60_000 };
+    const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
+    appendSpool(URL, eventId, body("oversized", { pad: "p".repeat(70 * 1024) }), "timeout", { dir, policy: large });
+    let saved: boolean | undefined;
+    const result = await drainSpool(URL, async () => {
+      saved = retainSent(URL, eventId, body("unrelated"), mark, { dir, policy });
+      return { outcome: "delivered", mark };
+    }, { dir, policy });
+    expect(saved).toBe(false);
+    expect(result).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 0, retained: 1 });
+  });
+
+  it.each(["replaced claim", "expired lock", "replaced lock"])("stops a stale drain after a %s", async race => {
+    const paths = spoolPaths(URL, dir);
+    const rec = { v: 1, eventId: "evc_stale0000001", spooledAt: new Date().toISOString(), reason: "offline", attempts: 0, body: body("stale") };
+    const claim = writeClaim("old", JSON.stringify(rec) + "\n", 10 * 60_000);
+    const result = await drainSpool(URL, async () => {
+      if (race === "expired lock") utimesSync(paths.drainLock, 0, 0);
+      else if (race === "replaced lock") writeFileSync(paths.drainLock, "new owner\n");
+      else writeFileSync(claim, JSON.stringify({ ...rec, eventId: "different" }) + "\n");
+      return { outcome: "delivered", mark: { bootId: "claimBoot", durableAfterMs: 60_000 } };
+    }, { dir, policy });
+    expect(result.error).toContain("claim changed");
+    expect(lines(claim)[0]!.eventId).toBe(race === "replaced claim" ? "different" : rec.eventId);
+    if (race === "replaced lock") expect(readFileSync(paths.drainLock, "utf8")).toBe("new owner\n");
+    expect(spoolSummary(URL, { dir, policy }).retained).toBe(0);
+  });
+
+  it("keeps sent backups when evicting them cannot make room for the new record", () => {
+    writeClaim("99994-1", "x".repeat(59 * 1024), 10 * 60_000);
+    let sentBytes = 0;
+    for (let i = 0; sentBytes < 4 * 1024; i++) {
+      expect(retainSent(URL, `evc_q${String(i).padStart(11, "0")}`, body(`q${i}`), { bootId: "aaaaaaaaaaaaaaaaaaaaaaaa", durableAfterMs: 60_000 }, { dir, policy })).toBe(true);
+      sentBytes = readdirSync(dir).filter((f) => f.includes(".sent-")).reduce((n, f) => n + statSync(join(dir, f)).size, 0);
+    }
+    const result = appendSpool(URL, "evc_qqqqqqqqqqqq", body("big", { pad: "y".repeat(5 * 1024) }), "timeout", { dir, policy });
+    expect(result).toEqual({ spooled: false, dropped: "full" });
+    const after = readdirSync(dir).filter((f) => f.includes(".sent-")).reduce((n, f) => n + statSync(join(dir, f)).size, 0);
+    expect(after).toBe(sentBytes);
+  });
+
+  it("prunes expired live records when retained claims cause the overflow", () => {
+    writeClaim("99993-1", "x".repeat(60 * 1024), 10 * 60_000);
+    const old = new Date(Date.now() - 2 * policy.maxAgeMs).toISOString();
+    const expired = Array.from({ length: 3 }, (_, i) =>
+      `${JSON.stringify({ v: 1, eventId: `evc_exp${String(i).padStart(9, "0")}`, spooledAt: old, reason: "timeout", attempts: 0, body: body(`e${i}`, { pad: "z".repeat(800) }) })}\n`).join("");
+    writeFileSync(spoolPaths(URL, dir).file, expired);
+    const result = appendSpool(URL, "evc_rrrrrrrrrrrr", body("fresh", { pad: "w".repeat(1500) }), "timeout", { dir, policy });
+    expect(result).toEqual({ spooled: true });
+    expect(lines(spoolPaths(URL, dir).file).map((r) => r.eventId)).toEqual(["evc_rrrrrrrrrrrr"]);
   });
 });
 
@@ -215,6 +411,133 @@ describe("capture spool retention until durable", () => {
     if (!existsSync(dir)) return [];
     return readdirSync(dir).filter((f) => f.includes(".sent-"));
   }
+
+  it("keeps an over-budget copy through an offline interval until a surviving boot confirms it", async () => {
+    const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
+    const image = "x".repeat(70 * 1024);
+    appendSpool(URL, "image", body("image", { image_data: image }), "unreachable", { dir, policy: large });
+    const mark = { bootId: BOOT_A, durableAfterMs: 60_000 };
+    await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+    expect(spoolSummary(URL, { dir, policy }).retainedBytes).toBeGreaterThan(policy.maxBytes);
+    const fresh = () => appendSpool(URL, "fresh", body("offline", { pad: "p".repeat(1024) }), "timeout", { dir, policy });
+    expect(fresh()).toEqual({ spooled: false, dropped: "full" });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62_000);
+    try {
+      expect(fresh()).toEqual({ spooled: false, dropped: "full" });
+      expect(spoolSummary(URL, { dir, policy })).toMatchObject({ retained: 1, stats: { dropped: 2, lastDropReason: "full" } });
+      expect(reconcileSent(URL, BOOT_B, { dir, policy })).toEqual({ released: 0, requeued: 1 });
+      const replayed: SpoolRecord[] = [];
+      await drainSpool(URL, async rec => {
+        replayed.push(rec);
+        return { outcome: "delivered", mark: { ...mark, bootId: BOOT_B } };
+      }, { dir, policy });
+      expect(replayed).toMatchObject([{ eventId: "image", body: { data: { image_data: image } } }]);
+      expect(reconcileSent(URL, BOOT_B, { dir, policy }).released).toBe(0);
+      expect(reconcileSent(URL, BOOT_B, { dir, policy, now: Date.now() + 62_000 }).released).toBe(1);
+      expect(fresh().spooled).toBe(true);
+      expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 1, retained: 0 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("protects an oversized recovery copy when an offline writer restores the larger limit", async () => {
+    const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
+    const image = "i".repeat(70 * 1024);
+    const mark = { bootId: BOOT_A, durableAfterMs: 60_000 };
+    appendSpool(URL, "image", body("image", { image_data: image }), "unreachable", { dir, policy: large });
+    await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+
+    const append = (id: string, kb: number) =>
+      appendSpool(URL, id, body(id, { pad: "x".repeat(kb * 1024) }), "offline", { dir, policy: large });
+    for (let i = 0; i < 4; i++) expect(append(`pending-${i}`, 100).spooled).toBe(true);
+    expect(append("pressure", 60)).toEqual({ spooled: false, dropped: "full" });
+    expect(reconcileSent(URL, BOOT_B, { dir, policy: large }).requeued).toBe(1);
+    const replayed: SpoolRecord[] = [];
+    await drainSpool(URL, async rec => {
+      replayed.push(rec);
+      return { outcome: "delivered", mark: { ...mark, bootId: BOOT_B } };
+    }, { dir, policy: large, maxRecords: 1 });
+    expect(replayed).toMatchObject([{ eventId: "image", body: { data: { image_data: image } } }]);
+    expect(append("pressure", 60)).toEqual({ spooled: false, dropped: "full" });
+    expect(reconcileSent(URL, BOOT_B, { dir, policy: large, now: Date.now() + 62_000 }).released).toBe(1);
+    expect(append("after-checkpoint", 60).spooled).toBe(true);
+  });
+
+  it.each(["first", "last"])("can evict ordinary copies from the same drain with the protected image %s", async position => {
+    const large = { ...policy, maxBytes: 512 * 1024, maxRecordBytes: 128 * 1024 };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const ids = position === "first" ? ["image", "ordinary"] : ["ordinary", "image"];
+      for (const id of ids) {
+        const data = id === "image" ? { image_data: "i".repeat(70 * 1024) } : { pad: "p".repeat(14 * 1024) };
+        expect(appendSpool(URL, id, body(id, data), "offline", { dir, policy: large }).spooled).toBe(true);
+      }
+      const mark = { bootId: BOOT_A, durableAfterMs: 60_000 };
+      const result = await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+      expect(result.delivered).toBe(2);
+      // A downgraded writer treats every segment it recognizes as evictable.
+      const legacy = sentFiles().filter(file => /\.sent-[A-Za-z0-9]{8,64}-\d+\.jsonl$/.test(file));
+      expect(legacy.flatMap(file => lines(join(dir, file))).map(r => r.eventId)).toEqual(["ordinary"]);
+      expect(reconcileSent(URL, BOOT_A, { dir, policy, now: now + 59_999 }).released).toBe(0);
+      const append = (id: string, kb: number) =>
+        appendSpool(URL, id, body(id, { pad: "x".repeat(kb * 1024) }), "offline", { dir, policy: large });
+      for (let i = 0; i < 4; i++) expect(append(`pending-${i}`, 105).spooled).toBe(true);
+      expect(append("fresh", 10).spooled).toBe(true);
+      expect(spoolSummary(URL, { dir, policy: large })).toMatchObject({ retained: 1, records: 5 });
+      expect(lines(join(dir, sentFiles()[0]!)).map(r => r.eventId)).toEqual(["image"]);
+      expect(reconcileSent(URL, BOOT_A, { dir, policy: large, now: now + 61_000 }).released).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("does not evict a replacement while the drain still holds its original", async () => {
+    for (const id of ["first", "second", "third"]) {
+      appendSpool(URL, id, body(id, { pad: "x".repeat(13000) }), "timeout", { dir, policy });
+    }
+    const fresh = () => appendSpool(URL, "fresh", body("fresh", { pad: "p".repeat(15000) }), "timeout", { dir, policy });
+    let during;
+    await drainSpool(URL, async rec => {
+      if (rec.eventId === "first") return { outcome: "delivered", mark: { bootId: BOOT_A, durableAfterMs: 60_000 } };
+      during = fresh();
+      return "retry";
+    }, { dir, policy });
+    expect(during).toEqual({ spooled: false, dropped: "full" });
+    expect(fresh().spooled).toBe(true);
+    expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 3, retained: 1 });
+  });
+
+  it("protects an oversized line during a partial drain and past its deadline without confirmation", async () => {
+    const larger = { ...policy, maxBytes: 128 * 1024, maxRecordBytes: 32 * 1024 };
+    const image = "i".repeat(20 * 1024);
+    appendSpool(URL, "image", body("image", { image_data: image }), "unreachable", { dir, policy: larger });
+    appendSpool(URL, "tail", body("tail", { pad: "t".repeat(13000) }), "unreachable", { dir, policy });
+    const append = (id: string) => appendSpool(URL, id, body(id, { pad: "p".repeat(15000) }), "timeout", { dir, policy });
+    let during;
+    const result = await drainSpool(URL, async rec => {
+      if (rec.eventId === "image") return { outcome: "delivered", mark: { bootId: BOOT_A, durableAfterMs: 60_000 } };
+      during = append("during");
+      return "retry";
+    }, { dir, policy });
+    expect(result).toMatchObject({ delivered: 1, remaining: 1 });
+    expect(during).toEqual({ spooled: false, dropped: "full" });
+    expect(append("first").spooled).toBe(true);
+    expect(append("second").spooled).toBe(true);
+    expect(append("pressure")).toEqual({ spooled: false, dropped: "full" });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 62_000);
+    try {
+      expect(append("offline")).toEqual({ spooled: false, dropped: "full" });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(reconcileSent(URL, BOOT_B, { dir, policy }).requeued).toBe(1);
+    const replayed: SpoolRecord[] = [];
+    await drainSpool(URL, async rec => (replayed.push(rec), "delivered"), { dir, policy });
+    expect(replayed.map(r => r.eventId)).toEqual(["image", "tail", "first", "second"]);
+    expect(replayed[0]!.body.data).toMatchObject({ image_data: image });
+  });
 
   it("reads the durability mark from a response and ignores responses without one", () => {
     expect(parseSentMark({ status: "accepted", bootId: BOOT_A, durableAfterMs: 3500 })).toEqual({ bootId: BOOT_A, durableAfterMs: 3500 });
@@ -281,5 +604,21 @@ describe("capture spool retention until durable", () => {
     expect(after.records).toBe(1);
     expect(after.retained).toBeLessThan(before.retained);
     expect(after.bytes + after.retainedBytes).toBeLessThanOrEqual(policy.maxBytes);
+  });
+
+  it("keeps ineligible records queued without spending the batch on them", async () => {
+    const url = "http://localhost:4899";
+    for (let i = 0; i < 5; i++) appendSpool(url, `blocked-${i}`, { sessionId: "blocked" }, "offline");
+    for (let i = 0; i < 3; i++) appendSpool(url, `open-${i}`, { sessionId: "open" }, "offline");
+    const sent: string[] = [];
+    const drain = () => drainSpool(url, async record => { sent.push(record.eventId); return "delivered"; }, {
+      maxRecords: 2, eligible: async record => record.body.sessionId !== "blocked",
+    });
+    const first = await drain();
+    expect(first).toMatchObject({ delivered: 2, remaining: 6 });
+    expect(first.error).toBeUndefined();
+    await drain();
+    expect(sent).toEqual(["open-0", "open-1", "open-2"]);
+    expect(lines(spoolPaths(url).file).map(record => record.eventId)).toEqual([0, 1, 2, 3, 4].map(i => `blocked-${i}`));
   });
 });

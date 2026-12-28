@@ -1,9 +1,19 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { logger } from "../src/logger.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bootLog, bootWarn, isBootVerbose, logger, setBootVerbose } from "../src/logger.js";
 import { createStdioTransport } from "../src/mcp/transport.js";
 
 describe("logger output streams", () => {
+  const timestamp = "2026-12-01T12:34:56.789Z";
+  const bootVerbose = isBootVerbose();
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(timestamp));
+  });
+
   afterEach(() => {
+    setBootVerbose(bootVerbose);
+    vi.useRealTimers();
     delete process.env["AGENTMEMORY_MCP_STDIO__"];
     vi.restoreAllMocks();
   });
@@ -17,12 +27,26 @@ describe("logger output streams", () => {
     logger.error("failed");
 
     expect(stdoutWrite.mock.calls.map(([line]) => line)).toEqual([
-      '[agentmemory] info captured {"id":"memory-1"}\n',
-      "[agentmemory] warn retrying\n",
+      `${timestamp} [agentmemory] info captured {"id":"memory-1"}\n`,
+      `${timestamp} [agentmemory] warn retrying\n`,
     ]);
     expect(stderrWrite.mock.calls.map(([line]) => line)).toEqual([
-      "[agentmemory] error failed\n",
+      `${timestamp} [agentmemory] error failed\n`,
     ]);
+  });
+
+  it("timestamps boot messages and preserves timestamps when fields cannot be serialized", () => {
+    const stdoutWrite = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const stderrWrite = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+
+    setBootVerbose(true);
+    bootLog("starting");
+    bootWarn("offline");
+    logger.info("fallback", { value: 1n });
+
+    expect(stderrWrite).toHaveBeenNthCalledWith(1, `${timestamp} [agentmemory] starting\n`);
+    expect(stderrWrite).toHaveBeenNthCalledWith(2, `${timestamp} [agentmemory] warn offline\n`);
+    expect(stdoutWrite).toHaveBeenCalledWith(`${timestamp} [agentmemory] info fallback\n`);
   });
 
   it("keeps routine logs off stdout while MCP stdio is active", () => {
@@ -41,9 +65,9 @@ describe("logger output streams", () => {
     logger.info("worker log");
 
     expect(stdoutWrite).toHaveBeenCalledTimes(1);
-    expect(stdoutWrite).toHaveBeenCalledWith("[agentmemory] info worker log\n");
-    expect(stderrWrite).toHaveBeenNthCalledWith(1, "[agentmemory] info request handled\n");
-    expect(stderrWrite).toHaveBeenNthCalledWith(2, "[agentmemory] warn request retried\n");
-    expect(stderrWrite).toHaveBeenNthCalledWith(3, "[agentmemory] warn second transport active\n");
+    expect(stdoutWrite).toHaveBeenCalledWith(`${timestamp} [agentmemory] info worker log\n`);
+    expect(stderrWrite).toHaveBeenNthCalledWith(1, `${timestamp} [agentmemory] info request handled\n`);
+    expect(stderrWrite).toHaveBeenNthCalledWith(2, `${timestamp} [agentmemory] warn request retried\n`);
+    expect(stderrWrite).toHaveBeenNthCalledWith(3, `${timestamp} [agentmemory] warn second transport active\n`);
   });
 });

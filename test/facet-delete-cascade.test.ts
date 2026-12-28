@@ -4,10 +4,6 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("../src/state/keyed-mutex.js", () => ({
-  withKeyedLock: <T>(_key: string, fn: () => Promise<T>) => fn(),
-}));
-
 vi.mock("../src/functions/image-refs.js", () => ({
   decrementImageRef: vi.fn(async () => {}),
 }));
@@ -40,6 +36,7 @@ function mockKV() {
     delete: async (scope: string, key: string): Promise<void> => {
       store.get(scope)?.delete(key);
     },
+    listKeys: async (scope: string) => [...(store.get(scope)?.keys() ?? [])],
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
       return entries ? (Array.from(entries.values()) as T[]) : [];

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import {
   buildMergedHooks,
   findPluginRoot,
@@ -10,6 +10,7 @@ import {
 } from "../src/cli/connect/codex-hooks.js";
 
 const PLUGIN_ROOT = resolve(__dirname, "..", "plugin");
+const COMMAND_ROOT = PLUGIN_ROOT.split(sep).join("/");
 
 describe("buildMergedHooks against plugin/hooks/hooks.json (Claude Code)", () => {
   it("locates the same plugin root used by the codex variant", () => {
@@ -24,7 +25,7 @@ describe("buildMergedHooks against plugin/hooks/hooks.json (Claude Code)", () =>
           expect(handler.command).toBe("node");
           expect(handler.args).toHaveLength(1);
           expect(handler.args![0]).not.toContain("${CLAUDE_PLUGIN_ROOT}");
-          expect(handler.args![0]).toContain(`${PLUGIN_ROOT}/scripts/`);
+          expect(handler.args![0]).toContain(`${COMMAND_ROOT}/scripts/`);
         }
       }
     }
@@ -67,7 +68,7 @@ describe("buildMergedHooks against plugin/hooks/hooks.json (Claude Code)", () =>
     expect(
       sessionStart.some((e) =>
         e.hooks.some((h) =>
-          h.args?.includes(`${PLUGIN_ROOT}/scripts/session-start.mjs`),
+          h.args?.includes(`${COMMAND_ROOT}/scripts/session-start.mjs`),
         ),
       ),
     ).toBe(true);

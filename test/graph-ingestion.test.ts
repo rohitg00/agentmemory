@@ -370,7 +370,10 @@ describe("raw graph ingestion reconciliation", () => {
         return counts;
       };
       const expectedDegrees = Object.fromEntries([...nodes.keys()].map((id) => [id, 0]));
-      for (const e of liveEdges) { expectedDegrees[e.sourceNodeId]++; expectedDegrees[e.targetNodeId]++; }
+      for (const e of liveEdges) {
+        if (e.sourceNodeId === e.targetNodeId) continue;
+        expectedDegrees[e.sourceNodeId]++; expectedDegrees[e.targetNodeId]++;
+      }
       const snap = await snapshot();
       expect(snap.stats, `counts after step ${step}`).toEqual({
         totalNodes: liveNodes.length, totalEdges: liveEdges.length,
@@ -468,10 +471,10 @@ describe("raw graph ingestion reconciliation", () => {
     expect(await degrees(kv, ["a", "b"])).toEqual({ a: 1, b: 1 });
   });
 
-  it("handles self loops and repeated stale/live transitions without double counting", async () => {
+  it("leaves self loops out of degrees and counts repeated stale/live transitions once", async () => {
     const { kv, snapshot } = setup();
     await persistGraphRecords(kv, [node("a"), node("b")], [edge("loop", "a", "a"), edge("e", "a", "b")], { mode: "merge" });
-    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 3, b: 1 });
+    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 1, b: 1 });
     await persistGraphRecords(kv, [], [edge("loop", "a", "a", { stale: true })], { mode: "merge" });
     await persistGraphRecords(kv, [], [edge("loop", "a", "a", { stale: true })], { mode: "merge" });
     expect(await degrees(kv, ["a", "b"])).toEqual({ a: 1, b: 1 });
@@ -479,7 +482,7 @@ describe("raw graph ingestion reconciliation", () => {
     expect((await snapshot()).topEdges.map((e) => e.id)).toEqual(["e"]);
     expect(await kv.get(KV.graphEdgeKey, "a|a|related_to")).toBeNull();
     await persistGraphRecords(kv, [], [edge("loop", "a", "a")], { mode: "merge" });
-    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 3, b: 1 });
+    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 1, b: 1 });
     expect((await snapshot()).stats.totalEdges).toBe(2);
 
     await persistGraphRecords(kv, [node("a", { stale: true })], [], { mode: "merge" });
@@ -490,7 +493,7 @@ describe("raw graph ingestion reconciliation", () => {
     expect(await kv.get(KV.graphNameIndex, "concept|a")).toBeNull();
     await persistGraphRecords(kv, [node("a")], [], { mode: "merge" });
     expect((await snapshot()).stats.totalNodes).toBe(2);
-    expect(await kv.get(KV.graphNodeDegree, "a")).toBe(3);
+    expect(await kv.get(KV.graphNodeDegree, "a")).toBe(1);
   });
 
   it("honors skip and LWW decisions before touching derived state", async () => {
@@ -505,7 +508,7 @@ describe("raw graph ingestion reconciliation", () => {
     expect(await kv.get<GraphNode>(KV.graphNodes, "a")).toMatchObject({ name: "a" });
     await persistGraphRecords(kv, [node("a", { name: "newer", updatedAt: later })], [edge("e", "b", "b", { createdAt: later })], { mode: "lww" });
     expect(await kv.get<GraphNode>(KV.graphNodes, "a")).toMatchObject({ name: "newer" });
-    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 0, b: 2 });
+    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 0, b: 0 });
     expect((await snapshot()).stats).toMatchObject({ totalNodes: 2, totalEdges: 1 });
   });
 
@@ -706,12 +709,12 @@ describe("raw graph ingestion reconciliation", () => {
     await expect(persistGraphRecords(kv, [], [changed], { mode: "merge" })).rejects.toThrow("committed response lost");
     intercept();
     expect((await snapshot()).stats).toMatchObject({ totalNodes: 2, totalEdges: 1, edgesByType: { uses: 1 } });
-    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 2, b: 0 });
+    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 0, b: 0 });
     expect(await kv.get(KV.graphEdgeKey, "a|b|related_to")).toBeNull();
     expect(await kv.get(KV.graphEdgeKey, "a|a|uses")).toBe("e");
     await persistGraphRecords(kv, [], [changed], { mode: "merge" });
     expect((await snapshot()).stats.totalEdges).toBe(1);
-    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 2, b: 0 });
+    expect(await degrees(kv, ["a", "b"])).toEqual({ a: 0, b: 0 });
   });
 
   it("replaces graph state by publishing a fresh generation without enumerating the old corpus", async () => {
@@ -731,7 +734,7 @@ describe("raw graph ingestion reconciliation", () => {
     expect(await kv.get(KV.graphNodeDegree, "old-a")).toBeNull();
     expect((await snapshot()).stats).toMatchObject({ totalNodes: 1, totalEdges: 1 });
     expect((await call("mem::graph-query")).nodes).toEqual([expect.objectContaining({ id: "new" })]);
-    expect(await kv.get(KV.graphNodeDegree, "new")).toBe(2);
+    expect(await kv.get(KV.graphNodeDegree, "new")).toBe(0);
     await persistGraphRecords(kv, [], [], { mode: "merge", replace: true });
     expect((await snapshot()).stats).toMatchObject({ totalNodes: 0, totalEdges: 0 });
     expect((await snapshot()).topNodes).toEqual([]);

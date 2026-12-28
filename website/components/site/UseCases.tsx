@@ -1,11 +1,13 @@
 "use client";
 
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { Fragment, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { IMPORT_FILES, importPreview, INSTALL_CMD, src } from "@/lib/site";
+import { CopyButton } from "./client";
 import s from "./UseCases.module.css";
 
 const LOGO = {
   claude: "https://github.com/anthropics.png",
-  cursor: "https://svgl.app/library/cursor_light.svg",
+  grok: "https://svgl.app/library/grok-light.svg",
   codex: "https://github.com/openai.png",
 };
 
@@ -16,26 +18,19 @@ function st(i: number): CSSProperties {
 function Win({
   title,
   logo,
-  kind = "term",
   dim,
   className,
   children,
 }: {
   title: string;
   logo?: string;
-  kind?: "term" | "app";
   dim?: boolean;
   className?: string;
   children: ReactNode;
 }) {
   return (
-    <div className={`${s.win} ${kind === "app" ? s.app : s.term} ${dim ? s.dim : ""} ${className ?? ""}`}>
+    <div className={`${s.win} ${dim ? s.dim : ""} ${className ?? ""}`}>
       <div className={s.bar}>
-        <span className={s.lights} aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
         {logo && <img src={logo} alt="" width={14} height={14} className={s.barLogo} />}
         <span className={`mono ${s.barTitle}`}>{title}</span>
       </div>
@@ -61,10 +56,23 @@ function L({ i, children, className }: { i: number; children: ReactNode; classNa
   );
 }
 
+function Transfer() {
+  return (
+    <svg className={s.transfer} viewBox="0 0 68 44" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="3">
+      <g>
+        <path strokeDasharray="3 13" d="M8 10h32M4 18h32M4 26h32M8 34h32" />
+        <path strokeDasharray="3 5" d="M16 14h24M8 22h24M16 30h24" />
+        <path strokeDasharray="3 1" d="M40 2h4M40 6h8M40 10h12M36 14h20M32 18h28M28 22h36M32 26h28M36 30h20M40 34h12M40 38h8M40 42h4" />
+      </g>
+    </svg>
+  );
+}
+
 function AgentsScene() {
-  const [other, setOther] = useState<"cursor" | "codex">("cursor");
+  const [other, setOther] = useState<"grok" | "codex">("grok");
   return (
     <div className={s.agents}>
+      <span className={s.phase}>Capture</span>
       <Win title="claude-code · monday 14:02" logo={LOGO.claude}>
         <L i={0}>
           <span className={s.ccPrompt}>&gt;</span> fix login failing after ~15 minutes
@@ -83,28 +91,30 @@ function AgentsScene() {
         </L>
       </Win>
 
-      <div className={s.hub} aria-hidden="true">
-        <span className={`${s.packet} ${s.packetIn}`} />
-        <div className={`${s.step} ${s.hubCard}`} style={st(5)}>
-          <span className={`mono ${s.hubHead}`}>agentmemory · 127.0.0.1:3111</span>
-          <span>Session tokens expire after 15 minutes. Refresh runs in src/auth/refresh.ts.</span>
-          <span className={`mono ${s.hubFrom}`}>captured from claude-code</span>
-        </div>
-        <span className={`${s.packet} ${s.packetOut}`} />
+      <Transfer />
+      <span className={s.phase}>Stored memory</span>
+      <div className={`${s.step} ${s.hubCard}`} style={st(5)}>
+        <span className={`mono ${s.hubHead}`}>AgentMemory · :3111</span>
+        <span>Session tokens expire after 15 minutes. Refresh runs in src/auth/refresh.ts.</span>
+        <span className={`mono ${s.hubFrom}`}>Claude Code · Monday</span>
       </div>
 
-      <div className={s.otherCol}>
+      <Transfer key={other} />
+      <div className={s.destination}>
+        <span className={s.phase}>Recall</span>
         <div className={s.switch} role="group" aria-label="Second agent">
-          <button type="button" aria-pressed={other === "cursor"} onClick={() => setOther("cursor")}>
-            Cursor
+          <button type="button" aria-pressed={other === "grok"} onClick={() => setOther("grok")}>
+            Grok Build
           </button>
           <button type="button" aria-pressed={other === "codex"} onClick={() => setOther("codex")}>
             Codex
           </button>
         </div>
-        {other === "cursor" ? (
-          <Win title="cursor · tuesday 10:15" logo={LOGO.cursor} kind="app" key="cursor">
-            <div className={s.cursor}>
+      </div>
+      <div className={s.result} aria-live="polite">
+        {other === "grok" ? (
+          <Win title="Grok Build · tuesday 10:15" logo={LOGO.grok} key="grok">
+            <div className={s.editorChat}>
               <div className={s.files} aria-hidden="true">
                 <span className="mono">src</span>
                 <span className="mono">  auth</span>
@@ -190,10 +200,10 @@ function HandoffScene() {
           <span className={s.ccPrompt}>&gt;</span> /handoff
         </L>
         <Mem tag="last session · monday 18:40" i={5}>
-          Moving auth to refresh tokens. 3 of 5 routes done. Open question: cookie or header for the refresh token?
+          Moving auth to refresh tokens. 3 of 5 routes done. Where should the refresh token go?
         </Mem>
         <L i={6}>
-          Next up is routes/billing.ts. Before I start: cookie or header?
+          Next up is routes/billing.ts. Should I use a cookie or a header?
         </L>
       </Win>
     </div>
@@ -254,7 +264,7 @@ const CODE = [
 function WhyScene() {
   return (
     <div className={s.single}>
-      <Win title="src/auth/refresh.ts" kind="app">
+      <Win title="src/auth/refresh.ts">
         <div className={s.editor}>
           {CODE.map((line, n) => (
             <div key={n} className={`${s.codeLine} ${n === 3 ? s.codeOn : ""}`}>
@@ -275,34 +285,67 @@ function WhyScene() {
   );
 }
 
-const FILES = ["-acme-api/3f1c….jsonl", "-acme-api/9b07….jsonl", "-acme-web/41de….jsonl", "-infra/c2a8….jsonl", "-acme-api/e6f3….jsonl"];
+const TRANSCRIPT_IMPORT = INSTALL_CMD + " import-jsonl";
+const CHECKPOINT_PREVIEW = "agentmemory import entire --dry-run";
+
+const FILE_EXAMPLES = IMPORT_FILES.flatMap(({ examples }) => examples);
+
+function Command({ text }: { text: string }) {
+  return text.split(" ").map((token, index) => (
+    <Fragment key={index}>{index > 0 && " "}<span className={s.token}>{token}</span></Fragment>
+  ));
+}
 
 function ImportScene() {
+  const [example, setExample] = useState(FILE_EXAMPLES[0]);
+  const command = importPreview(example);
   return (
     <div className={s.importGrid}>
-      <Win title="terminal">
-        <L i={0}>
-          <span className={s.ccPrompt}>$</span> npx -y @agentmemory/agentmemory@latest import-jsonl
-        </L>
-        <L i={1} className={s.muted}>
-          reading ~/.claude/projects
-        </L>
-        {FILES.map((f, n) => (
-          <L key={f} i={2 + n} className={s.ccOut}>
-            ✓ {f}
-          </L>
-        ))}
-        <L i={7}>past sessions are searchable and show up in the viewer&apos;s Replay tab</L>
+      <Win title="Local file · Project memories" className={s.fileImport}>
+        <div>
+          <label htmlFor="uc-import-source" className={s.phase}>Import source</label>
+          <div className={s.sourcePicker}>
+            <select
+              id="uc-import-source"
+              value={example.source}
+              onChange={(e) => setExample(FILE_EXAMPLES.find(({ source }) => source === e.target.value) ?? FILE_EXAMPLES[0])}
+            >
+              {IMPORT_FILES.map(({ group, examples }) => (
+                <optgroup label={group} key={group}>
+                  {examples.map(({ source, name }) => <option key={source} value={source}>{name}</option>)}
+                </optgroup>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div aria-live="polite" aria-atomic="true">
+          <code className={s.preview} key={example.source}><Command text={command} /></code>
+          <p className={s.hint}>
+            {example.hint ?? "Preview your messages only. Check for old questions or requests you no longer want in memory."}
+          </p>
+        </div>
+        <div className={s.importActions}>
+          <a href={src.importGuide}>File import guide</a>
+          <CopyButton key={example.source} text={command} label="Copy file preview command" className={s.copy}
+            labels={{ idle: "Copy preview", done: "Copied" }} />
+        </div>
       </Win>
-      <figure className={`${s.step} ${s.quote}`} style={st(8)}>
-        <blockquote>&quot;I backfilled agent memory on my past month&apos;s Cursor agent transcripts. It was surprisingly accurate. Picked up on things that I moved away from.&quot;</blockquote>
-        <figcaption className="mono">
-          Peter Neyra ·{" "}
-          <a className="src" href="https://www.producthunt.com/p/agent-memory-dev/how-do-you-found-agentmemory-so-far-happy-to-help?comment=5379518" target="_blank" rel="noreferrer">
-            source
-          </a>
-        </figcaption>
-      </figure>
+      <Win title="Entire · Project memories">
+        <L i={0}><span className={s.ccPrompt}>$</span> <Command text={CHECKPOINT_PREVIEW} /></L>
+        <div className={s.importActions}>
+          <a href={src.entire}>Checkpoint guide</a>
+          <CopyButton text={CHECKPOINT_PREVIEW} label="Copy Entire preview command" className={s.copy}
+            labels={{ idle: "Copy preview", done: "Copied" }} />
+        </div>
+      </Win>
+      <Win title="Claude Code · Session Replay">
+        <L i={1}><span className={s.ccPrompt}>$</span> <Command text={TRANSCRIPT_IMPORT} /></L>
+        <div className={s.importActions}>
+          <span>Start the local server first.</span>
+          <CopyButton text={TRANSCRIPT_IMPORT} label="Copy Claude Code import command" className={s.copy}
+            labels={{ idle: "Copy command", done: "Copied" }} />
+        </div>
+      </Win>
     </div>
   );
 }
@@ -311,64 +354,70 @@ interface UseCase {
   id: string;
   title: string;
   why: string;
-  without: string;
+  prompt?: string;
   scene: () => ReactNode;
 }
 
 const CASES: UseCase[] = [
   {
     id: "agents",
-    title: "One memory for every agent",
-    why: "Claude Code, Cursor, Codex and the rest share one local memory server.",
-    without: "Each tool starts blind. You retell Cursor what Claude Code already found.",
+    title: "Switch agents",
+    why: "Claude Code fixed a login bug on Monday. On Tuesday, another agent finds the same fix through memory_recall.",
+    prompt: "Search project memory for the 15-minute login timeout. Which file changed and how did we test it?",
     scene: () => <AgentsScene />,
   },
   {
     id: "context",
-    title: "Stop re-explaining your project",
-    why: "Your stack, commands and rules load before your first message.",
-    without: "npm test, missing script, and you explain pnpm and vitest again.",
+    title: "Project setup",
+    why: "A session hook loads the project’s test command and the rule about generated files before the first prompt.",
+    prompt: "Check project memory for the test command and any generated files to avoid.",
     scene: () => <ContextScene />,
   },
   {
     id: "handoff",
-    title: "Pick up where you left off",
-    why: "Close the laptop mid-task. Tomorrow's session knows what was half done.",
-    without: "\"I don't have context from previous sessions.\"",
+    title: "Resume work",
+    why: "Three routes are done. The handoff gives the next session a starting point and a question to settle before editing.",
+    prompt: "Summarize the last session. Which routes still need work and what decisions are open?",
     scene: () => <HandoffScene />,
   },
   {
     id: "lesson",
-    title: "Correct it once",
-    why: "When you correct your agent, the rule is kept and comes back before similar work.",
-    without: "Week 3, the same database mock, the same correction.",
+    title: "Save a lesson",
+    why: "Save the team’s database testing rule as a lesson so the next agent can find it when working on checkout.",
+    prompt: "Save a project lesson to use the test container instead of a database mock in integration tests.",
     scene: () => <LessonScene />,
   },
   {
     id: "why",
-    title: "Ask why the code looks like this",
-    why: "Every commit links back to the session that produced it.",
-    without: "git blame says \"fix\". Fix what?",
+    title: "Trace a commit",
+    why: "The commit message says “fix”. The linked session explains why the middleware refreshes tokens a minute early.",
+    prompt: "Find the session behind src/auth/refresh.ts:42. Why does it refresh tokens early?",
     scene: () => <WhyScene />,
   },
   {
     id: "import",
-    title: "Start with months of history",
-    why: "Import the transcripts you already have. Day one is not empty.",
-    without: "Memory starts empty, and every past session is lost.",
+    title: "Import history",
+    why: "File and Entire imports require AgentMemory 0.9.39 or later. For files, replace the example path and project with yours.",
     scene: () => <ImportScene />,
   },
 ];
 
-function PanelBody({ c }: { c: (typeof CASES)[number] }) {
+function PanelBody({ c }: { c: UseCase }) {
   return (
     <>
       <p className={s.why}>{c.why}</p>
       <div className={s.stage}>{c.scene()}</div>
-      <div className={s.without}>
-        <span className="mono">without memory</span>
-        <span>{c.without}</span>
-      </div>
+      {c.prompt && (
+        <div className={s.example}>
+          <code>{c.prompt}</code>
+          <CopyButton
+            text={c.prompt}
+            label={`Copy prompt for ${c.title}`}
+            className={s.copy}
+            labels={{ idle: "Copy prompt", done: "Copied" }}
+          />
+        </div>
+      )}
     </>
   );
 }
@@ -391,14 +440,9 @@ export function UseCases() {
   };
 
   return (
-    <section id="use-cases" className="section" aria-labelledby="uc-title">
+    <section id="use-cases" className={s.section} aria-labelledby="uc-title">
       <div className="wrap">
-        <div className="section-head">
-          <span className="eyebrow">Use cases</span>
-          <h2 id="uc-title">What changes when your agent remembers.</h2>
-          <p>Six things that happen every week with a coding agent, and what they look like with agentmemory running.</p>
-        </div>
-
+        <h2 id="uc-title" className="sr-only">Example sessions</h2>
         <div className={s.tabs} role="tablist" aria-label="Use cases">
           {CASES.map((u, i) => (
             <button
@@ -406,6 +450,7 @@ export function UseCases() {
               ref={(el) => {
                 tabs.current[i] = el;
               }}
+              type="button"
               role="tab"
               id={`uc-tab-${u.id}`}
               aria-selected={i === active}
@@ -415,16 +460,16 @@ export function UseCases() {
               onClick={() => setActive(i)}
               onKeyDown={(e) => onKey(e, i)}
             >
-              <span className={`mono ${s.num}`}>{String(i + 1).padStart(2, "0")}</span>
+              <span aria-hidden="true" className={`mono ${s.num}`}>{String(i + 1).padStart(2, "0")}</span>
               <span>{u.title}</span>
             </button>
           ))}
         </div>
 
-        <div className={s.panels}>
+        <div className={s.panels} data-scene={CASES[active].id}>
           {CASES.map((u, i) =>
             i === active ? (
-              <div key={u.id} id="uc-panel" role="tabpanel" aria-labelledby={`uc-tab-${u.id}`} className={s.panel}>
+              <div key={u.id} id="uc-panel" tabIndex={0} role="tabpanel" aria-labelledby={`uc-tab-${u.id}`} className={s.panel}>
                 <PanelBody c={u} />
               </div>
             ) : (
@@ -434,7 +479,15 @@ export function UseCases() {
             ),
           )}
         </div>
-        <p className={`mono ${s.note}`}>Example sessions. The commands, skills and hooks shown are real.</p>
+        {CASES[active].id === "import" ? (
+          <p className={s.importHelp}>
+            Review the filtered text before removing <code>--dry-run</code> to save.
+            File imports skip duplicates within each project and agent scope. Add <code>--require-on-device</code> for local indexing.{" "}
+            <a href={src.imports}>Compare import options</a>
+          </p>
+        ) : (
+          <p className={`mono ${s.note}`}>These sessions use sample data. Adapt the prompts to your project.</p>
+        )}
       </div>
     </section>
   );

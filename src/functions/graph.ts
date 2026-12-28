@@ -1,23 +1,36 @@
 import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
-import { queryGraphIndex } from "./graph-index-query.js";
-import { isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
+import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
+import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
 import type {
+  GraphCoverage,
   GraphNode,
   GraphEdge,
   GraphQueryResult,
   GraphSnapshot,
   CompressedObservation,
   MemoryProvider,
+  Session,
 } from "../types.js";
+import { lookupObservationSession } from "../state/obs-index.js";
+import { persistGraphRecords } from "../state/graph-ingestion.js";
 import { KV, generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withoutGraphRecovery } from "../state/graph-consistency.js";
+import { GRAPH_EXTRACTION_SYSTEM } from "../prompts/graph-extraction.js";
+import { answerBlocks, answerText, blankComments, decodeXmlText, escapeXml } from "../prompts/xml.js";
+import { withinDeadline, withLlmDeadline } from "../providers/_fetch.js";
 import {
-  GRAPH_EXTRACTION_SYSTEM,
-  buildGraphExtractionPrompt,
-} from "../prompts/graph-extraction.js";
+  batchForGraphPrompt,
+  batchWithoutPrompt,
+  graphWork,
+  markGraphCoverage,
+  textFingerprint,
+  withCleanFields,
+  type GraphPassOutcome,
+} from "./graph-extraction.js";
 import { isGraphExtractionEnabled } from "../config.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { logger } from "../logger.js";
@@ -27,8 +40,13 @@ const DEFAULT_GRAPH_QUERY_LIMIT = 500;
 const SNAPSHOT_TOP_NODES = DEFAULT_GRAPH_QUERY_LIMIT;
 const SNAPSHOT_KEY = "current";
 
-// This deadline applies only to explicitly requested legacy snapshot rebuilds.
-const LIVE_ENUMERATION_BUDGET_MS = 6000;
+// This deadline applies only to explicitly requested snapshot rebuilds. It leaves
+// room for the writes that follow inside the 180 s invocation timeout.
+const LIVE_ENUMERATION_BUDGET_MS = 60_000;
+
+export const GRAPH_BUILD_BUDGET_MS = 90_000;
+// A batch started within the budget may run this long past it.
+const GRAPH_BATCH_GRACE_MS = 60_000;
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -55,6 +73,7 @@ function emptySnapshot(): GraphSnapshot {
     topNodes: [],
     topEdges: [],
     topDegrees: {},
+    selfLinksExcluded: true,
     stats: {
       totalNodes: 0,
       totalEdges: 0,
@@ -81,16 +100,18 @@ async function readSnapshot(kv: StateKV): Promise<GraphSnapshot | null> {
   }
 }
 
-async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
-  let raw: unknown;
+async function readSnapshotWithRetry(kv: StateKV): Promise<unknown> {
   try {
-    raw = await kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
+    return await kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
   } catch (err) {
     logger.warn("Graph snapshot read failed, retrying once", {
       error: err instanceof Error ? err.message : String(err),
     });
-    raw = await kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
+    return kv.get<unknown>(KV.graphSnapshot, SNAPSHOT_KEY);
   }
+}
+
+function requireKnownSnapshot(raw: unknown): GraphSnapshot | null {
   if (raw === null || raw === undefined) return null;
   if (typeof raw === "object" && (raw as { version?: unknown }).version === 1) {
     return raw as GraphSnapshot;
@@ -102,20 +123,31 @@ async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
   );
 }
 
+async function readSnapshotStrict(kv: StateKV): Promise<GraphSnapshot | null> {
+  return requireKnownSnapshot(await readSnapshotWithRetry(kv));
+}
+
+// Links from a node to itself are never shown, so they do not help a node into the
+// top list.
+function degreesOf(liveEdges: GraphEdge[]): Map<string, number> {
+  const degree = new Map<string, number>();
+  for (const e of liveEdges) {
+    if (e.sourceNodeId === e.targetNodeId) continue;
+    degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);
+    degree.set(e.targetNodeId, (degree.get(e.targetNodeId) ?? 0) + 1);
+  }
+  return degree;
+}
+
 function buildSnapshotFromArrays(
   nodes: GraphNode[],
   edges: GraphEdge[],
 ): GraphSnapshot {
   const liveNodes = nodes.filter((n) => !n.stale);
-  const liveEdges = edges.filter((e) => !e.stale);
-  // Build the global degree map once so we can both rank by it AND
-  // snapshot the per-top-node values into topDegrees for synchronous
-  // re-sort after incremental edge writes.
-  const degree = new Map<string, number>();
-  for (const e of liveEdges) {
-    degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);
-    degree.set(e.targetNodeId, (degree.get(e.targetNodeId) ?? 0) + 1);
-  }
+  const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
+  // topDegrees keeps the per-top-node values for a synchronous re-sort after
+  // incremental edge writes.
+  const degree = degreesOf(liveEdges);
   const ranked = [...liveNodes]
     .sort((a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0))
     .slice(0, SNAPSHOT_TOP_NODES);
@@ -140,6 +172,7 @@ function buildSnapshotFromArrays(
     topNodes: ranked,
     topEdges,
     topDegrees,
+    selfLinksExcluded: true,
     stats: {
       totalNodes: liveNodes.length,
       totalEdges: liveEdges.length,
@@ -230,19 +263,6 @@ async function applyDegreeDelta(
   return next;
 }
 
-function snapshotPushEdgeIfBothInTop(
-  snap: GraphSnapshot,
-  edge: GraphEdge,
-): void {
-  const topIds = new Set(snap.topNodes.map((n) => n.id));
-  if (topIds.has(edge.sourceNodeId) && topIds.has(edge.targetNodeId)) {
-    // Dedupe in case the same edge gets pushed twice.
-    if (!snap.topEdges.find((e) => e.id === edge.id)) {
-      snap.topEdges.push(edge);
-    }
-  }
-}
-
 export const MAX_GRAPH_SOURCE_OBSERVATIONS = 32;
 
 export function boundSources(existing: string[], incoming: string[]): string[] {
@@ -286,84 +306,248 @@ function mergeEdge(existing: GraphEdge, incoming: GraphEdge): GraphEdge {
   };
 }
 
-function parseAttrs(raw: string): Record<string, string> {
+function parseAttrs(raw: string): Record<string, string> | null {
   const attrs: Record<string, string> = {};
-  const attrRegex = /([A-Za-z_][\w:-]*)="([^"]*)"/g;
-  let m;
-  while ((m = attrRegex.exec(raw)) !== null) {
-    attrs[m[1]] = m[2];
+  const attrRegex = /([A-Za-z_][\w:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let offset = 0;
+  for (const match of raw.matchAll(attrRegex)) {
+    const [, key, doubleQuoted, singleQuoted] = match;
+    if (match.index === offset || raw.slice(offset, match.index).trim() || Object.hasOwn(attrs, key)) return null;
+    attrs[key] = decodeXmlText(doubleQuoted ?? singleQuoted);
+    offset = match.index + match[0].length;
   }
-  return attrs;
+  return raw.slice(offset).trim() ? null : attrs;
+}
+
+const graphNodeTypes = new Set<GraphNode["type"]>([
+  "file", "function", "concept", "error", "decision", "pattern", "library",
+  "person", "project", "preference", "location", "organization", "event",
+]);
+
+const graphEdgeTypes = new Set<GraphEdge["type"]>([
+  "uses", "imports", "modifies", "causes", "fixes", "depends_on", "related_to",
+  "works_at", "prefers", "blocked_by", "caused_by", "optimizes_for", "rejected",
+  "avoids", "located_in", "succeeded_by",
+]);
+
+// Sources persist without a session address. A repeated ID cannot identify either input.
+function repeatedIds(observations: readonly CompressedObservation[]): Set<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const { id } of observations) {
+    if (seen.has(id)) repeated.add(id);
+    seen.add(id);
+  }
+  return repeated;
+}
+
+// Every graph write costs a round trip per posting it touches, so a repeated
+// mention that changes nothing, not even the order that trimming relies on, is
+// left alone.
+function addsNothing(
+  existing: { sourceObservationIds?: string[]; properties?: Record<string, unknown> },
+  incoming: { sourceObservationIds?: string[]; properties?: Record<string, unknown> },
+): boolean {
+  const sources = existing.sourceObservationIds ?? [];
+  const merged = boundSources(sources, incoming.sourceObservationIds ?? []);
+  return merged.length === sources.length && merged.every((id, index) => id === sources[index]) &&
+    Object.entries(incoming.properties ?? {}).every(([key, value]) => existing.properties?.[key] === value);
 }
 
 function parseGraphXml(
-  xml: string,
+  response: string,
   observationIds: string[],
+  heuristicNodes: readonly GraphNode[] = [],
+  aliases: readonly GraphNode[] = [],
 ): {
   nodes: GraphNode[];
   edges: GraphEdge[];
+  malformed: boolean;
+  hasDeclaration: boolean;
 } {
+  const xml = answerText(response, "entities", "relationships");
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
   const now = new Date().toISOString();
+  const idByRef = new Map(observationIds.map((id, index) => [String(index + 1), id]));
+  let malformed = false;
 
-  const entitySelfClose = /<entity\b([^>]*?)\/>/g;
-  const entityWithBody = /<entity\b([^>]*[^/])>([\s\S]*?)<\/entity>/g;
+  const citedSources = (attrs: Record<string, string>): string[] => {
+    // Stored IDs may contain CSV delimiters or whitespace. Only split the batch-local references.
+    if (attrs.source_observation_ids !== undefined) return [];
+    // Legacy single-observation responses have only one possible input source.
+    const citation = attrs.source_refs ?? (observationIds.length === 1 ? "1" : "");
 
-  const addEntity = (rawAttrs: string, propsBlock = ""): void => {
-    const attrs = parseAttrs(rawAttrs);
-    const type = attrs["type"] as GraphNode["type"] | undefined;
-    const name = attrs["name"];
-    if (!type || !name) return;
-    const properties: Record<string, string> = {};
-    const propRegex = /<property\s+key="([^"]+)">([^<]*)<\/property>/g;
-    let propMatch;
-    while ((propMatch = propRegex.exec(propsBlock)) !== null) {
-      properties[propMatch[1]] = propMatch[2];
+    const ids = new Set<string>();
+    for (const ref of citation.split(",")) {
+      const id = idByRef.get(ref.trim());
+      if (typeof id !== "string" || id.length === 0) return [];
+      ids.add(id);
     }
-    nodes.push({
-      id: generateId("gn"),
-      type,
-      name,
-      properties,
-      sourceObservationIds: observationIds,
-      createdAt: now,
-    });
+    return [...ids];
   };
 
-  let match;
-  while ((match = entitySelfClose.exec(xml)) !== null) {
-    addEntity(match[1]);
-  }
-  while ((match = entityWithBody.exec(xml)) !== null) {
-    addEntity(match[1], match[2]);
+  const observed = [...heuristicNodes, ...aliases];
+  const declarations: GraphNode[] = [];
+  const uncitedTypes = new Map<string, Set<string>>();
+  const invalidCitations = new Set<string>();
+  const addEntity = (rawAttrs: string, propsBlock = ""): void => {
+    const attrs = parseAttrs(rawAttrs);
+    const type = attrs?.type as GraphNode["type"] | undefined;
+    const name = attrs?.name?.trim();
+    if (!attrs || !name) {
+      malformed = true;
+      return;
+    }
+    const sourceObservationIds = citedSources(attrs);
+    if (!sourceObservationIds.length && (attrs.source_refs !== undefined || attrs.source_observation_ids !== undefined)) {
+      invalidCitations.add(name);
+      malformed = true;
+      return;
+    }
+    if (!type) {
+      malformed = true;
+      return;
+    }
+    if (!graphNodeTypes.has(type) || !sourceObservationIds.length) {
+      const types = uncitedTypes.get(name) ?? new Set<string>();
+      uncitedTypes.set(name, types.add(type));
+      // An uncited declaration can be a type hint for an independently observed endpoint.
+      if (!graphNodeTypes.has(type) ||
+          !observed.some(node => node.name === name && node.type === type)) malformed = true;
+      return;
+    }
+    const properties: Record<string, string> = {};
+    for (const match of propsBlock.matchAll(/<property\b([^<>]*)>([^<]*)<\/property\s*>/g)) {
+      const key = parseAttrs(match[1])?.key;
+      if (key) properties[key] = decodeXmlText(match[2]);
+    }
+    const declaration = { id: generateId("gn"), type, name, properties, sourceObservationIds, createdAt: now };
+    declarations.push(declaration);
+    // A literal in an uncited row cannot take over this declaration's local alias.
+    if (type === "concept" && aliases.length) {
+      const local = new Map<string, string>();
+      for (const alias of aliases) {
+        if (alias.name === name) for (const id of alias.sourceObservationIds) local.set(id, alias.id);
+      }
+      const owners = new Set(sourceObservationIds.map(id => local.get(id)));
+      if (!owners.has(undefined)) {
+        // A shared spelling is a type hint only. Assign properties when the
+        // declaration identifies exactly one observed owner.
+        if (owners.size === 1 && Object.keys(properties).length) {
+          const owner = heuristicNodes.find(n => owners.has(n.id));
+          if (owner) nodes.push({ ...declaration, name: owner.name });
+        }
+        return;
+      }
+    }
+    nodes.push(declaration);
+  };
+
+  // Stop at the next tag even if the current one has no closing bracket.
+  const entityBody = /((?:[^<]|<(?!\/?(?:entity|relationship)\b))*)<\/entity\s*>/y;
+  for (const match of xml.matchAll(/<entity\b([^<>]*?)(\/?>|(?=<|$))/g)) {
+    if (match[2] === "/>") {
+      addEntity(match[1]);
+      continue;
+    }
+    entityBody.lastIndex = match.index + match[0].length;
+    const body = match[2] && entityBody.exec(xml);
+    if (body) addEntity(match[1], body[1]);
+    else if (match[1].trim()) malformed = true;
   }
 
-  const relRegex = /<relationship\b([^>]*?)\/>/g;
-  while ((match = relRegex.exec(xml)) !== null) {
+  type Candidate = { node: GraphNode; sources: Set<string> };
+  type Endpoint = Candidate | { sources: Set<string>; owners: Candidate[]; literal?: GraphNode };
+  const resolveOwner = (endpoint: Endpoint, shared: string[]) => {
+    if ("node" in endpoint) return endpoint.node;
+    if (!endpoint.literal) return;
+    // A literal can win only when both endpoints share evidence for that spelling.
+    const supported = endpoint.owners.filter(owner => shared.some(id => owner.sources.has(id)));
+    return supported.length === 1 ? supported[0].node : supported.find(owner => owner.node === endpoint.literal)?.node;
+  };
+  const exact = new Map<string, GraphNode>();
+  const observedById = new Map(heuristicNodes.map(node => [node.id, node]));
+  const candidates = new Map<string, Map<string, Candidate>>();
+  for (const node of [...nodes, ...heuristicNodes]) exact.set(nameIndexKey(node.type, node.name), node);
+  for (const entry of [...observed, ...nodes]) {
+    // Keep aliases attached to their owners until the relationship supplies its references.
+    const node = observedById.get(entry.id) ?? exact.get(nameIndexKey(entry.type, entry.name)) ?? entry;
+    const byId = candidates.get(entry.name) ?? new Map<string, Candidate>();
+    const candidate = byId.get(node.id) ?? { node, sources: new Set<string>() };
+    for (const id of entry.sourceObservationIds) candidate.sources.add(id);
+    byId.set(node.id, candidate);
+    candidates.set(entry.name, byId);
+  }
+
+  const relationshipEnd = /\s*<\/relationship\s*>/y;
+  for (const match of xml.matchAll(/<relationship\b([^<>]*?)(\/?>|(?=<|$))/g)) {
+    if (match[2] !== "/>") {
+      relationshipEnd.lastIndex = match.index + match[0].length;
+      if (!match[2] || !relationshipEnd.test(xml)) {
+        if (match[1].trim()) malformed = true;
+        continue;
+      }
+    }
     const attrs = parseAttrs(match[1]);
-    const type = attrs["type"] as GraphEdge["type"] | undefined;
-    const sourceName = attrs["source"];
-    const targetName = attrs["target"];
-    if (!type || !sourceName || !targetName) continue;
+    const type = attrs?.type as GraphEdge["type"] | undefined;
+    const sourceName = attrs?.source?.trim();
+    const targetName = attrs?.target?.trim();
+    const sourceObservationIds = attrs ? citedSources(attrs) : [];
+    if (!attrs || !type || !graphEdgeTypes.has(type) || !sourceName || !targetName || !sourceObservationIds.length) {
+      malformed = true;
+      continue;
+    }
     const parsedWeight = parseFloat(attrs["weight"] ?? "");
     const weight = Number.isFinite(parsedWeight) ? parsedWeight : 0.5;
 
-    const sourceNode = nodes.find((n) => n.name === sourceName);
-    const targetNode = nodes.find((n) => n.name === targetName);
-    if (!sourceNode || !targetNode) continue;
+    const endpoints = (name: string): Endpoint[] => {
+      const declared = declarations.filter(node => node.name === name);
+      const cited = declared.filter(node => node.sourceObservationIds.some(id => sourceObservationIds.includes(id)));
+      const hints = uncitedTypes.get(name);
+      const types = cited.length
+        ? new Set([...cited.map(node => node.type), ...(hints ?? [])])
+        : hints ?? new Set(declared.map(node => node.type));
+      if (!cited.length && (types.size > 1 || (!declared.length && invalidCitations.has(name)))) return [];
+      const matches = [...(candidates.get(name)?.values() ?? [])].filter(({ node }) => !types.size || types.has(node.type));
+      // A shared spelling needs an unambiguous owner in the cited rows. The
+      // other endpoint alone cannot choose between competing concept names.
+      const owners = matches.filter(({ node, sources }) =>
+        node.type === "concept" && sourceObservationIds.some(id => sources.has(id)));
+      if (owners.length <= 1) return matches;
+      // Ambiguous concepts only compete with other types where both endpoints have evidence.
+      const literal = owners.find(({ node }) => node.name === name)?.node;
+      const sources = new Set(owners.flatMap(owner => [...owner.sources]));
+      return [...matches.filter(({ node }) => node.type !== "concept"), { literal, sources, owners }];
+    };
+    const targets = endpoints(targetName);
+    let pair: { source: GraphNode; target: GraphNode; shared: string[] } | undefined;
+    let ambiguous = false;
+    for (const from of endpoints(sourceName)) {
+      for (const to of targets) {
+        const shared = sourceObservationIds.filter(id => from.sources.has(id) && to.sources.has(id));
+        if (!shared.length) continue;
+        const source = resolveOwner(from, shared);
+        const target = resolveOwner(to, shared);
+        if (pair || !source || !target) { ambiguous = true; break; }
+        pair = { source, target, shared };
+      }
+      if (ambiguous) break;
+    }
+    if (!pair || ambiguous || pair.source.id === pair.target.id) continue;
+    const { source: sourceNode, target: targetNode, shared } = pair;
     edges.push({
       id: generateId("ge"),
       type,
       sourceNodeId: sourceNode.id,
       targetNodeId: targetNode.id,
       weight: Math.max(0, Math.min(1, weight)),
-      sourceObservationIds: observationIds,
+      sourceObservationIds: shared,
       createdAt: now,
     });
   }
 
-  return { nodes, edges };
+  return { nodes, edges, malformed, hasDeclaration: declarations.length > 0 };
 }
 
 const HEURISTIC_EDGE_WEIGHT = 0.4;
@@ -371,7 +555,9 @@ const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
 export function extractGraphHeuristics(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
+): { nodes: GraphNode[]; edges: GraphEdge[]; conceptAliases: GraphNode[] } {
+  const conceptAliases: GraphNode[] = [];
+  const repeated = repeatedIds(observations);
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
@@ -385,7 +571,7 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const key = `${type}\u0000${trimmed.toLowerCase()}`;
+    const key = nameIndexKey(type, trimmed);
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -405,6 +591,7 @@ export function extractGraphHeuristics(
   };
 
   for (const obs of observations) {
+    if (!obs.id || repeated.has(obs.id)) continue;
     let budget = MAX_HEURISTIC_EDGES_PER_OBS;
     const link = (a: GraphNode | null, b: GraphNode | null): void => {
       if (!a || !b || a.id === b.id) return;
@@ -434,9 +621,18 @@ export function extractGraphHeuristics(
     const fileNodes = (obs.files ?? []).map((f) =>
       nodeFor("file", f, obs.id),
     );
-    const conceptNodes = (obs.concepts ?? []).map((c) =>
-      nodeFor("concept", c, obs.id),
-    );
+    // Fold aliases only inside one observation. Never transfer evidence between spellings.
+    const aliases = new Map<string, GraphNode | null>();
+    const conceptNodes = (obs.concepts ?? []).map((concept) => {
+      const key = concept.trim().toLowerCase();
+      if (!aliases.has(key)) aliases.set(key, nodeFor("concept", concept, obs.id));
+      const node = aliases.get(key)!;
+      // The alias is evidence for this row only, never another persisted node.
+      if (node && node.name !== concept.trim()) {
+        conceptAliases.push({ ...node, name: concept.trim(), sourceObservationIds: [obs.id] });
+      }
+      return node;
+    });
 
     for (const concept of conceptNodes) {
       for (const file of fileNodes) link(concept, file);
@@ -449,20 +645,64 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges };
+  return { nodes, edges, conceptAliases };
+}
+
+// Older model replies stored XML entities verbatim. Do not reinterpret literal
+// paths, Graphify symbols, or spellings that no longer have verifiable evidence.
+async function confirmsModelSpelling(kv: StateKV, prior: GraphNode, name: string) {
+  let confirmed = false;
+  const sources = prior.sourceObservationIds;
+  if (!Array.isArray(sources) || sources.length > MAX_GRAPH_SOURCE_OBSERVATIONS) return false;
+  for (const id of sources) {
+    const session = await lookupObservationSession(kv, id);
+    if (!session) return false;
+    const row = await kv.get<CompressedObservation>(KV.observations(session), id);
+    if (!row || row.id !== id || row.sessionId !== session) return false;
+    const clean = withCleanFields(row);
+    const text = [clean.title, clean.narrative, ...clean.concepts, ...clean.files];
+    if (text.some(value => value.includes(prior.name))) return false;
+    if (!text.some(value => value.includes(name))) continue;
+    const entry = (await kv.get<GraphCoverage>(KV.graphCoverage, session))?.observations?.[id];
+    if (!entry?.llm || entry.text !== textFingerprint(clean)) return false;
+    confirmed = true;
+  }
+  return confirmed;
+}
+
+async function reconcileModelSpellings(kv: StateKV, nodes: GraphNode[], resetAt?: string) {
+  const functions = new Set(nodes.filter(n => n.type === "function").map(n => n.name));
+  const renamed: GraphNode[] = [];
+  for (const name of functions) {
+    const encoded = escapeXml(name);
+    if (encoded === name || functions.has(encoded)) continue;
+    if (await kv.get(KV.graphNameIndex, nameIndexKey("function", name))) continue;
+    const id = await kv.get<string>(KV.graphNameIndex, nameIndexKey("function", encoded));
+    if (!id) continue;
+    const prior = await kv.get<GraphNode>(KV.graphNodes, id);
+    if (!prior || prior.id !== id || prior.type !== "function" || prior.name !== encoded || prior.stale ||
+        prior.properties?.source || (resetAt && prior.createdAt < resetAt)) continue;
+    if (await confirmsModelSpelling(kv, prior, name)) renamed.push({ ...prior, name });
+  }
+  if (renamed.length) await persistGraphRecords(kv, renamed, []);
+  return renamed.length;
 }
 
 export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
+  options: { fromModel?: boolean } = {},
 ): Promise<{ newNodeCount: number; newEdgeCount: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
-    const snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
+    let snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
+    if (options.fromModel && await reconcileModelSpellings(kv, nodes, legacyResetAt)) {
+      snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
+    }
     const capturedAt = new Date().toISOString();
     let newNodeCount = 0;
     let newEdgeCount = 0;
@@ -470,6 +710,7 @@ export async function persistGraphDelta(
     // changing the counts; track that separately so the snapshot still persists.
     let snapMutated = false;
     const newEdgesForTopCheck: GraphEdge[] = [];
+    const known = new Set(snap.topNodes.map(n => n.id));
     // When a freshly-minted node merges into an existing row via the name
     // index, edges in the same batch still reference the fresh id. Remap edge
     // endpoints to the persisted ids so edges never dangle and re-runs hit the
@@ -495,6 +736,7 @@ export async function persistGraphDelta(
 
       if (existing) {
         idRemap.set(node.id, existing.id);
+        if (addsNothing(existing, node)) continue;
         const merged = mergeNode(existing, node, capturedAt);
         await kv.set(KV.graphNodes, existing.id, merged);
         // Update topNodes entry if present so a stale clone isn't
@@ -513,6 +755,7 @@ export async function persistGraphDelta(
         snap.stats.nodesByType[node.type] =
           (snap.stats.nodesByType[node.type] ?? 0) + 1;
         newNodeCount += 1;
+        known.add(node.id);
         if (snap.topNodes.length < SNAPSHOT_TOP_NODES) {
           // Degree 0 still beats an empty slot — sit at the tail
           // until edges arrive and promote.
@@ -529,7 +772,12 @@ export async function persistGraphDelta(
         targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
       };
       const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
-      const existingId = await kv.get<string>(KV.graphEdgeKey, eKey);
+      // "related_to" has no direction: a batch that names the pair in the other
+      // order means the same link.
+      const existingId = await kv.get<string>(KV.graphEdgeKey, eKey) ??
+        (edge.type === "related_to"
+          ? await kv.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type))
+          : null);
 
       let existing: GraphEdge | null = null;
       if (existingId) {
@@ -545,6 +793,7 @@ export async function persistGraphDelta(
       }
 
       if (existing) {
+        if (addsNothing(existing, edge)) continue;
         const merged = mergeEdge(existing, edge);
         await kv.set(KV.graphEdges, existing.id, merged);
         // Replace cached topEdges entry too if present.
@@ -561,17 +810,26 @@ export async function persistGraphDelta(
         snap.stats.edgesByType[edge.type] =
           (snap.stats.edgesByType[edge.type] ?? 0) + 1;
         newEdgeCount += 1;
-        await applyDegreeDelta(kv, snap, edge.sourceNodeId, +1);
-        await applyDegreeDelta(kv, snap, edge.targetNodeId, +1);
+        if (!snap.selfLinksExcluded || edge.sourceNodeId !== edge.targetNodeId) {
+          await applyDegreeDelta(kv, snap, edge.sourceNodeId, +1);
+          await applyDegreeDelta(kv, snap, edge.targetNodeId, +1);
+        }
         newEdgesForTopCheck.push(edge);
       }
     }
 
-    // Push newly-added edges into snapshot.topEdges if both
-    // endpoints are in the top-N (post-degree-delta). Done after
-    // all degree updates so the topIds set is stable.
-    for (const edge of newEdgesForTopCheck) {
-      snapshotPushEdgeIfBothInTop(snap, edge);
+    if (newEdgesForTopCheck.length) {
+      const ids = new Set(snap.topNodes.map(n => n.id));
+      const topEdges = new Map<string, GraphEdge>();
+      for (const edge of [...snap.topEdges, ...newEdgesForTopCheck]) {
+        if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) topEdges.set(edge.id, edge);
+      }
+      // Existing nodes entering the ranking can have links predating this batch.
+      const promoted = [...ids].filter(id => !known.has(id));
+      if (promoted.length && !await backfillPromotedEdges(kv, ids, promoted, topEdges).catch(() => false)) {
+        snap.sampleIncomplete = true;
+      }
+      snap.topEdges = [...topEdges.values()];
     }
 
     if (newNodeCount > 0 || newEdgeCount > 0 || snapMutated) {
@@ -608,11 +866,59 @@ export interface GraphCompactOptions {
 
 export const COMPACT_SCOPES: readonly GraphCompactScope[] = ["nodes", "edges", "history", "snapshot"];
 
+class PreviewConflict extends Error {
+  constructor(readonly code: "pending-import" | "graph-changed") {
+    super(code === "pending-import"
+      ? "Graph import pending. Complete recovery before previewing compaction."
+      : "Graph changed during preview. Retry compaction preview.");
+  }
+}
+
+function previewSnapshotStamp(raw: unknown, scope?: GraphCompactScope): unknown {
+  if (raw && typeof raw === "object") {
+    if ("pendingMutation" in raw && raw.pendingMutation != null) throw new PreviewConflict("pending-import");
+    // Canonical slices never interpret the cache. Compare a newer snapshot in
+    // full because its schema may track changes in different fields.
+    if (scope !== undefined && scope !== "snapshot" && "version" in raw &&
+        typeof raw.version === "number" && Number.isSafeInteger(raw.version) && raw.version > 1) return raw;
+  }
+  const snap = requireKnownSnapshot(raw);
+  return snap && [snap.version, snap.updatedAt, snap.resetAt, snap.dirty, snap.stats];
+}
+
 export async function compactGraphProvenance(
   kv: StateKV,
   opts: GraphCompactOptions = {},
 ): Promise<GraphCompactResult> {
+  if (opts.dryRun !== undefined && typeof opts.dryRun !== "boolean") {
+    throw new Error("dryRun must be a boolean");
+  }
   kv = await pinGraphState(kv);
+  if (!opts.dryRun) return scanProvenance(kv, opts);
+
+  // Ordinary reads can apply an unfinished import. Keep recovery off for the entire preview.
+  return withoutGraphRecovery(async () => {
+    // Lock only the consistency checks and individual reads. Holding the
+    // writer lock for the full scan would block capture on large stores.
+    const stamp = () => withKeyedLock("graph:persist", async () => {
+      const snapshot = previewSnapshotStamp(await readSnapshotWithRetry(kv), opts.scope);
+      const index = await getGraphIndexStatus(kv);
+      const current = await kv.get<string>(KV.graphControl, "generation");
+      const generation = await getGraphGeneration(kv);
+      const revision = kv.graphRevision;
+      if (revision === null || (current ?? null) !== generation || index?.pending || index?.batchPending) {
+        throw new PreviewConflict("graph-changed");
+      }
+      return JSON.stringify([revision, index?.buildId, index?.revision, index?.status, snapshot]);
+    });
+    const before = await stamp();
+    const preview = await scanProvenance(kv, opts);
+    if (before !== await stamp()) throw new PreviewConflict("graph-changed");
+    return preview;
+  });
+}
+
+async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<GraphCompactResult> {
   const { scope } = opts;
   if (scope !== undefined && !COMPACT_SCOPES.includes(scope)) {
     throw new Error(`unknown compact scope: ${String(scope)}`);
@@ -669,7 +975,7 @@ export async function compactGraphProvenance(
 
   const trimSnapshot = () =>
     withKeyedLock("graph:persist", async () => {
-      const snap = await readSnapshot(kv);
+      const snap = dryRun ? await readSnapshotStrict(kv) : await readSnapshot(kv);
       if (!snap) return;
       const trimList = <R extends { sourceObservationIds: string[] }>(list: R[]) =>
         list.map((r) => {
@@ -713,107 +1019,290 @@ export async function compactGraphProvenance(
   return result;
 }
 
+interface GraphExtractOptions {
+  batchSize?: number;
+  // After this time only the first batch starts, and not even that one when the
+  // caller has made progress elsewhere (`mayStopFirst`).
+  deadline?: number;
+  mayStopFirst?: boolean;
+  // How many of the observations, from the first, were never tried. All when absent.
+  fresh?: number;
+}
+
+interface GraphBatchResult {
+  nodes: number;
+  edges: number;
+  newNodes: number;
+  newEdges: number;
+  outcome: GraphPassOutcome;
+  llmError?: string;
+}
+
+export interface GraphExtractResult {
+  success: boolean;
+  error?: string;
+  nodesAdded: number;
+  edgesAdded: number;
+  // False when the counts come from file and concept links alone.
+  llm: boolean;
+  llmFailed?: string;
+  batches: number;
+  failedBatches: number;
+  remaining: number;
+}
+
+export interface GraphBuildResult {
+  success: boolean;
+  busy?: boolean;
+  error?: string;
+  sessions?: number;
+  batches?: number;
+  nodes?: number;
+  edges?: number;
+  failedBatches?: number;
+  // Sessions that this build did not finish, including the busy ones.
+  remainingSessions?: number;
+  // Sessions skipped because their own extraction was already running.
+  busySessions?: number;
+  // True when the budget ended first. Pass `cursor`, when there is one, to go on
+  // from there instead of reading the finished sessions again.
+  truncated?: boolean;
+  cursor?: string;
+  llm?: boolean;
+  llmFailed?: string;
+}
+
 export function registerGraphFunction(
   sdk: IIIClient,
   state: StateKV,
   provider: MemoryProvider,
 ): void {
   const kv = state;
-  sdk.registerFunction("mem::graph-extract",
-    async (data: { observations: CompressedObservation[] }) => {
-      const kv = await pinGraphState(state);
-      if (!data.observations || data.observations.length === 0) {
-        return { success: false, error: "No observations provided" };
-      }
+  const llmPassEnabled = () =>
+    isGraphExtractionEnabled() && !provider.name.includes("noop");
 
-      const obsIds = data.observations.map((o) => o.id);
+  async function llmPass(
+    prompt: string,
+    obsIds: string[],
+    heuristicNodes: readonly GraphNode[],
+    aliases: readonly GraphNode[],
+    hardDeadline?: number,
+  ) {
+    const call = () => provider.compress(GRAPH_EXTRACTION_SYSTEM, prompt);
+    const response = blankComments(hardDeadline === undefined
+      ? await call()
+      : await withinDeadline(withLlmDeadline(hardDeadline, call), hardDeadline));
+    // An empty block is an answer. A refusal, or a block cut off before its first
+    // whole entity, is not. A valid declaration can reuse an observed alias.
+    const parsed = parseGraphXml(response, obsIds, heuristicNodes, aliases);
+    const blocks = answerBlocks(response, "entities", "relationships");
+    const last = blocks.filter(({ name }) => name === "entities").at(-1);
+    const answered = last
+      ? last.complete || parseGraphXml(last.content, obsIds).hasDeclaration
+      : blocks.length === 0 && parsed.hasDeclaration;
+    if (!answered) throw new Error("The response has no <entities> block");
+    return parsed;
+  }
 
-      let nodes: GraphNode[] = [];
-      let edges: GraphEdge[] = [];
+  async function extractBatch(
+    kv: StateKV,
+    batch: CompressedObservation[],
+    prompt: string | undefined,
+    repeated: Set<string>,
+    hardDeadline?: number,
+  ): Promise<GraphBatchResult> {
+    const obsIds = batch.map((o) => o.id);
+    const observations = repeated.size ? batch.filter((row) => !repeated.has(row.id)) : batch;
+    let nodes: GraphNode[] = [];
+    let edges: GraphEdge[] = [];
+    let conceptAliases: GraphNode[] = [];
+    try {
+      ({ nodes, edges, conceptAliases } = extractGraphHeuristics(observations));
+    } catch (err) {
+      logger.warn("heuristic graph extraction failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    let outcome: GraphPassOutcome = "heuristic";
+    let llmError: string | undefined;
+    if (prompt !== undefined) {
       try {
-        const heuristic = extractGraphHeuristics(data.observations);
-        nodes = heuristic.nodes;
-        edges = heuristic.edges;
+        // Keep the numbered positions, even for IDs repeated across batch boundaries.
+        const refs = obsIds.map(id => repeated.has(id) ? "" : id);
+        const parsed = await llmPass(prompt, refs, nodes, conceptAliases, hardDeadline);
+        nodes = nodes.concat(parsed.nodes);
+        edges = edges.concat(parsed.edges);
+        outcome = parsed.malformed ? "failed" : "llm";
+        if (parsed.malformed) llmError = "Invalid graph record or source reference";
       } catch (err) {
-        logger.warn("heuristic graph extraction failed", {
-          error: err instanceof Error ? err.message : String(err),
-        });
+        llmError = (err instanceof Error ? err.message : String(err)) || "LLM graph extraction failed";
+        // An open breaker refused the call before the provider saw this batch.
+        outcome = llmError === "circuit_breaker_open" ? "unavailable" : "failed";
+        logger.error("LLM graph extraction failed", { error: llmError, observations: obsIds.length });
       }
+    }
 
-      const llmEnabled =
-        isGraphExtractionEnabled() && !provider.name.includes("noop");
-      let llmError: string | undefined;
-      if (llmEnabled) {
-        const prompt = buildGraphExtractionPrompt(
-          data.observations.map((o) => ({
-            title: o.title,
-            narrative: o.narrative,
-            concepts: o.concepts,
-            files: o.files,
-            type: o.type,
-          })),
-        );
-        try {
-          const response = await provider.compress(
-            GRAPH_EXTRACTION_SYSTEM,
-            prompt,
-          );
-          const parsed = parseGraphXml(response, obsIds);
-          nodes = nodes.concat(parsed.nodes);
-          edges = edges.concat(parsed.edges);
-        } catch (err) {
-          llmError = err instanceof Error ? err.message : String(err);
-          logger.error("LLM graph extraction failed", { error: llmError });
+    const counts = { nodes: nodes.length, edges: edges.length };
+    if (counts.nodes === 0 && counts.edges === 0) return { ...counts, newNodes: 0, newEdges: 0, outcome, llmError };
+    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges, { fromModel: prompt !== undefined });
+    await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
+      nodesExtracted: counts.nodes,
+      edgesExtracted: counts.edges,
+    });
+    return { ...counts, newNodes: newNodeCount, newEdges: newEdgeCount, outcome, llmError };
+  }
+
+  // Each batch is stored before the next one starts, so a run that stops early
+  // keeps what it has.
+  async function extractAll(
+    kv: StateKV,
+    observations: CompressedObservation[],
+    options: GraphExtractOptions,
+    onStored?: (batch: CompressedObservation[], outcome: GraphPassOutcome) => Promise<void>,
+  ): Promise<GraphExtractResult> {
+    const llmEnabled = llmPassEnabled();
+    const repeated = repeatedIds(observations);
+    const batches = llmEnabled
+      ? batchForGraphPrompt(observations, options.batchSize)
+      : batchWithoutPrompt(observations, options.batchSize);
+    const { deadline, mayStopFirst = false } = options;
+    // A first batch that has to run gets the full grace even when reading the
+    // session used up the budget.
+    const hardDeadline = deadline === undefined ? undefined : Math.max(deadline, Date.now()) + GRAPH_BATCH_GRACE_MS;
+    const total = { nodes: 0, edges: 0, newNodes: 0, newEdges: 0 };
+    let done = 0;
+    let handled = 0;
+    let failedBatches = 0;
+    let llmFailed: string | undefined;
+    let error: string | undefined;
+    let refused = false;
+    for (const batch of batches) {
+      if ((done > 0 || mayStopFirst) && deadline !== undefined && Date.now() >= deadline) break;
+      try {
+        const result = await extractBatch(kv, batch.observations, batch.prompt, repeated, hardDeadline);
+        for (const key of ["nodes", "edges", "newNodes", "newEdges"] as const) total[key] += result[key];
+        if (result.llmError) {
+          failedBatches++;
+          llmFailed ??= result.llmError;
         }
-      }
-
-      if (nodes.length === 0 && edges.length === 0) {
-        return llmError
-          ? { success: false, error: llmError }
-          : { success: true, nodesAdded: 0, edgesAdded: 0 };
-      }
-
-      try {
-        const { newNodeCount, newEdgeCount } = await persistGraphDelta(
-          kv,
-          nodes,
-          edges,
-        );
-
-        await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
-          nodesExtracted: nodes.length,
-          edgesExtracted: edges.length,
-        });
-
-        logger.info("Graph extraction complete", {
-          nodes: nodes.length,
-          edges: edges.length,
-          newNodes: newNodeCount,
-          newEdges: newEdgeCount,
-          llm: llmEnabled && !llmError,
-        });
-        return {
-          success: true,
-          nodesAdded: nodes.length,
-          edgesAdded: edges.length,
-        };
+        refused ||= result.outcome === "unavailable";
+        await onStored?.(batch.observations, result.outcome);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error("Graph extraction failed", { error: msg });
-        return { success: false, error: msg };
+        error = err instanceof Error ? err.message : String(err);
+        logger.error("Graph extraction failed", { error });
+        break;
+      }
+      done++;
+      handled += batch.observations.length;
+    }
+    if (error === undefined && llmFailed && total.nodes === 0 && total.edges === 0) error = llmFailed;
+    const summary = {
+      nodesAdded: total.nodes,
+      edgesAdded: total.edges,
+      llm: llmEnabled && !llmFailed,
+      ...(llmFailed ? { llmFailed } : {}),
+      batches: done,
+      failedBatches,
+      // While the breaker refuses calls, asking again for tried observations would only
+      // hold up the sessions that follow.
+      remaining: Math.max(0, (refused ? options.fresh ?? observations.length : observations.length) - handled),
+    };
+    logger.info("Graph extraction complete", { ...summary, newNodes: total.newNodes, newEdges: total.newEdges });
+    return error === undefined ? { success: true, ...summary } : { success: false, error, ...summary };
+  }
+
+  const extracting = new Set<string>();
+
+  function extractSession(sessionId: string, options: GraphExtractOptions): Promise<GraphExtractResult> {
+    return withKeyedLock(`graph:extract:${sessionId}`, async () => {
+      extracting.add(sessionId);
+      try {
+        const kv = await pinGraphState(state);
+        const { known, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
+        if (pending.length === 0) {
+          return { success: true, nodesAdded: 0, edgesAdded: 0, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
+        }
+        return await extractAll(kv, pending, { ...options, fresh }, (batch, outcome) =>
+          markGraphCoverage(kv, sessionId, known, batch, outcome),
+        );
+      } finally {
+        extracting.delete(sessionId);
+      }
+    });
+  }
+
+  sdk.registerFunction("mem::graph-extract",
+    async (data: { observations?: CompressedObservation[]; sessionId?: string }) => {
+      if (Array.isArray(data?.observations) && data.observations.length > 0) {
+        return extractAll(await pinGraphState(state), data.observations.map(withCleanFields), {});
+      }
+      if (typeof data?.sessionId === "string" && data.sessionId) return extractSession(data.sessionId, {});
+      return { success: false, error: "No observations provided" };
+    },
+  );
+
+  let building = false;
+  // Runs until its budget ends and then reports what is left. Sessions are
+  // visited in ID order and every call finishes a session or a batch, so a caller
+  // that passes the cursor back always reaches the end.
+  sdk.registerFunction("mem::graph-build",
+    async (data?: { batchSize?: number; budgetMs?: number; cursor?: string }): Promise<GraphBuildResult> => {
+      if (building) {
+        return { success: false, busy: true, error: "A graph build is already running. Retry when it has finished." };
+      }
+      building = true;
+      try {
+        const budgetMs = Math.min(GRAPH_BUILD_BUDGET_MS, data?.budgetMs ?? GRAPH_BUILD_BUDGET_MS);
+        const deadline = Date.now() + budgetMs;
+        const sessions = (await state.list<Session>(KV.sessions))
+          .map((session) => session?.id)
+          .filter((id) => typeof id === "string" && id.length > 0)
+          .sort();
+        const after = data?.cursor;
+        const first = after === undefined ? 0 : sessions.filter((id) => id <= after).length;
+        let next = first;
+        const total = { batches: 0, nodes: 0, edges: 0, failedBatches: 0, busySessions: 0 };
+        let llmFailed: string | undefined;
+        let error: string | undefined;
+        for (; next < sessions.length; next++) {
+          if (Date.now() >= deadline && next > first) break;
+          const sessionId = sessions[next]!;
+          if (extracting.has(sessionId)) {
+            total.busySessions++;
+            continue;
+          }
+          const result = await extractSession(sessionId, {
+            batchSize: data?.batchSize, deadline, mayStopFirst: next > first,
+          });
+          total.batches += result.batches;
+          total.nodes += result.nodesAdded;
+          total.edges += result.edgesAdded;
+          total.failedBatches += result.failedBatches;
+          llmFailed ??= result.llmFailed;
+          // Anything but a provider failure means that the store is in trouble.
+          if (!result.success && result.error !== result.llmFailed) error = result.error;
+          if (error !== undefined || result.remaining > 0) break;
+        }
+        const truncated = next < sessions.length;
+        const summary = {
+          sessions: sessions.length,
+          ...total,
+          remainingSessions: sessions.length - next + total.busySessions,
+          truncated,
+          ...(truncated && next > 0 ? { cursor: sessions[next - 1] } : {}),
+          llm: llmPassEnabled() && !llmFailed,
+          ...(llmFailed ? { llmFailed } : {}),
+        };
+        return error === undefined ? { success: true, ...summary } : { success: false, error, ...summary };
+      } finally {
+        building = false;
       }
     },
   );
 
   sdk.registerFunction("mem::graph-query",
-    async (data: {
-      startNodeId?: string;
-      nodeType?: string;
-      maxDepth?: number;
-      query?: string;
-      limit?: number;
-      offset?: number;
-    }): Promise<GraphQueryResult> => {
+    async (data: IndexedGraphQuery): Promise<GraphQueryResult> => {
       return queryGraphIndex(state, data);
     },
   );
@@ -874,6 +1363,11 @@ export function registerGraphFunction(
 
       try {
         const outcome = await withKeyedLock("graph:persist", async () => {
+          // Counting keys first keeps an oversized corpus from being read at all.
+          if (typeof kv.listKeys === "function") {
+            const nodeCount = (await kv.listKeys(KV.graphNodes).catch(() => [])).length;
+            if (nodeCount > REBUILD_SAFE_NODE_CEILING) return { tooLargeNodeCount: nodeCount };
+          }
           const [nodes, edges] = await withTimeout(
             Promise.all([
               collectAll<GraphNode>(kv, KV.graphNodes),
@@ -888,12 +1382,8 @@ export function registerGraphFunction(
           }
 
           const liveNodes = nodes.filter((n) => !n.stale);
-          const liveEdges = edges.filter((e) => !e.stale);
-          const degree = new Map<string, number>();
-          for (const e of liveEdges) {
-            degree.set(e.sourceNodeId, (degree.get(e.sourceNodeId) ?? 0) + 1);
-            degree.set(e.targetNodeId, (degree.get(e.targetNodeId) ?? 0) + 1);
-          }
+          const liveEdges = edges.filter((e) => !e.stale && e.isLatest !== false);
+          const degree = degreesOf(liveEdges);
           const BATCH_SIZE = 100;
           for (let i = 0; i < liveNodes.length; i += BATCH_SIZE) {
             const batch = liveNodes.slice(i, i + BATCH_SIZE);
@@ -970,8 +1460,10 @@ export function registerGraphFunction(
     try {
       const result = await compactGraphProvenance(kv, data ?? {});
       const tookMs = Date.now() - started;
-      logger.info("Graph provenance compacted", { ...result, tookMs });
-      if (result.idsRemoved > 0) {
+      const dryRun = data?.dryRun === true;
+      logger.info(dryRun ? "Graph provenance compaction previewed" : "Graph provenance compacted", { ...result, tookMs });
+      // Cached copies do not contribute to the canonical ID count.
+      if (!dryRun && (result.idsRemoved > 0 || result.snapshotTrimmed)) {
         await safeAudit(kv, "graph_compact", "mem::graph-compact", [], {
           scope: data?.scope ?? "all",
           offset: data?.offset,
@@ -983,9 +1475,12 @@ export function registerGraphFunction(
           snapshotTrimmed: result.snapshotTrimmed,
         });
       }
-      return { success: true, ...result, tookMs };
+      return { success: true, ...result, tookMs, ...(dryRun ? { dryRun: true } : {}) };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (err instanceof PreviewConflict) {
+        return { success: false, code: err.code, error: msg };
+      }
       logger.error("Graph provenance compaction failed", { error: msg });
       return { success: false, error: msg };
     }

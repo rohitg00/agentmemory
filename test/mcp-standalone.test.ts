@@ -50,6 +50,22 @@ const fetchTrap = vi.fn(async (url: unknown) => {
 });
 
 describe("Tools Registry", () => {
+  it("keeps the restricted workspace schema separate from the personal tool list", () => {
+    const restricted = getAllTools("workspace");
+    expect(restricted).toHaveLength(14);
+    expect(restricted.every(t => t.name.startsWith("workspace_"))).toBe(true);
+    expect(getAllTools().some(t => t.name.startsWith("workspace_"))).toBe(false);
+    for (const tool of restricted) {
+      expect(tool.inputSchema.required).toContain("project");
+      expect(tool.inputSchema.properties).not.toHaveProperty("op");
+      expect(tool.inputSchema.properties).not.toHaveProperty("author");
+    }
+    const save = restricted.find(t => t.name === "workspace_save")!;
+    expect(save.inputSchema.required).toContain("messages");
+    expect(save.inputSchema.properties.messages.items?.type).toBe("object");
+    expect(restricted.find(t => t.name === "workspace_forget")!.annotations?.destructiveHint).toBe(true);
+  });
+
   it("getAllTools returns all tools with unique names", () => {
     const tools = getAllTools();
     expect(tools.length).toBeGreaterThanOrEqual(41);
@@ -87,6 +103,14 @@ describe("Tools Registry", () => {
       expect(tool.inputSchema.type).toBe("object");
       expect(tool.inputSchema.properties).toBeDefined();
     }
+  });
+
+  it("memory_vision_search advertises both topK and its limit alias", () => {
+    const tool = getAllTools().find((t) => t.name === "memory_vision_search");
+    expect(tool).toBeDefined();
+    const props = tool!.inputSchema.properties as Record<string, unknown>;
+    expect(props["topK"]).toBeDefined();
+    expect(props["limit"]).toBeDefined();
   });
 });
 
@@ -295,6 +319,15 @@ describe("handleToolCall", () => {
     const expanded = JSON.parse((await handleToolCall("memory_smart_search", { expandIds: id, project: "type-project" }, kv)).content[0].text);
     expect(expanded.results[0].observation).toMatchObject({ id, type: "decision", memoryType: type });
     expect((await kv.get<{ type: string }>("mem:memories", id))?.type).toBe(type);
+  });
+
+  it("finds all query terms across a phrase in local fallback search", async () => {
+    const kv = new InMemoryKV();
+    for (const content of ["blue and green", "blue only", "green only"]) {
+      await handleToolCall("memory_save", { content }, kv);
+    }
+    const result = await handleToolCall("memory_smart_search", { query: "GREEN   blue" }, kv);
+    expect(JSON.parse(result.content[0].text).results).toMatchObject([{ content: "blue and green" }]);
   });
 
   it("memory_smart_search rejects empty query to prevent match-all in forget flow", async () => {

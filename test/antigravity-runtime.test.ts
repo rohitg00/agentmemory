@@ -95,7 +95,7 @@ describe("bundled Antigravity bridge", () => {
     ).toEqual({ decision: "allow" });
     const tool = {
       stepIdx: 2,
-      toolCall: { name: "view_file", args: { AbsolutePath: "/repo/a.ts" } },
+      toolCall: { name: "read_file", args: { Path: "/repo/a.ts" } },
     };
     await run("PostToolUse", tool);
     await run("PostToolUse", tool);
@@ -117,6 +117,10 @@ describe("bundled Antigravity bridge", () => {
     const tools = posts.filter((p) => p.body.hookType === "post_tool_use");
     expect(tools).toHaveLength(2);
     expect(tools[0].body.data.tool_name).toBe("read");
+    expect(tools[0].body.data.tool_input).toMatchObject({
+      Path: "/repo/a.ts",
+      file_path: "/repo/a.ts",
+    });
     expect(tools[0].body.eventId).toBe(tools[1].body.eventId);
   }, 30_000);
 });

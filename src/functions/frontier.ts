@@ -1,7 +1,8 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
-import type { Action, ActionEdge, Checkpoint, Lease } from "../types.js";
+import type { Action, ActionEdge, Checkpoint, Lease, Sentinel } from "../types.js";
+import { actionRequirementMet } from "./actions.js";
 
 export interface FrontierItem {
   action: Action;
@@ -22,6 +23,7 @@ export function registerFrontierFunction(sdk: IIIClient, kv: StateKV): void {
       const edges = await kv.list<ActionEdge>(KV.actionEdges);
       const leases = await kv.list<Lease>(KV.leases);
       const checkpoints = await kv.list<Checkpoint>(KV.checkpoints);
+      const sentinels = await kv.list<Sentinel>(KV.sentinels);
       const now = Date.now();
 
       const activeLeaseMap = new Map<string, Lease>();
@@ -38,6 +40,7 @@ export function registerFrontierFunction(sdk: IIIClient, kv: StateKV): void {
       for (const cp of checkpoints) {
         checkpointMap.set(cp.id, cp);
       }
+      const sentinelMap = new Map(sentinels.map((sentinel) => [sentinel.id, sentinel]));
 
       const actionMap = new Map<string, Action>();
       for (const a of actions) actionMap.set(a.id, a);
@@ -45,30 +48,16 @@ export function registerFrontierFunction(sdk: IIIClient, kv: StateKV): void {
       const frontier: FrontierItem[] = [];
 
       for (const action of actions) {
-        if (action.status === "done" || action.status === "cancelled") continue;
+        if (action.status === "done" || action.status === "cancelled" || action.status === "blocked") continue;
         if (data.project && action.project !== data.project) continue;
 
         const blockers: string[] = [];
-        const inEdges = edges.filter(
-          (e) => e.sourceActionId === action.id && e.type === "requires",
+        const hasUnmetRequirement = edges.some((edge) =>
+          edge.sourceActionId === action.id && (edge.type === "requires" || edge.type === "gated_by") &&
+          !actionRequirementMet(edge, actionMap.get(edge.targetActionId),
+            checkpointMap.get(edge.targetActionId), sentinelMap.get(edge.targetActionId)),
         );
-
-        for (const edge of inEdges) {
-          const dep = actionMap.get(edge.targetActionId);
-          if (dep && dep.status !== "done") {
-            blockers.push(`requires:${dep.id}:${dep.title}`);
-          }
-        }
-
-        const gateEdges = edges.filter(
-          (e) => e.sourceActionId === action.id && e.type === "gated_by",
-        );
-        for (const edge of gateEdges) {
-          const cp = checkpointMap.get(edge.targetActionId);
-          if (cp && cp.status !== "passed") {
-            blockers.push(`checkpoint:${cp.id}:${cp.name}`);
-          }
-        }
+        if (hasUnmetRequirement) continue;
 
         const conflictEdges = edges.filter(
           (e) =>

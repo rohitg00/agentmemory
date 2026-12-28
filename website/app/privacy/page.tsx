@@ -1,24 +1,52 @@
 import type { Metadata } from "next";
-import { DocPage, Prose } from "@/components/site/Doc";
+import { Article, DocPage } from "@/components/site/Doc";
+import { GOOGLE_TAG } from "@/lib/analytics";
+import { pageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
+  path: "/privacy",
   title: "Privacy",
-  description:
-    "What agentmemory records, where it keeps it, how long, what can leave your machine, and how to view and delete it.",
-  alternates: { canonical: "/privacy" },
-};
+  description: "What agentmemory records, where it keeps it, how long, what can leave your machine, and how to view and delete it.",
+});
+
+// An array, not a fragment: Article reads its direct children to build the page index.
+const websiteSection = GOOGLE_TAG
+  ? [
+      <h2 key="heading">This website</h2>,
+      <p key="collects">
+        This website loads the Google tag, which runs Google Analytics to count visits. Google sets cookies in
+        your browser and receives the pages you view, the page that referred you, your browser and device type,
+        and an approximate location derived from your IP address. Google handles this data under its{" "}
+        <a href="https://policies.google.com/privacy" target="_blank" rel="noreferrer">
+          privacy policy
+        </a>
+        .
+      </p>,
+      <p key="opt-out">
+        The website is separate from the software. The agentmemory server, its plugins and its MCP server never
+        contact Google Analytics, and the website cannot read anything they record. To opt out, install the{" "}
+        <a href="https://tools.google.com/dlpage/gaoptout" target="_blank" rel="noreferrer">
+          Google Analytics opt-out add-on
+        </a>{" "}
+        or use a content blocker that blocks the Google tag. Blocking cookies alone does not stop the requests.
+      </p>,
+    ]
+  : null;
 
 export default function PrivacyPage() {
   return (
     <DocPage
-      eyebrow="Privacy"
+      illustration="private"
+      eyebrow="Project"
       title="Privacy"
-      lede="agentmemory is open-source software that runs on your computer. There is no account, no hosted service and no analytics. The project never receives your data."
+      actions={<a href="/security">Security model <span aria-hidden>→</span></a>}
+      lede="agentmemory is open-source software that runs on your computer. There is no account, no hosted service and no telemetry. Nothing agentmemory records is sent to the project."
     >
-      <Prose>
+      <Article>
         <p>
-          <em>Last updated: 3 November 2026.</em> This policy covers the agentmemory server, its plugins for coding
+          <em>Last updated: 21 December 2026.</em> This policy covers the agentmemory server, its plugins for coding
           agents such as the Claude Code plugin, and its MCP server.
+          {GOOGLE_TAG ? " It also covers this website." : null}
         </p>
 
         <h2>What agentmemory records</h2>
@@ -109,6 +137,11 @@ export default function PrivacyPage() {
             hooks send what they record to that server. The plugins send the server secret only over HTTPS or to a
             loopback address.
           </li>
+          <li>
+            <strong>A remote workspace.</strong> The workspace server receives the messages you save and the
+            queries you send. If you specify a team, members with read access can retrieve those records.
+            Omit the team to keep records private to your workspace identity.
+          </li>
         </ul>
         <p>
           Each of these services handles the content it receives under its own privacy policy. Installation, updates
@@ -121,13 +154,18 @@ export default function PrivacyPage() {
             View records in the viewer at <code>http://localhost:3113</code>, or run <code>agentmemory status</code>.
           </li>
           <li>
-            Export everything with the <code>memory_export</code> tool or <code>GET /agentmemory/export</code>.
+            Export personal records with the <code>memory_export</code> tool or <code>GET /agentmemory/export</code>.
           </li>
           <li>
-            Delete single records with the <code>forget</code> skill or the <code>memory_governance_delete</code> tool.
+            Delete individual personal records with the <code>forget</code> skill or the <code>memory_governance_delete</code> tool.
           </li>
           <li>
-            Delete everything by stopping the server with <code>agentmemory stop</code> and deleting the data folder,
+            Use <code>workspace_export</code> to download workspace records for a project. Correcting a record
+            leaves the earlier version available by ID. Use <code>workspace_forget</code> for each version you
+            want to remove. Manage backups separately.
+          </li>
+          <li>
+            To remove local data, stop the server with <code>agentmemory stop</code> and delete the data folder,
             the capture spool inside it, and <code>~/.agentmemory</code>. With a Redis state backend, also delete
             agentmemory&apos;s records from that Redis server, for example by flushing the Redis database you gave
             agentmemory.
@@ -139,6 +177,8 @@ export default function PrivacyPage() {
           None. agentmemory sends no usage data, and it starts the iii engine with its usage telemetry turned off.
         </p>
 
+        {websiteSection}
+
         <h2>Children</h2>
         <p>agentmemory is a developer tool and is not intended for people under 18.</p>
 
@@ -146,7 +186,7 @@ export default function PrivacyPage() {
         <p>
           <a href="https://github.com/rohitg00/agentmemory/issues">github.com/rohitg00/agentmemory/issues</a>
         </p>
-      </Prose>
+      </Article>
     </DocPage>
   );
 }

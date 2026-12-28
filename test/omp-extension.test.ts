@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import agentmemoryExtension from "../integrations/omp/index.ts";
-import { spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, spoolSummary } from "../src/capture/spool.js";
 import { resolveSecret } from "../integrations/omp/security.ts";
 
 // The host dispatches heterogeneous event/tool signatures; this test double
@@ -28,15 +28,23 @@ function extension() {
   return { handlers, tools, ctx };
 }
 
+function sessionRequests() {
+  return vi.mocked(fetch).mock.calls
+    .filter(([url]) => /\/(observe|session\/(start|end))$/.test(String(url)))
+    .map(([url, options]) => ({ path: String(url).split("/agentmemory/")[1], body: JSON.parse(options!.body as string) }));
+}
+
 describe("omp extension", () => {
   let fixtureHome: string;
   beforeEach(() => {
     fixtureHome = mkdtempSync(join(tmpdir(), "omp-extension-"));
     vi.stubEnv("HOME", fixtureHome);
+    vi.stubEnv("USERPROFILE", fixtureHome);
     vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", join(fixtureHome, "spool"));
     vi.stubEnv("AGENTMEMORY_URL", "http://127.0.0.1:43392");
     vi.stubEnv("AGENTMEMORY_SECRET", "");
     vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "");
+    vi.stubEnv("AGENT_ID", "");
     vi.stubEnv("AGENTMEMORY_CREDENTIAL_MODE", "");
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ status: "healthy", results: [] }))));
   });
@@ -68,6 +76,38 @@ describe("omp extension", () => {
     expect(JSON.parse(calls.find(([url]) => String(url).endsWith("session/start"))![1]!.body as string)).toMatchObject({ cwd: ctx.cwd });
   });
 
+  it("recalls and saves under the agent that owns its captures", async () => {
+    vi.stubEnv("AGENT_ID", "developer");
+    const { handlers, tools, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    await tools.get("memory_save").execute("save", { content: "Use pnpm" });
+    await tools.get("memory_search").execute("search", { query: "package manager" });
+    await handlers.get("before_agent_start")!({ prompt: "package manager", systemPrompt: [] }, ctx);
+    await handlers.get("session_before_compact")!({});
+    const bodies = (path: string) => vi.mocked(fetch).mock.calls
+      .filter(([url]) => String(url).endsWith(`/agentmemory/${path}`)).map(([, options]) => JSON.parse(options!.body as string));
+    expect(bodies("remember")).toEqual([expect.objectContaining({ agentId: "developer" })]);
+    const recalls = [...bodies("smart-search"), ...bodies("context")];
+    expect(recalls).toHaveLength(3);
+    for (const body of recalls) expect(body).toMatchObject({ agentId: "developer", contextScope: "default" });
+  });
+
+  it("never sends a wildcard AGENT_ID as its identity", async () => {
+    vi.stubEnv("AGENT_ID", " * ");
+    const { handlers, tools, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    await tools.get("memory_save").execute("save", { content: "Use pnpm" });
+    await tools.get("memory_search").execute("search", { query: "package manager" });
+    await handlers.get("before_agent_start")!({ prompt: "package manager", systemPrompt: [] }, ctx);
+    await handlers.get("session_before_compact")!({});
+    await handlers.get("session_shutdown")!({});
+    const sent = vi.mocked(fetch).mock.calls.filter(([, options]) => options?.body)
+      .map(([url, options]) => [String(url).split("/agentmemory/")[1], JSON.parse(options!.body as string).agentId]);
+    expect(new Set(sent.map(([path]) => path))).toEqual(
+      new Set(["session/start", "remember", "smart-search", "observe", "context", "session/end"]));
+    expect(sent.filter(([, agentId]) => agentId !== undefined)).toEqual([]);
+  });
+
   it("leaves complete tool output available to the model", async () => {
     const { handlers } = extension();
     const messages = [{ role: "toolResult", content: [{ type: "text", text: "x".repeat(12000) + "important final lines" }] }];
@@ -86,6 +126,42 @@ describe("omp extension", () => {
     handlers.get("tool_result")!(result);
     const posts = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("observe")).map(([,options]) => JSON.parse(options!.body as string));
     expect(posts.map(post => post.sessionId)).toEqual(["first", "second"]);
+    for (const { body } of sessionRequests()) expect(body).not.toHaveProperty("agentId");
+  });
+
+  it("keeps a rejected session out of live capture, offline replay and finalization across a switch", async () => {
+    vi.stubEnv("AGENT_ID", " agent-a ");
+    const url = process.env.AGENTMEMORY_URL!;
+    appendSpool(url, "blocked", { sessionId: "first", project: "project-alpha", agentId: "agent-a" }, "offline");
+    const other = { sessionId: "other", project: "other-project", agentId: "other-agent" };
+    appendSpool(url, "allowed", other, "offline");
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(fetch).mockImplementation(async (url, options) => {
+      if (String(url).endsWith("session/start") && JSON.parse(options!.body as string).sessionId === "first") {
+        await pending;
+        return Response.json({}, { status: 409 });
+      }
+      return Response.json({ status: "healthy" });
+    });
+    const { handlers, ctx } = extension();
+    const start = handlers.get("session_start")!({}, ctx);
+    handlers.get("auto_retry_start")!({});
+    release();
+    await start;
+    await handlers.get("before_agent_start")!({ prompt: "blocked prompt", systemPrompt: [] }, ctx);
+    ctx.sessionManager.getSessionId = () => "second";
+    ctx.cwd = "/workspace/project-beta";
+    await handlers.get("session_switch")!({ reason: "new" }, ctx);
+    handlers.get("auto_retry_end")!({});
+    await handlers.get("session_shutdown")!({});
+    const requests = sessionRequests();
+    expect(requests.filter(r => r.body.sessionId === "first").map(r => r.path)).toEqual(["session/start"]);
+    expect(requests.find(r => r.body.sessionId === "other")?.body).toMatchObject(other);
+    expect(spoolSummary(url).records).toBe(1);
+    const second = requests.filter(r => r.body.sessionId === "second");
+    expect(second.map(r => r.path)).toEqual(["session/start", "observe", "session/end"]);
+    for (const { body } of second) expect(body).toMatchObject({ project: "project-beta", agentId: "agent-a" });
   });
 
   it("awaits finalization before shutdown returns without starting long consolidation jobs", async () => {
@@ -117,6 +193,7 @@ describe("omp extension", () => {
     const home = mkdtempSync(join(tmpdir(), "omp-auth-"));
     try {
       vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
       vi.stubEnv("AGENTMEMORY_SECRET", "");
       mkdirSync(join(home, ".agentmemory"));
       writeFileSync(join(home, ".agentmemory", "secret"), "local-fixture-secret\n");
@@ -189,6 +266,100 @@ describe("omp extension", () => {
     const result = await tools.get("memory_search").execute("search", { query: "hello" });
     expect(result.details.ok).toBe(false);
     expect(result.content[0].text).toContain("Failed to search");
+  });
+
+  it("completes a search that takes longer than the old three second budget", async () => {
+    // Node's AbortSignal.timeout runs on the platform clock, not Vitest timers.
+    vi.mocked(fetch).mockImplementation((_url, options) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => resolve(Response.json({ results: [{ title: "Slow fact", narrative: "arrived" }] })), 3100);
+      options?.signal?.addEventListener("abort", () => { clearTimeout(timer); reject(options.signal!.reason); });
+    }));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "slow" });
+    expect(result.content[0].text).toContain("Slow fact");
+    expect(result.details.results).toHaveLength(1);
+  }, 10000);
+
+  it("reports a timed out search distinctly without leaking credentials", async () => {
+    vi.stubEnv("AGENTMEMORY_SECRET", "timeout-canary-secret");
+    vi.mocked(fetch).mockRejectedValue(new DOMException("The operation timed out.", "TimeoutError"));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "timeout" });
+    expect(result.content[0].text).toContain("did not finish within 15 seconds");
+    expect(result.content[0].text).not.toContain("timeout-canary-secret");
+  });
+
+  it("reports an unreachable server distinctly from a timeout", async () => {
+    vi.mocked(fetch).mockRejectedValue(new TypeError("fetch failed"));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "connection" });
+    expect(result.content[0].text).toContain("unreachable");
+  });
+
+  it("reports an HTTP error with its status without leaking the response body", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response("secret-canary-in-body", { status: 401 }));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "http" });
+    expect(result.content[0].text).toContain("HTTP 401");
+    expect(result.content[0].text).not.toContain("secret-canary-in-body");
+  });
+
+  it.each([
+    [200, new DOMException("Aborted", "AbortError"), "timeout"],
+    [200, new TypeError("Connection reset"), "connection"],
+    [401, new DOMException("Aborted", "AbortError"), "http"],
+    [503, new TypeError("Connection reset"), "http"],
+  ] as const)("classifies HTTP %i with a body read failure (%s) as %s", async (status, failure, error) => {
+    const response = Response.json({}, { status });
+    vi.spyOn(response, "json").mockRejectedValue(failure);
+    vi.mocked(fetch).mockResolvedValue(response);
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error });
+    if (error === "http") expect(result.content[0].text).toContain(`HTTP ${status}`);
+  });
+
+  it.each([200, 202, 413])("keeps a recoverable copy only for aborted successful captures (HTTP %i)", async status => {
+    const { handlers, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    const response = Response.json({}, { status });
+    const read = vi.spyOn(response, "json").mockRejectedValue(new DOMException("Aborted", "AbortError"));
+    vi.mocked(fetch).mockImplementation(async url =>
+      String(url).endsWith("observe") ? response : Response.json({ status: "healthy", results: [] }));
+    await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: [] }, ctx);
+    await handlers.get("session_shutdown")!({});
+    expect(read).toHaveBeenCalled();
+    const events = vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("observe"))
+      .map(([, options]) => JSON.parse(options!.body as string).eventId);
+    expect(spoolSummary(process.env.AGENTMEMORY_URL!).records).toBe(status === 413 ? 0 : 1);
+    if (status === 413) expect(events).toHaveLength(1);
+    else {
+      expect(events.length).toBeGreaterThan(1);
+      expect(new Set(events).size).toBe(1);
+    }
+  });
+
+  it.each([
+    "not json", "{}", '{"results":[null]}', '{"results":[],"lessons":{}}',
+    '{"lessons":[null]}', '{"lessons":[{"content":3}]}', '{"results":[{"observation":{"title":42}}]}',
+    '{"results":[{"type":{}}]}', '{"results":[{"narrative":false}]}',
+  ])("reports invalid search data: %s", async body => {
+    vi.mocked(fetch).mockResolvedValue(new Response(body, { status: 200 }));
+    const { tools } = extension();
+    const result = await tools.get("memory_search").execute("search", { query: "hello" });
+    expect(result.details).toMatchObject({ ok: false, error: "invalid" });
+    expect(result.content[0].text).toContain("invalid response");
+  });
+
+  it("skips malformed automatic recall without interrupting the prompt", async () => {
+    vi.mocked(fetch).mockImplementation(async url => Response.json(String(url).endsWith("smart-search")
+      ? { results: [null] } : { status: "healthy" }));
+    const { handlers, ctx } = extension();
+    const prompt = await handlers.get("before_agent_start")!({ prompt: "hello", systemPrompt: [] }, ctx);
+    expect(prompt.message).toBeUndefined();
   });
 
   it("does not store embedded image data in tool captures", async () => {
@@ -264,6 +435,7 @@ describe("omp extension", () => {
     expect(Date.now() - started).toBeLessThan(1900);
   });
   it("captures prompts, failed tools and final replies while the daemon is offline", async () => {
+    vi.stubEnv("AGENT_ID", "offline-agent");
     vi.mocked(fetch).mockRejectedValue(new Error("offline"));
     const { handlers, ctx } = extension();
     await handlers.get("session_start")!({}, ctx);
@@ -272,6 +444,7 @@ describe("omp extension", () => {
     handlers.get("agent_end")!({ messages: [{ role: "assistant", content: "offline reply" }] });
     await handlers.get("session_shutdown")!({});
     expect(spoolSummary(process.env.AGENTMEMORY_URL!).records).toBe(3);
+    for (const { body } of sessionRequests()) expect(body).toMatchObject({ project: "project-alpha", agentId: "offline-agent" });
   });
 
   it("filters memory tools and configured exclusions without changing model-visible results", async () => {
