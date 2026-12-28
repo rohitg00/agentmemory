@@ -99,14 +99,24 @@ export function rawFromCompressed(obs: CompressedObservation): RawObservation {
   };
 }
 
+async function indexImported(observations: CompressedObservation[], kv: StateKV): Promise<void> {
+  try {
+    await indexRecords(observations, [], kv);
+  } catch (err) {
+    logger.warn("Import indexing failed; restart rebuild will recover", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 async function deriveCrystalAndLessons(
   kv: StateKV,
   sessionId: string,
   project: string,
   rawObs: RawObservation[],
   compressed: CompressedObservation[],
+  surviving: CompressedObservation[],
 ): Promise<void> {
-  if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
   // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
   const firstPrompt = promptPreview(takeFromTranscript({}, rawObs).firstPrompt);
@@ -191,12 +201,11 @@ async function deriveCrystalAndLessons(
     const existing = await kv.get<Crystal>(KV.crystals, crystalId);
     // Parent and child files share a crystal. Only retain details backed by
     // surviving replay rows and live lessons from this project.
-    const rows = existing ? await kv.list<CompressedObservation>(KV.observations(sessionId)) : compressed;
     const files = new Set<string>();
     const tools = new Set<string>();
     const current = new Set(compressed.map(row => row.id));
     let partial = false;
-    for (const row of rows) {
+    for (const row of surviving) {
       if (!isReplayRow(row)) continue;
       if (!current.has(row.id)) partial = true;
       for (const file of row.files || []) files.add(file);
@@ -212,7 +221,7 @@ async function deriveCrystalAndLessons(
       }
     }
     const told = existing?.narrative;
-    const kept = !firstPrompt && told && isTypedPromptOf(rows, told) ? told : "";
+    const kept = !firstPrompt && told && isTypedPromptOf(surviving, told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
       narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
@@ -413,6 +422,10 @@ function takeFromTranscript(session: Partial<Session>, observations: RawObservat
 }
 
 export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
+  // An import can replace a row while its embeddings are pending. Even a changed
+  // transcript can have the same compressedAt, narrative and truncated source.
+  const pendingSummaries = new Map<string, symbol>();
+
   sdk.registerFunction(
     "mem::replay::load",
     async (data: { sessionId: string }): Promise<
@@ -657,7 +670,13 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             if (failure) throw failure.reason;
           }
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
-          return { ...planned, sessionRow, added };
+          // Add the rows and register their vector revisions before a forget can remove them.
+          // The embedding work can finish outside the lock. A removed revision is discarded.
+          const indexing = indexImported(planned.observations, kv);
+          const revision = Symbol();
+          const keys = planned.observations.map(row => `${parsed.sessionId}:${row.id}`);
+          for (const key of keys) pendingSummaries.set(key, revision);
+          return { ...planned, sessionRow, added, indexing, keys, revision };
         });
         // Only path-derived IDs need an alias lookup. Serialize the lookup and write
         // so an ordinary import cannot create a second session during a move.
@@ -681,36 +700,49 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           return { ...committed, imported, sessionIds: [...sessionIds], observations: observationCount };
         }
         const { sessionRow, observations: compressed } = committed;
-        // Prompts that say too little leave a session without a title. It is then named after the files it edited.
-        await nameSession(kv, parsed.sessionId);
-        sourceTruncated += committed.sourceTruncated;
-        sourceOmitted += committed.sourceOmitted;
-        await addSessionToProjectIndex(kv, sessionRow.project, {
-          id: sessionRow.id,
-          startedAt: sessionRow.startedAt,
-          ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
-        }).catch(() => {});
-
-        // BM25 + vector in one path so jsonl-imported observations are
-        // reachable by semantic search, not just keyword.
         try {
-          await indexRecords(compressed, [], kv);
-        } catch (err) {
-          logger.warn("Import indexing failed; restart rebuild will recover", {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-        observationCount += committed.added;
-        imported++;
-        sessionIds.add(parsed.sessionId);
+          // Prompts that say too little leave a session without a title. It is then named after the files it edited.
+          await nameSession(kv, parsed.sessionId);
+          sourceTruncated += committed.sourceTruncated;
+          sourceOmitted += committed.sourceOmitted;
+          await addSessionToProjectIndex(kv, sessionRow.project, {
+            id: sessionRow.id,
+            startedAt: sessionRow.startedAt,
+            ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
+          }).catch(() => {});
 
-        await deriveCrystalAndLessons(
-          kv,
-          parsed.sessionId,
-          sessionRow.project || parsed.project,
-          parsed.observations,
-          compressed,
-        );
+          await committed.indexing;
+          observationCount += committed.added;
+          imported++;
+          sessionIds.add(parsed.sessionId);
+
+          // Indexing leaves time for a forget or another import to replace rows with the same transcript UUID.
+          await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+            if (committed.keys.some(key => pendingSummaries.get(key) !== committed.revision)) return;
+            const surviving = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
+            if (!surviving.length && !(await kv.get(KV.sessions, parsed.sessionId))) return;
+            const current = new Map(surviving.map(row => [row.id, row]));
+            const liveRaw: RawObservation[] = [];
+            const liveCompressed: CompressedObservation[] = [];
+            for (const [i, row] of compressed.entries()) {
+              const live = current.get(row.id);
+              if (!live) continue;
+              // A replacement owns the summary, even if only part of the transcript overlapped.
+              if (live.compressedAt !== row.compressedAt || live.timestamp !== row.timestamp || live.narrative !== row.narrative ||
+                  live.source?.assistantResponse !== row.source?.assistantResponse ||
+                  live.source?.userPrompt !== row.source?.userPrompt || live.origin?.detail !== row.origin?.detail) return;
+              liveRaw.push(parsed.observations[i]);
+              liveCompressed.push(live);
+            }
+            await deriveCrystalAndLessons(kv, parsed.sessionId, sessionRow.project || parsed.project, liveRaw, liveCompressed, surviving);
+          }).catch((err) => {
+            logger.warn("Replay summary failed", { sessionId: parsed.sessionId, error: err instanceof Error ? err.message : String(err) });
+          });
+        } finally {
+          for (const key of committed.keys) {
+            if (pendingSummaries.get(key) === committed.revision) pendingSummaries.delete(key);
+          }
+        }
       }
 
       if (rebind && !imported) {

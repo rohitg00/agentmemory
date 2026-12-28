@@ -11,6 +11,11 @@ import { registerRememberFunction } from "../src/functions/remember.js";
 import { MAX_FILES_DEFAULT, MAX_FILES_UPPER_BOUND, registerReplayFunctions } from "../src/functions/replay.js";
 import { nameSession } from "../src/functions/session-title.js";
 import { KV } from "../src/state/schema.js";
+import { isKeyedLockHeld } from "../src/state/keyed-mutex.js";
+import { withoutObservationSource } from "../src/functions/observation-source.js";
+import { ownWordsFirst } from "../src/capture/editor-notes.js";
+import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
+import type { CompressedObservation, Crystal } from "../src/types.js";
 import {
   getSearchIndex,
   setVectorIndex,
@@ -278,6 +283,118 @@ describe("import-jsonl re-key on parsed.sessionId", () => {
     expect(await load(answer)).toBe("The totals are fine.");
   });
 
+  it("keeps the first request when a sidechain follows a preview cut at a space", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const path = join(tmpRoot, "boundary.jsonl");
+    const typed = "Fix cart. ".repeat(21);
+    for (const side of [false, true]) {
+      writeFileSync(path, JSON.stringify({
+        type: "user", uuid: side ? "side" : "main", sessionId: "sess-boundary", isSidechain: side,
+        timestamp: "2026-04-17T10:00:00.000Z", cwd: tmpRoot,
+        message: { role: "user", content: side ? "Review the patch" : "<browser_instruction>Browser tools</browser_instruction>\n" + typed },
+      }));
+      expect(await sdk.trigger("mem::replay::import-jsonl", { path })).toMatchObject({ success: true });
+      expect((await kv.list<Crystal>(KV.crystals))[0].narrative).toBe(typed.slice(0, 200).trimEnd());
+    }
+  });
+
+  it("keeps a legacy literal question behind a note when importing a sidechain", async () => {
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const question = "<browser_instruction>Why does this tag appear? " + "More context. ".repeat(20);
+    const prompt = "<ide_opened_file>The user opened the file cart.ts</ide_opened_file>\n" + question;
+    const path = join(tmpRoot, "question.jsonl");
+    const load = async (side: boolean) => {
+      writeFileSync(path, JSON.stringify({
+        type: "user", uuid: side ? "side" : "main", sessionId: "sess-question", isSidechain: side,
+        timestamp: "2026-04-17T10:00:00.000Z", cwd: tmpRoot,
+        message: { role: "user", content: side ? "Review the patch" : prompt },
+      }));
+      expect(await sdk.trigger("mem::replay::import-jsonl", { path })).toMatchObject({ success: true });
+      return (await kv.list<Crystal>(KV.crystals))[0];
+    };
+    const crystal = await load(false);
+    for (const narrative of [question.slice(0, 200), question.slice(0, 199).trimEnd()]) {
+      await kv.set(KV.crystals, crystal.id, { ...crystal, narrative });
+      expect((await load(true)).narrative).toBe(narrative);
+    }
+  });
+
+  it.each(["source", "original", "reordered", "cut", "ide", "paste", "partial"] as const)("checks the whole crystal against a surviving prompt (%s)", async (shape) => {
+    const sessionId = "sess-notes";
+    const scope = KV.observations(sessionId);
+    const note = shape === "ide" ? "<ide_opened_file>The user opened checkout.ts</ide_opened_file>" :
+      `<browser_instruction>Browser tools for checkout${" instructions".repeat(shape === "partial" ? 1600 : shape === "cut" ? 50 : 0)}</browser_instruction>`;
+    const typed = "Fix the checkout total";
+    const paste = shape === "paste" ? "\n<pasted_content>log</pasted_content>" : "";
+    const prompt = `[Image #1] ${note}\n[File #2] ${typed}${paste}`;
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const path = join(tmpRoot, "notes.jsonl");
+    const load = async (sidechain: boolean) => {
+      writeFileSync(path, JSON.stringify({
+        type: "user", uuid: sidechain ? "task" : "prompt", sessionId, isSidechain: sidechain,
+        timestamp: "2026-04-17T10:00:00.000Z", cwd: tmpRoot,
+        message: { role: "user", content: sidechain ? "Review the patch" : prompt },
+      }));
+      expect(await sdk.trigger("mem::replay::import-jsonl", { path })).toMatchObject({ success: true });
+      return (await kv.list<Crystal>(KV.crystals))[0];
+    };
+    const crystal = await load(false);
+    expect(crystal.narrative).toBe(typed);
+    const [row] = await kv.list<CompressedObservation>(scope);
+    if (shape !== "source") {
+      const { id, timestamp } = row;
+      const copy = buildSyntheticCompression({ id, sessionId, timestamp, hookType: "prompt_submit", userPrompt: ownWordsFirst(prompt), raw: {} });
+      if (shape === "cut" || shape === "partial") expect(copy.narrative).toMatch(/…$/);
+      if (shape === "partial") {
+        expect(row.source?.truncated).toBe(true);
+        expect(row.source?.userPrompt).not.toContain(typed);
+        await kv.set(scope, row.id, { ...row, narrative: copy.narrative });
+      } else {
+        await kv.set(scope, row.id, { ...withoutObservationSource(row), narrative: shape === "original" || shape === "ide" ? prompt : copy.narrative });
+      }
+    }
+    expect((await load(true)).narrative).toBe(typed);
+    if (shape !== "cut" && shape !== "partial" && shape !== "paste") {
+      const legacy = `${note} ${typed}`;
+      await kv.set(KV.crystals, crystal.id, { ...crystal, narrative: legacy });
+      expect((await load(true)).narrative).toBe(legacy);
+    }
+    const stale = "<browser_instruction>Browser tools for a forgotten page</browser_instruction>";
+    await kv.set(KV.crystals, crystal.id, { ...crystal, narrative: `${stale} ${typed}` });
+    expect((await load(true)).narrative).toBe("Review the patch");
+  });
+
+  it.each([false, true])("excludes a forgotten prompt from the crystal and its fallback (all rows forgotten: %s)", async (all) => {
+    const sessionId = "sess-race";
+    writeFixture(sessionId, undefined, `<browser_instruction>${"Browser tools ".repeat(50)}</browser_instruction>\nForgotten request`);
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    registerRememberFunction(sdk, kv as never);
+    const set = kv.set;
+    const writes: boolean[] = [];
+    kv.set = async (scope, key, value) => {
+      if (scope === KV.projectSessionsIndex) {
+        const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
+        const prompt = rows.find(row => row.title === "prompt_submit")!;
+        await sdk.trigger("mem::forget", { sessionId, observationIds: all ? rows.map(row => row.id) : [prompt.id] });
+      }
+      if (scope === KV.crystals) writes.push(isKeyedLockHeld(`obs:${sessionId}`));
+      return set(scope, key, value);
+    };
+    expect(await sdk.trigger("mem::replay::import-jsonl", { path: tmpRoot })).toMatchObject({ success: true });
+    expect(await kv.list(KV.observations(sessionId))).toMatchObject(all ? [] : [{ narrative: "world" }]);
+    expect(getSearchIndex().search("Forgotten")).toHaveLength(0);
+    expect(await kv.list(KV.crystals)).toMatchObject([{ narrative: all ? "Session sess-race (0 observations)" : "world" }]);
+    expect(writes).toEqual([true]);
+  });
+
   it("makes the crystal of a transcript without prompts again when the transcript has grown", async () => {
     const said = (minute: number, text: string) => JSON.stringify({
       type: "assistant", uuid: `u${minute}`, sessionId: "sess-silent", timestamp: `2026-04-17T10:0${minute}:00.000Z`, cwd: tmpRoot,
@@ -391,6 +508,45 @@ describe("import-jsonl indexes observations into BM25 AND vector", () => {
     ];
     writeFileSync(join(dir, `${sessionId}.jsonl`), lines.join("\n") + "\n");
   }
+
+  it.each([
+    ["user", 0],
+    ["assistant", 250],
+    ["assistant", 20_000],
+  ] as const)("keeps the newer crystal when old embeddings finish last (%s, padding %i)", async (role, padding) => {
+    const sessionId = "sess-overlap";
+    const kv = mockKV();
+    const sdk = mockSdk(kv);
+    registerReplayFunctions(sdk, kv as never);
+    const path = join(tmpRoot, "overlap.jsonl");
+    const load = (text: string) => {
+      const content = padding ? "a".repeat(padding) + "\n\n" + text + "\n\n" + "b".repeat(padding) : text;
+      writeFileSync(path, JSON.stringify({
+        type: role, uuid: "same", sessionId, timestamp: "2026-04-17T10:00:00.000Z",
+        cwd: tmpRoot, message: { role, content },
+      }));
+      return sdk.trigger("mem::replay::import-jsonl", { path });
+    };
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    const embed = vi.spyOn(mockEmbedder, "embedBatch").mockImplementationOnce(async (texts) => {
+      await pending;
+      return texts.map(() => new Float32Array([0.1, 0.2, 0.3]));
+    });
+    const older = load("Review the cart.");
+    try {
+      await vi.waitFor(() => expect(embed).toHaveBeenCalled());
+      expect(await load("Always run the smoke test before deploying.")).toMatchObject({ success: true });
+      const [newer] = await kv.list<Crystal>(KV.crystals);
+      expect(newer.lessons).toHaveLength(1);
+      resume();
+      expect(await older).toMatchObject({ success: true });
+      expect(await kv.list(KV.crystals)).toEqual([newer]);
+    } finally {
+      resume();
+      embed.mockRestore();
+    }
+  });
 
   it("populates the vector index (regression: replay used to BM25-add only, leaving imports unsearchable by meaning)", async () => {
     writeFixture("sess-index");
