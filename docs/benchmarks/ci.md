@@ -15,7 +15,7 @@ A hit requires **every gold source in the top five**. Each query sees only its o
 | Coding Agent Life | 15 | BM25 on the bundled sessions |
 | LoCoMo | 1,534 | BM25 on whole sessions. The 281 multi-hop questions are a subset. Six non-adversarial questions lack complete session references. |
 | HotpotQA | 200 | The registered `mem::search` handler on saved memories with project and agent filtering. Each supplied article is a single memory with its original title. |
-| LongMemEval-S | 50 or 470 | BM25 on whole sessions. PRs use the first eight answerable questions per category in the pinned file, plus the ninth for multi-session and temporal reasoning. Full runs include all 500 questions and exclude 30 unanswerable cases from coverage. |
+| LongMemEval-S | 470 | BM25 on whole sessions. Every CI comparison runs all 500 questions. The chart excludes 30 without reference sessions and shows coverage by question type. |
 
 HotpotQA uses zero-based distractor validation rows 6000 through 6199 in [this revision](https://huggingface.co/datasets/hotpotqa/hotpot_qa/tree/1908d6afbbead072334abe2965f91bd2709910ab/distractor). Source IDs are hashed and sorted before indexing. A fresh in-memory state fixture serves each question. The measurement excludes HTTP, iii transport, vectors, graph expansion and model reranking. Finding the right articles does not establish sentence coverage or answer accuracy.
 
@@ -23,9 +23,27 @@ HotpotQA uses zero-based distractor validation rows 6000 through 6199 in [this r
 
 The workflow fails if a gold source retrieved by the base disappears from the first five distinct results for any question in these four workloads. A new gain cannot offset a lost source, even on a question where both builds found only partial evidence. Review the affected question IDs in `lostSources` in each workload’s `paired.json`. The job uploads the comparisons even when this check fails.
 
-The LongMemEval-S table reports sample sizes and exact two-sided McNemar tests for complete evidence, with Bonferroni correction across scored categories. These scores describe retrieval only. Timing and statistical significance do not decide the check.
+The LongMemEval-S table reports sample sizes and exact two-sided McNemar tests for complete evidence, with Bonferroni correction across scored categories. These scores describe retrieval only. Statistical significance does not decide the check. Passage losses also fail the check at each token cutoff, including cited JSON.
 
 A separate in-memory fixture exercises smart search, project and agent isolation, context injection and skill ranking after a procedural consolidation pass with a fixed provider response.
+
+## Search speed, CPU and memory
+
+`performance.svg` and the Actions summary compare the same seeded workloads in six pairs of fresh Node processes. The order reverses each round. Each number is the median of six measurements. Download `performance.json` for individual samples, runner details and limits.
+
+* Keyword search returns five hits from 10,000 observations for short queries and natural-language questions.
+* Exact vector search returns 20 hits from 2,048 vectors of 3,072 dimensions. Both workloads exclude network, model and daemon time.
+* Search latency is wall time after warmup. CPU counts user and system time. Write CPU measures index insertion per 1,000 records, excluding input generation. Retained memory is the increase in heap and array buffer bytes after garbage collection. It excludes the initial runtime footprint and does not measure peak RSS.
+
+Each pull request metric fails independently if its increase exceeds **both** tolerances. The absolute floor limits noise on short operations. Smaller changes remain visible. Release and manual runs show the same limits for comparison with the older tag.
+
+| Metric | Relative increase | Absolute increase |
+| --- | ---: | ---: |
+| Search p50 | 20% | 0.12 ms |
+| Search p95 | 35% | 0.30 ms |
+| CPU per query | 20% | 0.12 ms |
+| Retained memory | 8% | 0.75 MiB |
+| Write CPU per 1,000 | 25% | 3 ms |
 
 ## Matched passage comparison
 
@@ -47,8 +65,10 @@ The **Cited JSON** panel applies the same candidate packer to both HotpotQA rank
 Use Node 24, Git with full history and stable tags, and tar. Run from the repository root after installing dependencies. The public datasets download on first use and are SHA-256 checked. Choose a new output directory for every run.
 
 ```sh
-node --import tsx scripts/benchmark-ci.ts --base origin/main --out eval/reports/pr-check
+node --import tsx scripts/benchmark-ci.ts --base origin/main --full --out eval/reports/pr-check
 node --import tsx scripts/benchmark-ci.ts --full --out eval/reports/release-check
 ```
 
-Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow. The matched passage charts and timing measurements remain available for review.
+Omit `--full` for a local 50-question LongMemEval-S smoke sample. Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow.
+
+To refresh the website, run the full comparison from a clean checkout and copy the resulting `retrieval-report.json` into `website/public/`. Review the measured revisions and results before committing. The page is a dated snapshot. The workflow never publishes it automatically.

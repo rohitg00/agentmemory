@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Outcome } from "./benchmark-passages.js";
+import type { PerformanceReport } from "./benchmark-performance.js";
 
 export function previousTag(tagsByVersion: string[]) {
   const tag = tagsByVersion.find(value => /^v\d+\.\d+\.\d+$/.test(value));
@@ -93,12 +94,81 @@ export function matchedPanels(tag: string, name: keyof typeof studies, results: 
   });
 }
 
-export function render(live: Panel[], history: ReturnType<typeof archivedPanels>, tag: string, baseline: string, candidate: string, dirty = false, matched?: Panel[]) {
+function escapeText(value: string) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+export function renderPerformance(report: PerformanceReport, revision: string) {
+  const { keyword, vector } = report.fixtures;
+  const labels = {
+    p50Ms: "Search p50 (ms)", p95Ms: "Search p95 (ms)", cpuMsPerQuery: "CPU per search (ms)",
+    retainedMiB: "Retained memory (MiB)", writeCpuMsPer1k: "Write CPU per 1,000 (ms)",
+  };
+  const detail = `Median of ${report.rounds} pairs · ${report.platform} · Node ${report.node} · Lower is better`;
+  const md = ["## Search performance", "", detail, "",
+    "Synthetic in-process indexes. Memory includes heap and array buffers retained after garbage collection. Each pair of bars shares a scale starting at zero.", ""];
+  const body: string[] = [];
+  let y = 35;
+  const text = (x: number, value: string, size = 15, fill = "#334155") =>
+    body.push(`<text x="${x}" y="${y}" font-size="${size}" fill="${fill}">${escapeText(value)}</text>`);
+  text(30, "Search performance · " + revision, 23);
+  y += 28;
+  text(30, detail);
+  for (const workload of ["keyword", "vector"] as const) {
+    const title = workload === "keyword"
+      ? `Keyword · ${keyword.records} records · top ${keyword.k}`
+      : `Exact vector · ${vector.records} records × ${vector.dimensions} dimensions · top ${vector.k}`;
+    md.push("### " + title, "", "| Metric | Baseline | Candidate | Change | Limit | Result |", "|:---|---:|---:|---:|---:|:---|");
+    y += 44;
+    text(30, title, 19);
+    y += 28;
+    text(30, "Metric");
+    text(256, "Baseline", 15, "#356584");
+    text(365, "Candidate", 15, "#b84b0e");
+    text(650, "Change");
+    text(750, "Limit");
+    text(850, "Result");
+    for (const { metric, baseline, candidate, limit, failed, workload: key } of report.rows) {
+      if (key !== workload) continue;
+      const change = (candidate > baseline ? "+" : "") + ((candidate / baseline - 1) * 100).toFixed(1) + "%";
+      const result = failed ? "Over limit" : "Pass";
+      const values = [labels[metric], baseline.toFixed(3), candidate.toFixed(3), change, limit.toFixed(3), result];
+      md.push("| " + values.join(" | ") + " |");
+      y += 46;
+      text(30, values[0]);
+      const scale = 280 / Math.max(baseline, candidate);
+      for (const [i, value] of [baseline, candidate].entries()) {
+        const fill = i === 0 ? "#356584" : "#b84b0e";
+        const top = y - 19 + i * 17;
+        body.push(`<rect x="256" y="${top}" width="${value * scale}" height="10" fill="${fill}"/>`,
+          `<text x="550" y="${top + 10}" fill="${fill}" font-size="14">${values[i + 1]}</text>`);
+      }
+      text(650, change);
+      text(750, values[4]);
+      text(850, result, 15, failed ? "#b91c1c" : "#047857");
+    }
+    md.push("");
+  }
+  y += 44;
+  text(30, "Each row starts at zero. Retained memory measures heap and array buffers after garbage collection.");
+  const height = y + 24;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="${height}" viewBox="0 0 960 ${height}" font-family="system-ui, sans-serif" role="img">
+<title>Baseline and candidate search performance</title>
+<rect width="100%" height="100%" fill="white"/>
+${body.join("\n")}
+</svg>\n`;
+  return { svg, summary: md.join("\n") };
+}
+
+export function render(
+  live: Panel[], history: ReturnType<typeof archivedPanels>, tag: string, baseline: string, candidate: string,
+  dirty = false, matched?: Panel[], longMemEval?: { panels: Panel[]; unscorable: number },
+) {
   const body: string[] = [];
   const md: string[] = [];
   let y = 16;
   const text = (x: number, value: string, size = 15, color = "#334155") => {
-    const safe = value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    const safe = escapeText(value);
     body.push(`<text x="${x}" y="${y}" fill="${color}" font-size="${size}">${safe}</text>`);
   };
   function section(title: string, detail: string, panels: Panel[]) {
@@ -132,10 +202,15 @@ export function render(live: Panel[], history: ReturnType<typeof archivedPanels>
   section(`Retrieval · ${candidate.slice(0, 8)}${dirty ? " + local changes" : ""} vs ${tag} (${baseline.slice(0, 8)})`,
     "All sources in the top five · Saved-memory search on HotpotQA rows 6000 to 6199 · BM25 on other sets", live);
   md.push("LoCoMo multi-hop is a subset. The candidate and baseline share the same scoring code. No answers were generated.", "");
+  if (longMemEval) {
+    section("LongMemEval-S coverage by question type",
+      `All required sessions in the top five · ${longMemEval.unscorable} questions excluded because they lack reference sessions`,
+      longMemEval.panels);
+  }
   if (matched) {
     section("Matched passage coverage", "Original order · AgentMemory rerun · Local peers from " + history.date + " · 200 tokens compares the two builds only", matched);
     md.push("Cited JSON uses the same candidate packer over each revision’s top five and charges for IDs and offsets. " +
-      "Raw budgets take the original passage prefix. The release did not ship the new packer.", "",
+      "Raw budgets take the original passage prefix.", "",
       "These samples informed development. We reran both AgentMemory revisions on the same turns and passages. " +
       "Peer bars use the archived local configurations. Supermemory Local used BGE-small and chunk search. " +
       "See comparison-runs.json for version and configuration details.", "");

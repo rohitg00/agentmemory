@@ -127,6 +127,29 @@ const QUESTION_FILLERS = new Set(
     "there here with about many much").split(" "),
 );
 
+function focusQuestion(query: string, keywords: string[]): string[] {
+  if (keywords.length < 3 || !/[?？]$/.test(query)) return keywords;
+  // A possessive can introduce a second subject. Keep pronouns in that case,
+  // and leave quotes, code and paths outside question filtering.
+  const plain = query.replace(/(\p{L})['’]s\b/gu, "$1");
+  if (!/^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(plain)) return keywords;
+  if (plain !== query && /\b(?:he|she|they)\b/i.test(query)) return keywords;
+
+  const asksLabel = /^(?:what|which)\s+(?:(?:is|was)\s+the\s+name\s+of\s+the|(?:types|kinds|sorts)\s+of)\s/i.test(query);
+  const elapsed = /^how\s+many\s+(?:seconds|minutes|hours|days|weeks|months|years)\s+(?:have|had)\s+passed\s+since\s/i.test(query);
+  const passed = elapsed ? keywords.findIndex(term => /^passed$/i.test(term)) : -1;
+  const hypothetical = /\bwould\b/i.test(query);
+  const focused = keywords.filter((term, i) => {
+    if (/^[A-Z]{2,}$/.test(term)) return true;
+    const word = term.toLowerCase();
+    if (i === 0 && asksLabel) return false;
+    if (passed >= 0 && (i === passed || i === passed + 1)) return false;
+    if (hypothetical && word === "likely") return false;
+    return !QUESTION_FILLERS.has(word);
+  });
+  return focused.length >= 2 ? focused : keywords;
+}
+
 export function normalizeKeywordText(value: string): string {
   // Keep symbols at word boundaries before compatibility folding turns ™ into TM.
   return value.replace(/\p{S}\p{M}*/gu, " ").normalize("NFKC");
@@ -420,12 +443,7 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    let keywords = queryKeywords(query);
-    // Restrict this to plain questions so quoted literals, paths and code retain their original terms.
-    if (keywords.length >= 3 && /^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(query)) {
-      const focused = keywords.filter((term) => /^[A-Z]{2,}$/.test(term) || !QUESTION_FILLERS.has(term.toLowerCase()));
-      if (focused.length >= 2) keywords = focused;
-    }
+    const keywords = focusQuestion(query, queryKeywords(query));
     const text = keywords.length ? keywords.join(" ") : query;
     const results = this.searchTerms(text, limit, targetLayer, accepts, query);
     return keywords.length === 1 && results.length === 0 && limit > 0

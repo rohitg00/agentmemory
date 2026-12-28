@@ -18,7 +18,8 @@ import * as search from "../src/functions/search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { hotpotSample, replayPassages, savedMemory } from "./benchmark-hotpot.js";
 import { replayTurns, studyTokenizer, tokenizerRevision } from "./benchmark-passages.js";
-import { archivedPanels, matchedPanels, measuredPanel, previousTag, render, type Panel } from "./benchmark-charts.js";
+import { archivedPanels, matchedPanels, measuredPanel, previousTag, render, renderPerformance, type Panel } from "./benchmark-charts.js";
+import { runPerformance } from "./benchmark-performance.js";
 
 function lexical(name: string, Index: typeof SearchIndex): Adapter<SearchIndex> {
   let last: { sessions: Session[]; index: SearchIndex } | undefined;
@@ -84,8 +85,18 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   const lexicalAdapters = [lexical("previous", Index), lexical("candidate", SearchIndex), sqlite];
   const panels: Panel[] = [];
   const losses: string[] = [];
-  let breakdown = "";
+  const coverage: { label: string; scored: number; baseline: number; candidate: number }[] = [];
+  const performance = runPerformance(source);
+  const costs = renderPerformance(performance,
+    candidate.slice(0, 8) + (dirty ? " + local changes" : "") + " vs " + baseline.slice(0, 8));
+  writeFileSync(join(output, "performance.json"), JSON.stringify({ baseline, candidate, dirty, ...performance }, null, 2));
+  writeFileSync(join(output, "performance.svg"), costs.svg);
   await runHandlerSmoke();
+
+  function addPanel(label: string, pair: ReturnType<typeof compareRuns>["totals"], control: typeof pair) {
+    panels.push(measuredPanel(label, tag, pair, control));
+    coverage.push({ label, scored: pair.scored, baseline: pair.baseline, candidate: pair.candidate });
+  }
 
   async function run(id: string, name: string, questions: Question[], datasetFiles: string[], adapters: Adapter[] = lexicalAdapters) {
     const dir = join(output, id);
@@ -94,13 +105,13 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
         retrieval: id === "hotpot" ? "mem::search on one saved memory per article" : "SearchIndex on whole sessions" } });
     const paired = compareRuns(dir, "previous", dir, "candidate");
     const control = compareRuns(dir, "previous", dir, "sqlite");
-    if (id === "longmemeval") breakdown = longMemEvalTable(paired.byType);
     for (const row of paired.lostSources) losses.push(id + "/" + row.id);
-    panels.push(measuredPanel(name, tag, paired.totals, control.totals));
+    addPanel(name, paired.totals, control.totals);
     if (id === "locomo") {
-      panels.push(measuredPanel("LoCoMo multi-hop", tag, paired.byType["multi-hop"], control.byType["multi-hop"]));
+      addPanel("LoCoMo multi-hop", paired.byType["multi-hop"], control.byType["multi-hop"]);
     }
     writeFileSync(join(dir, "paired.json"), JSON.stringify(paired, null, 2));
+    return { paired, control };
   }
 
   const files = ["sessions", "queries"].map(file => "eval/data/coding-agent-life-v1/" + file + ".json");
@@ -119,12 +130,15 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
     savedMemory("previous", priorSearch), savedMemory("candidate", search), sqlite,
   ]);
 
-  if (values.full || values.base !== undefined) {
-    const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
-    const questions = loadLongMemEval(long.path);
-    await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
-      values.full ? questions : longMemEvalSmoke(questions), [long.path]);
-  }
+  const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
+  const questions = loadLongMemEval(long.path);
+  const { paired, control } = await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
+    values.full ? questions : longMemEvalSmoke(questions), [long.path]);
+  const longMemEval = {
+    unscorable: paired.totals.unscorable,
+    panels: Object.entries(paired.byType).filter(([, row]) => row.scored)
+      .map(([type, row]) => measuredPanel(type, tag, row, control.byType[type])),
+  };
 
   const archive = readFileSync("website/public/comparison-runs.json", "utf8");
   const published = JSON.parse(archive);
@@ -146,7 +160,7 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
     tag, baseline, candidate, dirty, tokenizerRevision, hotpot: articles, locomo: turns,
   }, null, 2));
   writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
-  const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched);
+  const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval);
   writeFileSync(join(output, "benchmarks.svg"), svg);
   const passageLosses = [
     ...lostPassageEvidence("hotpot", articles.results, cited),
@@ -161,16 +175,26 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
     ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
-  const report = [summary, breakdown, guard].filter(Boolean).join("\n");
+  const report = [summary, costs.summary, longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
   writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
-  if (values.base !== undefined && (losses.length || passageLosses.length)) {
+  if (values.base !== undefined && (losses.length || passageLosses.length || performance.regressions.length)) {
     throw new Error(
       "Questions with lost gold sources: " + losses.length +
       ". Questions losing passage or citation coverage: " + passageLosses.length +
-      ". See paired.json and passages.json.",
+      ". Performance regressions: " + performance.regressions.length +
+      ". See paired.json, passages.json and performance.json.",
     );
+  }
+  if (values.full && !dirty) {
+    const { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType } = paired;
+    const { fixtures, rounds, platform, node, rows, regressions } = performance;
+    writeFileSync(join(output, "retrieval-report.json"), JSON.stringify({
+      baseline, candidate, date: new Date().toISOString().slice(0, 10), coverage,
+      longmemeval: { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType },
+      performance: { fixtures, rounds, platform, node, rows, regressions },
+    }, null, 2) + "\n");
   }
 }
 

@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as search from "../src/functions/search.js";
 import { citedCoverage, passages, savedMemory } from "../scripts/benchmark-hotpot.js";
-import { archivedPanels, matchedPanels, measuredPanel, previousTag, render } from "../scripts/benchmark-charts.js";
+import { archivedPanels, matchedPanels, measuredPanel, previousTag, render, renderPerformance } from "../scripts/benchmark-charts.js";
+import { fixtures } from "../scripts/benchmark-performance.js";
 
 const archive = () => JSON.parse(readFileSync("website/public/comparison-runs.json", "utf8"));
 const paired = { scored: 50, baseline: 45, candidate: 43, gains: 2, regressions: 4 };
@@ -50,6 +51,40 @@ describe("CI benchmark comparison", () => {
     for (const change of [{ scored: 49 }, { baseline: 44 }]) {
       expect(() => measuredPanel("Test", "v1.0.0", paired, { ...paired, ...change })).toThrow("Mismatched");
     }
+  });
+
+  it("keeps LongMemEval-S categories and exclusions visible alongside the matched passages", () => {
+    const overall = measuredPanel("LongMemEval-S", "PR base", paired, paired);
+    const category = measuredPanel("multi-session", "PR base", paired, paired);
+    const { svg, summary } = render([overall], archivedPanels(archive()), "PR base", "0".repeat(40), "1".repeat(40),
+      false, [], { panels: [category], unscorable: 30 });
+    for (const output of [svg, summary]) {
+      expect(output).toContain("30 questions excluded");
+      expect(output).toContain("multi-session");
+      expect(output).toContain("43 / 50");
+      expect(output).toContain("Matched passage coverage");
+    }
+  });
+
+  it("plots the two search costs separately with units and visible regressions", () => {
+    const { svg, summary } = renderPerformance({
+      fixtures, node: "v24", platform: "linux-x64", rounds: 6, samples: { baseline: [], candidate: [] },
+      regressions: ["vector retainedMiB"],
+      rows: [
+        { workload: "keyword", metric: "p95Ms", baseline: 2, candidate: 1, limit: 2.7, failed: false },
+        { workload: "vector", metric: "retainedMiB", baseline: 20, candidate: 24, limit: 21.6, failed: true },
+      ],
+    }, "test <revision>");
+    for (const output of [svg, summary]) {
+      expect(output).toContain("Search p95 (ms)");
+      expect(output).toContain("-50.0%");
+      expect(output).toContain("Retained memory (MiB)");
+      expect(output).toContain("+20.0%");
+      expect(output).toContain("Over limit");
+      expect(output).not.toMatch(/NaN|Infinity|<revision>/);
+    }
+    expect(svg).toContain("&lt;revision&gt;");
+    expect(svg).toContain('width="140"');
   });
 
   it("preserves sentence boundaries and surrogate pairs at the archived cutoff", () => {

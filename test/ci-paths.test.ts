@@ -87,9 +87,22 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     expect(selected("package.json")).toEqual(workflows.filter(name => name !== "documentation"));
   });
 
+  it("checks all LongMemEval-S questions on PRs and publishes the measurement files", () => {
+    const workflow = parse(readFileSync(".github/workflows/retrieval-benchmarks.yml", "utf8"));
+    const steps: { run?: string; if?: string; with?: { path?: string } }[] = workflow.jobs.compare.steps;
+    const comparison = steps.find(step => step.if === "github.event_name == 'pull_request'" && step.run?.includes("benchmark-ci.ts"));
+    expect(comparison?.run).toContain('--base "$BASE_SHA"');
+    expect(comparison?.run).toMatch(/--full\b/);
+    const files = steps.flatMap(step => step.with?.path?.trim().split("\n") ?? []);
+    for (const file of ["benchmarks.svg", "performance.svg", "performance.json", "retrieval-report.json"]) {
+      expect(files).toContain("eval/reports/ci/" + file);
+    }
+  });
+
   it("covers local imports as the retrieval benchmark evolves", async () => {
     const { preProcessFile } = await import("typescript");
-    const files = new Set(["scripts/benchmark-ci.ts"]);
+    // The timing worker runs in its own Node process outside the import graph.
+    const files = new Set(["scripts/benchmark-ci.ts", "scripts/benchmark-performance-worker.ts"]);
     for (const file of files) {
       const { importedFiles } = preProcessFile(readFileSync(file, "utf8"));
       for (const { fileName } of importedFiles) {
