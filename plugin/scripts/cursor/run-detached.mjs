@@ -697,6 +697,7 @@ function readHookStdinComplete(maxWaitMs = 3e4) {
 		};
 		const t = setTimeout(finish, maxWaitMs);
 		if (t.unref) t.unref();
+		process.stdin.setEncoding("utf8");
 		process.stdin.on("data", (c) => {
 			input += c;
 		});
