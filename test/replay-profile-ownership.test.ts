@@ -6,7 +6,7 @@ import { registerReplayFunctions } from "../src/functions/replay.js";
 import { registerSessionFinalizeFunction } from "../src/functions/session-finalize.js";
 import { KV } from "../src/state/schema.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
-import type { Crystal, Session } from "../src/types.js";
+import type { CompressedObservation, Crystal, Session } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 vi.mock("../src/logger.js", () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
@@ -125,6 +125,69 @@ it.each(["original", "resumed"])("requires a shared event before binding a %s le
     success: true, observations: 1,
   });
   expect((await session())?.replayProfileId).toBeTruthy();
+});
+
+it.each([false, true])("recognizes the original editor prompt order when binding history (move: %s)", async move => {
+  const { kv, replay, session, send } = setup();
+  const prompt = "<ide_selection>const x = 1;</ide_selection>\nFix the cart";
+  expect(await replay(transcript(".claude", [prompt]))).toMatchObject({ success: true });
+  const scope = KV.observations(sessionId);
+  const [row] = await kv.list<CompressedObservation>(scope);
+  expect(row!.narrative).toMatch(/^Fix the cart/);
+  await kv.set(scope, row!.id, { ...row!, narrative: prompt });
+  if (!move) {
+    const legacy = { ...(await session())! };
+    delete legacy.replayProfileId;
+    await kv.set(KV.sessions, sessionId, legacy);
+  }
+  const before = structuredClone(kv.store);
+  const bind = (text: string) => send({ path: transcript("custom", [text]), rebindProfile: move });
+  expect(await bind(prompt.replace("1", "2"))).toMatchObject({ success: false });
+  expect(kv.store).toEqual(before);
+  expect(await bind(prompt)).toMatchObject({ success: true, observations: 0 });
+  expect((await session())?.replayProfileId).toBeTruthy();
+  expect(await kv.list(scope)).toMatchObject([{ id: row!.id, narrative: row!.narrative }]);
+});
+
+it.each(["note", "request", "search excerpt"])("rejects a changed %s behind the same shortened replay text", async change => {
+  const { kv, replay, send } = setup();
+  const note = "<ide_selection>const x = 1;" + (change === "search excerpt" ? "x".repeat(20_000) : "") + "</ide_selection>\n";
+  const prompt = note + "detail ".repeat(3000);
+  expect(await replay(transcript(".claude", [prompt]))).toMatchObject({ success: true });
+  const [stored] = await kv.list<CompressedObservation>(KV.observations(sessionId));
+  expect(stored!.source?.truncated).toBe(true);
+  expect(stored!.narrative).toMatch(/^detail /);
+  const offset = note.length + 900;
+  const other = change === "note" ? prompt.replace("1", "2") : prompt.slice(0, offset) + "other!" + prompt.slice(offset + 6);
+  if (change === "search excerpt") {
+    expect(other.startsWith(stored!.source!.userPrompt!)).toBe(true);
+    expect(stored!.source!.searchPrompt!.length).toBeGreaterThan(906);
+  }
+  const move = (text: string) => send({ path: transcript("custom", [text]), rebindProfile: true });
+  const before = structuredClone(kv.store);
+  expect(await move(other)).toMatchObject({ success: false });
+  expect(kv.store).toEqual(before);
+  expect(await move(prompt)).toMatchObject({ success: true, observations: 0 });
+});
+
+it("does not bind an editor prompt by its old clipped prefix alone", async () => {
+  const { kv, replay, session } = setup();
+  const prompt = "<ide_selection>" + "x".repeat(600) + "</ide_selection>\nFix the cart";
+  expect(await replay(transcript(".claude", [prompt]))).toMatchObject({ success: true });
+  const legacy = { ...(await session())! };
+  delete legacy.replayProfileId;
+  await kv.set(KV.sessions, sessionId, legacy);
+  const scope = KV.observations(sessionId);
+  const [row] = await kv.list<CompressedObservation>(scope);
+  const original = { ...row!, narrative: prompt.slice(0, 399) + "…" };
+  await kv.set(scope, row!.id, original);
+  const other = transcript("custom", [prompt.replace("cart", "menu")]);
+  expect(await replay(other)).toMatchObject({ success: false });
+  await kv.set(scope, row!.id, { ...original, source: undefined });
+  expect(await replay(other)).toMatchObject({ success: false });
+  expect((await session())?.replayProfileId).toBeUndefined();
+  await kv.set(scope, row!.id, original);
+  expect(await replay(transcript("custom", [prompt]))).toMatchObject({ success: true });
 });
 
 it("rejects a different live project or isolated agent before writing anything", async () => {

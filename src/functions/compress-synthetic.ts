@@ -3,6 +3,7 @@ import type {
   CompressedObservation,
   ObservationType,
 } from "../types.js";
+import { ownWordsFirst } from "../capture/editor-notes.js";
 import { stableStringify } from "../capture/event-id.js";
 import { createObservationSource, normalizeFileCwd } from "./observation-source.js";
 import { stripPrivateData } from "./privacy.js";
@@ -130,6 +131,10 @@ function truncate(s: string, n: number): string {
   return sliceUtf16Safe(s, n - 1) + "\u2026";
 }
 
+export function syntheticNarrative(text: string): string {
+  return truncate(text, 400);
+}
+
 function keepEnds(s: string, n: number): string {
   if (s.length <= n) return s;
   let head = Math.ceil((n - 1) / 2);
@@ -146,7 +151,7 @@ export function buildSyntheticCompression(
   const toolName = raw.toolName ?? raw.hookType;
   const inputStr = stringifyForNarrative(raw.toolInput);
   const outputStr = stringifyForNarrative(raw.toolOutput);
-  const promptStr = raw.userPrompt ?? "";
+  const promptStr = ownWordsFirst(raw.userPrompt ?? "");
   const responseStr = keepEnds(raw.assistantResponse ?? "", 400);
   const files = extractFiles(raw.toolName, raw.toolInput);
   const source = createObservationSource(raw);
@@ -169,7 +174,7 @@ export function buildSyntheticCompression(
     title: truncate(toolName || "observation", 80),
     subtitle: inputStr ? truncate(inputStr, 120) : undefined,
     facts: [],
-    narrative: truncate(narrativeParts.join(" | "), 400),
+    narrative: syntheticNarrative(narrativeParts.join(" | ")),
     concepts: [],
     files,
     importance: 5,

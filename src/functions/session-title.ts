@@ -6,6 +6,7 @@ import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, ObservationSource, Origin, Session, SessionSummary } from "../types.js";
 import type { StoredObservation } from "./compression-state.js";
+import { retainedRequest } from "./observation-source.js";
 import { stripImportData } from "./privacy.js";
 import { sliceUtf16Safe } from "../utils/utf16.js";
 
@@ -406,9 +407,12 @@ export function isTypedPromptOf(observations: StoredObservation[], text: string)
     const prompt = storedPrompt(observation);
     if (!prompt) return false;
     if (matches(prompt)) return true;
-    if ("hookType" in observation || (observation.source && !observation.source.truncated) || isRewritten(observation)) return false;
+    if ("hookType" in observation || (observation.source && !observation.source.truncated)) return false;
     // A synthetic copy may have moved the notes behind the request before cutting it to fit.
     // The original source can stop inside the note, even when the copy still has the words.
+    const request = retainedRequest(observation.source);
+    if (request) return matches(request);
+    if (isRewritten(observation)) return false;
     const copy = observation.narrative;
     const split = copy.search(/\n<(?:ide_[a-z_]+|browser_instruction)>/);
     if (split <= 0) return false;
@@ -423,7 +427,17 @@ function fromPrompts(observations: StoredObservation[]): Titled {
   const found: Titled = {};
   for (const observation of observations) {
     const prompt = isUntyped(observation) ? undefined : storedPrompt(observation);
-    if (prompt) Object.assign(found, takeFromPrompt(found, prompt, observation.timestamp));
+    if (!prompt) continue;
+    const request = "hookType" in observation ? undefined : retainedRequest(observation.source);
+    // The original can get past a paste that fills the shorter search copy.
+    // A prefix ending inside an editor note is not a request, however.
+    let text = prompt;
+    if (request) {
+      const original = readPrompt(withoutEditorNotes(prompt, { truncated: true }))?.own;
+      const copy = readPrompt(request)?.own;
+      if (!original || (copy && copy.length > original.length && copy.startsWith(original))) text = request;
+    }
+    Object.assign(found, takeFromPrompt(found, text, observation.timestamp));
   }
   return found;
 }

@@ -23,6 +23,7 @@ import { collectAll, observeSlotChanges } from "../state/kv.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { addSessionToProjectIndex } from "../state/session-index.js";
 import { withKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { beginSemanticReplace } from "../state/semantic-progress.js";
 import { isManagedImagePath } from "../utils/image-store.js";
 import { recordAudit, safeAudit } from "./audit.js";
 import { conflictsWithRetained, readTurnText, restoreObservation, RETAINED_CONFLICT, validateTurnTextData, validTurnText, TURN_TEXT_LIMIT, type TurnTextLoader } from "./observation-source.js";
@@ -44,7 +45,10 @@ const SNAPSHOT_SCHEMA_VERSION = 2;
 // for: a record that is too old only repeats work, one that is too new would claim
 // work that the snapshot does not hold. Image vectors cannot be rebuilt from text,
 // unlike the search indexes.
-const PROGRESS_SCOPES = [KV.graphCoverage, KV.reflectClusters] as const;
+const PROGRESS_SCOPES = [KV.graphCoverage, KV.reflectClusters, KV.semanticProgress] as const;
+// Snapshots taken before these were saved stay restorable. The import clears them,
+// which only repeats work.
+const OPTIONAL_SCOPES: ReadonlySet<string> = new Set([KV.semanticProgress]);
 const RECORD_SCOPES = [
   KV.slots, KV.globalSlots, KV.commits, KV.relations, KV.routineRuns,
   KV.imageEmbeddings, KV.graphEdgeHistory,
@@ -175,7 +179,8 @@ async function replaceKeyedScopes(
           }
         }
         if (archived) await kv.set(scope, key, rows[key]);
-        else if (Object.hasOwn(before, key)) {
+        // An archive without read progress holds none, whatever the import just reset.
+        else if (scope === KV.semanticProgress || Object.hasOwn(before, key)) {
           await kv.delete(scope, key);
           tracked?.expected.delete(key);
         }
@@ -270,6 +275,7 @@ function replaceRefusal(archive: SnapshotArchive): string | null {
   const counts = archiveCounts(archive);
   // A collection without a count was never saved, and replacing would empty it.
   const damaged = COUNTED_SCOPES.map(([name]) => name).concat("observations", "accessLogs")
+    .filter((name) => !(OPTIONAL_SCOPES.has(name) && !archive.keyed?.[name] && archive.counts?.[name] === undefined))
     .filter((name) => archive.counts?.[name] === undefined || counts[name] !== archive.counts[name]);
   return damaged.length > 0 ? `The snapshot does not match its own record counts (${damaged.join(", ")}).` : null;
 }
@@ -477,8 +483,18 @@ export function registerSnapshotFunction(
     return archive;
   }
 
-  // Returns what went wrong, or null.
+  // Consolidation stays out until the saved read progress is back, which is after the import.
   async function applyArchive(archive: SnapshotArchive, undo: SnapshotArchive, slots: SlotChanges): Promise<string | null> {
+    const endSemanticReplace = await beginSemanticReplace();
+    try {
+      return await writeArchive(archive, undo, slots);
+    } finally {
+      endSemanticReplace();
+    }
+  }
+
+  // Returns what went wrong, or null.
+  async function writeArchive(archive: SnapshotArchive, undo: SnapshotArchive, slots: SlotChanges): Promise<string | null> {
     const removed: Array<Memory | CompressedObservation> = [];
     const images = archive.keyed?.[KV.imageRefs] ?? {};
     await claimImageCounts(state, images, 1);

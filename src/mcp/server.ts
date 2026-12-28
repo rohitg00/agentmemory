@@ -419,8 +419,8 @@ export function registerMcpEndpoints(
             const result = await sdk.trigger({ function_id: "mem::timeline", payload: {
               anchor: args.anchor,
               project: (args.project as string) || undefined,
-              before: (args.before as number) || 5,
-              after: (args.after as number) || 5,
+              before: (args.before as number) ?? 5,
+              after: (args.after as number) ?? 5,
             } });
             return {
               status_code: 200,

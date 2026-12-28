@@ -722,7 +722,7 @@ async function dispatch(method: string, params: Record<string, unknown>) {
     if (method === "resources/read") {
       const app = readMemoryApp(params.uri, workspaceMode);
       if (!app) throw new JsonRpcError(-32602, "Unknown resource");
-      return app;
+      return { ...app, ttlMs: 300_000, cacheScope: "public" };
     }
   }
   switch (method) {

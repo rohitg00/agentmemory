@@ -1,3 +1,4 @@
+import { promptForSearch } from "../functions/observation-source.js";
 import type { CompressedObservation } from "../types.js";
 import { getSearchResultLayer, isSearchResultLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "./search-layer.js";
 import { stem } from "./stemmer.js";
@@ -14,7 +15,6 @@ interface IndexEntry {
   project?: string;
 }
 
-const USER_PROMPT_TERM_CAP = 2000;
 const ASSISTANT_RESPONSE_TERM_CAP = 1000;
 const TOOL_OUTPUT_TERM_CAP = 1000;
 const TOKEN_SEPARATORS = /[^\p{L}\p{M}\p{N}\s/.\\_-]/gu;
@@ -666,7 +666,7 @@ export class SearchIndex {
     if (this.options.indexType !== false) parts.push(obs.type);
     if (turnText) parts.push(turnText);
     if (!turnText && obs.source?.userPrompt) {
-      parts.push(obs.source.userPrompt.slice(0, USER_PROMPT_TERM_CAP));
+      parts.push(promptForSearch(obs.source));
     }
     if (!turnText && obs.source?.assistantResponse) {
       parts.push(

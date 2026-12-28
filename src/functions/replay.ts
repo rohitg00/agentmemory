@@ -25,14 +25,14 @@ import { parseJsonlText, type ParsedTranscript } from "../replay/jsonl-parser.js
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
-import { projectTimeline, type Timeline } from "../replay/timeline.js";
+import { projectTimeline, type ReplayObservation, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
-import { buildSyntheticCompression } from "./compress-synthetic.js";
+import { buildSyntheticCompression, syntheticNarrative } from "./compress-synthetic.js";
 import { capAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { requestSummaryRefresh } from "./summary-state.js";
-import { rawFromObservationSource } from "./observation-source.js";
+import { rawFromObservationSource, retainedRequest } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -80,9 +80,12 @@ function splitSyntheticNarrative(narrative: string): { input: unknown; output: s
   }
 }
 
-export function rawFromCompressed(obs: CompressedObservation): RawObservation {
+export function rawFromCompressed(obs: CompressedObservation): ReplayObservation {
   const retained = rawFromObservationSource(obs);
-  if (retained) return retained;
+  if (retained) {
+    const promptLabel = retainedRequest(obs.source);
+    return promptLabel ? { ...retained, promptLabel } : retained;
+  }
   const isPrompt = obs.type === "conversation";
   const narrative = obs.narrative || "";
   const split = isPrompt ? null : splitSyntheticNarrative(narrative);
@@ -249,7 +252,7 @@ function isRawShape(o: unknown): o is RawObservation {
 async function loadObservations(
   kv: StateKV,
   sessionId: string,
-): Promise<{ observations: RawObservation[]; sourceRetention: SourceRetention[] }> {
+): Promise<{ observations: ReplayObservation[]; sourceRetention: SourceRetention[] }> {
   const rows = await kv.list<RawObservation | CompressedObservation>(
     KV.observations(sessionId),
   );
@@ -306,6 +309,32 @@ async function relatedTranscript(file: string, sessionId: string, profileId: str
   }
 }
 
+function matchesReplayEvent(old: CompressedObservation, row: CompressedObservation): boolean {
+  if (old.type !== row.type) return false;
+  const prompt = row.source?.userPrompt;
+  const sameText = old.narrative === row.narrative;
+  // Older imports kept editor notes first. Recover that rendering only if
+  // the retained evidence still identifies the original prompt.
+  if (old.source && !old.source.truncated) {
+    if (stableStringify(old.source) !== stableStringify(row.source)) return false;
+    return sameText || (!!prompt && old.narrative === syntheticNarrative(prompt));
+  }
+  if (!prompt) return sameText && !old.source?.userPrompt;
+  if (!sameText) return !old.source && !row.source?.truncated && old.narrative === prompt;
+
+  // Moving a note behind the request can hide edits outside the narrative.
+  const source = old.source;
+  if (source) {
+    if (row.source?.originalBytes !== source.originalBytes) return false;
+    if (source.userPrompt && !prompt.startsWith(source.userPrompt)) return false;
+    if (source.searchPrompt && !row.source.searchPrompt?.startsWith(source.searchPrompt)) return false;
+  }
+  if (row.narrative.endsWith("…") && row.narrative !== syntheticNarrative(prompt)) {
+    return syntheticNarrative(source?.userPrompt ?? "") === syntheticNarrative(prompt);
+  }
+  return true;
+}
+
 async function coversHistory(
   file: string, profileId: string, roots: string[], parsed: ParsedTranscript,
   incoming: CompressedObservation[], saved: CompressedObservation[], native: boolean, project: string,
@@ -331,8 +360,7 @@ async function coversHistory(
       const old = prior.get(row.id);
       if (!old) continue;
       if (i >= generatedTimeCount && old.timestamp !== row.timestamp) return false;
-      if (old.narrative !== row.narrative || old.type !== row.type) return false;
-      if (old.source && !old.source.truncated && stableStringify(old.source) !== stableStringify(row.source)) return false;
+      if (!matchesReplayEvent(old, row)) return false;
       remaining.delete(row.id);
     }
     return true;
@@ -740,7 +768,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
               // A replacement owns the summary, even if only part of the transcript overlapped.
               if (live.compressedAt !== row.compressedAt || live.timestamp !== row.timestamp || live.narrative !== row.narrative ||
                   live.source?.assistantResponse !== row.source?.assistantResponse ||
-                  live.source?.userPrompt !== row.source?.userPrompt || live.origin?.detail !== row.origin?.detail) return;
+                  live.source?.userPrompt !== row.source?.userPrompt || live.source?.searchPrompt !== row.source?.searchPrompt ||
+                  live.origin?.detail !== row.origin?.detail) return;
               liveRaw.push(parsed.observations[i]);
               liveCompressed.push(live);
             }

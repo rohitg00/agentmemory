@@ -20,19 +20,19 @@
       "12"
     ],
     "tests": [
-      "8800+"
+      "9200+"
     ],
     "functions": [
       "332"
     ],
     "sourceFiles": [
-      "316"
+      "317"
     ],
     "loc": [
       "81000"
     ],
     "kvScopes": [
-      "77"
+      "78"
     ],
     "defaultTools": [
       "48"
