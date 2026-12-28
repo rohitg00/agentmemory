@@ -6,7 +6,7 @@ import * as zlib from "node:zlib";
 import { reconcileTurns, type TurnCheckpoint } from "../src/cli/import-conversations.js";
 import { runFileImport } from "../src/cli/import-files.js";
 import { registerCaptureFunctions, type CaptureResult, type InboxRecord } from "../src/functions/capture.js";
-import { captureKey, codexEvent } from "../src/capture/event-id.js";
+import { captureKey, codexEvent, legacyTurnPromptId } from "../src/capture/event-id.js";
 import { captureEventScope, guardedRecovery } from "../src/capture/event-record.js";
 import type { CompressedObservation, HookPayload } from "../src/types.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
@@ -63,8 +63,8 @@ it("recovers distinct follow-ups in a single turn once, with the original live e
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(3);
 });
 
-it("guards and replays the same UTF-16 address that the capture worker receives", async () => {
-  const session = "s\ud800", project = "p\udc00";
+it.each(["s\ud800", " s\ud800 "])("guards and replays the captured UTF-16 address for %j", async session => {
+  const project = "p\udc00";
   writeFileSync(options().path, line("session_meta", { id: session }) + user("t\ud800"));
   const sdk = mockSdk({ looseTrigger: true });
   const kv = mockKV();
@@ -78,10 +78,81 @@ it("guards and replays the same UTF-16 address that the capture worker receives"
     save: vi.fn(async () => {}),
   };
   expect(await reconcileTurns(opts, service)).toMatchObject({ confirmed: 1 });
-  const canonical = { project: "p\ufffd", session: safeSessionId(session), turn: "t\ufffd" };
+  const canonical = { project: "p\ufffd", session: safeSessionId(session.trim()), turn: "t\ufffd" };
   expect(guard.mock.calls[0]?.[0]).toMatchObject(canonical);
   expect(await reconcileTurns(opts, service)).toMatchObject({ confirmed: 1 });
   expect(await kv.listKeys(KV.observations(canonical.session))).toHaveLength(1);
+});
+
+it.each(["deleted", "forgotten", "existing", "cursor"] as const)(
+  "respects a padded selection's original turn during recovery: %s", async state => {
+    const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+    writeFileSync(o.path, line("session_meta", { id: o.session }) + user("a") + user("b"));
+    const sdk = mockSdk({ looseTrigger: true });
+    const kv = mockKV();
+    registerObserveFunction(sdk as never, kv as never, undefined, 5000);
+    registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+    const first = legacyTurnPromptId(o.project, o.session, "a");
+    const key = captureKey(o.project, o.session, first);
+    const id = "obs_turn_" + key.slice(4);
+    const service = {
+      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => run(),
+      invoke: (fn: string, input: unknown) => sdk.trigger(fn, input),
+      save: vi.fn(async (_cursor: TurnCheckpoint) => {}),
+    };
+    if (state === "deleted" || state === "forgotten") {
+      if (state === "deleted") {
+        await kv.set(captureEventScope(key), key, { state: "deleted", sessionId: o.session, observationId: id, key });
+      } else {
+        await kv.set(KV.captureSessionForgotten, o.session, { sessionId: o.session, forgottenAtMs: Date.parse(time) });
+      }
+      await expect(reconcileTurns(o, service)).rejects.toThrow(/refused|pending/);
+      expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+      expect(service.save).not.toHaveBeenCalled();
+      return;
+    }
+    if (state === "existing") {
+      await kv.set(KV.observations(o.session), id, {
+        id, sessionId: o.session, captureKey: key, source: { userPrompt: "same question" },
+        codexTurn: { turnId: "a", role: "user", event: "prompt_submit" },
+      });
+    }
+    expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 2 });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(state === "existing" ? 1 : 2);
+    const cursor = { ...service.save.mock.calls[0][0], eventId: first };
+    expect(await reconcileTurns({ ...o, cursor }, service)).toMatchObject({ confirmed: 1 });
+    await expect(reconcileTurns({ ...o, cursor: { ...cursor, prefix: "changed" } }, service)).rejects.toThrow(/changed/);
+  },
+);
+
+it("does not sweep a padded transcript recovery outside its exclusion guard", async () => {
+  const o = { ...options(), project: " p ", dryRun: false };
+  writeFileSync(o.path, line("session_meta", { id: o.session }) + user("a"));
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV();
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
+  const controller = registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+  sdk.fns.set("mem::observe", vi.fn(sdk.fns.get("mem::observe")!).mockRejectedValueOnce(new Error("paused")));
+  const service = {
+    withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => run(),
+    invoke: async (fn: string, input: unknown) => {
+      if (fn === "mem::capture-retry") throw new Error("interrupted");
+      return sdk.trigger(fn, input);
+    },
+    save: vi.fn(async () => {}),
+  };
+  await expect(reconcileTurns(o, service)).rejects.toThrow("interrupted");
+  const payload = { sessionId: "s", project: o.project, cwd: "/p", timestamp: time, hookType: "prompt_submit",
+    data: { turn_id: "a", prompt: "same question" } };
+  const eventId = legacyTurnPromptId(o.project, "s", "a");
+  expect(await sdk.trigger("mem::capture", { payload, eventId, spooledAt: time }))
+    .toMatchObject({ status: "rejected", code: "prompt_identity", retryable: true });
+  await controller.sweep();
+  await sdk.trigger("mem::capture-retry", { all: true });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(await reconcileTurns(o, { ...service, withExclusionGuard: async () => "excluded" as const }))
+    .toMatchObject({ excluded: 1 });
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
 });
 
 it.each([false, true])("reuses verified single-prompt rows across the address change, retained=%s", async retained => {
@@ -197,6 +268,104 @@ async function oldMaskedPrompt(input: string, path: string) {
   };
   return { ...fixture, reconcile };
 }
+
+const ownerCases = ["existing", "retry", "exclude", "unrelated", "forget before retry", "forget before write", "forget before confirmation"];
+it.each(ownerCases.flatMap(state => [false, true].map(canonical => ({ state, canonical }))))(
+  "checks the padded v1 mask and queued recovery ($state, canonical=$canonical)", async ({ state, canonical }) => {
+    const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+    const message = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+    writeFileSync(o.path, line("session_meta", { id: o.session }) +
+      line("event_msg", { type: "user_message", turn_id: "a", message }));
+    const { sdk, kv, rec } = legacyPrompt(stripPrivateData(message));
+    const project = canonical ? "p" : o.project;
+    const sessionId = canonical ? "s" : o.session;
+    const other = canonical ? o.session : "s";
+    const eventId = legacyTurnPromptId(project, sessionId, "a");
+    const key = captureKey(project, sessionId, eventId);
+    const observationId = "obs_turn_" + key.slice(4);
+    const payload = { ...rec.payload, project, sessionId };
+    if (state === "existing") {
+      await sdk.trigger("mem::observe", { ...payload, eventId, captureKey: key, observationId });
+    } else {
+      if (state === "unrelated") payload.data = { turn_id: "a", prompt: "another prompt" };
+      await kv.set(KV.captureRecoveryInbox, key, { ...rec, payload, project, sessionId,
+        recovery: true, key, eventId, observationId });
+    }
+    const excluded = state === "exclude" || state === "unrelated";
+    const { registerRememberFunction } = await import("../src/functions/remember.js");
+    registerRememberFunction(sdk as never, kv as never);
+    const service = {
+      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => excluded ? "excluded" as const : run(),
+      invoke: async (fn: string, input: unknown) => {
+        if ((state === "forget before retry" && fn === "mem::capture-retry") ||
+            (state === "forget before confirmation" && fn === "mem::capture-drain")) {
+          await sdk.trigger("mem::forget", { sessionId: other });
+        }
+        return sdk.trigger(fn, input);
+      },
+      save: vi.fn(async () => {}),
+    };
+    if (state === "forget before write") {
+      const observe = sdk.fns.get("mem::observe")!;
+      sdk.fns.set("mem::observe", async (input: unknown) => {
+        await kv.set(KV.captureSessionForgotten, other, { sessionId: other, forgottenAtMs: Date.now() });
+        return observe(input);
+      });
+    }
+    if (state.startsWith("forget")) {
+      await expect(reconcileTurns(o, service)).rejects.toThrow(/pending|refused/);
+      expect(service.save).not.toHaveBeenCalled();
+      if (state !== "forget before confirmation") expect(await kv.listKeys(KV.observations(sessionId))).toEqual([]);
+      return;
+    }
+    expect(await reconcileTurns(o, service)).toMatchObject(excluded ? { excluded: 1 } : { confirmed: 1 });
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual(state === "unrelated" ? [key] : []);
+    expect(await kv.listKeys(KV.observations(other))).toEqual([]);
+    expect(await kv.listKeys(KV.observations(sessionId))).toEqual(excluded ? [] : [observationId]);
+    if (!excluded) {
+      expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
+      expect(await kv.listKeys(KV.observations(other))).toEqual([]);
+    }
+  },
+);
+
+it.each(["retry", "write", "confirmation", "none"])("checks both padded owners for an interrupted content-key recovery (%s)", async when => {
+  const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+  writeFileSync(o.path, line("session_meta", { id: o.session }) + user("a"));
+  const { sdk, kv, rec } = legacyPrompt("same question");
+  const eventId = codexEvent("p", "s", "prompt_submit", rec.payload.data as Record<string, unknown>)!.eventId;
+  const key = captureKey("p", "s", eventId);
+  const observationId = "obs_turn_" + key.slice(4);
+  await kv.set(KV.captureRecoveryInbox, key, { ...rec, recovery: true, key, eventId, observationId });
+  const { registerRememberFunction } = await import("../src/functions/remember.js");
+  registerRememberFunction(sdk as never, kv as never);
+  const save = vi.fn(async () => {});
+  if (when === "write") {
+    const observe = sdk.fns.get("mem::observe")!;
+    sdk.fns.set("mem::observe", async (input: unknown) => {
+      await kv.set(KV.captureSessionForgotten, o.session, { sessionId: o.session, forgottenAtMs: Date.now() });
+      return observe(input);
+    });
+  }
+  const attempt = reconcileTurns(o, {
+    withExclusionGuard: async (_, run) => run(),
+    invoke: async (fn, input) => {
+      if ((when === "retry" && fn === "mem::capture-retry") || (when === "confirmation" && fn === "mem::capture-drain")) {
+        await sdk.trigger("mem::forget", { sessionId: o.session });
+      }
+      return sdk.trigger(fn, input);
+    },
+    save,
+  });
+  if (when === "none") {
+    expect(await attempt).toMatchObject({ confirmed: 1 });
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+  } else {
+    await expect(attempt).rejects.toThrow(/pending|refused/);
+    expect(save).not.toHaveBeenCalled();
+    if (when !== "confirmation") expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  }
+});
 
 it.each(["retained", "preview"])("keeps literal follow-ups distinct after verifying a %s legacy mask", async path => {
   const input = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
@@ -1082,6 +1251,8 @@ it.each([false, true])("replays a legacy inbox prompt at one address, guarded=%s
   expect(await send()).toMatchObject({ status: "duplicate", state: "retrying", observationId });
   expect(await send("independent")).toMatchObject({ status: "accepted", state: "completed" });
   if (recovery) {
+    expect(await sdk.trigger("mem::capture", { payload: rec.payload, eventId: rec.eventId, spooledAt: time }))
+      .toMatchObject({ status: "rejected", code: "prompt_identity", retryable: true });
     await guardedRecovery.run("cap_" + "0".repeat(40), () => sdk.trigger("mem::capture-retry", { key: rec.key }));
     expect(await kv.get(scope, rec.key)).toBeTruthy();
   }

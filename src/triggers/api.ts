@@ -892,28 +892,35 @@ export function registerApiTriggers(
           },
         };
       }
-      // V1 hooks hashed the raw folder and session. Let capture check the
-      // old address before it uses the trimmed HTTP identity.
-      const padded = eventId && body.project?.trim() === project && body.sessionId?.trim() === sessionId &&
-        (body.project !== project || body.sessionId !== sessionId) && eventId === promptSlot(eventId, body);
+      // Verify a v1 hook against the original spelling before RPC repairs
+      // strings. The old local drainer used the untrimmed session.
+      const legacy = eventId && eventId === promptSlot(eventId, body);
+      const original = legacy ? body.sessionId! : rawSessionId;
       if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
         return {
           status_code: 422,
           body: { status: "rejected", error: "Invalid spool timestamp", retryable: false },
         };
       }
-      const payload: HookPayload = sanitizeUtf16Deep({
+      const payload = sanitizeUtf16Deep({
         hookType: hookType as HookPayload["hookType"],
-        sessionId: padded ? body.sessionId! : sessionId,
-        project: padded ? body.project! : project,
+        sessionId: legacy ? safeSessionId(original) : sessionId,
+        project: legacy ? body.project! : project,
         cwd,
         timestamp,
         data: body.data,
         ...(agentId ? { agentId } : {}),
-      });
+      } satisfies HookPayload);
       const result = await sdk.trigger<unknown, CaptureResult>({
         function_id: "mem::capture",
-        payload: { payload, eventId, ...(body.spooledAt !== undefined ? { spooledAt: body.spooledAt } : {}) },
+        payload: {
+          payload,
+          eventId: legacy ? promptSlot(eventId, payload) ?? eventId : eventId,
+          // Hashing an ill-formed ID hides any surrounding whitespace.
+          // Preserve the spelling across RPC only when both forms differ.
+          ...(original !== rawSessionId && rawSessionId !== sessionId ? { legacySessionJson: JSON.stringify(original) } : {}),
+          ...(body.spooledAt !== undefined ? { spooledAt: body.spooledAt } : {}),
+        },
       });
       return {
         status_code: captureStatusCode(result),

@@ -11,12 +11,10 @@ import { captureEventScope, guardedRecovery, type CompletedEvent } from "./event
 
 // V1 local drains addressed prompts by the original folder and session,
 // even when the HTTP receiver stripped their surrounding whitespace.
-export function paddedLegacyAddress(payload: HookPayload, slot: string) {
-  const { project, sessionId, hookType, data } = payload;
-  if (project === project.trim() && sessionId === sessionId.trim()) return;
+export function legacyPromptAddress({ project, sessionId, hookType, data }: HookPayload) {
   const binding = codexEvent(project, sessionId, hookType, data as Record<string, unknown>);
-  if (binding?.legacyEventId !== slot) return;
-  return { project, sessionId, prior: captureKey(project, sessionId, slot),
+  if (!binding?.legacyEventId) return;
+  return { project, sessionId, prior: captureKey(project, sessionId, binding.legacyEventId),
     key: captureKey(project, sessionId, binding.eventId) };
 }
 

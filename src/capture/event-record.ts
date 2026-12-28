@@ -10,29 +10,52 @@ import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 // No serialized API flag can recreate the authorization after an interruption.
 type CheckPreview = (preview: string) => boolean;
 type MaskPositions = () => string | undefined;
-type LegacyId = (maskedOnly?: boolean) => string | undefined;
-type RecoveryScope = { key?: string; check?: CheckPreview; positions?: MaskPositions; legacy?: LegacyId };
+type LegacyId = (maskedOnly?: boolean, original?: boolean) => string | undefined;
+type RecoveryOrigin = {
+  project: string; sessionId: string; prior: string; key: string;
+  target: NonNullable<HookPayload["captureOrigin"]>;
+};
+type RecoveryScope = { key?: string; check?: CheckPreview; positions?: MaskPositions; legacy?: LegacyId; origin?: RecoveryOrigin };
 const recovery = new AsyncLocalStorage<RecoveryScope>();
+function proofFor(key: string) {
+  const active = recovery.getStore();
+  return active?.key === key || active?.origin?.key === key ? active : undefined;
+}
 export const guardedRecovery = {
   getStore: () => recovery.getStore()?.key,
-  matchesPreview(key: string, preview: string) {
+  origin(key: string) {
     const active = recovery.getStore();
-    return active?.key === key && active.check?.(preview) === true;
+    return active?.key === key ? active.origin : undefined;
   },
-  maskPositions(key: string) {
+  // Either address can own the queued v1 prompt. For that exact turn
+  // only, lock and check the *other* session through retry and confirmation.
+  otherOwner(key: string) {
+    const origin = recovery.getStore()?.origin;
+    if (!origin) return;
+    const { project, sessionId, prior, target } = origin;
+    if (key === prior) return target;
+    if (key === target.prior || key === target.contentKey) {
+      return { project, sessionId, prior, contentKey: target.contentKey, queuedAt: target.queuedAt };
+    }
+  },
+  // Only the exact turn-wide inbox address may use the old owner's proof.
+  keyForPrior(prior: string) {
     const active = recovery.getStore();
-    return active?.key === key ? active.positions?.() : undefined;
+    return active?.origin?.prior === prior ? active.origin.key : active?.key;
   },
+  matchesPreview: (key: string, preview: string) => proofFor(key)?.check?.(preview) === true,
+  maskPositions: (key: string) => proofFor(key)?.positions?.(),
   legacyId(key: string, maskedOnly = false) {
-    const active = recovery.getStore();
-    return active?.key === key ? active.legacy?.(maskedOnly) : undefined;
+    const active = proofFor(key);
+    return active?.legacy?.(maskedOnly, active.key !== key);
   },
-  async run<T>(key: string, work: () => Promise<T>, check?: CheckPreview, positions?: MaskPositions, legacy?: LegacyId) {
-    const scope: RecoveryScope = { key, check, positions, legacy };
+  async run<T>(key: string, work: () => Promise<T>, check?: CheckPreview, positions?: MaskPositions,
+    legacy?: LegacyId, origin?: RecoveryOrigin) {
+    const scope: RecoveryScope = { key, check, positions, legacy, origin };
     try { return await recovery.run(scope, work); }
     finally {
       // Detached work must not retain the import or its authorization.
-      scope.key = scope.check = scope.positions = scope.legacy = undefined;
+      scope.key = scope.check = scope.positions = scope.legacy = scope.origin = undefined;
     }
   },
 };
@@ -293,8 +316,11 @@ export async function removeQueuedCapture(kv: StateKV, scope: string, rec: Queue
 
 export async function originDeleted(kv: StateKV, origin: HookPayload["captureOrigin"], key: string) {
   if (!origin) return false;
-  const receipt = originReceipt(origin, key);
+  // A cancellation receipt is keyed by the canonical prompt, even when
+  // the observation came from a turn-wide row.
+  const receipt = originReceipt(origin, origin.contentKey ?? key);
   return (!await hasOriginPin(kv, origin, key) || await wasForgotten(kv, origin.sessionId, origin.queuedAt) ||
+    (!!origin.contentKey && (await kv.get<CompletedEvent>(captureEventScope(origin.contentKey), origin.contentKey))?.state === "deleted") ||
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(receipt), receipt)) ||
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(origin.prior), origin.prior)));
 }

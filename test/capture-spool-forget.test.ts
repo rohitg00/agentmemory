@@ -6,7 +6,7 @@ import { appendSpool, drainSpool, parseSentMark, sendOutcome, spoolSummary } fro
 import { registerCaptureFunctions, type InboxRecord } from "../src/functions/capture.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
-import { captureKey, codexEvent } from "../src/capture/event-id.js";
+import { captureKey, codexEvent, legacyTurnPromptId } from "../src/capture/event-id.js";
 import { captureEventScope } from "../src/capture/event-record.js";
 import { runCaptureCommand } from "../src/cli/capture.js";
 import { isKeyedLockHeld } from "../src/state/keyed-mutex.js";
@@ -86,6 +86,55 @@ it.each([
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+it.each([
+  ["s\ud800", "p", "t"], ["s", "p\udfff", "t"], ["s", "p", "t\ud800"],
+  [" s\ud800 ", " p ", "t\ud800"],
+])("checks the v1 slot before UTF-16 repair (%j, %j, %j)", async (sessionId, project, turn_id) => {
+  const dir = mkdtempSync(join(tmpdir(), "v1-utf16-"));
+  try {
+    const { controller, kv, post, sdk } = setup(dir);
+    const data = { turn_id, prompt: "legacy" };
+    const timestamp = new Date().toISOString();
+    const body = { sessionId, project, cwd: "/p", timestamp, spooledAt: timestamp, hookType: "prompt_submit", data };
+    const eventId = legacyTurnPromptId(project, sessionId, turn_id);
+    const wrong = legacyTurnPromptId(project, sessionId, turn_id + "other");
+    expect(await post({ ...body, eventId: wrong })).toMatchObject({ status_code: 503, body: { code: "prompt_identity" } });
+    const canonical = safeSessionId(sessionId.trim());
+    const current = codexEvent(project.trim(), canonical, body.hookType, data)!.eventId;
+    expect(await post({ ...body, eventId })).toMatchObject({ status_code: 201, body: { eventId: current } });
+    expect(appendSpool(url, eventId, body, "offline", { dir }).spooled).toBe(true);
+    expect((await controller.drainLocalSpool())[0]).toMatchObject({ duplicates: 1, remaining: 0 });
+    expect(await kv.listKeys(KV.observations(canonical))).toHaveLength(1);
+    await sdk.trigger("mem::forget", { sessionId: canonical });
+    expect(await post({ ...body, eventId })).toMatchObject({ status_code: 422, body: { retryable: false } });
+    expect(await kv.listKeys(KV.observations(canonical))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("honors the old local UTF-16 session fence before replaying a padded legacy record", async () => {
+  const { kv, post } = setup();
+  const sessionId = " s\ud800 ";
+  const timestamp = new Date().toISOString();
+  await kv.set(KV.captureSessionForgotten, safeSessionId(sessionId), { sessionId: safeSessionId(sessionId), forgottenAtMs: Date.now() });
+  expect(await post({ sessionId, project: "p", cwd: "/p", timestamp, spooledAt: timestamp, hookType: "prompt_submit",
+    eventId: legacyTurnPromptId("p", sessionId, "t"), data: { turn_id: "t", prompt: "old" } }))
+    .toMatchObject({ status_code: 422, body: { retryable: false } });
+  expect(await kv.listKeys(KV.observations(safeSessionId(sessionId.trim())))).toEqual([]);
+});
+
+it("rejects a forged or malformed UTF-16 legacy session spelling", async () => {
+  const { sdk, kv } = setup();
+  const payload = { sessionId: "s", project: "p", cwd: "/p", timestamp: new Date().toISOString(),
+    hookType: "prompt_submit", data: { turn_id: "t", prompt: "hello" } };
+  for (const legacySessionJson of ["invalid", "null", JSON.stringify(" other\ud800 ")]) {
+    expect(await sdk.trigger("mem::capture", { payload, eventId: legacyTurnPromptId("p", "s", "t"), legacySessionJson }))
+      .toMatchObject({ status: "rejected", retryable: false });
+  }
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
 });
 
 it("keeps padded legacy prompt masks guarded and rejects unrelated turn and content IDs", async () => {
