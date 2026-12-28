@@ -169,6 +169,20 @@ describe("Pi extension", () => {
     await commands.get("agentmemory-status").handler("", ctx);
     expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("127.0.0.1:43393"), "warning");
   });
+  it("uses observation fields for both sides of the conversation", async () => {
+    const { handlers, ctx } = extension();
+    await handlers.get("session_start")!({}, ctx);
+    await handlers.get("before_agent_start")!(prompt, ctx);
+    vi.mocked(fetch).mockClear();
+    handlers.get("agent_end")!({ messages: [{ role: "assistant", content: "final reply" }] });
+
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/observe"));
+    expect(JSON.parse(call![1]!.body as string)).toMatchObject({
+      hookType: "post_tool_use",
+      data: { tool_name: "conversation", tool_input: prompt.prompt, tool_output: "final reply" },
+    });
+  });
+
   it("queues offline events, preserves distinct identical calls and deduplicates redelivery", async () => {
     vi.mocked(fetch).mockRejectedValue(new Error("offline"));
     const { handlers, ctx } = extension(); await handlers.get("session_start")!({}, ctx);

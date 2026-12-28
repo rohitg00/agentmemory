@@ -150,6 +150,6 @@ export function pageByOffset<T>(
 
 export function matchesText(q: string | undefined, ...fields: Array<string | undefined | null>): boolean {
   if (!q) return true;
-  const needle = q.toLowerCase();
-  return fields.some((field) => typeof field === "string" && field.toLowerCase().includes(needle));
+  const needle = q.normalize("NFKC").toLowerCase();
+  return fields.some((field) => typeof field === "string" && field.normalize("NFKC").toLowerCase().includes(needle));
 }

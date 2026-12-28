@@ -7,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
 import { registerCrystallizeFunction } from "../src/functions/crystallize.js";
+import { registerMeshFunction } from "../src/functions/mesh.js";
 import type { Action, Crystal, MemoryProvider } from "../src/types.js";
 
 function mockKV() {
@@ -122,6 +123,51 @@ describe("Crystallize Functions", () => {
 
       const updated = await kv.get<Action>("mem:actions", "act_mark");
       expect(updated!.crystallizedInto).toBe(result.crystal.id);
+    });
+
+    it.each([0, 1000])("syncs a crystallize backlink when the action is %i ms old", async (ageMs) => {
+      const now = new Date("2026-01-01T00:00:00.000Z");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      try {
+        const since = new Date(now.getTime() - ageMs).toISOString();
+        const action = makeAction({ id: "act_sync", updatedAt: since });
+        await kv.set("mem:actions", action.id, action);
+        registerApiTriggers(sdk as never, kv as never, "test-bearer");
+        const exportSince = () => sdk.trigger("api::mesh-export", {
+          headers: { authorization: "Bearer test-bearer" },
+          query_params: { since },
+        });
+        expect(await exportSince()).toMatchObject({ status_code: 200, body: { actions: [] } });
+
+        const peerKv = mockKV();
+        const peerSdk = mockSdk();
+        registerMeshFunction(peerSdk as never, peerKv as never);
+        await peerKv.set("mem:actions", action.id, action);
+
+        const result = (await sdk.trigger("mem::crystallize", {
+          actionIds: [action.id],
+        })) as { success: boolean; crystal: Crystal };
+        expect(result.success).toBe(true);
+        const updated = await kv.get<Action>("mem:actions", action.id);
+        expect(updated?.crystallizedInto).toBe(result.crystal.id);
+
+        const received = await peerSdk.trigger("mem::mesh-receive", { actions: [updated] });
+        const exported = await exportSince();
+        const peerAction = await peerKv.get<Action>("mem:actions", action.id);
+        const expected = {
+          ...action,
+          crystallizedInto: result.crystal.id,
+          updatedAt: new Date(Math.max(now.getTime(), Date.parse(since) + 1)).toISOString(),
+        };
+        expect({ received, exported, peerAction }).toMatchObject({
+          received: { success: true, accepted: 1 },
+          exported: { status_code: 200, body: { actions: [expected] } },
+          peerAction: expected,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("falls back to raw text when provider returns non-JSON", async () => {
