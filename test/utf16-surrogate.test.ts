@@ -8,7 +8,7 @@ import { registerReplayFunctions } from "../src/functions/replay.js";
 import { projectTimeline } from "../src/replay/timeline.js";
 import { KV, fingerprintId } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
-import { capAgentId, hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+import { capAgentId, hasLoneSurrogate, safeAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
 import { registerSlotsFunctions } from "../src/functions/slots.js";
 import { withWellFormedRpc } from "../src/runtime/well-formed-rpc.js";
 import { lessonToObservation } from "../src/state/memory-utils.js";
@@ -139,10 +139,22 @@ describe("utf16 helpers", () => {
     expect(safeSessionId(malformedA)).toBe(idA);
   });
 
-  it("caps agent IDs on UTF-16 boundaries while preserving legacy trailing whitespace", () => {
+  it("hashes lone-surrogate agent IDs into a disjoint namespace while preserving legacy trailing whitespace", () => {
     expect(capAgentId("a".repeat(127) + " tail")).toBe("a".repeat(127) + " ");
-    expect(capAgentId("a".repeat(127) + "🤖")).toBe("a".repeat(127));
-    expect(capAgentId("agent-\uD800")).toBe("agent-\uFFFD");
+    const emojiId = "a".repeat(127) + "🤖";
+    const otherEmojiId = "a".repeat(127) + "🎉";
+    const capped = capAgentId(emojiId);
+    const cappedOther = capAgentId(otherEmojiId);
+    expect(capped.startsWith("agent_utf16_")).toBe(true);
+    expect(hasLoneSurrogate(capped)).toBe(false);
+    expect(capAgentId(capped)).toBe(capped);
+    expect(capped).not.toBe("a".repeat(127));
+    expect(capped).not.toBe("a".repeat(127) + "\uFFFD");
+    expect(capped).not.toBe(cappedOther);
+    expect(safeAgentId("a".repeat(127) + "\uD83E")).toBe(capped);
+    const malformed = capAgentId("agent-\uD800");
+    expect(malformed.startsWith("agent_utf16_")).toBe(true);
+    expect(malformed).not.toBe("agent-\uFFFD");
     expect(capAgentId("   \t  ")).toBe("");
   });
 
@@ -1029,7 +1041,8 @@ describe("replay, observe, and timeline surrogate safety", () => {
     expect(startRes.status_code).toBe(200);
 
     const saved = store.get(KV.sessions)?.get("sess-agent-boundary") as Session;
-    expect(saved.agentId).toBe("a".repeat(127));
+    expect(saved.agentId).toBe(capAgentId(rawAgentId));
+    expect(saved.agentId).not.toBe("a".repeat(127));
 
     const endRes = (await functions.get("api::session::end")!({
       body: {
@@ -1042,6 +1055,51 @@ describe("replay, observe, and timeline surrogate safety", () => {
       status_code: 200,
       body: { success: true, ended: true },
     });
+  });
+
+  it("does not supersede a shorter prefix agent's memory when a boundary emoji truncates", async () => {
+    const prefixAgent = "a".repeat(127);
+    const emojiAgent = "a".repeat(127) + "🤖";
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+    };
+    const functions = new Map<string, Function>();
+    const sdk = {
+      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
+      trigger: vi.fn(async () => ({})),
+    };
+    registerRememberFunction(sdk as never, kv as never);
+    const remember = functions.get("mem::remember")!;
+
+    await remember({
+      content: "shared architecture decision for backend caching layer",
+      type: "decision",
+      project: "proj",
+      agentId: prefixAgent,
+    });
+    const second = (await remember({
+      content: "shared architecture decision for backend caching layer",
+      type: "decision",
+      project: "proj",
+      agentId: emojiAgent,
+    })) as { supersededId?: string; memory: { agentId?: string } };
+
+    expect(second.supersededId).toBeUndefined();
+    expect(second.memory.agentId).toBe(capAgentId(emojiAgent));
+    expect(store.get(KV.memories)?.size).toBe(2);
+    const latestMemories = Array.from(store.get(KV.memories)?.values() ?? []) as Array<{
+      agentId?: string;
+      isLatest?: boolean;
+    }>;
+    expect(latestMemories.every((memory) => memory.isLatest !== false)).toBe(true);
+    expect(new Set(latestMemories.map((memory) => memory.agentId)).size).toBe(2);
   });
 
   it("maps malformed session IDs in api::slot-reflect and mem::slot-reflect", async () => {

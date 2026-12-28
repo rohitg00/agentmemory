@@ -59,7 +59,7 @@ import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { isRebindSessionId } from "../replay/profile.js";
-import { capAgentId, safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
+import { capAgentId, safeAgentId, safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -1687,7 +1687,7 @@ export function registerApiTriggers(
       );
       const normalizedAgentId =
         typeof req.query_params?.["agentId"] === "string"
-          ? toWellFormedUtf16(req.query_params["agentId"].trim())
+          ? safeAgentId(req.query_params["agentId"].trim())
           : undefined;
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =

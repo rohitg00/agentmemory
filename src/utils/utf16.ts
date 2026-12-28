@@ -183,6 +183,12 @@ export function sliceUtf16Safe(text: string, maxUnits: number): string {
   return text.slice(0, end);
 }
 
+export function safeAgentId(agentId: string): string {
+  if (!hasLoneSurrogate(agentId)) return agentId;
+  const hash = createHash("sha256").update(JSON.stringify(agentId)).digest("hex");
+  return `agent_utf16_${hash.slice(0, 16)}`;
+}
+
 export function capAgentId(raw: string): string {
-  return toWellFormedUtf16(sliceUtf16Safe(raw.trim(), 128));
+  return safeAgentId(raw.trim().slice(0, 128));
 }

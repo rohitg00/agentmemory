@@ -275,22 +275,15 @@ function isCaptureDeniedHere(data, fallback) {
 //#endregion
 //#region src/utils/utf16.ts
 const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 function hasLoneSurrogate(text) {
 	return HAS_LONE_SURROGATE_RE.test(text);
 }
-function toWellFormedUtf16(text) {
-	if (!hasLoneSurrogate(text)) return text;
-	return text.replace(LONE_SURROGATE_RE, "�");
-}
-function sliceUtf16Safe(text, maxUnits) {
-	if (maxUnits <= 0) return "";
-	if (text.length <= maxUnits) return text;
-	const end = /[\uD800-\uDBFF]/.test(text[maxUnits - 1] ?? "") && /[\uDC00-\uDFFF]/.test(text[maxUnits] ?? "") ? maxUnits - 1 : maxUnits;
-	return text.slice(0, end);
+function safeAgentId(agentId) {
+	if (!hasLoneSurrogate(agentId)) return agentId;
+	return `agent_utf16_${createHash("sha256").update(JSON.stringify(agentId)).digest("hex").slice(0, 16)}`;
 }
 function capAgentId(raw) {
-	return toWellFormedUtf16(sliceUtf16Safe(raw.trim(), 128));
+	return safeAgentId(raw.trim().slice(0, 128));
 }
 //#endregion
 //#region src/hooks/_endpoint.ts
