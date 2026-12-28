@@ -8,6 +8,8 @@ import { generationMatches, getGraphGeneration } from "../state/graph-generation
 import { digest, allSources, protectedSources, querySourcePage, type SourceQuery } from "../state/graph-provenance.js";
 import { isRegisteredPartition, projectGraph, projectScoped } from "../state/graph-project.js";
 
+export const GRAPH_OVERVIEW_BYTES = 4 * 1024 * 1024;
+
 export interface IndexedGraphQuery extends SourceQuery {
   project?: string;
   startNodeId?: string;
@@ -22,7 +24,7 @@ export interface IndexedGraphQuery extends SourceQuery {
 async function readPageEdges(
   reader: GraphIndexReader, ids: Set<string>, edges: Map<string, GraphEdge>,
   resumeSample?: () => Promise<void>,
-  sources: Iterable<string> = ids,
+  includeExternal = false,
 ) {
   const deferred = new Map<string, string>();
   async function readEdges(edgeIds: Iterable<string>) {
@@ -31,7 +33,7 @@ async function readPageEdges(
       if (resumeSample && reader.remainingReads <= ids.size) return;
       const edge = await reader.getEdge(id);
       if (!edge || edge.stale || edge.isLatest === false || (resumeSample && edge.sourceNodeId === edge.targetNodeId)) continue;
-      if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
+      if (includeExternal || (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId))) edges.set(id, edge);
     }
   }
 
@@ -70,7 +72,7 @@ async function readPageEdges(
     }
     await readEdges(singles);
   }
-  for (const nodeId of resumeSample ? deferred.keys() : sources) {
+  for (const nodeId of resumeSample ? deferred.keys() : ids) {
     let cursor = deferred.get(nodeId);
     do {
       const limit = resumeSample ? Math.min(64, reader.remainingReads - ids.size - 1) : 64;
@@ -82,13 +84,12 @@ async function readPageEdges(
   }
 }
 
-export async function backfillPromotedEdges(
-  kv: StateKV, ids: Set<string>, promoted: string[], edges: Map<string, GraphEdge>,
-): Promise<boolean> {
-  const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 4 * 1024 * 1024 });
-  if (!reader || reader.status.incompleteRecords) return false;
-  await readPageEdges(reader, ids, edges, undefined, promoted);
-  return !reader.exhausted && await reader.finish();
+export async function readUnrankedAdjacency(kv: StateKV, ids: Set<string>) {
+  const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES });
+  if (!reader || reader.status.incompleteRecords) return null;
+  const edges = new Map<string, GraphEdge>();
+  await readPageEdges(reader, ids, edges, undefined, true);
+  return !reader.exhausted && await reader.finish() ? edges : null;
 }
 
 async function readGraphOverview(reader: GraphIndexReader, limit: number) {
@@ -339,7 +340,7 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     truncated: true, limit, offset, warning,
   });
   try {
-    const budget = { maxReads: 2048, maxBytes: 4 * 1024 * 1024 };
+    const budget = { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES };
     if (projectScoped() && !await isRegisteredPartition(state, data.project!)) {
       return { nodes: [], edges: [], depth: 0, totalNodes: 0, totalEdges: 0, limit, offset };
     }
@@ -351,12 +352,19 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     // Page over one order: the ranked prefix followed by the remaining inventory.
     const ranking = allNodes && data.overview !== false ? await readRanking(reader) : null;
     if (ranking && (offset + limit <= ranking.topNodes.length || ranking.topNodes.length === reader.status.nodes)) {
-      return await reader.finish() ? rankedPage(ranking, offset, limit) : changed();
+      if (!await reader.finish({ allowPartial: true })) return changed();
+      // A legacy ranking may fit until the consistency checks. Reuse the verified
+      // rows without granting another full read budget for an indexed scan.
+      const page = rankedPage(ranking, offset, limit);
+      if (reader.exhausted) page.truncated = true;
+      return page;
     }
-    if (reader.exhausted) {
-      // A legacy snapshot can be larger than the preview budget.
-      reader = await createGraphIndexReader(state, { ...budget, maxReads: reader.remainingReads + 2 });
-      if (!reader) return changed();
+    if (allNodes && !ranking && reader.exhausted) {
+      // A legacy snapshot arrives as one KV value. Discard it and allow only
+      // a bounded index sample, never a second snapshot or a canonical scan.
+      const fallback = await createGraphIndexReader(state, { maxReads: reader.remainingReads, maxBytes: 512 * 1024 });
+      if (!fallback || fallback.status.buildId !== reader.status.buildId || fallback.status.revision !== reader.status.revision) return changed();
+      reader = fallback;
     }
     const overview = !ranking && allNodes && offset === 0 && data.overview === true
       ? await readGraphOverview(reader, limit)

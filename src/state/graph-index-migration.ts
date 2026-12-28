@@ -38,6 +38,7 @@ type Phase = (typeof PHASES)[number];
 const SCOPES = { nodes: KV.graphNodes, edges: KV.graphEdges, history: KV.graphEdgeHistory };
 const KINDS = { nodes: "node", edges: "edge", history: "history" } as const;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const UNRECOVERABLE_TRANSACTION = "The legacy graph transaction cannot be recovered. Start a new build with graph-index migrate --allow-legacy-scan.";
 const MAX_PREVIOUS_BUILDS = 32;
 const CURRENT_SCHEMA = 5;
 
@@ -57,6 +58,7 @@ export interface GraphIndexMigration {
   startedAt: string;
   updatedAt: string;
   error?: string;
+  requiresRebuild?: true;
   upgrade?: true;
   previous?: GraphIndexPreviousBuild[];
   unlistedScopes?: number;
@@ -143,6 +145,7 @@ function readJob(value: unknown): GraphIndexMigration | null {
     !PHASES.every((phase) => integer(job.totals[phase]) && integer(job.pages[phase])) ||
     !Number.isFinite(Date.parse(job.startedAt)) || !Number.isFinite(Date.parse(job.updatedAt)) ||
     (job.error !== undefined && (typeof job.error !== "string" || job.error.length > 512)) ||
+    (job.requiresRebuild !== undefined && job.requiresRebuild !== true) ||
     (job.upgrade !== undefined && job.upgrade !== true) ||
     (job.unlistedScopes !== undefined && !integer(job.unlistedScopes)) ||
     (job.previous !== undefined && (!Array.isArray(job.previous) || job.previous.length > MAX_PREVIOUS_BUILDS || !job.previous.every(validPrevious)))) {
@@ -152,6 +155,10 @@ function readJob(value: unknown): GraphIndexMigration | null {
   if (!integer(total) || job.processed > total || (job.sealed && (job.page > job.pages[job.phase] ||
     !PHASES.every((phase) => (job.totals[phase] === 0) === (job.pages[phase] === 0))))) {
     throw new GraphIndexMigrationError("invalid-state", "Graph index migration progress is inconsistent; restore its saved metadata before resuming.");
+  }
+  // Older checkpoints had no rebuild flag. Only this exact persisted error was terminal.
+  if (job.state === "paused" && !job.requiresRebuild && job.error === UNRECOVERABLE_TRANSACTION) {
+    return { ...job, requiresRebuild: true };
   }
   return job;
 }
@@ -227,7 +234,7 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
       : matching?.state === "discovering" && !matching.upgrade
       ? "Discovery may still be in progress. If it was interrupted, run agentmemory graph-index resume --allow-legacy-scan during maintenance."
       : "Migration is in progress. Check graph-index status again for updated progress.";
-    else if (!ready) result.action = matching?.sealed && control?.status !== "paused" && !matching.error?.includes("new build")
+    else if (!ready) result.action = matching?.sealed && control?.status !== "paused" && !matching.requiresRebuild
       ? "Run agentmemory graph-index resume to continue the saved migration."
       : "Run agentmemory graph-index migrate --allow-legacy-scan during maintenance; initial discovery reads complete legacy graph scopes.";
     else if (control.incompleteRecords > 0) result.action = "Some records exceed graph index limits. Canonical data is retained. Check names, properties, aliases and source IDs. Compaction only trims source IDs and permanently drops older references. See the README section on compacting graph provenance before considering it.";
@@ -291,8 +298,8 @@ export class GraphIndexMigrationController {
       if (control?.status === "ready" && !control.pending && !control.batchPending && !unfinishedCheckpoint && !replaceSingleScope && !upgrade) return;
       if (options.resume && !job) throw new GraphIndexMigrationError("no-job", "No graph index migration exists. Run graph-index migrate --allow-legacy-scan first.");
       if (options.resume && job?.sealed && !control) throw new GraphIndexMigrationError("invalid-state", "The sealed build control is missing. Start a new build with graph-index migrate --allow-legacy-scan.");
-      if (options.resume && control?.status === "paused") throw new GraphIndexMigrationError("invalid-state", "The index requires a new build. Run graph-index migrate --allow-legacy-scan after fixing the reported data.");
-      if (!job || replaceCorruptControl || (!control && job.sealed) || control?.status === "paused" || (control && control.buildId !== job.buildId) ||
+      if (options.resume && (control?.status === "paused" || job?.requiresRebuild)) throw new GraphIndexMigrationError("invalid-state", "The index requires a new build. Run graph-index migrate --allow-legacy-scan after fixing the reported data.");
+      if (!job || job.requiresRebuild || replaceCorruptControl || (!control && job.sealed) || control?.status === "paused" || (control && control.buildId !== job.buildId) ||
         (!options.resume && options.allowLegacyScan && control?.batchPending) || replaceSingleScope || upgrade) {
         if (options.resume) throw new GraphIndexMigrationError("invalid-state", "The graph index build changed. Start an explicit migration again.");
         if (!options.allowLegacyScan && !upgrade) throw new GraphIndexMigrationError("consent-required", "Initial discovery requires allowLegacyScan: true; complete legacy graph scopes are read during maintenance.");
@@ -343,8 +350,9 @@ export class GraphIndexMigrationController {
       await this.accept({}, false);
       return;
     }
-    if (control?.pending && !control.batchPending) await recoverGraphIndex(state);
     const job = readJob(stored);
+    if (job?.requiresRebuild && job.buildId === control?.buildId) return;
+    if (control?.pending && !control.batchPending) await recoverGraphIndex(state);
     if (!job || !(job.sealed || job.upgrade) || job.state === "ready" || job.state === "superseded") return;
     await this.accept({ resume: true }, false);
   }
@@ -424,10 +432,18 @@ export class GraphIndexMigrationController {
     try {
       await this.removePrevious(state, job);
       if (!job.sealed) await this.discover(state, job);
-      await recoverGraphIndex(state, { allowSnapshotRecovery });
+      try {
+        await recoverGraphIndex(state, { allowSnapshotRecovery });
+      } catch (error) {
+        // Replaying a damaged index journal again cannot fix its missing records.
+        // Transport and storage failures can still resume the same build.
+        if (error instanceof GraphIndexError) job.requiresRebuild = true;
+        throw error;
+      }
       if ((await getGraphIndexStatus(state))?.batchPending) {
+        if (allowSnapshotRecovery) job.requiresRebuild = true;
         throw new GraphIndexMigrationError("invalid-state", allowSnapshotRecovery
-          ? "The legacy graph transaction cannot be recovered. Start a new build with graph-index migrate --allow-legacy-scan."
+          ? UNRECOVERABLE_TRANSACTION
           : "Legacy graph transaction recovery requires an explicit graph-index resume command.");
       }
       for (const phase of PHASES) {

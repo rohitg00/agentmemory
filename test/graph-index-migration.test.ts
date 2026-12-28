@@ -444,6 +444,19 @@ describe("explicit graph index migration", () => {
     expect(calls.some((call) => call.fn.startsWith("state::list") || call.scope === KV.graphSnapshot)).toBe(false);
     await restarted.start({ resume: true }); await restarted.waitForIdle();
     expect(await restarted.status()).toMatchObject({ ready: false, action: expect.stringContaining("migrate --allow-legacy-scan"), error: expect.stringContaining("new build") });
+
+    // Earlier builds saved only the message when recovery had exhausted the journal.
+    const jobs = rows.get(KV.graphIndexMigration)!;
+    const legacy = { ...jobs.get(GRAPH_INDEX_MIGRATION_KEY) as GraphIndexMigration };
+    expect(legacy.requiresRebuild).toBe(true);
+    delete legacy.requiresRebuild;
+    legacy.error = "The legacy graph transaction cannot be recovered. Start a new build with graph-index migrate --allow-legacy-scan.";
+    jobs.set(GRAPH_INDEX_MIGRATION_KEY, legacy);
+    expect((await restarted.status()).action).toContain("migrate --allow-legacy-scan");
+    await restarted.resumeOnBoot();
+    await restarted.waitForIdle();
+    await expect(restarted.start({ resume: true })).rejects.toMatchObject({ code: "invalid-state" });
+    expect((await restarted.status()).jobId).toBe(original);
     await restarted.start({ allowLegacyScan: true }); await restarted.waitForIdle();
     expect(await restarted.status()).toMatchObject({ ready: true, nodes: 1 });
     expect((await restarted.status()).jobId).not.toBe(original);
