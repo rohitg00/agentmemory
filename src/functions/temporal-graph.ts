@@ -14,10 +14,15 @@ import type {
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import { boundSources } from "./graph.js";
+import {
+  countRejectedEntity,
+  rejectedEntityReason,
+  type RejectedEntityCounts,
+} from "./graph-entity-name.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { logger } from "../logger.js";
-import { answerText } from "../prompts/xml.js";
+import { answerBlocks, withoutReasoning } from "../prompts/xml.js";
 
 const TEMPORAL_EXTRACTION_SYSTEM = `You are a temporal knowledge extraction engine. Given observations, extract entities AND their temporal relationships with full context metadata.
 
@@ -56,11 +61,19 @@ Rules:
 function parseTemporalGraphXml(
   response: string,
   observationIds: string[],
-): { nodes: GraphNode[]; edges: GraphEdge[] } {
-  const xml = answerText(response, "temporal_graph");
+): { nodes: GraphNode[]; edges: GraphEdge[]; rejected: RejectedEntityCounts } {
+  const rejected: RejectedEntityCounts = {};
+  const now = new Date().toISOString();
+  const blocks = answerBlocks(response, "temporal_graph");
+  const contents = blocks.length ? blocks.map(block => block.content) : [withoutReasoning(response)];
+  const graphs = contents.map(xml => parseTemporalBlock(xml, observationIds, rejected, now));
+  return { nodes: graphs.flatMap(g => g.nodes), edges: graphs.flatMap(g => g.edges), rejected };
+}
+
+function parseTemporalBlock(xml: string, observationIds: string[], rejected: RejectedEntityCounts, now: string) {
   const nodes: GraphNode[] = [];
   const edges: GraphEdge[] = [];
-  const now = new Date().toISOString();
+  const rejectedNames = new Set<string>();
 
   const entityRegex =
     /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^<>]*?(?:\/>|>((?:[^<]|<(?!\/?entity\b))*)<\/entity\s*>)/g;
@@ -68,6 +81,12 @@ function parseTemporalGraphXml(
   while ((match = entityRegex.exec(xml)) !== null) {
     const type = match[1] as GraphNode["type"];
     const name = match[2];
+    const reason = rejectedEntityReason(name, type);
+    if (reason) {
+      rejectedNames.add(name.trim());
+      countRejectedEntity(rejected, reason);
+      continue;
+    }
     const propsBlock = match[3] ?? "";
     const properties: Record<string, string> = {};
     const aliases: string[] = [];
@@ -80,7 +99,8 @@ function parseTemporalGraphXml(
 
     const aliasRegex = /<alias>([^<]+)<\/alias>/g;
     while ((propMatch = aliasRegex.exec(propsBlock)) !== null) {
-      aliases.push(propMatch[1]);
+      // An id alias would let a relationship to a rejected entity resolve here.
+      if (!rejectedEntityReason(propMatch[1], type)) aliases.push(propMatch[1]);
     }
 
     nodes.push({
@@ -92,6 +112,23 @@ function parseTemporalGraphXml(
       createdAt: now,
       aliases: aliases.length > 0 ? aliases : undefined,
     });
+  }
+
+  // A name in a different graph must never override a local alias.
+  const names = new Map<string, GraphNode | null>();
+  const aliases = new Map<string, GraphNode | null>();
+  function register(owners: typeof names, key: string, node: GraphNode) {
+    const prior = owners.get(key);
+    if (prior === undefined) owners.set(key, node);
+    else if (prior && (prior.name !== node.name || prior.type !== node.type)) owners.set(key, null);
+  }
+  for (const node of nodes) {
+    register(names, node.name, node);
+    for (const alias of node.aliases ?? []) register(aliases, alias, node);
+  }
+  function endpoint(name: string) {
+    if (names.has(name)) return names.get(name);
+    if (!rejectedNames.has(name.trim())) return aliases.get(name);
   }
 
   const relRegex =
@@ -106,16 +143,8 @@ function parseTemporalGraphXml(
     const validTo = match[6] || undefined;
     const metaBlock = match[7] || "";
 
-    const sourceNode = nodes.find(
-      (n) =>
-        n.name === sourceName ||
-        (n.aliases && n.aliases.includes(sourceName)),
-    );
-    const targetNode = nodes.find(
-      (n) =>
-        n.name === targetName ||
-        (n.aliases && n.aliases.includes(targetName)),
-    );
+    const sourceNode = endpoint(sourceName);
+    const targetNode = endpoint(targetName);
 
     if (sourceNode && targetNode && sourceNode.id !== targetNode.id) {
       const reasoning =
@@ -195,7 +224,7 @@ export function registerTemporalGraphFunctions(
         );
 
         const obsIds = data.observations.map((o) => o.id);
-        const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
+        const { nodes, edges, rejected } = parseTemporalGraphXml(response, obsIds);
 
         const persistedEdgeCount = await withKeyedLock("graph:persist", async () => {
           if (projectScoped() && nodes.length) {
@@ -307,11 +336,13 @@ export function registerTemporalGraphFunctions(
         logger.info("Temporal graph extraction complete", {
           nodes: nodes.length,
           edges: persistedEdgeCount,
+          nodesRejected: rejected,
         });
         return {
           success: true,
           nodesAdded: nodes.length,
           edgesAdded: persistedEdgeCount,
+          nodesRejected: rejected,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
