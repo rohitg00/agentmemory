@@ -28,7 +28,7 @@ import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
+import { normalizeAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { requestSummaryRefresh } from "./summary-state.js";
@@ -285,14 +285,21 @@ function isReplayRow({ origin }: CompressedObservation): boolean {
   return origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT);
 }
 
+function parseReplayTranscript(text: string, fallbackSessionId?: string): ParsedTranscript {
+  const rawParsed = parseJsonlText(text, fallbackSessionId);
+  if (rawParsed.observations.length === 0) return rawParsed;
+  const parsed = sanitizeUtf16Deep(rawParsed);
+  parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
+  return parsed;
+}
+
 async function relatedTranscript(file: string, sessionId: string, profileId: string, roots: string[]) {
   try {
     if (isSensitive(file) || !(await lstat(file)).isFile()) return;
     const real = await realpath(file);
     if (isSensitive(real) || profileForFile(real, roots) !== profileId) return;
-    const parsed = parseJsonlText(await readFile(real, "utf-8"));
+    const parsed = parseReplayTranscript(await readFile(real, "utf-8"));
     if (parsed.sessionId !== sessionId) return;
-    parsed.observations = parsed.observations.map(obs => scrubRecord(obs));
     return parsed;
   } catch {
     return;
@@ -482,7 +489,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       if (target !== undefined && (!rebind || !isRebindSessionId(target))) {
         return { success: false, error: "A saved path-based session ID requires explicit profile rebinding." };
       }
-      const requestAgentId = typeof data.agentId === "string" ? data.agentId.trim().slice(0, 128) || undefined : undefined;
+      const requestAgentId = normalizeAgentId(data.agentId);
       const defaultRoot = resolve(claudeConfigDir(), "projects");
       const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
       const rawPath = data.path || defaultRoot;
@@ -591,10 +598,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         }
 
         const replayProfileId = profileForFile(canonicalFile, projectRoots);
-        const rawParsed = parseJsonlText(text, fingerprintId("sess", file));
-        if (rawParsed.observations.length === 0) continue;
-        const parsed = sanitizeUtf16Deep(rawParsed);
-        parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
+        const parsed = parseReplayTranscript(text, fingerprintId("sess", file));
+        if (parsed.observations.length === 0) continue;
 
         if (target && !parsed.pathSessionId) {
           return { success: false, error: "Cannot override a session ID recorded in the transcript." };

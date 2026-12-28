@@ -23,5 +23,6 @@ export function sessionOwnerConflict(
   // Older session/end clients send only a session ID.
   if (project !== undefined && session.project && session.project !== project) return true;
   if (!session.agentId) return false;
+  if (agentId && session.agentId === agentId) return false;
   return session.agentId !== (normalizeAgentId(agentId) || getAgentId());
 }

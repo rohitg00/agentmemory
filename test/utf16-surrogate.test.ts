@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CompressedObservation, Crystal, HookPayload, Session } from "../src/types.js";
@@ -23,6 +23,7 @@ vi.mock("iii-sdk", async (importOriginal) => {
 
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
+import { sessionOwnerConflict } from "../src/functions/session-owner.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -158,6 +159,7 @@ describe("utf16 helpers", () => {
 
   it("normalizes agent IDs consistently at the 128-unit boundary", () => {
     expect(normalizeAgentId("a".repeat(127) + "🤖")).toBe("a".repeat(127));
+    expect(normalizeAgentId("a".repeat(127) + " b")).toBe("a".repeat(127) + " ");
     const spaced = normalizeAgentId("a".repeat(126) + " 🤖");
     expect(spaced).toBe("a".repeat(126));
     expect(normalizeAgentId(spaced)).toBe(spaced);
@@ -172,6 +174,7 @@ describe("replay, observe, and timeline surrogate safety", () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     if (originalRoot === undefined) delete process.env.AGENTMEMORY_IMPORT_ROOT;
     else process.env.AGENTMEMORY_IMPORT_ROOT = originalRoot;
     while (tempDirs.length > 0) {
@@ -761,6 +764,138 @@ describe("replay, observe, and timeline surrogate safety", () => {
     expect(forgetResponse.body.notFound).toEqual([]);
     expect(store.get(KV.sessions)?.size ?? 0).toBe(0);
     expect(store.get(KV.observations(expectedSessionId))?.size ?? 0).toBe(0);
+  });
+
+  it("preserves legacy truncated agent ID ownership on isolated session resume", async () => {
+    const legacyId = "a".repeat(127) + " ";
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    vi.stubEnv("AGENT_ID", "a".repeat(127) + " b");
+
+    const store = new Map<string, Map<string, unknown>>([
+      [
+        KV.sessions,
+        new Map([
+          [
+            "sess-legacy-space",
+            {
+              id: "sess-legacy-space",
+              project: "proj",
+              cwd: "/tmp/proj",
+              startedAt: "2026-12-28T00:00:00.000Z",
+              status: "active",
+              observationCount: 1,
+              agentId: legacyId,
+            },
+          ],
+        ]),
+      ],
+    ]);
+    const existing = store.get(KV.sessions)!.get("sess-legacy-space") as Session;
+    expect(sessionOwnerConflict(existing, "proj", undefined)).toBe(false);
+
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async () => ({}),
+      delete: vi.fn(),
+    };
+    const functions = new Map<string, Function>();
+    const sdk = {
+      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
+      registerTrigger: vi.fn(),
+      trigger: vi.fn(async () => ({ context: "" })),
+    };
+    registerApiTriggers(sdk as never, kv as never);
+
+    const startResponse = (await functions.get("api::session::start")!({
+      body: {
+        sessionId: "sess-legacy-space",
+        project: "proj",
+        cwd: "/tmp/proj",
+      },
+    })) as { status_code: number; body: { session: Session } };
+    expect(startResponse.status_code).toBe(200);
+    expect(startResponse.body.session.agentId).toBe(legacyId);
+  });
+
+  it("rebinds a moved profile when a related subagent transcript contains repaired lone surrogates", async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), "agentmemory-utf16-rebind-"));
+    tempDirs.push(tempHome);
+    vi.stubEnv("HOME", tempHome);
+    vi.stubEnv("USERPROFILE", tempHome);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", join(tempHome, "custom"));
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", undefined);
+    vi.stubEnv("AGENT_ID", undefined);
+
+    const sessionId = "sess-rebind-surrogate";
+    const mainLine = JSON.stringify({
+      type: "user",
+      uuid: "u-main-1",
+      sessionId,
+      timestamp: "2026-12-28T00:00:00.000Z",
+      cwd: "/work/app",
+      message: { role: "user", content: "main prompt" },
+    }) + "\n";
+    const subagentLine =
+      '{"type":"assistant","uuid":"u-sub-1","sessionId":"' +
+      sessionId +
+      '","timestamp":"2026-12-28T00:01:00.000Z","cwd":"/work/app","message":{"role":"assistant","content":[{"type":"text","text":"subagent \\ud83e reply"}]}}\n';
+
+    const dirA = join(tempHome, ".claude", "projects", "work-app");
+    const subDirA = join(dirA, sessionId, "subagents");
+    mkdirSync(subDirA, { recursive: true });
+    writeFileSync(join(dirA, `${sessionId}.jsonl`), mainLine, "utf8");
+    writeFileSync(join(subDirA, "agent-1.jsonl"), subagentLine, "utf8");
+
+    const dirB = join(tempHome, "custom", "projects", "work-app");
+    const subDirB = join(dirB, sessionId, "subagents");
+    mkdirSync(subDirB, { recursive: true });
+    const movedMain = join(dirB, `${sessionId}.jsonl`);
+    writeFileSync(movedMain, mainLine, "utf8");
+    writeFileSync(join(subDirB, "agent-1.jsonl"), subagentLine, "utf8");
+
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+      update: async () => ({}),
+    };
+    let importJsonl: (data: { path?: string; rebindProfile?: boolean }) => Promise<{
+      success: boolean;
+      observations?: number;
+      error?: string;
+    }> = async () => ({ success: false });
+    const sdk = {
+      registerFunction: (id: string, handler: unknown) => {
+        if (id === "mem::replay::import-jsonl") importJsonl = handler as typeof importJsonl;
+      },
+    };
+    registerReplayFunctions(sdk as never, kv as never);
+
+    const initial = await importJsonl({ path: dirA });
+    expect(initial).toMatchObject({ success: true, observations: 2 });
+    const beforeSession = store.get(KV.sessions)?.get(sessionId) as Session;
+    expect(beforeSession.replayProfileId).toBeTruthy();
+
+    const rebound = await importJsonl({ path: movedMain, rebindProfile: true });
+    expect(rebound).toMatchObject({ success: true });
+    const afterSession = store.get(KV.sessions)?.get(sessionId) as Session;
+    expect(afterSession.replayProfileId).toBeTruthy();
+    expect(afterSession.replayProfileId).not.toBe(beforeSession.replayProfileId);
   });
 
   it("truncates timeline prompt labels without splitting emoji surrogate pairs", () => {

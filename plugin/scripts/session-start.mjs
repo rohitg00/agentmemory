@@ -281,7 +281,9 @@ function normalizeAgentId(raw) {
 	if (typeof raw !== "string") return void 0;
 	const trimmed = raw.trim();
 	if (!trimmed) return void 0;
-	return sliceUtf16Safe(toWellFormedUtf16(trimmed), 128).trim() || void 0;
+	const repaired = toWellFormedUtf16(trimmed);
+	const sliced = sliceUtf16Safe(repaired, 128);
+	return (repaired.length > 128 && sliced.length < 128 ? sliced.trimEnd() : sliced) || void 0;
 }
 function sliceUtf16Safe(text, maxUnits) {
 	if (maxUnits <= 0) return "";
