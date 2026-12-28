@@ -389,7 +389,7 @@ function encodeRecord(rec: SpoolRecord, keepAttempts = false, limit = rec.ackByt
   return JSON.stringify({ ...minimal, at: elapsed + "." + count });
 }
 
-function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number) => void): { records: SpoolRecord[]; corrupt: number } {
+function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number) => void, requireV1 = false): { records: SpoolRecord[]; corrupt: number } {
   const records: SpoolRecord[] = [];
   let corrupt = 0;
   const lines = text.split("\n");
@@ -398,6 +398,13 @@ function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number
     try {
       const rec = JSON.parse(line) as SpoolRecord & PackedAck;
       if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") {
+        // Compact ACKs may omit v. An unknown explicit version must never
+        // be upgraded to v1 just because it includes a packed timestamp.
+        const earlyAck = rec.reason === undefined && (rec.sent !== undefined || rec.held !== undefined);
+        if (requireV1 && rec.v !== 1 && (rec.v !== undefined || (rec.at === undefined && !earlyAck))) {
+          corrupt++;
+          continue;
+        }
         if (rec.at !== undefined) {
           const ack = Date.parse(rec.spooledAt);
           const packed = typeof rec.at === "string" && /^(-?[0-9a-z]+)\.([0-9a-z]+)$/.exec(rec.at);
@@ -412,7 +419,7 @@ function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number
           rec.spooledAt = new Date(at).toISOString();
           rec.attempts ??= 0;
           delete rec.at;
-        } else if (rec.reason === undefined && (rec.sent !== undefined || rec.held !== undefined)) {
+        } else if (earlyAck) {
           // Earlier packed copies kept the queue time in spooledAt.
           const ack = rec.held ?? rec.sent;
           if (typeof ack !== "number" || !Number.isSafeInteger(ack)) throw new Error("Invalid acknowledgment time");
@@ -802,7 +809,7 @@ function requeueUnlocked(paths: SpoolPaths, leftover: SpoolRecord[]): void {
   const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}-requeue.jsonl`);
   const fd = openSync(target, "wx", 0o600);
   try {
-    writeSync(fd, serialize(leftover));
+    writeFileSync(fd, serialize(leftover));
     fsyncSync(fd);
   } finally {
     closeSync(fd);
@@ -879,6 +886,8 @@ export async function drainSpool(
     releaseOnlyThrough?: number;
     /** Ineligible records stay queued without using the maxRecords budget. */
     eligible?: (record: SpoolRecord) => Promise<boolean>;
+    /** Explicit transcript repair. Select under the drain lock, before deduplication. */
+    recoverPrompt?: (record: SpoolRecord) => SpoolRecord | undefined;
   } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
@@ -917,7 +926,7 @@ export async function drainSpool(
     for (const file of files) {
       try {
         const valid = ownsFile(file);
-        const parsed = parseLines(readFileSync(file, "utf-8"), (rec, bytes) => records.push({ rec, bytes, valid }));
+        const parsed = parseLines(readFileSync(file, "utf-8"), (rec, bytes) => records.push({ rec, bytes, valid }), !!options.recoverPrompt);
         result.corrupt += parsed.corrupt;
         read.set(file, valid);
       } catch {
@@ -925,6 +934,11 @@ export async function drainSpool(
       }
     }
     result.claimed = records.length;
+    // A scoped repair must not discard an unrelated, unreadable line.
+    // Leave the claims intact for inspection and normal orphan recovery.
+    if (options.recoverPrompt && (result.corrupt || result.unreadable)) {
+      return { ...result, remaining: records.length, error: "Cannot read the complete capture queue." };
+    }
     const changedClaim = () => ({ ...result, remaining: records.length, error: "Capture spool claim changed during drain." });
     const seen = new Set<string>();
     const now = Date.now();
@@ -934,12 +948,20 @@ export async function drainSpool(
     let stopped = false;
     let processed = 0;
     for (const { rec, bytes, valid } of records) {
-      if (isExpired(rec, policy, now)) {
+      // A v1 slot may have several owners, timestamps and spellings. Only
+      // the exact matched copy may be acknowledged, even on duplicate ACKs.
+      const delivery = options.recoverPrompt ? options.recoverPrompt(withQueueAgent(rec, paths.dir)) : rec;
+      const expired = isExpired(rec, policy, now);
+      if (!delivery || (options.recoverPrompt && expired)) {
+        leftover.push(rec);
+        continue;
+      }
+      if (expired) {
         result.expired++;
         continue;
       }
       const id = spoolDeliveryKey(rec.eventId, rec.body);
-      if (seen.has(id)) {
+      if (!options.recoverPrompt && seen.has(id)) {
         result.duplicates++;
         continue;
       }
@@ -965,22 +987,22 @@ export async function drainSpool(
         else if (migrating) limit = Math.min(limit, replacement.bytes);
         else limit = Math.max(limit, replacement.bytes);
         const hold = rec.reason === "held" || (sameFile && bytes > policy.maxRecordBytes);
-        const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay", rec.spooledAt);
+        const copy = policy.enabled && recoveryCopy(delivery.eventId, delivery.body, now, limit, hold ? "held" : "replay", delivery.spooledAt);
         if (policy.enabled && !copy) {
           outcome = "deferred";
         } else {
           processed++;
-          const queued = withQueueAgent(rec, paths.dir);
+          const queued = withQueueAgent(delivery, paths.dir);
           // Apply deletion fences to every hook. An acknowledged non-turn
           // duplicate would otherwise renew its recovery copy past deletion.
-          const sent = await send({ ...queued, body: { ...queued.body, spooledAt: rec.spooledAt ?? null } });
+          const sent = await send({ ...queued, body: { ...queued.body, spooledAt: delivery.spooledAt ?? null } });
           outcome = typeof sent === "string" ? sent : sent.outcome;
           if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
             const writePolicy = sameFile && migrating ? { ...policy, maxRecordBytes: limit } : policy;
             const acknowledged = Date.now();
             copy.ackAtMs = acknowledged;
             if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, acknowledged, replacement) !== "retained") {
-              retry = { ...copy, ackBytes: bytes };
+              if (!options.recoverPrompt) retry = { ...copy, ackBytes: bytes };
               outcome = "deferred";
             }
           }
@@ -1010,7 +1032,9 @@ export async function drainSpool(
     result.remaining = leftover.length;
     const finished = withLock(paths.lock, (locked) => {
       if (!ownsDrain() || [...read.values()].some(valid => !valid())) return false;
-      const requeue = locked ? requeueLocked : requeueUnlocked;
+      // A scoped retry does not own any fresh appends made during HTTP.
+      // Return leftovers as independent, immediately claimable segments.
+      const requeue = locked && !options.recoverPrompt ? requeueLocked : requeueUnlocked;
       const prompts: SpoolRecord[] = [], ordinary: SpoolRecord[] = [];
       // Keep retrying turn-wide prompts behind other work, even when
       // a one-record drain moves between the two queue files.

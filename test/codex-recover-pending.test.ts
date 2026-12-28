@@ -1,0 +1,320 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { captureKey, codexEvent, legacyTurnPromptId } from "../src/capture/event-id.js";
+import { captureEventScope } from "../src/capture/event-record.js";
+import { appendSpool, drainSpool, reconcileSent, spoolSummary } from "../src/capture/spool.js";
+import { runFileImport } from "../src/cli/import-files.js";
+import { registerCaptureFunctions } from "../src/functions/capture.js";
+import { registerObserveFunction } from "../src/functions/observe.js";
+import { scrubHookPrompt, stripPrivateData } from "../src/functions/privacy.js";
+import { registerRememberFunction } from "../src/functions/remember.js";
+import { KV } from "../src/state/schema.js";
+import { registerApiTriggers } from "../src/triggers/api.js";
+import { mockKV, mockSdk } from "./helpers/mocks.js";
+
+const base = "http://127.0.0.1:4847";
+// Model a short OS write of the unrelated remainder after the HTTP ACK.
+vi.mock("node:fs", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    writeSync: (...args: unknown[]) => {
+      if (typeof args[1] === "string" && args[1].includes("short-write-fixture")) {
+        args[1] = args[1].slice(0, 20);
+      }
+      return Reflect.apply(fs.writeSync, fs, args);
+    },
+  };
+});
+const timestamp = "2026-10-01T00:00:00.000Z";
+const original = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "recover-held-"));
+  vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+  vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "true");
+  vi.stubEnv("AGENT_ID", "");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function fixture(message = original, project = "p", sessionId = "s") {
+  const kv = mockKV(), sdk = mockSdk({ looseTrigger: true });
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
+  registerRememberFunction(sdk as never, kv as never);
+  registerApiTriggers(sdk as never, kv as never);
+  registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 60_000 });
+  const post = (body: unknown) => sdk.trigger("api::observe", { body, headers: {}, query_params: {} }) as
+    Promise<{ status_code: number; body: Record<string, unknown> }>;
+  const request = vi.fn<typeof fetch>(async (url, init) => {
+    const result = await post(JSON.parse(String(init?.body)));
+    return Response.json(result.body, { status: result.status_code });
+  });
+  const eventId = legacyTurnPromptId(project, sessionId, "t");
+  const data = { turn_id: "t", prompt: stripPrivateData(message) };
+  const body = { hookType: "prompt_submit", cwd: "/work", project, sessionId, timestamp, eventId, data };
+  const target = codexEvent(project.trim(), sessionId.trim(), body.hookType, { turn_id: "t", prompt: message })!.eventId;
+  const path = join(dir, "input.jsonl");
+  const row = (text: string, at = timestamp) => JSON.stringify({
+    type: "event_msg", timestamp: at, payload: { type: "user_message", turn_id: "t", message: text },
+  }) + "\n";
+  writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { id: sessionId } }) + "\n" + row(message));
+  const args = [path, "--reconcile-turns", "--project", project, "--session", sessionId, "--from", timestamp,
+    "--to", "2026-10-02T00:00:00Z"];
+  const output: string[] = [];
+  const run = (extra: string[], url = base, secret = "local-token") => runFileImport({
+    base: url, source: "codex", args: [...args, ...extra], secret, request,
+    log: s => output.push(s), error: s => output.push(s),
+  });
+  async function preview() {
+    expect(await run([])).toBe(0);
+    const result = JSON.parse(output.at(-1)!);
+    expect(result).toMatchObject({ dryRun: true, confirmed: 0 });
+    return ["--recover-pending", "--expect-preview", result.fingerprint];
+  }
+  const enqueue = (overrides = {}) => expect(appendSpool(base, eventId, { ...body, ...overrides }, "offline").spooled).toBe(true);
+  return { kv, sdk, post, request, eventId, data, body, target, path, row, run, output, preview, enqueue };
+}
+
+it.each([["p", "s"], [" p ", " s "]])("recovers a held masked turn through the exclusion owner at %j / %j", async (p, s) => {
+  const f = fixture(original, p, s);
+  expect(f.data.prompt).toBe("inspect APP_[REDACTED_SECRET] next");
+  f.enqueue();
+  const before = spoolSummary(base);
+  await drainSpool(base, async record => {
+    const response = await f.post(record.body);
+    expect(response.body).toMatchObject({ code: "ambiguous_prompt", retryable: true });
+    return "retry-record";
+  });
+  const flags = await f.preview();
+  expect(f.request).not.toHaveBeenCalled();
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(0);
+  f.enqueue({ data: { ...f.data, prompt: "another follow-up" } });
+  expect(await f.run(flags), f.output.join("\n")).toBe(0);
+  expect(JSON.parse(f.output.at(-1)!)).toMatchObject({ confirmed: 1, dryRun: false });
+  expect(f.request).toHaveBeenCalledTimes(1);
+  const [url, init] = f.request.mock.calls[0]!;
+  expect(url).toBe(base + "/agentmemory/codex/observe");
+  expect(init?.redirect).toBe("error");
+  expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer local-token");
+  const sent = JSON.parse(String(init?.body));
+  expect(sent).toMatchObject({ eventId: f.target, sessionId: "s", project: p, data: { ...scrubHookPrompt(original), turn_id: "t" } });
+  expect(Date.parse(sent.spooledAt)).toBeLessThanOrEqual(Date.parse(before.oldestAt!));
+  if (s !== "s") expect(sent.legacySessionJson).toBe(JSON.stringify(s));
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 1 });
+  expect(await f.kv.listKeys(KV.observations("s"))).toEqual(["obs_turn_" + captureKey("p", "s", f.target).slice(4)]);
+  expect(await f.run(flags)).toBe(1);
+  expect(f.request).toHaveBeenCalledTimes(1);
+  reconcileSent(base, "anotherBoot");
+  const ids: string[] = [];
+  await drainSpool(base, async rec => {
+    ids.push(rec.eventId);
+    if (rec.eventId === f.target) expect((await f.post(rec.body)).body).toMatchObject({ status: "duplicate", eventId: f.target });
+    return "retry-record";
+  });
+  expect(ids.sort()).toEqual([f.eventId, f.target].sort());
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(1);
+});
+
+it("requires a matching preview, a local target and the original queue entry before any send", async () => {
+  const f = fixture();
+  const flags = await f.preview();
+  expect(await f.run(flags)).toBe(1);
+  f.enqueue();
+  expect(await f.run(flags, "https://example.com")).toBe(1);
+  expect(await f.run(["--recover-pending"])).toBe(1);
+  expect(await f.run([...flags, "--dry-run"])).toBe(1);
+  appendFileSync(f.path, "\n");
+  expect(await f.run(flags)).toBe(1);
+  expect(f.output.at(-1)).toMatch(/preview/i);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it("does not send a prompt or claim a queue without a local credential", async () => {
+  const f = fixture();
+  f.enqueue();
+  const path = spoolSummary(base).path;
+  const bytes = readFileSync(path);
+  expect(await f.run(await f.preview(), base, "")).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(readFileSync(path)).toEqual(bytes);
+});
+
+it("preserves unrelated rows even if a single write would be short", async () => {
+  const f = fixture();
+  f.enqueue();
+  const other = { ...f.body, data: { ...f.data, prompt: "short-write-fixture" } };
+  appendFileSync(spoolSummary(base).path, JSON.stringify({
+    v: 1, spooledAt: new Date().toISOString(), eventId: f.eventId, body: other, reason: "offline", attempts: 0,
+  }) + "\n");
+  expect(await f.run(await f.preview())).toBe(0);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 1 });
+});
+
+it("does not reveal a partial v1 credential tail in the request, output or boot copy", async () => {
+  const f = fixture('inspect password="' + "x".repeat(32) + ' canary now" then continue');
+  expect(f.data.prompt).toContain("canary");
+  f.enqueue();
+  expect(await f.run(await f.preview())).toBe(0);
+  const copies = readdirSync(dir).filter(name => name.includes(".sent-")).map(name => readFileSync(join(dir, name), "utf8"));
+  expect(copies).toHaveLength(1);
+  expect(JSON.stringify([f.request.mock.calls, f.output, copies, await f.kv.list(KV.observations("s"))])).not.toMatch(/canary|x{32}/);
+});
+
+it.each(["v1", "v2", "original session", "canonical session"] as const)("respects the %s deletion while recovering", async kind => {
+  const f = fixture(original, " p ", " s ");
+  f.enqueue();
+  const flags = await f.preview();
+  if (kind === "v1" || kind === "v2") {
+    const key = kind === "v1" ? captureKey(" p ", " s ", f.eventId) : captureKey("p", "s", f.target);
+    await f.kv.set(captureEventScope(key), key, { key, state: "deleted", observationId: "obs_turn_" + key.slice(4) });
+  } else {
+    await f.sdk.trigger("mem::forget", { sessionId: kind === "canonical session" ? "s" : " s " });
+  }
+  expect(await f.run(flags)).toBe(1);
+  expect(f.request).toHaveBeenCalledTimes(1);
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(0);
+  expect(await f.kv.listKeys(KV.observations(" s "))).toHaveLength(0);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it.each(["missing route", "wrong ID", "wrong row", "accepted v1", "missing mark", "pending", "unavailable", "bad JSON"])("keeps the original hold on %s", async kind => {
+  const f = fixture();
+  f.enqueue();
+  f.request.mockImplementationOnce(async () => {
+    if (kind === "unavailable") throw new Error("private network detail");
+    if (kind === "bad JSON") return new Response("private network detail", { status: 401 });
+    return Response.json({
+      eventId: kind === "wrong ID" ? f.eventId : f.target, status: "accepted",
+      observationId: "obs_turn_" + captureKey("p", "s", kind === "wrong row" ? "elsewhere" : kind === "accepted v1" ? f.eventId : f.target).slice(4),
+      state: kind === "pending" ? "retrying" : "completed",
+      ...(kind === "missing mark" ? {} : { bootId: "testBootId", durableAfterMs: 60_000 }),
+    }, { status: kind === "missing route" ? 404 : 201 });
+  });
+  const flags = await f.preview();
+  expect(await f.run(flags)).toBe(1);
+  expect(f.request).toHaveBeenCalledTimes(1);
+  expect(f.output.join(" ")).not.toContain("private network detail");
+  expect(JSON.stringify(spoolSummary(base))).not.toContain("private network");
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+  expect(await f.run(flags)).toBe(0);
+});
+
+it.each([{}, { v: 3 }, { v: 3, at: 1798000000000 }])("does not authorize unknown spool formats %j", async header => {
+  const f = fixture();
+  f.enqueue();
+  const path = spoolSummary(base).path;
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  delete record.v;
+  writeFileSync(path, JSON.stringify({ ...record, ...header }) + "\n");
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it.each(["?x=1", "#", "?"])("never hides the protected route inside a URL suffix %s", async suffix => {
+  const f = fixture();
+  f.enqueue();
+  expect(await f.run(await f.preview(), base + "/agentmemory/observe" + suffix)).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it("only accepts a completed duplicate at an attested v1 observation", async () => {
+  const f = fixture();
+  const flags = await f.preview();
+  f.enqueue();
+  f.request.mockImplementationOnce(async () => Response.json({
+    eventId: f.target, status: "duplicate", state: "completed", bootId: "testBootId", durableAfterMs: 60_000,
+    observationId: "obs_turn_" + captureKey("p", "s", f.eventId).slice(4),
+  }));
+  expect(await f.run(flags)).toBe(0);
+  expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
+});
+
+it("does not treat a pre-masked excerpt containing a possible credential suffix as the original", async () => {
+  const f = fixture("inspect APP_[REDACTED_SECRET]!canary now");
+  f.enqueue();
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it("refuses two possible identities for the queued spelling even outside the time window", async () => {
+  const f = fixture();
+  f.enqueue();
+  appendFileSync(f.path, f.row(f.data.prompt, "2026-10-03T00:00:00Z"));
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it("only recovers the selected owner's exact mask and leaves unrelated rows alone", async () => {
+  const f = fixture();
+  for (const override of [{ agentId: "another" }, { project: "other" }, { sessionId: "other" },
+    { data: { ...f.data, turn_id: "wrong" } }, { data: { ...f.data, prompt: f.data.prompt + "!" } },
+    { eventId: f.target }, { data: { ...f.data, internal: true } }]) f.enqueue(override);
+  f.enqueue();
+  expect(await f.run(await f.preview())).toBe(0);
+  expect(f.request).toHaveBeenCalledTimes(1);
+  expect(spoolSummary(base)).toMatchObject({ records: 7, retained: 1 });
+});
+
+it.each(["dbpassword=", "password=\n"])("blocks credentials that only the prefix scrubber recognizes (%j)", async field => {
+  const f = fixture("inspect " + field + '"' + "x".repeat(32) + ' canary now" then continue');
+  expect(f.data.prompt).toContain("canary");
+  f.enqueue();
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(0);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it("recovers an intact standalone token from its original text", async () => {
+  const f = fixture("inspect sk-" + "x".repeat(32) + " next");
+  f.enqueue();
+  expect(await f.run(await f.preview())).toBe(0);
+  expect(String(f.request.mock.calls[0]![1]?.body)).not.toContain("sk-");
+});
+
+it.each(["is_internal", "is_subagent", "parentThreadId", "subagent"])("rejects an internal session (%s)", async flag => {
+  const f = fixture();
+  f.enqueue();
+  writeFileSync(f.path, JSON.stringify({ type: "session_meta", payload: { id: "s", [flag]: true } }) + "\n" + f.row(original));
+  expect(await f.run([])).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+});
+
+it.each(["cwd", "timestamp", "spooledAt"])("rejects malformed %s before transmission", async key => {
+  const f = fixture();
+  f.enqueue();
+  const path = spoolSummary(base).path;
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  if (key === "spooledAt") record[key] = new Date().toISOString().slice(0, 10);
+  else record.body[key] = { unrelated: "canary" };
+  writeFileSync(path, JSON.stringify(record) + "\n");
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it("preserves concurrent writes to a fresh queue while retrying only the matching hold", async () => {
+  const f = fixture();
+  f.enqueue();
+  f.enqueue({ data: { ...f.data, prompt: "elsewhere" } });
+  const path = spoolSummary(base).promptPath!;
+  const partial = '{"v":1,"eventId":"unfinished';
+  f.request.mockImplementationOnce(async (_url, init) => {
+    const result = await f.post(JSON.parse(String(init?.body)));
+    appendFileSync(path, partial);
+    return Response.json(result.body, { status: result.status_code });
+  });
+  expect(await f.run(await f.preview())).toBe(0);
+  expect(readFileSync(path, "utf8")).toBe(partial);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 1 });
+});

@@ -374,8 +374,9 @@ function redactPrivateBlocks(input) {
 	return out + input.slice(cursor);
 }
 const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
+const LEGACY_ASSIGNMENT = /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi;
 const SECRET_PATTERN_SOURCES = [
-	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
+	LEGACY_ASSIGNMENT,
 	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
 	/(?<![\p{L}\p{N}\p{M}_])sk-proj-[A-Za-z0-9\-_]{20,}/gu,
 	/(?<![\p{L}\p{N}\p{M}_])(?:sk|pk|rk|ak)-[A-Za-z0-9][A-Za-z0-9\-_]{19,}/gu,
@@ -434,7 +435,7 @@ function redactPass(input, importing, classify) {
 	if (importing) result = result.replace(/\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, (field, qualifier) => classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
 	for (const source of SECRET_PATTERN_SOURCES) {
 		const pattern = new RegExp(source.source, source.flags);
-		result = result.replace(pattern, standard);
+		result = result.replace(pattern, classify && source === LEGACY_ASSIGNMENT ? "[REDACTED_SECRET]" : standard);
 	}
 	return result;
 }
@@ -887,7 +888,7 @@ function encodeRecord(rec, keepAttempts = false, limit = rec.ackBytes ?? Infinit
 		at: elapsed + "." + count
 	});
 }
-function parseLines(text, onRecord) {
+function parseLines(text, onRecord, requireV1 = false) {
 	const records = [];
 	let corrupt = 0;
 	const lines = text.split("\n");
@@ -896,6 +897,11 @@ function parseLines(text, onRecord) {
 		try {
 			const rec = JSON.parse(line);
 			if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") {
+				const earlyAck = rec.reason === void 0 && (rec.sent !== void 0 || rec.held !== void 0);
+				if (requireV1 && rec.v !== 1 && (rec.v !== void 0 || rec.at === void 0 && !earlyAck)) {
+					corrupt++;
+					continue;
+				}
 				if (rec.at !== void 0) {
 					const ack = Date.parse(rec.spooledAt);
 					const packed = typeof rec.at === "string" && /^(-?[0-9a-z]+)\.([0-9a-z]+)$/.exec(rec.at);
@@ -910,7 +916,7 @@ function parseLines(text, onRecord) {
 					rec.spooledAt = new Date(at).toISOString();
 					rec.attempts ??= 0;
 					delete rec.at;
-				} else if (rec.reason === void 0 && (rec.sent !== void 0 || rec.held !== void 0)) {
+				} else if (earlyAck) {
 					const ack = rec.held ?? rec.sent;
 					if (typeof ack !== "number" || !Number.isSafeInteger(ack)) throw new Error("Invalid acknowledgment time");
 					rec.ackAtMs = ack;
@@ -1237,7 +1243,7 @@ function requeueUnlocked(paths, leftover) {
 	const target = join(paths.dir, `${paths.name}.draining-${process.pid}-${Date.now()}-requeue.jsonl`);
 	const fd = openSync(target, "wx", 384);
 	try {
-		writeSync(fd, serialize(leftover));
+		writeFileSync(fd, serialize(leftover));
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);
@@ -1349,13 +1355,18 @@ async function drainSpool(url, send, options = {}) {
 				rec,
 				bytes,
 				valid
-			}));
+			}), !!options.recoverPrompt);
 			result.corrupt += parsed.corrupt;
 			read.set(file, valid);
 		} catch {
 			result.unreadable++;
 		}
 		result.claimed = records.length;
+		if (options.recoverPrompt && (result.corrupt || result.unreadable)) return {
+			...result,
+			remaining: records.length,
+			error: "Cannot read the complete capture queue."
+		};
 		const changedClaim = () => ({
 			...result,
 			remaining: records.length,
@@ -1369,12 +1380,18 @@ async function drainSpool(url, send, options = {}) {
 		let stopped = false;
 		let processed = 0;
 		for (const { rec, bytes, valid } of records) {
-			if (isExpired(rec, policy, now)) {
+			const delivery = options.recoverPrompt ? options.recoverPrompt(withQueueAgent(rec, paths.dir)) : rec;
+			const expired = isExpired(rec, policy, now);
+			if (!delivery || options.recoverPrompt && expired) {
+				leftover.push(rec);
+				continue;
+			}
+			if (expired) {
 				result.expired++;
 				continue;
 			}
 			const id = spoolDeliveryKey(rec.eventId, rec.body);
-			if (seen.has(id)) {
+			if (!options.recoverPrompt && seen.has(id)) {
 				result.duplicates++;
 				continue;
 			}
@@ -1399,16 +1416,16 @@ async function drainSpool(url, send, options = {}) {
 				else if (migrating) limit = Math.min(limit, replacement.bytes);
 				else limit = Math.max(limit, replacement.bytes);
 				const hold = rec.reason === "held" || sameFile && bytes > policy.maxRecordBytes;
-				const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay", rec.spooledAt);
+				const copy = policy.enabled && recoveryCopy(delivery.eventId, delivery.body, now, limit, hold ? "held" : "replay", delivery.spooledAt);
 				if (policy.enabled && !copy) outcome = "deferred";
 				else {
 					processed++;
-					const queued = withQueueAgent(rec, paths.dir);
+					const queued = withQueueAgent(delivery, paths.dir);
 					const sent = await send({
 						...queued,
 						body: {
 							...queued.body,
-							spooledAt: rec.spooledAt ?? null
+							spooledAt: delivery.spooledAt ?? null
 						}
 					});
 					outcome = typeof sent === "string" ? sent : sent.outcome;
@@ -1420,7 +1437,7 @@ async function drainSpool(url, send, options = {}) {
 						const acknowledged = Date.now();
 						copy.ackAtMs = acknowledged;
 						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, acknowledged, replacement) !== "retained") {
-							retry = {
+							if (!options.recoverPrompt) retry = {
 								...copy,
 								ackBytes: bytes
 							};
@@ -1455,7 +1472,7 @@ async function drainSpool(url, send, options = {}) {
 		result.remaining = leftover.length;
 		if (!withLock(paths.lock, (locked) => {
 			if (!ownsDrain() || [...read.values()].some((valid) => !valid())) return false;
-			const requeue = locked ? requeueLocked : requeueUnlocked;
+			const requeue = locked && !options.recoverPrompt ? requeueLocked : requeueUnlocked;
 			const prompts = [], ordinary = [];
 			for (const rec of leftover) (legacyTurnSlot(rec.eventId, rec.body) ? prompts : ordinary).push(rec);
 			requeue(paths, ordinary);

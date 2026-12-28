@@ -4,7 +4,9 @@ import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
 import { legacyTurnAddress, uncertainLegacyMask } from "../capture/legacy-turn.js";
 import { scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
-import { captureKey, codexEvent, legacyTurnPromptId, legacyTurnSlot } from "../capture/event-id.js";
+import { captureKey, codexEvent, internalCodexHost, legacyTurnPromptId, legacyTurnSlot, spoolDeliveryKey } from "../capture/event-id.js";
+import { isSpoolTimestamp } from "../functions/capture.js";
+import type { SpoolRecord } from "../capture/spool.js";
 import { safeSessionId, toWellFormedUtf16 } from "../utils/utf16.js";
 import type { HookPayload } from "../types.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
@@ -378,10 +380,7 @@ function instant(input: unknown) {
 
 // Validate the entire stable snapshot before attempting the first write. Prefix hashes
 // bind the selection, intervening non-message rows and the last confirmed event.
-export async function reconcileTurns(o: TurnSelection, service?: RecoveryService) {
-  const dryRun = o.dryRun !== false;
-  if (!dryRun && typeof service?.withExclusionGuard !== "function") throw new Error("Missing deletion/exclusion guard");
-  if (!dryRun && !codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
+async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, message: string) => void) {
   if (!o.path?.trim() || !o.session?.trim() || !o.project?.trim() || !o.from || !o.to) invalid();
   const start = instant(o.from);
   const end = instant(o.to);
@@ -410,14 +409,15 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     const p = row.payload;
     if (!object(p) || typeof row.type !== "string") invalid();
     if (row.type === "session_meta") {
-      if (sessionSeen || p.id !== o.session || hidden(row) || hidden(p) || p.source === "subagent" ||
-          (object(p.source) && "subagent" in p.source) || p.parent_thread_id || p.entrypoint === "sdk-ts" || p.internal || p.source === "sdk-ts") invalid();
+      if (sessionSeen || p.id !== o.session || hidden(row) || hidden(p) || internalCodexHost(row) ||
+          internalCodexHost(p) || p.source === "sdk-ts" || row.source === "sdk-ts") invalid();
       sessionSeen = true;
       continue;
     }
     if (!sessionSeen || (p.session_id !== undefined && p.session_id !== o.session)) invalid();
     if (row.type === "turn_context" || (row.type === "event_msg" && p.type === "task_started")) {
-      current = !hidden(row) && !hidden(p) && typeof p.turn_id === "string" ? p.turn_id : undefined;
+      current = !hidden(row) && !hidden(p) && !internalCodexHost(row) && !internalCodexHost(p) &&
+        typeof p.turn_id === "string" ? p.turn_id : undefined;
       continue;
     }
     if (row.type !== "event_msg") continue;
@@ -431,7 +431,10 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     }
     const final = p.type === "task_complete";
     if (final) current = undefined;
-    if (!turn || hidden(row) || hidden(p) || row.internal || p.internal) continue;
+    // A masked spelling can collide with a literal or a different secret
+    // elsewhere in the same turn, even outside the selected time window.
+    if (turn && p.type === "user_message" && typeof p.message === "string") notePrompt?.(turn, p.message);
+    if (!turn || hidden(row) || hidden(p) || internalCodexHost(row) || internalCodexHost(p)) continue;
     const user = p.type === "user_message";
     if (!user && !final && !(p.type === "agent_message" && p.phase === "final_answer")) continue;
     const content = final ? p.last_agent_message : p.message;
@@ -463,6 +466,84 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   }
   if (!sessionSeen) invalid();
   const selected = [...events].filter(([, event]) => !cancelled.has(event.turn));
+  return { entries, selected, original, readStartedAt, fingerprint: hash.digest("hex") };
+}
+
+// Recover only a real v1 pending delivery. No transcript authority or file
+// path crosses the wire. The daemon owns both addresses and checks its
+// exclusion fences again under the observation locks on the normal v2 path.
+export async function pendingPromptSelector(o: TurnSelection, expected: string, agentId?: string) {
+  if (!codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
+  const spellings = new Map<string, string | null>();
+  const slot = (turn: string, message: string) => {
+    // The old hook scrubbed once and appendSpool scrubbed the body again.
+    const prompt = stripPrivateData(stripPrivateData(message));
+    if (!uncertainLegacyMask(prompt)) return;
+    const eventId = legacyTurnPromptId(o.project, o.session, turn);
+    return spoolDeliveryKey(eventId, {
+      project: o.project, sessionId: o.session, hookType: "prompt_submit", data: { turn_id: turn, prompt },
+    });
+  };
+  const { entries, selected, fingerprint, readStartedAt, original } = await readTurnSelection(o, (turn, message) => {
+    const key = slot(turn, message);
+    if (!key) return;
+    const previous = spellings.get(key);
+    spellings.set(key, previous === undefined || previous === message ? message : null);
+  });
+  if (fingerprint !== expected) throw new Error("Transcript or selection changed. Run the preview again.");
+  const matches = new Map<string, { eventId: string; sessionId: string; data: Row; at: number }>();
+  const observations = new Map<string, string[]>();
+  for (const [eventId, { payload, index, turn, legacyEventId }] of selected) {
+    if (!legacyEventId) continue;
+    const message = (entries[index]!.payload as Row).message as string;
+    const key = slot(turn, message);
+    if (!key) continue;
+    if (spellings.get(key) !== message) throw new Error("Ambiguous masked prompt in the transcript.");
+    // A copied v1 preview can still contain the end of a credential.
+    const data = { turn_id: turn, ...scrubHookPrompt(message) };
+    if (message.includes("[REDACTED_SECRET]") || !data.maskKinds || data.maskKinds.includes("?") || data.maskKinds.length >= 4095) {
+      throw new Error("Recovery requires the original unmasked transcript.");
+    }
+    if (codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId !== eventId) invalid();
+    matches.set(key, { eventId, sessionId: payload.sessionId, data, at: Math.min(readStartedAt, instant(payload.timestamp)) });
+    // A duplicate can have been committed at either v1 address.
+    const rawSlot = legacyTurnPromptId(original.project, original.sessionId, turn);
+    observations.set(eventId, [
+      captureKey(payload.project, payload.sessionId, eventId),
+      captureKey(payload.project, payload.sessionId, legacyEventId),
+      captureKey(original.project, original.sessionId, rawSlot),
+    ].map(key => "obs_turn_" + key.slice(4)));
+  }
+  function select(record: SpoolRecord): SpoolRecord | undefined {
+    const { body, eventId, spooledAt } = record;
+    if (body.project !== o.project || body.sessionId !== o.session || body.agentId !== agentId ||
+        body.hookType !== "prompt_submit" || body.legacySessionJson !== undefined ||
+        (body.eventId !== undefined && body.eventId !== eventId) || legacyTurnSlot(eventId, body) !== eventId ||
+        !object(body.data) || typeof body.data.prompt !== "string" ||
+        !codexEvent(o.project, o.session, "prompt_submit", body.data) ||
+        typeof body.cwd !== "string" || !body.cwd.trim() || !isSpoolTimestamp(body.timestamp) || !isSpoolTimestamp(spooledAt)) return;
+    const match = matches.get(spoolDeliveryKey(eventId, body));
+    if (!match) return;
+    const { sessionId, data, at } = match;
+    return { ...record, eventId: match.eventId, spooledAt: new Date(Math.min(at, Date.parse(spooledAt))).toISOString(),
+      body: {
+        hookType: "prompt_submit", sessionId, project: o.project, eventId: match.eventId,
+        ...(o.session !== o.session.trim() ? { legacySessionJson: JSON.stringify(o.session) } : {}),
+        cwd: body.cwd, timestamp: body.timestamp, data, ...(agentId ? { agentId } : {}),
+      } };
+  }
+  function confirms(eventId: string, id: string, duplicate: boolean) {
+    const ids = observations.get(eventId);
+    return duplicate ? ids?.includes(id) : ids?.[0] === id;
+  }
+  return { select, confirms };
+}
+
+export async function reconcileTurns(o: TurnSelection, service?: RecoveryService) {
+  const dryRun = o.dryRun !== false;
+  if (!dryRun && typeof service?.withExclusionGuard !== "function") throw new Error("Missing deletion/exclusion guard");
+  if (!dryRun && !codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
+  const { entries, selected, original, readStartedAt, fingerprint } = await readTurnSelection(o);
   const offset = o.cursor?.index ?? 0;
   const anchor = selected[offset - 1];
   const oldStop = o.cursor && anchor?.[1].payload.hookType === "stop"
@@ -556,5 +637,5 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       await service.save({ index: offset + confirmed + excluded, eventId, prefix });
     }
   }
-  return { dryRun, fingerprint: hash.digest("hex"), candidates: selected.length - offset, confirmed, excluded };
+  return { dryRun, fingerprint, candidates: selected.length - offset, confirmed, excluded };
 }

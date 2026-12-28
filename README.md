@@ -1597,7 +1597,16 @@ See the [generated REST reference](plugin/skills/agentmemory-rest-api/REFERENCE.
 
 Forward `POST /agentmemory/codex/observe` through your proxy for the first user prompt and every follow-up. The same normalized, redacted text in the same project, session and turn reuses its `eventId` even if the host ID or timestamp changes. Final answers normally go to `POST /agentmemory/observe`, with one ID per turn. If the project name or session ID has surrounding whitespace, the hook sends the final answer to `POST /agentmemory/codex/observe` so the daemon can check both addresses before acknowledging the trimmed ID.
 
-Older workers used one prompt ID per turn. A deletion at that ID still covers the whole prompt slot. If a clipped preview or a masked prompt from an older hook cannot establish identity, the server returns `ambiguous_prompt`. Guarded recovery checks the transcript and the stored observation before recording a receipt. To preview the selected interval, run `agentmemory import codex <file> --reconcile-turns --project <name> --session <id> --from <start> --to <end>` with ISO timestamps. The end is exclusive. This preview skips prompts reduced to redaction markers and flags conflicting normalized originals that map to the same event.
+Older workers used one prompt ID per turn. A deletion at that ID still covers the whole prompt slot. If a clipped preview or a masked prompt from an older hook cannot establish identity, the server returns `ambiguous_prompt`.
+
+**Recover a queued masked prompt.** On the machine with the pending copy, enable `AGENTMEMORY_CODEX_TURNS=true` for the CLI. Use the original unmasked Codex transcript, project, session, agent and spool directory. Select the original local daemon with `AGENTMEMORY_URL` and make sure its local credential is configured. Run the offline preview with ISO timestamps (end exclusive), then repeat it with the returned `fingerprint` before the copy expires.
+
+```sh
+agentmemory import codex <file> --reconcile-turns --project <name> --session <id> --from <start> --to <end>
+agentmemory import codex <file> --reconcile-turns --project <name> --session <id> --from <start> --to <end> --recover-pending --expect-preview <fingerprint>
+```
+
+The preview skips prompts reduced to redaction markers and rejects conflicting originals with the same event ID. Recovery requires an unchanged transcript and a unique match for the old masked spelling within the turn. It sends only matching pending prompts through the current hook route, with fresh redaction and the original deletion cutoff. It cannot import missing history or override a deletion. Only a completed acknowledgement with the matching ID and a retained recovery copy counts as `confirmed`. If the command exits unsuccessfully, check the queue with `agentmemory capture --json`. Unverified copies stay pending, including those blocked by an inconclusive stored preview.
 
 **Mixed versions.** Hooks queue events for the dedicated route if the route is missing or the response carries the wrong `eventId`. On first write, ordinary events and unversioned prompts use `<data dir>/capture-spool/<host>-<port>.jsonl`. Content-addressed prompts and any Codex turn with surrounding whitespace in the project name or session ID use `<data dir>/capture-spool/<host>-<port>.prompts.jsonl`. When an updated drainer requeues a pending Codex turn prompt, even a legacy one without padding moves to the second file. The two files share size and age limits. Older drainers cannot see the second file. Pending prompts can expire.
 

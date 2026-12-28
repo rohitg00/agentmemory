@@ -36,8 +36,9 @@ function redactPrivateBlocks(input: string): string {
 const JSON_CREDENTIAL_RE =
   /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
 
+const LEGACY_ASSIGNMENT = /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi;
 const SECRET_PATTERN_SOURCES = [
-  /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
+  LEGACY_ASSIGNMENT,
   /Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
   /(?<![\p{L}\p{N}\p{M}_])sk-proj-[A-Za-z0-9\-_]{20,}/gu,
   /(?<![\p{L}\p{N}\p{M}_])(?:sk|pk|rk|ak)-[A-Za-z0-9][A-Za-z0-9\-_]{19,}/gu,
@@ -80,7 +81,7 @@ export function scrubImportText(text: string): string {
 
 // A clipped legacy source can end inside a credential name. Give the
 // receiver a kind per mask: qualified (q), bare (b), already scrubbed
-// (s), or a literal placeholder (?). An optional delimiter indicates
+// (s), or a literal or unverified placeholder (?). An optional delimiter indicates
 // where a partially masked legacy value ends. No field names or values.
 export function scrubHookPrompt(text: string): { prompt: string; maskKinds?: string } {
   // Hints may guide legacy comparisons, but must never affect the text
@@ -146,7 +147,9 @@ function redactPass(input: string, importing: boolean, classify: boolean): strin
   }
   for (const source of SECRET_PATTERN_SOURCES) {
     const pattern = new RegExp(source.source, source.flags);
-    result = result.replace(pattern, standard);
+    // A match here escaped the complete assignment matcher above. V1
+    // can cover only a prefix, so never attest it as a complete token.
+    result = result.replace(pattern, classify && source === LEGACY_ASSIGNMENT ? "[REDACTED_SECRET]" : standard);
   }
   return result;
 }
