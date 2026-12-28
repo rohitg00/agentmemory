@@ -1,8 +1,8 @@
 import { createGraphIndexReader, graphEdgeLookupKey, normalizeGraphIndexText } from "../state/graph-retrieval-index.js";
 import { allSources, earlierEnd, expandSources } from "../state/graph-provenance.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { matchingNode, nameIndexKey, persistGraphRecords, preferNameOwner, readNameOwner } from "../state/graph-ingestion.js";
 import { readIndexedEntity } from "./graph-index-temporal.js";
-import { projectGraph, projectScoped, writeGraph } from "../state/graph-project.js";
+import { projectGraph, projectKey, projectScoped, writeGraph } from "../state/graph-project.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphNode,
@@ -63,12 +63,12 @@ function parseTemporalGraphXml(
   const now = new Date().toISOString();
 
   const entityRegex =
-    /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/entity>/g;
+    /<entity\s+type="([^"]+)"\s+name="([^"]+)"[^<>]*?(?:\/>|>((?:[^<]|<(?!\/?entity\b))*)<\/entity\s*>)/g;
   let match;
   while ((match = entityRegex.exec(xml)) !== null) {
     const type = match[1] as GraphNode["type"];
     const name = match[2];
-    const propsBlock = match[3];
+    const propsBlock = match[3] ?? "";
     const properties: Record<string, string> = {};
     const aliases: string[] = [];
 
@@ -117,7 +117,7 @@ function parseTemporalGraphXml(
         (n.aliases && n.aliases.includes(targetName)),
     );
 
-    if (sourceNode && targetNode) {
+    if (sourceNode && targetNode && sourceNode.id !== targetNode.id) {
       const reasoning =
         metaBlock.match(/<reasoning>([^<]*)<\/reasoning>/)?.[1] || undefined;
       const sentiment =
@@ -197,7 +197,7 @@ export function registerTemporalGraphFunctions(
         const obsIds = data.observations.map((o) => o.id);
         const { nodes, edges } = parseTemporalGraphXml(response, obsIds);
 
-        await withKeyedLock("graph:persist", async () => {
+        const persistedEdgeCount = await withKeyedLock("graph:persist", async () => {
           if (projectScoped() && nodes.length) {
             for (const row of [...nodes, ...edges]) row.project = data.project;
             await writeGraph(kv, nodes, edges);
@@ -207,11 +207,15 @@ export function registerTemporalGraphFunctions(
             const reader = await createGraphIndexReader(kv);
             if (!reader) throw new Error("Graph index unavailable; run agentmemory graph-index migrate --allow-legacy-scan");
             const names = await reader.posting("name", normalizeGraphIndexText(node.name), { limit: 64 });
-            let existing: GraphNode | null = null;
+            const prefix = projectScoped() ? projectKey(node.project) : "";
+            const key = prefix + nameIndexKey(node.type, node.name);
+            let { row: existing } = await readNameOwner(kv, node);
             for (const id of names.ids) {
+              if (id === existing?.id) continue;
               const candidate = await reader.getNode(id);
-              if (candidate && !candidate.stale && candidate.name === node.name && candidate.type === node.type && (!existing || candidate.id < existing.id)) {
-                existing = await kv.get<GraphNode>(KV.graphNodes, id);
+              if (candidate && !candidate.stale && prefix + nameIndexKey(candidate.type, candidate.name) === key &&
+                  preferNameOwner(node.name, candidate, existing)) {
+                existing = await matchingNode(kv, id, key, undefined, prefix) ?? existing;
               }
             }
             if (names.cursor || reader.exhausted || !await reader.finish()) throw new Error("Temporal node reconciliation exceeded the graph read budget or changed revision");
@@ -229,6 +233,9 @@ export function registerTemporalGraphFunctions(
                 updatedAt: new Date().toISOString(),
                 aliases: [
                   ...new Set([
+                    // The indexed projection keeps only the first aliases. Give
+                    // a newly merged spelling a posting even on a full row.
+                    ...(normalizeGraphIndexText(existing.name) !== normalizeGraphIndexText(node.name) ? [node.name] : []),
                     ...(prior.aliases || []),
                     ...(node.aliases || []),
                   ]),
@@ -244,6 +251,7 @@ export function registerTemporalGraphFunctions(
             }
           }
 
+          let persistedEdges = 0;
           for (const edge of edges) {
             if (idRemap.has(edge.sourceNodeId)) {
               edge.sourceNodeId = idRemap.get(edge.sourceNodeId)!;
@@ -251,6 +259,7 @@ export function registerTemporalGraphFunctions(
             if (idRemap.has(edge.targetNodeId)) {
               edge.targetNodeId = idRemap.get(edge.targetNodeId)!;
             }
+            if (edge.sourceNodeId === edge.targetNodeId) continue;
             const reader = await createGraphIndexReader(kv);
             if (!reader) throw new Error("Graph index unavailable during temporal reconciliation");
             let cursor: string | undefined;
@@ -290,17 +299,19 @@ export function registerTemporalGraphFunctions(
             } else {
               await persistGraphRecords(kv, [], [edge]);
             }
+            persistedEdges += 1;
           }
+          return persistedEdges;
         });
 
         logger.info("Temporal graph extraction complete", {
           nodes: nodes.length,
-          edges: edges.length,
+          edges: persistedEdgeCount,
         });
         return {
           success: true,
           nodesAdded: nodes.length,
-          edgesAdded: edges.length,
+          edgesAdded: persistedEdgeCount,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);

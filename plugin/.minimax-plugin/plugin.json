@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "name": "agentmemory",
+  "displayName": "AgentMemory",
+  "version": "0.9.40",
+  "description": "Save project decisions and recall them in another session through your local AgentMemory server.",
+  "author": "Rohit Ghumare",
+  "icon": "assets/icon-400.png",
+  "category": "Code",
+  "exampleQueries": [],
+  "apps": [],
+  "mcpServers": [
+    "agentmemory.mcp.json"
+  ],
+  "skills": [
+    "skills/agentmemory-agents/SKILL.md",
+    "skills/agentmemory-architecture/SKILL.md",
+    "skills/agentmemory-config/SKILL.md",
+    "skills/agentmemory-hooks/SKILL.md",
+    "skills/agentmemory-mcp-tools/SKILL.md",
+    "skills/agentmemory-rest-api/SKILL.md",
+    "skills/agentmemory-workspaces/SKILL.md",
+    "skills/commit-context/SKILL.md",
+    "skills/commit-history/SKILL.md",
+    "skills/forget/SKILL.md",
+    "skills/handoff/SKILL.md",
+    "skills/lesson/SKILL.md",
+    "skills/memory-discipline/SKILL.md",
+    "skills/recall/SKILL.md",
+    "skills/recap/SKILL.md",
+    "skills/remember/SKILL.md",
+    "skills/session-history/SKILL.md",
+    "skills/write-agentmemory-skill/SKILL.md"
+  ]
+}

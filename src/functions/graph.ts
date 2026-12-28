@@ -1,6 +1,7 @@
-import { getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+import { createGraphIndexReader, getGraphIndexReadStatus, getGraphIndexStatus } from "../state/graph-retrieval-index.js";
 import { projectGraph, projectKey, projectScoped, writeGraph } from "../state/graph-project.js";
 import { allSources, expandSources, protectedSources, storeSources, planSources } from "../state/graph-provenance.js";
+import { graphNameRepairs, matchingNode, nameIndexKey, readNameOwner, recordNameMembers } from "../state/graph-ingestion.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -188,8 +189,21 @@ function buildSnapshotFromArrays(
 
 const REBUILD_SAFE_NODE_CEILING = 25000;
 
-function nameIndexKey(type: string, name: string, project?: string): string {
-  return projectKey(project) + `${type}|${name}`;
+async function legacyNameOwner(kv: StateKV, node: GraphNode, key: string, resetAt?: string): Promise<GraphNode | null> {
+  if (node.type !== "concept" && node.type !== "library") return null;
+  // Older name keys used the exact spelling. The retrieval index already
+  // groups case variants, so use one bounded posting instead of listing nodes.
+  const reader = await createGraphIndexReader(kv);
+  if (!reader) return null;
+  const page = await reader.posting("name", node.name, { limit: 64 });
+  if (page.cursor || reader.exhausted || !page.ids.length) return null;
+  const candidates = await Promise.all(page.ids.map(id => reader.getNode(id)));
+  if (reader.exhausted || !await reader.finish()) return null;
+  const prefix = projectScoped() ? projectKey(node.project) : "";
+  const matches = candidates.filter((n): n is GraphNode => !!n && !n.stale && prefix + nameIndexKey(n.type, n.name) === key);
+  const literal = matches.filter(n => n.name === node.name).map(n => n.id).sort()[0];
+  const selected = literal ?? (matches.length === 1 ? matches[0].id : undefined);
+  return selected ? matchingNode(kv, selected, key, resetAt, prefix) : null;
 }
 
 function edgeIndexKey(
@@ -489,7 +503,7 @@ function parseGraphXml(
     candidates.set(entry.name, byId);
   }
 
-  const relationshipEnd = /\s*<\/relationship\s*>/y;
+  const relationshipEnd = /(?:[^<]|<(?!\/?relationship\b))*<\/relationship\s*>/y;
   for (const match of xml.matchAll(/<relationship\b([^<>]*?)(\/?>|(?=<|$))/g)) {
     if (match[2] !== "/>") {
       relationshipEnd.lastIndex = match.index + match[0].length;
@@ -562,16 +576,61 @@ function parseGraphXml(
 const HEURISTIC_EDGE_WEIGHT = 0.4;
 const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
-export function extractGraphHeuristics(
+type ConceptSpellings = Map<string, { name: string; sources: Set<string> } | null>;
+
+function visitConceptSpellings(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[]; conceptAliases: GraphNode[] } {
+  visit: (key: string, name: string, owner: string, id: string) => void,
+) {
+  const repeated = repeatedIds(observations);
+  for (const obs of observations) {
+    if (!obs.id || repeated.has(obs.id)) continue;
+    const primary = new Map<string, string>();
+    for (const value of obs.concepts ?? []) {
+      const name = value.trim();
+      if (!name) continue;
+      const key = nameIndexKey("concept", name);
+      const owner = primary.get(key) ?? name;
+      primary.set(key, owner);
+      visit(key, name, owner, obs.id);
+    }
+  }
+}
+
+// Covered rows still identify conflicting owners on resume. Keep source IDs local to each prompt.
+function ambiguousConceptKeys(observations: CompressedObservation[]) {
+  const owners = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  visitConceptSpellings(observations, (key, name, owner) => {
+    const previous = owners.get(name);
+    if (previous === undefined) owners.set(name, owner);
+    else if (previous !== owner) ambiguous.add(key);
+  });
+  return ambiguous;
+}
+
+type HeuristicRow = { id: string; fileNodes: (GraphNode | null)[]; conceptNodes: (GraphNode | null)[] };
+
+function collectHeuristicNodes(
+  observations: CompressedObservation[],
+  ambiguous = new Set<string>(),
+  deferConceptFolding = false,
+) {
   const conceptAliases: GraphNode[] = [];
   const repeated = repeatedIds(observations);
+  const spellings: ConceptSpellings = new Map();
+  visitConceptSpellings(observations, (key, name, owner, id) => {
+    const previous = spellings.get(name);
+    if (previous === undefined) spellings.set(name, { name: owner, sources: new Set([id]) });
+    else if (previous?.name === owner) previous.sources.add(id);
+    else {
+      ambiguous.add(key);
+      spellings.set(name, null);
+    }
+  });
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
-  const edges: GraphEdge[] = [];
-  const edgeByPair = new Map<string, GraphEdge>();
 
   const nodeFor = (
     type: GraphNode["type"],
@@ -580,7 +639,9 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const key = nameIndexKey(type, trimmed);
+    const folded = nameIndexKey(type, trimmed);
+    // Persistence can distinguish literal owners that a normalized key alone would conflate.
+    const key = (deferConceptFolding && type === "concept") || ambiguous.has(folded) ? type + "|" + trimmed : folded;
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -599,52 +660,77 @@ export function extractGraphHeuristics(
     return node;
   };
 
+  const rows: HeuristicRow[] = [];
   for (const obs of observations) {
     if (!obs.id || repeated.has(obs.id)) continue;
-    let budget = MAX_HEURISTIC_EDGES_PER_OBS;
-    const link = (a: GraphNode | null, b: GraphNode | null): void => {
-      if (!a || !b || a.id === b.id) return;
-      const pair = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-      const existing = edgeByPair.get(pair);
-      if (existing) {
-        if (!existing.sourceObservationIds.includes(obs.id)) {
-          existing.sourceObservationIds.push(obs.id);
-        }
-        return;
+    const fileNodes = (obs.files ?? []).map(f => nodeFor("file", f, obs.id));
+    const primary = new Map<string, GraphNode | null>();
+    const conceptNodes = (obs.concepts ?? []).map((concept) => {
+      const name = concept.trim();
+      const key = nameIndexKey("concept", name);
+      if (!primary.has(key)) primary.set(key, nodeFor("concept", name, obs.id));
+      const node = primary.get(key)!;
+      // The alias is evidence for this row only, never another persisted node.
+      if (node && node.name !== name) {
+        conceptAliases.push({ ...node, name, sourceObservationIds: [obs.id] });
       }
+      return node;
+    });
+    rows.push({ id: obs.id, fileNodes, conceptNodes });
+  }
+  return { nodes, rows, ambiguous, spellings, conceptAliases };
+}
+
+function heuristicEdges(rows: HeuristicRow[], idRemap?: ReadonlyMap<string, string>) {
+  const now = new Date().toISOString();
+  const edgeByPair = new Map<string, GraphEdge>();
+  // Keep a batch-local ID for each owner so heuristic and model edges follow the same remapping path.
+  const representatives = new Map<string, string>();
+  const representative = (node: GraphNode | null) => {
+    if (!node || !idRemap?.size) return node?.id;
+    const owner = idRemap.get(node.id) ?? node.id;
+    if (!representatives.has(owner)) representatives.set(owner, node.id);
+    return representatives.get(owner);
+  };
+  for (const obs of rows) {
+    const fileNodes = obs.fileNodes.map(representative);
+    const conceptNodes = obs.conceptNodes.map(representative);
+    let budget = MAX_HEURISTIC_EDGES_PER_OBS;
+    const cite = (edge: GraphEdge) => {
+      if (!edge.sourceObservationIds.includes(obs.id)) edge.sourceObservationIds.push(obs.id);
+    };
+    const link = (a: string | undefined, b: string | undefined): void => {
+      if (!a || !b || a === b) return;
+      const pair = a < b ? `${a}|${b}` : `${b}|${a}`;
+      const existing = edgeByPair.get(pair);
+      if (existing) return cite(existing);
       if (budget <= 0) return;
       budget -= 1;
       const edge: GraphEdge = {
         id: generateId("ge"),
         type: "related_to",
-        sourceNodeId: a.id,
-        targetNodeId: b.id,
+        sourceNodeId: a,
+        targetNodeId: b,
         weight: HEURISTIC_EDGE_WEIGHT,
         sourceObservationIds: [obs.id],
         createdAt: now,
       };
       edgeByPair.set(pair, edge);
-      edges.push(edge);
     };
 
-    const fileNodes = (obs.files ?? []).map((f) =>
-      nodeFor("file", f, obs.id),
-    );
-    // Fold aliases only inside one observation. Never transfer evidence between spellings.
-    const aliases = new Map<string, GraphNode | null>();
-    const conceptNodes = (obs.concepts ?? []).map((concept) => {
-      const key = concept.trim().toLowerCase();
-      if (!aliases.has(key)) aliases.set(key, nodeFor("concept", concept, obs.id));
-      const node = aliases.get(key)!;
-      // The alias is evidence for this row only, never another persisted node.
-      if (node && node.name !== concept.trim()) {
-        conceptAliases.push({ ...node, name: concept.trim(), sourceObservationIds: [obs.id] });
+    const concepts = new Set(conceptNodes);
+    const files = new Set(fileNodes);
+    pairs: for (const concept of concepts) {
+      for (const file of files) {
+        link(concept, file);
+        if (!budget) break pairs;
       }
-      return node;
-    });
-
-    for (const concept of conceptNodes) {
-      for (const file of fileNodes) link(concept, file);
+    }
+    // Once full, only earlier links can gain citations. Check those instead of the remaining product.
+    if (!budget) {
+      for (const edge of edgeByPair.values()) {
+        if (concepts.has(edge.sourceNodeId) && files.has(edge.targetNodeId)) cite(edge);
+      }
     }
     for (let i = 0; i + 1 < conceptNodes.length; i++) {
       link(conceptNodes[i], conceptNodes[i + 1]);
@@ -654,7 +740,16 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges, conceptAliases };
+  return [...edgeByPair.values()];
+}
+
+export function extractGraphHeuristics(
+  observations: CompressedObservation[],
+  ambiguous = new Set<string>(),
+  deferConceptFolding = false,
+) {
+  const { rows, ...result } = collectHeuristicNodes(observations, ambiguous, deferConceptFolding);
+  return { ...result, edges: heuristicEdges(rows) };
 }
 
 // Older model replies stored XML entities verbatim. Do not reinterpret literal
@@ -681,12 +776,14 @@ async function confirmsModelSpelling(kv: StateKV, prior: GraphNode, name: string
 
 async function reconcileModelSpellings(kv: StateKV, nodes: GraphNode[], resetAt?: string) {
   const functions = new Set(nodes.filter(n => n.type === "function").map(n => n.name));
+  if (!functions.size) return 0;
+  const prefix = projectScoped() ? projectKey(nodes[0]?.project) : "";
   const renamed: GraphNode[] = [];
   for (const name of functions) {
     const encoded = escapeXml(name);
     if (encoded === name || functions.has(encoded)) continue;
-    if (await kv.get(KV.graphNameIndex, nameIndexKey("function", name))) continue;
-    const id = await kv.get<string>(KV.graphNameIndex, nameIndexKey("function", encoded));
+    if (await kv.get(KV.graphNameIndex, prefix + nameIndexKey("function", name))) continue;
+    const id = await kv.get<string>(KV.graphNameIndex, prefix + nameIndexKey("function", encoded));
     if (!id) continue;
     const prior = await kv.get<GraphNode>(KV.graphNodes, id);
     if (!prior || prior.id !== id || prior.type !== "function" || prior.name !== encoded || prior.stale ||
@@ -701,8 +798,8 @@ export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
-  options: { fromModel?: boolean } = {},
-): Promise<{ newNodeCount: number; newEdgeCount: number }> {
+  options: { fromModel?: boolean; exactConceptKeys?: ReadonlySet<string>; heuristicRows?: HeuristicRow[] } = {},
+): Promise<{ newNodeCount: number; newEdgeCount: number; heuristicCount?: number }> {
   kv = await pinGraphState(kv);
   if (!rawNodes.length && !rawEdges.length) return { newNodeCount: 0, newEdgeCount: 0 };
   const nodes = rawNodes.map((node) => scrubRecord(node));
@@ -730,24 +827,34 @@ export async function persistGraphDelta(
     const idRemap = new Map<string, string>();
 
     for (const node of nodes) {
-      const indexKey = nameIndexKey(node.type, node.name, node.project);
-      const existingId = await kv.get<string>(KV.graphNameIndex, indexKey);
-
-      let existing: GraphNode | null = null;
-      if (existingId) {
-        existing = await kv.get<GraphNode>(KV.graphNodes, existingId);
-        if (
-          existing &&
-          legacyResetAt &&
-          typeof existing.createdAt === "string" &&
-          existing.createdAt < legacyResetAt
-        ) {
-          existing = null;
+      const prefix = projectScoped() ? projectKey(node.project) : "";
+      const folded = nameIndexKey(node.type, node.name);
+      const separate = options?.exactConceptKeys?.has(folded);
+      const foldedKey = prefix + folded;
+      const indexKey = separate ? prefix + node.type + "|" + node.name : foldedKey;
+      const { owner, exact, row } = await readNameOwner(kv, node, legacyResetAt);
+      let existing = row;
+      if (separate && row && row.name !== node.name) {
+        // Before the literal spelling takes over a folded key, keep the
+        // previous owner reachable under its own name.
+        if (indexKey === foldedKey) {
+          const oldKey = prefix + row.type + "|" + row.name;
+          if (!await kv.get(KV.graphNameIndex, oldKey)) await kv.set(KV.graphNameIndex, oldKey, row.id);
         }
+        existing = null;
+      } else if (!separate && row?.name !== node.name) {
+        // A prior import could replace the lowercase spelling's pointer with
+        // a different member of the same normalized name.
+        const legacy = await legacyNameOwner(kv, node, indexKey, legacyResetAt);
+        if (!row || legacy?.name === node.name) existing = legacy;
       }
 
       if (existing) {
         idRemap.set(node.id, existing.id);
+        const pointer = separate ? exact : owner;
+        if (!pointer || (pointer !== existing.id && indexKey === prefix + existing.type + "|" + existing.name)) {
+          await kv.set(KV.graphNameIndex, indexKey, existing.id);
+        }
         if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
         const prior = await expandSources(kv, existing);
         if (addsNothing(prior, node)) continue;
@@ -766,6 +873,7 @@ export async function persistGraphDelta(
         node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
         Object.assign(node, await storeSources(kv, node));
         await kv.set(KV.graphNodes, node.id, node);
+        if (separate) await recordNameMembers(kv, foldedKey, row ? [row.id, node.id] : [node.id]);
         await kv.set(KV.graphNameIndex, indexKey, node.id);
         await kv.set(KV.graphNodeDegree, node.id, 0);
         snap.stats.totalNodes += 1;
@@ -782,12 +890,18 @@ export async function persistGraphDelta(
       }
     }
 
+    // Only the persisted IDs distinguish duplicate mentions from separate imported owners.
+    if (options?.heuristicRows) {
+      const project = nodes[0]?.project;
+      edges.unshift(...heuristicEdges(options.heuristicRows, idRemap).map(edge => scrubRecord(project ? { ...edge, project } : edge)));
+    }
     for (const rawEdge of edges) {
       const edge: GraphEdge = {
         ...rawEdge,
         sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
         targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
       };
+      if (edge.sourceNodeId === edge.targetNodeId) continue;
       const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type, edge.project);
       // "related_to" has no direction: a batch that names the pair in the other
       // order means the same link.
@@ -861,7 +975,7 @@ export async function persistGraphDelta(
     }
 
     for (const reclaim of retirements) await reclaim();
-    return { newNodeCount, newEdgeCount };
+    return { newNodeCount, newEdgeCount, ...(options?.heuristicRows && { heuristicCount: edges.length - rawEdges.length }) };
   });
 }
 
@@ -1050,6 +1164,7 @@ async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<G
 
 interface GraphExtractOptions {
   batchSize?: number;
+  ambiguous?: Set<string>;
   // After this time only the first batch starts, and not even that one when the
   // caller has made progress elsewhere (`mayStopFirst`).
   deadline?: number;
@@ -1138,15 +1253,24 @@ export function registerGraphFunction(
     batch: CompressedObservation[],
     prompt: string | undefined,
     repeated: Set<string>,
+    sessionAmbiguity: Set<string> | undefined,
     hardDeadline?: number,
   ): Promise<GraphBatchResult> {
     const obsIds = batch.map((o) => o.id);
     const observations = repeated.size ? batch.filter((row) => !repeated.has(row.id)) : batch;
+    let ambiguous = new Set<string>();
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     let conceptAliases: GraphNode[] = [];
+    let heuristicRows: HeuristicRow[] | undefined;
     try {
-      ({ nodes, edges, conceptAliases } = extractGraphHeuristics(observations));
+      if (observations.length > 1 || sessionAmbiguity?.size) {
+        ({ nodes, rows: heuristicRows, ambiguous, conceptAliases } =
+          collectHeuristicNodes(observations, sessionAmbiguity, true));
+      } else {
+        ({ nodes, edges, ambiguous, conceptAliases } =
+          extractGraphHeuristics(observations));
+      }
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -1184,7 +1308,10 @@ export function registerGraphFunction(
       if (projects.size !== 1) throw Error("Mixed graph projects");
       for (const row of [...nodes, ...edges]) row.project = [...projects][0];
     }
-    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges, { fromModel: prompt !== undefined });
+    const { newNodeCount, newEdgeCount, heuristicCount = 0 } = await persistGraphDelta(kv, nodes, edges, {
+      fromModel: prompt !== undefined, exactConceptKeys: ambiguous, heuristicRows,
+    });
+    counts.edges += heuristicCount;
     await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
       nodesExtracted: counts.nodes,
       edgesExtracted: counts.edges,
@@ -1205,6 +1332,7 @@ export function registerGraphFunction(
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
       : batchWithoutPrompt(observations, options.batchSize);
+    const ambiguous = options.ambiguous ?? (batches.length > 1 ? ambiguousConceptKeys(observations) : undefined);
     const { deadline, mayStopFirst = false } = options;
     // A first batch that has to run gets the full grace even when reading the
     // session used up the budget.
@@ -1219,7 +1347,7 @@ export function registerGraphFunction(
     for (const batch of batches) {
       if ((done > 0 || mayStopFirst) && deadline !== undefined && Date.now() >= deadline) break;
       try {
-        const result = await extractBatch(kv, batch.observations, batch.prompt, repeated, hardDeadline);
+        const result = await extractBatch(kv, batch.observations, batch.prompt, repeated, ambiguous, hardDeadline);
         for (const key of ["nodes", "edges", "newNodes", "newEdges"] as const) total[key] += result[key];
         if (result.llmError) {
           failedBatches++;
@@ -1260,11 +1388,12 @@ export function registerGraphFunction(
         const kv = projectScoped()
           ? await projectGraph(state, (await state.get<Session>(KV.sessions, sessionId))?.project)
           : await pinGraphState(state);
-        const { known, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
+        const { known, titled, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
         if (pending.length === 0) {
           return { success: true, nodesAdded: 0, edgesAdded: 0, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
         }
-        return await extractAll(kv, pending, { ...options, fresh }, (batch, outcome) =>
+        const ambiguous = pending.length < titled.length ? ambiguousConceptKeys(titled) : undefined;
+        return await extractAll(kv, pending, { ...options, fresh, ambiguous }, (batch, outcome) =>
           markGraphCoverage(kv, sessionId, known, batch, outcome),
         );
       } finally {
@@ -1350,12 +1479,13 @@ export function registerGraphFunction(
 
   sdk.registerFunction("mem::graph-stats", async (data?: { project?: string }) => {
     const kv = await projectGraph(state, data?.project);
-    const index = await getGraphIndexStatus(kv);
+    const { control: index, busy } = await getGraphIndexReadStatus(kv);
     if (!index || index.status !== "ready" || index.pending || index.batchPending) {
       return {
         totalNodes: null, totalEdges: null, nodesByType: {}, edgesByType: {},
         fromSnapshot: false, fromIndex: false, available: false, coverage: "unknown",
-        warning: "Graph index counts are unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.",
+        warning: busy ? "Graph write in progress. Retry to read committed counts."
+          : "Graph index counts are unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.",
       };
     }
     return {
@@ -1428,12 +1558,11 @@ export function registerGraphFunction(
           const BATCH_SIZE = 100;
           for (let i = 0; i < liveNodes.length; i += BATCH_SIZE) {
             const batch = liveNodes.slice(i, i + BATCH_SIZE);
-            await Promise.all(
-              batch.flatMap((n) => [
-                kv.set(KV.graphNameIndex, nameIndexKey(n.type, n.name, n.project), n.id),
-                kv.set(KV.graphNodeDegree, n.id, degree.get(n.id) ?? 0),
-              ]),
-            );
+            const repairs = await Promise.allSettled([
+              ...graphNameRepairs(kv, batch),
+              ...batch.map((n) => kv.set(KV.graphNodeDegree, n.id, degree.get(n.id) ?? 0)),
+            ]);
+            for (const result of repairs) if (result.status === "rejected") throw result.reason;
           }
           for (let i = 0; i < liveEdges.length; i += BATCH_SIZE) {
             const batch = liveEdges.slice(i, i + BATCH_SIZE);

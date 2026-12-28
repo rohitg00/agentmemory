@@ -132,13 +132,13 @@ export async function graphWork(
   kv: StateKV,
   sessionId: string,
   llmEnabled: boolean,
-): Promise<{ known: Set<string>; pending: CompressedObservation[]; fresh: number }> {
+): Promise<{ known: Set<string>; titled: CompressedObservation[]; pending: CompressedObservation[]; fresh: number }> {
   const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
   const titled = rows
     .filter((row) => row && typeof row.title === "string" && row.title.length > 0)
     .map(withCleanFields);
   const known = new Set(titled.map((row) => row.id));
-  if (titled.length === 0) return { known, pending: [], fresh: 0 };
+  if (titled.length === 0) return { known, titled, pending: [], fresh: 0 };
   const covered = (await kv.get<GraphCoverage>(KV.graphCoverage, sessionId))?.observations ?? {};
   const pending = titled.filter((row) => {
     const entry = covered[row.id];
@@ -149,7 +149,7 @@ export async function graphWork(
   const fresh: CompressedObservation[] = [];
   const tried: CompressedObservation[] = [];
   for (const row of pending) (covered[row.id]?.text === textFingerprint(row) ? tried : fresh).push(row);
-  return { known, pending: [...fresh, ...tried], fresh: fresh.length };
+  return { known, titled, pending: [...fresh, ...tried], fresh: fresh.length };
 }
 
 /** Records a stored batch. The caller holds the session's extraction lock. */

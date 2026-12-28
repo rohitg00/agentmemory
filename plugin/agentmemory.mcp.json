@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "mcpServers": {
+    "agentmemory": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "./scripts/plugin-bridge.mjs"
+      ]
+    }
+  }
+}
