@@ -13,7 +13,7 @@ const rawRow = z.object({
   answer_session_ids: z.array(nonempty),
   haystack_session_ids: z.array(nonempty),
   haystack_dates: z.array(nonempty).optional(),
-  haystack_sessions: z.array(z.array(z.object({ role: nonempty, content: z.string() }))),
+  haystack_sessions: z.array(z.array(z.object({ role: nonempty, content: z.string(), has_answer: z.boolean().optional() }))),
 });
 
 export function opaqueSessionId(namespace: string, id: string): string {
@@ -74,7 +74,7 @@ function coalesceRepeatedSources(sessions: Session[]): Session[] {
   }));
 }
 
-export function loadLongMemEval(path: string, limit?: number): Question[] {
+export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<string, Set<string>>): Question[] {
   if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) throw new Error("limit must be positive");
   const raw = z.array(rawRow).parse(JSON.parse(readFileSync(path, "utf8")));
   const seen = new Set<string>();
@@ -86,6 +86,17 @@ export function loadLongMemEval(path: string, limit?: number): Question[] {
       throw new Error("LongMemEval row " + r.question_id + ": session/date length mismatch");
     }
     const unanswerable = r.question_id.endsWith("_abs");
+    // Keep evaluation labels out of the sessions sent to indexes and readers.
+    if (markedTurns && !unanswerable) {
+      const labels = new Set<string>();
+      r.haystack_sessions.forEach((turns, i) => {
+        const sessionId = opaqueSessionId(r.question_id, r.haystack_session_ids[i]);
+        turns.forEach((turn, index) => {
+          if (turn.has_answer === true) labels.add(sessionId + ":" + index);
+        });
+      });
+      markedTurns.set(r.question_id, labels);
+    }
     if (!unanswerable && r.answer_session_ids.length === 0) {
       throw new Error("Answerable question has no gold sessions: " + r.question_id);
     }

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual, parseArgs } from "node:util";
@@ -18,7 +18,7 @@ import * as search from "../src/functions/search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { hotpotSample, replayPassages, savedMemory } from "./benchmark-hotpot.js";
 import { replayTurns, studyTokenizer, tokenizerRevision } from "./benchmark-passages.js";
-import { archivedPanels, matchedPanels, measuredPanel, previousTag, render, renderPerformance, type Panel } from "./benchmark-charts.js";
+import { archivedPanels, compactPanels, matchedPanels, measuredPanel, previousTag, render, renderPerformance, type Panel } from "./benchmark-charts.js";
 import { runPerformance } from "./benchmark-performance.js";
 
 function lexical(name: string, Index: typeof SearchIndex): Adapter<SearchIndex> {
@@ -59,28 +59,39 @@ const sqlite: Adapter<DatabaseSync> = {
 };
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
+const hasLocalChanges = () => Boolean(git("status", "--porcelain", "--untracked-files=normal"));
 const { values } = parseArgs({ options: {
-  base: { type: "string" }, full: { type: "boolean" }, out: { type: "string", default: "eval/reports/ci" },
+  base: { type: "string" }, full: { type: "boolean" }, out: { type: "string" },
 } });
-const output = resolve(values.out);
-mkdirSync(resolve("eval/reports"), { recursive: true });
-mkdirSync(output);
-writeFileSync(join(output, "summary.md"), [
-  "## Retrieval comparison incomplete",
-  "",
-  "See the failed step for the error. The artifact includes any evidence collected before the run stopped.",
-  "",
-].join("\n"));
-if (values.base !== undefined && !values.base.trim()) throw new Error("Missing base revision");
-const tag = values.base !== undefined ? "PR base" :
-  previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
-const baseline = git("rev-parse", "--verify", "--end-of-options", (values.base ?? tag) + "^{commit}");
-const candidate = git("rev-parse", "HEAD");
-const dirty = Boolean(git("status", "--porcelain"));
-const source = mkdtempSync(resolve("eval/reports/release-"));
+const reports = resolve("eval/reports");
+const destination = resolve(values.out ?? "eval/reports/ci");
+mkdirSync(reports, { recursive: true });
+mkdirSync(destination);
+const source = mkdtempSync(join(reports, "release-"));
+// Each workload fingerprints the checkout again. Keep custom reports out of Git until all of them finish.
+const output = values.out === undefined ? destination : join(source, "report");
+
+function prepareComparison() {
+  const summary = join(output, "summary.md");
+  writeFileSync(summary, [
+    "## Retrieval comparison incomplete",
+    "",
+    "See the failed step for the error. The artifact includes any evidence collected before the run stopped.",
+    "",
+  ].join("\n"));
+  const dirty = hasLocalChanges();
+  appendFileSync(summary, dirty ? "Checkout had local changes.\n" : "Checkout was clean.\n");
+  if (values.base !== undefined && !values.base.trim()) throw new Error("Missing base revision");
+  const tag = values.base !== undefined ? "PR base" :
+    previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
+  const baseline = git("rev-parse", "--verify", "--end-of-options", (values.base ?? tag) + "^{commit}");
+  const candidate = git("rev-parse", "HEAD");
+  return { tag, baseline, candidate, dirty };
+}
 
 async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
-  Previous: typeof import("../src/functions/evidence.js").EvidenceIndex) {
+  Previous: typeof import("../src/functions/evidence.js").EvidenceIndex,
+  { tag, baseline, candidate, dirty }: ReturnType<typeof prepareComparison>) {
   if (process.env.RERANK_ENABLED === "true") throw new Error("Unset RERANK_ENABLED for deterministic retrieval");
   const lexicalAdapters = [lexical("previous", Index), lexical("candidate", SearchIndex), sqlite];
   const panels: Panel[] = [];
@@ -131,6 +142,18 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   ]);
 
   const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
+  // The separate process measures peak RSS for QA preparation independently of the other suites.
+  let packing;
+  if (values.full) {
+    const dir = join(output, "compact");
+    execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
+      "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", long.path, "--out", dir], { stdio: "inherit" });
+    const prepared = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
+    if (prepared.prepared !== 500 || prepared.failed !== 0 || prepared.accuracy !== null || !prepared.packing) {
+      throw new Error("Incomplete LongMemEval-S prompt preparation");
+    }
+    packing = prepared.packing;
+  }
   const questions = loadLongMemEval(long.path);
   const { paired, control } = await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
     values.full ? questions : longMemEvalSmoke(questions), [long.path]);
@@ -160,7 +183,7 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
     tag, baseline, candidate, dirty, tokenizerRevision, hotpot: articles, locomo: turns,
   }, null, 2));
   writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
-  const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval);
+  const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval, packing);
   writeFileSync(join(output, "benchmarks.svg"), svg);
   const passageLosses = [
     ...lostPassageEvidence("hotpot", articles.results, cited),
@@ -179,6 +202,10 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
+  if (packing) {
+    const { regressions } = compactPanels(packing);
+    if (regressions.length) throw new Error("Lost complete turn coverage for " + regressions.join(", "));
+  }
   if (values.base !== undefined && (losses.length || passageLosses.length || performance.regressions.length)) {
     throw new Error(
       "Questions with lost gold sources: " + losses.length +
@@ -187,11 +214,11 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
       ". See paired.json, passages.json and performance.json.",
     );
   }
-  if (values.full && !dirty) {
+  if (values.full && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
     const { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType } = paired;
     const { fixtures, rounds, platform, node, rows, regressions } = performance;
     writeFileSync(join(output, "retrieval-report.json"), JSON.stringify({
-      baseline, candidate, date: new Date().toISOString().slice(0, 10), coverage,
+      baseline, candidate, date: new Date().toISOString().slice(0, 10), coverage, packing,
       longmemeval: { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType },
       performance: { fixtures, rounds, platform, node, rows, regressions },
     }, null, 2) + "\n");
@@ -199,13 +226,20 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
 }
 
 try {
+  if (output !== destination) mkdirSync(output);
+  const comparison = prepareComparison();
   // Both implementations receive the candidate's identical input transform and scorer.
-  const archive = execFileSync("git", ["archive", baseline, "src"], { maxBuffer: 64 * 1024 * 1024 });
+  const archive = execFileSync("git", ["archive", comparison.baseline, "src"], { maxBuffer: 64 * 1024 * 1024 });
   execFileSync("tar", ["-xf", "-", "-C", source], { input: archive });
   const release = await import(pathToFileURL(join(source, "src/state/search-index.ts")).href);
   const priorSearch = await import(pathToFileURL(join(source, "src/functions/search.ts")).href);
   const priorEvidence = await import(pathToFileURL(join(source, "src/functions/evidence.ts")).href);
-  await benchmark(release.SearchIndex, priorSearch, priorEvidence.EvidenceIndex);
+  await benchmark(release.SearchIndex, priorSearch, priorEvidence.EvidenceIndex, comparison);
 } finally {
+  if (output !== destination) {
+    for (const file of readdirSync(output)) {
+      cpSync(join(output, file), join(destination, file), { recursive: true, force: false, errorOnExist: true });
+    }
+  }
   rmSync(source, { recursive: true, force: true });
 }

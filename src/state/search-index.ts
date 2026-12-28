@@ -138,7 +138,10 @@ function focusQuestion(query: string, keywords: string[]): string[] {
   const asksLabel = /^(?:what|which)\s+(?:(?:is|was)\s+the\s+name\s+of\s+the|(?:types|kinds|sorts)\s+of)\s/i.test(query);
   const elapsed = /^how\s+many\s+(?:seconds|minutes|hours|days|weeks|months|years)\s+(?:have|had)\s+passed\s+since\s/i.test(query);
   const passed = elapsed ? keywords.findIndex(term => /^passed$/i.test(term)) : -1;
-  const hypothetical = /\bwould\b/i.test(query);
+  const would = query.search(/\bwould\b/i);
+  const hypothetical = would >= 0 && query.match(/\blikely\b/gi)?.length === 1 &&
+    (/^(?:what|which|who)\s+would\s+likely\s/i.test(query) ||
+      /\b(?:be\s+likely\s+to\s|likely\s+be[?？]$)/i.test(query.slice(would)));
   const focused = keywords.filter((term, i) => {
     if (/^[A-Z]{2,}$/.test(term)) return true;
     const word = term.toLowerCase();

@@ -38,13 +38,14 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     "reader-model": { type: "string" }, "judge-model": { type: "string" }, cot: { type: "boolean", default: false },
     "include-adversarial": { type: "boolean", default: false }, concurrency: { type: "string", default: "4" },
     categories: { type: "string" },
+    "context-tokens": { type: "string" }, "prepare-only": { type: "boolean", default: false },
     "locomo-reader": { type: "string" },
     offline: { type: "boolean", default: false }, "allow-unpinned": { type: "boolean", default: false },
     mock: { type: "boolean", default: false },
     tier: { type: "string" }, smoke: { type: "boolean", default: false },
     "history-format": { type: "string" }, "note-model": { type: "string" }, batch: { type: "boolean", default: false }, con: { type: "boolean", default: false }, types: { type: "string" },
   } });
-  const integer = (key: "k" | "limit" | "stratify" | "concurrency"): number | undefined => {
+  const integer = (key: "k" | "limit" | "stratify" | "concurrency" | "context-tokens"): number | undefined => {
     const raw = values[key];
     if (raw === undefined) return undefined;
     const value = Number(raw);
@@ -83,7 +84,17 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   if (values.smoke && (tier !== "100K" || values.data || values.adapter === "vector")) {
     throw new Error("BEAM --smoke requires the built-in 100K-format fixture and a keyless adapter");
   }
-  const benchmark = name === "beam" ? beam : name === "locomo" ? locomo(locomoReader) : longMemEval({ cot: values.cot, historyFormat, con: values.con });
+  const budget = integer("context-tokens");
+  const prepareOnly = values["prepare-only"];
+  if (budget && (name !== "longmemeval-s" || values.cot || values.con || values["history-format"] !== undefined)) {
+    throw new Error("--context-tokens requires LongMemEval without --cot, --con or --history-format");
+  }
+  if (prepareOnly && (!budget || values.batch || values.mock || values.adapter !== "bm25")) {
+    throw new Error("--prepare-only requires --context-tokens and --adapter bm25 without --mock or --batch");
+  }
+  const markedTurns = budget ? new Map<string, Set<string>>() : undefined;
+  const benchmark = name === "beam" ? beam : name === "locomo" ? locomo(locomoReader) :
+    budget ? (await import("./compact-reader.js")).compactLongMemEval(budget) : longMemEval({ cot: values.cot, historyFormat, con: values.con });
   if (values.batch) {
     if (name !== "longmemeval-s" && name !== "locomo") throw new Error("--batch applies to LongMemEval and LoCoMo only");
     const models = [values["reader-model"] ?? benchmark.defaultReaderModel, ...(values["note-model"] ? [values["note-model"]] : [])];
@@ -92,8 +103,9 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   }
   const useMock = values.mock || values.smoke;
   let mock: MockServer | null = null;
-  const client = useMock ? createChatClient({ apiKey: "mock", baseUrl: (mock = await startMockServer()).baseUrl }) : chatClientFromEnv();
-  const readerClient = useMock ? null : values.batch ? (readerClientFromEnv(), createAnthropicBatchClient({ apiKey: process.env.READER_API_KEY! }))
+  const client = prepareOnly ? { endpoint: "disabled", async complete(): Promise<never> { throw new Error("Model calls disabled"); } } :
+    useMock ? createChatClient({ apiKey: "mock", baseUrl: (mock = await startMockServer()).baseUrl }) : chatClientFromEnv();
+  const readerClient = useMock || prepareOnly ? null : values.batch ? (readerClientFromEnv(), createAnthropicBatchClient({ apiKey: process.env.READER_API_KEY! }))
     : readerClientFromEnv();
   try {
     const loaded = name === "beam" ? await loadBeam(tier, { data: values.data, download: !values.offline, smoke: values.smoke }) : await (async () => {
@@ -102,7 +114,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
       const { path, ...dataset } = await ensureDataset(spec, dataPath, { download: !values.offline, allowUnpinned: values["allow-unpinned"] });
       const items: QaItem[] = name === "locomo"
         ? loadLocomo(path, { includeAdversarial: values["include-adversarial"] })
-        : loadLongMemEval(path).map((q) => {
+        : loadLongMemEval(path, undefined, markedTurns).map((q) => {
           if (q.answer === undefined) throw new Error("LongMemEval question " + q.id + " has no answer");
           return { ...q, answer: q.answer, answerability: q.answerability ?? "answerable", groupKey: q.id };
         });
@@ -135,9 +147,10 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
       ...(readerClient ? { readerClient } : {}), command: commandText(argv),
       selection: { limit, stratify, categories, ...(types ? { types } : {}),
         full: !limit && !stratify && !types && allDefaultCategories && !values["include-adversarial"] && !values.smoke },
-      mock: useMock, concurrency: integer("concurrency")!,
+      mock: useMock, concurrency: integer("concurrency")!, prepareOnly, markedTurns,
       config: name === "beam" ? { tier, chunkChars: BEAM_CHUNK_CHARS } :
-        name === "locomo" ? { includeAdversarial: values["include-adversarial"] } : { cot: values.cot, historyFormat, con: values.con },
+        name === "locomo" ? { includeAdversarial: values["include-adversarial"] } :
+        budget ? { contextTokens: budget, prepareOnly } : { cot: values.cot, historyFormat, con: values.con },
     });
   } finally {
     await mock?.close();

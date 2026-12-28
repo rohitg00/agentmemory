@@ -108,6 +108,7 @@ jobs:
             eval/reports/ci/*/summary.json
             eval/reports/ci/*/evidence.ndjson
             eval/reports/ci/*/scores.ndjson
+            eval/reports/ci/compact/receipts.ndjson
           if-no-files-found: error
           retention-days: 30
       - name: Show charts and paired results

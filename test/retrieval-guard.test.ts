@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isBuiltin } from "node:module";
@@ -8,18 +8,21 @@ import { longMemEvalSmoke, longMemEvalTable, lostPassageEvidence } from "../eval
 import type { Question } from "../eval/runner/types.js";
 
 describe("retrieval quality checks", () => {
-  it.skipIf(!isBuiltin("node:sqlite"))("retains a partial report even when the base revision is missing", () => {
+  it.skipIf(!isBuiltin("node:sqlite")).each([false, true])("reports checkout state before writing --out, dirty=%s", dirty => {
     const dir = mkdtempSync(join(tmpdir(), "retrieval-ci-"));
     try {
+      execFileSync("git", ["init", "--quiet", dir]);
+      if (dirty) writeFileSync(join(dir, "pending.ts"), "export {};");
       const out = join(dir, "report");
       const result = spawnSync(process.execPath, [
-        "--import", "tsx", "scripts/benchmark-ci.ts", "--base", " ", "--out", out,
-      ], { encoding: "utf8", timeout: 15_000 });
+        "--import", "tsx", "scripts/benchmark-ci.ts", "--full", "--base", " ", "--out", out,
+      ], { encoding: "utf8", timeout: 15_000,
+        env: { ...process.env, GIT_DIR: join(dir, ".git"), GIT_WORK_TREE: dir } });
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("Missing base revision");
-      const report = join(out, "summary.md");
-      expect(existsSync(report)).toBe(true);
-      expect(readFileSync(report, "utf8")).toMatch(/incomplete/i);
+      const report = readFileSync(join(out, "summary.md"), "utf8");
+      expect(report).toMatch(/incomplete/i);
+      expect(report).toContain(dirty ? "Checkout had local changes" : "Checkout was clean");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

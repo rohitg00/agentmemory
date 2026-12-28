@@ -27,6 +27,33 @@ The LongMemEval-S table reports sample sizes and exact two-sided McNemar tests f
 
 A separate in-memory fixture exercises smart search, project and agent isolation, context injection and skill ranking after a procedural consolidation pass with a fixed provider response.
 
+## LongMemEval-S reader inputs
+
+Full runs also prepare 500 prompts locally. Each question gets one BM25 search over its own history, up to 30 distinct sessions and a maximum of 5,012 `o200k_base` tokens for the complete user message, including the instructions, dates and question. The two selectors use the same tokenizer, source texts, excerpt boundaries, labels and 60-excerpt limit.
+
+* **Session order** fills the budget from the highest-ranked sessions first.
+* **Compact** scores excerpts by query terms, speaker, adjacent evidence and session rank. It discounts repeated matches within a session. For follow-ups about a previous reply, it keeps the original exchange in session order. Both selectors present the selected excerpts chronologically.
+
+The [loader](../../eval/runner/load.ts) keeps `has_answer` labels separate from the indexed sessions. **Complete** means the prompt contains every part of every marked turn for a question. The pinned data has 886 marked turns across 470 answerable questions. Some reference sessions lack turn labels. A reader can still answer incorrectly or lack a required fact. The other 30 questions test abstention in a judged run.
+
+CI rejects over-budget or missing prompts, missing categories and losses against the [per-category coverage floors](../../scripts/benchmark-charts.ts) or the session-order control. These public questions informed the selector. Treat the results as regression checks. The `compact/` artifact includes the manifest, per-question receipts and distributions for prompt size, retrieval and packing times, process CPU and peak RSS. Peak RSS includes the whole evaluation process and dataset. The tokenizer and prompt selector run only in evaluation.
+
+Run preparation alone without API credentials.
+
+```sh
+npm run eval:longmemeval:qa -- --adapter bm25 --k 30 --context-tokens 5012 --prepare-only --out eval/reports/prepare
+```
+
+For a **paid** run, set `READER_API_KEY` for Anthropic and `OPENAI_API_KEY` for the judge in the environment. Start with `--limit 1` and a separate output directory to verify provider access. Removing the limit submits all 500 questions. The `--offline` option only disables dataset downloads.
+
+```sh
+READER_BASE_URL=https://api.anthropic.com/v1 OPENAI_BASE_URL=https://api.openai.com/v1 \
+  npm run eval:longmemeval:qa -- --adapter bm25 --k 30 --context-tokens 5012 \
+  --reader-model claude-sonnet-5-5 --judge-model gpt-4o-2024-08-06 --out eval/reports/compact-qa
+```
+
+The judged summary includes accuracy by question type, provider token usage and separate reader and judge timings. Check the response models, dataset digest, failed calls and prompt receipts before citing a score. The model choices follow [Supermemory's published LongMemEval-S run](https://supermemory.ai/research/runs/longmemeval/). Its 5,012 tokens are an average. AgentMemory uses a hard ceiling, its own reader prompt and local BM25. These protocols differ.
+
 ## Search speed, CPU and memory
 
 `performance.svg` and the Actions summary compare the same seeded workloads in six pairs of fresh Node processes. The order reverses each round. Each number is the median of six measurements. Download `performance.json` for individual samples, runner details and limits.

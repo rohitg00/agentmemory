@@ -55,6 +55,8 @@ describe("question focus in keyword search", () => {
     const expected = index.search("lighthouse permit");
     expect(index.search("What is the name of the lighthouse permit?")).toEqual(expected);
     expect(index.search("What would likely permit a lighthouse?")).toEqual(expected);
+    expect(index.search("What would a lighthouse permit likely be?")).toEqual(expected);
+    expect(index.search("What would a lighthouse be likely to permit?")).toEqual(expected);
     expect(index.search("Which types of lighthouse permits?")).toEqual(expected);
     expect(index.search("How many days have passed since the lighthouse permit?")).toEqual(index.search("days lighthouse permit"));
     for (const q of [
@@ -65,6 +67,21 @@ describe("question focus in keyword search", () => {
       "How many days have passed since the lighthouse permit passed?",
       "What is the name of Rosa's lighthouse permit?",
     ]) expect(index.search(q).map(row => row.obsId)).toContain("framing");
+  });
+
+  it("keeps a literal likely hint even in questions about hypothetical changes", () => {
+    const index = indexNotes();
+    for (const query of [
+      "Which likely flag would fail validation?",
+      "Would the likely flag fail validation?",
+      "Would likely flag fail validation?",
+      "Would likely be a useful branch hint?",
+      "What would change the likely branch hint?",
+      "Which likely flag would likely fail validation?",
+      "What would LIKELY permit a lighthouse?",
+    ]) {
+      expect(index.search(query).map(row => row.obsId), query).toContain("framing");
+    }
   });
 
   it("keeps longer words that begin with a removable term and respects scope filters", () => {

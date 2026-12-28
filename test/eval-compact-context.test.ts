@@ -1,0 +1,104 @@
+import { describe, expect, it, vi } from "vitest";
+import { compactContext } from "../eval/runner/qa/compact-context.js";
+import type { RetrievedContext } from "../eval/runner/qa/pipeline.js";
+
+const count = (text: string) => text.length;
+const user = (content: string) => ({ role: "user", content });
+const assistant = (content: string) => ({ role: "assistant", content });
+
+describe("compact reader context", () => {
+  it("keeps dated updates in source order without exposing session IDs or unrelated metadata", () => {
+    const sessions: RetrievedContext[] = [
+      { sessionId: "answer_updated", timestamp: "2024/06/10", content: "", note: "unused note",
+        turns: [user("My new rent is $900."), user("Correction, rent is now $950.")] },
+      { sessionId: "older", timestamp: "2024/01/01", additionalTimestamps: ["2024/02/02"],
+        content: "", turns: [user("My rent is $800.")] },
+    ];
+    const original = structuredClone(sessions);
+    const pack = () => compactContext("How much is my rent?", sessions, count);
+    const result = pack();
+    expect(result.text).toBe([
+      "[S2 2024/01/01, 2024/02/02] user: My rent is $800.",
+      "[S1 2024/06/10] user: My new rent is $900.",
+      "[S1 2024/06/10] user: Correction, rent is now $950.",
+    ].join("\n\n"));
+    expect(result.tokens).toBe(count(result.text));
+    result.passages.forEach(({ sessionId, turnIndex, role, text }) => {
+      const source = sessions.find(session => session.sessionId === sessionId)!;
+      expect(source.turns![turnIndex]).toEqual({ role, content: text });
+    });
+    expect(pack()).toEqual(result);
+    expect(sessions).toEqual(original);
+  });
+
+  it("selects a verbatim preference late in a long turn and preserves Unicode", () => {
+    const content = "X" + "𝒜".repeat(1007) + " Please send my invoices as text, never as images.";
+    const session = { sessionId: "a", content: "", turns: [assistant("Here you go."), user(content)] };
+    const { passages } = compactContext("How do I like to receive my invoice?", [session], count, 540, 1);
+    expect(passages).toHaveLength(1);
+    expect(passages[0]).toMatchObject({ sessionId: "a", turnIndex: 1, role: "user" });
+    expect(passages[0].text).toContain("Please send my invoices as text");
+    expect(content).toContain(passages[0].text);
+    expect(passages[0].text).not.toMatch(/[\uD800-\uDFFF]/u);
+  });
+
+  it("prioritizes the user's preference over an earlier assistant suggestion for a new request", () => {
+    const turns = [assistant("I recommend a pizza with olives."), user("Please only recommend pizza without olives.")];
+    const sessions = [{ sessionId: "a", content: "", turns }];
+    const { passages } = compactContext("Can you recommend a pizza?", sessions, count, 160, 1);
+    expect(passages.map(p => p.text)).toEqual([turns[1].content]);
+  });
+
+  it("retains an adjacent assistant answer even when it omits the query subject", () => {
+    const turns = [user("Which violin teacher would you suggest?"), assistant("Try Daria on 12th Street.")];
+    const sessions = [{ sessionId: "a", content: "", turns }, { sessionId: "b", content: "Other plans." }];
+    const { passages } = compactContext("Which violin teacher did you recommend?", sessions, count, 180, 2);
+    expect(passages.map(p => p.text)).toEqual(turns.map(t => t.content));
+  });
+
+  it("preserves independent repeated events across sessions when space is scarce", () => {
+    const text = "I attended a workshop.";
+    const sessions = ["2024/06/10", "2024/06/11"].map((timestamp, i) => ({
+      sessionId: String(i), timestamp, content: "",
+      turns: i ? [user(text)] : [user(text), user("The workshop was fun."), user("A helpful workshop.")],
+    }));
+    const { passages } = compactContext("How many workshops did I attend?", sessions, count, 120, 2);
+    expect(passages.map(p => p.sessionId)).toEqual(["0", "1"]);
+  });
+
+  it("counts dates, role labels and separators, including non-additive tokenizer costs", () => {
+    const sessions = [{ sessionId: "a", content: "Alpha" }, { sessionId: "b", content: "Beta" }];
+    const joint = (text: string) => text.length + (text.includes("Alpha") && text.includes("Beta") ? 8 : 0);
+    const full = compactContext("Beta", sessions, joint);
+    const limited = compactContext("Beta", sessions, joint, full.tokens - 1);
+    expect(full.passages).toHaveLength(2);
+    expect(limited.passages.map(p => p.text)).toEqual(["Beta"]);
+    expect(limited.tokens).toBe(joint(limited.text));
+    expect(compactContext("Beta", sessions, count, 2)).toEqual({ text: "", tokens: 0, passages: [] });
+  });
+
+  it("uses a bounded set of tokenizer calls for 30 sessions and caps passages", () => {
+    const sessions = Array.from({ length: 30 }, (_, i) => ({
+      sessionId: String(i),
+      turns: Array.from({ length: 20 }, (_, j) => user("I visited city " + i + " on day " + j + ".")),
+      content: "",
+    }));
+    const counter = vi.fn(count);
+    const result = compactContext("How many cities did I visit?", sessions, counter);
+    expect(result.passages).toHaveLength(30);
+    expect(new Set(result.passages.map(p => p.sessionId)).size).toBe(30);
+    expect(result.tokens).toBeLessThanOrEqual(4400);
+    expect(counter.mock.calls.length).toBeLessThanOrEqual(31);
+    counter.mockClear();
+    const small = compactContext("How many cities did I visit?", sessions, counter, 300);
+    expect(small.tokens).toBeLessThanOrEqual(300);
+    expect(counter.mock.calls.length).toBeLessThanOrEqual(91);
+  });
+
+  it("fails closed if a counter is broken or a limit is invalid", () => {
+    const sessions = [{ sessionId: "s", content: "Hello" }];
+    expect(() => compactContext("Hi", sessions, () => NaN)).toThrow(/token count/);
+    expect(() => compactContext("Hi", sessions, count, -1)).toThrow(/limits/);
+    expect(() => compactContext("Hi", sessions, count, 30, 0.4)).toThrow(/limits/);
+  });
+});

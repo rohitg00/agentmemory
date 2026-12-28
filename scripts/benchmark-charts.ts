@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Outcome } from "./benchmark-passages.js";
 import type { PerformanceReport } from "./benchmark-performance.js";
+import type { summarizePacking } from "../eval/runner/qa/compact-report.js";
 
 export function previousTag(tagsByVersion: string[]) {
   const tag = tagsByVersion.find(value => /^v\d+\.\d+\.\d+$/.test(value));
@@ -161,9 +162,40 @@ ${body.join("\n")}
   return { svg, summary: md.join("\n") };
 }
 
+type PackingSummary = ReturnType<typeof summarizePacking>;
+
+export function compactPanels({ compact, sessionOrder, readerMs, judgeMs }: PackingSummary) {
+  for (const run of [compact, sessionOrder]) {
+    if (run.inputTokens?.n !== 500 || !Number.isSafeInteger(run.inputTokens.max) || run.inputTokens.max < 1 ||
+        run.inputTokens.max > 5012 || run.coverage.questions !== 470 ||
+        run.coverage.marked !== 886 || readerMs || judgeMs) {
+      throw new Error("Expected 500 unjudged LongMemEval-S prompts within the 5,012 token cap and all pinned labels");
+    }
+  }
+  const regressions: string[] = [];
+  const panels: Panel[] = [];
+  function add(title: string, candidate: typeof compact.coverage, control: typeof compact.coverage, n: number, floor: number) {
+    if (candidate?.questions !== n || control?.questions !== n ||
+        [candidate, control].some(r => !Number.isInteger(r.complete) || r.complete < 0 || r.complete > n)) {
+      throw new Error("Inconsistent packed evidence for " + title);
+    }
+    if (candidate.complete < floor || candidate.complete < control.complete) regressions.push(title);
+    panels.push({ title, n, scores: [
+      { label: "Compact", hits: candidate.complete }, { label: "Session order", hits: control.complete },
+    ] });
+  }
+  add("All answerable questions", compact.coverage, sessionOrder.coverage, 470, 434);
+  for (const [type, n, floor] of [
+    ["multi-session", 121, 99], ["temporal-reasoning", 127, 116], ["knowledge-update", 72, 72],
+    ["single-session-assistant", 56, 56], ["single-session-user", 64, 64], ["single-session-preference", 30, 27],
+  ] as const) add(type, compact.byType[type], sessionOrder.byType[type], n, floor);
+  return { panels, regressions };
+}
+
 export function render(
   live: Panel[], history: ReturnType<typeof archivedPanels>, tag: string, baseline: string, candidate: string,
   dirty = false, matched?: Panel[], longMemEval?: { panels: Panel[]; unscorable: number },
+  packing?: PackingSummary,
 ) {
   const body: string[] = [];
   const md: string[] = [];
@@ -190,7 +222,7 @@ export function render(
         md.push(`| ${label} | ${pct} | ${hits} / ${n} | \`${bar}\` |`);
         y += 27;
         text(30, label, label.length > 25 ? 13 : 15);
-        const fill = label === "Candidate" ? "#b84b0e" : delta ? "#356584" : "#657489";
+        const fill = label === "Candidate" || label === "Compact" ? "#b84b0e" : delta ? "#356584" : "#657489";
         body.push(`<rect x="254" y="${y - 12}" width="440" height="12" fill="#e7edf3"/>`,
           `<rect x="254" y="${y - 12}" width="${440 * hits / n}" height="12" fill="${fill}"/>`);
         text(720, pct);
@@ -207,6 +239,17 @@ export function render(
     section("LongMemEval-S coverage by question type",
       `All required sessions in the top five · ${longMemEval.unscorable} questions excluded because they lack reference sessions`,
       longMemEval.panels);
+  }
+  if (packing) {
+    const { compact, sessionOrder } = packing;
+    section("LongMemEval-S · complete marked turns in the prompt",
+      "Same top 30 sessions · 5,012 input tokens maximum · All marked turns must fit · No model calls", compactPanels(packing).panels);
+    md.push("The 500 prompts averaged " + compact.inputTokens!.mean.toFixed(0) + " tokens with compact selection and " +
+      sessionOrder.inputTokens!.mean.toFixed(0) + " in session order (o200k_base). " +
+      "Coverage excludes 30 unanswerable questions. It measures the evidence shown to a reader, not answer accuracy.", "",
+      "Compact selection took " + compact.latencyMs!.p50.toFixed(2) + " ms at p50 and " + compact.latencyMs!.p95.toFixed(2) +
+      " ms at p95. Median packing CPU was " + compact.cpuMs!.p50.toFixed(2) + " ms. Peak RSS for the evaluation process, " +
+      "including dataset loading and indexing, was " + packing.processPeakRssMiB.toFixed(0) + " MiB.", "");
   }
   if (matched) {
     section("Matched passage coverage", "Original order · AgentMemory rerun · Local peers from " + history.date + " · 200 tokens compares the two builds only", matched);

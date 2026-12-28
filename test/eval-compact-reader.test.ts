@@ -1,0 +1,131 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadLongMemEval } from "../eval/runner/load.js";
+import { runQaCommand } from "../eval/runner/qa/command.js";
+import { compactLongMemEval } from "../eval/runner/qa/compact-reader.js";
+import { summarizePacking } from "../eval/runner/qa/compact-report.js";
+import type { QaItem } from "../eval/runner/qa/pipeline.js";
+import { compactPanels } from "../scripts/benchmark-charts.js";
+
+const roots: string[] = [];
+
+function fixture() {
+  const dir = mkdtempSync(join(tmpdir(), "compact-reader-"));
+  roots.push(dir);
+  const data = join(dir, "test.json");
+  const out = join(dir, "run");
+  const row = {
+    question_id: "q", question_type: "multi-session", question: "How much rent do I pay?",
+    question_date: "2025/03/01", answer: "secret answer", answer_session_ids: ["answer_new", "answer_old"],
+    haystack_session_ids: ["answer_new", "answer_old"], haystack_dates: ["2025/02/10", "2025/01/10"],
+    haystack_sessions: [
+      [{ role: "user", content: "My rent went up to $950.", has_answer: true },
+        { role: "assistant", content: "Thanks for the update." }],
+      [{ role: "user", content: "I pay $900 in rent.", has_answer: true }],
+    ],
+  };
+  writeFileSync(data, JSON.stringify([row, { ...row, question_id: "q_abs", answer_session_ids: [], answer: "unknown" }]));
+  const args = ["--adapter", "bm25", "--k", "30", "--allow-unpinned", "--data", data, "--out", out,
+    "--offline", "--context-tokens", "5012"];
+  return { data, out, args, read: (name: string) => JSON.parse(readFileSync(join(out, name + ".json"), "utf8")) };
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe("LongMemEval compact reader", () => {
+  it("meters the complete reader message and keeps labels separate from both ranking and prompt text", () => {
+    const { data } = fixture();
+    const labels = new Map<string, Set<string>>();
+    const [q] = loadLongMemEval(data, undefined, labels);
+    expect(labels.get("q")?.size).toBe(2);
+    expect(labels.has("q_abs")).toBe(false);
+    expect(q).toEqual(loadLongMemEval(data)[0]);
+    expect(JSON.stringify(q.haystack)).not.toMatch(/has_answer|answer_new/);
+    const contexts = q.haystack.map(s => ({ sessionId: s.id, ...s }));
+    const item: QaItem = { ...q, groupKey: q.id, answer: q.answer!, answerability: "answerable" };
+    const reader = compactLongMemEval(512);
+    const { text, packing } = reader.reader(item, contexts);
+    expect(text).not.toMatch(/secret answer|answer_new|session_|has_answer|multi-session/);
+    expect(text.indexOf("$900")).toBeLessThan(text.indexOf("$950"));
+    expect(text).toContain("Current Date: 2025/03/01");
+    expect(packing!.compact.tokens).toEqual(countTokens(text));
+    expect(packing!.compact.tokens).toBeLessThanOrEqual(512);
+    expect(reader.reader({ ...item, answer: "changed", type: "other", goldSessionIds: [] }, contexts).text).toBe(text);
+    expect(() => compactLongMemEval(10).reader(item, contexts)).toThrow(/No room/);
+    const long = reader.reader(item, [{ sessionId: "x", content: "rent <|endoftext|> ".repeat(500) }]);
+    expect(long.packing!.compact.tokens).toBeLessThanOrEqual(512);
+    expect(long.packing!.sessionOrder.tokens).toBeLessThanOrEqual(512);
+    expect(new Set(long.packing!.compact.turns).size).toBe(1);
+    expect(long.packing!.compact.wholeTurns).toEqual([]);
+  });
+
+  it("prepares offline, excludes abstentions from coverage and cannot claim an answer score", async () => {
+    const { args, read, out } = fixture();
+    vi.stubEnv("READER_BASE_URL", "invalid");
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const results = await runQaCommand("longmemeval-s", [...args, "--prepare-only"]);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(results.every(r => !r.reader && !r.judge)).toBe(true);
+    expect(read("manifest")).toMatchObject({ reader: { model: null }, judge: null, endpoint: "disabled" });
+    const summary = read("summary");
+    expect(summary).toMatchObject({ prepared: 2, failed: 0, accuracy: null, comparable: false });
+    expect(summary.packing.compact.coverage).toEqual({ questions: 1, any: 1, all: 1, complete: 1, marked: 2, touched: 2 });
+    expect(summary.packing.compact.inputTokens.n).toBe(2);
+    expect(summary.packing.readerMs).toBeNull();
+    expect(summary.packing.retrievalCpuMs.n).toBe(2);
+    expect(summary.packing.processPeakRssMiB).toBeGreaterThan(0);
+    expect(existsSync(join(out, "hypotheses.jsonl"))).toBe(false);
+    expect(readFileSync(join(out, "receipts.ndjson"), "utf8")).not.toMatch(/secret answer|correct/);
+  });
+
+  it("uses the compact prompt for the reader and the official per-question judge for scoring", async () => {
+    const { args, read } = fixture();
+    const receipts = await runQaCommand("longmemeval-s", [...args, "--mock", "--reader-model", "claude-sonnet-5-5"]);
+    expect(receipts.every(r => r.reader?.promptId === "longmemeval-compact-v1")).toBe(true);
+    expect(receipts.find(r => r.questionId === "q_abs")?.judge?.promptId).toBe("longmemeval-judge-abstention");
+    expect(read("manifest").reader.request).toEqual({ max_tokens: 4596 });
+    expect(read("summary")).toMatchObject({ completed: 2, failed: 0, comparable: false,
+      packing: { readerMs: { n: 2 }, judgeMs: { n: 2 } } });
+  });
+
+  it("rejects conflicting options before contacting any provider", async () => {
+    const args = ["--context-tokens", "5012"];
+    await expect(runQaCommand("locomo", args)).rejects.toThrow(/LongMemEval/);
+    await expect(runQaCommand("longmemeval-s", ["--prepare-only"])).rejects.toThrow(/--context-tokens/);
+    for (const flag of ["--cot", "--con", "--history-format=nl", "--prepare-only"]) {
+      await expect(runQaCommand("longmemeval-s", [...args, flag])).rejects.toThrow(/--context-tokens/);
+    }
+  });
+
+  it("blocks a lost category, a budget overrun and missing measurements in full CI", async () => {
+    const [one] = await runQaCommand("longmemeval-s", [...fixture().args, "--prepare-only"]);
+    const labels = new Map<string, Set<string>>();
+    const rows = Object.entries({
+      "multi-session": 121, "temporal-reasoning": 127, "single-session-assistant": 56,
+      "single-session-user": 64, "knowledge-update": 72, "single-session-preference": 30, abstention: 30,
+    }).flatMap(([questionType, n]) => Array.from({ length: n }, (_, i) => {
+      const questionId = questionType + i;
+      if (questionType !== "abstention") {
+        labels.set(questionId, new Set(one.packing!.compact.turns.slice(0, labels.size < 416 ? 2 : 1)));
+      }
+      return { ...one, questionId, questionType };
+    }));
+    const summary = summarizePacking(rows, labels);
+    expect(compactPanels(summary).regressions).toEqual([]);
+    summary.compact.byType["multi-session"].complete = 98;
+    expect(compactPanels(summary).regressions).toContain("multi-session");
+    delete summary.compact.byType["multi-session"];
+    expect(() => compactPanels(summary)).toThrow(/multi-session/);
+    for (const max of [5013, NaN, 0]) {
+      summary.compact.inputTokens!.max = max;
+      expect(() => compactPanels(summary)).toThrow(/cap/);
+    }
+  });
+});
