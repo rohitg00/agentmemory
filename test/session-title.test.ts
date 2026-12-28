@@ -131,6 +131,23 @@ describe("a title from a prompt", () => {
 
   it.each([
     "<ide_selection>const line = 42; ",
+    '<ide_selection>function preview<T>(value: T) { throw new Error("It failed. Why?"); } ',
+    "<ide_selection>const {price} = cart; // Different total. Why? ",
+    "<ide_selection>let [first] = list; /* No value. Why? */ ",
+    "<ide_selection>const test = /Missing. Why? Continue/; ",
+    "<ide_selection>const value = active? price : tax; ",
+    "<ide_selection>const value = read(); active? enable() : disable(); ",
+    "<ide_selection>const value = read(); active ? enable() : disable(); ",
+    "<ide_selection>const value = read(); active ?? fallback; ",
+    "<ide_selection>const value = read(); active? enable() ",
+    "<ide_selection>function pick() { return active ? left : right; } ",
+    "<ide_selection>function pick() { return active ? user?.name : guest; } ",
+    "<ide_selection>function pick() { return active ? local ? a : b : c; } ",
+    "<ide_selection>const value = read(); active ? Primary: Secondary; ",
+    "<ide_selection>const {price} = cart; if (ok) ready ? submit() : cancel(); ",
+    "<ide_selection>const value = read(); interface Form { id: string; surname? : string; } ",
+    "<ide_selection>const value = read(); class Form { public field? : boolean; } ",
+    "<ide_selection>function preview<T>(optional? : T) { return optional; } ",
     "<ide_selection>const line = ready? 42 : 43; ",
     "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
     "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
@@ -311,6 +328,28 @@ describe("a title from a prompt", () => {
       expect(savedTitle, code).toBe(title(firstPrompt));
       expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z"), code).toBeNull();
     }
+  });
+
+  it.each([
+    "<ide_selection>function preview<T>(value: T) always throws after upgrading. Why? It worked before the update.",
+    "<ide_selection>const {price, tax} = cart; the total changed. How?",
+    "[Image #1] <ide_selection>let [first] = items; Почему? Раньше работало.",
+    "<user_query><ide_selection>export function size() {} Why?",
+    "<ide_selection>return cart.total() Why?",
+    "<ide_selection>const total = 42; Why?!",
+    "<ide_selection>const total = 42; Why? Example: wrong tax.",
+    "<ide_selection>const total = 42 Why?",
+    "<ide_selection>const total = 42. لماذا؟",
+    "<ide_selection>const value = load(); // selected\nWhy?",
+    "<ide_opened_file>src/checkout.ts — Why?",
+    "<browser_instruction>Open the following browser tabs. Why?",
+    "<ide_selection># Notes\nPourquoi ?",
+  ])("preserves a standalone question in a legacy excerpt: %s", (start) => {
+    const firstPrompt = (start + " More context.".repeat(20)).slice(0, 200);
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBeDefined();
+    expect(sessionTitle(old)).toBe(title(firstPrompt));
+    expect(takeFromPrompt(old, "Check the release notes", "2026-12-19T11:00:00Z")).toEqual({});
   });
 
   it("uses a real line break to separate a question from a selection comment", () => {

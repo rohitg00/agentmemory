@@ -90,6 +90,7 @@ export interface RawObservation {
   timestamp: string;
   hookType: HookType;
   toolName?: string;
+  fileCwd?: string | null;
   toolInput?: unknown;
   toolOutput?: unknown;
   userPrompt?: string;
@@ -115,6 +116,8 @@ export interface ObservationSource {
   executionAgentId?: string;
   executionAgentType?: string;
   toolName?: string;
+  // Older captures kept the directory inside the optional tool source.
+  fileCwd?: string;
   toolInput?: unknown;
   toolOutput?: unknown;
   userPrompt?: string;
@@ -146,6 +149,8 @@ export interface CompressedObservation {
   importance: number;
   confidence?: number;
   source?: ObservationSource;
+  // Private file provenance. Null rules out falling back to a session directory.
+  fileCwd?: string | null;
   turnText?: { bytes: number; sha256: string; count: number; gen?: string };
   imageRef?: string;
   imageData?: string;

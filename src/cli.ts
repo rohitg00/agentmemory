@@ -48,6 +48,7 @@ import {
   type DoctorContext,
   type DoctorEffects,
 } from "./cli/doctor-diagnostics.js";
+import { importTimeoutMs, postLongImport } from "./cli/import-timeout.js";
 import {
   buildRemovePlan,
   formatPlan,
@@ -279,6 +280,7 @@ Commands:
                      Session conflicts skip affected files and exit with status 1.
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
+                     AGENTMEMORY_IMPORT_TIMEOUT_MS sets the client timeout (default 120000ms)
 
 Options:
   --help, -h         Show this help
@@ -3652,14 +3654,21 @@ async function runImportJsonl(): Promise<void> {
   const spinner = p.spinner();
   spinner.start("scanning files");
 
-  try {
+  const timeoutMs = importTimeoutMs(process.env["AGENTMEMORY_IMPORT_TIMEOUT_MS"], p.log.warn);
+  const signal = AbortSignal.timeout(timeoutMs);
+  async function submit() {
+    if (timeoutMs >= 300_000) return postLongImport(base, headers, body, signal);
     const res = await fetch(`${base}/agentmemory/replay/import-jsonl`, {
       redirect: "error",
       method: "POST",
       headers,
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(120_000),
+      signal,
     });
+    return res;
+  }
+  try {
+    const res = await submit();
     const text = await res.text();
     let json: {
       success?: boolean;
@@ -3755,8 +3764,8 @@ async function runImportJsonl(): Promise<void> {
     }
   } catch (err) {
     spinner.stop("failed");
-    if (err instanceof Error && err.name === "TimeoutError") {
-      p.log.error("import timed out after 2 minutes");
+    if (signal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
+      p.log.error(`Import request timed out after ${timeoutMs}ms. The server may still be importing files.`);
     } else {
       p.log.error(err instanceof Error ? err.message : String(err));
     }

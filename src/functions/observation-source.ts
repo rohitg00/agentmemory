@@ -151,14 +151,20 @@ export function normalizeObservationSource(value: unknown, maxBytes = OBSERVATIO
   }, maxBytes);
 }
 
-export function withoutObservationSource<T extends CompressedObservation>(observation: T): Omit<T, "source"> {
-  const { source: _source, ...summary } = observation;
+export function normalizeFileCwd(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 4096 || value.includes("\0")) return null;
+  return stripPrivateData(value) === value ? value : null;
+}
+
+export function withoutObservationSource<T extends CompressedObservation>(observation: T): Omit<T, "source" | "fileCwd"> {
+  const { source: _source, fileCwd: _fileCwd, ...summary } = observation;
   return summary;
 }
 
 export function rawFromObservationSource(observation: CompressedObservation): RawObservation | null {
   const source = observation.source;
   if (!source || typeof source.hookType !== "string") return null;
+  const { fileCwd = source.fileCwd } = observation;
   return {
     id: observation.id,
     sessionId: observation.sessionId,
@@ -166,6 +172,7 @@ export function rawFromObservationSource(observation: CompressedObservation): Ra
     hookType: source.hookType,
     executionAgentId: source.executionAgentId,
     executionAgentType: source.executionAgentType,
+    fileCwd: fileCwd === undefined ? undefined : normalizeFileCwd(fileCwd),
     toolName: source.toolName,
     toolInput: source.toolInput,
     toolOutput: source.toolOutput,
