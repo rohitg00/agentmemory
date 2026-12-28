@@ -464,10 +464,10 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       const key = captureKey(project, session, eventId);
       const prior = legacyEventId && captureKey(project, session, legacyEventId);
       const old = (original.project !== project || original.sessionId !== session)
-        ? legacyTurnAddress({ ...payload, ...original }) : undefined;
+        ? legacyTurnAddress({ ...payload, ...original }, session) : undefined;
       const spooledAt = new Date(Math.min(readStartedAt, instant(payload.timestamp))).toISOString();
       const origin = old ? { ...old, target: {
-        project, sessionId: session, prior: prior ?? key, contentKey: key, queuedAt: spooledAt,
+        project, sessionId: session, prior: prior ?? key, contentKey: key, queuedAt: spooledAt, mixedFinal: old.mixedFinal,
       } } : undefined;
       const address = { project, session, turn, eventId };
       // Compare a legacy preview with what live capture saw before the
@@ -514,6 +514,8 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
           throw new Error("Codex capture refused");
         }
         const existing = origin && result.observationId === "obs_turn_" + origin.prior.slice(4) ? origin
+          : origin?.mixedFinal && result.observationId === "obs_turn_" + origin.mixedFinal.slice(4)
+            ? { project: origin.project, sessionId: session, prior: origin.mixedFinal }
           : prior && result.observationId === "obs_turn_" + prior.slice(4) ? { project, sessionId: session, prior } : undefined;
         if (result.state !== "completed") await service.invoke("mem::capture-retry", { key: existing?.prior ?? key });
         const drained = await service.invoke("mem::capture-drain", {

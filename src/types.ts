@@ -263,7 +263,7 @@ export interface HookPayload {
   // Internal replay guard for a turn with a pre-upgrade address.
   captureOrigin?: {
     sessionId: string; project: string; prior: string; queuedAt: string;
-    pin?: string; guarded?: true; contentKey?: string;
+    pin?: string; guarded?: true; contentKey?: string; mixedFinal?: string;
   };
   codexTurn?: { turnId: string; role: string; event: string };
 }

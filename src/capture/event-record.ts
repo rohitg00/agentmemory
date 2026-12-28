@@ -13,7 +13,7 @@ type MaskPositions = () => string | undefined;
 type LegacyId = (maskedOnly?: boolean, original?: boolean) => string | undefined;
 type ConfirmPrompt = (slot: string, actual: string) => string | undefined;
 type RecoveryOrigin = {
-  project: string; sessionId: string; prior: string; key: string;
+  project: string; sessionId: string; prior: string; key: string; mixedFinal?: string;
   target: NonNullable<HookPayload["captureOrigin"]>;
 };
 type RecoveryScope = {
@@ -36,16 +36,17 @@ export const guardedRecovery = {
   otherOwner(key: string, acceptedAt?: string) {
     const origin = recovery.getStore()?.origin;
     if (!origin) return;
-    const { project, sessionId, prior, target } = origin;
-    if (key !== prior && key !== target.prior && key !== target.contentKey) return;
+    const { project, sessionId, prior, target, mixedFinal } = origin;
+    if (key !== prior && key !== mixedFinal && key !== target.prior && key !== target.contentKey) return;
     // A pending row can predate this guard. Carry its earlier cutoff through
     // confirmation, without persisting the other owner's proof on the row.
     if (acceptedAt && Date.parse(acceptedAt) < Date.parse(target.queuedAt)) target.queuedAt = acceptedAt;
-    return key === prior ? target : { project, sessionId, prior, contentKey: target.contentKey, queuedAt: target.queuedAt };
+    return key === prior ? target : { project, sessionId, prior, mixedFinal, contentKey: target.contentKey, queuedAt: target.queuedAt };
   },
   // Only the exact turn-wide inbox address may use the old owner's proof.
   keyForPrior(prior: string) {
     const active = recovery.getStore();
+    if (active?.origin?.mixedFinal === prior) return prior;
     return active?.origin?.prior === prior ? active.origin.key : active?.key;
   },
   matchesPreview: (key: string, preview: string) => proofFor(key)?.check?.(preview) === true,
@@ -330,6 +331,7 @@ export async function originDeleted(kv: StateKV, origin: HookPayload["captureOri
   return (!await hasOriginPin(kv, origin, key) || await wasForgotten(kv, origin.sessionId, origin.queuedAt) ||
     (!!origin.contentKey && (await kv.get<CompletedEvent>(captureEventScope(origin.contentKey), origin.contentKey))?.state === "deleted") ||
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(receipt), receipt)) ||
+    (!!origin.mixedFinal && turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(origin.mixedFinal), origin.mixedFinal))) ||
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(origin.prior), origin.prior)));
 }
 

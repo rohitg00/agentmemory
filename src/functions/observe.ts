@@ -333,7 +333,11 @@ export function registerObserveFunction(
       const prior = durable && raw.captureKey ? legacyPromptKey(payload) : undefined;
       const origin = durable && raw.captureKey && payload.codexTurn ? payload.captureOrigin : undefined;
       const withKeyedLock = prior || origin
-        ? <T>(key: string, run: () => Promise<T>) => withTurnWriteLock(kv, payload, prior, key, run, restoreIndexEntries)
+        ? <T>(key: string, run: () => Promise<T>) => withTurnWriteLock(kv, payload, prior, key, project => {
+            // Scope the write to the exact existing stop owner, without changing the inbox address.
+            if (project !== payload.project) payload = { ...payload, project };
+            return run();
+          }, restoreIndexEntries)
         : lockOne;
 
       const pendingImageData = extractedImage;

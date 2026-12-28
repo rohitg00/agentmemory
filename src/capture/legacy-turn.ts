@@ -12,11 +12,16 @@ import { captureEventScope, guardedRecovery, matchesCapture, originDeleted, turn
 
 // V1 local drains addressed turns by the original folder and session,
 // even when the HTTP receiver stripped their surrounding whitespace.
-export function legacyTurnAddress({ project, sessionId, hookType, data }: HookPayload) {
+export function legacyTurnAddress({ project, sessionId, hookType, data }: HookPayload, canonicalSession?: string) {
   const binding = codexEvent(project, sessionId, hookType, data as Record<string, unknown>);
   if (!binding) return;
   const key = captureKey(project, sessionId, binding.eventId);
-  return { project, sessionId, prior: binding.legacyEventId ? captureKey(project, sessionId, binding.legacyEventId) : key, key, eventId: binding.eventId };
+  // The old stop hook already trimmed the session ID. A local drain
+  // could therefore store the final under only the untrimmed project.
+  const middle = hookType === "stop" && canonicalSession && sessionId !== canonicalSession && project !== project.trim()
+    ? codexEvent(project, canonicalSession, hookType, data as Record<string, unknown>) : undefined;
+  return { project, sessionId, prior: binding.legacyEventId ? captureKey(project, sessionId, binding.legacyEventId) : key,
+    key, eventId: binding.eventId, ...(middle && canonicalSession ? { mixedFinal: captureKey(project, canonicalSession, middle.eventId) } : {}) };
 }
 
 // After a lost ACK a hook can replay just the trimmed address. Keep a
@@ -49,8 +54,8 @@ export async function originalTurnAddress(kv: StateKV, payload: HookPayload, key
       typeof hint.project !== "string" || typeof hint.sessionId !== "string" ||
       hint.project.trim() !== payload.project || hint.canonicalSession !== payload.sessionId ||
       (hint.project === payload.project && hint.sessionId === payload.sessionId)) return;
-  const old = legacyTurnAddress({ ...payload, project: hint.project, sessionId: hint.sessionId });
-  if (old && hint.observationId === "obs_turn_" + old.prior.slice(4)) return old;
+  const old = legacyTurnAddress({ ...payload, project: hint.project, sessionId: hint.sessionId }, payload.sessionId);
+  if (old && [old.prior, old.mixedFinal].some(k => k && hint.observationId === "obs_turn_" + k.slice(4))) return old;
 }
 
 // A stop has no content aliases. The exact old address is sufficient even
@@ -66,43 +71,55 @@ export async function priorFinalAnswer(kv: StateKV, sessionId: string, key: stri
   return row;
 }
 
-// Check both addresses under their observation locks. A matching agent
-// still using the exact old spelling needs to retry, not lose its prompt.
-export async function legacyOwnerIssue(
-  kv: StateKV, payload: HookPayload, origin: Pick<HookPayload, "project" | "sessionId">,
-) {
-  if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") !== "isolated") return;
+// Check both addresses under their observation locks. Only a stop
+// delivered with its exact old spelling can use a padded session owner.
+// Keep the canonical key and ACK even when the owner uses the old name.
+export async function legacyOwner(
+  kv: StateKV, payload: HookPayload, origin: Pick<HookPayload, "project" | "sessionId">, explicit = true,
+): Promise<{ project: string; code?: "prompt_identity" | "session_conflict" }> {
+  if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") !== "isolated") return { project: payload.project };
   const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
-  if (sessionOwnerConflict(owner, payload.project, payload.agentId)) {
-    if (origin.sessionId === payload.sessionId && !sessionOwnerConflict(owner, origin.project, payload.agentId)) {
-      return "prompt_identity";
-    }
-    return "session_conflict";
+  const project = explicit && payload.hookType === "stop" && owner?.project === origin.project &&
+    typeof origin.project === "string" && origin.project.trim() === payload.project ? origin.project : payload.project;
+  if (sessionOwnerConflict(owner, project, payload.agentId)) {
+    const held = payload.hookType === "prompt_submit" && origin.sessionId === payload.sessionId &&
+      !sessionOwnerConflict(owner, origin.project, payload.agentId);
+    return { project, code: held ? "prompt_identity" : "session_conflict" };
   }
   if (origin.sessionId !== payload.sessionId &&
       sessionOwnerConflict(await kv.get<Session>(KV.sessions, origin.sessionId), origin.project, payload.agentId)) {
-    return "session_conflict";
+    return { project, code: "session_conflict" };
   }
+  return { project };
 }
 
 // Check both spellings before the capacity fast path. Hold the same
 // locks as Forget and admission until the observation has been written.
 export function withTurnWriteLock<T>(
-  kv: StateKV, payload: HookPayload, prior: string | undefined, key: string, run: () => Promise<T>,
+  kv: StateKV, payload: HookPayload, prior: string | undefined, key: string, run: (ownerProject: string) => Promise<T>,
   restoreIndex: (row: CompressedObservation, kv: StateKV) => Promise<void>,
 ) {
   const origin = payload.captureOrigin;
   return withKeyedLocks(origin ? [key, `obs:${origin.sessionId}`] : [key], async () => {
     const deleted = prior && prior !== payload.captureKey &&
       turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(prior), prior));
-    if (origin || deleted) {
-      const code = await legacyOwnerIssue(kv, payload, origin ?? payload);
-      if (code) return { success: false, code, error: SESSION_OWNER_ERROR };
-    }
+    const owner = origin || deleted ? await legacyOwner(kv, payload, origin ?? payload) : undefined;
+    if (owner?.code) return { success: false, code: owner.code, error: SESSION_OWNER_ERROR };
     if (origin && payload.captureKey && await originDeleted(kv, origin, payload.captureKey)) {
       return { success: false, code: "session_forgotten" };
     }
     if (deleted) return { deduplicated: true, sessionId: payload.sessionId };
+    if (payload.hookType === "stop" && origin?.contentKey && origin.contentKey !== payload.captureKey) {
+      // A live drain can win between selecting a parked final and retrying
+      // it. Under both locks, leave the retry for the guard to reconcile.
+      const middle = payload.captureKey === origin.mixedFinal;
+      const session = middle ? payload.sessionId : origin.sessionId;
+      const sibling = middle ? origin.prior : origin.mixedFinal;
+      if (await priorFinalAnswer(kv, session, origin.contentKey) ||
+          (sibling && await priorFinalAnswer(kv, origin.sessionId, sibling))) {
+        return { success: false, code: "prompt_identity" };
+      }
+    }
     // Confirmation can land after capture admission. Recheck the complete
     // inbox text here, before observe clips it or makes any capacity changes.
     const content = payload.captureKey;
@@ -113,7 +130,7 @@ export function withTurnWriteLock<T>(
       const match = (old && await priorTurnPrompt(kv, old.project, old.sessionId, old.prior, old.key, prompt, { recheck: true }))
         || await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, content, prompt, { recheck: true });
       if (match && !await kv.get(KV.observations(payload.sessionId), payload.observationId)) {
-        if (!origin && await legacyOwnerIssue(kv, payload, payload)) {
+        if (!origin && (await legacyOwner(kv, payload, payload)).code) {
           return { success: false, code: "session_conflict", error: SESSION_OWNER_ERROR };
         }
         if (payload.captureAcceptedAt && await wasForgotten(kv, payload.sessionId, payload.captureAcceptedAt)) {
@@ -126,7 +143,7 @@ export function withTurnWriteLock<T>(
         return { observationId: match.id, deduplicated: true, priorPrompt: true };
       }
     }
-    return run();
+    return run(owner?.project ?? payload.project);
   });
 }
 

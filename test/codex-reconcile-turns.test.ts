@@ -125,26 +125,39 @@ it.each(["deleted", "forgotten", "existing", "cursor"] as const)(
   },
 );
 
-it.each(["live", "recover", "legacy", "pending", "deleted", "forget before write", "forget before confirmation"])(
+function finalRecord(rec: InboxRecord, project: string, sessionId: string) {
+  const data = { turn_id: "a", last_assistant_message: "done" };
+  const { turn, eventId } = codexEvent(project, sessionId, "stop", data)!;
+  const key = captureKey(project, sessionId, eventId);
+  const payload = { ...rec.payload, hookType: "stop" as const, data, project, sessionId, codexTurn: turn };
+  return { ...rec, hookType: payload.hookType, project, sessionId, payload, key, eventId, observationId: "obs_turn_" + key.slice(4) };
+}
+
+it.each(["live", "recover", "legacy", "pending", "deleted", "forget before write", "forget before confirmation",
+  "mixed", "mixed pending", "mixed deleted", "mixed excluded", "mixed isolated", "mixed queued", "mixed late delete",
+  "mixed forget", "mixed forget pending"])(
   "keeps one final answer across padded session addresses (%s)", async state => {
     const o = { ...options(), project: " p ", session: " s ", dryRun: false };
     writeFileSync(o.path, line("session_meta", { id: o.session }) +
       line("event_msg", { type: "task_complete", turn_id: "a", last_agent_message: "done" }));
     const { sdk, kv, rec } = legacyPrompt("unused");
-    const data = { turn_id: "a", last_assistant_message: "done" };
-    const final = (project: string, sessionId: string) => {
-      const { turn, eventId } = codexEvent(project, sessionId, "stop", data)!;
-      const key = captureKey(project, sessionId, eventId);
-      const payload = { ...rec.payload, hookType: "stop" as const, data, project, sessionId, codexTurn: turn };
-      return { ...rec, hookType: payload.hookType, project, sessionId, payload, key, eventId, observationId: "obs_turn_" + key.slice(4) };
-    };
+    const final = (project: string, sessionId: string) => finalRecord(rec, project, sessionId);
     const old = final(o.project, o.session);
+    const mixed = state.startsWith("mixed");
+    const before = mixed ? final(o.project, "s") : old;
     const current = final("p", "s");
+    if (state === "mixed isolated") {
+      vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+      await kv.set(KV.sessions, "s", { id: "s", project: o.project });
+    }
     const live = () => sdk.trigger("mem::capture", { payload: current.payload, eventId: current.eventId });
     const save = vi.fn(async (_cursor: TurnCheckpoint) => {});
     const service = {
-      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => run(),
+      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => state === "mixed excluded" ? "excluded" as const : run(),
       invoke: async (fn: string, input: unknown) => {
+        if (state.startsWith("mixed forget") && fn === "mem::capture-drain") {
+          await kv.set(KV.captureSessionForgotten, o.session, { forgottenAtMs: Date.now() });
+        }
         if (state === "forget before confirmation" && fn === "mem::capture-drain") {
           await kv.set(KV.captureSessionForgotten, "s", { forgottenAtMs: Date.now() });
         }
@@ -153,19 +166,34 @@ it.each(["live", "recover", "legacy", "pending", "deleted", "forget before write
       save,
     };
     if (state === "live") await live();
-    if (state === "legacy" || state === "forget before confirmation") {
-      await sdk.trigger("mem::observe", { ...old.payload, captureKey: old.key, eventId: old.eventId, observationId: old.observationId });
+    if (["legacy", "forget before confirmation", "mixed", "mixed isolated", "mixed forget"].includes(state)) {
+      await sdk.trigger("mem::observe", { ...before.payload, captureKey: before.key, eventId: before.eventId, observationId: before.observationId });
     }
-    if (state === "pending") await kv.set(KV.captureRecoveryInbox, old.key, { ...old, recovery: true });
-    if (state === "deleted") await kv.set(captureEventScope(old.key), old.key, { state: "deleted" });
-    if (state === "forget before write") {
+    if (state.endsWith("pending") || state === "mixed excluded") {
+      await kv.set(KV.captureRecoveryInbox, before.key, { ...before, recovery: true });
+    }
+    if (state === "mixed excluded") {
+      expect(await reconcileTurns(o, service)).toMatchObject({ excluded: 1 });
+      expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+      return;
+    }
+    if (state === "mixed queued") await kv.set(KV.captureCodexInbox, before.key, before);
+    if (state.endsWith("deleted")) await kv.set(captureEventScope(before.key), before.key, { state: "deleted" });
+    if (state === "forget before write" || state === "mixed late delete") {
       const observe = sdk.fns.get("mem::observe")!;
       sdk.fns.set("mem::observe", async (payload: unknown) => {
-        await kv.set(KV.captureSessionForgotten, o.session, { forgottenAtMs: Date.now() });
+        if (mixed) await kv.set(captureEventScope(before.key), before.key, { state: "deleted" });
+        else await kv.set(KV.captureSessionForgotten, o.session, { forgottenAtMs: Date.now() });
         return observe(payload);
       });
     }
-    if (state.startsWith("forget") || state === "deleted") {
+    if (state.startsWith("mixed forget")) {
+      await expect(reconcileTurns(o, service)).rejects.toThrow(/pending/);
+      expect(save).not.toHaveBeenCalled();
+      expect(await kv.listKeys(KV.observations("s"))).toEqual([before.observationId]);
+      return;
+    }
+    if (state.startsWith("forget") || state.endsWith("deleted") || state === "mixed queued" || state === "mixed late delete") {
       await expect(reconcileTurns(o, service)).rejects.toThrow(/pending|refused/);
       expect(save).not.toHaveBeenCalled();
       expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
@@ -176,14 +204,135 @@ it.each(["live", "recover", "legacy", "pending", "deleted", "forget before write
     const cursor = { ...save.mock.calls[0][0], eventId: old.eventId };
     expect(await reconcileTurns({ ...o, cursor }, service)).toMatchObject({ confirmed: 0 });
     if (state === "recover") expect(await live()).toMatchObject({ status: "duplicate" });
+    if (mixed && state !== "mixed isolated") {
+      expect(await live()).toMatchObject({ status: "duplicate", observationId: before.observationId });
+    }
     // The upgraded hook passes both original spellings through to the worker.
     expect(await sdk.trigger("mem::capture", { payload: old.payload, eventId: old.eventId }))
       .toMatchObject({ status: "duplicate", eventId: current.eventId });
     expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
     const legacy = state === "legacy" || state === "pending";
-    expect(await kv.listKeys(KV.observations("s"))).toEqual(legacy ? [] : [current.observationId]);
+    expect(await kv.listKeys(KV.observations("s"))).toEqual(legacy ? [] : [mixed ? before.observationId : current.observationId]);
     expect(await kv.listKeys(KV.observations(o.session))).toEqual(legacy ? [old.observationId] : []);
     expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+  },
+);
+
+it.each(["original", "session-trimmed", "current", "current without receipt", "committed retry",
+  "current and ordinary original", "current and ordinary mixed", "another agent", "other canonical agent", "also queued canonical"])(
+  "prefers a committed final to a pending retry (%s)", async address => {
+    const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+    writeFileSync(o.path, line("session_meta", { id: o.session }) +
+      line("event_msg", { type: "task_complete", turn_id: "a", last_agent_message: "done" }));
+    const { sdk, kv, rec } = legacyPrompt("unused", true);
+    const final = (project: string, sessionId: string) => finalRecord(rec, project, sessionId);
+    const original = final(o.project, o.session);
+    const middle = final(o.project, "s");
+    const current = final("p", "s");
+    const canonicalQueue = address.includes("canonical");
+    const existing = address === "original" || address === "committed retry" ? original
+      : address === "session-trimmed" || canonicalQueue ? middle : current;
+    const parked = canonicalQueue ? current
+      : existing === middle || address === "committed retry" || address === "current and ordinary original" ? original : middle;
+    if (address.endsWith("agent")) {
+      vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+      parked.payload.agentId = "other";
+    }
+    if (address === "current" || address.includes("ordinary")) {
+      await sdk.trigger("mem::capture", { payload: existing.payload, eventId: existing.eventId });
+    } else {
+      await sdk.trigger("mem::observe", { ...existing.payload, captureKey: existing.key, eventId: existing.eventId,
+        observationId: existing.observationId });
+    }
+    const ordinary = address.includes("ordinary") || canonicalQueue || address === "another agent";
+    if (ordinary) await kv.set(KV.captureCodexInbox, parked.key, parked);
+    else await kv.set(KV.captureRecoveryInbox, parked.key, { ...parked, recovery: true });
+    const service = {
+      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => run(),
+      invoke: (fn: string, input: unknown) => sdk.trigger(fn, input),
+      save: vi.fn(async () => {}),
+    };
+    if (address.endsWith("agent")) {
+      await expect(reconcileTurns(o, service)).rejects.toThrow(/refused|pending/);
+      expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([parked.key]);
+      expect(service.save).not.toHaveBeenCalled();
+      return;
+    }
+    expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
+    if (ordinary) await sdk.trigger("mem::capture-retry", { key: parked.key });
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+    expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+    expect(await sdk.trigger("mem::capture", { payload: original.payload, eventId: original.eventId }))
+      .toMatchObject({ status: "duplicate", observationId: existing.observationId });
+    expect([...await kv.listKeys(KV.observations("s")), ...await kv.listKeys(KV.observations(o.session))])
+      .toEqual([existing.observationId]);
+  },
+);
+
+it.each([[true, false], [false, false], [true, true], [false, true]])(
+  "keeps one answer with two queued addresses (original first=%j, both guarded=%j)", async (first, guarded) => {
+    const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+    writeFileSync(o.path, line("session_meta", { id: o.session }) +
+      line("event_msg", { type: "task_complete", turn_id: "a", last_agent_message: "done" }));
+    const { sdk, kv, rec } = legacyPrompt("unused");
+    const parked = finalRecord(rec, o.project, first ? o.session : "s");
+    const regular = finalRecord(rec, o.project, first ? "s" : o.session);
+    const service = {
+      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => run(),
+      invoke: (fn: string, input: unknown) => sdk.trigger(fn, input),
+      save: vi.fn(async () => {}),
+    };
+    await kv.set(KV.captureRecoveryInbox, parked.key, { ...parked, recovery: true });
+    const second = { ...regular, acceptedAt: new Date().toISOString() };
+    if (guarded) {
+      await kv.set(KV.captureRecoveryInbox, regular.key, { ...second, recovery: true });
+    } else {
+      await kv.set(KV.captureCodexInbox, regular.key, second);
+      await expect(reconcileTurns(o, service)).rejects.toThrow(/refused/);
+      expect(service.save).not.toHaveBeenCalled();
+      await sdk.trigger("mem::capture-retry", { key: regular.key });
+    }
+    expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+    expect([...await kv.listKeys(KV.observations("s")), ...await kv.listKeys(KV.observations(o.session))])
+      .toEqual([guarded ? parked.observationId : regular.observationId]);
+  },
+);
+
+it.each(["ordinary", "before retry", "before observe"])(
+  "does not replay a legacy final over a concurrent current answer (%s)", async when => {
+    const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+    writeFileSync(o.path, line("session_meta", { id: o.session }) +
+      line("event_msg", { type: "task_complete", turn_id: "a", last_agent_message: "done" }));
+    const { sdk, kv, rec } = legacyPrompt("unused");
+    const parked = finalRecord(rec, o.project, "s");
+    const current = finalRecord(rec, "p", "s");
+    const observe = sdk.fns.get("mem::observe")!;
+    const publish = () => observe({ ...current.payload, captureKey: current.key, eventId: current.eventId,
+      observationId: current.observationId });
+    await kv.set(KV.captureRecoveryInbox, parked.key, { ...parked, recovery: true });
+    if (when === "ordinary") await kv.set(KV.captureCodexInbox, current.key, current);
+    if (when === "before observe") {
+      sdk.fns.set("mem::observe", async input => {
+        sdk.fns.set("mem::observe", observe);
+        await publish();
+        return observe(input);
+      });
+    }
+    const service = {
+      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => run(),
+      invoke: async (fn: string, input: unknown) => {
+        if (when === "before retry" && fn === "mem::capture-retry") await publish();
+        return sdk.trigger(fn, input);
+      },
+      save: vi.fn(async () => {}),
+    };
+    await expect(reconcileTurns(o, service)).rejects.toThrow(/refused|pending/);
+    expect(service.save).not.toHaveBeenCalled();
+    if (when === "ordinary") await sdk.trigger("mem::capture-retry", { key: current.key });
+    expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([current.observationId]);
   },
 );
 

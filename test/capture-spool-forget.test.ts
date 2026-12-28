@@ -154,6 +154,53 @@ it("keeps padded legacy prompt masks guarded and rejects unrelated turn and cont
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
 });
 
+it.each(["legacy", "new", "both padded", "agent", "project", "changed", "deleted"])(
+  "checks the exact isolated owner of a padded final (%s)", async state => {
+    const { sdk, kv, post } = setup();
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    const owner = { id: "s", project: " p ", agentId: "same" };
+    await kv.set(KV.sessions, "s", owner);
+    const timestamp = new Date().toISOString();
+    const data = { turn_id: "t", last_assistant_message: "answer" };
+    const payload = { sessionId: "s", project: owner.project, agentId: "same", cwd: "/p", timestamp, hookType: "stop", data };
+    const { eventId, turn } = codexEvent(owner.project, "s", "stop", data)!;
+    const key = captureKey(owner.project, "s", eventId);
+    const prior = "obs_turn_" + key.slice(4);
+    const current = codexEvent("p", "s", "stop", data)!.eventId;
+    const canonical = "obs_turn_" + captureKey("p", "s", current).slice(4);
+    const legacy = state === "legacy" || state === "both padded";
+    if (legacy) {
+      expect(await sdk.trigger("mem::observe", { ...payload, captureKey: key, eventId, codexTurn: turn, observationId: prior }))
+        .toMatchObject({ observationId: prior });
+    }
+    if (state === "changed") {
+      const observe = sdk.fns.get("mem::observe")!;
+      sdk.fns.set("mem::observe", async input => {
+        await kv.set(KV.sessions, "s", { ...owner, project: "p " });
+        return observe(input);
+      });
+    }
+    if (state === "deleted") await kv.set(captureEventScope(key), key, { state: "deleted" });
+    const project = state === "project" ? "p " : owner.project;
+    const sessionId = state === "both padded" || state === "deleted" ? " s " : "s";
+    const request = { ...payload, project, sessionId, agentId: state === "agent" ? "other" : "same",
+      eventId: codexEvent(project, sessionId, "stop", data)!.eventId, spooledAt: timestamp };
+    if (legacy || state === "new") {
+      const ack = { eventId: current, observationId: legacy ? prior : canonical };
+      expect(await post(request)).toMatchObject({ status_code: legacy ? 200 : 201, body: ack });
+      expect(await post(request)).toMatchObject({ status_code: 200, body: ack });
+      expect(await kv.listKeys(KV.observations("s"))).toEqual([ack.observationId]);
+      expect(await kv.get(KV.sessions, "s")).toMatchObject(owner);
+      expect(await post({ ...request, sessionId: "s", project: "p", eventId: current })).toMatchObject({ status_code: 422 });
+    } else {
+      expect(await post(request)).toMatchObject({ status_code: 422, body: { retryable: false } });
+      expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+    }
+    expect(await kv.listKeys(KV.observations(" s "))).toEqual([]);
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+  },
+);
+
 it.each(["local", "http", "deleted", "disabled"])("guards a padded final on a v1 spool retry (%s)", async path => {
   const dir = mkdtempSync(join(tmpdir(), "padded-stop-"));
   try {
