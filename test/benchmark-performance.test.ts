@@ -5,7 +5,7 @@ import { runPerformance, type PerformanceSample } from "../scripts/benchmark-per
 const worker = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFileSync: worker }));
 
-const metrics = { p50Ms: 1, p95Ms: 2, cpuMsPerQuery: 1, retainedMiB: 20, writeCpuMsPer1k: 10 };
+const metrics = { timedQueries: 200, p50Ms: 1, p95Ms: 2, cpuMsPerQuery: 1, retainedMiB: 20, writeCpuMsPer1k: 10 };
 const sample: PerformanceSample = { keyword: metrics, vector: metrics };
 
 function compare(candidate: unknown, baseline: unknown = sample) {
@@ -35,10 +35,10 @@ describe("retrieval performance gate", () => {
   it("reports each higher-is-worse metric for both workloads independently", () => {
     const slower = { p50Ms: 1.3, p95Ms: 2.8, cpuMsPerQuery: 1.3, retainedMiB: 22, writeCpuMsPer1k: 14 };
     for (const workload of ["keyword", "vector"] as const) {
-      const report = compare({ ...sample, [workload]: slower });
+      const report = compare({ ...sample, [workload]: { ...metrics, ...slower } });
       expect(report.regressions).toHaveLength(5);
       expect(report.rows.filter(row => row.failed).map(row => [row.workload, row.metric]).sort()).toEqual(
-        Object.keys(metrics).map(metric => [workload, metric]).sort(),
+        Object.keys(slower).map(metric => [workload, metric]).sort(),
       );
     }
   });
@@ -58,6 +58,7 @@ describe("retrieval performance gate", () => {
 
   it("fails closed on missing, nonpositive, nonfinite and inconsistent results on either side", () => {
     for (const invalid of [null, { vector: metrics }, { ...sample, vector: {} },
+      ...[199, 200.5, undefined].map(timedQueries => ({ ...sample, vector: { ...metrics, timedQueries } })),
       ...[0, -1, Infinity, NaN, "1", undefined, 3].map(p50Ms => ({ ...sample, keyword: { ...metrics, p50Ms } })),
     ]) {
       expect(() => compare(invalid)).toThrow();

@@ -184,9 +184,9 @@ export function compactPanels({ compact, sessionOrder, readerMs, judgeMs }: Pack
       { label: "Compact", hits: candidate.complete }, { label: "Session order", hits: control.complete },
     ] });
   }
-  add("All answerable questions", compact.coverage, sessionOrder.coverage, 470, 434);
+  add("All answerable questions", compact.coverage, sessionOrder.coverage, 470, 438);
   for (const [type, n, floor] of [
-    ["multi-session", 121, 99], ["temporal-reasoning", 127, 116], ["knowledge-update", 72, 72],
+    ["multi-session", 121, 101], ["temporal-reasoning", 127, 118], ["knowledge-update", 72, 72],
     ["single-session-assistant", 56, 56], ["single-session-user", 64, 64], ["single-session-preference", 30, 27],
   ] as const) add(type, compact.byType[type], sessionOrder.byType[type], n, floor);
   return { panels, regressions };

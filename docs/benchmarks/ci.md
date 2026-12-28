@@ -60,6 +60,7 @@ The judged summary includes accuracy by question type, provider token usage and 
 
 * Keyword search returns five hits from 10,000 observations for short queries and natural-language questions.
 * Exact vector search returns 20 hits from 2,048 vectors of 3,072 dimensions. Both workloads exclude network, model and daemon time.
+* Each process times 448 keyword searches and 200 vector searches after warmup. The worker records the sample size and CI rejects fewer than 200 timings per workload, so at least ten samples lie above the nearest-rank p95 position.
 * Search latency is wall time after warmup. CPU counts user and system time. Write CPU measures index insertion per 1,000 records, excluding input generation. Retained memory is the increase in heap and array buffer bytes after garbage collection. It excludes the initial runtime footprint and does not measure peak RSS.
 
 Each pull request metric fails independently if its increase exceeds **both** tolerances. The absolute floor limits noise on short operations. Smaller changes remain visible. Release and manual runs show the same limits for comparison with the older tag.

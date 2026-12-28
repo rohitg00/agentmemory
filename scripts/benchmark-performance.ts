@@ -4,12 +4,14 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 export const fixtures = {
+  timedPasses: 4,
   keyword: { records: 10_000, k: 5 },
-  vector: { records: 2_048, k: 20, dimensions: 3_072 },
+  vector: { records: 2_048, k: 20, dimensions: 3_072, queriesPerPass: 50 },
 };
 
 const positive = z.number().positive();
 const metrics = z.object({
+  timedQueries: z.number().int().min(200),
   p50Ms: positive,
   p95Ms: positive,
   cpuMsPerQuery: positive,
@@ -18,7 +20,7 @@ const metrics = z.object({
 }).refine(m => m.p95Ms >= m.p50Ms, "p95 is below p50");
 const sample = z.object({ keyword: metrics, vector: metrics });
 export type PerformanceSample = z.infer<typeof sample>;
-type Metric = keyof PerformanceSample["keyword"];
+type Metric = Exclude<keyof PerformanceSample["keyword"], "timedQueries">;
 
 const tolerances = {
   p50Ms: { relative: 0.20, absolute: 0.12 },

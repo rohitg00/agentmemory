@@ -53,7 +53,7 @@ function measure<Q, I extends Index<Q>, Row>(
 
   const times: number[] = [];
   let cpu = 0;
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < fixtures.timedPasses; pass++) {
     const results: Hit[][] = [];
     const start = process.cpuUsage();
     for (const query of queries) {
@@ -71,7 +71,8 @@ function measure<Q, I extends Index<Q>, Row>(
     }
   }
   times.sort((a, b) => a - b);
-  return { p50Ms: pXX(times, 50), p95Ms: pXX(times, 95), cpuMsPerQuery: cpu / times.length, retainedMiB, writeCpuMsPer1k };
+  return { timedQueries: times.length, p50Ms: pXX(times, 50), p95Ms: pXX(times, 95),
+    cpuMsPerQuery: cpu / times.length, retainedMiB, writeCpuMsPer1k };
 }
 
 function observations(count: number): CompressedObservation[] {
@@ -104,7 +105,7 @@ const queries = NOUNS.flatMap((noun, i) => {
 });
 const sample: PerformanceSample = {
   keyword: measure(fixtures.keyword, queries, () => new SearchIndex(), observations, (index, row) => index.add(row)),
-  vector: measure(fixtures.vector, vectors(12, 43), () => new VectorIndex(),
+  vector: measure(fixtures.vector, vectors(fixtures.vector.queriesPerPass, 43), () => new VectorIndex(),
     count => vectors(count, 42).map((values, i) => ({ id: "obs_" + i, values })),
     (index, row) => index.add(row.id, "session", row.values)),
 };

@@ -89,13 +89,15 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
       const neighbor = Math.max(scores[offset - 1] ?? 0, scores[offset + 1] ?? 0);
       const role = passage.role === "user" ? 3 : 1;
       const relevance = scores[offset] + 0.45 * neighbor;
-      candidate.score = role * (relevance + 1 / (rank + 1)) / (1 + rank / 30);
+      // The opening message often establishes the subject for later replies.
+      const prior = (offset === 0 ? 2 : 1) / (rank + 1);
+      candidate.score = role * (relevance + prior) / (1 + rank / 30);
     }
     // Diminishing returns favor independent sessions without a hard one-per-session cap.
     candidates.sort((a, b) => b.score - a.score);
-    const best = candidates[0]?.score;
+    const best = candidates[0]?.hits;
     candidates.forEach((candidate, i) => {
-      const repeated = i > 0 && candidate.score === best;
+      const repeated = i > 0 && candidate.hits.size === best.size && [...best].every(term => candidate.hits.has(term));
       candidate.score /= i + (repeated ? 2 : 1);
     });
     return candidates;
