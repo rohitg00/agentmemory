@@ -19,6 +19,10 @@ export function registerSketchesFunction(sdk: IIIClient, kv: StateKV): void {
 
       const now = new Date();
       const expiresInMs = data.expiresInMs || 3600000;
+      const expiry = new Date(now.getTime() + expiresInMs);
+      if (!Number.isFinite(expiry.getTime())) {
+        return { success: false, error: "expiresInMs exceeds the supported date range" };
+      }
       const sketch: Sketch = {
         id: generateId("sk"),
         title: data.title.trim(),
@@ -27,7 +31,7 @@ export function registerSketchesFunction(sdk: IIIClient, kv: StateKV): void {
         actionIds: [],
         project: data.project,
         createdAt: now.toISOString(),
-        expiresAt: new Date(now.getTime() + expiresInMs).toISOString(),
+        expiresAt: expiry.toISOString(),
       };
 
       await kv.set(KV.sketches, sketch.id, sketch);
