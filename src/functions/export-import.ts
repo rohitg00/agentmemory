@@ -244,7 +244,7 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
       const uniqueProjects = [...new Set(paginatedSessions.map((s) => s.project))];
       const profileResults = await Promise.all(
         uniqueProjects.map((project) =>
-          kv.get<ProjectProfile>(KV.profiles, project).catch(() => null),
+          kv.get<ProjectProfile>(KV.profiles, project),
         ),
       );
       for (const profile of profileResults) {
