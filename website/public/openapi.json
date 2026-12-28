@@ -9657,7 +9657,7 @@
       "post": {
         "operationId": "postRoutinesRun",
         "summary": "POST /agentmemory/routines/run",
-        "description": "POST /agentmemory/routines/run. Handled by the iii function `api::routine-run`, which calls `mem::routine-run`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/routines/run. Handled by the iii function `api::routine-run`, which calls `mem::routine-run`. Requires the bearer secret.",
         "tags": [
           "routines"
         ],

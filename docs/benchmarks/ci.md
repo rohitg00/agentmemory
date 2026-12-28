@@ -6,6 +6,22 @@ The [workflow](../../.github/workflows/retrieval-benchmarks.yml) tests a propose
 
 On pull requests the baseline is the exact base commit. Release and manual comparisons use the highest stable `vX.Y.Z` tag reachable from the checkout’s first parent. This excludes the current release and tags introduced only by a proposed branch. The candidate harness loads both revisions’ source with one dependency installation.
 
+## Release decision
+
+Keep the release on hold until the candidate ranks first in **all eight** results in the [published comparison](https://supermemory.ai/research/). Check each row against the strongest documented peer result, including newer reports such as [Mem0's updated evaluation](https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning). A tie, missing score or incompatible evaluation leaves that row open.
+
+| Benchmark | Evidence needed for first place |
+| --- | --- |
+| LongMemEval-S | Judged answer accuracy on all 500 questions, including abstentions |
+| LoCoMo | Judged answer accuracy across the same four question categories |
+| ATM-Bench | Combined score for list, numeric and open-ended answers |
+| DolphinBench | Task pass rate on all 600 tasks |
+| BEAM 100K, 500K, 1M and 10M | Four separate event coverage scores with matching rubrics and question exclusions |
+
+For each result, record the candidate commit, dataset revision, evaluation settings, reader, judge, context budget, per-question receipts and dated competitor source. Verify the scoring rules and compared question IDs before assigning a rank. For example, a [run flagged as non-comparable](../../website/public/longmemeval-answers.json) needs a matched evaluation before it can establish a win.
+
+This is a manual release decision. Passing the retrieval and performance checks below, leading a local passage comparison or running a simulated reader cannot establish an end-to-end ranking. Keep the latency, CPU and memory checks in place when improving scores.
+
 ## What the bars mean
 
 A hit requires **every gold source in the top five**. Each query sees only its own corpus. SQLite FTS5 runs alongside both revisions using the same texts, Porter stemming, an OR query and row ID to break rank ties.

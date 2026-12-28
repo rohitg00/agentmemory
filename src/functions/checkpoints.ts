@@ -25,6 +25,10 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const now = new Date();
+      const expiry = data.expiresInMs ? new Date(now.getTime() + data.expiresInMs) : undefined;
+      if (expiry && !Number.isFinite(expiry.getTime())) {
+        return { success: false, error: "expiresInMs exceeds the supported date range" };
+      }
       const checkpoint: Checkpoint = {
         id: generateId("ckpt"),
         name: data.name.trim(),
@@ -33,9 +37,7 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
         type: data.type || "external",
         createdAt: now.toISOString(),
         linkedActionIds: data.linkedActionIds || [],
-        expiresAt: data.expiresInMs
-          ? new Date(now.getTime() + data.expiresInMs).toISOString()
-          : undefined,
+        expiresAt: expiry?.toISOString(),
       };
 
       if (data.linkedActionIds && data.linkedActionIds.length > 0) {

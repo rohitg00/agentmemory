@@ -131,6 +131,7 @@ describe("question focus in keyword search", () => {
     ["the training set", "change"],
     ["the network switch", "survive"],
     ["our release label", "arrive"],
+    ["the archive", "fail"],
   ])("keeps likely secondary when %s is the subject of %s", (subject, verb) => {
     const index = indexNotes({ hint: "likely", subject: `${subject} will ${verb} after the release` });
     const hits = index.search(`When would ${subject} likely ${verb}?`);
@@ -147,12 +148,19 @@ describe("question focus in keyword search", () => {
     expect(index.search(`When would the ${subject} likely fail?`, 1)[0]?.obsId).toBe("failure");
   });
 
-  it.each(["we most likely apply", "they both likely reply", "the network switch likely comply"])(
+  it.each([
+    "we most likely apply", "they both likely reply", "the network switch likely comply",
+    "we next likely apply", "they then likely reply", "we now likely comply", "we first likely rally",
+  ])(
     "keeps the adverb secondary when the verb ends in ly in %s", clause => {
-      const index = indexNotes({ hint: "likely", action: "We apply, reply and comply with the policy" });
-      const hits = index.search(`When would ${clause}?`);
-      expect(hits[0]?.obsId).toBe("action");
-      expect(hits.find(hit => hit.obsId === "hint")?.score).toBe(0);
+      const index = indexNotes({
+        hint: "Downtime likely",
+        action: `On June 1 we will ${clause.split(" ").at(-1)} after the project team approves the schedule.`,
+      });
+      const query = `When would ${clause}?`;
+      expect(index.search(query, 1)[0]?.obsId).toBe("action");
+      expect(index.search(query)[1]).toMatchObject({ obsId: "hint", score: 0 });
+      expect(index.search(query, 1, "all", id => id === "hint")[0]).toMatchObject({ obsId: "hint", score: 0 });
     },
   );
 
@@ -238,6 +246,7 @@ describe("question focus in keyword search", () => {
     "When would the team disable likely permanently?",
     "When would they archive likely permanently?",
     "When would I remove likely permanently?",
+    "When would we deactivate likely permanently?",
   ])("recognizes the flag before a trailing modifier in %s", query => {
     const index = indexNotes({
       flag: "likely is enabled in production",

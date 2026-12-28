@@ -154,12 +154,9 @@ function likelyRole(query: string): LikelyRole | undefined {
     const state = /^(?:low|medium|high|critical|ready|pending|deprecated|experimental|stable)$/i.test(ending[2]);
     if (pronoun || state) return "flag";
   }
-  if (pronoun) {
-    // "We archive likely permanently" has an object. In "we most likely apply"
-    // the word before "likely" is itself a modifier.
-    const modifier = /^(?:most|least|more|less|both|all|each|still|not|also|very|\p{L}+ly)$/u.test(before);
-    if (!modifier && /\p{L}{3}ly$/iu.test(ending[2])) return "flag";
-  }
+  // "We archive likely permanently" names an object. A trailing -ly alone
+  // cannot identify one because it also occurs in verbs such as "apply".
+  if (pronoun && /^(?:activate|deactivate|archive|suspend|remove|delete|restore|rename|retire)$/.test(before)) return "flag";
   if (flagState) return;
   return /^be$/i.test(ending[2]) ? "filler" : "hint";
 }
