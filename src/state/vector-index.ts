@@ -23,11 +23,17 @@ function vectorNorm(values: Float32Array): number {
   return Math.sqrt(sum);
 }
 
-type IndexedVector = Readonly<VectorEntry & { norm: number }>;
+// Untagged checkpoints predate Gemini model selection. Only the original Gemini
+// model (or a provider without model tags) can safely use those rows as before.
+export function matchesEmbeddingModel(saved?: string, active?: string): boolean {
+  return saved === active || (saved === undefined && active === "gemini-embedding-001");
+}
+
+type IndexedVector = Readonly<VectorEntry & { norm: number; model?: string }>;
 
 // Embeddings belong to the index. Updates replace the whole entry, including the norm.
-function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector {
-  return { sessionId, embedding, norm: vectorNorm(embedding) };
+function vectorEntry(sessionId: string, embedding: Float32Array, model?: string): IndexedVector {
+  return { sessionId, embedding, norm: vectorNorm(embedding), model };
 }
 
 function snapshot({ embedding, sessionId }: VectorEntry): VectorEntry {
@@ -140,9 +146,9 @@ export class VectorIndex {
     for (const [id, entry] of this.vectors) yield [id, snapshot(entry)];
   }
 
-  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string): void {
+  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string, model?: string): void {
     const owned = typeof embedding === "string" ? base64ToFloat32(embedding) : new Float32Array(embedding);
-    this.vectors.set(obsId, vectorEntry(sessionId, owned));
+    this.vectors.set(obsId, vectorEntry(sessionId, owned, model));
   }
 
   get pendingChanges(): number {
@@ -211,23 +217,18 @@ export class VectorIndex {
     return this.vectors.size;
   }
 
-  // Walks every stored vector and returns the obsIds whose dimension
-  // doesn't match `expected`, plus the set of distinct dimensions seen.
-  // Used by the persistence-restore guard in src/index.ts to refuse
-  // loading any index containing wrong-dimension vectors — including
-  // legacy on-disk indexes written before the live-API dimension guard
-  // existed (where a mid-session provider swap could mix dimensions
-  // inside a single index). Empty `mismatches` plus a single-entry
-  // `seenDimensions` matching `expected` is the only clean state.
+  // Check each row: a crash during a model change can leave a mixed checkpoint
+  // even when every stored vector has exactly the requested width.
   validateDimensions(
     expected: number,
+    model?: string,
   ): { mismatches: Array<{ obsId: string; dim: number }>; seenDimensions: Set<number> } {
     const mismatches: Array<{ obsId: string; dim: number }> = [];
     const seenDimensions = new Set<number>();
     for (const [obsId, entry] of this.vectors) {
       const dim = entry.embedding.length;
       seenDimensions.add(dim);
-      if (dim !== expected) {
+      if (dim !== expected || !matchesEmbeddingModel(entry.model, model)) {
         mismatches.push({ obsId, dim });
       }
     }

@@ -84,7 +84,7 @@ export class CaptureVectors {
         getEnvVar("OPENAI_EMBEDDING_MODEL"),
         getEnvVar("OPENAI_EMBEDDING_BASE_URL") || getEnvVar("OPENAI_BASE_URL"),
         getEnvVar("OPENAI_API_VERSION"),
-      ] : provider.name === "openrouter" ? getEnvVar("OPENROUTER_EMBEDDING_MODEL") : null,
+      ] : provider.name === "openrouter" ? getEnvVar("OPENROUTER_EMBEDDING_MODEL") : provider.embeddingModel ?? null,
     ])).digest();
   }
 

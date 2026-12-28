@@ -69,6 +69,56 @@ describe("pending vector log", () => {
     setIndexPersistence(null);
   });
 
+  it.each([
+    [undefined, "gemini-embedding-001", true],
+    [undefined, "gemini-embedding-2", false],
+    ["gemini-embedding-001", "gemini-embedding-2", false],
+    ["gemini-embedding-2", "gemini-embedding-001", false],
+    ["gemini-embedding-2", "gemini-embedding-2", true],
+  ] as const)("checks checkpoint and journal models at equal width (%s to %s)", async (saved, active, compatible) => {
+    const kv = mockKV();
+    const source = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, source, { embeddingModel: saved });
+    source.add("saved", "s", v(1));
+    await writer.save();
+    source.add("pending", "s", v(2));
+    await writer.flushPendingLog();
+    writer.stop();
+
+    const target = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, target, { embeddingModel: active });
+    const loaded = await reader.load();
+    const { mismatches } = loaded.vector!.validateDimensions(3, active);
+    expect(mismatches.map(m => m.obsId)).toEqual(compatible ? [] : ["saved"]);
+    if (compatible) target.restoreFrom(loaded.vector!);
+    else for (const id of loaded.vector!.keys()) target.markRemoved(id);
+    const replay = await reader.replayPendingLog(3);
+    expect(replay.skipped).toBe(compatible ? 0 : 1);
+    expect(target.has("pending")).toBe(compatible);
+    if (!compatible) {
+      target.add("saved", "s", v(9));
+      await reader.save();
+      const rebuilt = await reader.load();
+      expect(rebuilt.vector!.validateDimensions(3, active).mismatches).toEqual([]);
+      expect(rebuilt.vector!.get("saved")?.embedding).toEqual(v(9));
+    }
+    reader.stop();
+  });
+
+  it("rejects an incompatible pending vector even without a checkpoint", async () => {
+    const kv = mockKV();
+    const source = new VectorIndex();
+    const old = new IndexPersistence(kv as never, source, { embeddingModel: "gemini-embedding-001" });
+    source.add("only", "s", v(1));
+    await old.flushPendingLog();
+    old.stop();
+    const target = new VectorIndex();
+    const current = new IndexPersistence(kv as never, target, { embeddingModel: "gemini-embedding-2" });
+    expect(await current.replayPendingLog(3)).toMatchObject({ added: 0, skipped: 1 });
+    expect(target.has("only")).toBe(false);
+    current.stop();
+  });
+
   it("writes a compact entry for every added vector and a tombstone for every removal", async () => {
     const kv = mockKV();
     const vector = new VectorIndex();

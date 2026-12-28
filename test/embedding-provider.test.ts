@@ -16,6 +16,7 @@ it.each([
   vi.stubEnv("GEMINI_EMBEDDING_MODEL", model);
   vi.stubEnv("GEMINI_EMBEDDING_DIMENSIONS", width);
   const provider = new GeminiEmbeddingProvider("fixture");
+  expect(provider.embeddingModel).toBe(expected);
   const values = Array(provider.dimensions).fill(0);
   values[0] = 3;
   values[1] = 4;

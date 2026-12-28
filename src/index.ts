@@ -502,7 +502,10 @@ async function main() {
   const healthMonitor = registerHealthMonitor(sdk, kv);
 
   let vectorsOff = false;
-  let indexPersistence = new IndexPersistence(kv, vectorIndex, { requireRecoveryPlan: true });
+  let indexPersistence = new IndexPersistence(kv, vectorIndex, {
+    requireRecoveryPlan: true,
+    embeddingModel: embeddingProvider?.embeddingModel,
+  });
   setIndexPersistence(indexPersistence);
 
   const loaded = await indexPersistence.load().catch((err) => {
@@ -523,7 +526,7 @@ async function main() {
     const activeDim = embeddingProvider?.dimensions ?? 0;
     const { mismatches, seenDimensions } =
       activeDim > 0
-        ? loaded.vector.validateDimensions(activeDim)
+        ? loaded.vector.validateDimensions(activeDim, embeddingProvider?.embeddingModel)
         : { mismatches: [], seenDimensions: new Set<number>() };
 
     if (mismatches.length > 0) {
@@ -532,14 +535,15 @@ async function main() {
         .map((m) => `${m.obsId} (dim=${m.dim})`)
         .join(", ");
       const distinct = Array.from(seenDimensions).sort((a, b) => a - b).join(", ");
+      const activeModel = embeddingProvider?.embeddingModel ?? embeddingProvider?.name;
       const dropStale = isDropStaleIndexEnabled();
       if (dropStale) {
         vectorBackfillSince = await indexPersistence.prepareBackfill(loaded, true);
         for (const obsId of loaded.vector.keys()) vectorIndex.markRemoved(obsId);
         console.warn(
           `[agentmemory] Persisted vector index has ${mismatches.length} of ` +
-            `${loaded.vector.size} vectors with the wrong dimension. Active ` +
-            `provider (${embeddingProvider?.name}) declares ${activeDim}; ` +
+            `${loaded.vector.size} vectors with an incompatible model or dimension. Active ` +
+            `provider (${activeModel}) declares ${activeDim}; ` +
             `dimensions seen on disk: ${distinct}. ` +
             `AGENTMEMORY_DROP_STALE_INDEX=true is set — discarding the persisted ` +
             `vectors. Live observations will rebuild the index over time.`,
@@ -547,7 +551,7 @@ async function main() {
       } else {
         const reason =
           `${mismatches.length} of ${loaded.vector.size} saved vectors do not fit ` +
-          `the active embedding provider (${embeddingProvider?.name}, ${activeDim} ` +
+          `the active embedding provider (${activeModel}, ${activeDim} ` +
           `dimensions; saved: ${distinct}).`;
         console.warn(
           `[agentmemory] ${reason} Starting with keyword and graph search only. ` +

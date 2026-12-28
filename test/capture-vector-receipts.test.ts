@@ -69,6 +69,16 @@ async function firstCapture() {
 }
 
 describe("vector recovery before the iii file store flush", () => {
+  it.each(["gemini-embedding-001", "gemini-embedding-2"])("binds same-width Gemini receipts to the model (%s)", async model => {
+    const { obs } = await firstCapture();
+    const original = { ...provider, name: "gemini", embeddingModel: "gemini-embedding-001" };
+    const cache = CaptureVectors.open(dir, secret, original, 5000)!;
+    await cache.save(obs, original, vector);
+    const active = { ...original, embeddingModel: model };
+    const reopened = CaptureVectors.open(dir, secret, active, 5000)!;
+    expect(reopened.restore(new VectorIndex(), obs, active)).toBe(model === original.embeddingModel);
+  });
+
   it("can only restore after the source reappears and skips the provider even if object order changed", async () => {
     const { obs } = await firstCapture();
     const [file] = receipts();

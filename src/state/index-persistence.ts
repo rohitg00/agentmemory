@@ -1,4 +1,4 @@
-import { VectorIndex, base64ToFloat32 } from "./vector-index.js";
+import { VectorIndex, base64ToFloat32, matchesEmbeddingModel } from "./vector-index.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { logger } from "../logger.js";
@@ -48,12 +48,14 @@ type VectorMeta = {
 };
 
 type PersistedVector = {
+  model?: string;
   id: string;
   s: string;
   e: string;
 };
 
 type PendingVectorRow = {
+  model?: string;
   q: number;
   id?: string;
   s?: string;
@@ -77,6 +79,7 @@ export interface PendingReplayResult {
 }
 
 type IndexPersistenceOptions = {
+  embeddingModel?: string;
   saveIntervalMs?: number;
   bucketSize?: number;
   now?: () => number;
@@ -210,6 +213,7 @@ export class IndexPersistence {
   private firstVectorSaveAttempted = false;
   private nextSaveAt: number | null = null;
   private leg: IndexLegStatus = emptyLegStatus();
+  private readonly embeddingModel?: string;
   private readonly saveIntervalMs: number;
   private readonly bucketSize: number;
   private readonly now: () => number;
@@ -242,6 +246,7 @@ export class IndexPersistence {
     private vector: VectorIndex | null,
     options: IndexPersistenceOptions = {},
   ) {
+    this.embeddingModel = options.embeddingModel;
     this.recoveryReady = !options.requireRecoveryPlan || !vector;
     this.vector?.setChangeSignal((id, present) => this.logChange(id, present));
     this.now = options.now ?? Date.now;
@@ -382,6 +387,10 @@ export class IndexPersistence {
           vector.remove(id);
           // Even an absent ID needs a save to retire its pending tombstone.
           vector.markRemoved(id);
+          continue;
+        }
+        if (!matchesEmbeddingModel(row.model, this.embeddingModel)) {
+          result.skipped++;
           continue;
         }
         let embedding: Float32Array;
@@ -577,6 +586,7 @@ export class IndexPersistence {
         s: entry.sessionId,
         k: id.startsWith(MEMORY_ID_PREFIX) ? "memory" : "observation",
         e: entry.embedding,
+        model: this.embeddingModel,
       };
     } else {
       row = { q, id, t: 1 };
@@ -774,7 +784,7 @@ export class IndexPersistence {
     }
     const coveredSeq = this.seq;
     try {
-      await this.writeChanges(vector);
+      await this.writeChanges(vector, this.embeddingModel);
       await this.clearCoveredPendingLog(coveredSeq).catch((err) => {
         this.pendingLogError = errorMessage(err);
         this.logFailure(err);
@@ -797,7 +807,7 @@ export class IndexPersistence {
     }
   }
 
-  private async writeChanges(vector: VectorIndex): Promise<void> {
+  private async writeChanges(vector: VectorIndex, model: string | undefined): Promise<void> {
     const changes = vector.takeChanges();
     if (changes.size === 0 && !this.needsRecoveryCheckpoint()) return;
     const failed = new Map<string, boolean>();
@@ -810,6 +820,7 @@ export class IndexPersistence {
             id,
             s: entry.sessionId,
             e: entry.embedding,
+            model,
           });
         } else {
           const bucket = this.bucketOfId.get(id);
@@ -858,7 +869,7 @@ export class IndexPersistence {
       for (const row of rows) {
         if (!isPersistedVector(row)) continue;
         try {
-          loaded.loadPersisted(row.id, row.s, row.e);
+          loaded.loadPersisted(row.id, row.s, row.e, row.model);
         } catch {
           continue;
         }
@@ -909,7 +920,8 @@ export class IndexPersistence {
     try {
       await this.markBackfillSince(savedAt);
       legacy.markAllChanged();
-      await this.writeChanges(legacy);
+      // Migration copies old vectors verbatim. It must not stamp the active model on them.
+      await this.writeChanges(legacy, undefined);
     } catch (err) {
       logger.warn("index persistence: migrating the legacy vector snapshot failed; it stays in place and the next save retries", {
         message: errorMessage(err),

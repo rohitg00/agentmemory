@@ -371,6 +371,8 @@ export interface MemorySlot {
 
 export interface EmbeddingProvider {
   name: string;
+  /** Resolved model identity for providers with incompatible same-width embeddings. */
+  readonly embeddingModel?: string;
   dimensions: number;
   embed(text: string): Promise<Float32Array>;
   embedBatch(texts: string[]): Promise<Float32Array[]>;
