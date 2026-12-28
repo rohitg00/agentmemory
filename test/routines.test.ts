@@ -66,13 +66,27 @@ describe("Routines Functions", () => {
       method: "POST", headers: { "content-type": "application/json" }, body,
     });
 
-    it.each([{ tags: 5 }, { tags: ["ci", 5] }, { tags: null }])("rejects invalid template tags %j at creation", async ({ tags }) => {
+    it.each([{ tags: 5 }, { tags: ["ci", 5] }])("rejects invalid template tags %j at creation", async ({ tags }) => {
       const result = await create({
         name: "Build",
         steps: [{ title: "Compile" }, { title: "Test", actionTemplate: { tags } }],
       });
       expect(result).toMatchObject({ status_code: 400, body: { error: expect.any(String) } });
       expect(await sdk.trigger("mem::routine-list", {})).toMatchObject({ routines: [] });
+    });
+
+    it("creates and runs a routine with null template tags", async () => {
+      const result = await create({
+        name: "Build",
+        steps: [{ title: "Compile", actionTemplate: { tags: null } }],
+      });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true } });
+      const routineId = result.body.routine.id;
+      const run = await sdk.trigger("mem::routine-run", { routineId });
+      expect(run).toMatchObject({ success: true, actionsCreated: 1 });
+      expect(await kv.get("mem:actions", run.run.actionIds[0])).toMatchObject({
+        tags: [`routine:${routineId}`],
+      });
     });
 
     it("accepts a minimal step and preserves an explicit false frozen flag", async () => {
@@ -187,7 +201,7 @@ describe("Routines Functions", () => {
     });
 
     it.each([
-      { tags: 5 }, { tags: ["ci", 5] }, { tags: null },
+      { tags: 5 }, { tags: ["ci", 5] },
     ])("rejects stored invalid template tags %j before writes", async ({ tags }) => {
       const routine = (await kv.get<Routine>("mem:routines", routineId))!;
       await kv.set("mem:routines", routineId, {
@@ -200,6 +214,19 @@ describe("Routines Functions", () => {
       expect(await kv.list("mem:action-edges")).toHaveLength(0);
       expect(await kv.list("mem:routine-runs")).toHaveLength(0);
       expect(result).toMatchObject({ status_code: 400, body: { error: expect.any(String) } });
+    });
+
+    it("runs a stored routine with null template tags", async () => {
+      const routine = (await kv.get<Routine>("mem:routines", routineId))!;
+      await kv.set("mem:routines", routineId, {
+        ...routine,
+        steps: routine.steps.map((step) =>
+          step.order === 2 ? { ...step, actionTemplate: { tags: null } } : step),
+      });
+      const result = await run({ routineId });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
+      const [, testId] = result.body.run.actionIds;
+      expect(await kv.get("mem:actions", testId)).toMatchObject({ tags: [`routine:${routineId}`] });
     });
   });
 

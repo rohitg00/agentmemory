@@ -97,7 +97,7 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
           return { success: false, error: `step ${i} actionTemplate must be an object` };
         }
         const templateTags = step.actionTemplate?.tags;
-        if (templateTags !== undefined && !isStringArray(templateTags)) {
+        if (templateTags != null && !isStringArray(templateTags)) {
           return { success: false, error: `step ${i} actionTemplate tags must be an array of strings` };
         }
         if (
@@ -187,7 +187,7 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
 
         for (const step of routine.steps) {
           const templateTags = step.actionTemplate?.tags;
-          if (templateTags !== undefined && !isStringArray(templateTags)) {
+          if (templateTags != null && !isStringArray(templateTags)) {
             return { success: false, error: `step ${step.order} actionTemplate tags must be an array of strings` };
           }
         }
