@@ -149,6 +149,20 @@ describe("ATM-Bench retrieval", () => {
     });
   });
 
+  it.skipIf(!hasPython)("scores a full-sized multilingual batch across overlapping categories", () => {
+    const rows = Array.from({ length: 1_200 }, (_, i): RetrievalDetail => ({
+      question_id: String(i), question_type: i % 3 ? "list_recall" : "open_end",
+      evidence_modality: i % 2 ? "email" : "video",
+      gt_evidence_ids: ["写真" + i],
+      retrieval_ids: Array.from({ length: 10 }, (_, j) => "写真" + (i + (i % 2) + j)),
+    }));
+    const { overall, categories } = scoreAtmRetrieval(rows);
+    expect(overall.official).toMatchObject({ count: 1_200, metrics: { "recall@10": 0.5 } });
+    expect(categories["qtype:open_end"].official.count).toBe(400);
+    expect(categories["source:media"]["any-evidence-hit@10"]).toBe(1);
+    expect(categories["modality:email"].official.metrics["recall@10"]).toBe(0);
+  });
+
   it.skipIf(!hasPython)("deduplicates gold IDs and excludes an evidence item at rank eleven", () => {
     const row: RetrievalDetail = {
       question_id: "q", question_type: "open_end", evidence_modality: "image",

@@ -33,6 +33,45 @@ describe("evidence retrieval", () => {
     expect(other.search("hazel", 3).map(r => r.content)).toEqual(index.search("hazel", 3).map(r => r.content));
   });
 
+  it("preserves content ties and first matches when selecting a small prefix", () => {
+    const docs = [..."zzzyxwvutsrqponmlkjihgfedcbaaa"].map((letter, i) => ({
+      id: String(i), content: "invoice " + letter,
+    }));
+    const index = new EvidenceIndex(docs);
+    const all = index.search("invoice", docs.length);
+    expect(all.map(hit => hit.id)).toEqual(
+      [...docs].sort((a, b) => a.content.localeCompare(b.content)).map(doc => doc.id),
+    );
+    for (const limit of [1, 2, 5, 12, Number.MAX_SAFE_INTEGER]) {
+      expect(index.search("invoice", limit)).toEqual(all.slice(0, limit));
+    }
+    const same = new EvidenceIndex([
+      { id: "late", content: "receipt", userTurns: ["pear"] },
+      { id: "early", content: "receipt", userTurns: ["plum"] },
+    ]);
+    expect(same.search("plum pear", 1)[0].id).toBe("early");
+    expect(same.search("pear plum", 1)[0].id).toBe("late");
+  });
+
+  it("counts both fields independently and clears all matching scores between searches", () => {
+    const index = new EvidenceIndex([
+      { id: "a", content: "pear pear", userTurns: ["pear", "pear"] },
+      { id: "b", content: "plum plum", userTurns: ["pear"] },
+      { id: "c", content: "grape plum" },
+    ]);
+    const weight = Math.log(4 / 2.5) ** 1.25;
+    const first = index.search("pear pear", 1);
+    expect(first[0].id).toBe("a");
+    expect(first[0].score).toBeCloseTo(weight * (2 / 3.2 + 6 / 3.2), 12);
+    first[0].score = 0;
+    expect(index.search("unmatched", 1)).toEqual([]);
+    expect(index.search("plum", 1)[0].id).toBe("b");
+    const hits = index.search("your pear", 3);
+    expect(hits.map(hit => hit.id)).toEqual(["a", "b"]);
+    expect(hits[0].score).toBeCloseTo(weight * 4 / 3.2, 12);
+    expect(hits[1].score).toBeCloseTo(weight / 2.2, 12);
+  });
+
   it("matches accented keywords across precomposed and decomposed Unicode forms", () => {
     const nfc = "caf\u00e9";
     const nfd = "cafe\u0301";

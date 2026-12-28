@@ -7,7 +7,8 @@ export interface EvidenceDocument {
   userTurns?: readonly string[];
 }
 
-type Posting = { doc: number; total: number; user: number };
+// Each posting stores a document index followed by total and user term counts.
+const POSTING_SIZE = 3;
 
 const stop = new Set((
   "a an the about of or and on in at to from by up as is are was were will would could should " +
@@ -37,11 +38,13 @@ function normalize(word: string): string {
 // Build one index per authorized corpus. User turns are a second field of the
 // same document, never additional results or inferred from inline role labels.
 export class EvidenceIndex {
-  private readonly postings = new Map<string, Posting[]>();
+  private readonly postings = new Map<string, number[]>();
   private readonly norms: number[];
+  private readonly scores: Float64Array;
   private readonly docs: { id: string; content: string }[] = [];
 
   constructor(sources: readonly EvidenceDocument[]) {
+    this.scores = new Float64Array(sources.length);
     const cache = new Map<string, string>();
     const ids = new Set<string>();
     const lengths: number[] = [];
@@ -50,6 +53,7 @@ export class EvidenceIndex {
       ids.add(source.id);
       this.docs.push({ id: source.id, content: source.content });
       const add = (text: string, field: "total" | "user") => {
+        const offset = field === "total" ? 1 : 2;
         const tokens = words(text);
         for (const token of tokens) {
           let term = cache.get(token);
@@ -59,12 +63,8 @@ export class EvidenceIndex {
           }
           let rows = this.postings.get(term);
           if (!rows) this.postings.set(term, rows = []);
-          let row = rows.at(-1);
-          if (row?.doc !== doc) {
-            row = { doc, total: 0, user: 0 };
-            rows.push(row);
-          }
-          row[field]++;
+          if (!rows.length || rows[rows.length - POSTING_SIZE] !== doc) rows.push(doc, 0, 0);
+          rows[rows.length - POSTING_SIZE + offset]++;
         }
         return tokens.length;
       };
@@ -79,21 +79,42 @@ export class EvidenceIndex {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid evidence limit");
     const raw = words(query);
     const keys = raw.filter(w => !stop.has(w) && (w.length > 1 || /\d/.test(w) || hasCjk(w)));
-    const scores = new Map<number, number>();
+    const scores = this.scores;
+    const touched: number[] = [];
     const boost = /\b(you|your)\b/i.test(query) ? 1 : 3;
     for (const term of new Set((keys.length ? keys : raw).map(normalize))) {
       const rows = this.postings.get(term);
       if (!rows) continue;
-      const idf = Math.log((this.docs.length + 1) / (rows.length + 0.5));
+      const idf = Math.log((this.docs.length + 1) / (rows.length / POSTING_SIZE + 0.5));
       const weight = idf ** 1.25 * (modifiers.has(term) || /^\d{1,2}$/.test(term) ? 1 / 3 : 1);
-      for (const { doc, total, user } of rows) {
+      for (let i = 0; i < rows.length; i += POSTING_SIZE) {
+        const doc = rows[i], total = rows[i + 1], user = rows[i + 2];
         // Saturate each field independently so a lengthy reply cannot drown out a short user statement.
         const contribution = total / (total + this.norms[doc]) + boost * user / (user + 1.2);
-        scores.set(doc, (scores.get(doc) ?? 0) + weight * contribution);
+        if (scores[doc] === 0) touched.push(doc);
+        scores[doc] += weight * contribution;
       }
     }
-    return Array.from(scores, ([doc, score]) => ({ ...this.docs[doc], score }))
-      .sort((a, b) => b.score - a.score || (a.content < b.content ? -1 : a.content > b.content ? 1 : 0))
-      .slice(0, limit);
+    const docs = this.docs;
+    const order = (a: number, b: number) => scores[b] - scores[a] ||
+      (docs[a].content < docs[b].content ? -1 : docs[a].content > docs[b].content ? 1 : 0);
+    // Prune only after every term has contributed. A later tie can win by
+    // content, but identical hits retain the order in which they first matched.
+    let cutoff: number | undefined;
+    const best: number[] = [];
+    for (const doc of touched) {
+      if (cutoff !== undefined && order(doc, cutoff) >= 0) continue;
+      best.push(doc);
+      if (best.length === limit * 2) {
+        best.sort(order);
+        best.length = limit;
+        cutoff = best[limit - 1];
+      }
+    }
+    best.sort(order);
+    if (best.length > limit) best.length = limit;
+    const hits = best.map(i => ({ ...docs[i], score: scores[i] }));
+    for (const i of touched) scores[i] = 0;
+    return hits;
   }
 }
