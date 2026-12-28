@@ -6,9 +6,10 @@ vi.mock("../src/logger.js", () => ({
 
 import { rearmTimerSentinels, registerSentinelsFunction } from "../src/functions/sentinels.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
-import { queryAudit } from "../src/functions/audit.js";
+import { queryAudit, recordAudit } from "../src/functions/audit.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerSketchesFunction } from "../src/functions/sketches.js";
+import { KV } from "../src/state/schema.js";
 import type { Action, ActionEdge, Sentinel } from "../src/types.js";
 
 function mockKV() {
@@ -640,6 +641,49 @@ describe("Sentinels Functions", () => {
         })));
       },
     );
+
+    it.each([
+      ["a matching replay", "2026-02-01T00:00:00.000Z", 1],
+      ["a conflict in the same month", "2026-02-02T00:00:00.000Z", 2],
+      ["a conflict in another month", "2026-03-01T00:00:00.000Z", 2],
+    ])("preserves the original expiry audit after importing %s", async (_, triggeredAt, count) => {
+      const timestamp = "2026-02-01T00:00:00.000Z";
+      vi.setSystemTime(new Date(timestamp));
+      registerExportImportFunction(sdk as never, kv as never);
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", { name: "replayed", type: "approval" });
+      const expiryId = "exp_test_000000000001";
+      const auditId = `aud_expire_${sentinel.id}_${expiryId}`;
+      const functionId = "mem::sentinel-expire";
+      const details = { action: "sentinel.expire", status: "expired" };
+      const original = await recordAudit(kv as never, "sentinel_trigger", functionId, [sentinel.id], details,
+        undefined, undefined, { id: auditId, timestamp });
+      const exportData = await sdk.trigger("mem::export", { collections: ["sentinels"] });
+      exportData.sentinels = [{
+        ...sentinel, status: "expired", triggeredAt, triggerAuditPending: { expiryId, functionId, details },
+      }];
+      expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+
+      const set = kv.set;
+      let failCleanup = true;
+      const writes = vi.spyOn(kv, "set").mockImplementation(async (scope, key, row) => {
+        if (failCleanup && scope === KV.sentinels && key === sentinel.id && !(row as Sentinel).triggerAuditPending) {
+          throw new Error("cleanup offline");
+        }
+        return set(scope, key, row);
+      });
+      await expect(sdk.trigger("mem::sentinel-expire", {})).rejects.toThrow("cleanup offline");
+      if (count === 1) expect(writes).not.toHaveBeenCalledWith(KV.auditMonth("2026-02"), auditId, expect.anything());
+      expect(await kv.get(KV.auditMonth("2026-02"), auditId)).toEqual(original);
+      const auditFilter = { operation: "sentinel_trigger", query: sentinel.id } as const;
+      expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
+
+      failCleanup = false;
+      writes.mockClear();
+      await sdk.trigger("mem::sentinel-expire", {});
+      expect(writes.mock.calls.map(([scope]) => scope)).toEqual([KV.sentinels]);
+      expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
+      expect(await kv.get(KV.sentinels, sentinel.id)).not.toHaveProperty("triggerAuditPending");
+    });
 
     it.each(["mem::sentinel-check", "mem::sentinel-trigger", "mem::sentinel-expire"])(
       "recovers one expiry audit through %s after a failed write",

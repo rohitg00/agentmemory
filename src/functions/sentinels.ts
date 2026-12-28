@@ -2,9 +2,9 @@ import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV, generateId } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
-import type { Action, ActionEdge, CompressedObservation, FunctionMetrics, Sentinel, Session } from "../types.js";
+import type { Action, ActionEdge, AuditEntry, CompressedObservation, FunctionMetrics, Sentinel, Session } from "../types.js";
 import { unblockAction } from "./actions.js";
-import { recordAudit } from "./audit.js";
+import { auditMonthOf, listAuditMonthsDesc, recordAudit } from "./audit.js";
 
 const VALID_TYPES: Sentinel["type"][] = [
   "webhook",
@@ -569,11 +569,47 @@ async function finishSentinelTriggerAudit(kv: StateKV, sentinel: Sentinel): Prom
   const { triggerAuditPending, triggeredAt, id, ...audited } = sentinel;
   if (!triggerAuditPending || !triggeredAt) return;
   const { expiryId, functionId, details } = triggerAuditPending;
-  const auditId = expiryId ? `aud_expire_${id}_${expiryId}` : `aud_trigger_${id}`;
-  await recordAudit(kv, "sentinel_trigger", functionId, [id], details,
-    undefined, undefined, { id: auditId, timestamp: triggeredAt });
+  let auditId = `aud_trigger_${id}`;
+  let alreadyRecorded = false;
+  if (expiryId) {
+    let nextExpiryId = expiryId;
+    const month = auditMonthOf(triggeredAt);
+    for (;;) {
+      auditId = `aud_expire_${id}_${nextExpiryId}`;
+      const existing = await findExpiryAuditById(kv, auditId, month);
+      if (!existing) break;
+      if (existing.operation === "sentinel_trigger" && existing.functionId === functionId &&
+          existing.timestamp === triggeredAt && existing.targetIds?.[0] === id) {
+        alreadyRecorded = true;
+        break;
+      }
+      nextExpiryId = generateId("exp");
+    }
+    if (nextExpiryId !== expiryId) {
+      await kv.set(KV.sentinels, id, {
+        ...sentinel,
+        triggerAuditPending: { ...triggerAuditPending, expiryId: nextExpiryId },
+      });
+    }
+  }
+  if (!alreadyRecorded) {
+    await recordAudit(kv, "sentinel_trigger", functionId, [id], details,
+      undefined, undefined, { id: auditId, timestamp: triggeredAt });
+  }
   await kv.set(KV.sentinels, id, { ...audited, id, triggeredAt });
   delete sentinel.triggerAuditPending;
+}
+
+async function findExpiryAuditById(kv: StateKV, auditId: string, month: string): Promise<AuditEntry | null> {
+  const existing = await kv.get<AuditEntry>(KV.audit, auditId);
+  const current = await kv.get<AuditEntry>(KV.auditMonth(month), auditId);
+  if (current || existing) return current ?? existing;
+  for (const other of await listAuditMonthsDesc(kv)) {
+    if (other === month) continue;
+    const entry = await kv.get<AuditEntry>(KV.auditMonth(other), auditId);
+    if (entry) return entry;
+  }
+  return null;
 }
 
 async function unblockLinkedActions(
