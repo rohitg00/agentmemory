@@ -1,6 +1,8 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
 import type { MemoryProvider, QueryExpansion } from "../types.js";
 import { logger } from "../logger.js";
+import { segmentCjk } from "../state/cjk-segmenter.js";
+import { lastAnswerText } from "../prompts/xml.js";
 
 const QUERY_EXPANSION_SYSTEM = `You are a query expansion engine for a memory retrieval system. Given a user query, generate diverse reformulations to maximize recall.
 
@@ -28,7 +30,8 @@ Rules:
 - Each reformulation should capture a distinct facet of intent
 - Keep reformulations concise (under 100 chars each)`;
 
-function parseExpansionXml(xml: string): QueryExpansion | null {
+function parseExpansionXml(response: string): QueryExpansion | null {
+  const xml = lastAnswerText(response, "expansion");
   const reformulations: string[] = [];
   const queryRegex =
     /<reformulations>[\s\S]*?<\/reformulations>/;
@@ -67,7 +70,7 @@ function parseExpansionXml(xml: string): QueryExpansion | null {
 }
 
 export function registerQueryExpansionFunction(
-  sdk: ISdk,
+  sdk: IIIClient,
   provider: MemoryProvider,
 ): void {
   sdk.registerFunction("mem::expand-query", 
@@ -106,15 +109,14 @@ export function registerQueryExpansionFunction(
         parsed.reformulations = parsed.reformulations.slice(0, maxR);
 
         logger.info("Query expanded", {
-          original: query,
+          queryLength: query.length,
           reformulations: parsed.reformulations.length,
           entities: parsed.entityExtractions.length,
         });
 
         return { success: true, expansion: parsed };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        logger.error("Query expansion failed", { error: msg });
+      } catch {
+        logger.error("Query expansion failed", { queryLength: query.length });
         return {
           success: true,
           expansion: {
@@ -129,12 +131,19 @@ export function registerQueryExpansionFunction(
   );
 }
 
+const CJK_RUN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+
 export function extractEntitiesFromQuery(query: string): string[] {
   const entities: string[] = [];
   const quoted = query.match(/"([^"]+)"/g);
   if (quoted) {
     for (const q of quoted) {
       entities.push(q.replace(/"/g, ""));
+    }
+  }
+  for (const run of query.matchAll(CJK_RUN)) {
+    for (const seg of segmentCjk(run[0])) {
+      if (seg.trim().length >= 2) entities.push(seg.trim());
     }
   }
   const capitalized = query.match(/\b[A-Z][a-zA-Z0-9_.-]+\b/g);

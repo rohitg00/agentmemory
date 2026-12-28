@@ -1,8 +1,11 @@
 import type { EmbeddingProvider, CompressedObservation, Memory } from "../types.js";
+import { embedIndexBatch } from "../providers/embedding/index.js";
 import { VectorIndex } from "../state/vector-index.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
+import { collectAll } from "../state/kv.js";
 import { logger } from "../logger.js";
+import { observationEmbedText } from "../state/memory-utils.js";
 
 export interface MigrateVectorIndexResult {
   success: boolean;
@@ -12,11 +15,6 @@ export interface MigrateVectorIndexResult {
   failedSessions: string[];
 }
 
-// Validate one embedding's shape against the provider's declared dimensions
-// before pushing it into the index. Mirrors the symmetric guard in
-// search.ts::vectorIndexAddGuarded — without this, a misconfigured
-// provider returning the wrong-length Float32Array would silently corrupt
-// the rebuilt index (per #248).
 function isValidEmbedding(
   embedding: Float32Array,
   provider: EmbeddingProvider,
@@ -56,20 +54,22 @@ export async function migrateVectorIndex(
   // size of the batch we were about to embed), not a flat +1.
   let textMems: Memory[] = [];
   try {
-    const memories = await kv.list<Memory>(KV.memories);
+    const memories = await collectAll<Memory>(kv, KV.memories);
     textMems = memories.filter(
       (m) => m.isLatest !== false && m.title && m.content && m.content.trim() !== "",
     );
-    const texts = textMems.map((m) => m.title + " " + m.content);
+    const texts = textMems.map((m) =>
+      observationEmbedText({ title: m.title, narrative: m.content, concepts: m.concepts }),
+    );
 
     if (texts.length > 0) {
-      const embeddings = await newProvider.embedBatch(texts);
+      const { embeddings, add } = await embedIndexBatch(newIndex, newProvider, texts);
       for (let i = 0; i < textMems.length; i++) {
         if (!isValidEmbedding(embeddings[i], newProvider, { kind: "memory", id: textMems[i].id })) {
           failed++;
           continue;
         }
-        newIndex.add(
+        add(
           textMems[i].id,
           textMems[i].sessionIds[0] ?? "memory",
           embeddings[i],
@@ -120,16 +120,16 @@ export async function migrateVectorIndex(
         KV.observations(session.id),
       );
       const textObs = observations.filter((o) => o.title);
-      const texts = textObs.map((o) => o.title + " " + (o.narrative || ""));
+      const texts = textObs.map((o) => observationEmbedText(o));
       if (texts.length === 0) continue;
 
-      const embeddings = await newProvider.embedBatch(texts);
+      const { embeddings, add } = await embedIndexBatch(newIndex, newProvider, texts);
       for (let i = 0; i < textObs.length; i++) {
         if (!isValidEmbedding(embeddings[i], newProvider, { kind: "observation", id: textObs[i].id })) {
           failed++;
           continue;
         }
-        newIndex.add(textObs[i].id, textObs[i].sessionId, embeddings[i]);
+        add(textObs[i].id, textObs[i].sessionId, embeddings[i]);
         processed++;
       }
     } catch (err) {

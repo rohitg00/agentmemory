@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
+import { preCompactBudget } from "./_capture-filter.js";
+import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
+import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -6,54 +11,52 @@ function isSdkChildContext(payload: unknown): boolean {
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
 
-const REST_URL = process.env["AGENTMEMORY_URL"] || "http://localhost:3111";
-const SECRET = process.env["AGENTMEMORY_SECRET"] || "";
+const ENDPOINT = resolveHookEndpoint();
+const REST_URL = ENDPOINT.url;
 
 function authHeaders(): Record<string, string> {
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (SECRET) h["Authorization"] = `Bearer ${SECRET}`;
-  return h;
+  return hookAuthHeaders(ENDPOINT);
 }
 
 async function main() {
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
+  if (reportBlockedTransport(ENDPOINT)) return;
 
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (isSdkChildContext(data)) return;
-
-  const sessionId = (data.session_id as string) || "unknown";
-  const project = (data.cwd as string) || process.cwd();
+  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const project = resolveProject(hookCwd(data));
 
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     try {
-      await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+      const res = await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+        redirect: "error",
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({}),
         signal: AbortSignal.timeout(5000),
       });
+      reportRejectedLogin(res.status);
     } catch {
       // best-effort
     }
   }
 
+  if (!contextInjectionEnabled()) return;
+  const budget = preCompactBudget();
+  if (budget === 0) return;
+
   try {
     const res = await fetch(`${REST_URL}/agentmemory/context`, {
+      redirect: "error",
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ sessionId, project, budget: 1500 }),
+      body: JSON.stringify({ sessionId, project, budget }),
       signal: AbortSignal.timeout(5000),
     });
 
+    reportRejectedLogin(res.status);
     if (res.ok) {
       const result = (await res.json()) as { context?: string };
       if (result.context) {
@@ -65,4 +68,4 @@ async function main() {
   }
 }
 
-main();
+main().catch(() => process.exit(0));

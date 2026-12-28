@@ -1,7 +1,13 @@
 import { homedir } from "node:os";
-import { lstat, readFile, readdir } from "node:fs/promises";
-import { resolve, join } from "node:path";
-import type { ISdk } from "iii-sdk";
+import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { claudeConfigDir, getAgentId } from "../config.js";
+import { isRebindSessionId } from "../replay/profile.js";
+import { coversNativePrompts, isUntyped } from "../replay/native-prompts.js";
+import { stableStringify } from "../capture/event-id.js";
+import { allowedFileRoots, confinePath } from "./path-guard.js";
+import { scrubRecord } from "./privacy.js";
+import type { IIIClient } from "iii-sdk";
 import type {
   CompressedObservation,
   Crystal,
@@ -9,14 +15,25 @@ import type {
   RawObservation,
   Session,
 } from "../types.js";
+import { importOrigin, publicSession } from "../types.js";
 import type { StateKV } from "../state/kv.js";
-import { KV, generateId, fingerprintId } from "../state/schema.js";
-import { parseJsonlText } from "../replay/jsonl-parser.js";
+import { KV, fingerprintId } from "../state/schema.js";
+import { addSessionToProjectIndex } from "../state/session-index.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
+import { sessionOwnerConflict } from "./session-owner.js";
+import { parseJsonlText, type ParsedTranscript } from "../replay/jsonl-parser.js";
+import { checkPayloadFrameSize } from "../state/frame-guard.js";
+import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
+import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { getSearchIndex } from "./search.js";
+import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
+import { requestSummaryRefresh } from "./summary-state.js";
+import { rawFromObservationSource } from "./observation-source.js";
+import { budgetImportedObservationSources } from "./observation-source-budget.js";
+import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
 export const MAX_FILES_DEFAULT = 200;
 export const MAX_FILES_UPPER_BOUND = 1000;
@@ -46,25 +63,41 @@ async function isSymlink(path: string): Promise<boolean> {
   }
 }
 
-function rawFromCompressed(obs: CompressedObservation): RawObservation {
+function splitSyntheticNarrative(narrative: string): { input: unknown; output: string } | null {
+  if (!narrative.startsWith("{")) return null;
+  let at = narrative.indexOf("} | ");
+  while (at >= 0) {
+    try {
+      return { input: JSON.parse(narrative.slice(0, at + 1)), output: narrative.slice(at + 4) };
+    } catch {}
+    at = narrative.indexOf("} | ", at + 1);
+  }
+  try {
+    return { input: JSON.parse(narrative), output: "" };
+  } catch {
+    return null;
+  }
+}
+
+export function rawFromCompressed(obs: CompressedObservation): RawObservation {
+  const retained = rawFromObservationSource(obs);
+  if (retained) return retained;
+  const isPrompt = obs.type === "conversation";
+  const narrative = obs.narrative || "";
+  const split = isPrompt ? null : splitSyntheticNarrative(narrative);
   return {
     id: obs.id,
     sessionId: obs.sessionId,
     timestamp: obs.timestamp,
-    hookType: "post_tool_use",
-    toolName: undefined,
-    toolInput: undefined,
-    toolOutput: undefined,
-    userPrompt: obs.type === "conversation" ? obs.narrative : undefined,
+    hookType: isPrompt ? "prompt_submit" : obs.type === "error" ? "post_tool_failure" : "post_tool_use",
+    toolName: isPrompt ? undefined : obs.title || undefined,
+    toolInput: isPrompt ? undefined : split ? split.input : obs.subtitle || undefined,
+    toolOutput: isPrompt ? undefined : (split ? split.output : narrative) || undefined,
+    userPrompt: isPrompt ? narrative : undefined,
     assistantResponse: undefined,
     raw: { title: obs.title, narrative: obs.narrative, facts: obs.facts },
   };
 }
-
-const LESSON_PATTERNS: RegExp[] = [
-  /\b(always|never|don'?t|do not|make sure|remember to|note:|caveat:|warning:)\b[^.\n]{10,200}[.!\n]/gi,
-  /\b(prefer|avoid)\s[^.\n]{10,200}[.!\n]/gi,
-];
 
 async function deriveCrystalAndLessons(
   kv: StateKV,
@@ -72,17 +105,11 @@ async function deriveCrystalAndLessons(
   project: string,
   rawObs: RawObservation[],
   compressed: CompressedObservation[],
-  firstPrompt: string | undefined,
 ): Promise<void> {
   if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
-
-  const files = new Set<string>();
-  const tools = new Set<string>();
-  for (const c of compressed) {
-    for (const f of c.files || []) files.add(f);
-    if (c.type && c.type !== "conversation" && c.title) tools.add(c.title);
-  }
+  // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
+  const firstPrompt = promptPreview(takeFromTranscript({}, rawObs).firstPrompt);
 
   const assistantTexts: string[] = [];
   const userPrompts: string[] = [];
@@ -97,94 +124,108 @@ async function deriveCrystalAndLessons(
 
   const lessonMatches = new Map<string, string>();
   for (const text of assistantTexts.concat(userPrompts).slice(0, 200)) {
-    for (const pat of LESSON_PATTERNS) {
-      pat.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = pat.exec(text)) !== null && lessonMatches.size < 40) {
-        const snippet = m[0].replace(/\s+/g, " ").trim();
-        if (snippet.length >= 20 && snippet.length <= 220) {
-          const key = snippet.toLowerCase();
-          if (!lessonMatches.has(key)) lessonMatches.set(key, snippet);
-        }
-      }
+    if (lessonMatches.size >= 40) break;
+    for (const sentence of extractLessonSentences(text)) {
+      if (lessonMatches.size >= 40) break;
+      const key = sentence.toLowerCase();
+      if (!lessonMatches.has(key)) lessonMatches.set(key, sentence);
     }
   }
 
   const lessonEntries = Array.from(lessonMatches.values()).slice(0, 20);
   const lessonIds: string[] = [];
   for (const content of lessonEntries) {
-    // Content-addressed ID so re-importing the same JSONL does not
-    // duplicate lessons. fingerprintId hashes the normalized content,
-    // giving a stable lesson_xxx for identical text.
-    const lessonId = fingerprintId("lesson", content.trim().toLowerCase());
     try {
-      const existing = await kv.get<Lesson>(KV.lessons, lessonId);
-      if (existing) {
-        const existingSources = existing.sourceIds || [];
-        const mergedSources = existingSources.includes(sessionId)
-          ? existingSources
-          : [...existingSources, sessionId];
-        const existingTags = existing.tags || [];
-        const mergedTags = existingTags.includes("auto-import")
-          ? existingTags
-          : [...existingTags, "auto-import"];
-        const merged: Lesson = {
-          ...existing,
-          sourceIds: mergedSources,
-          tags: mergedTags,
-          reinforcements: (existing.reinforcements || 0) + 1,
-          updatedAt: createdAt,
-          lastReinforcedAt: createdAt,
-        };
-        await kv.set(KV.lessons, lessonId, merged);
-      } else {
-        const lesson: Lesson = {
-          id: lessonId,
-          content,
-          context: firstPrompt || project,
-          confidence: 0.4,
-          reinforcements: 0,
-          source: "consolidation",
-          sourceIds: [sessionId],
-          project,
-          tags: ["auto-import"],
-          createdAt,
-          updatedAt: createdAt,
-          decayRate: 0.05,
-        };
-        await kv.set(KV.lessons, lessonId, lesson);
-      }
-      lessonIds.push(lessonId);
+      const liveId = await withProjectLesson(kv, { replaySessionId: sessionId }, project, content, async (lessonId, existing) => {
+        if (existing?.deleted) return null;
+        if (existing) {
+          const existingSources = existing.sourceIds || [];
+          const existingTags = existing.tags || [];
+          const newEvidence = !existingSources.includes(sessionId);
+          if (newEvidence || !existingTags.includes("auto-import")) {
+            const merged: Lesson = {
+              ...existing,
+              sourceIds: newEvidence ? [...existingSources, sessionId] : existingSources,
+              tags: existingTags.includes("auto-import") ? existingTags : [...existingTags, "auto-import"],
+              reinforcements: existing.reinforcements || 0,
+              updatedAt: createdAt,
+            };
+            if (newEvidence) reinforceLesson(merged);
+            await kv.set(KV.lessons, lessonId, merged);
+          }
+        } else {
+          const lesson: Lesson = {
+            id: lessonId,
+            content,
+            context: firstPrompt || project,
+            confidence: 0.4,
+            reinforcements: 0,
+            source: "consolidation",
+            sourceIds: [sessionId],
+            project,
+            tags: ["auto-import"],
+            createdAt,
+            updatedAt: createdAt,
+            decayRate: 0.05,
+          };
+          await kv.set(KV.lessons, lessonId, lesson);
+        }
+        return lessonId;
+      });
+      if (liveId) lessonIds.push(liveId);
     } catch {}
   }
+  if (lessonIds.length > 0) resetLessonIndex();
 
   // Content-addressed on sessionId so re-importing the same session
   // upserts the crystal in place instead of creating a new one.
   const crystalId = fingerprintId("crystal", sessionId);
-  const narrativePreview = firstPrompt
-    ? firstPrompt.slice(0, 300)
-    : compressed
-        .slice(0, 5)
-        .map((c) => c.narrative || c.title)
-        .filter(Boolean)
-        .join(" · ")
-        .slice(0, 300);
+  const firstEvents = compressed
+    .slice(0, 5)
+    .map((c) => c.narrative || c.title)
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 300);
 
-  try {
-    const existingCrystal = await kv.get<Crystal>(KV.crystals, crystalId);
+  await withKeyedLock(`replay-crystal:${sessionId}`, async () => {
+    const existing = await kv.get<Crystal>(KV.crystals, crystalId);
+    // Parent and child files share a crystal. Only retain details backed by
+    // surviving replay rows and live lessons from this project.
+    const rows = existing ? await kv.list<CompressedObservation>(KV.observations(sessionId)) : compressed;
+    const files = new Set<string>();
+    const tools = new Set<string>();
+    const current = new Set(compressed.map(row => row.id));
+    let partial = false;
+    for (const row of rows) {
+      if (!isReplayRow(row)) continue;
+      if (!current.has(row.id)) partial = true;
+      for (const file of row.files || []) files.add(file);
+      if (row.type && row.type !== "conversation" && row.title) tools.add(row.title);
+    }
+    if (partial && existing?.project === project) {
+      const prior = existing.lessons.filter(id => !lessonIds.includes(id)).slice(0, 20);
+      const lessons = await Promise.all(prior.map(id => kv.get<Lesson>(KV.lessons, id)));
+      for (const lesson of lessons) {
+        if (lesson && !lesson.deleted && lesson.project === project && lesson.sourceIds?.includes(sessionId)) {
+          lessonIds.push(lesson.id);
+        }
+      }
+    }
+    const told = existing?.narrative;
+    const kept = !firstPrompt && told && isTypedPromptOf(rows, told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
-      narrative: narrativePreview || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+      narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
-      lessons: lessonIds,
-      sourceActionIds: existingCrystal?.sourceActionIds ?? [],
+      lessons: lessonIds.slice(0, 20),
+      sourceActionIds: existing?.sourceActionIds ?? [],
       sessionId,
       project,
-      createdAt: existingCrystal?.createdAt ?? createdAt,
+      createdAt: existing?.createdAt ?? createdAt,
     };
     await kv.set(KV.crystals, crystalId, crystal);
-  } catch {}
+  }).catch(() => {});
 }
 
 function isRawShape(o: unknown): o is RawObservation {
@@ -196,12 +237,116 @@ function isRawShape(o: unknown): o is RawObservation {
 async function loadObservations(
   kv: StateKV,
   sessionId: string,
-): Promise<RawObservation[]> {
+): Promise<{ observations: RawObservation[]; sourceRetention: SourceRetention[] }> {
   const rows = await kv.list<RawObservation | CompressedObservation>(
     KV.observations(sessionId),
   );
-  return rows.map((r) => (isRawShape(r) ? r : rawFromCompressed(r as CompressedObservation)));
+  return {
+    observations: rows.map((r) => (isRawShape(r) ? r : rawFromCompressed(r as CompressedObservation))),
+    sourceRetention: rows.map((row) => {
+      const source = !isRawShape(row) ? row.source : undefined;
+      return {
+        observationId: row.id,
+        retained: isRawShape(row) || source !== undefined,
+        ...(source ? { truncated: source.truncated, originalBytes: source.originalBytes } : {}),
+      };
+    }),
+  };
 }
+
+interface SourceRetention {
+  observationId: string;
+  retained: boolean;
+  truncated?: boolean;
+  originalBytes?: number;
+}
+
+function profileForFile(file: string, roots: string[]): string | undefined {
+  const root = roots.find((dir) => {
+    const path = relative(dir, file);
+    return !isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep);
+  });
+  return root && fingerprintId("profile", root);
+}
+
+function isReplayRow({ origin }: CompressedObservation): boolean {
+  return origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT);
+}
+
+async function relatedTranscript(file: string, sessionId: string, profileId: string, roots: string[]) {
+  try {
+    if (isSensitive(file) || !(await lstat(file)).isFile()) return;
+    const real = await realpath(file);
+    if (isSensitive(real) || profileForFile(real, roots) !== profileId) return;
+    const parsed = parseJsonlText(await readFile(real, "utf-8"));
+    if (parsed.sessionId !== sessionId) return;
+    parsed.observations = parsed.observations.map(obs => scrubRecord(obs));
+    return parsed;
+  } catch {
+    return;
+  }
+}
+
+async function coversHistory(
+  file: string, profileId: string, roots: string[], parsed: ParsedTranscript,
+  incoming: CompressedObservation[], saved: CompressedObservation[], native: boolean, project: string,
+): Promise<boolean> {
+  const { sessionId } = parsed;
+  // Derive related paths from the canonical filename, never from JSONL text.
+  const agents = dirname(file);
+  const child = basename(agents) === "subagents" && basename(dirname(agents)) === sessionId;
+  const sessionDir = child ? dirname(agents) : file.slice(0, -".jsonl".length);
+  const readParent = () => relatedTranscript(sessionDir + ".jsonl", sessionId, profileId, roots);
+  if (native) {
+    const main = child ? await readParent() : parsed;
+    return !!main && coversNativePrompts(saved, main.observations, project);
+  }
+
+  const prior = new Map(saved.map(row => [row.id, row]));
+  if (!prior.size) return false;
+  // A shared prefix is not proof of continuity. Account for every stored event
+  // across the parent and any previously imported subagent transcripts.
+  const remaining = new Set(prior.keys());
+  function matches(rows: CompressedObservation[], generatedTimeCount: number) {
+    for (const [i, row] of rows.entries()) {
+      const old = prior.get(row.id);
+      if (!old) continue;
+      if (i >= generatedTimeCount && old.timestamp !== row.timestamp) return false;
+      if (old.narrative !== row.narrative || old.type !== row.type) return false;
+      if (old.source && !old.source.truncated && stableStringify(old.source) !== stableStringify(row.source)) return false;
+      remaining.delete(row.id);
+    }
+    return true;
+  }
+  if (!matches(incoming, parsed.generatedTimeCount)) return false;
+  if (!remaining.size) return true;
+  if (basename(sessionDir) !== sessionId) return false;
+  if (child) {
+    const parent = await readParent();
+    if (!parent || !matches(parent.observations.map(buildSyntheticCompression), parent.generatedTimeCount)) return false;
+    if (!remaining.size) return true;
+  }
+  const children = join(sessionDir, "subagents");
+  try {
+    if (!(await lstat(sessionDir)).isDirectory() || !(await lstat(children)).isDirectory()) return false;
+    const names = await readdir(children);
+    if (names.length > MAX_FILES_UPPER_BOUND) return false;
+    for (const name of names) {
+      if (!name.endsWith(".jsonl") || join(children, name) === file) continue;
+      const sibling = await relatedTranscript(join(children, name), sessionId, profileId, roots);
+      if (!sibling) continue;
+      if (!matches(sibling.observations.map(buildSyntheticCompression), sibling.generatedTimeCount)) return false;
+      if (!remaining.size) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+const profileConflict = {
+  success: false, error: "Transcript session ID belongs to a different profile, project or agent.", conflicts: 1,
+} as const;
 
 async function findJsonlFiles(
   root: string,
@@ -258,20 +403,30 @@ async function findJsonlFiles(
   };
 }
 
-export function registerReplayFunctions(sdk: ISdk, kv: StateKV): void {
+// What a session takes from the prompts that a person typed in a transcript.
+function takeFromTranscript(session: Partial<Session>, observations: RawObservation[]): Partial<Session> {
+  const taken: Partial<Session> = {};
+  for (const obs of observations) {
+    if (obs.userPrompt && !isUntyped(obs)) Object.assign(taken, takeFromPrompt({ ...session, ...taken }, obs.userPrompt, obs.timestamp));
+  }
+  return taken;
+}
+
+export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction(
     "mem::replay::load",
     async (data: { sessionId: string }): Promise<
-      | { success: true; timeline: Timeline; session: Session | null }
+      | { success: true; timeline: Timeline; session: Session | null; sourceRetention: SourceRetention[] }
       | { success: false; error: string }
     > => {
       if (!data?.sessionId || typeof data.sessionId !== "string") {
         return { success: false, error: "sessionId is required" };
       }
       const session = await kv.get<Session>(KV.sessions, data.sessionId);
-      const observations = await loadObservations(kv, data.sessionId);
+      const { observations, sourceRetention } = await loadObservations(kv, data.sessionId);
       const timeline = projectTimeline(observations);
-      return { success: true, timeline, session };
+      const result = { success: true as const, timeline, session: session && publicSession(session), sourceRetention };
+      return checkPayloadFrameSize(result, "this session is too large to replay in one response") ?? result;
     },
   );
 
@@ -280,18 +435,19 @@ export function registerReplayFunctions(sdk: ISdk, kv: StateKV): void {
     async (): Promise<{ success: true; sessions: Session[] }> => {
       const sessions = await kv.list<Session>(KV.sessions);
       sessions.sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
-      return { success: true, sessions };
+      return { success: true, sessions: sessions.map(publicSession) };
     },
   );
 
   sdk.registerFunction(
     "mem::replay::import-jsonl",
     async (
-      data: { path?: string; maxFiles?: number } = {},
+      data: { path?: string; maxFiles?: number; rebindProfile?: boolean; rebindSessionId?: string; agentId?: string } = {},
     ): Promise<
       | {
           success: true;
           imported: number;
+          conflicts?: number;
           sessionIds: string[];
           observations: number;
           discovered: number;
@@ -299,10 +455,19 @@ export function registerReplayFunctions(sdk: ISdk, kv: StateKV): void {
           traversalCapped: boolean;
           maxFiles: number;
           maxFilesUpperBound: number;
+          sourceTruncated: number;
+          sourceOmitted: number;
         }
-      | { success: false; error: string }
+      | { success: false; error: string; imported?: number; conflicts?: number; sessionIds?: string[]; observations?: number }
     > => {
-      const defaultRoot = join(homedir(), ".claude", "projects");
+      const rebind = data.rebindProfile === true;
+      const target = data.rebindSessionId;
+      if (target !== undefined && (!rebind || !isRebindSessionId(target))) {
+        return { success: false, error: "A saved path-based session ID requires explicit profile rebinding." };
+      }
+      const requestAgentId = typeof data.agentId === "string" ? data.agentId.trim().slice(0, 128) || undefined : undefined;
+      const defaultRoot = resolve(claudeConfigDir(), "projects");
+      const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
       const rawPath = data.path || defaultRoot;
       if (typeof rawPath !== "string" || rawPath.length === 0) {
         return { success: false, error: "path must be a non-empty string" };
@@ -310,19 +475,38 @@ export function registerReplayFunctions(sdk: ISdk, kv: StateKV): void {
       const expanded = rawPath.startsWith("~")
         ? join(homedir(), rawPath.slice(1))
         : rawPath;
-      const abs = resolve(expanded);
-      if (isSensitive(abs)) {
+      const requested = resolve(expanded);
+      if (isSensitive(requested)) {
         return { success: false, error: "refusing to process sensitive-looking path" };
       }
-      if (await isSymlink(abs)) {
+      if (await isSymlink(requested)) {
         return { success: false, error: "symlinks are not supported" };
       }
+      // confinePath resolves its allowed roots too. A projects link must not grant access to its target.
+      const projectRoots: string[] = [];
+      for (const root of transcriptRoots) {
+        try {
+          if ((await lstat(root)).isDirectory()) projectRoots.push(await realpath(root));
+        } catch {
+          if (requested === root) return { success: false, error: "path not found" };
+        }
+      }
+      projectRoots.sort((a, b) => b.length - a.length);
+      const confined = await confinePath(requested, allowedFileRoots(projectRoots));
+      if (!confined.ok) {
+        return { success: false, error: confined.error };
+      }
+      const abs = confined.path;
 
       let stat;
       try {
         stat = await lstat(abs);
       } catch {
         return { success: false, error: "path not found" };
+      }
+
+      if (rebind && (!data.path || !stat.isFile() || !abs.endsWith(".jsonl"))) {
+        return { success: false, error: "Rebinding requires one explicit .jsonl file in a Claude profile." };
       }
 
       // Valid integer requests are clamped to MAX_FILES_UPPER_BOUND so
@@ -361,18 +545,26 @@ export function registerReplayFunctions(sdk: ISdk, kv: StateKV): void {
           traversalCapped,
           maxFiles,
           maxFilesUpperBound: MAX_FILES_UPPER_BOUND,
+          sourceTruncated: 0,
+          sourceOmitted: 0,
         };
       }
 
-      const sessionIds: string[] = [];
+      const sessionIds = new Set<string>();
+      let imported = 0;
       let observationCount = 0;
+      let conflicts = 0;
+      let sourceTruncated = 0;
+      let sourceOmitted = 0;
 
       for (const file of files) {
         if (isSensitive(file)) continue;
         if (await isSymlink(file)) continue;
         let text: string;
+        let canonicalFile: string;
         try {
-          text = await readFile(file, "utf-8");
+          canonicalFile = projectRoots.length ? await realpath(file) : file;
+          text = await readFile(canonicalFile, "utf-8");
         } catch (err) {
           logger.warn("replay: failed to read jsonl", {
             file,
@@ -381,88 +573,172 @@ export function registerReplayFunctions(sdk: ISdk, kv: StateKV): void {
           continue;
         }
 
-        const parsed = parseJsonlText(text, generateId("sess"));
+        const replayProfileId = profileForFile(canonicalFile, projectRoots);
+        const parsed = parseJsonlText(text, fingerprintId("sess", file));
         if (parsed.observations.length === 0) continue;
+        parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
-        const firstPromptObs = parsed.observations.find(
-          (o) => typeof o.userPrompt === "string" && o.userPrompt.trim().length > 0,
-        );
-        const firstPrompt = firstPromptObs?.userPrompt
-          ? firstPromptObs.userPrompt.replace(/\s+/g, " ").trim().slice(0, 200)
-          : undefined;
-
-        const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
-        if (existing) {
-          existing.observationCount =
-            (existing.observationCount || 0) + parsed.observations.length;
-          if (parsed.endedAt > (existing.endedAt || "")) {
-            existing.endedAt = parsed.endedAt;
+        if (target && !parsed.pathSessionId) {
+          return { success: false, error: "Cannot override a session ID recorded in the transcript." };
+        }
+        const incoming = parsed.observations.map((obs) => {
+          const synthetic = buildSyntheticCompression(obs);
+          synthetic.origin = importOrigin(synthetic.origin, synthetic.timestamp, isUntyped(obs) ? UNTYPED_PROMPT : "jsonl");
+          return synthetic;
+        });
+        const commit = () => withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+          const existing = await kv.get<Session>(KV.sessions, parsed.sessionId);
+          if (existing) {
+            const sameCwd = parsed.project !== "unknown" && (existing.cwd === parsed.cwd || existing.firstCwd === parsed.cwd);
+            const project = sameCwd ? existing.project : parsed.project;
+            if (existing.id && existing.id !== parsed.sessionId) return profileConflict;
+            if (sessionOwnerConflict(existing, project, requestAgentId)) return profileConflict;
+            if (replayProfileId && existing.project !== project) return profileConflict;
+            if (existing.replayProfileId && existing.replayProfileId !== replayProfileId && !rebind) return profileConflict;
           }
-          if (existing.status === "active") existing.status = "completed";
-          const existingTags = existing.tags || [];
-          if (!existingTags.includes("jsonl-import")) {
-            existing.tags = [...existingTags, "jsonl-import"];
+          if (rebind && (!existing || !replayProfileId)) return profileConflict;
+          const existingRows = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
+          const byId = new Map(existingRows.map(row => [row.id, row]));
+          if (replayProfileId && (rebind || !existing?.replayProfileId)) {
+            const replayRows = existingRows.filter(isReplayRow);
+            if (target && !replayRows.length) return profileConflict;
+            const native = !replayRows.length && !existing?.tags?.includes("jsonl-import");
+            if (native && existing && (parsed.project === "unknown" ||
+                (existing.cwd !== parsed.cwd && existing.firstCwd !== parsed.cwd))) return profileConflict;
+            const saved = replayRows.length ? replayRows : existingRows;
+            if (rebind || !native || saved.length || existing?.observationCount) {
+              if (!await coversHistory(canonicalFile, replayProfileId, projectRoots, parsed, incoming, saved, native, existing?.project ?? parsed.project)) {
+                return profileConflict;
+              }
+            }
           }
-          if (!existing.firstPrompt && firstPrompt) {
-            existing.firstPrompt = firstPrompt;
+          for (const [i, row] of incoming.entries()) {
+            const old = byId.get(row.id);
+            if (!old) continue;
+            if (i < parsed.generatedTimeCount) {
+              parsed.observations[i]!.timestamp = row.timestamp = old.timestamp;
+              if (row.origin) row.origin.capturedAt = old.timestamp;
+            }
+            if (old.compressedAt) row.compressedAt = old.compressedAt;
           }
-          await kv.set(KV.sessions, existing.id, existing);
-        } else {
-          const session: Session = {
+          const agentId = existing ? existing.agentId : requestAgentId ?? getAgentId();
+          if (agentId) for (const row of incoming) row.agentId = agentId;
+          const planned = budgetImportedObservationSources(incoming, existingRows);
+          if (!planned.success) return planned;
+          const sessionRow: Session = existing ? { ...existing } : {
             id: parsed.sessionId,
             project: parsed.project,
             cwd: parsed.cwd,
             startedAt: parsed.startedAt,
             endedAt: parsed.endedAt,
             status: "completed",
-            observationCount: parsed.observations.length,
+            observationCount: 0,
             tags: ["jsonl-import"],
-            firstPrompt,
+            ...(agentId ? { agentId } : {}),
           };
-          await kv.set(KV.sessions, session.id, session);
+          sessionRow.id ||= parsed.sessionId;
+          if (replayProfileId) sessionRow.replayProfileId = replayProfileId;
+          if (rebind && parsed.pathSessionId) sessionRow.replaySourceId = parsed.pathSessionId;
+          const added = new Set(planned.observations.filter(row => !byId.has(row.id)).map(row => row.id)).size;
+          sessionRow.observationCount = Math.max(sessionRow.observationCount || 0, byId.size) + added;
+          if (existing && existing.status !== "active" && added) {
+            // Summarizing an import does not transfer ownership of the session clock.
+            const native = !existing.tags?.includes("jsonl-import") || existingRows.some(row => !isReplayRow(row));
+            if (native || await kv.get(KV.summaries, parsed.sessionId) || await kv.get(KV.summaryRepairs, parsed.sessionId)) {
+              await requestSummaryRefresh(kv, parsed.sessionId);
+            }
+            if (!native && parsed.endedAt > (sessionRow.endedAt || "")) sessionRow.endedAt = parsed.endedAt;
+          }
+          Object.assign(sessionRow, takeFromTranscript(sessionRow, parsed.observations));
+          for (let i = 0; i < planned.observations.length; i += 20) {
+            const batch = planned.observations.slice(i, i + 20);
+            const results = await Promise.allSettled(batch.map((obs) => kv.set(KV.observations(parsed.sessionId), obs.id, obs)));
+            const failure = results.find((result) => result.status === "rejected");
+            if (failure) throw failure.reason;
+          }
+          await kv.set(KV.sessions, parsed.sessionId, sessionRow);
+          return { ...planned, sessionRow, added };
+        });
+        // Only path-derived IDs need an alias lookup. Serialize the lookup and write
+        // so an ordinary import cannot create a second session during a move.
+        const pathId = parsed.pathSessionId;
+        const committed = pathId && replayProfileId ? await withKeyedLock(`replay-path:${pathId}`, async () => {
+          const owners = (await kv.list<Session>(KV.sessions)).filter(s => s.id === pathId || s.replaySourceId === pathId);
+          if (owners.length > 1 || (target && owners.length && owners[0]!.id !== target)) return profileConflict;
+          const id = target ?? owners[0]?.id ?? pathId;
+          if (id !== pathId) {
+            parsed.sessionId = id;
+            for (const row of parsed.observations) row.sessionId = id;
+            for (const row of incoming) row.sessionId = id;
+          }
+          return commit();
+        }) : await commit();
+        if (!committed.success) {
+          if (stat.isDirectory() && "conflicts" in committed) {
+            conflicts++;
+            continue;
+          }
+          return { ...committed, imported, sessionIds: [...sessionIds], observations: observationCount };
         }
+        const { sessionRow, observations: compressed } = committed;
+        // Prompts that say too little leave a session without a title. It is then named after the files it edited.
+        await nameSession(kv, parsed.sessionId);
+        sourceTruncated += committed.sourceTruncated;
+        sourceOmitted += committed.sourceOmitted;
+        await addSessionToProjectIndex(kv, sessionRow.project, {
+          id: sessionRow.id,
+          startedAt: sessionRow.startedAt,
+          ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
+        }).catch(() => {});
 
-        const searchIndex = getSearchIndex();
-        const compressed: CompressedObservation[] = [];
-        await Promise.all(
-          parsed.observations.map(async (obs) => {
-            const synthetic = buildSyntheticCompression(obs);
-            compressed.push(synthetic);
-            await kv.set(KV.observations(parsed.sessionId), obs.id, synthetic);
-            searchIndex.add(synthetic);
-          }),
-        );
-        observationCount += parsed.observations.length;
-        sessionIds.push(parsed.sessionId);
+        // BM25 + vector in one path so jsonl-imported observations are
+        // reachable by semantic search, not just keyword.
+        try {
+          await indexRecords(compressed, [], kv);
+        } catch (err) {
+          logger.warn("Import indexing failed; restart rebuild will recover", {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+        observationCount += committed.added;
+        imported++;
+        sessionIds.add(parsed.sessionId);
 
         await deriveCrystalAndLessons(
           kv,
           parsed.sessionId,
-          parsed.project,
+          sessionRow.project || parsed.project,
           parsed.observations,
           compressed,
-          firstPrompt,
         );
       }
 
-      await safeAudit(kv, "import", "mem::replay::import-jsonl", sessionIds, {
-        source: "jsonl",
-        path: abs,
-        files: files.length,
-        observations: observationCount,
-      });
-
-      return {
-        success: true,
-        imported: files.length,
-        sessionIds,
+      if (rebind && !imported) {
+        return { success: false, error: "Could not verify the moved transcript against saved events." };
+      }
+      const counts = {
+        imported,
+        sessionIds: [...sessionIds],
         observations: observationCount,
         discovered,
         truncated,
         traversalCapped,
         maxFiles,
         maxFilesUpperBound: MAX_FILES_UPPER_BOUND,
+        sourceTruncated,
+        sourceOmitted,
+        ...(conflicts ? { conflicts } : {}),
       };
+      if (conflicts && !imported) return { ...profileConflict, ...counts };
+      await safeAudit(kv, "import", "mem::replay::import-jsonl", counts.sessionIds, {
+        source: "jsonl",
+        path: abs,
+        files: imported,
+        ...(conflicts ? { conflicts } : {}),
+        ...(rebind ? { rebindProfile: true } : {}),
+        observations: observationCount,
+      });
+      return { success: true, ...counts };
     },
   );
 }

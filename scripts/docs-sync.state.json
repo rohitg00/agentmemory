@@ -1,0 +1,45 @@
+{
+  "version": "0.9.40",
+  "facts": {
+    "mcpTools": [
+      "54"
+    ],
+    "coreTools": [
+      "9"
+    ],
+    "fallbackTools": [
+      "7"
+    ],
+    "restEndpoints": [
+      "151"
+    ],
+    "skills": [
+      "18"
+    ],
+    "hooks": [
+      "12"
+    ],
+    "tests": [
+      "8500+"
+    ],
+    "functions": [
+      "332"
+    ],
+    "sourceFiles": [
+      "313"
+    ],
+    "loc": [
+      "79000"
+    ],
+    "kvScopes": [
+      "77"
+    ],
+    "defaultTools": [
+      "48"
+    ],
+    "workspaceTools": [
+      "14"
+    ]
+  },
+  "engineVersion": "0.25.1"
+}

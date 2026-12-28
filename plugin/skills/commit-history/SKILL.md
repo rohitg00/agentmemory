@@ -1,20 +1,59 @@
 ---
 name: commit-history
-description: List recent git commits that are linked to agent sessions, optionally filtered by branch or repo. Use when the user asks "show agent commits", "what has the agent shipped", or wants a list of commits with their session context.
+description: List recent git commits linked to agent sessions, optionally filtered by branch or repo. Use when the user asks "show agent commits", "what has the agent shipped", "list linked commits", or wants commits with their session context.
 argument-hint: "[branch=... repo=... limit=...]"
 user-invocable: true
 ---
 
 The user wants a list of agent-linked commits. Filter args: $ARGUMENTS
 
-Parse `$ARGUMENTS` for optional `branch=<name>`, `repo=<url-or-fragment>`, and `limit=<n>` tokens. A bare numeric token becomes the limit. Defaults: no branch filter, no repo filter, limit 100, max 500.
+## Quick start
 
-Call the `memory_commits` MCP tool with the parsed filters. If the MCP tool is unavailable, fall back to HTTP: build `GET $AGENTMEMORY_URL/agentmemory/commits` and append each filter as a URL-encoded query parameter (use `URLSearchParams` or `encodeURIComponent` on `branch`, `repo`, and `limit`) so values containing `?`, `&`, or `#` cannot corrupt the request. Include `Authorization: Bearer $AGENTMEMORY_SECRET` when set.
+```text
+memory_commits {"branch":"main","limit":20}
+```
 
-Render the result as a reverse-chronological list:
-- Short SHA, branch, authored timestamp
-- Commit message first line
-- Linked session id(s) (first 8 chars each) and observation counts where present
-- File count when `files` is provided
+Display `shortSha`, `linkedAt`, the first line of `message` and `sessionIds`
+when present. The listing does not include session observation counts.
 
-If the result is empty, tell the user the filter matched no commits and suggest dropping the branch/repo filter. Do not invent commits.
+## Why
+
+Render only the commits the tool returned, newest first. An empty result means
+the filter matched nothing, not that work is missing.
+
+## Workflow
+
+1. Parse `$ARGUMENTS` for `branch=<name>`, `repo=<recorded-repo>` and
+   `limit=<n>`. A bare number is the limit. The default is 100, capped at 500.
+   Branch and repository filters require exact matches.
+2. Call `memory_commits` with the parsed filters. Keep the returned order,
+   newest `linkedAt` first. Label `authoredAt` separately if needed.
+3. For each commit, count the entries in `files` only if the array is
+   present. To include observation counts, pass the full `sha` to
+   `memory_commit_lookup` and read `sessions[].observationCount`.
+4. Report an empty result as no matches for the selected filters. A missing
+   link tells you nothing about whether the commit shipped.
+
+## Anti-patterns
+
+WRONG (REST fallback): concatenate `?branch=` + raw branch name, so a name with
+`?`, `&`, or `#` corrupts the query string.
+
+RIGHT: URL-encode every value with `URLSearchParams`/`encodeURIComponent` before
+appending to `GET /agentmemory/commits`.
+
+## Checklist
+
+- Filters parsed; bare number treated as limit; limit capped at 500.
+- Output is reverse-chronological.
+- Session IDs come from the links. Observation counts come from per-commit lookup.
+- REST fallback URL-encodes branch, repo, and limit.
+
+## See also
+
+- `commit-context`: drill into one commit's session.
+- `recall`: search the observations behind a linked session.
+
+## Troubleshooting
+
+See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if `memory_commits` is not available.

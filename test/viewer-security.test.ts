@@ -1,6 +1,7 @@
 import { describe, it, expect, afterAll } from "vitest";
 import type { AddressInfo } from "node:net";
 import { request as httpRequest } from "node:http";
+import { VERSION } from "../src/version.js";
 import { renderViewerDocument } from "../src/viewer/document.js";
 import {
   buildAllowedHosts,
@@ -8,7 +9,12 @@ import {
   startViewerServer,
 } from "../src/viewer/server.js";
 
-describe("viewer document security", () => {
+describe("viewer document", () => {
+  it("shows the runtime version in the bundled viewer", () => {
+    const rendered = renderViewerDocument();
+    expect(rendered.found && rendered.html.includes(`v${VERSION}`)).toBe(true);
+  });
+
   it("serves a nonce-backed CSP without unsafe-inline script execution", () => {
     const rendered = renderViewerDocument();
     expect(rendered.found).toBe(true);
@@ -20,13 +26,10 @@ describe("viewer document security", () => {
     expect(rendered.csp).not.toContain("script-src 'unsafe-inline'");
     expect(rendered.html).toContain("<script nonce=\"");
     expect(rendered.html).not.toContain("__AGENTMEMORY_VIEWER_NONCE__");
+    expect(rendered.html).not.toMatch(/<(?:link|script|img)\b[^>]*\b(?:href|src)\s*=\s*["'](?:https?:)?\/\//i);
   });
 
-  it("does not loosen img-src with bare data: URI allowance (#447)", () => {
-    // #313 added `data:` so an inline-SVG favicon could load. #447 reverts
-    // that by self-hosting the favicon at /favicon.svg — `data:` would
-    // also allow any data:image/png;base64,... and (in some browsers)
-    // data:text/html;base64,..., which the viewer never needs.
+  it("does not loosen img-src with bare data: URI allowance", () => {
     const rendered = renderViewerDocument();
     expect(rendered.found).toBe(true);
     if (!rendered.found) return;
@@ -200,17 +203,14 @@ describe("viewer request handler DNS rebinding defence (e2e)", () => {
   it("accepts loopback Host headers and serves the viewer HTML", async () => {
     const { port } = await spinUpViewer();
     const res = await request(port, `localhost:${port}`, "/");
-    // 200 with the viewer HTML when the bundled template is resolvable,
-    // or 404 when running from source without `npm run build` having
-    // populated dist/viewer/. Either way it's NOT 403 — the host gate
-    // passed. The CSP nonce assertion below is the load-bearing check.
-    expect(res.status === 200 || res.status === 404).toBe(true);
-    if (res.status === 200) {
-      expect(res.body).toContain("agentmemory viewer");
-    }
+    expect(res.status).toBe(200);
+    expect(res.body).toContain("agentmemory viewer");
+    const nonce = /<script nonce="([^"]+)"/.exec(res.body)?.[1];
+    expect(nonce).toBeTruthy();
+    expect(res.headers["content-security-policy"]).toContain(`script-src 'nonce-${nonce}'`);
   });
 
-  it("serves /favicon.svg with image/svg+xml so the tight CSP can drop data: (#447)", async () => {
+  it("serves /favicon.svg with image/svg+xml so the tight CSP can drop data:", async () => {
     const { port } = await spinUpViewer();
     const res = await request(port, `localhost:${port}`, "/favicon.svg");
     expect(res.status).toBe(200);
@@ -219,8 +219,8 @@ describe("viewer request handler DNS rebinding defence (e2e)", () => {
     // SVG payload must actually be SVG, not the proxied REST error body.
     expect(res.body).toMatch(/^<svg\b/);
     expect(res.body).toContain("</svg>");
-    // Sanity-check the artwork: rounded dark tile + green "AM" lettering.
-    expect(res.body).toContain('fill="#111111"');
-    expect(res.body).toContain(">AM<");
+    // Sanity-check it is real SVG artwork, not an error page.
+    expect(res.body).toContain('<svg');
+    expect(res.body).toMatch(/<svg[^>]*viewBox="0 0 64 64"/);
   });
 });

@@ -1,4 +1,9 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
+import { truncateText } from "./_capture-filter.js";
+import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
+import { captureObservation, isDrainChild, runDrainChild, stripPrivateData, withEventId } from "./_capture.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -6,57 +11,47 @@ function isSdkChildContext(payload: unknown): boolean {
   return (payload as { entrypoint?: unknown }).entrypoint === "sdk-ts";
 }
 
-const REST_URL = process.env["AGENTMEMORY_URL"] || "http://localhost:3111";
-const SECRET = process.env["AGENTMEMORY_SECRET"] || "";
-
-function authHeaders(): Record<string, string> {
-  const h: Record<string, string> = { "Content-Type": "application/json" };
-  if (SECRET) h["Authorization"] = `Bearer ${SECRET}`;
-  return h;
-}
+const OBSERVE_TIMEOUT_MS = 2000;
+const EXIT_CAP_MS = 2500;
 
 async function main() {
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
+  if (isDrainChild()) return runDrainChild();
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
 
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
+  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const agentId = data.agent_id || data.agentId || data.agentName;
+  const agentType = data.agent_type || data.agentType || data.agentDisplayName || data.agentName;
+  const reply = data.last_assistant_message ?? data.response;
+  const redactedReply = typeof reply === "string" ? stripPrivateData(reply) : "";
+  const lastMsg = truncateText(redactedReply, 4000);
 
-  if (isSdkChildContext(data)) return;
+  const cwd = hookCwd(data) || process.cwd();
 
-  const sessionId = (data.session_id as string) || "unknown";
-  const lastMsg =
-    typeof data.last_assistant_message === "string"
-      ? data.last_assistant_message.slice(0, 4000)
-      : "";
-
-  try {
-    await fetch(`${REST_URL}/agentmemory/observe`, {
-      method: "POST",
-      headers: authHeaders(),
-      body: JSON.stringify({
-        hookType: "subagent_stop",
-        sessionId,
-        project: data.cwd || process.cwd(),
-        cwd: data.cwd || process.cwd(),
-        timestamp: new Date().toISOString(),
-        data: {
-          agent_id: data.agent_id,
-          agent_type: data.agent_type,
-          last_message: lastMsg,
-        },
-      }),
-      signal: AbortSignal.timeout(2000),
-    });
-  } catch {
-    // fire and forget
-  }
+  const body = {
+    hookType: "subagent_stop",
+    sessionId,
+    project: resolveProject(cwd),
+    cwd,
+    timestamp: new Date().toISOString(),
+    data: {
+      agent_id: agentId,
+      agent_type: agentType,
+      last_message: lastMsg,
+    },
+  };
+  void captureObservation(
+    withEventId(
+      body,
+      {},
+      { ...body.data, last_message: redactedReply, stop_hook_active: data.stop_hook_active === true },
+      { stable: Boolean(data.agent_id || data.agentId) },
+    ),
+    OBSERVE_TIMEOUT_MS,
+  );
+  setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
 }
 
-main();
+main().catch(() => process.exit(0));

@@ -1,0 +1,890 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import type { IIIClient } from "iii-sdk";
+import { z } from "zod";
+import type { CompressedObservation, HookPayload, Session } from "../types.js";
+import { KV, generateId } from "../state/schema.js";
+import { STATE_SCOPE_SAVE_LIMIT_BYTES } from "../state/scope-size.js";
+import type { StateKV } from "../state/kv.js";
+import { withKeyedLock } from "../state/keyed-mutex.js";
+import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
+import { logger } from "../logger.js";
+import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
+import {
+  guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
+  EVENT_SHARD_CHARS,
+  EVENT_SHARDS,
+  captureEventScope as eventScope,
+  type CompletedEvent,
+} from "../capture/event-record.js";
+import { CaptureVectors } from "../capture/vector-receipts.js";
+import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
+import { readTurnText, TURN_TEXT_LIMIT } from "./observation-source.js";
+import { restoreIndexEntries } from "./observe.js";
+import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
+import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
+import { scrubRecord } from "./privacy.js";
+import { sourcePromptCut } from "./observation-source.js";
+import { runtimeConfigPath } from "../cli/engine-launch.js";
+import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
+import {
+  drainSpool,
+  endpointSpoolDir,
+  reconcileSent,
+  spoolDir,
+  spoolHasRecords,
+  spoolReadDirs,
+  spoolPolicy,
+  spoolSummary,
+  type DrainResult,
+  type Delivery,
+  type SentMark,
+  type SpoolRecord,
+  type SpoolSummary,
+} from "../capture/spool.js";
+
+export type InboxState = "pending" | "retrying" | "dead";
+
+export interface InboxRecord {
+  recovery?: true;
+  codexTurn?: true;
+  sessionFingerprint?: string;
+  payloadBytes?: number;
+  capacityBlocked?: boolean;
+  key: string;
+  eventId: string;
+  eventSource: "client" | "server";
+  sessionId: string;
+  project: string;
+  hookType: string;
+  observationId: string;
+  status: InboxState;
+  attempts: number;
+  acceptedAt: string;
+  updatedAt: string;
+  nextAttemptAt?: string;
+  deadAt?: string;
+  lastError?: string;
+  payload: HookPayload;
+}
+
+export type { CompletedEvent } from "../capture/event-record.js";
+export { captureEventShard } from "../capture/event-record.js";
+export { captureKey };
+
+export type CaptureResult =
+  | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
+  | { status: "accepted"; state: "retrying"; eventId: string; observationId: string; attempts: number; nextAttemptAt: string; error: string }
+  | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true }
+  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" };
+
+export interface CapturePolicy {
+  maxAttempts: number;
+  retryIntervalMs: number;
+  dedupRetentionHours: number;
+  inboxMax: number;
+  inboxMaxBytes: number;
+  deadMax: number;
+  eventsMax: number;
+}
+
+export interface CaptureStatus {
+  policy: CapturePolicy;
+  durability?: SentMark;
+  inbox: {
+    pending: number;
+    retrying: number;
+    dead: number;
+    oldestAcceptedAt: string | null;
+    nextAttemptAt: string | null;
+    lastError: string | null;
+  } | null;
+  sinceStart: {
+    accepted: number;
+    completed: number;
+    duplicates: number;
+    retried: number;
+    recovered: number;
+    deadLettered: number;
+    rejected: number;
+    pruned: number;
+  };
+  lastSweepAt: string | null;
+  lastPruneAt: string | null;
+  lastBootDrain: (DrainResult & { at: string }) | null;
+  spool: SpoolSummary[];
+}
+
+const MAX_BACKOFF_MS = 15 * 60_000;
+const ERROR_MAX_CHARS = 500;
+// Allow for a second copy of session and project fields, plus the key, header
+// and an escaped retry error. Blocked sessions can exceed the normal row limit.
+const FILE_INBOX_BUDGET = STATE_SCOPE_SAVE_LIMIT_BYTES / 2;
+const INBOX_HEADER_RESERVE = 4096;
+const spoolTimestamp = z.iso.datetime({ offset: true });
+
+export function isSpoolTimestamp(value: unknown): value is string {
+  return typeof value === "string" && spoolTimestamp.safeParse(value).success && Number.isFinite(Date.parse(value));
+}
+
+function positiveInt(key: string, fallback: number): number {
+  const raw = getEnvVar(key);
+  if (!raw || !/^\d+$/.test(raw.trim())) return fallback;
+  const n = parseInt(raw.trim(), 10);
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+}
+
+export function capturePolicy(backend: StateKV["backend"] = "file"): CapturePolicy {
+  const bytes = positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", 256 * 1024 * 1024);
+  return {
+    maxAttempts: positiveInt("AGENTMEMORY_CAPTURE_MAX_ATTEMPTS", 5),
+    retryIntervalMs: positiveInt("AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS", 10_000),
+    dedupRetentionHours: positiveInt("AGENTMEMORY_CAPTURE_DEDUP_HOURS", 168),
+    inboxMax: positiveInt("AGENTMEMORY_CAPTURE_INBOX_MAX", 10_000),
+    inboxMaxBytes: backend === "redis" ? bytes : Math.min(bytes, FILE_INBOX_BUDGET - INBOX_HEADER_RESERVE),
+    deadMax: positiveInt("AGENTMEMORY_CAPTURE_DEAD_MAX", 1000),
+    eventsMax: positiveInt("AGENTMEMORY_CAPTURE_EVENTS_MAX", 100_000),
+  };
+}
+
+const MIN_ID_TIME = Date.UTC(2020, 0, 1);
+const MAX_ID_TIME = Date.UTC(2100, 0, 1);
+
+export function observationIdFor(key: string, timestamp: string | undefined, acceptedAt: number): string {
+  const at = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
+  const stamp = Number.isFinite(at) && at >= MIN_ID_TIME && at < MAX_ID_TIME ? at : acceptedAt;
+  return `obs_${stamp.toString(36)}_${key.slice(4, 16)}`;
+}
+
+function backoffMs(attempts: number, policy: CapturePolicy): number {
+  return Math.min(policy.retryIntervalMs * 2 ** Math.max(0, attempts - 1), MAX_BACKOFF_MS);
+}
+
+function errorText(err: unknown): string {
+  return (err instanceof Error ? err.message : String(err)).slice(0, ERROR_MAX_CHARS);
+}
+
+function serverSpoolTargets(restPort: number) {
+  // The managed HTTP worker binds IPv4. Never claim an alias, IPv6 or proxy's endpoint queue.
+  const url = `http://127.0.0.1:${restPort}`;
+  const dirs = new Set<string>([spoolDir()]);
+  try {
+    const { AGENTMEMORY_DATA_DIR: _workerDataDir, AGENTMEMORY_CAPTURE_SPOOL_DIR: _spoolDir, ...hookEnv } = process.env;
+    for (const dir of spoolReadDirs(hookEnv)) dirs.add(dir);
+  } catch {}
+  const legacySpool = process.env["AGENTMEMORY_LEGACY_CAPTURE_SPOOL_DIR__"]?.trim();
+  if (legacySpool) dirs.add(resolve(legacySpool));
+  const shared = [...dirs].map(dir => ({ url, dir }));
+  const scoped = [...dirs].map(root => ({ url, dir: endpointSpoolDir(url, root) }));
+  return () => [...shared, ...scoped.filter(({ dir }) => existsSync(dir))];
+}
+
+export function serverDurableAfterMs(): number {
+  let backend: "file" | "redis" = "file";
+  try {
+    backend = getStateBackend();
+  } catch {}
+  const configTexts: string[] = [];
+  const dataDir = getEnvVar("AGENTMEMORY_DATA_DIR");
+  if (dataDir) {
+    for (const path of engineStateConfigPaths(dataDir, runtimeConfigPath(dataDir))) {
+      try {
+        configTexts.push(readFileSync(path, "utf-8"));
+      } catch {}
+    }
+  }
+  return captureDurableAfterMs(backend, configTexts);
+}
+
+let activeController: CaptureController | null = null;
+
+export function getCaptureController(): CaptureController | null {
+  return activeController;
+}
+
+export interface CaptureController {
+  sweep(): Promise<{ processed: number; recovered: number; deadLettered: number }>;
+  prune(): Promise<number>;
+  drainLocalSpool(): Promise<DrainResult[]>;
+  status(): Promise<CaptureStatus>;
+  durability(): SentMark;
+  start(): void;
+  stop(): void;
+}
+
+export function registerCaptureFunctions(
+  sdk: IIIClient,
+  kv: StateKV,
+  options: { restPort?: number; durableAfterMs?: number; secret?: string } = {},
+): CaptureController {
+  const policy = capturePolicy(kv.backend);
+  const mark: SentMark = {
+    bootId: randomBytes(12).toString("hex"),
+    durableAfterMs: options.durableAfterMs ?? serverDurableAfterMs(),
+  };
+  const dir = process.env.AGENTMEMORY_DATA_DIR;
+  const vectors = dir && options.secret ? getVectorIndex() : null;
+  if (dir && options.secret) {
+    const provider = vectors && kv.backend === "file" && spoolPolicy().enabled ? getEmbeddingProvider() : null;
+    const receipts = CaptureVectors.open(dir, options.secret, provider, mark.durableAfterMs);
+    if (vectors) vectors.captureVectors = receipts;
+  }
+  const counters: CaptureStatus["sinceStart"] = {
+    accepted: 0,
+    completed: 0,
+    duplicates: 0,
+    retried: 0,
+    recovered: 0,
+    deadLettered: 0,
+    rejected: 0,
+    pruned: 0,
+  };
+  let lastSweepAt: string | null = null;
+  let lastPruneAt: string | null = null;
+  let lastBootDrain: CaptureStatus["lastBootDrain"] = null;
+  let sweeping: Promise<{ processed: number; recovered: number; deadLettered: number }> | null = null;
+  const timers: Array<ReturnType<typeof setInterval>> = [];
+  const spoolTargets = options.restPort ? serverSpoolTargets(options.restPort) : () => [];
+
+  type InboxKey = Pick<InboxRecord, "key" | "recovery" | "codexTurn">;
+  const inboxByteSizes = new Map<string, number>();
+  let inventoryRevision: number | undefined;
+  const knownEmpty = () => inventoryRevision !== undefined &&
+    inventoryRevision === kv.captureInboxRevision && inboxByteSizes.size === 0;
+
+  // Advance a complete inventory only across our own acknowledged mutation.
+  // A concurrent write, failure, or external deletion forces a fresh scan.
+  function noteMutation(before: number | undefined) {
+    const after = kv.captureInboxRevision;
+    inventoryRevision = before !== undefined && before === inventoryRevision && after === before + 1
+      ? after : undefined;
+  }
+
+  const inboxScope = (rec: InboxKey) => rec.recovery ? KV.captureRecoveryInbox
+    : rec.codexTurn ? KV.captureCodexInbox : KV.captureInbox;
+  async function queuedRecord(key: string) {
+    const record = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ??
+      await kv.get<InboxRecord>(KV.captureCodexInbox, key) ??
+      await kv.get<InboxRecord>(KV.captureInbox, key);
+    if (record && knownEmpty()) inventoryRevision = undefined;
+    return record;
+  }
+
+  const payloadSize = (rec: InboxRecord) => rec.payloadBytes ?? Buffer.byteLength(JSON.stringify(rec.payload ?? {}));
+
+  async function saveInbox(rec: InboxRecord) {
+    const scope = inboxScope(rec);
+    rec.payloadBytes = payloadSize(rec);
+    const before = kv.captureInboxRevision;
+    await kv.set(scope, rec.key, rec);
+    noteMutation(before);
+    inboxByteSizes.set(scope + ":" + rec.key, rec.payloadBytes);
+  }
+
+  // Each transport response carries at most one capture. Never accumulate bodies in a sweep.
+  async function inboxHeaders(previews = false) {
+    const headers: Array<Omit<InboxRecord, "payload"> & { preview?: string }> = [];
+    for (const scope of inboxScopes) {
+      for (const key of await kv.listKeys(scope)) {
+        const record = await kv.get<InboxRecord>(scope, key);
+        if (!record) continue;
+        const { payload, sessionFingerprint: _sessionFingerprint, ...header } = record;
+        if (previews) headers.push({ ...header, preview: previewPayload(payload) });
+        else headers.push(header);
+      }
+    }
+    // The state worker can restore a checkpoint without advancing our local revision.
+    if (headers.length && knownEmpty()) inventoryRevision = undefined;
+    return headers;
+  }
+
+  async function inboxFull(sessionId: string, incomingBytes: number) {
+    if (knownEmpty()) return incomingBytes > policy.inboxMaxBytes;
+    const before = kv.captureInboxRevision;
+    if (before === undefined || before !== inventoryRevision) inboxByteSizes.clear();
+    // Reconcile keys too: a forget may remove a record outside this controller.
+    const present = new Set<string>();
+    let bytes = incomingBytes;
+    for (const scope of inboxScopes) {
+      for (const key of await kv.listKeys(scope)) {
+        const id = scope + ":" + key;
+        let size = inboxByteSizes.get(id);
+        if (size === undefined) {
+          const rec = await kv.get<InboxRecord>(scope, key);
+          if (!rec) continue;
+          size = payloadSize(rec);
+          inboxByteSizes.set(id, size);
+        }
+        present.add(id);
+        bytes += size;
+      }
+    }
+    for (const id of inboxByteSizes.keys()) if (!present.has(id)) inboxByteSizes.delete(id);
+    inventoryRevision = before === kv.captureInboxRevision ? before : undefined;
+    if (bytes > policy.inboxMaxBytes) return true;
+    if (kv.backend !== "redis" && bytes + (present.size + 1) * INBOX_HEADER_RESERVE > FILE_INBOX_BUDGET) return true;
+    if (present.size < policy.inboxMax) return false;
+    const rows = await inboxHeaders();
+    // A session waiting for room has its own bounded backlog.
+    const blocked = rows.filter(row => row.capacityBlocked && row.status === "retrying");
+    return rows.length - blocked.length >= policy.inboxMax ||
+      blocked.filter(row => row.sessionId === sessionId).length >= policy.inboxMax;
+  }
+
+  async function removeInbox(rec: InboxKey): Promise<void> {
+    const scope = inboxScope(rec);
+    const before = kv.captureInboxRevision;
+    await kv.delete(scope, rec.key);
+    noteMutation(before);
+    inboxByteSizes.delete(scope + ":" + rec.key);
+  }
+
+  async function sessionFingerprint(sessionId: string) {
+    const session = await kv.get<Session>(KV.sessions, sessionId);
+    return session ? captureSessionFingerprint(session) : undefined;
+  }
+
+  async function cancelIfForgotten(rec: InboxRecord) {
+    // A worker predating turn capture can remove a session without writing a fence.
+    // A first turn may legitimately have no session yet.
+    if (!await wasForgotten(kv, rec.sessionId, rec.acceptedAt) &&
+        (!rec.sessionFingerprint || rec.sessionFingerprint === await sessionFingerprint(rec.sessionId))) return false;
+    await cancelCapture(kv, rec, () => removeInbox(rec));
+    return true;
+  }
+
+  async function eventDeleted(key: string) {
+    return (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted";
+  }
+
+  function rejectConflict(eventId: string): CaptureResult {
+    counters.rejected++;
+    return { status: "rejected", eventId, code: "session_conflict", error: SESSION_OWNER_ERROR, retryable: false };
+  }
+
+  async function complete(rec: InboxRecord, observationId: string): Promise<void> {
+    const done: CompletedEvent = {
+      key: rec.key,
+      eventId: rec.eventId,
+      sessionId: rec.sessionId,
+      project: rec.project,
+      observationId,
+      acceptedAt: rec.acceptedAt,
+      completedAt: new Date().toISOString(),
+      attempts: rec.attempts,
+    };
+    if (rec.eventSource === "client") {
+      await withKeyedLock(`obs:${rec.sessionId}`, async () => {
+        // Selective forget can tombstone this event after observe releases the lock.
+        const [forgotten, deleted] = await Promise.all([
+          wasForgotten(kv, rec.sessionId, rec.acceptedAt),
+          eventDeleted(rec.key),
+        ]);
+        if (!forgotten && !deleted) await kv.set(eventScope(rec.key), rec.key, done);
+      });
+    }
+    await removeInbox(rec);
+    counters.completed++;
+  }
+
+  async function storedObservation(done: CompletedEvent): Promise<CompressedObservation | null | undefined> {
+    if (!done.observationId) return undefined;
+    try {
+      return (await kv.get<CompressedObservation>(KV.observations(done.sessionId), done.observationId)) ?? null;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function legacyPromptCapture(payload: HookPayload, key: string) {
+    if (payload.hookType !== "prompt_submit" || !isBackfillPrompt(payload.data)) return null;
+    const { prompt, prompt_id: promptId, prompt_truncated: truncated } = payload.data as Record<string, unknown>;
+    if (typeof prompt !== "string" || typeof promptId !== "string" || !promptId.trim()) return null;
+    const scrubbed = (scrubRecord({ prompt }) as { prompt?: unknown }).prompt;
+    if (typeof scrubbed !== "string") return null;
+    const legacyKey = captureKey(payload.project, payload.sessionId, legacyPromptEventId(payload.sessionId, promptId));
+    const done = await kv.get<CompletedEvent>(eventScope(legacyKey), legacyKey);
+    let observationId = done?.observationId ?? observationIdFor(legacyKey, payload.timestamp, 0);
+    if (done?.state !== "deleted") {
+      const stored = await kv.get<CompressedObservation>(KV.observations(payload.sessionId), observationId);
+      const source = stored?.source;
+      if (typeof source?.userPrompt !== "string") return null;
+      if (!sameSubmittedPrompt(scrubbed, source.userPrompt, { backfill: truncated === true, stored: sourcePromptCut(source) })) return null;
+      observationId = stored!.id;
+    }
+    const ref = observationIdFor(key, payload.timestamp, 0);
+    return { observationId, claim: () => claimBackfillPrompt(kv, payload.sessionId, scrubbed, ref) };
+  }
+
+  async function attempt(rec: InboxRecord, fresh = false): Promise<CaptureResult> {
+    const gone = { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true } as const;
+    // Fresh events just read the fence. Observe checks again under the session lock.
+    if (!fresh && await cancelIfForgotten(rec)) return gone;
+    rec.attempts++;
+    type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string; code?: string };
+    let result = null as ObserveResult | null;
+    let failure: string | null = null;
+    try {
+      result = (await sdk.trigger({
+        function_id: "mem::observe",
+        payload: {
+          ...rec.payload,
+          ...(rec.eventSource === "client" ? { eventId: rec.eventId, captureKey: rec.key } : {}),
+          observationId: rec.observationId,
+          captureAcceptedAt: rec.acceptedAt,
+        },
+      })) as ObserveResult | null;
+    } catch (err) {
+      failure = errorText(err);
+    }
+    // A refused new event must leave its ID available to the owner. Retain older retries as dead letters.
+    if (fresh && result?.code === "session_conflict") {
+      await removeInbox(rec);
+      counters.accepted--;
+      return rejectConflict(rec.eventId);
+    }
+    const now = new Date();
+    if (!failure && result && typeof result.observationId === "string") {
+      if (rec.attempts > 1) counters.recovered++;
+      await complete(rec, result.observationId);
+      return { status: "accepted", state: "completed", eventId: rec.eventId, observationId: result.observationId, attempts: rec.attempts };
+    }
+    if (!failure && result?.deduplicated) {
+      await complete(rec, "");
+      counters.duplicates++;
+      return { status: "duplicate", state: "completed", eventId: rec.eventId, deduplicated: true };
+    }
+    // Observe can fail before it gets the lock. Never requeue a forgotten payload.
+    if (await cancelIfForgotten(rec)) return gone;
+    const permanent = !failure;
+    const message = failure ?? (result && typeof result.error === "string" ? errorText(result.error) : "mem::observe returned no observation");
+    if (result?.code !== "session_capacity" && (permanent || rec.attempts >= policy.maxAttempts)) {
+      const dead: InboxRecord = { ...rec, status: "dead", updatedAt: now.toISOString(), deadAt: now.toISOString(), lastError: message };
+      delete dead.nextAttemptAt;
+      await saveInbox(dead);
+      counters.deadLettered++;
+      logger.warn("capture moved to dead letters", { eventId: rec.eventId, attempts: rec.attempts, error: message });
+      return { status: "rejected", eventId: rec.eventId, error: message, retryable: false, observationId: rec.observationId };
+    }
+    const nextAttemptAt = new Date(now.getTime() + backoffMs(rec.attempts, policy)).toISOString();
+    const retrying: InboxRecord = {
+      ...rec, capacityBlocked: result?.code === "session_capacity",
+      status: "retrying", updatedAt: now.toISOString(), nextAttemptAt, lastError: message,
+    };
+    await saveInbox(retrying);
+    counters.retried++;
+    logger.warn("capture processing failed, will retry", { eventId: rec.eventId, attempts: rec.attempts, nextAttemptAt, error: message });
+    return { status: "accepted", state: "retrying", eventId: rec.eventId, observationId: rec.observationId, attempts: rec.attempts, nextAttemptAt, error: message };
+  }
+
+  async function capture(input: { payload: HookPayload; eventId?: string; recovery?: boolean; spooledAt?: unknown }): Promise<CaptureResult> {
+    const { codexTurn: _untrusted, ...payload } = input.payload;
+    const enabled = codexTurnsEnabled();
+    const turn = enabled && payload.data && typeof payload.data === "object"
+      ? codexEvent(payload.project, payload.sessionId, payload.hookType, payload.data as Record<string, unknown>)
+      : undefined;
+    if (!turn && enabled && (payload.hookType === "prompt_submit" || payload.hookType === "stop")
+      && payload.data && typeof payload.data === "object" && codexHost(payload.data as Record<string, unknown>)) {
+      return { status: "rejected", eventId: input.eventId ?? "", error: "Not a final Codex event", retryable: false };
+    }
+    const clientEventId = turn?.eventId ?? (isValidEventId(input.eventId) ? input.eventId : undefined);
+    const eventId = clientEventId ?? generateId("evs");
+    if (input.spooledAt !== undefined && !isSpoolTimestamp(input.spooledAt)) {
+      counters.rejected++;
+      return { status: "rejected", eventId, error: "Invalid spool timestamp", retryable: false };
+    }
+    if (turn && getEnvVar("AGENTMEMORY_RETAIN_TURN_TEXT") === "true") {
+      const data = payload.data as Record<string, unknown>;
+      const value = turn.turn.role === "user" ? data.prompt ?? data.userPrompt : data.last_assistant_message;
+      if (typeof value === "string" && (Buffer.byteLength(value) > TURN_TEXT_LIMIT ||
+          Buffer.byteLength(JSON.stringify(payload)) > 24 * 1024 * 1024)) {
+        return { status: "rejected", eventId, error: "turn_text_too_large", retryable: false };
+      }
+    }
+    const key = captureKey(payload.project, payload.sessionId, eventId);
+    if (input.recovery && (!turn || guardedRecovery.getStore() !== key)) {
+      return { status: "rejected", eventId, error: "Missing exclusion guard", retryable: false };
+    }
+    function duplicate(state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>): Promise<CaptureResult> {
+      return withKeyedLock(`obs:${payload.sessionId}`, async () => {
+        if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") {
+          const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
+          if (sessionOwnerConflict(owner, payload.project ?? "", payload.agentId)) return rejectConflict(eventId);
+        }
+        if (restore && !await eventDeleted(key)) await restore();
+        counters.duplicates++;
+        return { status: "duplicate", state, eventId, observationId, deduplicated: true };
+      });
+    }
+    return withKeyedLock(`capture:${key}`, async () => {
+      let storedObservationId: string | undefined;
+      if (clientEventId) {
+        const done = await kv.get<CompletedEvent>(eventScope(key), key);
+        if (done?.state === "deleted") return duplicate("completed", done.observationId);
+        if (done) {
+          const stored = await storedObservation(done);
+          if (stored?.turnText) {
+            try { await readTurnText(kv, stored); }
+            catch { return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true }; }
+          }
+          if (stored === undefined && done.observationId.startsWith("obs_turn_")) {
+            return { status: "rejected", eventId, error: "Cannot verify Codex observation", retryable: true };
+          }
+          if (stored !== null) {
+            return duplicate("completed", done.observationId, stored ? () => restoreIndexEntries(stored, kv).catch(() => {}) : undefined);
+          }
+          storedObservationId = done.observationId;
+          logger.warn("capture event was marked stored but its observation is missing, storing it again", {
+            eventId,
+            observationId: done.observationId,
+          });
+        }
+      }
+      const queued = knownEmpty() ? null : await queuedRecord(key);
+      if (queued) return duplicate(queued.status, queued.observationId);
+      if (!turn && clientEventId && !storedObservationId) {
+        const legacy = await legacyPromptCapture(payload, key);
+        if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
+      }
+      const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, payload.sessionId);
+      // A queued turn can arrive for the first time after a session was forgotten.
+      // Replay time can veto admission but never supplies the server acceptance time.
+      if (fence && typeof input.spooledAt === "string" && Date.parse(input.spooledAt) <= fence.forgottenAtMs) {
+        counters.rejected++;
+        logger.warn("Rejected a queued turn at or before session deletion. Check the hook and daemon clocks.");
+        return { status: "rejected", eventId, error: "Spool time is at or before session deletion. Check the hook host clock.", retryable: false };
+      }
+      const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
+      const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
+      const rec: InboxRecord = {
+        ...(input.recovery ? { recovery: true } : {}),
+        ...(turn ? { codexTurn: true, sessionFingerprint: await sessionFingerprint(payload.sessionId) } : {}),
+        key,
+        eventId,
+        eventSource: clientEventId ? "client" : "server",
+        sessionId: payload.sessionId,
+        project: payload.project,
+        hookType: payload.hookType,
+        observationId: storedObservationId ?? (turn ? "obs_turn_" + key.slice(4) : observationIdFor(key, payload.timestamp, acceptedAt)),
+        status: "pending",
+        attempts: 0,
+        acceptedAt: new Date(acceptedAt).toISOString(),
+        updatedAt: new Date(acceptedAt).toISOString(),
+        payload: { ...cleanPayload, ...(turn ? { codexTurn: turn.turn } : {}), data: scrubRecord(cleanPayload.data) },
+      };
+      rec.payloadBytes = payloadSize(rec);
+      const admitted = await withKeyedLock("capture:admission", async () => {
+        if (await inboxFull(rec.sessionId, rec.payloadBytes!)) return false;
+        await saveInbox(rec);
+        return true;
+      });
+      if (!admitted) {
+        counters.rejected++;
+        return { status: "rejected", eventId, error: "capture inbox is full (event or byte limit)", retryable: true };
+      }
+      counters.accepted++;
+      return attempt(rec, true);
+    });
+  }
+
+  async function retryOne(key: string, force: boolean): Promise<"recovered" | "dead" | "waiting" | "gone"> {
+    return withKeyedLock(`capture:${key}`, async () => {
+      const rec = await queuedRecord(key);
+      if (!rec || await cancelIfForgotten(rec)) return "gone";
+      if (rec.recovery && guardedRecovery.getStore() !== key) return "waiting";
+      if (rec.payload?.codexTurn && !codexTurnsEnabled()) return "waiting";
+      if (rec.status === "dead" && !force) return "waiting";
+      if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
+      if (rec.eventSource === "client" && await eventDeleted(key)) {
+        await removeInbox(rec);
+        counters.duplicates++;
+        return "gone";
+      }
+      if (force) rec.attempts = 0;
+      const outcome = await attempt({ ...rec });
+      if (outcome.status === "accepted" && outcome.state === "completed") return "recovered";
+      if (outcome.status === "rejected") return "dead";
+      return "waiting";
+    });
+  }
+
+  async function runSweep(): Promise<{ processed: number; recovered: number; deadLettered: number }> {
+    const records = await inboxHeaders();
+    let processed = 0;
+    let recovered = 0;
+    let deadLettered = 0;
+    const now = Date.now();
+    const due = records
+      .filter((r) => r && !r.recovery && r.status !== "dead")
+      .filter((r) => r.status === "pending" || !r.nextAttemptAt || Date.parse(r.nextAttemptAt) <= now)
+      .sort((a, b) => a.acceptedAt.localeCompare(b.acceptedAt));
+    for (const rec of due) {
+      const outcome = await retryOne(rec.key, false).catch(() => "waiting" as const);
+      if (outcome === "gone") continue;
+      processed++;
+      if (outcome === "recovered") recovered++;
+      if (outcome === "dead") deadLettered++;
+    }
+    lastSweepAt = new Date().toISOString();
+    return { processed, recovered, deadLettered };
+  }
+
+  function sweep() {
+    if (!sweeping) {
+      sweeping = runSweep().finally(() => {
+        sweeping = null;
+      });
+    }
+    return sweeping;
+  }
+
+  async function prune(): Promise<number> {
+    const cutoff = Date.now() - policy.dedupRetentionHours * 3600_000;
+    const perShard = Math.max(1, Math.ceil(policy.eventsMax / EVENT_SHARDS));
+    const retainedAt = (ev: CompletedEvent) => ev.deletedAt ?? ev.completedAt;
+    let removed = 0;
+    for (let i = 0; i < EVENT_SHARDS; i++) {
+      const scope = KV.captureEvents(i.toString(16).padStart(EVENT_SHARD_CHARS, "0"));
+      const events = await kv.list<CompletedEvent>(scope).catch(() => [] as CompletedEvent[]);
+      if (events.length === 0) continue;
+      const sorted = events.filter(Boolean).sort((a, b) => retainedAt(b).localeCompare(retainedAt(a)));
+      for (const [j, ev] of sorted.entries()) {
+        const expired = Date.parse(retainedAt(ev)) < cutoff;
+        const drop = expired || j >= perShard;
+        const legacyTurn = ev.state === "deleted" && !ev.turnCleanupTracked && isCaptureKey(ev.key) &&
+          ev.observationId === "obs_turn_" + ev.key.slice(4);
+        if (!drop && !legacyTurn) continue;
+        await withKeyedLock(`obs:${ev.sessionId}`, async () => {
+          // A concurrent forget can turn an expired receipt into a fresh deletion marker.
+          const current = await kv.get<CompletedEvent>(scope, ev.key);
+          if (!current || current.sessionId !== ev.sessionId || current.state !== ev.state ||
+              current.completedAt !== ev.completedAt || current.deletedAt !== ev.deletedAt) return;
+          // Older workers wrote a deletion receipt before removing the row,
+          // but did not clean up the page scope. A failed delete can leave it live.
+          if (legacyTurn && !current.turnCleanupTracked && current.observationId === ev.observationId &&
+              await kv.get(KV.observations(current.sessionId), current.observationId) === null) {
+            await clearDeletedTurnPages(kv, current.sessionId, current.observationId, undefined, { rethrow: true });
+            if (!drop) await kv.set(scope, ev.key, { ...current, turnCleanupTracked: true });
+          }
+          if (!drop) return;
+          await kv.delete(scope, ev.key);
+          removed++;
+        }).catch(() => {});
+      }
+    }
+    await drainDeletedTurnPages(kv, undefined, repairRetainedIndex).catch(() => []);
+    const inbox = await inboxHeaders();
+    const pending = new Set(inbox.map(row => row.sessionId));
+    const fenceCutoff = Math.min(cutoff, Date.now() - spoolPolicy().maxAgeMs);
+    for (const sessionId of await kv.listKeys(KV.captureSessionForgotten)) {
+      if (pending.has(sessionId)) continue;
+      const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
+      if (fence?.sessionId !== sessionId || !Number.isFinite(fence.forgottenAtMs) || fence.forgottenAtMs >= fenceCutoff) continue;
+      await withKeyedLock(`obs:${sessionId}`, async () => {
+        const current = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
+        if (current?.sessionId === sessionId && current.forgottenAtMs === fence.forgottenAtMs) {
+          await kv.delete(KV.captureSessionForgotten, sessionId);
+        }
+      });
+    }
+    const dead = inbox.filter((r) => r && r.status === "dead").sort((a, b) => (b.deadAt ?? "").localeCompare(a.deadAt ?? ""));
+    for (let j = 0; j < dead.length; j++) {
+      const rec = dead[j]!;
+      if (j >= policy.deadMax || Date.parse(rec.deadAt ?? rec.updatedAt) < cutoff) {
+        await removeInbox(rec).catch(() => {});
+        removed++;
+      }
+    }
+    removed += await prunePromptLedgers(kv, cutoff, policy.eventsMax);
+    counters.pruned += removed;
+    lastPruneAt = new Date().toISOString();
+    return removed;
+  }
+
+  async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "rejected"> {
+    const payload = spoolPayload(record.body);
+    if (!payload) return "rejected";
+    const outcome = await capture({ payload, eventId: record.eventId, spooledAt: record.body["spooledAt"] });
+    if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
+    return { outcome: outcome.status === "duplicate" ? "duplicate" : "delivered", mark };
+  }
+
+  async function settleRetained(): Promise<number> {
+    let requeued = 0;
+    for (const { url, dir } of spoolTargets()) {
+      const settled = reconcileSent(url, mark.bootId, { dir });
+      if (settled.requeued > 0 || spoolHasRecords(url, dir)) {
+        await drainSpool(url, spoolSender, { dir });
+        requeued += settled.requeued;
+      }
+    }
+    return requeued;
+  }
+
+  async function drainLocalSpool(): Promise<DrainResult[]> {
+    const results: DrainResult[] = [];
+    for (const { url, dir } of spoolTargets()) {
+      reconcileSent(url, mark.bootId, { dir });
+      results.push(await drainSpool(url, spoolSender, { dir }));
+    }
+    const total = results.reduce<DrainResult>(
+      (acc, r) => ({
+        claimed: acc.claimed + r.claimed,
+        delivered: acc.delivered + r.delivered,
+        duplicates: acc.duplicates + r.duplicates,
+        rejected: acc.rejected + r.rejected,
+        expired: acc.expired + r.expired,
+        corrupt: acc.corrupt + r.corrupt,
+        unreadable: acc.unreadable + r.unreadable,
+        remaining: acc.remaining + r.remaining,
+        ...(r.error || acc.error ? { error: r.error ?? acc.error } : {}),
+      }),
+      { claimed: 0, delivered: 0, duplicates: 0, rejected: 0, expired: 0, corrupt: 0, unreadable: 0, remaining: 0 },
+    );
+    lastBootDrain = { ...total, at: new Date().toISOString() };
+    return results;
+  }
+
+  async function status(): Promise<CaptureStatus> {
+    let inbox: CaptureStatus["inbox"] = null;
+    try {
+      const records = await inboxHeaders();
+      const live = records.filter((r) => r.status !== "dead");
+      const next = live
+        .map((r) => r.nextAttemptAt)
+        .filter((v): v is string => typeof v === "string")
+        .sort()[0];
+      const lastFailed = records
+        .filter((r) => r.lastError)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+      inbox = {
+        pending: records.filter((r) => r.status === "pending").length,
+        retrying: records.filter((r) => r.status === "retrying").length,
+        dead: records.filter((r) => r.status === "dead").length,
+        oldestAcceptedAt: live.map((r) => r.acceptedAt).sort()[0] ?? null,
+        nextAttemptAt: next ?? null,
+        lastError: lastFailed?.lastError ?? null,
+      };
+    } catch {}
+    const seen = new Set<string>();
+    const spool: SpoolSummary[] = [];
+    for (const { url, dir } of spoolTargets()) {
+      const summary = spoolSummary(url, { dir });
+      if (seen.has(summary.path)) continue;
+      seen.add(summary.path);
+      spool.push(summary);
+    }
+    return { policy, durability: { ...mark }, inbox, sinceStart: { ...counters }, lastSweepAt, lastPruneAt, lastBootDrain, spool };
+  }
+
+  sdk.registerFunction("mem::capture", capture);
+
+  sdk.registerFunction("mem::capture-retry", async (input: { eventId?: string; key?: string; all?: boolean } = {}) => {
+    const records = input.key
+      ? [await queuedRecord(input.key)].filter((r): r is InboxRecord => !!r)
+      : await inboxHeaders();
+    const targets = records.filter((r) => {
+      if (input.key) return r.key === input.key;
+      if (input.eventId) return r.eventId === input.eventId;
+      return input.all === true;
+    });
+    const outcomes = { recovered: 0, dead: 0, waiting: 0 };
+    for (const rec of targets) {
+      const outcome = await retryOne(rec.key, true);
+      if (outcome === "recovered") outcomes.recovered++;
+      else if (outcome === "dead") outcomes.dead++;
+      else if (outcome === "waiting") outcomes.waiting++;
+    }
+    return { matched: targets.length, ...outcomes };
+  });
+
+  sdk.registerFunction("mem::capture-list", async (input: { status?: InboxState; limit?: number } = {}) => {
+    const limit = Math.min(Math.max(1, Number(input.limit) || 50), 500);
+    const records = (await inboxHeaders(true))
+      .filter((r) => r && (!input.status || r.status === input.status))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return {
+      total: records.length,
+      items: records.slice(0, limit),
+    };
+  });
+
+  sdk.registerFunction("mem::capture-drain", async (input?: { key?: string; discard?: boolean }) => {
+    // A scoped drain must never replay an unrelated local spool during reconciliation.
+    if (input?.key !== undefined) {
+      const key = input.key;
+      if (!/^cap_[0-9a-f]{40}$/.test(key)) throw new Error("Invalid capture key");
+      if (guardedRecovery.getStore() !== key) throw new Error("Missing exclusion guard");
+      if (input.discard === true) {
+        return withKeyedLock(`capture:${key}`, async () => {
+          const rec = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key);
+          if (rec?.recovery && rec.key === key) await removeInbox(rec);
+          return { discarded: true };
+        });
+      }
+      await retryOne(key, false);
+      const done = await kv.get<CompletedEvent>(eventScope(key), key);
+      if (!done || done.state === "deleted") return {};
+      const stored = await storedObservation(done);
+      if (!stored || stored.captureKey !== key || !stored.codexTurn) return {};
+      if (stored.turnText) await readTurnText(kv, stored);
+      return { observationId: stored.id };
+    }
+    const results = await drainLocalSpool();
+    return { results };
+  });
+
+  const controller: CaptureController = {
+    sweep,
+    prune,
+    drainLocalSpool,
+    status,
+    durability: () => ({ ...mark }),
+    start() {
+      if (timers.length) return;
+      const sweepTimer = setInterval(() => {
+        void sweep().catch(() => {});
+        void settleRetained().catch(() => {});
+      }, policy.retryIntervalMs);
+      sweepTimer.unref();
+      const pruneTimer = setInterval(() => {
+        void prune().catch(() => {});
+      }, 60 * 60 * 1000);
+      pruneTimer.unref();
+      timers.push(sweepTimer, pruneTimer);
+    },
+    stop() {
+      for (const t of timers.splice(0)) clearInterval(t);
+      vectors?.captureVectors?.close();
+    },
+  };
+  activeController = controller;
+  return controller;
+}
+
+function spoolPayload(body: Record<string, unknown>): HookPayload | null {
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
+  const hookType = str(body["hookType"]);
+  const sessionId = str(body["sessionId"]);
+  const project = str(body["project"]);
+  const cwd = str(body["cwd"]);
+  const timestamp = str(body["timestamp"]);
+  if (!hookType || !sessionId || !project || !cwd || !timestamp) return null;
+  const agentId = str(body["agentId"])?.trim().slice(0, 128);
+  return {
+    hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"],
+    ...(agentId ? { agentId } : {}),
+  };
+}
+
+function previewPayload(payload: HookPayload | undefined): string {
+  if (!payload) return "";
+  const d = payload.data && typeof payload.data === "object" ? (payload.data as Record<string, unknown>) : {};
+  const label = typeof d["tool_name"] === "string" ? d["tool_name"] : payload.hookType;
+  let text = "";
+  try {
+    text = JSON.stringify(d["tool_input"] ?? d["prompt"] ?? payload.data ?? "");
+  } catch {}
+  return `${label}: ${text}`.slice(0, 160);
+}

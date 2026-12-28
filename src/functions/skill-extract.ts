@@ -1,4 +1,4 @@
-import type { ISdk } from "iii-sdk";
+import type { IIIClient } from "iii-sdk";
 import type {
   CompressedObservation,
   SessionSummary,
@@ -6,10 +6,11 @@ import type {
   Session,
   MemoryProvider,
 } from "../types.js";
-import { KV, generateId, fingerprintId } from "../state/schema.js";
-import { StateKV } from "../state/kv.js";
+import { KV, fingerprintId } from "../state/schema.js";
+import { StateKV, collectAll } from "../state/kv.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
+import { answerBlocks, withoutReasoning } from "../prompts/xml.js";
 
 const SKILL_EXTRACT_SYSTEM = `You are a skill extraction engine. Given a completed multi-step task session, extract a reusable procedural skill document.
 
@@ -58,7 +59,7 @@ ${obsText}`;
 }
 
 function parseSkillXml(
-  xml: string,
+  response: string,
 ): {
   trigger: string;
   title: string;
@@ -66,7 +67,10 @@ function parseSkillXml(
   expectedOutcome: string;
   tags: string[];
 } | null {
-  if (xml.includes("<no-skill/>")) return null;
+  // A skill and a refusal exclude each other, so the last answer counts.
+  const last = answerBlocks(response, "skill", "no-skill").at(-1);
+  if (last?.name === "no-skill") return null;
+  const xml = last?.content ?? withoutReasoning(response);
 
   const triggerMatch = xml.match(/<trigger>([\s\S]*?)<\/trigger>/);
   const titleMatch = xml.match(/<title>([\s\S]*?)<\/title>/);
@@ -101,7 +105,7 @@ function parseSkillXml(
 }
 
 export function registerSkillExtractFunctions(
-  sdk: ISdk,
+  sdk: IIIClient,
   kv: StateKV,
   provider: MemoryProvider,
 ): void {
@@ -243,7 +247,7 @@ export function registerSkillExtractFunctions(
   sdk.registerFunction("mem::skill-list", 
     async (data: { limit?: number }) => {
       const limit = data?.limit ?? 50;
-      const skills = await kv.list<ProceduralMemory>(KV.procedural);
+      const skills = await collectAll<ProceduralMemory>(kv, KV.procedural);
       const sorted = skills.sort((a, b) => b.strength - a.strength);
       return {
         success: true,
@@ -263,7 +267,7 @@ export function registerSkillExtractFunctions(
       const query = data.query.toLowerCase();
       const terms = query.split(/\s+/).filter((t) => t.length > 2);
 
-      const skills = await kv.list<ProceduralMemory>(KV.procedural);
+      const skills = await collectAll<ProceduralMemory>(kv, KV.procedural);
 
       const scored = skills
         .map((skill) => {

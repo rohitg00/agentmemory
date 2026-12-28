@@ -1,0 +1,114 @@
+.scene {
+  --case: light-dark(var(--bg), var(--line-2));
+  --side: light-dark(var(--line-2), var(--sunk));
+  --front: light-dark(var(--surface), var(--line));
+  --lip: light-dark(#c4c3ba, var(--faint));
+  --socket: light-dark(var(--ink-2), var(--bg));
+  --glass: #faf9f6;
+  --store-at: 1300ms;
+  --recall-at: 1780ms;
+  display: block;
+  width: 100%;
+}
+
+.scene[data-scene="Recall"] { --recall-at: 0ms; }
+.scene[data-scene="Store"], .scene[data-scene="Index"], .scene[data-scene="Consolidate"] {
+  --store-at: 440ms;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :global(.js) .scene[data-animate="true"] {
+    .save { animation: save 1480ms linear; }
+    .write { animation: reveal 410ms ease 340ms backwards; }
+    .bottom { animation: settle 510ms var(--ease-out) calc(var(--store-at) + 80ms); }
+    .middle { animation: settle 530ms var(--ease-out) calc(var(--store-at) + 30ms); }
+    .upper { animation: settle 570ms var(--ease-out) var(--store-at); }
+    .lid { animation: lift 1080ms ease-in-out max(0ms, var(--store-at) - 580ms); }
+    .stored { animation: reveal 230ms ease var(--store-at) backwards; }
+    .shine { animation: sweep 680ms linear calc(var(--store-at) + 50ms); }
+
+    .ask { animation: ask 1800ms ease var(--recall-at); }
+    .query { animation: query 790ms linear calc(var(--recall-at) + 120ms); }
+    .read { animation: reveal 480ms ease calc(var(--recall-at) + 1190ms) backwards; }
+    .copy { animation: copy 1200ms linear calc(var(--recall-at) + 880ms); }
+    .result { animation: reveal 190ms ease calc(var(--recall-at) + 1990ms) backwards; }
+
+    &:where([data-scene="local"], [data-scene="cloud"], [data-scene="team"]) .shine {
+      animation: sweep 680ms linear 1350ms, sweep 600ms linear 2610ms;
+    }
+    &:where([data-scene="Recall"]) {
+      .stored, .bottom, .middle, .upper { animation: none; }
+      .lid { animation-delay: 420ms; }
+      .shine { animation-delay: 830ms; }
+    }
+    .row { animation: appear 400ms var(--ease-out) backwards; }
+    .platter { animation: deposit 850ms var(--ease-out); }
+    .arm { transform-origin: 75px 9px; animation: pivot 1s var(--ease-out); }
+
+    &:not([data-visible="true"]) [class] { animation-play-state: paused; }
+  }
+}
+
+@keyframes reveal {
+  from { opacity: 0; }
+}
+
+@keyframes ask {
+  0%, 100% { opacity: 0; }
+  10%, 90% { opacity: 1; }
+}
+
+@keyframes lift {
+  42% { transform: translateY(-16px); }
+  59% { transform: translateY(5px); }
+}
+
+@keyframes settle {
+  24% { transform: translateY(4px); }
+}
+
+@keyframes sweep {
+  0% { opacity: 0; transform: translateX(-133px); }
+  30%, 63% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(143px); }
+}
+
+@keyframes appear {
+  from { opacity: 0; transform: translateX(-8px); }
+}
+
+@keyframes deposit {
+  from { transform: translateY(-28px); }
+  48% { transform: translateY(4px); }
+}
+
+@keyframes pivot {
+  0%, 40% { transform: rotate(48deg); }
+}
+
+@keyframes save {
+  0%, 9% { transform: translate(171px, 181px); opacity: 0; animation-timing-function: var(--ease-out); }
+  23% { transform: translate(219px, 166px); opacity: 1; }
+  36% { transform: translate(279px, 132px); }
+  48% { transform: translate(334px, 164px); animation-timing-function: cubic-bezier(.32, 0,.24, 1); }
+  83% { transform: translate(480px, 63px); opacity: 1; animation-timing-function: var(--ease-out); }
+  96%, 100% { transform: translate(480px, 97px); opacity: 0; }
+}
+
+@keyframes query {
+  0% { transform: translate(789px, 179px); opacity: 0; }
+  14% { transform: translate(731px, 199px); opacity: 1; }
+  35% { transform: translate(681px, 170px); }
+  54% { transform: translate(626px, 201px); }
+  89% { transform: translate(557px, 161px); opacity: 1; }
+  100% { transform: translate(535px, 149px); opacity: 0; }
+}
+
+@keyframes copy {
+  0% { transform: translate(480px, 94px); opacity: 0; animation-timing-function: var(--ease-out); }
+  20% { transform: translate(480px, 55px); opacity: 1; animation-timing-function: cubic-bezier(.42, 0,.75,.84); }
+  60% { transform: translate(626px, 164px); }
+  73% { transform: translate(681px, 132px); }
+  86% { transform: translate(741px, 166px); opacity: 1; }
+  100% { transform: translate(789px, 181px); opacity: 0; }
+}

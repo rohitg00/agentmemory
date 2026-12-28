@@ -1,12 +1,12 @@
-import type { ISdk } from "iii-sdk";
-import type { Memory, CompressedObservation, ContextBlock } from "../types.js";
+import type { IIIClient } from "iii-sdk";
+import type { Memory } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
-import { StateKV } from "../state/kv.js";
+import { StateKV, collectAll } from "../state/kv.js";
 import { recordAudit } from "./audit.js";
+import { indexMemory } from "./search.js";
+import { memoryTitleFromContent } from "./remember.js";
 import { recordAccessBatch } from "./access-tracker.js";
 import { logger } from "../logger.js";
-
-const CORE_SCOPE = "mem:core-memory";
 
 interface CoreMemoryEntry {
   id: string;
@@ -32,7 +32,7 @@ function scoreEntry(entry: CoreMemoryEntry, now: number): number {
 }
 
 export function registerWorkingMemoryFunctions(
-  sdk: ISdk,
+  sdk: IIIClient,
   kv: StateKV,
   tokenBudget: number,
 ): void {
@@ -55,7 +55,7 @@ export function registerWorkingMemoryFunctions(
         lastAccessedAt: now,
         createdAt: now,
       };
-      await kv.set(CORE_SCOPE, entry.id, entry);
+      await kv.set(KV.coreMemory, entry.id, entry);
 
       try {
         await recordAudit(kv, "core_add", "mem::core-add", [entry.id], {
@@ -72,7 +72,7 @@ export function registerWorkingMemoryFunctions(
   sdk.registerFunction("mem::core-remove", 
     async (data: { id: string }) => {
       if (!data?.id) return { success: false, error: "id is required" };
-      await kv.delete(CORE_SCOPE, data.id);
+      await kv.delete(KV.coreMemory, data.id);
 
       try {
         await recordAudit(kv, "core_remove", "mem::core-remove", [data.id], {});
@@ -84,7 +84,7 @@ export function registerWorkingMemoryFunctions(
 
   sdk.registerFunction("mem::core-list", 
     async () => {
-      const entries = await kv.list<CoreMemoryEntry>(CORE_SCOPE);
+      const entries = await kv.list<CoreMemoryEntry>(KV.coreMemory);
       entries.sort((a, b) => b.importance - a.importance);
       return {
         success: true,
@@ -103,7 +103,7 @@ export function registerWorkingMemoryFunctions(
       const now = Date.now();
       let usedTokens = 0;
 
-      const coreEntries = await kv.list<CoreMemoryEntry>(CORE_SCOPE);
+      const coreEntries = await kv.list<CoreMemoryEntry>(KV.coreMemory);
 
       const pinned = coreEntries.filter((e) => e.pinned);
       const unpinned = coreEntries
@@ -127,12 +127,12 @@ export function registerWorkingMemoryFunctions(
       }
 
       Promise.allSettled(
-        accessUpdates.map(({ id, entry }) => kv.set(CORE_SCOPE, id, entry)),
+        accessUpdates.map(({ id, entry }) => kv.set(KV.coreMemory, id, entry)),
       ).catch(() => {});
 
       const archivalLines: string[] = [];
 
-      const memories = await kv.list<Memory>(KV.memories);
+      const memories = await collectAll<Memory>(kv, KV.memories);
       const active = memories
         .filter((m) => m.isLatest !== false)
         .sort((a, b) => {
@@ -196,7 +196,7 @@ export function registerWorkingMemoryFunctions(
       const budget = data?.budget || tokenBudget;
       const coreBudget = Math.floor(budget * 0.3);
 
-      const entries = await kv.list<CoreMemoryEntry>(CORE_SCOPE);
+      const entries = await kv.list<CoreMemoryEntry>(KV.coreMemory);
       let totalTokens = entries.reduce(
         (sum, e) => sum + estimateTokens(e.content),
         0,
@@ -213,6 +213,7 @@ export function registerWorkingMemoryFunctions(
 
       let paged = 0;
       const pagedIds: string[] = [];
+      const archived: Memory[] = [];
       for (const entry of unpinned) {
         if (totalTokens <= coreBudget) break;
         const tokens = estimateTokens(entry.content);
@@ -222,7 +223,7 @@ export function registerWorkingMemoryFunctions(
           createdAt: entry.createdAt,
           updatedAt: new Date().toISOString(),
           type: "fact",
-          title: entry.content.slice(0, 80),
+          title: memoryTitleFromContent(entry.content),
           content: entry.content,
           concepts: [],
           files: [],
@@ -232,11 +233,21 @@ export function registerWorkingMemoryFunctions(
           isLatest: true,
         };
         await kv.set(KV.memories, archivalMemory.id, archivalMemory);
-        await kv.delete(CORE_SCOPE, entry.id);
+        await kv.delete(KV.coreMemory, entry.id);
+        archived.push(archivalMemory);
 
         totalTokens -= tokens;
         paged++;
         pagedIds.push(entry.id);
+      }
+
+      for (const memory of archived) {
+        await indexMemory(kv, memory).catch((err) => {
+          logger.warn("Paged memory indexing failed", {
+            memId: memory.id,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       }
 
       if (paged > 0) {

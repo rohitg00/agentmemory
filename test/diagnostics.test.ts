@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerDiagnosticsFunction } from "../src/functions/diagnostics.js";
+import { isFacetStillOrphan } from "../src/functions/facets.js";
 import type {
   Action,
   ActionEdge,
@@ -187,22 +188,47 @@ describe("Diagnostics Functions", () => {
   });
 
   describe("mem::diagnose", () => {
-    it("empty system passes all checks", async () => {
-      const result = (await sdk.trigger("mem::diagnose", {})) as {
+    it.each([{}, { categories: [] }])("warns on a default check of an empty store with %j", async (options) => {
+      const result = (await sdk.trigger("mem::diagnose", options)) as {
         success: boolean;
         checks: DiagnosticCheck[];
         summary: { pass: number; warn: number; fail: number; fixable: number };
       };
 
       expect(result.success).toBe(true);
-      // 14 = 8 original (actions, leases, sentinels, sketches, signals,
+      // 16 = 8 original (actions, leases, sentinels, sketches, signals,
       // sessions, memories, mesh) + 6 added in #lesson-visibility
-      // (lessons, summaries, semantic, procedural, crystals, insights).
-      expect(result.summary.pass).toBe(14);
-      expect(result.summary.warn).toBe(0);
+      // (lessons, summaries, semantic, procedural, crystals, insights) +
+      // 1 added in #memory-project-scope (memory-project-coverage) +
+      // facets-ok.
+      expect(result.summary.pass).toBe(16);
+      expect(result.summary.warn).toBe(1);
       expect(result.summary.fail).toBe(0);
       expect(result.summary.fixable).toBe(0);
-      expect(result.checks.every((c) => c.status === "pass")).toBe(true);
+      expect(result.checks.find((c) => c.name === "store-empty")).toMatchObject({
+        category: "store",
+        status: "warn",
+        fixable: false,
+      });
+    });
+
+    it.each([
+      [KV.sessions, makeSession()],
+      [KV.memories, makeMemory()],
+      [KV.summaries, { sessionId: "s", title: "summary" }],
+    ] as const)("uses the existing %s scan to recognize a populated store", async (scope, value) => {
+      await kv.set(scope, "one", value);
+      const list = vi.spyOn(kv, "list");
+      const result = await sdk.trigger("mem::diagnose", {}) as { checks: DiagnosticCheck[] };
+      expect(result.checks.some((c) => c.name === "store-empty")).toBe(false);
+      for (const key of [KV.sessions, KV.memories, KV.summaries]) {
+        expect(list.mock.calls.filter(([target]) => target === key)).toHaveLength(1);
+      }
+    });
+
+    it("does not infer an empty store from a filtered check", async () => {
+      const result = await sdk.trigger("mem::diagnose", { categories: ["sessions"] }) as { checks: DiagnosticCheck[] };
+      expect(result.checks.some((c) => c.name === "store-empty")).toBe(false);
     });
 
     it("active action with no lease produces warn", async () => {
@@ -404,6 +430,29 @@ describe("Diagnostics Functions", () => {
       expect(check!.fixable).toBe(false);
     });
 
+    it.each([
+      [0, "pass"],
+      [1, "warn"],
+      [10, "warn"],
+      [11, "fail"],
+    ] as const)("does not offer to heal project coverage with %i unscoped memories", async (count, status) => {
+      const scoped = makeMemory({ project: "test" });
+      await kv.set(KV.memories, scoped.id, scoped);
+      for (let i = 0; i < count; i++) {
+        const memory = makeMemory();
+        await kv.set(KV.memories, memory.id, memory);
+      }
+
+      const categories = ["memories"];
+      const result = await sdk.trigger("mem::diagnose", { categories });
+      expect(result.checks).toContainEqual(
+        expect.objectContaining({ name: "memory-project-coverage", status, fixable: false }),
+      );
+      expect(result.summary.fixable).toBe(0);
+      const preview = await sdk.trigger("mem::heal", { categories, dryRun: true });
+      expect(preview.fixed).toBe(0);
+    });
+
     it("memory with stale isLatest produces fail (fixable)", async () => {
       const oldMemory = makeMemory({ isLatest: true });
       const newMemory = makeMemory({ supersedes: [oldMemory.id] });
@@ -489,6 +538,71 @@ describe("Diagnostics Functions", () => {
       expect(
         result.checks.some((c) => c.category === "actions"),
       ).toBe(false);
+    });
+  });
+
+  describe("orphan facets", () => {
+    const facet = (id: string, targetId: string, targetType: "memory" | "action" | "observation") => ({
+      id, targetId, targetType, dimension: "tool", value: "x", createdAt: new Date().toISOString(),
+    });
+
+    beforeEach(async () => {
+      const memory = { id: "mem_live", title: "live", content: "c", type: "fact", concepts: [], files: [], sessionIds: [], strength: 5, version: 1, isLatest: true, createdAt: "", updatedAt: "" };
+      await kv.set(KV.memories, memory.id, memory);
+      const action = makeAction({ id: "act_live" } as Partial<Action>);
+      await kv.set(KV.actions, action.id, action);
+      for (const f of [
+        facet("fct_1", "mem_live", "memory"),
+        facet("fct_2", "mem_gone", "memory"),
+        facet("fct_3", action.id, "action"),
+        facet("fct_4", "act_gone", "action"),
+        facet("fct_5", "obs_unindexed", "observation"),
+        facet("fct_6", "obs_gone", "observation"),
+      ]) await kv.set(KV.facets, f.id, f);
+      await kv.set(KV.sessions, "ses_1", { id: "ses_1" });
+      await kv.set(KV.observations("ses_1"), "obs_unindexed", { id: "obs_unindexed", sessionId: "ses_1" });
+    });
+
+    it("diagnose reports facets whose target was deleted", async () => {
+      const result = (await sdk.trigger("mem::diagnose", { categories: ["facets"] })) as { checks: DiagnosticCheck[] };
+      expect(result.checks).toEqual([expect.objectContaining({ name: "orphan-facets", status: "warn", fixable: true })]);
+    });
+
+    it("heal dry run reports orphan facets without removing them", async () => {
+      const result = (await sdk.trigger("mem::heal", { categories: ["facets"], dryRun: true })) as { fixed: number };
+      expect(result.fixed).toBe(3);
+      expect((await kv.list(KV.facets)).length).toBe(6);
+    });
+
+    it("heal removes only facets whose target was deleted", async () => {
+      const result = (await sdk.trigger("mem::heal", { categories: ["facets"] })) as { fixed: number };
+      expect(result.fixed).toBe(3);
+      expect((await kv.list<{ id: string }>(KV.facets)).map((f) => f.id).sort()).toEqual(["fct_1", "fct_3", "fct_5"]);
+      const after = (await sdk.trigger("mem::diagnose", { categories: ["facets"] })) as { checks: DiagnosticCheck[] };
+      expect(after.checks[0]!.name).toBe("facets-ok");
+    });
+
+    it("heal keeps a facet on a migrated observation that has no session record", async () => {
+      await kv.set(KV.facets, "fct_7", facet("fct_7", "obs_migrated", "observation"));
+      await kv.set(KV.observations("migrated"), "obs_migrated", { id: "obs_migrated", sessionId: "migrated" });
+      await sdk.trigger("mem::heal", { categories: ["facets"] });
+      expect((await kv.list<{ id: string }>(KV.facets)).map((f) => f.id)).toContain("fct_7");
+      expect(await isFacetStillOrphan(kv as never, facet("fct_7", "obs_migrated", "observation"))).toBe(false);
+    });
+
+    it("heal keeps a facet on a migrated observation whose id has no obs_ prefix", async () => {
+      await kv.set(KV.facets, "fct_8", facet("fct_8", "mig_abc", "observation"));
+      await kv.set(KV.observations("migrated"), "mig_abc", { id: "mig_abc", sessionId: "migrated" });
+      await sdk.trigger("mem::heal", { categories: ["facets"] });
+      expect((await kv.list<{ id: string }>(KV.facets)).map((f) => f.id)).toContain("fct_8");
+      expect(await isFacetStillOrphan(kv as never, facet("fct_8", "mig_abc", "observation"))).toBe(false);
+    });
+
+    it("heal keeps a facet whose target comes back before the delete", async () => {
+      const orphan = facet("fct_2", "mem_gone", "memory");
+      expect(await isFacetStillOrphan(kv as never, orphan)).toBe(true);
+      await kv.set(KV.memories, "mem_gone", { id: "mem_gone" });
+      expect(await isFacetStillOrphan(kv as never, orphan)).toBe(false);
     });
   });
 
@@ -762,7 +876,7 @@ describe("Diagnostics Functions", () => {
       expect(result.checks.some((c) => c.category === "summaries")).toBe(true);
     });
 
-    describe("defensive row-shape handling (CodeRabbit #473 review)", () => {
+    describe("defensive row-shape handling", () => {
       it("NaN/Infinity confidence on a lesson is flagged as warn, not silently passed", async () => {
         await kv.set(KV.lessons, "lsn_nan", {
           id: "lsn_nan", content: "x", context: "", confidence: NaN,

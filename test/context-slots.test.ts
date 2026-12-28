@@ -35,7 +35,7 @@ function wireContext(kv: ReturnType<typeof mockKV>) {
     registerFunction: vi.fn((id: string, cb: ContextHandler) => {
       if (id === "mem::context") handler = cb;
     }),
-  } as unknown as import("iii-sdk").ISdk;
+  } as unknown as import("iii-sdk").IIIClient;
   registerContextFunction(sdk, kv as never, 2000);
   if (!handler) throw new Error("mem::context not registered");
   return handler;
@@ -93,6 +93,17 @@ describe("mem::context — pinned slot injection", () => {
       expect(result.context).toContain("tool_guidelines");
       expect(result.context).toContain("rule-alpha");
       expect(result.blocks).toBeGreaterThan(0);
+    });
+
+    it("uses the remaining context budget when a larger pinned block will not fit", async () => {
+      await seedPinnedSlot(kv, "tool_guidelines", "long rule ".repeat(170));
+      await kv.set(KV.lessons, "small", {
+        id: "small", content: "verify the path", confidence: 1, updatedAt: "2026-01-01T00:00:00Z",
+      });
+      const result = await handler({ sessionId: "s", project: "/tmp/proj", budget: 100 });
+      expect(result.context).toContain("verify the path");
+      expect(result.context).not.toContain("long rule");
+      expect(result.tokens).toBeLessThanOrEqual(100);
     });
 
     it("renders multiple pinned slots, sorted by label", async () => {

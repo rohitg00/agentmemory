@@ -1,5 +1,8 @@
+import type { VectorIndex } from "../../state/vector-index.js";
 import type { EmbeddingProvider } from "../../types.js";
 import { detectEmbeddingProvider, getEnvVar } from "../../config.js";
+import { bootWarn } from "../../logger.js";
+import { llmTimeoutBudgetMs } from "../_fetch.js";
 import { GeminiEmbeddingProvider } from "./gemini.js";
 import { OpenAIEmbeddingProvider } from "./openai.js";
 import { VoyageEmbeddingProvider } from "./voyage.js";
@@ -27,26 +30,68 @@ export function createImageEmbeddingProvider(): EmbeddingProvider | null {
   return imageEmbeddingProvider;
 }
 
-export function createEmbeddingProvider(): EmbeddingProvider | null {
+// Only built-ins that allocate fresh vectors can surrender their buffers.
+// Track the guarded method itself so replacing embedBatch revokes this guarantee.
+const freshBatches = new WeakSet<EmbeddingProvider["embedBatch"]>();
+
+function guardBuiltin(provider: EmbeddingProvider): EmbeddingProvider {
+  const wrapped = withDimensionGuard(provider);
+  freshBatches.add(wrapped.embedBatch);
+  return wrapped;
+}
+
+export async function embedIndexBatch(index: VectorIndex, provider: EmbeddingProvider, texts: string[]) {
+  const embedBatch = provider.embedBatch;
+  const embeddings = await embedBatch.call(provider, texts);
+  // Transferring one view must never detach a later row in the batch.
+  const canTransfer = freshBatches.has(embedBatch) &&
+    new Set(embeddings.map(v => v.buffer)).size === embeddings.length;
+  const add = canTransfer ? index.addTransferred.bind(index) : index.add.bind(index);
+  return { embeddings, add };
+}
+
+export async function createEmbeddingProvider(): Promise<EmbeddingProvider | null> {
   const detected = detectEmbeddingProvider();
   if (!detected) return null;
 
   switch (detected) {
     case "gemini":
-      return withDimensionGuard(new GeminiEmbeddingProvider(getEnvVar("GEMINI_API_KEY")!));
+      return guardBuiltin(new GeminiEmbeddingProvider(getEnvVar("GEMINI_API_KEY")!));
     case "openai":
-      return withDimensionGuard(new OpenAIEmbeddingProvider(getEnvVar("OPENAI_API_KEY")!));
+      return initializeCompatibleProvider(new OpenAIEmbeddingProvider());
     case "voyage":
-      return withDimensionGuard(new VoyageEmbeddingProvider(getEnvVar("VOYAGE_API_KEY")!));
+      return guardBuiltin(new VoyageEmbeddingProvider(getEnvVar("VOYAGE_API_KEY")!));
     case "cohere":
-      return withDimensionGuard(new CohereEmbeddingProvider(getEnvVar("COHERE_API_KEY")!));
+      return guardBuiltin(new CohereEmbeddingProvider(getEnvVar("COHERE_API_KEY")!));
     case "openrouter":
-      return withDimensionGuard(new OpenRouterEmbeddingProvider(getEnvVar("OPENROUTER_API_KEY")!));
+      return initializeCompatibleProvider(new OpenRouterEmbeddingProvider(getEnvVar("OPENROUTER_API_KEY")!));
     case "local":
-      return withDimensionGuard(new LocalEmbeddingProvider());
+      return guardBuiltin(new LocalEmbeddingProvider());
     default:
       return null;
   }
+}
+
+async function initializeCompatibleProvider(
+  provider: OpenAIEmbeddingProvider | OpenRouterEmbeddingProvider,
+): Promise<EmbeddingProvider | null> {
+  // The guard and checkpoint replay both need the real width before the first write.
+  let dimensions = provider.dimensions;
+  if (dimensions === undefined) {
+    try {
+      const timeoutMs = Math.min(5_000, llmTimeoutBudgetMs());
+      const [sample] = await provider.embedBatch(["dimension check"], { timeoutMs });
+      dimensions = sample.length;
+    } catch {
+      const setting = `${provider.name.toUpperCase()}_EMBEDDING_DIMENSIONS`;
+      bootWarn(
+        `Could not detect ${provider.name} embedding dimensions. Using keyword search only. ` +
+        `Check your embedding provider or set ${setting} to the model's output width, then restart AgentMemory.`,
+      );
+      return null;
+    }
+  }
+  return guardBuiltin(Object.assign(provider, { dimensions }));
 }
 
 // Wrong-dimension vectors corrupt the index silently: vector-index.ts

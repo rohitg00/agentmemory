@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, afterAll, afterEach, beforeEach } from "vitest";
 import { existsSync, rmSync } from "node:fs";
 
 vi.mock("iii-sdk", async (importOriginal) => {
@@ -12,15 +12,16 @@ vi.mock("iii-sdk", async (importOriginal) => {
 });
 
 vi.mock("../src/functions/search.js", () => ({
+  getVectorIndex: () => null,
   getSearchIndex: () => ({
     add: vi.fn(),
   }),
   vectorIndexAddGuarded: vi.fn().mockResolvedValue(false),
+  scheduleIndexSave: vi.fn(),
 }));
 
-const mockTriggerVoid = vi.fn();
 const mockTrigger = vi.fn().mockResolvedValue(undefined);
-const mockSdk = { triggerVoid: mockTriggerVoid, trigger: mockTrigger } as any;
+const mockSdk = { trigger: mockTrigger } as any;
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -50,14 +51,14 @@ import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerCompressFunction } from "../src/functions/compress.js";
 import type { RawObservation, CompressedObservation, MemoryProvider } from "../src/types.js";
 
-const VALID_COMPRESS_XML = `<type>image</type>
+const VALID_COMPRESS_XML = `<observation><type>image</type>
 <title>Screenshot of Red Dot</title>
 <subtitle>Test image observation</subtitle>
 <facts><fact>Image shows a single red pixel on white background</fact></facts>
 <narrative>A vision model described a screenshot showing a red dot on a white background</narrative>
 <concepts><concept>testing</concept><concept>screenshot</concept></concepts>
 <files></files>
-<importance>5</importance>`;
+<importance>5</importance></observation>`;
 
 describe("End-to-End Multimodal Flow", () => {
   let savedImagePath: string | undefined;
@@ -70,8 +71,11 @@ describe("End-to-End Multimodal Flow", () => {
   });
 
   beforeEach(() => {
-    mockTriggerVoid.mockClear();
+    mockTrigger.mockClear();
+    vi.stubEnv("AGENTMEMORY_AUTO_COMPRESS", "true");
   });
+
+  afterEach(() => vi.unstubAllEnvs());
 
   it("Step 1: Agent image should be successfully saved to hard drive", async () => {
     let observeCallback: any = null;
@@ -105,11 +109,29 @@ describe("End-to-End Multimodal Flow", () => {
 
     savedImagePath = raw.imageData;
 
-    const deltaCalls = mockTriggerVoid.mock.calls.filter(
-      (c: any[]) => c[0] === "mem::disk-size-delta"
+    const deltaCalls = mockTrigger.mock.calls.filter(
+      (c: any[]) => c[0]?.function_id === "mem::disk-size-delta"
     );
     expect(deltaCalls.length).toBe(1);
-    expect(deltaCalls[0][1].deltaBytes).toBeGreaterThan(0);
+    expect(deltaCalls[0][0].payload.deltaBytes).toBeGreaterThan(0);
+  });
+
+  it("embeds a screenshot only after its observation is stored", async () => {
+    vi.stubEnv("AGENTMEMORY_IMAGE_EMBEDDINGS", "true");
+    const store = mockKV();
+    let observe: any = null;
+    const embedded: unknown[] = [];
+    const trigger = vi.fn(async ({ function_id, payload }: any) => {
+      if (function_id !== "mem::vision-embed") return;
+      const row = store.getStore().get(`mem:obs:${payload.sessionId}`)?.get(payload.observationId) as RawObservation | undefined;
+      embedded.push(row?.imageData === payload.imageRef);
+    });
+    registerObserveFunction({ trigger, registerFunction: (id: string, cb: unknown) => { if (id === "mem::observe") observe = cb; } } as any, store as any);
+    await observe({
+      hookType: "post_tool_use", sessionId: "embed-session", timestamp: new Date().toISOString(),
+      data: { tool_name: "screenshot", tool_output: { image_data: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z/C/HgAGgwJ/lK3Q6wAAAABJRU5ErkJggg==" } },
+    });
+    expect(embedded).toEqual([true]);
   });
 
   it("Step 2 & 3: mem::compress should call the vision model and store compressed observation in KV", async () => {
@@ -145,7 +167,6 @@ describe("End-to-End Multimodal Flow", () => {
     const result = await compressCallback({
       observationId: raw.id,
       sessionId: raw.sessionId,
-      raw,
     });
 
     expect(result.success).toBe(true);
@@ -168,8 +189,8 @@ describe("End-to-End Multimodal Flow", () => {
 describe("Disk Size Manager", () => {
   it("should increment disk size and trigger cleanup when over quota", async () => {
     const localKv = mockKV() as any;
-    const localTriggerVoid = vi.fn();
-    const localSdk = { triggerVoid: localTriggerVoid } as any;
+    const localTrigger = vi.fn().mockResolvedValue(undefined);
+    const localSdk = { trigger: localTrigger } as any;
 
     let managerCallback: any = null;
     const sdkMocker = {
@@ -192,7 +213,7 @@ describe("Disk Size Manager", () => {
     expect(res2.success).toBe(true);
     expect(res2.currentTotal).toBe(3000);
 
-    expect(localTriggerVoid).not.toHaveBeenCalled();
+    expect(localTrigger).not.toHaveBeenCalled();
   });
 
   it("should trigger cleanup when total exceeds max bytes", async () => {
@@ -201,8 +222,8 @@ describe("Disk Size Manager", () => {
       process.env.AGENTMEMORY_IMAGE_STORE_MAX_BYTES = "5000";
 
       const localKv = mockKV() as any;
-      const localTriggerVoid = vi.fn();
-      const localSdk = { triggerVoid: localTriggerVoid } as any;
+      const localTrigger = vi.fn().mockResolvedValue(undefined);
+      const localSdk = { trigger: localTrigger } as any;
 
       let managerCallback: any = null;
       const sdkMocker = {
@@ -216,10 +237,15 @@ describe("Disk Size Manager", () => {
       registerDiskSizeManager(sdkMocker, localKv);
 
       await managerCallback({ deltaBytes: 3000 });
-      expect(localTriggerVoid).not.toHaveBeenCalled();
+      expect(localTrigger).not.toHaveBeenCalled();
 
       await managerCallback({ deltaBytes: 3000 });
-      expect(localTriggerVoid).toHaveBeenCalledWith("mem::image-quota-cleanup", {});
+      expect(localTrigger).toHaveBeenCalledWith(
+        expect.objectContaining({
+          function_id: "mem::image-quota-cleanup",
+          payload: {},
+        }),
+      );
     } finally {
       if (originalEnv === undefined) {
         delete process.env.AGENTMEMORY_IMAGE_STORE_MAX_BYTES;
@@ -231,7 +257,7 @@ describe("Disk Size Manager", () => {
 
   it("should clamp negative totals to zero", async () => {
     const localKv = mockKV() as any;
-    const localSdk = { triggerVoid: vi.fn() } as any;
+    const localSdk = { trigger: vi.fn().mockResolvedValue(undefined) } as any;
 
     let managerCallback: any = null;
     const sdkMocker = {
@@ -250,7 +276,7 @@ describe("Disk Size Manager", () => {
 
   it("should reject invalid deltaBytes", async () => {
     const localKv = mockKV() as any;
-    const localSdk = { triggerVoid: vi.fn() } as any;
+    const localSdk = { trigger: vi.fn().mockResolvedValue(undefined) } as any;
 
     let managerCallback: any = null;
     const sdkMocker = {
@@ -271,8 +297,8 @@ describe("Disk Size Manager", () => {
 describe("Image Refs", () => {
   it("should increment and decrement ref counts correctly with deletion parity", async () => {
     const localKv = mockKV() as any;
-    const localTriggerVoid = vi.fn();
-    const localSdk = { triggerVoid: localTriggerVoid } as any;
+    const localTrigger = vi.fn().mockResolvedValue(undefined);
+    const localSdk = { trigger: localTrigger } as any;
 
     const { saveImageToDisk } = await import("../src/utils/image-store.js");
     const { incrementImageRef, decrementImageRef, getImageRefCount } = await import("../src/functions/image-refs.js");
@@ -301,25 +327,25 @@ describe("Image Refs", () => {
     
     // (c) shared image with refcount >= 2 is NOT deleted when one decrements
     expect(existsSync(testFile)).toBe(true);
-    expect(localTriggerVoid).not.toHaveBeenCalled();
+    expect(localTrigger).not.toHaveBeenCalled();
 
     // (a) decrementing to zero triggers image file deletion and negative delta
     await decrementImageRef(localKv, localSdk, testFile);
     expect(await getImageRefCount(localKv, testFile)).toBe(0);
     expect(existsSync(testFile)).toBe(false);
-    
-    const deltaCalls = localTriggerVoid.mock.calls.filter(
-      (c: any[]) => c[0] === "mem::disk-size-delta"
+
+    const deltaCalls = localTrigger.mock.calls.filter(
+      (c: any[]) => c[0]?.function_id === "mem::disk-size-delta"
     );
     expect(deltaCalls.length).toBe(1);
-    expect(deltaCalls[0][1].deltaBytes).toBeLessThan(0);
+    expect(deltaCalls[0][0].payload.deltaBytes).toBeLessThan(0);
 
     // (b) decrementing an already-zero/unknown ref is a no-op
-    localTriggerVoid.mockClear();
+    localTrigger.mockClear();
     await decrementImageRef(localKv, localSdk, "/fake/unknown/path.png");
     expect(await getImageRefCount(localKv, "/fake/unknown/path.png")).toBe(0);
-    const noOpDeltaCalls = localTriggerVoid.mock.calls.filter(
-      (c: any[]) => c[0] === "mem::disk-size-delta"
+    const noOpDeltaCalls = localTrigger.mock.calls.filter(
+      (c: any[]) => c[0]?.function_id === "mem::disk-size-delta"
     );
     expect(noOpDeltaCalls.length).toBe(0);
   });
@@ -373,5 +399,49 @@ describe("Image Store", () => {
     const result = await saveImageToDisk("");
     expect(result.filePath).toBe("");
     expect(result.bytesWritten).toBe(0);
+  });
+});
+
+describe("mem::compress image descriptions", () => {
+  const leakyUrl = `postgres://${["deploy", "hunter2pass"].join(":")}@db.internal:5432/app`;
+
+  async function compressImage(provider: MemoryProvider): Promise<CompressedObservation> {
+    let handler: any = null;
+    const sdk = { ...mockSdk, registerFunction: vi.fn((id, cb) => { if (id === "mem::compress") handler = cb; }) };
+    const store = mockKV() as any;
+    registerCompressFunction(sdk, store, provider);
+    const raw = {
+      id: "obs_img_scrub",
+      sessionId: "ses_img_scrub",
+      timestamp: new Date().toISOString(),
+      hookType: "post_tool_use",
+      toolName: "screenshot",
+      modality: "image",
+      imageData: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    } as unknown as RawObservation;
+    await store.set(`mem:obs:${raw.sessionId}`, raw.id, raw);
+    const result = await handler({ observationId: raw.id, sessionId: raw.sessionId, raw });
+    expect(result.success).toBe(true);
+    return (await store.get("mem:obs:ses_img_scrub", "obs_img_scrub")) as CompressedObservation;
+  }
+
+  it("scrubs credentials from the vision description before storing it", async () => {
+    const stored = await compressImage({
+      name: "mock-vision",
+      compress: async () => VALID_COMPRESS_XML,
+      summarize: async () => "",
+      describeImage: async () => `terminal shows ${leakyUrl}`,
+    });
+    expect(stored.imageDescription).toBe("terminal shows postgres://[REDACTED_SECRET]@db.internal:5432/app");
+    expect(JSON.stringify(stored)).not.toContain("hunter2pass");
+  });
+
+  it("omits imageDescription when no description was produced", async () => {
+    const stored = await compressImage({
+      name: "mock-text",
+      compress: async () => VALID_COMPRESS_XML,
+      summarize: async () => "",
+    });
+    expect(stored).not.toHaveProperty("imageDescription");
   });
 });

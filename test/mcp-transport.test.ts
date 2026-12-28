@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from "vitest";
+import { PassThrough } from "node:stream";
 import {
+  createMessageParser,
+  createStdioTransport,
+  isClientDisconnectError,
+  formatResponse,
   processLine,
   type JsonRpcResponse,
   type RequestHandler,
@@ -53,7 +58,7 @@ describe("processLine — request path", () => {
   });
 });
 
-describe("processLine — notification path (#129)", () => {
+describe("processLine — notification path", () => {
   it("does NOT emit a response for a notification (no id field)", async () => {
     const c = collector();
     const handlerCalled = vi.fn(async () => ({ shouldNotEscape: true }));
@@ -225,5 +230,120 @@ describe("processLine — id type validation (JSON-RPC §4)", () => {
     expect(c.out).toHaveLength(1);
     expect(c.out[0].id).toBe("abc-123");
     expect(c.out[0].result).toEqual({ method: "ping" });
+  });
+});
+
+describe("stdio framing", () => {
+  it("parses Content-Length framed MCP messages split across chunks", () => {
+    const messages: string[] = [];
+    const parser = createMessageParser((message) => messages.push(message));
+    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" });
+    const framed = `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
+
+    parser.push(framed.slice(0, 12));
+    parser.push(framed.slice(12));
+
+    expect(messages).toEqual([body]);
+    expect(parser.isFramed()).toBe(true);
+  });
+
+  it("parses newline-delimited JSON for existing clients", () => {
+    const messages: string[] = [];
+    const parser = createMessageParser((message) => messages.push(message));
+    const first = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const second = JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" });
+
+    parser.push(`${first}\n${second}\n`);
+
+    expect(messages).toEqual([first, second]);
+    expect(parser.isFramed()).toBe(false);
+  });
+
+  it("formats responses with Content-Length framing when requested", () => {
+    const response: JsonRpcResponse = {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { ok: true },
+    };
+    const formatted = formatResponse(response, true);
+
+    expect(Array.isArray(formatted)).toBe(true);
+    if (!Array.isArray(formatted)) throw new Error("expected framed response");
+    const header = formatted[0].toString("ascii");
+    const body = formatted[1].toString("utf8");
+
+    expect(header).toBe(`Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n`);
+    expect(JSON.parse(body)).toEqual(response);
+  });
+});
+
+function errnoError(code: string): NodeJS.ErrnoException {
+  const err = new Error(`write ${code}`) as NodeJS.ErrnoException;
+  err.code = code;
+  return err;
+}
+
+describe("createStdioTransport — client disconnect (#1795)", () => {
+  it("treats EPIPE and ERR_STREAM_DESTROYED as client disconnects", () => {
+    expect(isClientDisconnectError(errnoError("EPIPE"))).toBe(true);
+    expect(isClientDisconnectError(errnoError("ERR_STREAM_DESTROYED"))).toBe(true);
+    expect(isClientDisconnectError(errnoError("EACCES"))).toBe(false);
+    expect(isClientDisconnectError(new Error("plain"))).toBe(false);
+    expect(isClientDisconnectError(null)).toBe(false);
+  });
+
+  it("calls onDisconnect once on stdout EPIPE instead of throwing", () => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const onDisconnect = vi.fn();
+    const transport = createStdioTransport(okHandler, { stdout, stderr, onDisconnect });
+    transport.start();
+    try {
+      expect(() => stdout.emit("error", errnoError("EPIPE"))).not.toThrow();
+      stdout.emit("error", errnoError("EPIPE"));
+      expect(onDisconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      transport.stop();
+    }
+  });
+
+  it("still surfaces other stdout errors", () => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const onDisconnect = vi.fn();
+    const transport = createStdioTransport(okHandler, { stdout, stderr, onDisconnect });
+    transport.start();
+    try {
+      expect(() => stdout.emit("error", errnoError("EACCES"))).toThrow("write EACCES");
+      expect(onDisconnect).not.toHaveBeenCalled();
+    } finally {
+      transport.stop();
+    }
+  });
+
+  it("ignores stderr EPIPE without disconnecting", () => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const onDisconnect = vi.fn();
+    const transport = createStdioTransport(okHandler, { stdout, stderr, onDisconnect });
+    transport.start();
+    try {
+      expect(() => stderr.emit("error", errnoError("EPIPE"))).not.toThrow();
+      expect(onDisconnect).not.toHaveBeenCalled();
+    } finally {
+      transport.stop();
+    }
+  });
+
+  it("removes its stream listeners on stop", () => {
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const transport = createStdioTransport(okHandler, { stdout, stderr, onDisconnect: vi.fn() });
+    transport.start();
+    expect(stdout.listenerCount("error")).toBe(1);
+    expect(stderr.listenerCount("error")).toBe(1);
+    transport.stop();
+    expect(stdout.listenerCount("error")).toBe(0);
+    expect(stderr.listenerCount("error")).toBe(0);
   });
 });

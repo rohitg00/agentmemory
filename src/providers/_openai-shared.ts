@@ -87,6 +87,21 @@ function v1AzureUrl(baseUrl: string, path: string): string {
   return url.toString();
 }
 
+function appendOpenAIRoute(baseUrl: string, route: string): string {
+  const trimmedBase = baseUrl.replace(/\/+$/, "");
+  const cleanRoute = route.startsWith("/") ? route : `/${route}`;
+  let pathname: string;
+  try {
+    pathname = new URL(trimmedBase).pathname.replace(/\/+$/, "");
+  } catch {
+    return `${trimmedBase}/v1${cleanRoute}`;
+  }
+  if (pathname === "" || pathname === "/") {
+    return `${trimmedBase}/v1${cleanRoute}`;
+  }
+  return `${trimmedBase}${cleanRoute}`;
+}
+
 export function buildChatUrl(
   baseUrl: string,
   isAzure: boolean,
@@ -97,7 +112,7 @@ export function buildChatUrl(
       ? legacyAzureUrl(baseUrl, "/chat/completions", azureApiVersion)
       : v1AzureUrl(baseUrl, "/chat/completions");
   }
-  return `${baseUrl}/v1/chat/completions`;
+  return appendOpenAIRoute(baseUrl, "/chat/completions");
 }
 
 export function buildEmbeddingUrl(
@@ -110,7 +125,7 @@ export function buildEmbeddingUrl(
       ? legacyAzureUrl(baseUrl, "/embeddings", azureApiVersion)
       : v1AzureUrl(baseUrl, "/embeddings");
   }
-  return `${baseUrl}/v1/embeddings`;
+  return appendOpenAIRoute(baseUrl, "/embeddings");
 }
 
 // Azure key-auth uses `api-key: <KEY>`; standard OpenAI-compatible

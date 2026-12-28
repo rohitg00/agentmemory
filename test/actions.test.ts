@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerActionsFunction } from "../src/functions/actions.js";
+import { KV } from "../src/state/schema.js";
 import type { Action, ActionEdge } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -152,6 +153,115 @@ describe("Actions Functions", () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toContain("target action not found");
+    });
+
+    it.each(["requires", "gated_by"])(
+      "leaves an action pending when its %s target is already done",
+      async (type) => {
+        const target = (await sdk.trigger("mem::action-create", {
+          title: "Finished dependency",
+        })) as { action: Action };
+        await sdk.trigger("mem::action-update", {
+          actionId: target.action.id,
+          status: "done",
+        });
+
+        const result = (await sdk.trigger("mem::action-create", {
+          title: "Follow-up",
+          edges: [{ type, targetActionId: target.action.id }],
+        })) as { action: Action };
+
+        expect(result.action.status).toBe("pending");
+      },
+    );
+
+    it.each([
+      ["requires", "pending", "blocked"],
+      ["gated_by", "pending", "pending"],
+    ])(
+      "with an unfinished %s target beside a done one",
+      async (type, afterDone, onCreate) => {
+        const finished = (await sdk.trigger("mem::action-create", {
+          title: "Finished dependency",
+        })) as { action: Action };
+        const open = (await sdk.trigger("mem::action-create", {
+          title: "Open dependency",
+        })) as { action: Action };
+        await sdk.trigger("mem::action-update", {
+          actionId: finished.action.id,
+          status: "done",
+        });
+
+        const result = (await sdk.trigger("mem::action-create", {
+          title: "Follow-up",
+          edges: [
+            { type, targetActionId: finished.action.id },
+            { type, targetActionId: open.action.id },
+          ],
+        })) as { action: Action };
+        expect(result.action.status).toBe(onCreate);
+
+        await sdk.trigger("mem::action-update", {
+          actionId: open.action.id,
+          status: "done",
+        });
+        const after = (await sdk.trigger("mem::action-get", {
+          actionId: result.action.id,
+        })) as { action: Action };
+        expect(after.action.status).toBe(afterDone);
+      },
+    );
+
+    it("blocks when a requirement is done but a gate is not", async () => {
+      const finished = (await sdk.trigger("mem::action-create", {
+        title: "Finished dependency",
+      })) as { action: Action };
+      const gate = (await sdk.trigger("mem::action-create", {
+        title: "Open gate",
+      })) as { action: Action };
+      await sdk.trigger("mem::action-update", {
+        actionId: finished.action.id,
+        status: "done",
+      });
+
+      const result = (await sdk.trigger("mem::action-create", {
+        title: "Follow-up",
+        edges: [
+          { type: "requires", targetActionId: finished.action.id },
+          { type: "gated_by", targetActionId: gate.action.id },
+        ],
+      })) as { action: Action };
+
+      expect(result.action.status).toBe("blocked");
+    });
+
+    it("does not strand an action whose requirement completes during creation", async () => {
+      const target = (await sdk.trigger("mem::action-create", {
+        title: "Dependency",
+      })) as { action: Action };
+      const set = kv.set;
+      let completion: Promise<unknown> | undefined;
+      kv.set = async <T>(scope: string, key: string, data: T): Promise<T> => {
+        if (scope === KV.actions && key !== target.action.id && !completion) {
+          completion = sdk.trigger("mem::action-update", {
+            actionId: target.action.id,
+            status: "done",
+          });
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        return set(scope, key, data);
+      };
+
+      const result = (await sdk.trigger("mem::action-create", {
+        title: "Follow-up",
+        edges: [{ type: "requires", targetActionId: target.action.id }],
+      })) as { action: Action };
+      await completion;
+
+      const after = (await sdk.trigger("mem::action-get", {
+        actionId: result.action.id,
+      })) as { action: Action };
+      expect(after.action.status).toBe("pending");
     });
   });
 
@@ -390,6 +500,52 @@ describe("Actions Functions", () => {
 
       expect(result.success).toBe(true);
       expect(result.actions.length).toBe(2);
+    });
+
+    it("preserves direct function limits above the REST page cap", async () => {
+      const now = new Date().toISOString();
+      for (let i = 0; i < 501; i++) {
+        const action = {
+          id: `act_limit_${i}`,
+          title: `Limit action ${i}`,
+          status: "pending",
+          priority: 5,
+          createdAt: now,
+          updatedAt: now,
+          createdBy: "test",
+          tags: [],
+          sourceObservationIds: [],
+          sourceMemoryIds: [],
+        } as Action;
+        await kv.set(KV.actions, action.id, action);
+      }
+
+      const result = (await sdk.trigger("mem::action-list", { limit: 502 })) as {
+        actions: Action[];
+      };
+
+      expect(result.actions).toHaveLength(502);
+    });
+
+    it("pages actions beyond the first 50 rows", async () => {
+      for (let i = 0; i < 55; i++) {
+        await sdk.trigger("mem::action-create", { title: `Page action ${i}` });
+      }
+
+      const first = (await sdk.trigger("mem::action-list", { limit: 50 })) as {
+        actions: Action[];
+        nextCursor: string | null;
+      };
+      expect(first.actions).toHaveLength(50);
+      expect(first.nextCursor).toEqual(expect.any(String));
+
+      const second = (await sdk.trigger("mem::action-list", {
+        limit: 50,
+        cursor: first.nextCursor,
+      })) as { actions: Action[]; nextCursor: string | null };
+      expect(second.actions).toHaveLength(8);
+      expect(second.nextCursor).toBeNull();
+      expect(new Set([...first.actions, ...second.actions].map((action) => action.id)).size).toBe(58);
     });
   });
 

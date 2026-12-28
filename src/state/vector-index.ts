@@ -1,40 +1,180 @@
-function float32ToBase64(arr: Float32Array): string {
-  return Buffer.from(arr.buffer).toString("base64");
+import { isArrayBuffer } from "node:util/types";
+import type { CaptureVectors } from "../capture/vector-receipts.js";
+import { matchesSearchLayer, type SearchLayer, type SearchLayerResolver } from "./search-layer.js";
+
+export function float32ToBase64(arr: Float32Array): string {
+  return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength).toString(
+    "base64",
+  );
 }
 
-function base64ToFloat32(b64: string): Float32Array {
-  return new Float32Array(Buffer.from(b64, "base64").buffer);
+export function base64ToFloat32(b64: string): Float32Array {
+  const buf = Buffer.from(b64, "base64");
+  return new Float32Array(
+    buf.buffer,
+    buf.byteOffset,
+    buf.byteLength / Float32Array.BYTES_PER_ELEMENT,
+  );
 }
 
-function cosineSimilarity(a: Float32Array, b: Float32Array): number {
-  if (a.length !== b.length) return 0;
+function vectorNorm(values: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) sum += values[i] * values[i];
+  return Math.sqrt(sum);
+}
+
+type IndexedVector = Readonly<VectorEntry & { norm: number }>;
+
+// Embeddings belong to the index. Updates replace the whole entry, including the norm.
+function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector {
+  return { sessionId, embedding, norm: vectorNorm(embedding) };
+}
+
+function snapshot({ embedding, sessionId }: VectorEntry): VectorEntry {
+  return { embedding: new Float32Array(embedding), sessionId };
+}
+
+function cosineSimilarity(query: Float32Array, queryNorm: number, entry: IndexedVector): number {
+  const values = entry.embedding;
+  const n = query.length;
+  if (n !== values.length) return 0;
+  const denom = queryNorm * entry.norm;
+  if (denom === 0) return 0;
   let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i];
-    normA += a[i] * a[i];
-    normB += b[i] * b[i];
+  // Use one accumulator so ties and near-ties retain their original scores.
+  let i = 0;
+  for (; i <= n - 8; i += 8) {
+    dot += query[i] * values[i];
+    dot += query[i + 1] * values[i + 1];
+    dot += query[i + 2] * values[i + 2];
+    dot += query[i + 3] * values[i + 3];
+    dot += query[i + 4] * values[i + 4];
+    dot += query[i + 5] * values[i + 5];
+    dot += query[i + 6] * values[i + 6];
+    dot += query[i + 7] * values[i + 7];
   }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  return denom === 0 ? 0 : dot / denom;
+  for (; i < n; i++) dot += query[i] * values[i];
+  return dot / denom;
 }
+
+export type VectorEntry = { embedding: Float32Array; sessionId: string };
+
+export type VectorChangeListener = (obsId: string | null, entry: VectorEntry | null) => void;
 
 export class VectorIndex {
-  private vectors: Map<string, { embedding: Float32Array; sessionId: string }> =
-    new Map();
+  captureVectors?: CaptureVectors;
+  private vectors: Map<string, IndexedVector> = new Map();
+  private generation = 0;
+  private changes: Map<string, boolean> = new Map();
+  private listener: VectorChangeListener | null = null;
+
+  setChangeListener(listener: VectorChangeListener | null): void {
+    this.listener = listener && ((id, entry) => listener(id, entry && snapshot(entry)));
+  }
+
+  setChangeSignal(listener: (id: string | null, present: boolean) => void): void {
+    this.listener = (id, entry) => listener(id, entry !== null);
+  }
 
   add(obsId: string, sessionId: string, embedding: Float32Array): void {
-    this.vectors.set(obsId, { embedding, sessionId });
+    this.put(obsId, sessionId, new Float32Array(embedding));
+  }
+
+  // Consumes an exclusive embedding. Slices and shared storage must remain usable
+  // by other owners, and the index must never retain a mutable alias.
+  addTransferred(obsId: string, sessionId: string, embedding: Float32Array): void {
+    const { buffer } = embedding;
+    if (!isArrayBuffer(buffer) || embedding.byteLength !== buffer.byteLength) {
+      return this.add(obsId, sessionId, embedding);
+    }
+    let owned: ArrayBuffer;
+    try {
+      const proto = ArrayBuffer.prototype;
+      owned = "transfer" in proto && typeof proto.transfer === "function"
+        ? proto.transfer.call(buffer)
+        : structuredClone(buffer, { transfer: [buffer] });
+    } catch {
+      // Some native and pooled buffers cannot be transferred.
+      return this.add(obsId, sessionId, embedding);
+    }
+    this.put(obsId, sessionId, new Float32Array(owned));
+  }
+
+  private put(obsId: string, sessionId: string, embedding: Float32Array): void {
+    if (this.captureVectors && this.vectors.has(obsId)) this.captureVectors.remove(obsId);
+    const entry = vectorEntry(sessionId, embedding);
+    this.vectors.set(obsId, entry);
+    this.changes.set(obsId, true);
+    this.listener?.(obsId, entry);
   }
 
   remove(obsId: string): void {
-    this.vectors.delete(obsId);
+    this.captureVectors?.remove(obsId);
+    if (this.vectors.delete(obsId)) {
+      this.changes.set(obsId, false);
+      this.listener?.(obsId, null);
+    }
+  }
+
+  has(obsId: string): boolean {
+    return this.vectors.has(obsId);
+  }
+
+  get(obsId: string): VectorEntry | undefined {
+    const entry = this.vectors.get(obsId);
+    return entry && snapshot(entry);
+  }
+
+  // A restore can reuse the same entry, and a missing ID can stay absent across a reset.
+  watchEntry(obsId: string): () => boolean {
+    const generation = this.generation;
+    const entry = this.vectors.get(obsId);
+    return () => this.generation === generation && this.vectors.get(obsId) === entry;
+  }
+
+  keys(): IterableIterator<string> {
+    return this.vectors.keys();
+  }
+
+  *entries(): IterableIterator<[string, VectorEntry]> {
+    for (const [id, entry] of this.vectors) yield [id, snapshot(entry)];
+  }
+
+  loadPersisted(obsId: string, sessionId: string, embedding: Float32Array | string): void {
+    const owned = typeof embedding === "string" ? base64ToFloat32(embedding) : new Float32Array(embedding);
+    this.vectors.set(obsId, vectorEntry(sessionId, owned));
+  }
+
+  get pendingChanges(): number {
+    return this.changes.size;
+  }
+
+  takeChanges(): Map<string, boolean> {
+    const taken = this.changes;
+    this.changes = new Map();
+    return taken;
+  }
+
+  returnChanges(changes: Map<string, boolean>): void {
+    for (const [obsId, present] of changes) {
+      if (!this.changes.has(obsId)) this.changes.set(obsId, present);
+    }
+  }
+
+  markRemoved(obsId: string): void {
+    if (!this.vectors.has(obsId)) this.changes.set(obsId, false);
+  }
+
+  markAllChanged(): void {
+    for (const obsId of this.vectors.keys()) this.changes.set(obsId, true);
   }
 
   search(
     query: Float32Array,
     limit = 20,
+    targetLayer: SearchLayer = "all",
+    resolveLayer?: SearchLayerResolver,
+    accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const results: Array<{
       obsId: string;
@@ -42,9 +182,14 @@ export class VectorIndex {
       score: number;
     }> = [];
     let minScore = -Infinity;
+    // A caller-provided predicate can mutate the query between candidates.
+    if (accepts || resolveLayer) query = new Float32Array(query);
+    const queryNorm = vectorNorm(query);
 
     for (const [obsId, entry] of this.vectors) {
-      const score = cosineSimilarity(query, entry.embedding);
+      if (accepts && !accepts(obsId)) continue;
+      if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, resolveLayer?.(obsId, entry.sessionId))) continue;
+      const score = cosineSimilarity(query, queryNorm, entry);
       if (results.length < limit) {
         results.push({ obsId, sessionId: entry.sessionId, score });
         if (results.length === limit) {
@@ -90,35 +235,27 @@ export class VectorIndex {
   }
 
   clear(): void {
+    this.captureVectors?.clear();
+    this.generation++;
+    const hadVectors = this.vectors.size > 0;
+    for (const obsId of this.vectors.keys()) this.changes.set(obsId, false);
     this.vectors.clear();
+    if (hadVectors) this.listener?.(null, null);
   }
 
   restoreFrom(other: VectorIndex): void {
-    const src = (other as any).vectors as Map<
-      string,
-      { embedding: Float32Array; sessionId: string }
-    >;
-    this.vectors = new Map();
-    for (const [obsId, entry] of src) {
-      this.vectors.set(obsId, {
-        embedding: new Float32Array(entry.embedding),
-        sessionId: entry.sessionId,
-      });
-    }
+    this.generation++;
+    this.vectors = new Map(other.vectors);
+    this.changes = new Map(other.changes);
+  }
+
+  encodedEntry(obsId: string): { embedding: string; sessionId: string } | undefined {
+    const entry = this.vectors.get(obsId);
+    return entry && { embedding: float32ToBase64(entry.embedding), sessionId: entry.sessionId };
   }
 
   serialize(): string {
-    const data: Array<[string, { embedding: string; sessionId: string }]> = [];
-    for (const [obsId, entry] of this.vectors) {
-      data.push([
-        obsId,
-        {
-          embedding: float32ToBase64(entry.embedding),
-          sessionId: entry.sessionId,
-        },
-      ]);
-    }
-    return JSON.stringify(data);
+    return JSON.stringify(Array.from(this.vectors.keys(), id => [id, this.encodedEntry(id)]));
   }
 
   static deserialize(json: string): VectorIndex {
@@ -140,10 +277,7 @@ export class VectorIndex {
           typeof entry?.sessionId !== "string"
         )
           continue;
-        idx.vectors.set(obsId, {
-          embedding: base64ToFloat32(entry.embedding),
-          sessionId: entry.sessionId,
-        });
+        idx.loadPersisted(obsId, entry.sessionId, entry.embedding);
       } catch {
         continue;
       }

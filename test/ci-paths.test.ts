@@ -1,0 +1,105 @@
+import { existsSync, readFileSync } from "node:fs";
+import { posix } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+
+const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation"];
+const filters = workflows.map((name) => {
+  const file = `.github/workflows/${name}.yml`;
+  const { on } = parse(readFileSync(file, "utf8"));
+  const paths: string[] = on.pull_request.paths;
+  return { name, file, paths };
+});
+
+function selected(file: string): string[] {
+  return filters.filter(({ paths }) => {
+    let included = false;
+    for (const pattern of paths) {
+      const exclude = pattern.startsWith("!");
+      if (posix.matchesGlob(file, exclude ? pattern.slice(1) : pattern)) included = !exclude;
+    }
+    return included;
+  }).map(({ name }) => name);
+}
+
+// Node 20 predates path.matchesGlob. These fixtures use only *, ** and ordered exclusions.
+describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
+  it("checks edits to the workflows themselves", () => {
+    for (const { file, name } of filters) {
+      expect(selected(file)).toContain(name);
+      expect(selected(file)).toContain("ci");
+    }
+  });
+
+  it("keeps external inputs covered by the root suite", () => {
+    for (const file of [
+      "scripts/deploy/prune-onnx.mjs",
+      "scripts/release-gate/openclaw.mjs",
+      "benchmark/load-100k.ts",
+      "benchmark/capture-costs-budgets.json",
+      "examples/workers/go/go.mod",
+      "examples/workers/python/record.py",
+      "examples/workers/rust/Cargo.toml",
+      "eval/data/beam-fixture/100k.json",
+      "eval/runner/qa/enterpriseragbench/sample.py",
+      "docs/benchmarks/receipts/2026-10-28/coding/manifest.json",
+      "website/scripts/gen-meta.mjs",
+      "website/lib/bench.ts",
+      "website/lib/research-headings.ts",
+    ]) expect(selected(file), file).toContain("ci");
+  });
+
+  it("checks shared inputs to the app bundle and the packed runtime", () => {
+    for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs"]) {
+      expect(selected(file), file).toEqual(expect.arrayContaining(["ci", "release-gate"]));
+    }
+  });
+
+  it("keeps independent edits out of unrelated jobs", () => {
+    for (const file of ["INSTALL_FOR_AGENTS.md", "CONTRIBUTING.md", "assets/diagrams/pipeline.svg", "docs/setup.md", "README.md", "READMEs/README.de-DE.md", "AGENTS.md", "assets/tags/stat-tests.svg"]) {
+      expect(selected(file), file).toEqual(["documentation"]);
+    }
+    expect(selected(".github/FUNDING.yml")).toEqual([]);
+    expect(selected("website/app/page.tsx")).toEqual(["website"]);
+    expect(selected("test/recall.test.ts")).toEqual(["ci"]);
+    expect(selected("scripts/release-gate/windows-smoke.mjs")).toEqual(["release-gate", "documentation"]);
+    expect(selected("website/public/openapi.json")).toEqual(["ci", "website"]);
+  });
+
+  it("checks printed commands in examples and the advertised tool set on docs-only changes", () => {
+    for (const file of ["examples/python/quickstart.py", "examples/workers/python/embed.py"]) {
+      expect(selected(file), file).toContain("documentation");
+    }
+    const workflow = parse(readFileSync(".github/workflows/documentation.yml", "utf8"));
+    const steps: { run?: string }[] = workflow.jobs.consistency.steps;
+    const suites = steps.flatMap(({ run }) => run?.split(/\s+/) ?? []);
+    expect(suites).toEqual(expect.arrayContaining([
+      "test/consistency.test.ts", "test/printed-commands.test.ts", "test/tool-count-consistency.test.ts",
+    ]));
+  });
+
+  it("covers packaged skills, live fixtures and search changes", () => {
+    expect(selected("plugin/skills/recall/SKILL.md")).toEqual(["ci", "release-gate", "documentation"]);
+    for (const file of ["test/codex-live-daemon.test.ts", "src/mcp/plugin-bridge.ts"]) {
+      expect(selected(file)).toEqual(["ci", "release-gate"]);
+    }
+    expect(selected("src/functions/search.ts")).toEqual(["ci", "release-gate", "retrieval-benchmarks"]);
+    expect(selected("package.json")).toEqual(workflows.filter(name => name !== "documentation"));
+  });
+
+  it("covers local imports as the retrieval benchmark evolves", async () => {
+    const { preProcessFile } = await import("typescript");
+    const files = new Set(["scripts/benchmark-ci.ts"]);
+    for (const file of files) {
+      const { importedFiles } = preProcessFile(readFileSync(file, "utf8"));
+      for (const { fileName } of importedFiles) {
+        if (!fileName.startsWith(".")) continue;
+        const source = posix.join(posix.dirname(file), fileName);
+        const resolved = existsSync(source) ? source : source.replace(/\.js$/, ".ts");
+        if (existsSync(resolved)) files.add(resolved);
+      }
+    }
+    const missed = [...files].filter((file) => !selected(file).includes("retrieval-benchmarks"));
+    expect(missed).toEqual([]);
+  });
+});

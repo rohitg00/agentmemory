@@ -1,16 +1,57 @@
+import type { EXPORT_VERSIONS } from "./version.js";
+
 export interface Session {
   id: string;
   project: string;
   cwd: string;
   startedAt: string;
+  // Retrieval uses the latest start and directory. Summary coverage follows the original pair.
+  firstStartedAt?: string;
+  firstCwd?: string;
+  // Project changes reset summary coverage but do not invalidate queued captures.
+  captureSessionFingerprint?: string;
+  // A fingerprint binds replay to one Claude projects root without storing its path.
+  replayProfileId?: string;
+  // For a moved transcript without an embedded ID, remember its new path fingerprint.
+  replaySourceId?: string;
+  updatedAt?: string;
   endedAt?: string;
   status: "active" | "completed" | "abandoned";
   observationCount: number;
   model?: string;
   tags?: string[];
+  // What the session is about, for lists. titleAt is the time of the prompt it came from; without it, the agent named the session itself.
+  title?: string;
+  titleAt?: string;
+  // When the agent sent that title in an event. Missing for a title from a prompt or from the start of the session.
+  agentTitleAt?: string;
+  // The files it edited, for a session whose prompts don't say what it is about.
+  fallbackTitle?: string;
   firstPrompt?: string;
+  // When that prompt was sent. Missing when nobody knows, and when the agent's title from the start of the session stands in for it.
+  firstPromptAt?: string;
+  // When an observation of this session was last forgotten. A summary from before can still tell what it said.
+  forgottenAt?: string;
   summary?: string;
   commitShas?: string[];
+  agentId?: string;
+}
+
+// Keep the original path and recovery identities in restorable state only.
+export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint"> {
+  if (session.firstCwd === undefined && session.replayProfileId === undefined &&
+      session.replaySourceId === undefined && session.captureSessionFingerprint === undefined) return session;
+  const {
+    firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId,
+    captureSessionFingerprint: _captureSessionFingerprint, ...visible
+  } = session;
+  return visible;
+}
+
+export interface ProjectSessionIndexEntry {
+  id: string;
+  startedAt: string;
+  agentId?: string;
 }
 
 export interface CommitLink {
@@ -26,6 +67,23 @@ export interface CommitLink {
   linkedAt: string;
 }
 
+// Immutable write-time provenance: which trust boundary the content
+// crossed, inherited by derived records.
+export interface Origin {
+  channel: "user" | "agent" | "tool" | "import" | "shared";
+  detail?: string;
+  capturedAt: string;
+}
+
+export function importOrigin(
+  existing: Origin | undefined,
+  capturedAt: string,
+  detail?: string,
+): Origin {
+  if (existing) return existing;
+  return { channel: "import", capturedAt, ...(detail ? { detail } : {}) };
+}
+
 export interface RawObservation {
   id: string;
   sessionId: string;
@@ -36,9 +94,40 @@ export interface RawObservation {
   toolOutput?: unknown;
   userPrompt?: string;
   assistantResponse?: string;
+  assistantResponseBytes?: number;
   raw: unknown;
   modality?: "text" | "image" | "mixed";
   imageData?: string;
+  agentId?: string;
+  // Hook execution identity is independent of the memory isolation scope above.
+  executionAgentId?: string;
+  executionAgentType?: string;
+  origin?: Origin;
+  eventId?: string;
+  captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
+}
+
+export interface ObservationSource {
+  hookType: HookType;
+  originalBytes: number;
+  truncated: boolean;
+  executionAgentId?: string;
+  executionAgentType?: string;
+  toolName?: string;
+  toolInput?: unknown;
+  toolOutput?: unknown;
+  userPrompt?: string;
+  assistantResponse?: string;
+  payload?: unknown;
+}
+
+export interface ObservationCompression {
+  status: "pending" | "failed" | "complete";
+  revision: string;
+  attempts: number;
+  lastAttemptAt?: string;
+  error?: "dispatch_failed" | "compression_failed" | "compression_timeout" | "parse_failed" | "validation_failed" | "source_unavailable";
 }
 
 export interface CompressedObservation {
@@ -46,6 +135,7 @@ export interface CompressedObservation {
   sessionId: string;
   timestamp: string;
   type: ObservationType;
+  memoryType?: Memory["type"];
   title: string;
   subtitle?: string;
   facts: string[];
@@ -54,11 +144,18 @@ export interface CompressedObservation {
   files: string[];
   importance: number;
   confidence?: number;
+  source?: ObservationSource;
+  turnText?: { bytes: number; sha256: string; count: number; gen?: string };
   imageRef?: string;
   imageData?: string;
   imageDescription?: string;
   modality?: "text" | "image" | "mixed";
-
+  agentId?: string;
+  origin?: Origin;
+  captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
+  compressedAt?: string;
+  compression?: ObservationCompression;
 }
 
 export type ObservationType =
@@ -90,14 +187,28 @@ export interface Memory {
   sessionIds: string[];
   strength: number;
   version: number;
+  recurrence?: number;
   parentId?: string;
   supersedes?: string[];
   relatedIds?: string[];
   sourceObservationIds?: string[];
+  consolidationKeys?: Record<string, string>;
   isLatest: boolean;
   forgetAfter?: string;
   imageRef?: string;
   imageData?: string;
+  agentId?: string;
+  project?: string;
+  origin?: Origin;
+}
+
+export interface SessionSummaryRepair {
+  sessionId: string;
+  token: string;
+  dueAt: number;
+  attempts: number;
+  compressionCursor?: string;
+  lastError?: "pending" | "no_provider" | "summary_failed" | "compression_pending" | "source_unavailable" | "recovery_failed";
 }
 
 export interface SessionSummary {
@@ -110,6 +221,8 @@ export interface SessionSummary {
   filesModified: string[];
   concepts: string[];
   observationCount: number;
+  coveredThrough?: string;
+  coveredFingerprint?: string;
 }
 
 export type HookType =
@@ -133,6 +246,13 @@ export interface HookPayload {
   cwd: string;
   timestamp: string;
   data: unknown;
+  // Who made this observation. Without it, the session's agent is used.
+  agentId?: string;
+  eventId?: string;
+  observationId?: string;
+  captureKey?: string;
+  captureAcceptedAt?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
 }
 
 export interface ProviderConfig {
@@ -155,7 +275,7 @@ export interface MemoryProvider {
 export interface AgentMemoryConfig {
   engineUrl: string;
   restPort: number;
-  streamsPort: number;
+  viewerPort: number;
   provider: ProviderConfig;
   tokenBudget: number;
   maxObservationsPerSession: number;
@@ -167,6 +287,7 @@ export interface SearchResult {
   observation: CompressedObservation;
   score: number;
   sessionId: string;
+  layer?: "memory" | "observation" | "lesson" | "insight";
 }
 
 export interface ContextBlock {
@@ -192,21 +313,32 @@ export interface FunctionMetrics {
   failureCount: number;
   avgLatencyMs: number;
   avgQualityScore: number;
+  qualitySamples?: number;
+  recent?: string;
+  lastCallAt?: string;
 }
 
 export interface HealthSnapshot {
   connectionState: string;
-  workers: Array<{ id: string; name: string; status: string }>;
+  workers: Array<{
+    id: string;
+    name?: string | null;
+    status: string;
+    runtime?: string | null;
+    isolation?: string | null;
+  }>;
   memory: {
     heapUsed: number;
     heapTotal: number;
+    heapLimit?: number;
     rss: number;
     external: number;
   };
-  cpu: { userMicros: number; systemMicros: number; percent: number };
+  cpu: { userMicros: number; systemMicros: number; percent: number; cores?: number };
   eventLoopLagMs: number;
   uptimeSeconds: number;
   kvConnectivity?: { status: string; latencyMs?: number; error?: string };
+  liveEvents?: { subscribers: number; eventsSent: number; dropped: number; lastEventAt: number | null };
   status: "healthy" | "degraded" | "critical";
   alerts: string[];
   notes?: string[];
@@ -249,21 +381,27 @@ export interface MemoryRelation {
 
 export interface HybridSearchResult {
   observation: CompressedObservation;
+  layer?: "memory" | "observation" | "lesson" | "insight";
   bm25Score: number;
   vectorScore: number;
   graphScore: number;
   combinedScore: number;
   sessionId: string;
   graphContext?: string;
+  rerankScore?: number;
+  rerankPosition?: number;
 }
 
 export interface CompactSearchResult {
   obsId: string;
+  agentId?: string;
   sessionId: string;
   title: string;
   type: ObservationType;
+  memoryType?: Memory["type"];
   score: number;
   timestamp: string;
+  layer?: "memory" | "observation" | "lesson" | "insight";
 }
 
 export interface CompactLessonResult {
@@ -302,11 +440,23 @@ export interface ExportPagination {
   hasMore: boolean;
 }
 
+export interface ExportCollectionPagination {
+  offset: number;
+  limit?: number;
+  collections?: string[];
+  totals: Record<string, number>;
+  hasMore: boolean;
+}
+
 export interface ExportData {
-  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21";
+  version: (typeof EXPORT_VERSIONS)[number];
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
+  turnTextData?: Record<string, Record<string, string>>;
+  observationPagination?: Record<string, {
+    offset: number; limit: number | null; returned: number; total: number; hasMore: boolean; nextOffset: number | null;
+  }>;
   memories: Memory[];
   summaries: SessionSummary[];
   profiles?: ProjectProfile[];
@@ -327,6 +477,7 @@ export interface ExportData {
   insights?: Insight[];
   accessLogs?: AccessLogExport[];
   pagination?: ExportPagination;
+  collectionPagination?: ExportCollectionPagination;
 }
 
 export interface AccessLogExport {
@@ -434,6 +585,102 @@ export interface GraphQueryResult {
   nodes: GraphNode[];
   edges: GraphEdge[];
   depth: number;
+  totalNodes?: number;
+  totalEdges?: number;
+  truncated?: boolean;
+  // Echoes back the cap that produced this page so a paged client can
+  // detect when the default was applied vs an explicit `limit`.
+  limit?: number;
+  offset?: number;
+  fromSnapshot?: boolean;
+  degrees?: Record<string, number>;
+  warning?: string;
+}
+
+export interface GraphIndexMembership {
+  ids: string[];
+}
+
+export interface GraphRetrievalIndexControl {
+  schema: 2 | 3 | 4 | 5;
+  buildId: string;
+  status: "building" | "ready" | "paused";
+  revision: number;
+  nodes: number;
+  edges: number;
+  historyEdges: number;
+  incompleteRecords: number;
+  nodesByType: Record<string, number>;
+  edgesByType: Record<string, number>;
+  otherTypes: number;
+  updatedAt: string;
+  pending?: { kind: "node" | "edge" | "history"; id: string };
+  batchPending?: boolean;
+  snapshotStale?: boolean;
+  error?: string;
+}
+
+export interface GraphRetrievalIndexRecord {
+  row: (GraphNode | GraphEdge) & { indexIncomplete?: boolean } | null;
+  postings?: string[];
+  incomplete: boolean;
+}
+
+export interface GraphCascadeProgress {
+  schema: 1;
+  generation: string | null;
+  sourceFingerprint: string;
+  offset: number;
+  reason: string;
+  updatedAt: string;
+  supersededMemoryId?: string;
+}
+
+export type { GraphIndexMigration, GraphIndexManifestPage } from "./state/graph-index-migration.js";
+
+export interface GraphMutationWrite {
+  scope: string;
+  key: string;
+  value: unknown;
+}
+
+export interface GraphMutationJournal {
+  writes: GraphMutationWrite[];
+  snapshot: GraphSnapshot;
+}
+
+export interface GraphCoverage {
+  sessionId: string;
+  // Keyed by observation id. `text` identifies the text that was extracted, so an
+  // observation compressed later goes through extraction again.
+  observations: Record<string, { text: string; llm: boolean; failures?: number; failedAt?: string }>;
+  updatedAt: string;
+}
+
+export interface GraphSnapshot {
+  version: 1;
+  topNodes: GraphNode[];
+  topEdges: GraphEdge[];
+  // Synchronous degree lookup keyed by nodeId. Maintained alongside
+  // topNodes so re-ranking after an edge write doesn't require an
+  // async kv.get for every top-N entry inside the sort comparator.
+  // Keys are limited to the top-N set; non-top nodes track their
+  // degree in KV.graphNodeDegree only.
+  topDegrees: Record<string, number>;
+  // Set when the degrees leave out links from a node to itself, which are never
+  // shown. Snapshots from earlier versions count such a link twice until a rebuild.
+  selfLinksExcluded?: boolean;
+  stats: {
+    totalNodes: number;
+    totalEdges: number;
+    nodesByType: Record<string, number>;
+    edgesByType: Record<string, number>;
+  };
+  updatedAt: string;
+  dirty: boolean;
+  resetAt?: string;
+  sampleIncomplete?: boolean;
+  pendingMutation?: GraphMutationJournal;
 }
 
 export type ConsolidationTier =
@@ -453,6 +700,7 @@ export interface SemanticMemory {
   strength: number;
   createdAt: string;
   updatedAt: string;
+  lastDecayedAt?: string;
 }
 
 export interface ProceduralMemory {
@@ -462,6 +710,17 @@ export interface ProceduralMemory {
   triggerCondition: string;
   expectedOutcome?: string;
   frequency: number;
+  patternEvidence?: {
+    batches: string[];
+    projects: {
+      scope: string;
+      digest: string;
+      counts: [patterns: number, sessions: number, observations: number, frequency: number];
+      complete: boolean;
+    }[];
+    sources: [string, number][];
+    lineages?: string[];
+  };
   sourceSessionIds: string[];
   sourceObservationIds?: string[];
   tags?: string[];
@@ -469,12 +728,65 @@ export interface ProceduralMemory {
   strength: number;
   createdAt: string;
   updatedAt: string;
+  lastDecayedAt?: string;
+}
+
+export interface JobCheckpoint {
+  revision: number;
+  step: number;
+  worker: string;
+  savedAt: number;
+  progress: string;
+  next: string;
+  checks: Array<{ name: string; passed: boolean; evidence: string }>;
+}
+
+export interface WorkspaceJob {
+  id: string;
+  author: string;
+  createdAt: string;
+  fingerprint: string;
+  content?: string;
+  requirements: string[];
+  revision: number;
+  checkpoint?: JobCheckpoint;
+  finalStep?: number;
+  runAt: number;
+  expiresAt: number;
+  attempts: number;
+  lease?: { worker: string; receipt: string; until: number };
+  completedAt?: number;
+  cancelledAt?: number;
+}
+
+export interface WorkspaceMessage {
+  content: string;
+  role: string;
+  timestamp?: number;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  author: string;
+  session: string;
+  createdAt: string;
+  fingerprint: string;
+  messages: WorkspaceMessage[];
+  summary?: string;
+  supersedes?: string;
+  forgottenAt?: string;
 }
 
 export interface TeamConfig {
   teamId: string;
   userId: string;
   mode: "shared" | "private";
+}
+
+export type AgentScopeMode = "shared" | "isolated";
+export interface AgentScope {
+  agentId: string;
+  mode: AgentScopeMode;
 }
 
 export interface TeamSharedItem {
@@ -514,6 +826,7 @@ export interface AuditEntry {
     | "action_create"
     | "action_update"
     | "lease_acquire"
+    | "lease_renew"
     | "lease_release"
     | "routine_run"
     | "signal_send"
@@ -530,10 +843,13 @@ export interface AuditEntry {
     | "crystallize"
     | "diagnose"
     | "heal"
+    | "index_persist"
+    | "metrics_reset"
     | "facet_tag"
     | "lesson_save"
     | "lesson_recall"
     | "lesson_strengthen"
+    | "lesson_delete"
     | "obsidian_export"
     | "reflect"
     | "insight_search"
@@ -546,12 +862,36 @@ export interface AuditEntry {
     | "slot_replace"
     | "slot_create"
     | "slot_delete"
-    | "slot_reflect";
+    | "slot_reflect"
+    | "graph_compact"
+    | "graph_index_migrate"
+    | "audit_migrate"
+    | "session_sweep";
   userId?: string;
   functionId: string;
   targetIds: string[];
   details: Record<string, unknown>;
   qualityScore?: number;
+}
+
+export interface AuditMonthIndex {
+  months: string[];
+}
+
+export interface AuditMigrationState {
+  status: "too-large" | "unreadable" | "copied" | "done";
+  safeToListLegacy: boolean;
+  legacySizeBytes?: number;
+  migrated: number;
+  purged: number;
+  summaryWritten: boolean;
+  checkedAt: string;
+}
+
+export interface AuditQueryResult {
+  entries: AuditEntry[];
+  legacyFrozen: boolean;
+  legacyFrozenBytes?: number;
 }
 
 export interface GovernanceFilter {
@@ -627,6 +967,7 @@ export interface Lease {
   expiresAt: string;
   renewedAt?: string;
   status: "active" | "expired" | "released";
+  completionPending?: { result: string; releaseAuditAt?: string; actionAuditAt?: string };
 }
 
 export interface Routine {
@@ -686,6 +1027,8 @@ export interface Checkpoint {
   result?: unknown;
   expiresAt?: string;
   linkedActionIds: string[];
+  unblockingPending?: true;
+  resolutionAuditPending?: true;
 }
 
 export interface Sketch {
@@ -721,6 +1064,11 @@ export interface Sentinel {
   triggeredAt?: string;
   expiresAt?: string;
   linkedActionIds: string[];
+  unblockingPending?: true;
+  triggerAuditPending?: {
+    functionId: string;
+    details: Record<string, unknown>;
+  };
   escalatedAt?: string;
 }
 
@@ -764,6 +1112,7 @@ export interface Insight {
   sourceMemoryIds: string[];
   sourceLessonIds: string[];
   sourceCrystalIds: string[];
+  evidenceVersion?: 1;
   project?: string;
   tags: string[];
   createdAt: string;
@@ -772,6 +1121,14 @@ export interface Insight {
   lastDecayedAt?: string;
   decayRate: number;
   deleted?: boolean;
+}
+
+export interface ReflectedCluster {
+  id: string;
+  project: string | null;
+  concepts: string[];
+  evidence: string;
+  reflectedAt: string;
 }
 
 export interface DiagnosticCheck {
@@ -852,10 +1209,6 @@ export interface TemporalState {
 
 export interface RetentionScore {
   memoryId: string;
-  // Which KV scope this row came from. Needed by mem::retention-evict
-  // so the delete loop routes to KV.memories or KV.semantic correctly.
-  // Missing on pre-0.8.10 rows — callers must treat `undefined` as
-  // "unknown" and probe both scopes for backwards-compat. See #124.
   source?: "episodic" | "semantic";
   score: number;
   salience: number;

@@ -125,6 +125,7 @@ async function setupHandler(opts: {
   sessionId: string;
   obsCount: number;
   provider: MemoryProvider;
+  metricsStore?: unknown;
 }) {
   const sdk = mockSdk();
   const kv = mockKV();
@@ -141,7 +142,7 @@ async function setupHandler(opts: {
     const o = makeObs(i, opts.sessionId);
     await kv.set(`obs:${opts.sessionId}`, o.id, o);
   }
-  registerSummarizeFunction(sdk as any, kv as any, opts.provider);
+  registerSummarizeFunction(sdk as any, kv as any, opts.provider, opts.metricsStore as any);
   const handler = sdk.functions.get("mem::summarize")!;
   return { handler, kv };
 }
@@ -323,37 +324,47 @@ describe("mem::summarize chunking", () => {
     expect(result.error).toMatch(/too_many_chunks_skipped: 2\/3/);
   });
 
-  it("provider error on one chunk after retry is skipped, not propagated", async () => {
+  it.each([
+    new Error("OpenAI API error (400): content rejected"),
+    new Error("OpenAI API error (429): too many requests"),
+    new DOMException("request timed out", "TimeoutError"),
+    Object.assign(new Error("service busy"), { status: 503, retryAfter: 30 }),
+  ])("skips a failed chunk without replaying a provider error (%s)", async (error) => {
     process.env.SUMMARIZE_CHUNK_SIZE = "100";
     process.env.SUMMARIZE_CHUNK_CONCURRENCY = "1";
-    let i = 0;
-    const provider: MemoryProvider & { calls: any[] } = {
-      name: "test",
-      calls: [],
-      compress: async () => "",
-      summarize: async (system: string, user: string) => {
-        (provider as any).calls.push({ system, user });
-        i += 1;
-        if (i === 1) return summaryXml({ title: "ok1" });
-        // chunk 2: both attempts throw (e.g. provider 400)
-        if (i === 2 || i === 3) throw new Error("OpenAI API error (400): content rejected");
-        if (i === 4) return summaryXml({ title: "ok3" });
-        return summaryXml({ title: "merged-with-skip" });
-      },
-    };
-    const { handler, kv } = await setupHandler({
-      sessionId: "ses_net",
-      obsCount: 250,
-      provider,
-    });
+    const summarize = vi.fn()
+      .mockResolvedValueOnce(summaryXml({ title: "ok1" }))
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(summaryXml({ title: "ok3" }))
+      .mockResolvedValueOnce(summaryXml({ title: "merged-with-skip" }));
+    const provider = { ...makeProvider([]), summarize };
+    const sessionId = "ses_net";
+    const { handler, kv } = await setupHandler({ sessionId, obsCount: 250, provider });
+    expect(await handler({ sessionId })).toMatchObject({ success: true, incomplete: true });
+    expect(summarize).toHaveBeenCalledTimes(4);
+    expect(await kv.get("summaries", sessionId)).toMatchObject({ title: "merged-with-skip" });
+  });
 
-    const result: any = await handler({ sessionId: "ses_net" });
-
-    expect(result.success).toBe(true);
-    // 1 ok + 2 fail + 1 ok + 1 reduce = 5 calls.
-    expect((provider as any).calls.length).toBe(5);
-    const stored: any = await kv.get("summaries", "ses_net");
-    expect(stored?.title).toBe("merged-with-skip");
+  it("backs off and retries just the malformed merge without regenerating the chunks", async () => {
+    process.env.SUMMARIZE_CHUNK_SIZE = "100";
+    const provider = makeProvider([
+      summaryXml({ title: "first" }), summaryXml({ title: "second" }),
+      "<invalid/>", summaryXml({ title: "merged" }),
+    ]);
+    const sessionId = "ses_reduce";
+    const { handler } = await setupHandler({ sessionId, obsCount: 150, provider });
+    vi.useFakeTimers();
+    try {
+      const pending = handler({ sessionId });
+      await vi.advanceTimersByTimeAsync(499);
+      expect(provider.calls).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(251);
+      expect(await pending).toMatchObject({ success: true, summary: { title: "merged" } });
+      expect(provider.calls).toHaveLength(4);
+      expect(provider.calls[3]).toEqual(provider.calls[2]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("every chunk failing on provider error trips too_many_chunks_skipped", async () => {
@@ -413,5 +424,150 @@ describe("mem::summarize chunking", () => {
     // 4 chunks at concurrency 2 → max 2 in flight at once during the chunk phase.
     // Reduce is a single call so doesn't bump it.
     expect(maxInflight).toBe(2);
+  });
+
+  it("parses a summary even when the LLM wraps XML in markdown fences", async () => {
+    const wrappedXml = "Here's the summary:\n```xml\n" + summaryXml({
+      title: "wrapped",
+      narrative: "n",
+      decisions: ["d1"],
+      files: ["src/a.ts"],
+      concepts: ["c1"],
+    }) + "\n```\nLet me know if you need anything else.";
+    const provider = makeProvider([wrappedXml]);
+    const { handler, kv } = await setupHandler({
+      sessionId: "ses_md",
+      obsCount: 1,
+      provider,
+    });
+
+    const result: any = await handler({ sessionId: "ses_md" });
+
+    expect(result.success).toBe(true);
+    expect(result.summary.title).toBe("wrapped");
+    const stored = await kv.get("summaries", "ses_md");
+    expect((stored as any).title).toBe("wrapped");
+  });
+
+  it("retries the final summarize once on first-attempt parse failure", async () => {
+    // First call returns garbage (no <title>), second returns valid XML.
+    // The chunk-level retry is bypassed for a 1-obs session (no chunking),
+    // so this exercises the new final-summarize retry path.
+    const provider = makeProvider([
+      "not xml, just a sentence with no tags",
+      summaryXml({ title: "second-attempt" }),
+    ]);
+    const { handler } = await setupHandler({
+      sessionId: "ses_retry",
+      obsCount: 1,
+      provider,
+    });
+
+    const result: any = await handler({ sessionId: "ses_retry" });
+
+    expect(result.success).toBe(true);
+    expect(result.summary.title).toBe("second-attempt");
+    expect((provider as any).calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("returns parse_failed only after both attempts fail", async () => {
+    const provider = makeProvider([
+      "garbage one",
+      "garbage two",
+    ]);
+    const { handler } = await setupHandler({
+      sessionId: "ses_fail",
+      obsCount: 1,
+      provider,
+    });
+
+    const result: any = await handler({ sessionId: "ses_fail" });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("parse_failed");
+  });
+});
+
+describe("mem::summarize without an LLM provider", () => {
+  it("skips a wrapped noop provider without recording a failed call", async () => {
+    const { ResilientProvider } = await import("../src/providers/resilient.js");
+    const { NoopProvider } = await import("../src/providers/noop.js");
+    const record = vi.fn(async () => {});
+    const { handler } = await setupHandler({
+      sessionId: "ses_noop",
+      obsCount: 3,
+      provider: new ResilientProvider(new NoopProvider()),
+      metricsStore: { record },
+    });
+
+    const result = (await handler({ sessionId: "ses_noop" })) as { success: boolean; error?: string };
+
+    expect(result).toMatchObject({ success: false, error: "no_provider" });
+    expect(record).not.toHaveBeenCalled();
+  });
+});
+
+describe("mem::summarize deadline", () => {
+  const ORIGINAL_ENV = { ...process.env };
+
+  beforeEach(() => {
+    delete process.env.SUMMARIZE_CHUNK_SIZE;
+    delete process.env.SUMMARIZE_CHUNK_CONCURRENCY;
+    delete process.env.AGENTMEMORY_SUMMARY_TIMEOUT_MS;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    process.env = { ...ORIGINAL_ENV };
+  });
+
+  function slowProvider(delayMs: number, responses: string[]) {
+    const provider = makeProvider(responses);
+    const inner = provider.summarize;
+    provider.summarize = async (system: string, user: string) => {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return inner(system, user);
+    };
+    return provider;
+  }
+
+  async function runChunked(delayMs: number) {
+    process.env.SUMMARIZE_CHUNK_SIZE = "10";
+    process.env.SUMMARIZE_CHUNK_CONCURRENCY = "1";
+    const responses = [
+      ...Array.from({ length: 4 }, (_, i) => summaryXml({ title: `chunk ${i}` })),
+      summaryXml({ title: "merged" }),
+    ];
+    const provider = slowProvider(delayMs, responses);
+    const { handler } = await setupHandler({ sessionId: "ses_slow", obsCount: 40, provider });
+    vi.useFakeTimers();
+    const pending = handler({ sessionId: "ses_slow" }) as Promise<any>;
+    await vi.advanceTimersByTimeAsync(10 * delayMs);
+    return { result: await pending, provider };
+  }
+
+  it("keeps the default 120 s budget for a multi-chunk session", async () => {
+    const { result } = await runChunked(30_000);
+    expect(result).toMatchObject({ success: false });
+    expect(result.error).toMatch(/summary_timeout|too_many_chunks_skipped/);
+  });
+
+  it("AGENTMEMORY_SUMMARY_TIMEOUT_MS extends the budget so slow chunked sessions finish", async () => {
+    process.env.AGENTMEMORY_SUMMARY_TIMEOUT_MS = "600000";
+    const { result, provider } = await runChunked(30_000);
+    expect(result).toMatchObject({ success: true });
+    expect(result.summary.title).toBe("merged");
+    expect(provider.calls).toHaveLength(5);
+  });
+
+  it("ignores an invalid AGENTMEMORY_SUMMARY_TIMEOUT_MS", async () => {
+    const { getSummaryTimeoutMs, getSummaryTriggerTimeoutMs } = await import("../src/functions/summary-state.js");
+    for (const bad of ["nope", "600s", "1e6", "0.5", "0", "2592000000"]) {
+      process.env.AGENTMEMORY_SUMMARY_TIMEOUT_MS = bad;
+      expect(getSummaryTimeoutMs()).toBe(120_000);
+    }
+    process.env.AGENTMEMORY_SUMMARY_TIMEOUT_MS = "300000";
+    expect(getSummaryTimeoutMs()).toBe(300_000);
+    expect(getSummaryTriggerTimeoutMs()).toBeGreaterThan(300_000);
   });
 });

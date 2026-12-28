@@ -4,18 +4,22 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { registerApiTriggers } from "../src/triggers/api.js";
+import { registerActionsFunction } from "../src/functions/actions.js";
 import { registerCrystallizeFunction } from "../src/functions/crystallize.js";
+import { registerMeshFunction } from "../src/functions/mesh.js";
 import type { Action, Crystal, MemoryProvider } from "../src/types.js";
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
   return {
     get: async <T>(scope: string, key: string): Promise<T | null> => {
-      return (store.get(scope)?.get(key) as T) ?? null;
+      const value = store.get(scope)?.get(key);
+      return value === undefined ? null : structuredClone(value as T);
     },
     set: async <T>(scope: string, key: string, data: T): Promise<T> => {
       if (!store.has(scope)) store.set(scope, new Map());
-      store.get(scope)!.set(key, data);
+      store.get(scope)!.set(key, structuredClone(data));
       return data;
     },
     delete: async (scope: string, key: string): Promise<void> => {
@@ -23,7 +27,7 @@ function mockKV() {
     },
     list: async <T>(scope: string): Promise<T[]> => {
       const entries = store.get(scope);
-      return entries ? (Array.from(entries.values()) as T[]) : [];
+      return entries ? (Array.from(entries.values()).map((v) => structuredClone(v)) as T[]) : [];
     },
   };
 }
@@ -121,6 +125,51 @@ describe("Crystallize Functions", () => {
       expect(updated!.crystallizedInto).toBe(result.crystal.id);
     });
 
+    it.each([0, 1000])("syncs a crystallize backlink when the action is %i ms old", async (ageMs) => {
+      const now = new Date("2026-01-01T00:00:00.000Z");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(now);
+      try {
+        const since = new Date(now.getTime() - ageMs).toISOString();
+        const action = makeAction({ id: "act_sync", updatedAt: since });
+        await kv.set("mem:actions", action.id, action);
+        registerApiTriggers(sdk as never, kv as never, "test-bearer");
+        const exportSince = () => sdk.trigger("api::mesh-export", {
+          headers: { authorization: "Bearer test-bearer" },
+          query_params: { since },
+        });
+        expect(await exportSince()).toMatchObject({ status_code: 200, body: { actions: [] } });
+
+        const peerKv = mockKV();
+        const peerSdk = mockSdk();
+        registerMeshFunction(peerSdk as never, peerKv as never);
+        await peerKv.set("mem:actions", action.id, action);
+
+        const result = (await sdk.trigger("mem::crystallize", {
+          actionIds: [action.id],
+        })) as { success: boolean; crystal: Crystal };
+        expect(result.success).toBe(true);
+        const updated = await kv.get<Action>("mem:actions", action.id);
+        expect(updated?.crystallizedInto).toBe(result.crystal.id);
+
+        const received = await peerSdk.trigger("mem::mesh-receive", { actions: [updated] });
+        const exported = await exportSince();
+        const peerAction = await peerKv.get<Action>("mem:actions", action.id);
+        const expected = {
+          ...action,
+          crystallizedInto: result.crystal.id,
+          updatedAt: new Date(Math.max(now.getTime(), Date.parse(since) + 1)).toISOString(),
+        };
+        expect({ received, exported, peerAction }).toMatchObject({
+          received: { success: true, accepted: 1 },
+          exported: { status_code: 200, body: { actions: [expected] } },
+          peerAction: expected,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("falls back to raw text when provider returns non-JSON", async () => {
       (provider.summarize as ReturnType<typeof vi.fn>).mockResolvedValue(
         "Just a plain text summary with no JSON.",
@@ -140,6 +189,29 @@ describe("Crystallize Functions", () => {
       expect(result.crystal.keyOutcomes).toEqual([]);
       expect(result.crystal.filesAffected).toEqual([]);
       expect(result.crystal.lessons).toEqual([]);
+    });
+
+    it("keeps only the strings from the lists in the model's JSON", async () => {
+      (provider.summarize as ReturnType<typeof vi.fn>).mockResolvedValue(
+        JSON.stringify({
+          narrative: "test",
+          keyOutcomes: ["shipped", 42],
+          filesAffected: [null, "a.ts"],
+          lessons: [{ pattern: "Back up first", note: "Take a backup." }, "learned"],
+        }),
+      );
+
+      const action = makeAction({ id: "act_mixed", status: "done" });
+      await kv.set("mem:actions", action.id, action);
+
+      const result = (await sdk.trigger("mem::crystallize", {
+        actionIds: ["act_mixed"],
+      })) as { success: boolean; crystal: Crystal };
+
+      expect(result.success).toBe(true);
+      expect(result.crystal.keyOutcomes).toEqual(["shipped"]);
+      expect(result.crystal.filesAffected).toEqual(["a.ts"]);
+      expect(result.crystal.lessons).toEqual(["learned"]);
     });
 
     it("returns error for non-existent action", async () => {
@@ -224,6 +296,123 @@ describe("Crystallize Functions", () => {
       expect(result.error).toContain("crystallization failed");
       expect(result.error).toContain("API down");
     });
+
+    it("preserves concurrent action updates made during LLM summarization", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const action = makeAction({
+        id: "act_concurrent",
+        title: "Original title",
+        status: "done",
+        tags: ["v1"],
+      });
+      await kv.set("mem:actions", action.id, action);
+
+      (provider.summarize as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        await sdk.trigger("mem::action-update", {
+          actionId: "act_concurrent",
+          status: "in_progress",
+          title: "Reopened title",
+          tags: ["v1", "reopened"],
+          result: "needs follow-up",
+        });
+        return '{"narrative":"test","keyOutcomes":["done"],"filesAffected":["a.ts"],"lessons":["learned"]}';
+      });
+
+      const result = (await sdk.trigger("mem::crystallize", {
+        actionIds: ["act_concurrent"],
+      })) as { success: boolean; crystal: Crystal };
+
+      expect(result.success).toBe(true);
+
+      const updated = await kv.get<Action>("mem:actions", "act_concurrent");
+      expect(updated).not.toBeNull();
+      expect(updated!.status).toBe("in_progress");
+      expect(updated!.title).toBe("Reopened title");
+      expect(updated!.tags).toEqual(["v1", "reopened"]);
+      expect(updated!.result).toBe("needs follow-up");
+      expect(updated!.crystallizedInto).toBe(result.crystal.id);
+    });
+
+    it("does not resurrect an action deleted during LLM summarization", async () => {
+      const action = makeAction({ id: "act_deleted", status: "done" });
+      await kv.set("mem:actions", action.id, action);
+
+      (provider.summarize as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        await kv.delete("mem:actions", "act_deleted");
+        return '{"narrative":"test","keyOutcomes":["done"],"filesAffected":["a.ts"],"lessons":[]}';
+      });
+
+      const result = (await sdk.trigger("mem::crystallize", {
+        actionIds: ["act_deleted"],
+      })) as { success: boolean; crystal: Crystal };
+
+      expect(result.success).toBe(true);
+      expect(await kv.get<Action>("mem:actions", "act_deleted")).toBeNull();
+    });
+
+    it("serializes write-back with mem::action-update under the per-action lock", async () => {
+      registerActionsFunction(sdk as never, kv as never);
+      const action = makeAction({
+        id: "act_lock",
+        title: "Before",
+        status: "done",
+      });
+      await kv.set("mem:actions", action.id, action);
+
+      let summarizeStarted!: () => void;
+      const onSummarizeStarted = new Promise<void>((r) => { summarizeStarted = r; });
+      let resolveSummarize!: (v: string) => void;
+      const summarizePromise = new Promise<string>((r) => { resolveSummarize = r; });
+
+      (provider.summarize as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+        summarizeStarted();
+        return summarizePromise;
+      });
+
+      const crystallizePromise = sdk.trigger("mem::crystallize", {
+        actionIds: ["act_lock"],
+      }) as Promise<{ success: boolean; crystal: Crystal }>;
+
+      await onSummarizeStarted;
+
+      const origGet = kv.get;
+      let updateReadEntered!: () => void;
+      const onUpdateReadEntered = new Promise<void>((r) => { updateReadEntered = r; });
+      let releaseUpdateRead!: () => void;
+      const waitUpdateRead = new Promise<void>((r) => { releaseUpdateRead = r; });
+      let intercepted = false;
+
+      kv.get = async <T>(scope: string, key: string): Promise<T | null> => {
+        const result = await origGet<T>(scope, key);
+        if (!intercepted && scope === "mem:actions" && key === "act_lock") {
+          intercepted = true;
+          updateReadEntered();
+          await waitUpdateRead;
+        }
+        return result;
+      };
+
+      const updatePromise = sdk.trigger("mem::action-update", {
+        actionId: "act_lock",
+        status: "in_progress",
+        title: "During lock",
+      });
+
+      await onUpdateReadEntered;
+      resolveSummarize('{"narrative":"test","keyOutcomes":[],"filesAffected":[],"lessons":[]}');
+
+      await new Promise((r) => setTimeout(r, 10));
+      releaseUpdateRead();
+
+      const [crystallizeResult] = await Promise.all([crystallizePromise, updatePromise]);
+      expect(crystallizeResult.success).toBe(true);
+
+      const finalAction = await origGet<Action>("mem:actions", "act_lock");
+      expect(finalAction).not.toBeNull();
+      expect(finalAction!.status).toBe("in_progress");
+      expect(finalAction!.title).toBe("During lock");
+      expect(finalAction!.crystallizedInto).toBe(crystallizeResult.crystal.id);
+    });
   });
 
   describe("mem::crystal-list", () => {
@@ -297,6 +486,21 @@ describe("Crystallize Functions", () => {
       expect(result.success).toBe(true);
       expect(result.crystals.length).toBe(1);
       expect(result.crystals[0].id).toBe("crys_2");
+    });
+
+    it("looks up a linked crystal directly and keeps the project and session filters", async () => {
+      registerApiTriggers(sdk as never, kv as never, "test-bearer");
+      const list = vi.spyOn(kv, "list");
+      const lookup = (query_params: Record<string, string>, bearer = "test-bearer") =>
+        sdk.trigger("api::crystal-list", { headers: { authorization: "Bearer " + bearer }, query_params });
+      const query = { crystalId: "crys_1", limit: "1", project: "alpha", sessionId: "sess_a" };
+      expect(await lookup(query)).toMatchObject({ status_code: 200, body: { crystals: [{ id: "crys_1" }] } });
+      for (const change of [{ crystalId: "missing" }, { project: "beta" }, { sessionId: "sess_b" }]) {
+        expect(await lookup({ ...query, ...change })).toMatchObject({ status_code: 200, body: { crystals: [] } });
+      }
+      expect(await lookup({ crystalId: " " })).toMatchObject({ status_code: 400 });
+      expect(await lookup(query, "wrong")).toMatchObject({ status_code: 401 });
+      expect(list).not.toHaveBeenCalled();
     });
 
     it("respects limit", async () => {
