@@ -1,6 +1,7 @@
 import { archiveGraphKey, collectGraphRows, projectScoped } from "../state/graph-project.js";
 import { allSources, protectedSources, exportGraphSources } from "../state/graph-provenance.js";
 import { pinGraphState } from "../state/graph-generation.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
@@ -495,7 +496,7 @@ export function createImporter(
       for (const memory of importData.memories) {
         const id = (memory as { id?: unknown } | null)?.id;
         if (typeof id !== "string") continue;
-        if (memoryIds.has(id)) return { success: false, error: `Duplicate memory id in import: ${id.slice(0, 128)}` };
+        if (memoryIds.has(id)) return { success: false, error: `Duplicate memory id in import: ${sliceUtf16Safe(id, 128)}` };
         memoryIds.add(id);
       }
       if (

@@ -7,6 +7,7 @@ import { handleSkillRequest, listSkillResources, skillCapabilities } from "./ski
 import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { READ_ONLY_TOOLS } from "./tools-registry.js";
 import { JsonRpcError } from "./transport.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 export const MCP_HTTP_PATH = "/agentmemory/mcp";
 export const MODERN_PROTOCOL_VERSIONS = ["2026-07-28"];
@@ -81,7 +82,7 @@ function isObject(value: unknown): value is JsonObject {
 }
 
 function clip(value: string): string {
-  return value.length > ECHO_LIMIT ? `${value.slice(0, ECHO_LIMIT)}...` : value;
+  return value.length > ECHO_LIMIT ? `${sliceUtf16Safe(value, ECHO_LIMIT)}...` : value;
 }
 
 function succeed(result: JsonObject, cache?: CacheHint): Success {

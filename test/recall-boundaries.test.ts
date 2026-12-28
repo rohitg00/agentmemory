@@ -322,4 +322,82 @@ describe("standalone recall boundaries", () => {
     const result = JSON.parse((await handleToolCall("memory_recall", { query: "context", agentId: "*" }, kv)).content[0].text);
     expect(result.results).toHaveLength(1);
   });
+
+  it("matches legacy lone-surrogate agent records in isolated standalone recall without leaking prefix rows", async () => {
+    setLivezProbe(async () => ({ ok: false, status: 0, statusText: "offline" }));
+    const prefixAgent = "a".repeat(127);
+    const emojiAgent = "a".repeat(127) + "🤖";
+    const legacyTruncatedAgent = "a".repeat(127) + "\uD83E";
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    vi.stubEnv("AGENT_ID", emojiAgent);
+
+    const kv = new InMemoryKV();
+    await kv.set("mem:memories", "mem_legacy", {
+      id: "mem_legacy",
+      type: "fact",
+      title: "legacy item",
+      content: "sharedtoken legacy boundary record",
+      concepts: [],
+      files: [],
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+      strength: 7,
+      version: 1,
+      isLatest: true,
+      sessionIds: [],
+      agentId: legacyTruncatedAgent,
+    });
+    await kv.set("mem:memories", "mem_prefix", {
+      id: "mem_prefix",
+      type: "fact",
+      title: "prefix item",
+      content: "sharedtoken prefix agent record",
+      concepts: [],
+      files: [],
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+      strength: 7,
+      version: 1,
+      isLatest: true,
+      sessionIds: [],
+      agentId: prefixAgent,
+    });
+
+    const result = JSON.parse(
+      (await handleToolCall("memory_recall", { query: "sharedtoken", targetLayer: "memory" }, kv)).content[0].text,
+    );
+    expect(result.results).toHaveLength(1);
+    expect(result.results[0].observation.id).toBe("mem_legacy");
+  });
+
+  it("preserves explicit agent IDs longer than 128 UTF-16 units on offline save and recall", async () => {
+    setLivezProbe(async () => ({ ok: false, status: 0, statusText: "offline" }));
+    const longAgent = "a".repeat(129);
+    const shortAgent = "a".repeat(128);
+    const kv = new InMemoryKV();
+
+    await handleToolCall(
+      "memory_save",
+      { content: "longagenttoken saved", agentId: longAgent },
+      kv,
+    );
+
+    const exact = JSON.parse(
+      (await handleToolCall(
+        "memory_recall",
+        { query: "longagenttoken", agentId: longAgent, targetLayer: "memory" },
+        kv,
+      )).content[0].text,
+    );
+    expect(exact.results).toHaveLength(1);
+
+    const prefix = JSON.parse(
+      (await handleToolCall(
+        "memory_recall",
+        { query: "longagenttoken", agentId: shortAgent, targetLayer: "memory" },
+        kv,
+      )).content[0].text,
+    );
+    expect(prefix.results).toHaveLength(0);
+  });
 });

@@ -3,6 +3,7 @@ import type { CompressedObservation, Lesson, Memory } from "../types.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { withReentrantKeyedLock } from "./keyed-mutex.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 const MAX_DATE_MS = 8.64e15;
 
@@ -138,7 +139,7 @@ export function lessonToObservation(l: Lesson): CompressedObservation {
     sessionId: "lesson",
     timestamp: l.createdAt,
     type: "decision",
-    title: l.content.slice(0, 120),
+    title: sliceUtf16Safe(l.content, 120),
     facts: [l.content],
     narrative: l.context || "",
     concepts: l.tags,

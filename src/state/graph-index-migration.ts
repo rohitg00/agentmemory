@@ -8,6 +8,7 @@ import { safeAudit, stateScopeFilePath } from "../functions/audit.js";
 import { replayDeferredCascades } from "../functions/cascade.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import { generationMatches, getGraphGeneration, pinGraphState } from "./graph-generation.js";
 import { withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
@@ -181,7 +182,7 @@ function errorMessage(error: unknown): string {
   const detail = typeof record?.code === "string"
     ? `${record.code}: ${typeof record.message === "string" ? record.message : String(error)}`
     : typeof record?.message === "string" ? record.message : String(error);
-  return `${base} (${detail.slice(0, 300)})`;
+  return `${base} (${sliceUtf16Safe(detail, 300)})`;
 }
 
 async function singleScopeFileBytes(generation: string | null): Promise<number | null> {
