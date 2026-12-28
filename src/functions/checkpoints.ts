@@ -121,8 +121,14 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
             };
           }
 
+          const now = new Date();
+          if (isCheckpointDue(checkpoint, now.getTime())) {
+            await expireCheckpoint(kv, checkpoint, now, "mem::checkpoint-resolve");
+            return { success: false, error: "checkpoint already expired" };
+          }
+
           checkpoint.status = data.status;
-          checkpoint.resolvedAt = new Date().toISOString();
+          checkpoint.resolvedAt = now.toISOString();
           checkpoint.resolvedBy = data.resolvedBy;
           checkpoint.result = data.result;
           if (checkpoint.status === "passed" && checkpoint.linkedActionIds.length > 0) {
@@ -168,24 +174,13 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       let expired = 0;
 
       for (const cp of checkpoints) {
-        if (
-          cp.status === "pending" &&
-          cp.expiresAt &&
-          new Date(cp.expiresAt).getTime() <= now
-        ) {
+        if (cp.status === "pending" && isCheckpointDue(cp, now)) {
           const didExpire = await withKeyedLock(
             `mem:checkpoint:${cp.id}`,
             async () => {
               const fresh = await kv.get<Checkpoint>(KV.checkpoints, cp.id);
-              if (!fresh || fresh.status !== "pending") return false;
-              fresh.status = "expired";
-              fresh.resolvedAt = new Date().toISOString();
-              await kv.set(KV.checkpoints, fresh.id, fresh);
-              await recordAudit(kv, "checkpoint_resolve", "mem::checkpoint-expire", [fresh.id], {
-                action: "expire",
-                previousStatus: "pending",
-                newStatus: "expired",
-              });
+              if (!fresh || fresh.status !== "pending" || !isCheckpointDue(fresh, now)) return false;
+              await expireCheckpoint(kv, fresh, new Date(), "mem::checkpoint-expire");
               return true;
             },
           );
@@ -196,6 +191,21 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       return { success: true, expired };
     },
   );
+}
+
+function isCheckpointDue(checkpoint: Checkpoint, now: number): boolean {
+  return !!checkpoint.expiresAt && new Date(checkpoint.expiresAt).getTime() <= now;
+}
+
+async function expireCheckpoint(kv: StateKV, checkpoint: Checkpoint, now: Date, functionId: string): Promise<void> {
+  checkpoint.status = "expired";
+  checkpoint.resolvedAt = now.toISOString();
+  await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
+  await recordAudit(kv, "checkpoint_resolve", functionId, [checkpoint.id], {
+    action: "expire",
+    previousStatus: "pending",
+    newStatus: "expired",
+  });
 }
 
 async function auditCheckpointResolution(kv: StateKV, checkpoint: Checkpoint): Promise<void> {
