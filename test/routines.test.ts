@@ -93,6 +93,77 @@ describe("Routines Functions", () => {
     });
   });
 
+  describe("routine run overrides via REST", () => {
+    let routineId: string;
+
+    beforeEach(async () => {
+      registerApiTriggers(sdk as never, kv as never);
+      const result = await sdk.trigger("mem::routine-create", {
+        name: "Build",
+        steps: [
+          { order: 1, title: "Compile" },
+          { order: 2, title: "Test", dependsOn: [1], actionTemplate: { tags: ["ci"] } },
+        ],
+      });
+      routineId = result.routine.id;
+    });
+
+    const run = (body: unknown) => sdk.trigger("api::routine-run", {
+      method: "POST", headers: { "content-type": "application/json" }, body,
+    });
+
+    it("rejects a later step's numeric tags without orphaning actions on retries", async () => {
+      const body = { routineId, overrides: { 2: { tags: 5 } } };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await run(body).catch((error: unknown) => error);
+        expect(await kv.list("mem:actions")).toHaveLength(0);
+        expect(await kv.list("mem:action-edges")).toHaveLength(0);
+        expect(await kv.list("mem:routine-runs")).toHaveLength(0);
+        expect(result).toMatchObject({
+          status_code: 400,
+          body: { success: false, error: "override for step 2 tags must be an array of strings" },
+        });
+      }
+    });
+
+    it.each([
+      { overrides: null },
+      { overrides: [] },
+      { overrides: { 2: null } },
+      { overrides: { 2: [] } },
+      { overrides: { 2: { title: 42 } } },
+      { overrides: { 2: { description: false } } },
+      { overrides: { 2: { priority: "high" } } },
+      { overrides: { 2: { tags: [42] } } },
+    ])("rejects malformed input %j without persisting actions or runs", async ({ overrides }) => {
+      expect(await run({ routineId, overrides })).toMatchObject({
+        status_code: 400,
+        body: { success: false, error: expect.any(String) },
+      });
+      expect(await kv.list("mem:actions")).toHaveLength(0);
+      expect(await kv.list("mem:routine-runs")).toHaveLength(0);
+    });
+
+    it("applies supported overrides and preserves defaults for an empty override", async () => {
+      const result = await run({
+        routineId,
+        overrides: {
+          1: {},
+          2: { title: "Integration tests", description: "Run in CI", priority: 0, tags: ["integration"] },
+        },
+      });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
+      const [compileId, testId] = result.body.run.actionIds;
+      expect(await kv.get("mem:actions", compileId)).toMatchObject({ title: "Compile", priority: 5 });
+      expect(await kv.get("mem:actions", testId)).toMatchObject({
+        title: "Integration tests",
+        description: "Run in CI",
+        priority: 0,
+        tags: ["ci", "integration", `routine:${routineId}`],
+      });
+    });
+  });
+
   describe("mem::routine-create", () => {
     it("creates a routine with valid data", async () => {
       const result = (await sdk.trigger("mem::routine-create", {

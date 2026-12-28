@@ -14,6 +14,41 @@ export interface CreateRoutineInput {
   sourceProceduralIds?: string[];
 }
 
+type ActionOverride = Partial<Pick<Action, "title" | "description" | "priority" | "tags">>;
+
+export interface RunRoutineInput {
+  routineId: string;
+  initiatedBy?: string;
+  project?: string;
+  overrides?: Record<number, ActionOverride>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateOverrides(overrides: unknown): string | undefined {
+  if (overrides === undefined) return;
+  if (!isRecord(overrides)) return "overrides must be an object";
+
+  for (const [order, override] of Object.entries(overrides)) {
+    if (!isRecord(override)) return `override for step ${order} must be an object`;
+    const { title, description, priority, tags } = override;
+    if (title !== undefined && typeof title !== "string") {
+      return `override for step ${order} title must be a string`;
+    }
+    if (description !== undefined && typeof description !== "string") {
+      return `override for step ${order} description must be a string`;
+    }
+    if (priority !== undefined && !Number.isFinite(priority)) {
+      return `override for step ${order} priority must be a finite number`;
+    }
+    if (tags !== undefined && (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string"))) {
+      return `override for step ${order} tags must be an array of strings`;
+    }
+  }
+}
+
 export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::routine-create",
     async (data: CreateRoutineInput) => {
@@ -124,15 +159,13 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
   );
 
   sdk.registerFunction("mem::routine-run", 
-    async (data: {
-      routineId: string;
-      initiatedBy?: string;
-      project?: string;
-      overrides?: Record<number, Partial<Action>>;
-    }) => {
+    async (data: RunRoutineInput) => {
       if (!data.routineId) {
         return { success: false, error: "routineId is required" };
       }
+
+      const overrideError = validateOverrides(data.overrides);
+      if (overrideError) return { success: false, error: overrideError };
 
       return withKeyedLock(`mem:routine:${data.routineId}`, async () => {
         const routine = await kv.get<Routine>(KV.routines, data.routineId);
