@@ -51,8 +51,8 @@ export async function recoverPendingPrompts(
     }, {
       dir, policy, recoverPrompt(record) {
         const prompt = plan.select(record);
-        if (prompt) matched++;
-        return prompt;
+        if (prompt !== undefined) matched++;
+        return prompt ?? undefined;
       },
     });
     if (result.error || result.skipped === "locked") throw new Error("Recovery incomplete. Check the queue and retry.");

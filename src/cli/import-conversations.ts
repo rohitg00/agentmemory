@@ -491,20 +491,23 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
     spellings.set(key, previous === undefined || previous === message ? message : null);
   });
   if (fingerprint !== expected) throw new Error("Transcript or selection changed. Run the preview again.");
-  const matches = new Map<string, { eventId: string; sessionId: string; data: Row; at: number }>();
+  // A null entry identifies an unsafe spelling. Count it as unconfirmed
+  // only if that exact copy is actually present in the selected queue.
+  const matches = new Map<string, { eventId: string; sessionId: string; data: Row; at: number } | null>();
   const observations = new Map<string, string[]>();
   for (const [eventId, { payload, index, turn, legacyEventId }] of selected) {
     if (!legacyEventId) continue;
     const message = (entries[index]!.payload as Row).message as string;
     const key = slot(turn, message);
     if (!key) continue;
-    if (spellings.get(key) !== message) throw new Error("Ambiguous masked prompt in the transcript.");
     // A copied v1 preview can still contain the end of a credential.
     const data = { turn_id: turn, ...scrubHookPrompt(message) };
-    if (message.includes("[REDACTED_SECRET]") || !data.maskKinds || data.maskKinds.includes("?") || data.maskKinds.length >= 4095) {
-      throw new Error("Recovery requires the original unmasked transcript.");
+    if (spellings.get(key) !== message || message.includes("[REDACTED_SECRET]") ||
+        !data.maskKinds || data.maskKinds.includes("?") || data.maskKinds.length >= 4095 ||
+        codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId !== eventId) {
+      matches.set(key, null);
+      continue;
     }
-    if (codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId !== eventId) invalid();
     matches.set(key, { eventId, sessionId: payload.sessionId, data, at: Math.min(readStartedAt, instant(payload.timestamp)) });
     // A duplicate can have been committed at either v1 address.
     const rawSlot = legacyTurnPromptId(original.project, original.sessionId, turn);
@@ -514,7 +517,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
       captureKey(original.project, original.sessionId, rawSlot),
     ].map(key => "obs_turn_" + key.slice(4)));
   }
-  function select(record: SpoolRecord): SpoolRecord | undefined {
+  function select(record: SpoolRecord): SpoolRecord | null | undefined {
     const { body, eventId, spooledAt } = record;
     if (body.project !== o.project || body.sessionId !== o.session || body.agentId !== agentId ||
         body.hookType !== "prompt_submit" || body.legacySessionJson !== undefined ||
@@ -523,7 +526,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
         !codexEvent(o.project, o.session, "prompt_submit", body.data) ||
         typeof body.cwd !== "string" || !body.cwd.trim() || !isSpoolTimestamp(body.timestamp) || !isSpoolTimestamp(spooledAt)) return;
     const match = matches.get(spoolDeliveryKey(eventId, body));
-    if (!match) return;
+    if (!match) return match;
     const { sessionId, data, at } = match;
     return { ...record, eventId: match.eventId, spooledAt: new Date(Math.min(at, Date.parse(spooledAt))).toISOString(),
       body: {

@@ -3,11 +3,13 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -310,17 +312,19 @@ function releaseLock(path: string): void {
   } catch {}
 }
 
-function withLock<T>(path: string, fn: (locked: boolean) => T, waitMs = LOCK_WAIT_MS): T {
+function withLock<T>(path: string, fn: (locked: boolean, owns: () => boolean) => T, waitMs = LOCK_WAIT_MS): T {
   const deadline = Date.now() + waitMs;
   let locked = tryLock(path, LOCK_STALE_MS);
   while (!locked && Date.now() < deadline) {
     sleepSync(5);
     locked = tryLock(path, LOCK_STALE_MS);
   }
+  // A clock change does not transfer ownership of a synchronous write.
+  const owns = locked ? ownsFile(path) : () => false;
   try {
-    return fn(locked);
+    return fn(locked, owns);
   } finally {
-    if (locked) releaseLock(path);
+    if (owns()) releaseLock(path);
   }
 }
 
@@ -451,16 +455,19 @@ function serialize(records: SpoolRecord[]): string {
   return records.map(rec => encodeRecord(rec, !!rec.bootId)).join("\n") + (records.length ? "\n" : "");
 }
 
-function rewriteLocked(paths: SpoolPaths, records: SpoolRecord[]): void {
+function rewriteLocked(paths: SpoolPaths, records: SpoolRecord[], current?: () => boolean, requeue = false): void {
   const tmp = `${paths.file}.${process.pid}.tmp`;
-  const fd = openSync(tmp, "w", 0o600);
+  const fd = openSync(tmp, "wx", 0o600);
   try {
-    writeSync(fd, serialize(records));
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  try {
+    try {
+      writeFileSync(fd, serialize(records));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    // The survivors were already eligible. Do not restart orphan aging.
+    if (requeue) utimesSync(tmp, 0, 0);
+    if (current && !current()) throw new Error("Capture spool changed during expiry.");
     renameSync(tmp, paths.file);
   } catch (err) {
     rmSync(tmp, { force: true });
@@ -468,14 +475,82 @@ function rewriteLocked(paths: SpoolPaths, records: SpoolRecord[]): void {
   }
 }
 
-function pruneExpiredLocked(paths: SpoolPaths, policy: SpoolPolicy): number {
+function pruneExpiredLocked(paths: SpoolPaths, policy: SpoolPolicy, owns: () => boolean, requeue = false): number {
   if (!existsSync(paths.file)) return 0;
-  const { records } = parseLines(readFileSync(paths.file, "utf-8"));
+  const sameFile = ownsFile(paths.file);
+  const current = () => owns() && sameFile();
+  const { records, corrupt } = parseLines(readFileSync(paths.file, "utf-8"), undefined, true);
+  if (corrupt) return 0;
   const now = Date.now();
-  const kept = records.filter((r) => !isExpired(r, policy, now));
+  const kept = records.filter(r => !validQueueTime(r) || !isExpired(r, policy, now));
   const expired = records.length - kept.length;
-  if (expired > 0) rewriteLocked(paths, kept);
+  if (!expired) return 0;
+  if (!current()) throw new Error("Capture spool changed during expiry.");
+  if (requeue && !kept.length) unlinkSync(paths.file);
+  else rewriteLocked(paths, kept, current, requeue);
   return expired;
+}
+
+function validQueueTime(record: SpoolRecord): boolean {
+  if (typeof record.spooledAt !== "string") return false;
+  const at = Date.parse(record.spooledAt);
+  return Number.isFinite(at) && new Date(at).toISOString() === record.spooledAt;
+}
+
+// Scoped recovery keeps leftovers separate from fresh appends. They share
+// the quota, so expire sealed requeues before dropping captures or ACKs.
+function heldAfterExpiry(paths: SpoolPaths, policy: SpoolPolicy, bytes: number, ownsAppend: () => boolean): number {
+  const held = heldBytes(paths);
+  if (held + bytes <= policy.maxBytes) return held;
+  const active = queues(paths);
+  let expired = 0;
+  for (const queue of active) expired += pruneExpiredLocked(queue, policy, ownsAppend);
+  const files = active.flatMap(q => eligibleClaims(q)).filter(c => c.file.endsWith("-requeue.jsonl"));
+  // Drainers take these locks in the opposite order. Never wait here.
+  if (files.length && tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) {
+    const ownsDrain = ownsFile(paths.drainLock);
+    try {
+      for (const { file } of files) {
+        expired += pruneExpiredLocked({ ...paths, file }, policy, () => ownsDrain() && ownsAppend(), true);
+      }
+    } finally {
+      if (ownsDrain()) releaseLock(paths.drainLock);
+    }
+  }
+  if (!ownsAppend()) throw new Error("Capture spool lock changed during expiry.");
+  if (expired) writeStats(paths, s => void (s.expired += expired));
+  return heldBytes(paths);
+}
+
+// A partial JSON line must not absorb the next record. Account for its
+// delimiter before evicting ACKs or choosing an encoding, then recheck
+// the open destination when appending.
+function delimiterBytes(file: string | number): number {
+  if (typeof file === "string") {
+    if (!existsSync(file)) return 0;
+    const fd = openSync(file, "r");
+    try { return delimiterBytes(fd); } finally { closeSync(fd); }
+  }
+  const size = fstatSync(file).size;
+  if (!size) return 0;
+  const tail = Buffer.alloc(1);
+  if (readSync(file, tail, 0, 1, size - 1) !== 1) throw new Error("Capture spool changed during append.");
+  return tail[0] === 10 ? 0 : 1;
+}
+
+function appendLine(file: string, line: string, available: number, sync: boolean): boolean {
+  const fd = openSync(file, "a+", 0o600);
+  try {
+    if (delimiterBytes(fd)) {
+      if (Buffer.byteLength(line) + 1 > available) return false;
+      line = "\n" + line;
+    }
+    writeFileSync(fd, line);
+    if (sync) fsyncSync(fd);
+    return true;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export interface AppendResult {
@@ -519,30 +594,21 @@ export function appendSpool(
     }
     const bytes = Buffer.byteLength(line);
     if (bytes > policy.maxRecordBytes) return note("too-large", bytes);
-    return withLock(paths.lock, (locked) => {
-      let expired = 0;
-      if (locked && pendingBytes(paths) + bytes > policy.maxBytes) {
-        for (const queue of queues(paths)) expired += pruneExpiredLocked(queue, policy);
-      }
-      const held = heldBytes(paths);
+    return withLock(paths.lock, (locked, owns) => {
+      const file = queueFor(paths, record).file;
+      const held = locked ? heldAfterExpiry(paths, policy, bytes + 1, owns) : heldBytes(paths);
+      if (locked && !owns()) return note("error", bytes);
       const over = held + bytes - policy.maxBytes;
-      if (locked && held <= policy.maxBytes && over > 0 && !drainInProgress(url, paths.dir)) {
-        evictSent(paths, over, policy.maxRecordBytes);
+      if (locked && held <= policy.maxBytes && over >= 0 && !drainInProgress(url, paths.dir)) {
+        const need = over + delimiterBytes(file);
+        if (need > 0) evictSent(paths, need, policy.maxRecordBytes);
       }
-      if (heldBytes(paths) + bytes > policy.maxBytes) {
-        if (expired) writeStats(paths, (s) => void (s.expired += expired));
-        return note("full", bytes);
-      }
-      const fd = openSync(queueFor(paths, record).file, "a", 0o600);
-      try {
-        writeSync(fd, line);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
+      const available = policy.maxBytes - heldBytes(paths);
+      if (bytes > available) return note("full", bytes);
+      if (locked && !owns()) return note("error", bytes);
+      if (!appendLine(file, line, available, true)) return note("full", bytes);
       writeStats(paths, (s) => {
         s.spooled++;
-        s.expired += expired;
         s.lastSpooledAt = record.spooledAt;
         s.lastSpoolReason = reason;
       });
@@ -690,30 +756,27 @@ function saveRecoveryCopy(
     const suffix = copy.reason === "held" ? ".held.jsonl" : ".jsonl";
     const file = join(paths.dir, `${queueFor(paths, copy).name}.sent-${mark.bootId}-${dueAt}${suffix}`);
     const full = encodeRecord({ ...copy, bootId: mark.bootId }, true) + "\n";
-    return withLock(paths.lock, (locked) => {
+    return withLock(paths.lock, (locked, owns) => {
       if (!locked || (replacement && !replacement.valid())) return "failed";
       // A replay may replace its own admitted line. Fresh writes count every claim.
-      const available = policy.maxBytes - heldBytes(paths);
+      const bytes = Buffer.byteLength(full);
+      const held = replacement ? heldBytes(paths) : heldAfterExpiry(paths, policy, bytes + 1, owns);
       const credit = replacement?.bytes ?? 0;
-      const budget = Math.min(policy.maxRecordBytes, available + credit);
+      const available = policy.maxBytes - held + credit;
+      const delimiter = available <= bytes ? delimiterBytes(file) : 0;
+      const budget = Math.min(policy.maxRecordBytes, available - delimiter);
+      const limit = Math.max(credit - delimiter, budget);
       // The segment name carries the boot ID. Keep attempts:0 if it fits
       // so a v1 retry can increment it without growing the record.
       let line = full;
       if (Buffer.byteLength(line) > budget) {
         line = encodeRecord(copy, true) + "\n";
         if (copy.ackAtMs !== undefined && Buffer.byteLength(line) > budget) {
-          line = encodeRecord(copy, false, Math.max(credit, budget)) + "\n";
+          line = encodeRecord(copy, false, limit) + "\n";
         }
       }
-      if (Buffer.byteLength(line) > Math.max(credit, budget)) return "failed";
-      const fd = openSync(file, "a", 0o600);
-      try {
-        writeFileSync(fd, line);
-        if (replacement?.bytes) fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      return "retained";
+      if (Buffer.byteLength(line) > limit || !owns()) return "failed";
+      return appendLine(file, line, Math.max(credit, available), !!replacement?.bytes) ? "retained" : "failed";
     });
   } catch {
     return "failed";
@@ -950,14 +1013,14 @@ export async function drainSpool(
     for (const { rec, bytes, valid } of records) {
       // A v1 slot may have several owners, timestamps and spellings. Only
       // the exact matched copy may be acknowledged, even on duplicate ACKs.
-      const delivery = options.recoverPrompt ? options.recoverPrompt(withQueueAgent(rec, paths.dir)) : rec;
-      const expired = isExpired(rec, policy, now);
-      if (!delivery || (options.recoverPrompt && expired)) {
-        leftover.push(rec);
+      if (isExpired(rec, policy, now)) {
+        if (options.recoverPrompt && !validQueueTime(rec)) leftover.push(rec);
+        else result.expired++;
         continue;
       }
-      if (expired) {
-        result.expired++;
+      const delivery = options.recoverPrompt ? options.recoverPrompt(withQueueAgent(rec, paths.dir)) : rec;
+      if (!delivery) {
+        leftover.push(rec);
         continue;
       }
       const id = spoolDeliveryKey(rec.eventId, rec.body);
