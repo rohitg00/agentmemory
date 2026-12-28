@@ -1,6 +1,6 @@
 import { InvocationError, TriggerAction, type IIIClient } from "iii-sdk";
 import { workspaceRequest } from "../functions/workspace.js";
-import type { CreateRoutineInput } from "../functions/routines.js";
+import type { CreateRoutineInput, RunRoutineInput } from "../functions/routines.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
@@ -3834,14 +3834,19 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::routine-run", 
     async (
-      req: HttpRequest<{ routineId: string; project?: string; initiatedBy?: string }>,
+      req: HttpRequest<RunRoutineInput>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       if (!req.body?.routineId) {
         return { status_code: 400, body: { error: "routineId is required" } };
       }
-      const result = await sdk.trigger({ function_id: "mem::routine-run", payload: req.body });
+      const { routineId, project, initiatedBy, overrides } = req.body;
+      const result = await sdk.trigger<RunRoutineInput, { success: boolean; error?: string }>({
+        function_id: "mem::routine-run",
+        payload: { routineId, project, initiatedBy, overrides },
+      });
+      if (!result.success) return { status_code: 400, body: result };
       return { status_code: 201, body: result };
     },
   );
