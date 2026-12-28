@@ -28,9 +28,9 @@ function fixture(hasAnswer: unknown = true) {
     ],
   };
   writeFileSync(data, JSON.stringify([row, { ...row, question_id: "q_abs", answer_session_ids: [], answer: "unknown" }]));
-  const args = ["--adapter", "bm25", "--k", "30", "--allow-unpinned", "--data", data, "--out", out,
-    "--offline", "--context-tokens", "5012"];
-  return { data, out, args, read: (name: string) => JSON.parse(readFileSync(join(out, name + ".json"), "utf8")) };
+  const baseArgs = ["--adapter", "bm25", "--k", "30", "--allow-unpinned", "--data", data, "--out", out, "--offline"];
+  const args = [...baseArgs, "--context-tokens", "5012"];
+  return { data, out, args, baseArgs, read: (name: string) => JSON.parse(readFileSync(join(out, name + ".json"), "utf8")) };
 }
 
 afterEach(() => {
@@ -147,6 +147,45 @@ describe("LongMemEval compact reader", () => {
     expect(read("manifest").reader.request).toEqual({ max_tokens: 4596 });
     expect(read("summary")).toMatchObject({ completed: 2, failed: 0, comparable: false,
       packing: { readerMs: { n: 2 }, judgeMs: { n: 2 } } });
+  });
+
+  it("finishes one compact question before starting the next by default", async () => {
+    const request = globalThis.fetch;
+    let active = 0;
+    let peak = 0;
+    const calls = vi.spyOn(globalThis, "fetch").mockImplementation(async (...args) => {
+      peak = Math.max(peak, ++active);
+      try { return await request(...args); } finally { active--; }
+    });
+    const { args, read } = fixture();
+    await runQaCommand("longmemeval-s", [...args, "--mock"]);
+    expect(calls).toHaveBeenCalledTimes(4);
+    expect(peak).toBe(1);
+    expect(read("manifest").concurrency).toBe(1);
+  });
+
+  it("honors explicit compact concurrency and keeps the ordinary QA default", async () => {
+    const compact = fixture();
+    await runQaCommand("longmemeval-s", [...compact.args, "--mock", "--concurrency", "2"]);
+    expect(compact.read("manifest").concurrency).toBe(2);
+    const ordinary = fixture();
+    await runQaCommand("longmemeval-s", [...ordinary.baseArgs, "--mock"]);
+    expect(ordinary.read("manifest").concurrency).toBe(4);
+  });
+
+  it("caps preparation at ten minutes and never starts a worker past the reporting deadline", () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const prepare = vi.fn((_timeout: number) => "{}");
+    prepareCompactReport(prepare);
+    prepareCompactReport(prepare, now + 20 * 60_000);
+    prepareCompactReport(prepare, now + 2500);
+    for (const deadline of [now, now - 1, NaN]) {
+      expect(prepareCompactReport(prepare, deadline).error?.cause).toMatchObject({
+        message: expect.stringContaining("deadline"),
+      });
+    }
+    expect(prepare.mock.calls).toEqual([[600_000], [600_000], [2500]]);
   });
 
   it("rejects conflicting options before contacting any provider", async () => {

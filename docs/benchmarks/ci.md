@@ -56,7 +56,7 @@ The [loader](../../eval/runner/load.ts) keeps `has_answer` labels separate from 
 
 CI rejects over-budget or missing prompts, missing categories and losses against the [per-category coverage floors](../../scripts/benchmark-charts.ts) or the session-order control. These public questions informed the selector. Treat the results as regression checks. The `compact/` artifact includes the manifest, per-question receipts and distributions for prompt size, retrieval and packing times, process CPU and peak RSS. Peak RSS includes the whole evaluation process and dataset. The tokenizer and prompt selector run only in evaluation.
 
-The comparison stops the preparation worker after 10 minutes. If preparation fails or times out, the job still runs the source, passage and citation checks. It reports the failure and skips the website snapshot.
+The comparison saves source, passage, citation and isolation results before it starts prompt preparation. The worker has up to 10 minutes. In CI it must also finish by minute 35 of the 40-minute job so the runner has time to upload the results. If the deadline has passed, preparation fails without starting a worker. A failed or timed-out preparation leaves the retrieval report available and prevents a website snapshot.
 
 Run preparation alone without API credentials.
 
@@ -73,7 +73,7 @@ READER_BASE_URL=https://api.anthropic.com/v1 OPENAI_BASE_URL=https://api.openai.
   --limit 1 --concurrency 1 --out eval/reports/compact-qa-check
 ```
 
-To run all 500 questions serially, remove `--limit 1`, keep `--concurrency 1` and choose a new output directory. By default, the compact runner processes up to four questions at once, even without `--batch`.
+For all 500 questions, remove `--limit 1` and choose a new output directory. Compact QA processes one question at a time by default. Set `--concurrency` explicitly to overlap questions if both providers can handle the load. Batch mode keeps its default of four.
 
 The judged summary includes accuracy by question type, provider token usage and separate reader and judge timings. Check the response models, dataset digest, failed calls and prompt receipts before citing a score. The model choices follow [Supermemory's published LongMemEval-S run](https://supermemory.ai/research/runs/longmemeval/). Its 5,012 tokens are an average. AgentMemory uses a hard ceiling, its own reader prompt and local BM25. These protocols differ.
 

@@ -36,7 +36,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     data: { type: "string" }, adapter: { type: "string", default: "agentmemory" }, k: { type: "string", default: String(QA_DEFAULT_K) },
     limit: { type: "string" }, stratify: { type: "string" }, out: { type: "string" },
     "reader-model": { type: "string" }, "judge-model": { type: "string" }, cot: { type: "boolean", default: false },
-    "include-adversarial": { type: "boolean", default: false }, concurrency: { type: "string", default: "4" },
+    "include-adversarial": { type: "boolean", default: false }, concurrency: { type: "string" },
     categories: { type: "string" },
     "context-tokens": { type: "string" }, "prepare-only": { type: "boolean", default: false },
     "locomo-reader": { type: "string" },
@@ -92,6 +92,8 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   if (prepareOnly && (!budget || values.batch || values.mock || values.adapter !== "bm25")) {
     throw new Error("--prepare-only requires --context-tokens and --adapter bm25 without --mock or --batch");
   }
+  // Compact QA can overlap requests across independent histories. Make that opt-in for live calls.
+  const concurrency = integer("concurrency") ?? (budget && !values.batch && !prepareOnly ? 1 : 4);
   const markedTurns = budget ? new Map<string, Set<string>>() : undefined;
   const benchmark = name === "beam" ? beam : name === "locomo" ? locomo(locomoReader) :
     budget ? (await import("./compact-reader.js")).compactLongMemEval(budget) : longMemEval({ cot: values.cot, historyFormat, con: values.con });
@@ -147,7 +149,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
       ...(readerClient ? { readerClient } : {}), command: commandText(argv),
       selection: { limit, stratify, categories, ...(types ? { types } : {}),
         full: !limit && !stratify && !types && allDefaultCategories && !values["include-adversarial"] && !values.smoke },
-      mock: useMock, concurrency: integer("concurrency")!, prepareOnly, markedTurns,
+      mock: useMock, concurrency, prepareOnly, markedTurns,
       config: name === "beam" ? { tier, chunkChars: BEAM_CHUNK_CHARS } :
         name === "locomo" ? { includeAdversarial: values["include-adversarial"] } :
         budget ? { contextTokens: budget, prepareOnly } : { cot: values.cot, historyFormat, con: values.con },

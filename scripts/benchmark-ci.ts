@@ -106,6 +106,8 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
   }
   appendFileSync(join(output, "summary.md"), "\n" + costSummary);
   await runHandlerSmoke();
+  const isolation = "Smart search, scoped context and skill matching passed.";
+  appendFileSync(join(output, "summary.md"), "\n" + isolation + "\n");
 
   function addPanel(label: string, pair: ReturnType<typeof compareRuns>["totals"], control: typeof pair) {
     panels.push(measuredPanel(label, tag, pair, control));
@@ -147,21 +149,6 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
   async function evaluateLongMemEval() {
     if (!values.full && values.base === undefined) return {};
     const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
-    // The separate process measures peak RSS for QA preparation independently of the other suites.
-    const prompts = values.full ? prepareCompactReport(() => {
-      const dir = join(output, "compact");
-      // Reserve most of the 40-minute job for independent checks even if preparation hangs.
-      execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
-        "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", long.path, "--out", dir], {
-        stdio: "inherit", timeout: 10 * 60_000, killSignal: "SIGKILL",
-      });
-      return readFileSync(join(dir, "summary.json"), "utf8");
-    }) : undefined;
-    const promptFailure = prompts?.error ? "## " + prompts.error.message + "\n\nSee the worker error in the job log.\n" : "";
-    if (prompts?.error) {
-      console.error(prompts.error);
-      appendFileSync(join(output, "summary.md"), "\n" + promptFailure);
-    }
     const questions = loadLongMemEval(long.path);
     const { paired, control } = await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
       values.full ? questions : longMemEvalSmoke(questions), [long.path]);
@@ -170,9 +157,8 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
       panels: Object.entries(paired.byType).filter(([, row]) => row.scored)
         .map(([type, row]) => measuredPanel(type, tag, row, control.byType[type])),
     };
-    return { paired, longMemEval, prompts, promptFailure };
+    return { paired, longMemEval, dataPath: long.path };
   }
-  const { paired, longMemEval, prompts, promptFailure } = await evaluateLongMemEval();
 
   const archive = readFileSync("website/public/comparison-runs.json", "utf8");
   const published = JSON.parse(archive);
@@ -193,26 +179,46 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
   writeFileSync(join(output, "passages.json"), JSON.stringify({
     tag, baseline, candidate, dirty, tokenizerRevision, hotpot: articles, locomo: turns,
   }, null, 2));
+  writeFileSync(join(output, "comparison-runs.json"), archive);
+  const { paired, longMemEval, dataPath } = await evaluateLongMemEval();
   writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
-  const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval, prompts?.report);
-  writeFileSync(join(output, "benchmarks.svg"), svg);
   const passageLosses = [
     ...lostPassageEvidence("hotpot", articles.results, cited),
     ...lostPassageEvidence("locomo", turns.results),
   ];
-  const guard = values.base === undefined ? "" : [
+  const guard = values.base === undefined ? isolation : [
     "## Retrieval guard",
-    "Smart search, scoped context and skill matching passed.",
+    isolation,
     "Questions missing a previously retrieved gold source in the top five: " + losses.length,
     ...losses.slice(0, 20).map(id => "- `" + id + "`"),
     "Questions losing passage coverage or cited evidence: " + passageLosses.length,
     ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
-  const report = [promptFailure, summary, costSummary, paired && longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
-  writeFileSync(join(output, "summary.md"), report);
-  writeFileSync(join(output, "comparison-runs.json"), archive);
-  console.log(report);
+  function saveReport(status: string, prompts?: ReturnType<typeof prepareCompactReport>["report"]) {
+    const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval, prompts);
+    const report = [status, summary, costSummary, paired && longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
+    writeFileSync(join(output, "benchmarks.svg"), svg);
+    writeFileSync(join(output, "summary.md"), report);
+    return report;
+  }
+
+  let prompts: ReturnType<typeof prepareCompactReport> | undefined;
+  if (values.full && dataPath) {
+    saveReport("## LongMemEval-S prompt preparation incomplete\n");
+    const deadline = process.env.COMPACT_DEADLINE_MS;
+    prompts = prepareCompactReport(timeout => {
+      const dir = join(output, "compact");
+      // A separate process measures peak RSS independently of the retrieval suites.
+      execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
+        "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", dataPath, "--out", dir], {
+        stdio: "inherit", timeout, killSignal: "SIGKILL",
+      });
+      return readFileSync(join(dir, "summary.json"), "utf8");
+    }, deadline === undefined ? undefined : Number(deadline));
+  }
+  const failure = prompts?.error ? "## " + prompts.error.message + "\n\nSee the worker error in the job log.\n" : "";
+  console.log(saveReport(failure, prompts?.report));
   if (prompts?.error) throw prompts.error;
   if (prompts?.report.regressions.length) {
     throw new Error("Lost complete turn coverage for " + prompts.report.regressions.join(", "));

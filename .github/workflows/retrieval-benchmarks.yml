@@ -72,6 +72,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
+      - name: Reserve five minutes for benchmark artifacts
+        run: echo "COMPACT_DEADLINE_MS=$(( ($(date +%s) + 35 * 60) * 1000 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0

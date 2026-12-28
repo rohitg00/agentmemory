@@ -198,10 +198,12 @@ export function compactPanels(packing: PackingSummary) {
   return { packing, panels, regressions };
 }
 
-// An unavailable prompt report must fail CI only after the independent retrieval results are saved.
-export function prepareCompactReport(prepare: () => string) {
+export function prepareCompactReport(prepare: (timeoutMs: number) => string, deadlineMs = Infinity) {
   try {
-    const summary = JSON.parse(prepare());
+    const timeoutMs = Math.min(10 * 60_000, deadlineMs - Date.now());
+    // A zero child-process timeout disables the limit.
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("Prompt preparation deadline unavailable or expired");
+    const summary = JSON.parse(prepare(timeoutMs));
     if (summary.prepared !== 500 || summary.failed !== 0 || summary.accuracy !== null || !summary.packing) {
       throw new Error("Incomplete LongMemEval-S prompt preparation");
     }
