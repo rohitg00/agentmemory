@@ -20,7 +20,7 @@ export interface RunRoutineInput {
   routineId: string;
   initiatedBy?: string;
   project?: string;
-  overrides?: Record<number, ActionOverride>;
+  overrides?: Record<number, ActionOverride> | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -28,7 +28,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function validateOverrides(overrides: unknown): string | undefined {
-  if (overrides === undefined) return;
+  if (overrides === undefined || overrides === null) return;
   if (!isRecord(overrides)) return "overrides must be an object";
 
   for (const [order, override] of Object.entries(overrides)) {

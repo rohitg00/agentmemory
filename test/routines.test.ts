@@ -127,7 +127,6 @@ describe("Routines Functions", () => {
     });
 
     it.each([
-      { overrides: null },
       { overrides: [] },
       { overrides: { 2: null } },
       { overrides: { 2: [] } },
@@ -142,6 +141,17 @@ describe("Routines Functions", () => {
       });
       expect(await kv.list("mem:actions")).toHaveLength(0);
       expect(await kv.list("mem:routine-runs")).toHaveLength(0);
+    });
+
+    it("treats null overrides like omitted overrides", async () => {
+      const result = await run({ routineId, overrides: null });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
+      const [, testId] = result.body.run.actionIds;
+      expect(await kv.get("mem:actions", testId)).toMatchObject({
+        title: "Test",
+        priority: 5,
+        tags: ["ci", `routine:${routineId}`],
+      });
     });
 
     it("applies supported overrides and preserves defaults for an empty override", async () => {
