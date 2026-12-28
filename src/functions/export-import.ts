@@ -897,13 +897,13 @@ export function createImporter(
         return null;
       });
       try {
-        const preflightError = await writeSessions();
+        // A skip retry won't revisit sessions committed before a later lookup failed.
+        const preflightError = await writeSessions().finally(() =>
+          runChunked(writtenSessions, async (id) => {
+            await nameSession(kv, id);
+          }),
+        );
         if (preflightError) return preflightError;
-        // Sessions from an older version have no title, and the naming at start runs only once per store.
-        // A session that "skip" left as it was keeps its row unchanged.
-        await runChunked(writtenSessions, async (id) => {
-          await nameSession(kv, id);
-        });
 
         await runChunked(importData.memories, memory =>
           withKeyedLock(`mem:memory:${memory.id}`, async () => {

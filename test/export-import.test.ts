@@ -295,6 +295,29 @@ describe("Export/Import Functions", () => {
     expect(await kv.get("mem:sessions", "own")).toEqual(own);
   });
 
+  it("names only sessions written before a skip import fails, even after retry", async () => {
+    const local = { ...testSession, firstPrompt: "keep my local session unchanged" };
+    const incoming = { ...testSession, id: "incoming", firstPrompt: "fix the login redirect" };
+    await kv.set(KV.sessions, local.id, local);
+    const exportData = {
+      version: VERSION, exportedAt: new Date().toISOString(), observations: {}, memories: [],
+      sessions: [local, incoming], summaries: [testSummary],
+    };
+    const restore = () => sdk.trigger("mem::import", { strategy: "skip", exportData });
+    const read = kv.get;
+    const failure = new Error("summary lookup failed");
+    const lookup = vi.spyOn(kv, "get").mockImplementation(async (scope, key) => {
+      if (scope === KV.summaries) throw failure;
+      return read(scope, key);
+    });
+
+    await expect(restore()).rejects.toBe(failure);
+    lookup.mockRestore();
+    expect(await restore()).toMatchObject({ success: true, sessions: 0 });
+    expect(await read(KV.sessions, local.id)).toEqual(local);
+    expect(await read(KV.sessions, incoming.id)).toMatchObject({ title: incoming.firstPrompt });
+  });
+
   it("import adds imported records to the search index", async () => {
     // Regression: mem::import wrote rows to KV but never indexed them.
     // On an existing install the boot rebuild gate (bm25.size === 0) is
@@ -469,13 +492,26 @@ describe("Export/Import Functions", () => {
   });
 
   it.each([
-    [KV.sessions, testSession.id, { sessions: [{ ...testSession, project: "incoming" }] }],
-    [KV.summaries, testSummary.sessionId, { summaries: [{ ...testSummary, title: "incoming" }] }],
-    [KV.profiles, testProfile.project, { profiles: [{ ...testProfile, sessionCount: 99 }] }],
-  ] as const)("preserves %s when a skip import cannot read the destination", async (scope, id, rows) => {
-    await kv.set(KV.profiles, testProfile.project, testProfile);
+    [KV.sessions, "sessions", "id"],
+    [KV.summaries, "summaries", "sessionId"],
+    [KV.profiles, "profiles", "project"],
+    [KV.semantic, "semanticMemories", "id"],
+    [KV.procedural, "proceduralMemories", "id"],
+    [KV.actions, "actions", "id"],
+    [KV.actionEdges, "actionEdges", "id"],
+    [KV.routines, "routines", "id"],
+    [KV.signals, "signals", "id"],
+    [KV.checkpoints, "checkpoints", "id"],
+    [KV.sentinels, "sentinels", "id"],
+    [KV.sketches, "sketches", "id"],
+    [KV.crystals, "crystals", "id"],
+    [KV.facets, "facets", "id"],
+    [KV.insights, "insights", "id"],
+  ] as const)("preserves %s when a skip import cannot read the destination", async (scope, field, keyField) => {
+    const id = "existing";
+    const before = { [keyField]: id, title: "local" };
+    await kv.set(scope, id, before);
     const read = kv.get;
-    const before = await read(scope, id);
     const failure = new Error("destination unavailable");
     vi.spyOn(kv, "get").mockImplementation(async (bucket, key) => {
       if (bucket === scope && key === id) throw failure;
@@ -484,7 +520,8 @@ describe("Export/Import Functions", () => {
 
     const exportData = {
       version: VERSION, exportedAt: new Date().toISOString(),
-      sessions: [], summaries: [], memories: [], observations: {}, ...rows,
+      sessions: [], summaries: [], memories: [], observations: {},
+      [field]: [{ [keyField]: id, title: "incoming" }],
     };
     await expect(sdk.trigger("mem::import", { strategy: "skip", exportData })).rejects.toBe(failure);
     expect(await read(scope, id)).toEqual(before);
