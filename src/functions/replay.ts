@@ -25,13 +25,14 @@ import { parseJsonlText, type ParsedTranscript } from "../replay/jsonl-parser.js
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
-import { projectTimeline, type Timeline } from "../replay/timeline.js";
+import { projectTimeline, type ReplayObservation, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
-import { buildSyntheticCompression } from "./compress-synthetic.js";
+import { buildSyntheticCompression, syntheticNarrative } from "./compress-synthetic.js";
+import { capAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { requestSummaryRefresh } from "./summary-state.js";
-import { rawFromObservationSource } from "./observation-source.js";
+import { rawFromObservationSource, retainedRequest } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -79,9 +80,12 @@ function splitSyntheticNarrative(narrative: string): { input: unknown; output: s
   }
 }
 
-export function rawFromCompressed(obs: CompressedObservation): RawObservation {
+export function rawFromCompressed(obs: CompressedObservation): ReplayObservation {
   const retained = rawFromObservationSource(obs);
-  if (retained) return retained;
+  if (retained) {
+    const promptLabel = retainedRequest(obs.source);
+    return promptLabel ? { ...retained, promptLabel } : retained;
+  }
   const isPrompt = obs.type === "conversation";
   const narrative = obs.narrative || "";
   const split = isPrompt ? null : splitSyntheticNarrative(narrative);
@@ -190,12 +194,14 @@ async function deriveCrystalAndLessons(
   // Content-addressed on sessionId so re-importing the same session
   // upserts the crystal in place instead of creating a new one.
   const crystalId = fingerprintId("crystal", sessionId);
-  const firstEvents = compressed
-    .slice(0, 5)
-    .map((c) => c.narrative || c.title)
-    .filter(Boolean)
-    .join(" · ")
-    .slice(0, 300);
+  const firstEvents = sliceUtf16Safe(
+    compressed
+      .slice(0, 5)
+      .map((c) => c.narrative || c.title)
+      .filter(Boolean)
+      .join(" · "),
+    300,
+  );
 
   await withKeyedLock(`replay-crystal:${sessionId}`, async () => {
     const existing = await kv.get<Crystal>(KV.crystals, crystalId);
@@ -224,7 +230,7 @@ async function deriveCrystalAndLessons(
     const kept = !firstPrompt && told && isTypedPromptOf(surviving, told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
-      narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
+      narrative: firstPrompt || kept || firstEvents || `Session ${sliceUtf16Safe(sessionId, 12)} (${rawObs.length} observations)`,
       keyOutcomes: Array.from(tools).slice(0, 8),
       filesAffected: Array.from(files).slice(0, 20),
       lessons: lessonIds.slice(0, 20),
@@ -246,7 +252,7 @@ function isRawShape(o: unknown): o is RawObservation {
 async function loadObservations(
   kv: StateKV,
   sessionId: string,
-): Promise<{ observations: RawObservation[]; sourceRetention: SourceRetention[] }> {
+): Promise<{ observations: ReplayObservation[]; sourceRetention: SourceRetention[] }> {
   const rows = await kv.list<RawObservation | CompressedObservation>(
     KV.observations(sessionId),
   );
@@ -282,18 +288,51 @@ function isReplayRow({ origin }: CompressedObservation): boolean {
   return origin?.channel === "import" && (origin.detail === "jsonl" || origin.detail === UNTYPED_PROMPT);
 }
 
+function parseReplayTranscript(text: string, fallbackSessionId?: string): ParsedTranscript {
+  const rawParsed = parseJsonlText(text, fallbackSessionId);
+  if (rawParsed.observations.length === 0) return rawParsed;
+  const parsed = sanitizeUtf16Deep(rawParsed);
+  parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
+  return parsed;
+}
+
 async function relatedTranscript(file: string, sessionId: string, profileId: string, roots: string[]) {
   try {
     if (isSensitive(file) || !(await lstat(file)).isFile()) return;
     const real = await realpath(file);
     if (isSensitive(real) || profileForFile(real, roots) !== profileId) return;
-    const parsed = parseJsonlText(await readFile(real, "utf-8"));
+    const parsed = parseReplayTranscript(await readFile(real, "utf-8"));
     if (parsed.sessionId !== sessionId) return;
-    parsed.observations = parsed.observations.map(obs => scrubRecord(obs));
     return parsed;
   } catch {
     return;
   }
+}
+
+function matchesReplayEvent(old: CompressedObservation, row: CompressedObservation): boolean {
+  if (old.type !== row.type) return false;
+  const prompt = row.source?.userPrompt;
+  const sameText = old.narrative === row.narrative;
+  // Older imports kept editor notes first. Recover that rendering only if
+  // the retained evidence still identifies the original prompt.
+  if (old.source && !old.source.truncated) {
+    if (stableStringify(old.source) !== stableStringify(row.source)) return false;
+    return sameText || (!!prompt && old.narrative === syntheticNarrative(prompt));
+  }
+  if (!prompt) return sameText && !old.source?.userPrompt;
+  if (!sameText) return !old.source && !row.source?.truncated && old.narrative === prompt;
+
+  // Moving a note behind the request can hide edits outside the narrative.
+  const source = old.source;
+  if (source) {
+    if (row.source?.originalBytes !== source.originalBytes) return false;
+    if (source.userPrompt && !prompt.startsWith(source.userPrompt)) return false;
+    if (source.searchPrompt && !row.source.searchPrompt?.startsWith(source.searchPrompt)) return false;
+  }
+  if (row.narrative.endsWith("…") && row.narrative !== syntheticNarrative(prompt)) {
+    return syntheticNarrative(source?.userPrompt ?? "") === syntheticNarrative(prompt);
+  }
+  return true;
 }
 
 async function coversHistory(
@@ -321,8 +360,7 @@ async function coversHistory(
       const old = prior.get(row.id);
       if (!old) continue;
       if (i >= generatedTimeCount && old.timestamp !== row.timestamp) return false;
-      if (old.narrative !== row.narrative || old.type !== row.type) return false;
-      if (old.source && !old.source.truncated && stableStringify(old.source) !== stableStringify(row.source)) return false;
+      if (!matchesReplayEvent(old, row)) return false;
       remaining.delete(row.id);
     }
     return true;
@@ -435,8 +473,9 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       if (!data?.sessionId || typeof data.sessionId !== "string") {
         return { success: false, error: "sessionId is required" };
       }
-      const session = await kv.get<Session>(KV.sessions, data.sessionId);
-      const { observations, sourceRetention } = await loadObservations(kv, data.sessionId);
+      const sessionId = safeSessionId(data.sessionId);
+      const session = await kv.get<Session>(KV.sessions, sessionId);
+      const { observations, sourceRetention } = await loadObservations(kv, sessionId);
       const timeline = projectTimeline(observations);
       const result = { success: true as const, timeline, session: session && publicSession(session), sourceRetention };
       return checkPayloadFrameSize(result, "this session is too large to replay in one response") ?? result;
@@ -478,7 +517,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       if (target !== undefined && (!rebind || !isRebindSessionId(target))) {
         return { success: false, error: "A saved path-based session ID requires explicit profile rebinding." };
       }
-      const requestAgentId = typeof data.agentId === "string" ? data.agentId.trim().slice(0, 128) || undefined : undefined;
+      const requestAgentId = typeof data.agentId === "string" ? capAgentId(data.agentId) || undefined : undefined;
       const defaultRoot = resolve(claudeConfigDir(), "projects");
       const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
       const rawPath = data.path || defaultRoot;
@@ -587,9 +626,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
         }
 
         const replayProfileId = profileForFile(canonicalFile, projectRoots);
-        const parsed = parseJsonlText(text, fingerprintId("sess", file));
+        const parsed = parseReplayTranscript(text, fingerprintId("sess", file));
         if (parsed.observations.length === 0) continue;
-        parsed.observations = parsed.observations.map((obs) => scrubRecord(obs));
 
         if (target && !parsed.pathSessionId) {
           return { success: false, error: "Cannot override a session ID recorded in the transcript." };
@@ -730,7 +768,8 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
               // A replacement owns the summary, even if only part of the transcript overlapped.
               if (live.compressedAt !== row.compressedAt || live.timestamp !== row.timestamp || live.narrative !== row.narrative ||
                   live.source?.assistantResponse !== row.source?.assistantResponse ||
-                  live.source?.userPrompt !== row.source?.userPrompt || live.origin?.detail !== row.origin?.detail) return;
+                  live.source?.userPrompt !== row.source?.userPrompt || live.source?.searchPrompt !== row.source?.searchPrompt ||
+                  live.origin?.detail !== row.origin?.detail) return;
               liveRaw.push(parsed.observations[i]);
               liveCompressed.push(live);
             }

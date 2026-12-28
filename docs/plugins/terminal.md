@@ -34,6 +34,22 @@ Run these commands **inside Kimi**. The [repository plugin](../../.kimi-plugin/p
 
 From a clean checkout, use `/plugins install .` in Kimi. Confirm that the agentmemory MCP server is enabled. If you only want MCP, merge the [standard MCP entry](../../README.md#standard-mcp-block) into `~/.kimi-code/mcp.json` instead.
 
+## MiniMax Code
+
+MiniMax Code (`mcode`) loads local plugins from the `plugins` directory under its data directory: `MINIMAX_DATA_DIR`, then `MAVIS_DATA_DIR`, otherwise `~/.minimax`. The [MiniMax plugin](../../plugin/.minimax-plugin/plugin.json) includes the shared skills and launches the bundled MCP bridge, without hooks.
+
+```sh
+tmp=$(mktemp -d)
+git clone --depth 1 --filter=blob:none --sparse https://github.com/rohitg00/agentmemory "$tmp/agentmemory"
+git -C "$tmp/agentmemory" sparse-checkout set plugin
+plugins="${MINIMAX_DATA_DIR:-${MAVIS_DATA_DIR:-$HOME/.minimax}}/plugins"
+mkdir -p "$plugins"
+cp -R "$tmp/agentmemory/plugin" "$plugins/agentmemory"
+mcode plugin list
+```
+
+From a clean checkout, copy `plugin/` to the same location instead. `mcode plugin list` should show `agentmemory@local` enabled. Start a new session. To update, replace the `agentmemory` directory with a fresh copy. If you only want MCP, merge the [standard MCP entry](../../README.md#standard-mcp-block) into `mcp.json` in the data directory instead.
+
 ## Qwen Code
 
 ```sh

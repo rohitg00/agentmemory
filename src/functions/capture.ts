@@ -28,6 +28,7 @@ import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
+import { capAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import {
   drainSpool,
   endpointSpoolDir,
@@ -162,7 +163,7 @@ function backoffMs(attempts: number, policy: CapturePolicy): number {
 }
 
 function errorText(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).slice(0, ERROR_MAX_CHARS);
+  return sliceUtf16Safe(err instanceof Error ? err.message : String(err), ERROR_MAX_CHARS);
 }
 
 function serverSpoolTargets(restPort: number) {
@@ -479,7 +480,9 @@ export function registerCaptureFunctions(
   }
 
   async function capture(input: { payload: HookPayload; eventId?: string; recovery?: boolean; spooledAt?: unknown }): Promise<CaptureResult> {
-    const { codexTurn: _untrusted, ...payload } = input.payload;
+    const { codexTurn: _untrusted, ...rawPayload } = input.payload;
+    const sessionId = safeSessionId(rawPayload.sessionId);
+    const payload = sanitizeUtf16Deep({ ...rawPayload, sessionId });
     const enabled = codexTurnsEnabled();
     const turn = enabled && payload.data && typeof payload.data === "object"
       ? codexEvent(payload.project, payload.sessionId, payload.hookType, payload.data as Record<string, unknown>)
@@ -871,7 +874,8 @@ function spoolPayload(body: Record<string, unknown>): HookPayload | null {
   const cwd = str(body["cwd"]);
   const timestamp = str(body["timestamp"]);
   if (!hookType || !sessionId || !project || !cwd || !timestamp) return null;
-  const agentId = str(body["agentId"])?.trim().slice(0, 128);
+  const rawAgentId = str(body["agentId"]);
+  const agentId = rawAgentId ? capAgentId(rawAgentId) : undefined;
   return {
     hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"],
     ...(agentId ? { agentId } : {}),
@@ -886,5 +890,5 @@ function previewPayload(payload: HookPayload | undefined): string {
   try {
     text = JSON.stringify(d["tool_input"] ?? d["prompt"] ?? payload.data ?? "");
   } catch {}
-  return `${label}: ${text}`.slice(0, 160);
+  return sliceUtf16Safe(`${label}: ${text}`, 160);
 }

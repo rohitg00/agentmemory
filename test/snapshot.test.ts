@@ -33,6 +33,7 @@ vi.mock("node:util", async () => {
 
 vi.mock("node:fs", () => ({
   existsSync: vi.fn().mockReturnValue(true),
+  readFileSync: vi.fn().mockReturnValue(""),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
   readdirSync: vi.fn(() => []),

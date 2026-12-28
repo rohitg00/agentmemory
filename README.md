@@ -18,7 +18,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tools.svg"><img src="assets/tags/stat-tools.svg" alt="54 MCP tools" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-hooks.svg"><img src="assets/tags/stat-hooks.svg" alt="12 auto hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-deps.svg"><img src="assets/tags/stat-deps.svg" alt="0 external DBs" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="8,800+ tests passing" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/stat-tests.svg"><img src="assets/tags/stat-tests.svg" alt="9,600+ tests passing" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -209,7 +209,7 @@ This kit is not a standalone `docker run` image. For that, use the [self-hosting
 
 Browse [agent and client setup guides](https://www.agent-memory.dev/agents) or use the [JSON catalog](https://www.agent-memory.dev/agents.json) to find the right command and where to run it. The [connector reference](plugin/skills/agentmemory-agents/REFERENCE.md) lists the names accepted by `agentmemory connect`. Other clients can use [MCP](#mcp-server) or [REST](#api) directly.
 
-For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [Kimi Code CLI](docs/plugins/terminal.md#kimi-code-cli), [Qwen Code](docs/plugins/terminal.md#qwen-code) or [legacy Gemini CLI](docs/plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
+For a terminal plugin, choose [Grok Build TUI](docs/plugins/terminal.md#grok-build-tui), [Kimi Code CLI](docs/plugins/terminal.md#kimi-code-cli), [MiniMax Code](docs/plugins/terminal.md#minimax-code), [Qwen Code](docs/plugins/terminal.md#qwen-code) or [legacy Gemini CLI](docs/plugins/terminal.md#legacy-gemini-cli). Choose one setup per client to avoid registering the same server twice.
 
 A successful MCP connection lets an agent call tools. Automatic capture needs a native integration or hooks. To verify capture separately, perform a supported action in a new session and look for it in the [viewer](#real-time-viewer).
 
@@ -398,16 +398,16 @@ Latest release notes: [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-### What's new in 0.9.40
+### What's new in 0.9.41
 
-- **[Explore memories in chat](https://github.com/rohitg00/agentmemory/blob/main/packages/mcp/README.md#explore-results-in-the-conversation).** In clients that support MCP Apps, compare two sources side by side, browse a session timeline or inspect a workspace job.
-- **[Connect more agents](#other-agents).** Run `agentmemory connect` with `t3code`, `muse-code` or `lumo`. The Lumo installer leaves malformed server maps untouched, even with `--force`.
-- **Incremental summaries.** Resume a session or compact its context without sending the whole history back to the model. If earlier observations are unchanged, only new ones need summarizing.
-- **[Restore Git snapshots](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/state-storage.md#git-snapshots).** The new `replace` mode preserves slot deletions throughout the restore, including while it saves the undo snapshot.
-- **[Build large knowledge graphs](#knowledge-graph).** The viewer continues the build in batches and skips observations already in the graph. API clients can resume with the returned `cursor`.
-- **Search shared screenshots.** Find the same screenshot across sessions. Forgetting one capture leaves the others searchable.
+- **Trace graph results to their sources.** See which observations support a relationship. Set `AGENTMEMORY_GRAPH_SCOPE=project` to keep each project's graph separate.
+- **[Diagnose missing graph results](https://github.com/rohitg00/agentmemory/blob/main/docs/reliability/graph-index-migration.md#find-incomplete-records).** Run `agentmemory graph-index incomplete` to find affected records and see why the index skipped them.
+- **Choose what to capture.** Set `AGENTMEMORY_CAPTURE_DENY_PATHS` to skip sessions in selected folders. Codex turn capture and full-text retention each require an explicit opt-in.
+- **Import the right Claude Code profile.** `agentmemory import-jsonl` follows `CLAUDE_CONFIG_DIR`. Imports can continue past a conflicting transcript without mixing profiles.
+- **[Use a custom reranker](https://github.com/rohitg00/agentmemory/blob/main/docs/reranking.md).** Send the query and up to 20 candidate texts to a Cohere-compatible endpoint when you enable external reranking.
+- **Reduce model calls.** Consolidation sends only new or changed summaries for semantic merging.
 
-[Upgrade notes and changes](CHANGELOG.md#0940--2026-12-23).
+[Upgrade notes and changes](CHANGELOG.md#0941--2026-12-28).
 
 <h2 id="benchmarks"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/tags/light/section-benchmarks.svg"><img src="assets/tags/section-benchmarks.svg" alt="Benchmarks" height="32" /></picture></h2>
 
@@ -847,6 +847,7 @@ The shim defaults to `http://localhost:3111` and can use the generated local sec
 | **Devin (cloud)** | Settings → Connections → MCP servers | Run `npx -y @agentmemory/mcp@latest` with `AGENTMEMORY_URL` pointing at a reachable HTTPS [deployment](deploy/). For scoped access set `AGENTMEMORY_WORKSPACE_TOKEN` via Devin Secrets and verify `workspace_search`. A trusted client with full personal access can instead use `AGENTMEMORY_SECRET` and `AGENTMEMORY_FORCE_PROXY=1` to require a live daemon. |
 | **Grok Build TUI** | [Terminal plugin](docs/plugins/terminal.md#grok-build-tui) | Review the plugin before running `grok plugin install rohitg00/agentmemory#integrations/grok --trust`. For MCP alone, use `grok mcp add agentmemory -- npx -y @agentmemory/mcp`. |
 | **Kimi Code CLI** | [Kimi plugin](docs/plugins/terminal.md#kimi-code-cli) | Run `/plugins install https://github.com/rohitg00/agentmemory/tree/main` inside Kimi, then `/reload`. |
+| **MiniMax Code** | [MiniMax plugin](docs/plugins/terminal.md#minimax-code) | Copy `plugin/` into the `plugins` directory under the MiniMax Code data directory (`~/.minimax` by default). |
 | **Gemini CLI (legacy)** | `~/.gemini/settings.json` | `agentmemory connect gemini-cli`. For `agy` use `antigravity-cli`. |
 | **GitHub Copilot CLI (MCP only)** | `~/.copilot/mcp-config.json` | `agentmemory connect copilot-cli` merges `mcpServers.agentmemory`; Copilot picks it up on next launch or `/mcp`. |
 | **GitHub Copilot CLI (full plugin)** | Copilot plugin install | `copilot plugin install rohitg00/agentmemory:plugin` for the plugin from the GitHub subdir. |
@@ -1634,7 +1635,7 @@ npm run skills:gen        # Refresh skill references
 npm run docs:sync         # Update derived documentation
 npm run skills:check      # Validate skills and generated content
 npm run docs:check        # Check documentation for drift
-npm test                  # 8,800+ tests
+npm test                  # 9,600+ tests
 npm run test:integration  # API tests (requires running services)
 npm run eval:workers      # Live handoff (requires uv, Go, Rust and the pinned iii binary)
 ```

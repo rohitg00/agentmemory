@@ -121,6 +121,7 @@ export interface ObservationSource {
   toolInput?: unknown;
   toolOutput?: unknown;
   userPrompt?: string;
+  searchPrompt?: string;
   assistantResponse?: string;
   payload?: unknown;
 }
@@ -465,8 +466,10 @@ export interface ExportData {
   memories: Memory[];
   summaries: SessionSummary[];
   profiles?: ProjectProfile[];
-  graphNodes?: GraphNode[];
-  graphEdges?: GraphEdge[];
+  graphScope?: "project";
+  graphProvenance?: "all";
+  graphNodes?: (GraphNode & { globalGraph?: true })[];
+  graphEdges?: (GraphEdge & { globalGraph?: true })[];
   semanticMemories?: SemanticMemory[];
   proceduralMemories?: ProceduralMemory[];
   actions?: Action[];
@@ -530,7 +533,13 @@ export type GraphNodeType =
   | "organization"
   | "event";
 
+export interface GraphSourcePage { ids: string[]; next: string }
+export interface GraphSourceRef { tree?: true; address: string; generation: string; total: number; pages: number; hash: string }
 export interface GraphNode {
+  /** Discovery time for additional evidence, independent of node revisions. */
+  evidenceUpdatedAt?: string;
+  sourceRef?: GraphSourceRef;
+  project?: string;
   id: string;
   type: GraphNodeType;
   name: string;
@@ -561,6 +570,17 @@ export type GraphEdgeType =
   | "succeeded_by";
 
 export interface GraphEdge {
+  updatedAt?: string;
+  /** Discovery time for additional evidence, never used to order edge revisions. */
+  evidenceUpdatedAt?: string;
+  /** Revision of the closure decision, independent of later metadata updates. */
+  closedAt?: string;
+  /** Earliest validity limit observed while this relationship was open. */
+  validityBound?: string;
+  /** Original legacy ordering inputs if a bound or metadata merge changed them. */
+  legacyClosureOrder?: { tvalidEnd?: string; createdAt?: string; updatedAt?: string };
+  sourceRef?: GraphSourceRef;
+  project?: string;
   id: string;
   type: GraphEdgeType;
   sourceNodeId: string;
@@ -587,6 +607,10 @@ export interface EdgeContext {
 }
 
 export interface GraphQueryResult {
+  sourceIds?: string[];
+  sourceOwners?: Array<{ kind: "node" | "edge"; id: string }>;
+  partial?: boolean;
+  sourceCursor?: string;
   nodes: GraphNode[];
   edges: GraphEdge[];
   depth: number;
@@ -635,6 +659,7 @@ export interface GraphCascadeProgress {
   schema: 1;
   generation: string | null;
   sourceFingerprint: string;
+  expectedRevision?: string;
   offset: number;
   reason: string;
   updatedAt: string;
@@ -675,6 +700,8 @@ export interface GraphSnapshot {
   // Set when the degrees leave out links from a node to itself, which are never
   // shown. Snapshots from earlier versions count such a link twice until a rebuild.
   selfLinksExcluded?: boolean;
+  // A rebuild counted all live rows, including those missing from auxiliary indexes and the sample.
+  countsFromCanonicalRows?: boolean;
   stats: {
     totalNodes: number;
     totalEdges: number;
@@ -1036,6 +1063,7 @@ export interface Checkpoint {
   linkedActionIds: string[];
   unblockingPending?: true;
   resolutionAuditPending?: true;
+  expirationAuditPending?: "mem::checkpoint-resolve" | "mem::checkpoint-expire";
 }
 
 export interface Sketch {

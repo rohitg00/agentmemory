@@ -1,6 +1,7 @@
 import type { IIIClient } from "iii-sdk";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import type { StateKV } from "../state/kv.js";
+import { graphInputError } from "../state/graph-provenance.js";
 import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
@@ -19,6 +20,7 @@ import { checkAuth, checkRestRequest, handleWorkspace, slotsDisabledResponse } f
 import { isSlotsEnabled } from "../functions/slots.js";
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
+import { capAgentId } from "../utils/utf16.js";
 import { MCP_HTTP_PATH, createMcpHttpHandler } from "./streamable-http.js";
 type McpResponse = {
   status_code: number;
@@ -132,7 +134,7 @@ export function registerMcpEndpoints(
 
       const proxyAgentId =
         typeof req.body.agentId === "string" && req.body.agentId.trim()
-          ? req.body.agentId.trim().slice(0, 128)
+          ? capAgentId(req.body.agentId)
           : undefined;
       const proxyIsolated =
         req.body.agentScope === "isolated" && proxyAgentId !== undefined;
@@ -544,8 +546,17 @@ export function registerMcpEndpoints(
           }
 
           case "memory_graph_query": {
+            const error = graphInputError(args);
+            if (error) return {
+              status_code: 200,
+              body: { content: [{ type: "text", text: error }], isError: true },
+            };
             try {
               const payload: {
+                project?: string;
+                sourceKind?: string;
+                sourceId?: string;
+                sourceCursor?: string;
                 startNodeId?: string;
                 nodeType?: string;
                 maxDepth?: number;
@@ -555,6 +566,10 @@ export function registerMcpEndpoints(
               const nodeType = asNonEmptyString(args.nodeType);
               const query = asNonEmptyString(args.query);
               const maxDepth = asNumber(args.maxDepth);
+              if (typeof args.project === "string") payload.project = args.project;
+              if (typeof args.sourceKind === "string") payload.sourceKind = args.sourceKind;
+              if (typeof args.sourceId === "string") payload.sourceId = args.sourceId;
+              if (typeof args.sourceCursor === "string") payload.sourceCursor = args.sourceCursor;
               if (startNodeId) payload.startNodeId = startNodeId;
               if (nodeType) payload.nodeType = nodeType;
               if (query) payload.query = query;
@@ -571,14 +586,15 @@ export function registerMcpEndpoints(
                   ],
                 },
               };
-            } catch {
+            } catch (err) {
+              const validation = String(err).match(/(?:Stale or invalid graph source cursor|Invalid graph source cursor|Invalid owner cursor|Invalid or expired graph posting cursor|Graph project is required)/i);
               return {
                 status_code: 200,
                 body: {
                   content: [
                     {
                       type: "text",
-                      text: "Knowledge graph not enabled. Set GRAPH_EXTRACTION_ENABLED=true",
+                      text: validation?.[0] ?? "Knowledge graph not enabled. Set GRAPH_EXTRACTION_ENABLED=true",
                     },
                   ],
                   isError: true,

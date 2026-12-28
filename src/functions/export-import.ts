@@ -1,10 +1,15 @@
+import { archiveGraphKey, collectGraphRows, projectScoped } from "../state/graph-project.js";
+import { allSources, protectedSources, exportGraphSources } from "../state/graph-provenance.js";
 import { pinGraphState } from "../state/graph-generation.js";
-import { persistGraphRecords, validateGraphRecords } from "../state/graph-ingestion.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
+import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import { loadAgentScope, MAX_IMPORT_OBS_PER_SESSION } from "../config.js";
 import type { IIIClient } from "iii-sdk";
 import { clearDeletedTurnPages, markCaptureEventDeleted, reconcileTurnPages } from "../capture/event-record.js";
 import type {
   Session,
+  GraphNode,
+  GraphEdge,
   CompressedObservation,
   Memory,
   SessionSummary,
@@ -249,9 +254,30 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
 
       const partial = collectionLimit !== undefined || selection !== undefined;
       const collections: Partial<ExportData> = {};
+      const endpoints = new Set<string>();
+      const scopedPage = projectScoped() && collectionLimit !== undefined && isSelected("graphNodes") && isSelected("graphEdges");
+      if (scopedPage) {
+        const edges = await collectGraphRows<GraphEdge>(kv, KV.graphEdges, rows => sliceCollection("graphEdges", rows));
+        for (const edge of edges) {
+          if ("globalGraph" in edge && edge.globalGraph) continue;
+          endpoints.add(archiveGraphKey({ project: edge.project, id: edge.sourceNodeId }));
+          endpoints.add(archiveGraphKey({ project: edge.project, id: edge.targetNodeId }));
+        }
+        if (!budget.fits(edges, "graphEdges")) return refuse("graphEdges");
+        if (edges.length) collections.graphEdges = edges;
+      }
       for (const [field, scope] of EXPORT_COLLECTIONS) {
-        const rows = await collectAll<unknown>(kv, scope);
-        const items = sliceCollection(field, rows);
+        if (scopedPage && field === "graphEdges") continue;
+        const items = field === "graphNodes" || field === "graphEdges"
+          ? await collectGraphRows<GraphNode | GraphEdge>(kv, scope, rows => {
+            const selected = sliceCollection(field, rows);
+            if (!endpoints.size || field !== "graphNodes") return selected;
+            const page = new Set(selected);
+            for (const row of rows) if (endpoints.has(archiveGraphKey(row))) page.add(row);
+            return [...page];
+          })
+          : sliceCollection(field, await collectAll<unknown>(kv, scope));
+        if (field === "graphNodes" || field === "graphEdges") await exportGraphSources(kv, items);
         if (items.length === 0) continue;
         if (!budget.fits(items, field)) return refuse(field);
         (collections as Record<string, unknown>)[field] = items;
@@ -286,6 +312,9 @@ export function registerExportImportFunction(sdk: IIIClient, state: StateKV): vo
         memories,
         summaries,
         profiles: profiles.length > 0 ? profiles : undefined,
+        ...([...(collections.graphNodes ?? []), ...(collections.graphEdges ?? [])].some(row => row.sourceObservationIds?.length > 32)
+          ? { graphProvenance: "all" as const } : {}),
+        ...(projectScoped() && (collections.graphNodes || collections.graphEdges) ? { graphScope: "project" as const } : {}),
         ...collections,
       };
 
@@ -383,7 +412,7 @@ function findUnsaved(
   if (!observations.every(({ session, obs }) => holdsAll(saved.observations[session.id] ?? [], obs))) return "observations";
   // A graph row changes whenever something mentions it again, so only new ones count.
   for (const name of ["graphNodes", "graphEdges"] as const) {
-    const held = new Set(saved[name]?.map(({ id }) => id));
+    const held = new Set(saved[name]?.map(archiveGraphKey));
     if (graph[name].some((id) => !held.has(id))) return name;
   }
   return null;
@@ -396,7 +425,13 @@ function findUnsaved(
 // adds the memories and observations that it deletes to `removed`.
 export function createImporter(
   state: StateKV,
-  snapshot?: { checkOnly?: boolean; loadTurnText?: TurnTextLoader; undo?: ExportData; removed?: Array<Memory | CompressedObservation> },
+  snapshot?: {
+    checkOnly?: boolean;
+    loadTurnText?: TurnTextLoader;
+    undo?: ExportData;
+    removed?: Array<Memory | CompressedObservation>;
+    stageProjectHistory?: (root: StateKV) => Promise<void>;
+  },
 ) {
   const ceiling = (max: number) => (snapshot ? Infinity : max);
   return (
@@ -461,7 +496,7 @@ export function createImporter(
       for (const memory of importData.memories) {
         const id = (memory as { id?: unknown } | null)?.id;
         if (typeof id !== "string") continue;
-        if (memoryIds.has(id)) return { success: false, error: `Duplicate memory id in import: ${id.slice(0, 128)}` };
+        if (memoryIds.has(id)) return { success: false, error: `Duplicate memory id in import: ${sliceUtf16Safe(id, 128)}` };
         memoryIds.add(id);
       }
       if (
@@ -522,8 +557,18 @@ export function createImporter(
           error: `Too many total observations (max ${MAX_TOTAL_OBSERVATIONS})`,
         };
       }
+      const graphOptions = {
+        mode: strategy === "skip" ? "skip" : "merge",
+        graphScope: importData.graphScope,
+        replace: strategy === "replace",
+        preserveHistory: !!snapshot || importData.graphProvenance === "all",
+        stageProjectHistory: snapshot?.stageProjectHistory,
+      } as const;
       try {
-        validateGraphRecords(importData.graphNodes ?? [], importData.graphEdges ?? []);
+        if (strategy === "replace" && ((projectScoped() && (!snapshot || importData.graphScope !== "project")) || await protectedSources(kv) && !allSources())) {
+          return { success: false, error: "Global replace cannot shrink protected graph provenance" };
+        }
+        await validateGraphImport(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], graphOptions);
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
@@ -705,7 +750,8 @@ export function createImporter(
             sentinels, sketches, crystals, facets, lessons, insights,
             semanticMemories: semanticRows, proceduralMemories: proceduralRows, profiles,
           }, obsBySession, {
-            graphNodes: await kv.listKeys(KV.graphNodes), graphEdges: await kv.listKeys(KV.graphEdges),
+            graphNodes: projectScoped() ? (await collectGraphRows<{ id: string }>(kv, KV.graphNodes)).map(archiveGraphKey) : await kv.listKeys(KV.graphNodes),
+            graphEdges: projectScoped() ? (await collectGraphRows<{ id: string }>(kv, KV.graphEdges)).map(archiveGraphKey) : await kv.listKeys(KV.graphEdges),
           });
           if (unsaved) {
             return {
@@ -878,10 +924,7 @@ export function createImporter(
         );
 
         if (strategy === "replace" || importData.graphNodes || importData.graphEdges) {
-          const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], {
-            mode: strategy === "skip" ? "skip" : "merge",
-            replace: strategy === "replace",
-          });
+          const graph = await persistGraphRecords(kv, importData.graphNodes ?? [], importData.graphEdges ?? [], graphOptions);
           stats.skipped += graph.nodesSkipped + graph.edgesSkipped;
         }
         if (importData.semanticMemories) {
