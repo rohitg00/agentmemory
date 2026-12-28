@@ -17,7 +17,7 @@ const COMMENT = /^(?:\/\*.*?(?:\*\/|$)|\/\/[^\r\n]*)/s;
 const LINK = /^https?:\/\/\S+/i;
 const TOKEN = /^(?:\s+|[$\p{ID_Continue}]+|=>|\+\+|--|\.\.\.|.)/u;
 const PREFIX_WORD = /^(?:return|throw|case|yield|typeof|void|await|delete|new|in|instanceof|else|do)$/;
-const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
+const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,&|?;{\[+\-*/%^~<>])$/;
 const CONTROL = /^(?:if|while|for|with|switch|catch)$/;
 const BLOCK = /^(?:else|do|try|finally|catch|;)$/;
 const TYPE_PARAMETERS = /(?:\s*<[^;()]+>)?\s*/;
@@ -35,16 +35,49 @@ const CONDITION = /(?:^|[=(:,;{}!?&|)\[])\s*((?:(?:return|throw|case|yield|typeo
 const TYPE_TEST = /\b(?:extends|as|satisfies|instanceof|in)\s+(?:(?:infer|keyof|readonly|typeof|unique)\s+)*[$\p{ID_Continue}.]+\s*$/u;
 const BRANCHES = /^\s*[^;?:\s][^;:]*:\s*[^;\s}]/;
 const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
-const PROSE_BOUNDARY = /[\p{Sentence_Terminal};)}]\s+\p{L}[\p{L}\p{M}\p{N}.'’\s-]*$/u;
+const PROSE_BOUNDARY = /[\p{Sentence_Terminal};)}]\s+[^;{}=]*$/u;
 const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+\p{L}+(?=\s+\p{L}|[.!?](?:\s|$))/u;
 
-// A cast, a postfix assertion or another conditional can continue either
-// branch, even where "!" or "?" looks like sentence punctuation.
+// The scanner has already hidden literals and comments. Only a colon at
+// the same depth can close this conditional, not one in a nested branch,
+// an argument or an object literal.
+function hasAlternate(text: string): boolean {
+  let groups = 0;
+  let nested = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if ("([{".includes(ch)) groups++;
+    if (")]}".includes(ch)) {
+      if (!groups) return false;
+      groups--;
+      continue;
+    }
+    if (groups) continue;
+    if (ch === ";" || (ch === "." && /\s/.test(text[i + 1]))) return false;
+    if (ch === "?") {
+      if (text[i + 1] === "?") i++;
+      else if (text[i + 1] !== ".") nested++;
+    }
+    if (ch === ":") {
+      if (!nested) {
+        const label = /\s+\p{Lu}\p{Ll}+$/u.exec(text.slice(0, i));
+        return !label || !proseLabel(text.slice(label.index));
+      }
+      nested--;
+    }
+  }
+  return false;
+}
+
 function continuesExpression(rest: string): boolean {
   const suffix = rest.replace(/^\s*!*\s*/, "");
   return /^(?:as|satisfies|instanceof|in)\b/.test(suffix) ||
-    /^(?:[:+*/%&|^<>=\[-]|\.\S|\?\.)/.test(suffix) ||
-    (suffix.startsWith("?") && BRANCHES.test(suffix.slice(1)));
+    /^(?:[:?+*/%&|^<>=\[-]|\.\S)/.test(suffix);
+}
+
+function proseLabel(text: string): boolean {
+  const label = QUESTION_LABEL.exec(text);
+  return !!label && !continuesExpression(text.slice(label[0].length));
 }
 
 function conditional(before: string, after: string): boolean {
@@ -55,10 +88,7 @@ function conditional(before: string, after: string): boolean {
   if (!call && !BRANCHES.test(after)) return false;
   // Only consider a new sentence after a statement or closing delimiter.
   if (!PROSE_BOUNDARY.test(before)) return true;
-  if (!call) {
-    const label = QUESTION_LABEL.exec(after);
-    return !label || continuesExpression(after.slice(label[0].length));
-  }
+  if (!call) return !proseLabel(after);
 
   // An argument can have its own colons. Look past the whole call before
   // deciding whether it begins a sentence ("return null? total() throws").
@@ -68,10 +98,16 @@ function conditional(before: string, after: string): boolean {
     if (after[i] === ")") depth--;
     if (depth) continue;
     const rest = after.slice(i + 1);
-    if (continuesExpression(rest)) return true;
+    // At the preview limit the alternate branch may be cut off. Preserve
+    // a bare condition and an unfinished expression, but not a sentence
+    // ending after the call ("Why? compute()! - This is unexpected.").
+    if (continuesExpression(rest)) {
+      if (!/^\s*[!?]+(?=\s)/.test(rest) || hasAlternate(rest)) return true;
+      const tail = rest.replace(/^\s*!*\s*\?{0,2}/, "");
+      return !/\p{Sentence_Terminal}(?=\s|$)/u.test(tail);
+    }
     if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
     if (!/^\s+\p{L}/u.test(rest)) return true;
-    // A clipped "active? enable()" without a sentence ending is ambiguous.
     return (typeTest || /^\p{Ll}[\p{ID_Continue}.]*$/u.test(condition?.[1] ?? "")) &&
       !/\p{Sentence_Terminal}(?=\s|$)/u.test(rest);
   }
@@ -130,8 +166,12 @@ function selectionProse(body: string): string {
     const namespace = word === "namespace" && /^\s+[$\p{ID_Continue}.]+\s*\{/u.test(body);
     const keyword = predicate || namespace || DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
     words = !operand && /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
-    expressionStart = token === ")" || token === "}" ? statements.pop() === true :
-      PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
+    // Prefix negation still expects an operand. A postfix non-null
+    // assertion leaves a value that can be divided, as in "samples! / n".
+    if (token !== "!") {
+      expressionStart = token === ")" || token === "}" ? statements.pop() === true :
+        PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
+    }
     operand = cast || typeOperator || (expressionStart && !label && !BLOCK.test(word) && word !== "}");
     previous = word;
   }

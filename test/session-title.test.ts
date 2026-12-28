@@ -167,6 +167,13 @@ describe("a title from a prompt", () => {
     "<ide_selection>const mode = key in options ? Current: Default satisfies Mode; ",
     "<ide_selection>function pick() { return value instanceof Date ? Local: Fallback as Mode; } ",
     "<ide_selection>const mode = read(); active ? Local: Fallback as Mode; ",
+    "<ide_selection>const mode = read(); active ? getItem()! - offset : null; ",
+    "<ide_selection>const mode = read(); active ? getItem() ? parse({x: 1}) : backup() : null; ",
+    "<ide_selection>const mode = read(); active ? getItem()! ?? fallback : null; ",
+    "<ide_selection>const mode = read(); active ? getItem()! + (x ? y : z) : null; ",
+    "<ide_selection>const mean = a! / factor; /* Is this slow? */ const div = b / 6; ",
+    "<ide_selection>const bad = !/Is this slow?/.test(msg); ",
+    "<ide_selection>const bad = !!/Is this slow?/.test(msg); ",
     "<ide_selection>const line = ready? 42 : 43; ",
     "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
     "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
@@ -240,6 +247,24 @@ describe("a title from a prompt", () => {
     const request = "Fix the checkout total";
     expect(takeFromPrompt(old, request, "2026-12-19T11:00:00Z")).toMatchObject({ title: request, firstPrompt: request });
   });
+
+  it.each([
+    "active ? getItem()! - offset",
+    "active ? getItem() ? left : right",
+    "active ? getItem()! ?? fallback",
+    "if (ok) return active ? getItem() + offset",
+    "if (ok) return active ? getItem()! - offset",
+  ])(
+    "keeps a selection clipped before the alternate branch after %s replaceable", (branch) => {
+      const start = '<ide_selection>const label = "';
+      const end = '"; ' + branch;
+      const firstPrompt = start.padEnd(200 - end.length, "x") + end;
+      const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+      expect(sessionTitle(old)).toBeUndefined();
+      const request = "Fix the checkout total";
+      expect(takeFromPrompt(old, request, "2026-12-19T11:00:00Z")).toMatchObject({ title: request, firstPrompt: request });
+    },
+  );
 
   it.each([
     "<ide_selection>const total = price * quantity;",
@@ -376,6 +401,16 @@ describe("a title from a prompt", () => {
     "<ide_selection>const total = read(); return null? calculateTotal()! Example: empty cart.",
     "<ide_selection>const total = read(); Works in Chrome? Expected: yes.",
     "<ide_selection>const total = read(); Works in Node.js? Expected: yes.",
+    "<ide_selection>const total = 42; Works in Node.js, or in Chrome? Expected: yes.",
+    "<ide_selection>const total = 42; Works in Node.js (v22), or in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - This is unexpected.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - This is unexpected. Example: empty cart.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - Example: empty cart.",
+    "<ide_selection>const total = read(); Why? calculateTotal()? Example: empty cart. Expected: no tax.",
+    "<ide_selection>const total = read(); Why? calculateTotal()? Example: empty cart.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - See example({ tax: 2 }).",
+    "<ide_selection>const count = samples! / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const count = read()!! / total; Why is this slow? Compare sum / 60.",
   ])("preserves a standalone question in a legacy excerpt: %s", (start) => {
     const firstPrompt = (start + " More context.".repeat(20)).slice(0, 200);
     const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
