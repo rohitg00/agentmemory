@@ -138,15 +138,31 @@ function proseLabel(text: string, before = ""): boolean {
   return !continuesExpression(rest);
 }
 
-function logicalCondition(before: string): boolean {
-  const operator = /(?:&&|\|\||\?\?)\s*[$\p{ID_Continue}][^;{}]*$/u.exec(before);
-  if (!operator) return false;
+function proseBoundary(before: string): boolean {
+  // Only an operator at the depth of the question mark can belong to
+  // its condition. Preserve the delimiters for calls and index access.
+  let outer = "";
+  for (let i = 0; i < before.length; i++) {
+    outer += before[i];
+    if (!"([{".includes(before[i])) continue;
+    const end = groupEnd(before, i + 1);
+    if (end < 0) continue;
+    i = end - 1;
+    outer += before[i];
+  }
+  // Comparisons can occur in either code or prose. An assignment still
+  // rules out a prose boundary. Keep the two distinct for this check.
+  const normalized = outer.replace(/[!=]==?|[<>]=?/g, ">");
+  if (!PROSE_BOUNDARY.test(normalized.replace(PROSE_OPENER, "$1"))) return false;
+  const statement = normalized.slice(normalized.lastIndexOf(";") + 1);
+  const operator = /(?:&&|\|\||\?\?|>)\s*\S/u.exec(statement);
+  if (!operator) return true;
   // Check the left operand in its statement, not just the word next
   // to the operator. "return rows[i] && ..." can be a condition, but
   // "Works with rows[i] && ..." starts with an explanation.
-  const left = before.slice(0, operator.index).trimEnd().replace(/\?\./g, ".")
-    .replace(/(?:\([^()]*\)|\[[^[\]]*\])(?=[.[(]|$)/g, "");
-  return CONDITION.test(left) || TYPE_TEST.test(left);
+  const left = statement.slice(0, operator.index).trimEnd()
+    .replace(/\?\./g, ".").replace(/(?:\(\)|\[\])(?=[.[(]|$)/g, "");
+  return !CONDITION.test(left) && !TYPE_TEST.test(left);
 }
 
 function conditional(before: string, after: string, grouped: boolean): boolean {
@@ -156,7 +172,7 @@ function conditional(before: string, after: string, grouped: boolean): boolean {
   const call = CALL_BRANCH.exec(after);
   // An excerpt can end inside an argument or property before either
   // branch is visible, e.g. "price({tax: taxable ? tax".
-  const boundary = PROSE_BOUNDARY.test(before.replace(PROSE_OPENER, "$1")) && !logicalCondition(before);
+  const boundary = proseBoundary(before);
   if (!call && !BRANCHES.test(after)) {
     const clipped = /^[([]\s*\p{Ll}/u.test(condition?.[0] ?? "") && /^\s*[$\p{ID_Continue}.]*\s*$/u.test(after);
     return grouped && (!boundary || clipped);
