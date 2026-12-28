@@ -700,6 +700,8 @@ export interface SemanticMemory {
   fact: string;
   confidence: number;
   sourceSessionIds: string[];
+  /** Summary versions counted by this fact while a batch can still replay. */
+  summaryEvidence?: string[];
   sourceMemoryIds: string[];
   accessCount: number;
   lastAccessedAt: string;
@@ -1072,6 +1074,7 @@ export interface Sentinel {
   linkedActionIds: string[];
   unblockingPending?: true;
   triggerAuditPending?: {
+    expiryId?: string;
     functionId: string;
     details: Record<string, unknown>;
   };
@@ -1127,6 +1130,12 @@ export interface Insight {
   lastDecayedAt?: string;
   decayRate: number;
   deleted?: boolean;
+}
+
+// Which summaries semantic consolidation has read: a digest, or a retry mark, per session.
+export interface SemanticProgress {
+  marks: Record<string, string>;
+  retryTurn: boolean;
 }
 
 export interface ReflectedCluster {
