@@ -52,6 +52,7 @@ function rig() {
   registerGraphFunction(sdk as never, kv, { name: "noop" } as never);
   return {
     kv,
+    rebuild: (body: unknown) => handlers.get("api::graph-snapshot-rebuild")!({ headers: { authorization: `Bearer ${secret}` }, body }),
     resetDuringNextRead: () => { resetOnNodeRead = true; },
     resetStillArmed: () => resetOnNodeRead,
     exportMesh: () => handlers.get("api::mesh-export")!({ headers: { authorization: `Bearer ${secret}` }, query_params: {} }),
@@ -62,6 +63,16 @@ function rig() {
     },
   };
 }
+
+it("POST snapshot-rebuild requires explicit boolean opt-ins for legacy rebuild and index repair", async () => {
+  const { kv, rebuild } = rig();
+  await kv.set(KV.graphNodes, "a", { id: "a", name: "a.ts", type: "file" });
+  expect(await rebuild({ force: "true" })).toMatchObject({ status_code: 200, body: { success: false, legacyCorpus: true } });
+  expect(await rebuild({ force: true, repairIndexes: "true" })).toMatchObject({ status_code: 200, body: { success: true, totalNodes: 1 } });
+  expect(await kv.get(KV.graphNameIndex, "file|a.ts")).toBeNull();
+  expect(await rebuild({ repairIndexes: true })).toMatchObject({ status_code: 200, body: { success: true } });
+  expect(await kv.get(KV.graphNameIndex, "file|a.ts")).toBe("a");
+});
 
 describe.each(["legacy", "rotated"])("%s graph reads across a concurrent reset", (generation) => {
   async function seeded() {

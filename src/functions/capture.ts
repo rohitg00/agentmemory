@@ -486,7 +486,7 @@ export function registerCaptureFunctions(
     if (!fresh && await cancelIfForgotten(rec)) return gone;
     // Do not persist a borrowed proof on the old queue. Each retry must
     // acquire it again inside the current transcript's exclusion guard.
-    const target = rec.recovery && !rec.payload?.captureOrigin ? guardedRecovery.otherOwner(rec.key) : undefined;
+    const target = rec.recovery && !rec.payload?.captureOrigin ? guardedRecovery.otherOwner(rec.key, rec.acceptedAt) : undefined;
     if (target && await originDeleted(kv, target, rec.key)) return gone;
     rec.attempts++;
     type ObserveResult = { observationId?: string; deduplicated?: boolean; success?: boolean; error?: string; code?: string };
@@ -892,9 +892,11 @@ export function registerCaptureFunctions(
         await saveInbox(rec);
         return true;
       });
-      // Resolve both owners and deletion fences at admission. Do not hold
-      // observation locks across the worker call or its retries.
-      const admitted = raw ? await withKeyedLocks(observationLocks, async () =>
+      // Forget may finish between the optimistic fence read and assigning
+      // acceptedAt. Recheck queued Codex events under the session lock.
+      // Release the lock before calling the worker or attempting a retry.
+      const replay = raw || input.recovery || (turn && input.spooledAt !== undefined);
+      const admitted = replay ? await withKeyedLocks(observationLocks, async () =>
         (await paddedOwnerConflict()) ?? (await deletedDelivery(undefined, rec.acceptedAt)) ?? admit()
       ) : await admit();
       if (typeof admitted !== "boolean") return admitted;

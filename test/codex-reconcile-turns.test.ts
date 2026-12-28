@@ -329,41 +329,138 @@ it.each(ownerCases.flatMap(state => [false, true].map(canonical => ({ state, can
   },
 );
 
-it.each(["retry", "write", "confirmation", "none"])("checks both padded owners for an interrupted content-key recovery (%s)", async when => {
-  const o = { ...options(), project: " p ", session: " s ", dryRun: false };
-  writeFileSync(o.path, line("session_meta", { id: o.session }) + user("a"));
+const interruptions = ["before", "guard", "retry", "write", "confirmation", "none"];
+it.each(interruptions.flatMap(when => [false, true].map(fast => ({ when, fast }))))(
+  "checks both padded owners for an interrupted content-key recovery ($when, fast clock=$fast)", async ({ when, fast }) => {
+    const now = Date.now();
+    const timestamp = new Date(now + (fast ? 60000 : -60000)).toISOString();
+    const acceptedAt = new Date(now - 1000).toISOString();
+    const o = { ...options(), project: " p ", session: " s ", dryRun: false,
+      from: new Date(now - 120000).toISOString(), to: new Date(now + 120000).toISOString() };
+    writeFileSync(o.path, line("session_meta", { id: o.session }) + user("a").replace(time, timestamp));
+    const { sdk, kv, rec } = legacyPrompt("same question");
+    const eventId = codexEvent("p", "s", "prompt_submit", rec.payload.data as Record<string, unknown>)!.eventId;
+    const key = captureKey("p", "s", eventId);
+    const observationId = "obs_turn_" + key.slice(4);
+    if (when !== "guard") {
+      await kv.set(KV.captureRecoveryInbox, key, { ...rec, payload: { ...rec.payload, timestamp },
+        acceptedAt, recovery: true, key, eventId, observationId });
+    }
+    const { registerRememberFunction } = await import("../src/functions/remember.js");
+    registerRememberFunction(sdk as never, kv as never);
+    const save = vi.fn(async () => {});
+    if (when === "before") {
+      await kv.set(KV.captureSessionForgotten, o.session, { sessionId: o.session, forgottenAtMs: now - 500 });
+    }
+    if (when === "write") {
+      const observe = sdk.fns.get("mem::observe")!;
+      sdk.fns.set("mem::observe", async (input: unknown) => {
+        await kv.set(KV.captureSessionForgotten, o.session, { sessionId: o.session, forgottenAtMs: Date.now() });
+        return observe(input);
+      });
+    }
+    const attempt = reconcileTurns(o, {
+      withExclusionGuard: async (_, run) => {
+        if (when !== "guard") return run();
+        // The first enqueue would happen after Forget, with no older row to consult.
+        await sdk.trigger("mem::forget", { sessionId: o.session });
+        const clock = vi.spyOn(Date, "now").mockReturnValue(now + 5000);
+        try { return await run(); } finally { clock.mockRestore(); }
+      },
+      invoke: async (fn, input) => {
+        if ((when === "retry" && fn === "mem::capture-retry") || (when === "confirmation" && fn === "mem::capture-drain")) {
+          await sdk.trigger("mem::forget", { sessionId: o.session });
+        }
+        return sdk.trigger(fn, input);
+      },
+      save,
+    });
+    if (when === "none") {
+      expect(await attempt).toMatchObject({ confirmed: 1 });
+      expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+    } else {
+      await expect(attempt).rejects.toThrow(/pending|refused/);
+      expect(save).not.toHaveBeenCalled();
+      if (when !== "confirmation") expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+    }
+  },
+);
+
+const snapshotOwners = [
+  { session: " s ", forget: " s " },
+  { session: " s ", forget: "s" },
+  { session: "s", forget: "s" },
+];
+it.each(snapshotOwners.flatMap(owner => ["a", "b"].map(turn => ({ ...owner, turn }))))(
+  "keeps one deletion cutoff for padded follow-ups with a fast clock ($session, $forget, $turn)", async ({ session, forget, turn }) => {
+    const now = Date.now();
+    const timestamp = new Date(now + 60000).toISOString();
+    const o = { ...options(), session, dryRun: false,
+      from: new Date(now - 1000).toISOString(), to: new Date(now + 120000).toISOString() };
+    const prompts = user("a") + line("event_msg", { type: "user_message", turn_id: turn, message: "second question" });
+    writeFileSync(o.path, line("session_meta", { id: session }) + prompts.replaceAll(time, timestamp));
+    const { sdk, kv } = legacyPrompt("same question");
+    const { registerRememberFunction } = await import("../src/functions/remember.js");
+    registerRememberFunction(sdk as never, kv as never);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const save = vi.fn(async (cursor: TurnCheckpoint) => {
+      if (cursor.index !== 1) return;
+      clock.mockReturnValue(now + 1000);
+      await sdk.trigger("mem::forget", { sessionId: forget });
+      clock.mockReturnValue(now + 5000);
+    });
+    try {
+      await expect(reconcileTurns(o, {
+        withExclusionGuard: async (_, work) => work(), invoke: (name, input) => sdk.trigger(name, input), save,
+      })).rejects.toThrow(/pending|refused/);
+      expect(save.mock.calls.map(([c]) => c.index)).toEqual([1]);
+      expect(await kv.listKeys(KV.observations("s"))).toHaveLength(forget === "s" ? 0 : 1);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it.each(["recovery", "spool", "legacy"])("rechecks an unpadded prompt when Forget wins the admission race (%s)", async path => {
   const { sdk, kv, rec } = legacyPrompt("same question");
-  const eventId = codexEvent("p", "s", "prompt_submit", rec.payload.data as Record<string, unknown>)!.eventId;
-  const key = captureKey("p", "s", eventId);
-  const observationId = "obs_turn_" + key.slice(4);
-  await kv.set(KV.captureRecoveryInbox, key, { ...rec, recovery: true, key, eventId, observationId });
   const { registerRememberFunction } = await import("../src/functions/remember.js");
   registerRememberFunction(sdk as never, kv as never);
-  const save = vi.fn(async () => {});
-  if (when === "write") {
-    const observe = sdk.fns.get("mem::observe")!;
-    sdk.fns.set("mem::observe", async (input: unknown) => {
-      await kv.set(KV.captureSessionForgotten, o.session, { sessionId: o.session, forgottenAtMs: Date.now() });
-      return observe(input);
-    });
-  }
-  const attempt = reconcileTurns(o, {
-    withExclusionGuard: async (_, run) => run(),
-    invoke: async (fn, input) => {
-      if ((when === "retry" && fn === "mem::capture-retry") || (when === "confirmation" && fn === "mem::capture-drain")) {
-        await sdk.trigger("mem::forget", { sessionId: o.session });
-      }
-      return sdk.trigger(fn, input);
-    },
-    save,
-  });
-  if (when === "none") {
-    expect(await attempt).toMatchObject({ confirmed: 1 });
-    expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
-  } else {
-    await expect(attempt).rejects.toThrow(/pending|refused/);
-    expect(save).not.toHaveBeenCalled();
-    if (when !== "confirmation") expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  const now = Date.parse(time) + 60000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  const read = kv.get;
+  let armed = path !== "recovery";
+  let forgotten = false;
+  kv.get = async <T>(scope: string, key: string) => {
+    const stale = await read<T>(scope, key);
+    if (armed && scope === KV.captureSessionForgotten && key === "s") {
+      armed = false;
+      await sdk.trigger("mem::forget", { sessionId: "s" });
+      forgotten = true;
+      clock.mockReturnValue(now + 5000);
+    }
+    return stale;
+  };
+  try {
+    if (path === "recovery") {
+      writeFileSync(options().path, line("session_meta", { id: "s" }) + user("a") +
+        line("event_msg", { type: "user_message", turn_id: "a", message: "second question" }));
+      const save = vi.fn(async () => { armed = true; });
+      await expect(reconcileTurns({ ...options(), dryRun: false }, {
+        withExclusionGuard: async (_, work) => work(), invoke: (name, input) => sdk.trigger(name, input), save,
+      })).rejects.toThrow(/pending|refused/);
+      expect(save).toHaveBeenCalledTimes(1);
+    } else {
+      const eventId = path === "legacy" ? rec.eventId
+        : codexEvent("p", "s", "prompt_submit", rec.payload.data as Record<string, unknown>)!.eventId;
+      expect(await sdk.trigger("mem::capture", { payload: rec.payload, eventId, spooledAt: time }))
+        .toMatchObject({ status: "rejected", retryable: false });
+    }
+    expect(forgotten).toBe(true);
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+    expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  } finally {
+    clock.mockRestore();
   }
 });
 

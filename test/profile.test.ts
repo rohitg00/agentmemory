@@ -218,6 +218,72 @@ describe("Profile Function", () => {
     expect(result.cached).toBe(true);
   });
 
+  it.each([
+    { source: "observations", scope: KV.observations("ses_1") },
+    { source: "memories", scope: KV.memories },
+  ])("retries after a failed $source read rather than caching a partial profile", async ({ scope }) => {
+    await kv.set(KV.memories, "mem_1", {
+      project: "my-project",
+      concepts: ["caching"],
+    });
+    const list = kv.list;
+    let failRead = true;
+    kv.list = async <T>(readScope: string) => {
+      if (readScope === scope && failRead) {
+        failRead = false;
+        throw new Error("temporary state outage");
+      }
+      return list<T>(readScope);
+    };
+
+    await sdk.trigger("mem::profile", { project: "my-project" });
+    const recovered = await sdk.trigger("mem::profile", { project: "my-project" });
+
+    expect(recovered).toMatchObject({
+      cached: false,
+      profile: {
+        totalObservations: 3,
+        topConcepts: expect.arrayContaining([{ concept: "caching", frequency: 1 }]),
+      },
+    });
+    expect(await sdk.trigger("mem::profile", { project: "my-project" })).toMatchObject({
+      cached: true,
+      profile: recovered.profile,
+    });
+  });
+
+  it("does not replace a healthy cache on a failed forced refresh", async () => {
+    const payload = { project: "my-project" };
+    const complete = await sdk.trigger("mem::profile", payload);
+    const list = kv.list;
+    kv.list = async <T>(scope: string) => {
+      if (scope === KV.observations("ses_1")) throw new Error("temporary state outage");
+      return list<T>(scope);
+    };
+
+    expect(await sdk.trigger("mem::profile", { ...payload, refresh: true })).toMatchObject({
+      cached: false,
+      profile: { totalObservations: 0 },
+    });
+    expect(await sdk.trigger("mem::profile", payload)).toEqual({
+      cached: true,
+      profile: complete.profile,
+    });
+  });
+
+  it("caches a profile when its observation and memory reads succeed but are empty", async () => {
+    for (const id of ["obs_1", "obs_2", "obs_3"]) {
+      await kv.delete(KV.observations("ses_1"), id);
+    }
+    const payload = { project: "my-project" };
+    await sdk.trigger("mem::profile", payload);
+
+    expect(await sdk.trigger("mem::profile", payload)).toMatchObject({
+      cached: true,
+      profile: { totalObservations: 0, topConcepts: [] },
+    });
+  });
+
   it("drops search paths and patterns that older observations recorded as files", async () => {
     await kv.set("mem:obs:ses_1", "obs_4", {
       id: "obs_4",

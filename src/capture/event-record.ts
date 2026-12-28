@@ -29,14 +29,15 @@ export const guardedRecovery = {
   },
   // Either address can own the queued v1 prompt. For that exact turn
   // only, lock and check the *other* session through retry and confirmation.
-  otherOwner(key: string) {
+  otherOwner(key: string, acceptedAt?: string) {
     const origin = recovery.getStore()?.origin;
     if (!origin) return;
     const { project, sessionId, prior, target } = origin;
-    if (key === prior) return target;
-    if (key === target.prior || key === target.contentKey) {
-      return { project, sessionId, prior, contentKey: target.contentKey, queuedAt: target.queuedAt };
-    }
+    if (key !== prior && key !== target.prior && key !== target.contentKey) return;
+    // A pending row can predate this guard. Carry its earlier cutoff through
+    // confirmation, without persisting the other owner's proof on the row.
+    if (acceptedAt && Date.parse(acceptedAt) < Date.parse(target.queuedAt)) target.queuedAt = acceptedAt;
+    return key === prior ? target : { project, sessionId, prior, contentKey: target.contentKey, queuedAt: target.queuedAt };
   },
   // Only the exact turn-wide inbox address may use the old owner's proof.
   keyForPrior(prior: string) {

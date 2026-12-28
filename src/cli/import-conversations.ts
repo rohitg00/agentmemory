@@ -369,6 +369,9 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const start = instant(o.from);
   const end = instant(o.to);
   if (end <= start) invalid();
+  // Pin one upper bound before reading the snapshot. A fast source clock
+  // must not make later prompts look newer than a concurrent Forget.
+  const readStartedAt = Date.now();
   const file = resolve(o.path);
   const input = await readImportFile(file, /\.(zst|zstd)$/i.test(file));
   if (!input.endsWith("\n")) throw new Error("Incomplete JSONL tail");
@@ -461,8 +464,9 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       const prior = legacyEventId && captureKey(project, session, legacyEventId);
       const old = prior && (original.project !== project || original.sessionId !== session)
         ? legacyPromptAddress({ ...payload, ...original }) : undefined;
+      const spooledAt = new Date(Math.min(readStartedAt, instant(payload.timestamp))).toISOString();
       const origin = old && prior ? { ...old, target: {
-        project, sessionId: session, prior, contentKey: key, queuedAt: payload.timestamp,
+        project, sessionId: session, prior, contentKey: key, queuedAt: spooledAt,
       } } : undefined;
       const address = { project, session, turn, eventId };
       // Compare a legacy preview with what live capture saw before the
@@ -496,7 +500,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       } : undefined;
       const decision = await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
         const result = await service.invoke("mem::capture", {
-          payload, eventId, recovery: true, ...(origin ? { spooledAt: payload.timestamp } : {}),
+          payload, eventId, recovery: true, spooledAt,
         });
         if (!object(result) || result.status === "rejected" || result.eventId !== eventId ||
             typeof result.observationId !== "string" || !result.observationId.startsWith("obs_turn_")) {
