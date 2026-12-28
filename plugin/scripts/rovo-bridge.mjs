@@ -110,9 +110,6 @@ function capturesFor(raw) {
 		default: return [];
 	}
 }
-function asciiJson(value) {
-	return JSON.stringify(value).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
-}
 async function main() {
 	process.stdin.setEncoding("utf8");
 	let input = "";
@@ -126,7 +123,7 @@ async function main() {
 	const event = asObject(raw);
 	if (!event) return;
 	for (const { script, payload } of capturesFor(event)) spawnSync(process.execPath, [join(SCRIPTS_DIR, script)], {
-		input: asciiJson(payload),
+		input: JSON.stringify(payload),
 		stdio: [
 			"pipe",
 			"ignore",

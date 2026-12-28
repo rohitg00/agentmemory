@@ -159,16 +159,6 @@ export function capturesFor(raw: Json): Capture[] {
   }
 }
 
-// JSON with every non-ASCII character escaped. The bundled hooks decode
-// stdin chunk by chunk, which would break a character split between two
-// reads of a large payload.
-function asciiJson(value: unknown): string {
-  return JSON.stringify(value).replace(
-    /[\u0080-\uffff]/g,
-    (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-}
-
 async function main(): Promise<void> {
   // Decode as one stream so a character split across chunks survives.
   process.stdin.setEncoding("utf8");
@@ -190,7 +180,7 @@ async function main(): Promise<void> {
     // Synchronous so this process outlives the capture requests. Each
     // bundled hook caps its own run time, which bounds the wait here.
     spawnSync(process.execPath, [join(SCRIPTS_DIR, script)], {
-      input: asciiJson(payload),
+      input: JSON.stringify(payload),
       stdio: ["pipe", "ignore", "ignore"],
       windowsHide: true,
     });

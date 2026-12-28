@@ -10,23 +10,24 @@ import { indexObservationSession } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
-import { getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
+import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { isCaptureKey, markCaptureEventDeleted } from "../capture/event-record.js";
+import { captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { safeAudit } from "./audit.js";
-import { getAgentId } from "../config.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "./session-owner.js";
 import { logger } from "../logger.js";
 import { saveImageToDisk } from "../utils/image-store.js";
-import { withoutObservationSource } from "./observation-source.js";
+import { readTurnText, writeTurnText, withoutObservationSource, reclaimObsoleteTurnPages } from "./observation-source.js";
 import { budgetLiveObservationSource } from "./observation-source-budget.js";
 import { observationEmbedText } from "../state/memory-utils.js";
 import { compressionRaw, markCompressionDispatchFailed, pendingCompression } from "./compression-state.js";
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 import { givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
+import { capAgentId, safeSessionId, sanitizeUtf16Deep } from "../utils/utf16.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -57,6 +58,7 @@ async function evictForSessionCap(
     try {
       await markCaptureEventDeleted(kv, victim);
       await kv.delete(KV.observations(sessionId), victim.id);
+      await clearDeletedTurnPages(kv, sessionId, victim.id, victim.turnText);
     } catch (err) {
       logger.warn("Session cap eviction delete failed", {
         sessionId,
@@ -77,7 +79,7 @@ async function evictForSessionCap(
     await unindexObservationSession(kv, victim.id).catch(() => {});
     const refs = new Set([victim.imageData, victim.imageRef].filter((r): r is string => typeof r === "string" && r.length > 0));
     for (const ref of refs) {
-      await decrementImageRef(kv, sdk, ref).catch((err) => {
+      await decrementImageRef(kv, sdk, ref, victim.id).catch((err) => {
         logger.warn("Session cap eviction image ref release failed", {
           sessionId,
           obsId: victim.id,
@@ -143,16 +145,30 @@ async function indexCapture(obs: CompressedObservation): Promise<void> {
   );
 }
 
-export async function restoreIndexEntries(obs: CompressedObservation): Promise<void> {
+export async function restoreIndexEntries(obs: CompressedObservation, kv?: StateKV): Promise<void> {
   if (typeof obs.title !== "string" || !obs.sessionId) return;
   const search = getSearchIndex();
   if (!search.has(obs.id)) {
-    search.add(obs);
+    if (obs.turnText && kv) search.add(obs, "observation", undefined, await readTurnText(kv, obs));
+    else search.add(obs);
     scheduleIndexSave();
   }
   const vectors = getVectorIndex();
   if (vectors && !vectors.has(obs.id)) {
     await indexCapture(obs);
+  }
+}
+
+/** Fail closed before capture registration. Never infer row counts from cached session headers. */
+export async function checkTurnCapacity(kv: Pick<StateKV, "listKeys" | "count">, cap?: number) {
+  if (!codexTurnsEnabled()) return;
+  if (cap !== MAX_IMPORT_OBS_PER_SESSION || getEnvVar("MAX_OBS_PER_SESSION") !== String(cap)) {
+    throw new Error("Codex turns require MAX_OBS_PER_SESSION=5000");
+  }
+  const sessions = await kv.listKeys(KV.sessions);
+  for (let i = 0; i < sessions.length; i += 8) {
+    const counts = await Promise.all(sessions.slice(i, i + 8).map(id => kv.count(KV.observations(id))));
+    if (counts.some(n => !Number.isSafeInteger(n) || n < 0 || n > cap)) throw new Error("Unsafe Codex session size");
   }
 }
 
@@ -180,6 +196,10 @@ export function registerObserveFunction(
         };
       }
 
+      const sessionId = safeSessionId(payload.sessionId);
+      const sanitizedPayload = sanitizeUtf16Deep(payload);
+      payload = sanitizedPayload.sessionId === sessionId ? sanitizedPayload : { ...sanitizedPayload, sessionId };
+
       const gateFailMarker = process.env["AGENTMEMORY_RELEASE_GATE_FAIL_OBSERVE__"];
       if (gateFailMarker && JSON.stringify(payload.data ?? null).includes(gateFailMarker)) {
         return { success: false, error: "release gate: AGENTMEMORY_RELEASE_GATE_FAIL_OBSERVE__ rejected this capture" };
@@ -188,7 +208,11 @@ export function registerObserveFunction(
       const durable =
         typeof payload.observationId === "string" && /^obs_[A-Za-z0-9_]{8,80}$/.test(payload.observationId);
       const obsId = durable ? payload.observationId! : generateId("obs");
+      const requestAgentId = typeof payload.agentId === "string"
+        ? capAgentId(payload.agentId)
+        : "";
 
+      const isolated = getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated";
       let dedupHash: string | undefined;
       if (dedupMap && typeof payload.eventId !== "string") {
         const dataIsObject =
@@ -215,11 +239,13 @@ export function registerObserveFunction(
           dedupInput,
           dedupOutput,
           {
+            cwd: TOOL_HOOKS.has(payload.hookType) && typeof payload.cwd === "string" ? payload.cwd : undefined,
+            actorId: requestAgentId || undefined,
             agentId: typeof d["agent_id"] === "string" && d["agent_id"] ? d["agent_id"] : undefined,
             agentType: typeof d["agent_type"] === "string" && d["agent_type"] ? d["agent_type"] : undefined,
           },
         );
-        if (dedupMap.isDuplicate(dedupHash)) {
+        if (!isolated && dedupMap.isDuplicate(dedupHash)) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }
@@ -230,6 +256,20 @@ export function registerObserveFunction(
         ? undefined
         : scrubRecord(JSON.parse(serializedData), { scrubKeys: true });
 
+      let retained: string | undefined;
+      if (payload.codexTurn && getEnvVar("AGENTMEMORY_RETAIN_TURN_TEXT") === "true" && sanitizedRaw && typeof sanitizedRaw === "object") {
+        const data = sanitizedRaw as Record<string, unknown>;
+        const field = payload.hookType === "stop" ? "last_assistant_message" : "prompt";
+        const value = data[field] ?? (field === "prompt" ? data.userPrompt : undefined);
+        if (field === "prompt") { data.prompt = value; delete data.userPrompt; }
+        if (typeof value !== "string" || !value) throw new Error("Missing Codex turn text");
+        retained = value;
+        if (value.length > 4000) {
+          data[field] = value.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "") + "…" +
+            value.slice(-1999).replace(/^[\uDC00-\uDFFF]/, "");
+          if (field === "last_assistant_message") data.last_assistant_message_bytes = Buffer.byteLength(value);
+        }
+      }
       let originChannel: Origin["channel"] = "agent";
       if (payload.hookType === "prompt_submit") originChannel = "user";
       else if (TOOL_HOOKS.has(payload.hookType)) originChannel = "tool";
@@ -260,7 +300,12 @@ export function registerObserveFunction(
           if (raw.origin && raw.toolName) raw.origin.detail = raw.toolName;
         }
         if (payload.hookType === "prompt_submit") {
-          raw.userPrompt = d["prompt"] as string | undefined;
+          raw.userPrompt = (d["prompt"] ?? d["userPrompt"]) as string | undefined;
+          const proof = d["prompt_proof"];
+          if (raw.origin && isBackfillPrompt(d) && d["prompt_truncated"] === true &&
+              typeof proof === "string" && /^backfill:[0-9a-f]{32}$/.test(proof)) {
+            raw.origin.detail = proof;
+          }
         }
         if (payload.hookType === "stop") {
           const response = d["assistant_response"] ?? d["last_assistant_message"] ?? d["response"];
@@ -289,21 +334,55 @@ export function registerObserveFunction(
       const agentTitle = (payload.hookType as string) === "session_updated"
         ? givenTitle((sanitizedRaw as { title?: unknown } | null)?.title)
         : undefined;
-      const backfillPrompt = submittedPrompt && isBackfillPrompt(payload.data) ? submittedPrompt : undefined;
+      const backfillPrompt = submittedPrompt && !payload.codexTurn && isBackfillPrompt(payload.data) ? submittedPrompt : undefined;
       const livePrompt = submittedPrompt && !backfillPrompt ? submittedPrompt : undefined;
       const promptRef = durable || typeof payload.eventId !== "string" ? obsId : payload.eventId;
 
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
-        const direct = durable
-          ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), obsId).catch(() => null)
-          : null;
-        const keyed = direct?.id === obsId ? direct : undefined;
-        const existing = keyed ? [] : await kv.list<CompressedObservation>(KV.observations(payload.sessionId));
-        const stored = keyed ?? (durable ? existing.find((o) => o?.id === obsId) : undefined);
+        // A forget can win the lock while the inbox worker is waiting for observe.
+        if (durable && payload.captureAcceptedAt && await wasForgotten(kv, payload.sessionId, payload.captureAcceptedAt)) {
+          return { success: false, code: "session_forgotten" };
+        }
+        // In isolated mode, even a replay can update the index or consume a live prompt.
+        const owner = isolated ? await kv.get<Session>(KV.sessions, payload.sessionId) : undefined;
+        if (sessionOwnerConflict(owner, payload.project ?? "", requestAgentId)) {
+          return { success: false, code: "session_conflict", error: SESSION_OWNER_ERROR };
+        }
+        if (durable && raw.captureKey &&
+            (await kv.get<CompletedEvent>(captureEventScope(raw.captureKey), raw.captureKey))?.state === "deleted") {
+          return { deduplicated: true, sessionId: payload.sessionId };
+        }
+        if (isolated && dedupHash && dedupMap?.isDuplicate(dedupHash)) {
+          recordDedupSkip();
+          return { deduplicated: true, sessionId: payload.sessionId };
+        }
+        const scope = KV.observations(payload.sessionId);
+        const readById = async () => {
+          const row = await kv.get<CompressedObservation>(scope, obsId).catch(() => null);
+          return row?.id === obsId ? row : undefined;
+        };
+        // Server-generated IDs almost always miss. Reuse the session read required
+        // for capacity and source budgets, keeping keyed replay for oversized lists.
+        const listFirst = durable && payload.captureAcceptedAt && !raw.captureKey;
+        let stored = durable && !listFirst ? await readById() : undefined;
+        let existing: CompressedObservation[] = [];
+        if (!stored) {
+          try {
+            existing = await kv.list<CompressedObservation>(scope);
+            if (durable) stored = existing.find((o) => o?.id === obsId);
+          } catch (error) {
+            if (listFirst) stored = await readById();
+            if (!stored) throw error;
+          }
+        }
         if (stored) {
+          if (stored.turnText) await readTurnText(kv, stored);
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
-          await restoreIndexEntries(stored);
+          await restoreIndexEntries(stored, kv);
           return { observationId: obsId, deduplicated: true, existing: true };
+        }
+        if (codexTurnsEnabled() && (maxObservationsPerSession !== MAX_IMPORT_OBS_PER_SESSION || existing.length >= MAX_IMPORT_OBS_PER_SESSION)) {
+          return { success: false, code: "session_capacity", error: "Session full. Capture is pending." };
         }
         if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
           recordDedupSkip();
@@ -314,10 +393,11 @@ export function registerObserveFunction(
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get
         // retroactively scoped by a later AGENT_ID export.
-        const existingSession = await kv.get<Partial<Session>>(KV.sessions, payload.sessionId);
-        const inheritedAgentId = existingSession
-          ? existingSession.agentId
-          : getAgentId();
+        const existingSession = isolated ? owner : await kv.get<Session>(KV.sessions, payload.sessionId);
+        // An identity sent with the observation itself says who acted, so it
+        // wins, without changing the session's own agent.
+        const inheritedAgentId = requestAgentId ||
+          (existingSession ? existingSession.agentId : getAgentId());
         if (inheritedAgentId) {
           raw.agentId = inheritedAgentId;
         }
@@ -332,17 +412,6 @@ export function registerObserveFunction(
             payload: { deltaBytes: bytesWritten },
             action: TriggerAction.Void(),
           });
-          if (process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
-            sdk.trigger({
-              function_id: "mem::vision-embed",
-              payload: {
-                imageRef: filePath,
-                sessionId: payload.sessionId,
-                observationId: obsId,
-              },
-              action: TriggerAction.Void(),
-            });
-          }
         }
 
         const finalizeIdleMs = getFinalizeIdleMs();
@@ -356,12 +425,15 @@ export function registerObserveFunction(
           ? evictionCandidates(existing, obsId).slice(0, existing.length - cap + 1)
           : [];
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
-        const unbudgeted = buildSyntheticCompression(raw);
+        const unbudgeted = buildSyntheticCompression(raw, TOOL_HOOKS.has(payload.hookType) ? payload.cwd : undefined);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
+        if (payload.codexTurn) synthetic.codexTurn = payload.codexTurn;
+        if (retained) retained = await writeTurnText(kv, synthetic, retained);
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();
         try {
           await kv.set(KV.observations(payload.sessionId), obsId, synthetic);
+          if (synthetic.turnText?.gen) await reclaimObsoleteTurnPages(kv, synthetic);
           await indexObservationSession(kv, obsId, payload.sessionId).catch(
             (err) => {
               logger.warn("observation index update failed", {
@@ -373,6 +445,10 @@ export function registerObserveFunction(
           );
 
         } catch (error) {
+          // A lost acknowledgement can leave a committed observation. Only discard unowned pages.
+          if (synthetic.turnText && await kv.get(KV.observations(payload.sessionId), obsId) === null) {
+            await clearDeletedTurnPages(kv, payload.sessionId, obsId, synthetic.turnText);
+          }
           if (raw.imageData) {
             // Roll back the ref taken above. decrementImageRef deletes the file
             // only when no other observation still references it (deduped images
@@ -382,7 +458,7 @@ export function registerObserveFunction(
             // original write error (the more useful failure to diagnose).
             try {
               const { decrementImageRef } = await import("./image-refs.js");
-              await decrementImageRef(kv, sdk, raw.imageData);
+              await decrementImageRef(kv, sdk, raw.imageData, raw.id);
             } catch (rollbackError) {
               logger.error("Failed to roll back image ref after observation write failure", {
                 imageRef: raw.imageData,
@@ -391,6 +467,18 @@ export function registerObserveFunction(
             }
           }
           throw error;
+        }
+        // The embedding names only a capture that is stored.
+        if (raw.imageData && process.env["AGENTMEMORY_IMAGE_EMBEDDINGS"] === "true") {
+          sdk.trigger({
+            function_id: "mem::vision-embed",
+            payload: {
+              imageRef: raw.imageData,
+              sessionId: payload.sessionId,
+              observationId: obsId,
+            },
+            action: TriggerAction.Void(),
+          });
         }
 
         let evictedCount = 0;
@@ -511,7 +599,8 @@ export function registerObserveFunction(
           });
         }
 
-        getSearchIndex().add(synthetic);
+        if (retained) getSearchIndex().add(synthetic, "observation", undefined, retained);
+        else getSearchIndex().add(synthetic);
         scheduleIndexSave();
         await indexCapture(synthetic);
         emitLiveEvent({
@@ -529,7 +618,7 @@ export function registerObserveFunction(
             try {
               await sdk.trigger({
                 function_id: "mem::compress",
-                payload: { observationId: obsId, sessionId: payload.sessionId },
+                payload: { observationId: obsId, sessionId: payload.sessionId, queued: true },
                 action: TriggerAction.Void(),
               });
             } catch {

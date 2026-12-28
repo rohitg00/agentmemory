@@ -43,6 +43,7 @@ export function imageVersion(tags) {
 }
 
 export function surfaces(version, engine) {
+  const convex = read("integrations/convex/package.json");
   // A version used on npm or ClawHub cannot be used again, so publish only the files of the
   // release tag. The second command lists local changes and stops when there are any.
   const fromTag = (...commands) => [`git checkout v${version}`, "! git status --porcelain | grep .", ...commands].join(" && ");
@@ -89,11 +90,11 @@ export function surfaces(version, engine) {
     },
     {
       name: "ClawHub plugin",
-      find: async () => (await getJSON("https://clawhub.ai/api/v1/packages/%40rohitg00%2Fagentmemory")).package?.latestVersion,
+      find: async () => (await getJSON("https://clawhub.ai/api/v1/packages/%40agentmemory%2Fagentmemory")).package?.latestVersion,
       // The skills are not in git, so copy them in first.
       fix: fromTag(
         "node scripts/plugins/prepare-native.mjs",
-        `clawhub package publish ./integrations/openclaw --family code-plugin --owner rohitg00 --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse HEAD) --source-path integrations/openclaw`,
+        `clawhub package publish ./integrations/openclaw --family code-plugin --owner agentmemory --source-repo ${REPO} --source-ref v${version} --source-commit $(git rev-parse HEAD) --source-path integrations/openclaw`,
       ),
     },
     {
@@ -105,6 +106,12 @@ export function surfaces(version, engine) {
       name: "Docs",
       find: async () => (await get("https://www.agent-memory.dev/docs/recipes/docker.md")).match(/ghumarerohit\/agentmemory:(\d+\.\d+\.\d+)/)?.[1],
       fix: "node scripts/release-facts.mjs in agentmemory-docs, then add the changelog entry",
+    },
+    {
+      name: convex.name,
+      want: convex.version,
+      find: async () => (await getJSON(`https://registry.npmjs.org/${convex.name}/latest`)).version,
+      fix: `check the independent release of ${convex.name}@${convex.version} and its npm latest tag`,
     },
     {
       name: "Orca directory",

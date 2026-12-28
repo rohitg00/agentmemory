@@ -18,9 +18,17 @@ const resolvers: Array<[string, Resolver]> = [
   ["pi", piSecret],
 ];
 
+// Match the cold-start allowance used by the Hermes preflight on shared Windows runners.
+const PYTHON_TIMEOUT_MS = 15_000;
 const python = (() => {
-  try { return execFileSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).trim(); }
-  catch { return null; }
+  try {
+    return execFileSync("python3", ["-I", "-S", "-c", "import sys; print(sys.executable)"], {
+      encoding: "utf8", timeout: PYTHON_TIMEOUT_MS,
+    }).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
 })();
 
 function hermesCredentialState(home: string): { available: boolean; reason: string } {
@@ -36,10 +44,13 @@ function hermesCredentialState(home: string): { available: boolean; reason: stri
     "print(json.dumps({'available': provider.is_available(), 'reason': provider.unavailable_reason()}))",
   ].join("\n");
   if (!python) throw new Error("python3 is unavailable");
-  const result = spawnSync(python, ["-c", script, join(process.cwd(), "integrations", "hermes", "__init__.py")], {
-    env: { PATH: process.env.PATH, HOME: home, HERMES_HOME: join(home, ".hermes"), AGENTMEMORY_SECRET: "process-secret-must-not-be-used" },
+  const result = spawnSync(python, ["-I", "-S", "-B", "-c", script, join(process.cwd(), "integrations", "hermes", "__init__.py")], {
+    env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home,
+      HERMES_HOME: join(home, ".hermes"), AGENTMEMORY_SECRET: "process-secret-must-not-be-used",
+    },
     encoding: "utf-8",
-    timeout: 5_000,
+    timeout: PYTHON_TIMEOUT_MS,
   });
   if (result.status !== 0) throw new Error([result.error?.message, result.signal, result.stderr].filter(Boolean).join("\n"));
   return JSON.parse(result.stdout);
@@ -262,5 +273,5 @@ describe("client secret resolution", () => {
     expect(result.available).toBe(false);
     expect(result.reason).toContain("scoped credential access is unavailable");
     expect(result.reason).not.toMatch(/process-secret|from-env-file|generated-secret/);
-  });
+  }, PYTHON_TIMEOUT_MS + 5_000);
 });

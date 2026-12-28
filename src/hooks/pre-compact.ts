@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { readHookInput } from "./_input.js";
 import { preCompactBudget } from "./_capture-filter.js";
-import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { contextInjectionEnabled, hookAuthHeaders, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -17,20 +19,10 @@ function authHeaders(): Record<string, string> {
 }
 
 async function main() {
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
-  if (isSdkChildContext(data)) return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 
   const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
@@ -38,13 +30,14 @@ async function main() {
 
   if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") {
     try {
-      await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+      const res = await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
         redirect: "error",
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({}),
         signal: AbortSignal.timeout(5000),
       });
+      reportRejectedLogin(res.status);
     } catch {
       // best-effort
     }
@@ -63,6 +56,7 @@ async function main() {
       signal: AbortSignal.timeout(5000),
     });
 
+    reportRejectedLogin(res.status);
     if (res.ok) {
       const result = (await res.json()) as { context?: string };
       if (result.context) {

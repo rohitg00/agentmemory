@@ -238,7 +238,7 @@ describe("buildSyntheticCompression", () => {
       timestamp: new Date().toISOString(),
       hookType: "post_tool_use",
       toolName: "read",
-      toolInput: { file_path: "src/a.ts", file_paths: ["src/a.ts", "src/b.ts", 7, ""] },
+      toolInput: { file_path: "src/a.ts", file_paths: ["src/a.ts", "src/b.ts", 7, "", "src/*.ts", "a\nb"] },
       raw: {},
     });
     expect(synth.files).toEqual(["src/a.ts", "src/b.ts"]);

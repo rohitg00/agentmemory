@@ -6,7 +6,9 @@ import { parse, resolve } from "node:path";
 import { InMemoryKV } from "./in-memory-kv.js";
 import { createStdioTransport, JsonRpcError } from "./transport.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
+import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { installCrashHandlers } from "./crash-log.js";
+import { safeAgentId, sliceUtf16Safe } from "../utils/utf16.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
@@ -18,6 +20,7 @@ import { parseSessionArguments } from "./session-arguments.js";
 import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Memory, SearchResult, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { VERSION } from "../version.js";
 import { workspaceArguments } from "./workspace-tools.js";
 import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
@@ -392,10 +395,11 @@ async function handleLocal(
     case "memory_save": {
       const id = generateId("mem");
       const isoNow = new Date().toISOString();
+      const savedAgentId = v.agentId !== undefined ? safeAgentId(v.agentId) : getAgentId();
       await kvInstance.set("mem:memories", id, {
         id,
         type: v.type,
-        title: (v.content || "").slice(0, 80),
+        title: sliceUtf16Safe(v.content || "", 80),
         content: v.content,
         concepts: v.concepts,
         files: v.files,
@@ -408,7 +412,7 @@ async function handleLocal(
         ...(v.ttlDays !== undefined && { forgetAfter: ttlExpiry(v.ttlDays) ?? undefined }),
         ...(v.sourceObservationIds !== undefined && { sourceObservationIds: v.sourceObservationIds }),
         ...(v.project !== undefined && { project: v.project }),
-        ...((v.agentId ?? getAgentId()) !== undefined && { agentId: v.agentId ?? getAgentId() }),
+        ...(savedAgentId !== undefined && savedAgentId !== "" && { agentId: savedAgentId }),
       });
       const persisted = kvInstance.persist();
       return textResponse({ saved: id, ...localFallbackNotice(persisted, baseUrl) });
@@ -417,7 +421,11 @@ async function handleLocal(
     case "memory_recall":
     case "memory_smart_search": {
       const isolated = isAgentScopeIsolated();
-      const agentId = v.agentId === "*" ? undefined : v.agentId ?? (isolated ? getAgentId() : undefined);
+      const agentId = v.agentId === "*"
+        ? undefined
+        : v.agentId !== undefined
+          ? safeAgentId(v.agentId)
+          : (isolated ? getAgentId() : undefined);
       if (isolated && v.agentId !== "*" && !agentId) {
         throw new Error("AGENTMEMORY_AGENT_SCOPE=isolated requires an agentId; pass '*' to read across agents");
       }
@@ -427,7 +435,8 @@ async function handleLocal(
       const sessions = v.project || v.cwd ? await kvInstance.list<Session>("mem:sessions") : [];
       const sessionsById = new Map(sessions.map((session) => [session.id, session]));
       const scoped = all.filter((memory) => {
-        if (memory.isLatest === false || (agentId && memory.agentId !== agentId)) return false;
+        const recordAgentId = typeof memory.agentId === "string" ? safeAgentId(memory.agentId) : undefined;
+        if (memory.isLatest === false || (agentId && recordAgentId !== agentId)) return false;
         const linkedSessions = (memory.sessionIds ?? []).map((id) => sessionsById.get(id));
         if (v.project && (memory.project ? memory.project !== v.project : !linkedSessions.some((session) => session?.project === v.project))) return false;
         if (v.cwd && !linkedSessions.some((session) => session?.cwd === v.cwd)) return false;
@@ -463,11 +472,15 @@ async function handleLocal(
 
     case "memory_sessions": {
       const query = v.sessionQuery!;
-      const agentId = query.agentId === "*" ? undefined : query.agentId ?? (isAgentScopeIsolated() ? getAgentId() : undefined);
+      const agentId = query.agentId === "*"
+        ? undefined
+        : query.agentId !== undefined
+          ? safeAgentId(query.agentId)
+          : (isAgentScopeIsolated() ? getAgentId() : undefined);
       const sessions = (await kvInstance.list<Session>("mem:sessions"))
         .filter((session) => session && typeof session.id === "string" && session.id.length > 0)
         .filter((session) => !query.project || session.project === query.project)
-        .filter((session) => !agentId || session.agentId === agentId);
+        .filter((session) => !agentId || (typeof session.agentId === "string" && safeAgentId(session.agentId) === agentId));
       const key = (session: Session) => session.startedAt || "";
       const { page, nextCursor } = pageAfterCursor(
         sortByKeyDesc(sessions, key, (session) => session.id), key,
@@ -475,7 +488,7 @@ async function handleLocal(
       );
       const withSummary = await Promise.all(page.map(async (session) => {
         const summary = await kvInstance.get("mem:summaries", session.id);
-        return summary ? { ...session, summary } : session;
+        return summary ? { ...publicSession(session), summary } : publicSession(session);
       }));
       return textResponse({ sessions: withSummary, nextCursor }, true);
     }
@@ -530,6 +543,7 @@ function proxiedAgentIdentity(): ProxiedAgentIdentity {
 interface ToolResult {
   content: Array<{ type: string; text: string }>;
   isError?: boolean;
+  structuredContent?: { files: unknown[] };
 }
 
 async function handleProxyGeneric(
@@ -537,15 +551,20 @@ async function handleProxyGeneric(
   args: Record<string, unknown>,
   handle: ProxyHandle,
 ): Promise<ToolResult> {
-  // The server validates arguments for tools outside the local fallback.
+  // Personal stdio also advertises the app to hosts that discover it via tool
+  // metadata alone. Keep the original text and include the same display fields.
+  const appFileHistory = toolName === "memory_file_history";
   const result = (await handle.call("/agentmemory/mcp/call", {
     method: "POST",
-    body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity() }),
+    body: JSON.stringify({ name: toolName, arguments: args, ...proxiedAgentIdentity(), ...(appFileHistory && { appFileHistory }) }),
   })) as Partial<ToolResult> | null;
   if (result && Array.isArray(result.content)) {
     return {
       content: result.content,
       ...(typeof result.isError === "boolean" && { isError: result.isError }),
+      ...(appFileHistory && Array.isArray(result.structuredContent?.files) && {
+        structuredContent: { files: result.structuredContent.files },
+      }),
     };
   }
   return textResponse(result, true);
@@ -604,11 +623,12 @@ export async function handleToolCall(
       return await handleProxy(validated, handle);
     } catch (err) {
       invalidateHandle();
-      // A failed daemon query says nothing about matches in the user's store.
+      // A failed daemon read is not a result from the local store.
       if (
         toolName === "memory_sessions" ||
         toolName === "memory_recall" ||
         toolName === "memory_smart_search" ||
+        toolName === "memory_export" ||
         isConfigurationError(err) ||
         isProxyRequired()
       ) {
@@ -676,24 +696,41 @@ export async function handleToolsList(): Promise<{ tools: unknown[] }> {
   return { tools: fallback };
 }
 
-const capabilities = {
-  tools: { listChanged: false },
-  ...(!workspaceMode && { resources: {}, ...skillCapabilities }),
-};
+let legacySupportsView = false;
 
 async function dispatch(method: string, params: Record<string, unknown>) {
+  if (method === "initialize") legacySupportsView = supportsMemoryApp(params.capabilities);
+  const meta = params._meta as Record<string, unknown> | undefined;
+  const supportsView = meta?.["io.modelcontextprotocol/protocolVersion"] === undefined
+    ? legacySupportsView
+    : supportsMemoryApp(meta["io.modelcontextprotocol/clientCapabilities"]);
+  const extensions = {
+    ...(!workspaceMode && skillCapabilities.extensions),
+    ...(supportsView && { "io.modelcontextprotocol/ui": {} }),
+  };
+  const resources = !workspaceMode || supportsView;
+  const capabilities = {
+    tools: { listChanged: false },
+    ...(resources && { resources: {}, extensions }),
+  };
   if (!workspaceMode) {
     const skill = handleSkillRequest(method, params);
     if (skill) return skill;
-    if (method === "resources/list") return { resources: listSkillResources(), ttlMs: 300_000, cacheScope: "public" };
-    if (method === "resources/templates/list") return { resourceTemplates: [], ttlMs: 300_000, cacheScope: "public" };
-    if (method === "resources/read") throw new JsonRpcError(-32602, "Unknown resource");
+  }
+  if (resources) {
+    if (method === "resources/list") return { resources: workspaceMode ? [] : [...listSkillResources(), memoryApp], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/templates/list") return { resourceTemplates: [appTemplate(workspaceMode)], ttlMs: 300_000, cacheScope: "public" };
+    if (method === "resources/read") {
+      const app = readMemoryApp(params.uri, workspaceMode);
+      if (!app) throw new JsonRpcError(-32602, "Unknown resource");
+      return { ...app, ttlMs: 300_000, cacheScope: "public" };
+    }
   }
   switch (method) {
     case "server/discover":
       return {
         supportedVersions,
-        capabilities, ttlMs: 300_000, cacheScope: "public",
+        capabilities, ttlMs: 0, cacheScope: "private",
       };
     case "initialize": {
       const requested = params.protocolVersion;
@@ -713,8 +750,11 @@ async function dispatch(method: string, params: Record<string, unknown>) {
     case "notifications/initialized":
       return {};
 
-    case "tools/list":
-      return handleToolsList();
+    case "tools/list": {
+      const list = await handleToolsList();
+      if (!resources) return list;
+      return { tools: list.tools.map(tool => withMemoryApp(tool, supportsView, workspaceMode)) };
+    }
 
     case "tools/call": {
       const toolName = params.name as string;
@@ -749,7 +789,7 @@ const transport = createStdioTransport(async (method, params = {}) => {
   if (typeof version !== "string") throw new JsonRpcError(-32602, "Missing protocol version");
   if (version !== MODERN_VERSION) {
     throw new JsonRpcError(-32022, "Unsupported protocol version", {
-      supported: supportedVersions, requested: version.slice(0, 128),
+      supported: supportedVersions, requested: sliceUtf16Safe(version, 128),
     });
   }
   const client = meta?.["io.modelcontextprotocol/clientCapabilities"];

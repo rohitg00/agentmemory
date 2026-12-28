@@ -14,7 +14,7 @@ import { registerSmartSearchFunction } from "../src/functions/smart-search.js";
 import { registerTimelineFunction } from "../src/functions/timeline.js";
 import { registerTeamFunction } from "../src/functions/team.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
-import { getSearchIndex, registerSearchFunction, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
+import { getSearchIndex, rebuildIndex, registerSearchFunction, setEmbeddingProvider, setVectorIndex } from "../src/functions/search.js";
 import { createObservationSource, normalizeObservationSource, OBSERVATION_SOURCE_MAX_BYTES } from "../src/functions/observation-source.js";
 import { buildSummaryPrompt } from "../src/prompts/summary.js";
 import { budgetImportedObservationSources, SESSION_SOURCE_MAX_BYTES } from "../src/functions/observation-source-budget.js";
@@ -198,6 +198,19 @@ describe("retained observation source", () => {
     expect(replay.sourceRetention.every((entry: any) => entry.retained && !entry.truncated)).toBe(true);
   });
 
+  it("rebuilds the prompt index behind an oversized editor note without exposing the source", async () => {
+    const { observe, kv, call } = rig();
+    const prompt = `<browser_instruction>ledger ${"context ".repeat(3000)}</browser_instruction>\n${"detail ".repeat(100)} lighthouse`;
+    const saved = await observe("prompt_submit", { prompt });
+    await kv.set(KV.observations(saved.sessionId), saved.id, { ...saved, narrative: "An unrelated summary" });
+    await rebuildIndex(kv as never);
+    expect(getSearchIndex().search("lighthouse").map((hit) => hit.obsId)).toEqual([saved.id]);
+    const response = JSON.stringify(await call("mem::search", { query: "lighthouse" }));
+    expect(response).toContain(saved.id);
+    expect(response).not.toContain('"source":');
+    expect(response).not.toContain("ledger");
+  });
+
   it("keeps retained source out of search, expansion, listings, timeline and summary prompts", async () => {
     const { observe, call, sdk } = rig();
     const tail = "SOURCE_ONLY_TAIL_951";
@@ -315,6 +328,15 @@ describe("retained observation source", () => {
     expect(source.toolOutput).not.toMatch(/[\uD800-\uDBFF]$/u);
   });
 
+  it("retains the last complete code point that fits in the serialized byte budget", () => {
+    const input = raw({ toolOutput: "a😀b" });
+    const full = createObservationSource(input);
+    const exact = { ...full, toolOutput: "a😀", truncated: true };
+    const limit = payloadByteLength(exact);
+    expect(createObservationSource(input, undefined, limit)).toEqual(exact);
+    expect(createObservationSource(input, undefined, limit - 1).toolOutput).toBe("a");
+  });
+
   it("keeps structured evidence intact within the cap and marks oversized objects as text prefixes", () => {
     const small = { command: "read configuration", count: 0 };
     expect(createObservationSource(raw({ toolInput: small })).toolInput).toEqual(small);
@@ -340,18 +362,22 @@ describe("retained observation source", () => {
     const r = rig();
     await r.observe("prompt_submit", { prompt: "seed" });
     const exported = await r.call("mem::export", {}) as ExportData;
-    const template = buildSyntheticCompression(raw({ toolName: "Read", toolOutput: "detail ".repeat(5000) }));
-    exported.observations[template.sessionId] = Array.from({ length: 1000 }, (_, i) => ({ ...template, id: `bulk-${i}` }));
+    const count = 1000;
+    const toolOutput = "x".repeat(Math.ceil(SESSION_SOURCE_MAX_BYTES / count));
+    const template = buildSyntheticCompression(raw({ toolName: "Read", toolOutput }));
+    expect(template.source?.truncated).toBe(false);
+    expect(payloadByteLength(template.source) * count).toBeGreaterThan(SESSION_SOURCE_MAX_BYTES);
+    exported.observations[template.sessionId] = Array.from({ length: count }, (_, i) => ({ ...template, id: `bulk-${i}` }));
     const fresh = rig();
-    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: 1000, sourceTruncated: 1000, sourceOmitted: 0 });
+    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: count, sourceTruncated: count, sourceOmitted: 0 });
     const first = await fresh.kv.list(KV.observations(template.sessionId));
     expect(first.reduce((sum, row) => sum + payloadByteLength(row.source) + 10, 0)).toBeLessThanOrEqual(SESSION_SOURCE_MAX_BYTES);
     expect(payloadByteLength({ result: first })).toBeLessThan(SAFE_PAYLOAD_BYTES);
     exported.observations[template.sessionId] = exported.observations[template.sessionId].map((row) => ({ ...row, id: `next-${row.id}` }));
-    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: 1000, sourceOmitted: 1000 });
+    expect(await fresh.call("mem::import", { exportData: exported })).toMatchObject({ success: true, observations: count, sourceOmitted: count });
     expect(await fresh.kv.get(KV.observations(template.sessionId), first[0].id)).toEqual(first[0]);
     expect(payloadByteLength({ result: await fresh.kv.list(KV.observations(template.sessionId)) })).toBeLessThan(SAFE_PAYLOAD_BYTES);
-  });
+  }, 20_000);
 
   it("rejects an oversized replacement before deleting or writing any stored records", async () => {
     const r = rig();

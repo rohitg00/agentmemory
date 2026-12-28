@@ -136,6 +136,16 @@ const clients: Omit<Agent, "support" | "connect">[] = [
     command: `qoder mcp add agentmemory -- ${run}`, skill: "qoder",
   },
   {
+    name: "Raycast", aliases: ["Raycast AI"], logo: icon("raycast"), href: "https://manual.raycast.com/ai/model-context-protocol",
+    detail: "Run Install MCP Server in Raycast and choose Standard Input/Output. Enter npx as the command, then -y @agentmemory/mcp as the arguments. To import instead, save this JSON to a file and run Import MCP Servers. Then start agentmemory from Manage MCP Servers, because Raycast does not start an imported server.",
+    config: json(),
+  },
+  {
+    name: "Raycast Agents", logo: icon("raycast"), href: "https://manual.raycast.com/agents/connectors",
+    detail: "In Settings, open MCP Connectors and choose Add Custom Connector. Paste this JSON into the form, or enter npx as the command and -y @agentmemory/mcp as the arguments.",
+    config: json(),
+  },
+  {
     name: "Rovo Dev CLI", logo: icon("atlassian"), href: "https://support.atlassian.com/rovo/docs/connect-to-an-mcp-server-in-rovo-dev-cli/",
     detail: "Run acli rovodev mcp to edit ~/.rovodev/mcp.json. Merge this entry into the existing file. Rovo CLI, which replaces Rovo Dev CLI, has its own connector.",
     config: json("mcpServers", { transport: "stdio" }), skill: "rovodev",

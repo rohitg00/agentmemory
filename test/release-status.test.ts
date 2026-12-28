@@ -1,6 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import convex from "../integrations/convex/package.json";
 import { check, imageVersion, pin, pinnedRef, surfaces } from "../scripts/release/status.mjs";
+
+vi.mock("node:fs", { spy: true });
 
 const ours = "d82d75da76a93c84a9be7044c8b8a4b18aa5168a";
 const other = "0da38f1d5067a479a6e5c4653de342ba43ca22b2";
@@ -44,6 +49,21 @@ describe("release status", () => {
     expect(await check({ ...row, retag: undefined, find: async () => undefined }, "1.9.0")).toMatchObject({ found: "missing", fix: "publish" });
   });
 
+  it("isolates a malformed MCP manifest to the registry check", async () => {
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const file = resolve("packages/mcp/package.json");
+    const read = vi.mocked(readFileSync);
+    read.mockImplementation((path, options) => path === file ? "{" : actual.readFileSync(path, options));
+    try {
+      const rows = surfaces("1.2.3", "0.1.0");
+      expect(rows.some((row: { name: string }) => row.name === "@agentmemory/agentmemory")).toBe(true);
+      const registry = rows.find((row: { name: string }) => row.name === "MCP Registry")!;
+      await expect(registry.find()).rejects.toThrow(SyntaxError);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it("requires the active MCP Registry release to install the matching npm package over stdio", async () => {
     const registry = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "MCP Registry")!;
     const pkg = { registryType: "npm", identifier: "@agentmemory/mcp", version: "1.2.3", transport: { type: "stdio" } };
@@ -66,6 +86,23 @@ describe("release status", () => {
     expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind" });
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
     expect(await check(registry, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
+  });
+
+  it("checks Convex against its own manifest without suggesting a server publish or rollback", async () => {
+    const row = surfaces("1.2.3", "9.8.7").find((entry: { name: string }) => entry.name === convex.name)!;
+    const serve = (version?: string) => vi.stubGlobal("fetch", vi.fn(async () =>
+      version ? Response.json({ version }) : new Response(null, { status: 404 })));
+    serve(convex.version);
+    expect(await check(row, "1.2.3")).toEqual({ name: convex.name, state: "ok", found: convex.version, fix: "" });
+    expect(fetch).toHaveBeenCalledWith(`https://registry.npmjs.org/${convex.name}/latest`, expect.anything());
+    for (const version of ["0.0.0", "999.0.0", undefined]) {
+      serve(version);
+      const result = await check(row, "1.2.3");
+      expect(result).toMatchObject({ state: "behind", found: version ?? "missing" });
+      expect(result.fix).toContain(`${convex.name}@${convex.version}`);
+      expect(result.fix).not.toMatch(/npm publish|npm dist-tag|git checkout/);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    }
   });
 
   it("checks the latest Orca plugin version independently of the repository tag", async () => {
@@ -116,6 +153,17 @@ describe("release status", () => {
     expect(pinnedRef(catalog)).toBe(ours);
     expect(pinnedRef(`repo: https://github.com/rohitg00/agentmemory\nsha: ${ours}\n`)).toBe(ours);
     expect(pinnedRef(`https://github.com/rohitg00/agentmemory/tree/${ours}/plugin/skills`)).toBe(ours);
+  });
+
+  it("checks and publishes the same owner-qualified ClawHub package", async () => {
+    const surface = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "ClawHub plugin")!;
+    const request = vi.fn(async () => Response.json({ package: { latestVersion: "1.2.3" } }));
+    vi.stubGlobal("fetch", request);
+    expect(await surface.find()).toBe("1.2.3");
+    expect(request).toHaveBeenCalledWith(
+      "https://clawhub.ai/api/v1/packages/%40agentmemory%2Fagentmemory", expect.anything(),
+    );
+    expect(surface.fix).toContain("--owner agentmemory ");
   });
 
   it("reads the ClawHub source commit, which comes before the repository", () => {

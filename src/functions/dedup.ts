@@ -40,7 +40,7 @@ export class DedupMap {
     toolName: string,
     toolInput: unknown,
     toolOutput?: unknown,
-    executionIdentity?: { agentId?: string; agentType?: string },
+    executionIdentity?: { cwd?: string; actorId?: string; agentId?: string; agentType?: string },
   ): string {
     const input =
       typeof toolInput === "string"
@@ -49,10 +49,13 @@ export class DedupMap {
     const output = outputDigest(toolOutput);
     const raw = output ? `${sessionId}:${toolName}:${input}:${output}` : `${sessionId}:${toolName}:${input}`;
     const hash = createHash("sha256").update(raw);
+    if (executionIdentity?.cwd) hash.update("\0cwd:").update(JSON.stringify(executionIdentity.cwd));
     if (executionIdentity?.agentId || executionIdentity?.agentType) {
       // Identity must not share the tool input's 500-character prefix limit.
       hash.update("\0execution-agent:").update(JSON.stringify([executionIdentity.agentId, executionIdentity.agentType]));
     }
+    // The agent that sent the event, which can differ within one session.
+    if (executionIdentity?.actorId) hash.update("\0actor:").update(executionIdentity.actorId);
     return hash.digest("hex");
   }
 

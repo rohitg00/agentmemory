@@ -3,8 +3,11 @@ import type {
   CompressedObservation,
   ObservationType,
 } from "../types.js";
+import { ownWordsFirst } from "../capture/editor-notes.js";
 import { stableStringify } from "../capture/event-id.js";
-import { createObservationSource } from "./observation-source.js";
+import { createObservationSource, normalizeFileCwd } from "./observation-source.js";
+import { stripPrivateData } from "./privacy.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 function inferType(
   toolName: string | undefined,
@@ -39,10 +42,49 @@ function inferType(
 }
 
 const SEARCH_TOOL_PATTERN = /grep|glob|search|find|^ls$|list/i;
+const PATCH_TOOL_PATTERN = /(?<!dis)patch$/i;
+// A patch can be cut inside a header, so a header only counts with its line end. The truncation
+// marker brings a line end of its own.
+const PATCH_FILE_HEADER =
+  /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)\r?\n(?!\[\.\.\.truncated\]$)/gm;
+// The string part only matches what JSON allows, so JSON.parse takes it once its quote is closed.
+const LEADING_FIELD =
+  /\s*[{,]\s*"([^"\\]*)"\s*:\s*(?:("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*)("?)|[^\s"{[,}][^"{[,}]*)/gy;
+// Oh My Pi puts more than file names into its path fields: lines ("src/auth.ts:50-200"), web pages,
+// MCP tools ("xd://mcp__linear_create_issue") and globs.
+const LINE_SELECTOR = /(?::(?:raw|conflicts|img|[-L]?\d[\dL.,+-]*))+$/i;
+const URI_OR_GLOB = /^(?!file:)[a-z][\w+.-]+:\/\/|\*/i;
+
+function inputFields(input: unknown): Record<string, unknown> {
+  if (typeof input !== "string") {
+    return input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  }
+  if (!/^\s*\{/.test(input)) return { input };
+  let fields: Record<string, unknown> = {};
+  try {
+    fields = JSON.parse(input) as Record<string, unknown>;
+  } catch {
+    // OpenCode, Pi and the failure hook cut the JSON text at a length limit. Read the fields up
+    // to the cut or the first nested value. The value at the cut keeps only its complete lines,
+    // so half a path is dropped and a patch still names its first files. The slice keeps a huge
+    // value from overflowing the regex stack.
+    for (const [, key, text, closed] of input.slice(0, 100_000).matchAll(LEADING_FIELD)) {
+      if (text === undefined) continue;
+      const value = JSON.parse(`${text}"`) as string;
+      fields[key] = closed ? value : value.slice(0, value.lastIndexOf("\n") + 1);
+    }
+  }
+  // The text was scrubbed as it came, and an escape like \u003cprivate\u003e hides a tag there.
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === "string") fields[key] = stripPrivateData(value);
+  }
+  return fields;
+}
 
 function extractFiles(toolName: string | undefined, input: unknown): string[] {
-  if (!input || typeof input !== "object") return [];
-  const o = input as Record<string, unknown>;
+  // Hermes, OpenClaw, Pi and Oh My Pi send a finished turn as this tool, with the prompt as input.
+  if (toolName === "conversation") return [];
+  const o = inputFields(input);
   const isSearch =
     (toolName !== undefined && SEARCH_TOOL_PATTERN.test(toolName)) ||
     typeof o["pattern"] === "string" ||
@@ -50,16 +92,30 @@ function extractFiles(toolName: string | undefined, input: unknown): string[] {
   const keys = isSearch
     ? ["file_path", "filepath", "filePath", "notebook_path"]
     : ["file_path", "filepath", "path", "filePath", "file", "notebook_path"];
+  // Oh My Pi's extension sends JSON text, and only its read tool selects lines. Its write tool
+  // creates a file that is named "release:12".
+  const selectsLines = toolName === "read" && typeof input === "string";
   const out = new Set<string>();
   for (const key of keys) {
     const v = o[key];
-    if (typeof v === "string" && v.length > 0 && v.length < 512) out.add(v);
+    if (typeof v !== "string" || v.length >= 512 || v.includes("\n") || URI_OR_GLOB.test(v)) continue;
+    const file = selectsLines && key === "path" ? v.replace(LINE_SELECTOR, "") : v;
+    if (file) out.add(file);
+  }
+  if (toolName !== undefined && PATCH_TOOL_PATTERN.test(toolName)) {
+    for (const v of Object.values(o)) {
+      if (typeof v !== "string") continue;
+      for (const match of v.matchAll(PATCH_FILE_HEADER)) {
+        const file = match[1].trim();
+        if (file.length > 0 && file.length < 512) out.add(file);
+      }
+    }
   }
   // Tools that read several files at once, such as Rovo's open_files.
   const many = o["file_paths"];
   if (Array.isArray(many)) {
     for (const v of many) {
-      if (typeof v === "string" && v.length > 0 && v.length < 512) out.add(v);
+      if (typeof v === "string" && v && v.length < 512 && !v.includes("\n") && !URI_OR_GLOB.test(v)) out.add(v);
     }
   }
   return [...out];
@@ -78,8 +134,12 @@ function stringifyForNarrative(v: unknown): string {
 
 function truncate(s: string, n: number): string {
   if (s.length <= n) return s;
-  const end = /[\uD800-\uDBFF]/.test(s[n - 2]) ? n - 2 : n - 1;
-  return s.slice(0, end) + "\u2026";
+  if (n <= 1) return sliceUtf16Safe(s, n);
+  return sliceUtf16Safe(s, n - 1) + "\u2026";
+}
+
+export function syntheticNarrative(text: string): string {
+  return truncate(text, 400);
 }
 
 function keepEnds(s: string, n: number): string {
@@ -93,12 +153,14 @@ function keepEnds(s: string, n: number): string {
 
 export function buildSyntheticCompression(
   raw: RawObservation,
+  cwd = raw.fileCwd,
 ): CompressedObservation {
   const toolName = raw.toolName ?? raw.hookType;
   const inputStr = stringifyForNarrative(raw.toolInput);
   const outputStr = stringifyForNarrative(raw.toolOutput);
-  const promptStr = raw.userPrompt ?? "";
+  const promptStr = ownWordsFirst(raw.userPrompt ?? "");
   const responseStr = keepEnds(raw.assistantResponse ?? "", 400);
+  const files = extractFiles(raw.toolName, raw.toolInput);
   const source = createObservationSource(raw);
 
   const narrativeParts = [promptStr, inputStr, outputStr, responseStr].filter(
@@ -119,13 +181,15 @@ export function buildSyntheticCompression(
     title: truncate(toolName || "observation", 80),
     subtitle: inputStr ? truncate(inputStr, 120) : undefined,
     facts: [],
-    narrative: truncate(narrativeParts.join(" | "), 400),
+    narrative: syntheticNarrative(narrativeParts.join(" | ")),
     concepts: [],
-    files: extractFiles(raw.toolName, raw.toolInput),
+    files,
     importance: 5,
     confidence: 0.3,
     source,
   };
+  // Model compression may discover files later, even for shell commands.
+  if (cwd !== undefined) result.fileCwd = normalizeFileCwd(cwd);
   if (raw.modality) result.modality = raw.modality;
   if (raw.imageData) result.imageData = raw.imageData;
   if (raw.agentId) result.agentId = raw.agentId;

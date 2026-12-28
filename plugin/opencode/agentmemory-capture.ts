@@ -167,7 +167,7 @@ async function post(
   }
 }
 
-type DaemonContext = { url: string; context: string };
+ type DaemonContext = { url: string; context: string; complete?: boolean };
 
 async function postJson(path: string, body: Record<string, unknown> & { sessionId: string }): Promise<DaemonContext | null> {
   const registering = path === "/session/start";
@@ -176,11 +176,15 @@ async function postJson(path: string, body: Record<string, unknown> & { sessionI
   try {
     const res = await post(path, body, target);
     if (!res?.ok) return null;
-    const data = await res.json() as { context?: unknown } | null;
+    const data = await res.json() as { context?: unknown; complete?: unknown } | null;
     if (!data) return null;
     // A successful registration still owns its first event even if its context is stale.
     if (target.url !== endpoint()?.url) return registering ? { url: target.url, context: "" } : null;
-    return { url: target.url, context: typeof data.context === "string" ? data.context : "" };
+    return {
+      url: target.url,
+      context: typeof data.context === "string" ? data.context : "",
+      ...(typeof data.complete === "boolean" && { complete: data.complete }),
+    };
   } catch (e) {
     if (DEBUG) console.error(`[agentmemory] POST ${path} failed:`, (e as Error).message);
     return null;
@@ -898,7 +902,7 @@ const v1Hooks: Plugin = async (ctx) => {
         if (Array.isArray(output.system)) {
           output.system.push(enrichCtx);
         }
-        for (const f of files) stash.delete(f);
+        if (enrichResult?.complete !== false) for (const f of files) stash.delete(f);
       }
     },
 
@@ -952,6 +956,53 @@ function canonicalJson(value: unknown): string {
   const record = value as Record<string, unknown>;
   return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort()
     .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+}
+
+// OpenCode's compaction path lowers system/message entries through
+// `entry.content.map(...)` (#1927), so an entry whose content is a string,
+// missing, or otherwise not an array crashes compaction for the whole
+// session. Normalize defensively in place: every object entry leaves these
+// hooks with a content array, and injected system text carries both the
+// documented SystemPart shape ({ type, text }) and a content array.
+// Entries that cannot be mutated (frozen host objects) are left untouched;
+// a hook must never be the thing that breaks the request.
+function normalizeContentParts(parts: unknown): void {
+  if (!Array.isArray(parts)) return;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    try {
+      if (typeof part === "string") {
+        parts[i] = { type: "text", text: part, content: [{ type: "text", text: part }] };
+        continue;
+      }
+      if (!part || typeof part !== "object") continue;
+      const entry = part as Record<string, unknown>;
+      if (Array.isArray(entry.content)) {
+        entry.content = entry.content.map((item: unknown) =>
+          typeof item === "string" ? { type: "text", text: item } : item,
+        );
+      } else if (typeof entry.content === "string") {
+        entry.content = [{ type: "text", text: entry.content }];
+      } else if (typeof entry.text === "string") {
+        entry.content = [{ type: "text", text: entry.text }];
+      } else {
+        entry.content = [];
+      }
+    } catch {
+      // Frozen or otherwise immutable entry: leave it as the host made it.
+    }
+  }
+}
+
+function pushSystemText(system: unknown, text: string): boolean {
+  if (!Array.isArray(system) || !text) return false;
+  normalizeContentParts(system);
+  try {
+    system.push({ type: "text", text, content: [{ type: "text", text }] });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function v2Setup(ctx: any) {
@@ -1119,17 +1170,23 @@ async function v2Setup(ctx: any) {
   await ctx.session.hook("context", async (event: any) => {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
+    // Guard before anything else: a malformed entry must not reach the
+    // model-request lowering that maps over entry.content (#1927), even
+    // when this hook ends up injecting nothing.
+    normalizeContentParts(event?.system);
+    normalizeContentParts(event?.messages);
     if (!Array.isArray(event.system)) return;
 
     if (!contextInjectedSessions.has(sid)) {
-      event.system.push({ type: "text", text: AGENTMEMORY_INSTRUCTIONS });
-      contextInjectedSessions.add(sid);
+      if (pushSystemText(event.system, AGENTMEMORY_INSTRUCTIONS)) {
+        contextInjectedSessions.add(sid);
+      }
     }
 
     const cached = startContextCache.get(sid);
     startContextCache.delete(sid);
     const ctxText = currentContext(await turnContext(sid, cached));
-    if (ctxText) event.system.push({ type: "text", text: ctxText });
+    if (ctxText) pushSystemText(event.system, ctxText);
 
     const stash = stashFor(sid);
     if (stash.size === 0) return;
@@ -1137,17 +1194,20 @@ async function v2Setup(ctx: any) {
     const enrichResult = await fileContext(sid, files);
     const enrichCtx = currentContext(enrichResult);
     if (typeof enrichCtx === "string" && enrichCtx.length > 0) {
-      event.system.push({ type: "text", text: enrichCtx });
-      for (const f of files) stash.delete(f);
+      if (pushSystemText(event.system, enrichCtx) && enrichResult?.complete !== false) {
+        for (const f of files) stash.delete(f);
+      }
     }
   });
 
   await ctx.session.hook("compaction", async (event: any) => {
     const sid = event?.sessionID || activeSessionId;
     if (!sid) return;
+    normalizeContentParts(event?.system);
+    normalizeContentParts(event?.messages);
     if (!Array.isArray(event?.system)) return;
     const ctxText = currentContext(await turnContext(sid));
-    if (ctxText) event.system.push({ type: "text", text: ctxText });
+    if (ctxText) pushSystemText(event.system, ctxText);
   });
 
   const controller = new AbortController();

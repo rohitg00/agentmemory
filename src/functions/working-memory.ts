@@ -7,8 +7,7 @@ import { indexMemory } from "./search.js";
 import { memoryTitleFromContent } from "./remember.js";
 import { recordAccessBatch } from "./access-tracker.js";
 import { logger } from "../logger.js";
-
-const CORE_SCOPE = "mem:core-memory";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 interface CoreMemoryEntry {
   id: string;
@@ -57,11 +56,11 @@ export function registerWorkingMemoryFunctions(
         lastAccessedAt: now,
         createdAt: now,
       };
-      await kv.set(CORE_SCOPE, entry.id, entry);
+      await kv.set(KV.coreMemory, entry.id, entry);
 
       try {
         await recordAudit(kv, "core_add", "mem::core-add", [entry.id], {
-          content: entry.content.slice(0, 100),
+          content: sliceUtf16Safe(entry.content, 100),
           importance: entry.importance,
           pinned: entry.pinned,
         });
@@ -74,7 +73,7 @@ export function registerWorkingMemoryFunctions(
   sdk.registerFunction("mem::core-remove", 
     async (data: { id: string }) => {
       if (!data?.id) return { success: false, error: "id is required" };
-      await kv.delete(CORE_SCOPE, data.id);
+      await kv.delete(KV.coreMemory, data.id);
 
       try {
         await recordAudit(kv, "core_remove", "mem::core-remove", [data.id], {});
@@ -86,7 +85,7 @@ export function registerWorkingMemoryFunctions(
 
   sdk.registerFunction("mem::core-list", 
     async () => {
-      const entries = await kv.list<CoreMemoryEntry>(CORE_SCOPE);
+      const entries = await kv.list<CoreMemoryEntry>(KV.coreMemory);
       entries.sort((a, b) => b.importance - a.importance);
       return {
         success: true,
@@ -105,7 +104,7 @@ export function registerWorkingMemoryFunctions(
       const now = Date.now();
       let usedTokens = 0;
 
-      const coreEntries = await kv.list<CoreMemoryEntry>(CORE_SCOPE);
+      const coreEntries = await kv.list<CoreMemoryEntry>(KV.coreMemory);
 
       const pinned = coreEntries.filter((e) => e.pinned);
       const unpinned = coreEntries
@@ -129,7 +128,7 @@ export function registerWorkingMemoryFunctions(
       }
 
       Promise.allSettled(
-        accessUpdates.map(({ id, entry }) => kv.set(CORE_SCOPE, id, entry)),
+        accessUpdates.map(({ id, entry }) => kv.set(KV.coreMemory, id, entry)),
       ).catch(() => {});
 
       const archivalLines: string[] = [];
@@ -198,7 +197,7 @@ export function registerWorkingMemoryFunctions(
       const budget = data?.budget || tokenBudget;
       const coreBudget = Math.floor(budget * 0.3);
 
-      const entries = await kv.list<CoreMemoryEntry>(CORE_SCOPE);
+      const entries = await kv.list<CoreMemoryEntry>(KV.coreMemory);
       let totalTokens = entries.reduce(
         (sum, e) => sum + estimateTokens(e.content),
         0,
@@ -235,7 +234,7 @@ export function registerWorkingMemoryFunctions(
           isLatest: true,
         };
         await kv.set(KV.memories, archivalMemory.id, archivalMemory);
-        await kv.delete(CORE_SCOPE, entry.id);
+        await kv.delete(KV.coreMemory, entry.id);
         archived.push(archivalMemory);
 
         totalTokens -= tokens;

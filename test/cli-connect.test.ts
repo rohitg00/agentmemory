@@ -59,6 +59,8 @@ describe("agentmemory connect — dispatcher", () => {
         "gemini-cli",
         "hermes",
         "kiro",
+        "lumo",
+        "muse-code",
         "opencode",
         "openclaw",
         "openhuman",
@@ -72,7 +74,7 @@ describe("agentmemory connect — dispatcher", () => {
         "zed",
       ].sort(),
     );
-    expect(ADAPTERS.length).toBe(25);
+    expect(ADAPTERS.length).toBe(27);
   });
 
   it("every adapter exposes detect() and install()", () => {

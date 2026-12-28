@@ -419,6 +419,41 @@ describe("Reflect", () => {
       expect(reflectAudit?.details.clusterStrategy).toBe(result.clusterStrategy);
     });
 
+    it("skips stored crystal lessons that are not strings", async () => {
+      await kv.set("mem:graph:nodes", "node_security", makeConceptNode("security"));
+      await kv.set("mem:graph:nodes", "node_validation", makeConceptNode("validation"));
+      await kv.set("mem:graph:edges", "edge_1", makeEdge("security", "validation"));
+      await kv.set("mem:semantic", "sem_1", makeSemantic("Always validate security inputs", "sem_1"));
+      await kv.set("mem:semantic", "sem_2", makeSemantic("Validation prevents injection attacks", "sem_2"));
+      await kv.set("mem:semantic", "sem_3", makeSemantic("Security reviews check validation", "sem_3"));
+      const objectLessons = {
+        ...makeCrystal("upgrade security review", []),
+        lessons: [{ pattern: "Back up first", note: "security" }],
+      } as unknown as Crystal;
+      const stringLessons = makeCrystal("api validation pass", ["validation runs first"]);
+      const notAList = {
+        ...makeCrystal("stored security note", []),
+        lessons: "security",
+      } as unknown as Crystal;
+      for (const crystal of [objectLessons, stringLessons, notAList]) {
+        await kv.set("mem:crystals", crystal.id, crystal);
+      }
+
+      const result = (await sdk.trigger("mem::reflect", {})) as {
+        success: boolean;
+        newInsights: number;
+        failedClusters: number;
+      };
+
+      expect(result.success).toBe(true);
+      expect(result.failedClusters).toBe(0);
+      expect(result.newInsights).toBe(2);
+      const prompt = provider.summarize.mock.calls[0][1] as string;
+      expect(prompt).toContain("api validation pass");
+      expect(prompt).not.toContain("upgrade security review");
+      expect(prompt).not.toContain("stored security note");
+    });
+
     it("skips clusters with fewer than 3 supporting items", async () => {
       await kv.set("mem:graph:nodes", "node_sparse", makeConceptNode("sparse"));
       await kv.set("mem:graph:nodes", "node_topic", makeConceptNode("topic"));

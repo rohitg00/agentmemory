@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import type { ConnectAdapter, ConnectOptions, ConnectResult } from "./types.js";
@@ -10,8 +10,9 @@ import {
   logAlreadyWired,
   logBackup,
   logInstalled,
-  readJsonForUpdate,
+  parseJsonForUpdate,
   readJsonSafe,
+  readText,
   resolveT3Home,
   writeJsonAtomic,
 } from "./util.js";
@@ -117,10 +118,6 @@ function readObject(value: unknown, missing: boolean, what: string, path: string
   throw new Error(`${what} in ${path} is not an object, so the file was left unchanged. Fix the file, then run the command again.`);
 }
 
-function readText(path: string): string | null {
-  return existsSync(path) ? readFileSync(path, "utf-8") : null;
-}
-
 export const adapter: ConnectAdapter = {
   name: "t3code",
   displayName: "T3 Code",
@@ -137,7 +134,7 @@ export const adapter: ConnectAdapter = {
   async install(opts: ConnectOptions): Promise<ConnectResult> {
     const path = settingsPath();
     const snapshot = readText(path);
-    const next = readObject(readJsonForUpdate<unknown>(path), !snapshot?.trim(), "The settings", path);
+    const next = readObject(parseJsonForUpdate<unknown>(path, snapshot), !snapshot?.trim(), "The settings", path);
     const servers = readObject(next["mcpServers"], !("mcpServers" in next), "mcpServers", path);
     const entry = servers["agentmemory"];
     const ours = isWired(entry) || isOutdated(entry);
