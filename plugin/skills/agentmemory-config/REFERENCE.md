@@ -232,7 +232,9 @@ Commands:
   import <source>    Import project memories from notes, exports or user messages.
                      Use import --help for formats and --dry-run for a private preview.
   import entire      Import Entire checkpoints from the current repository.
-  import-jsonl [p]   Import Claude Code JSONL transcripts from the given path.
+  import-jsonl [p]   Import Claude Code JSONL transcripts. The daemon reads the files.
+                     If given a path, the CLI sends its absolute path and no file contents.
+                     For a container, pass the path inside the container.
                      Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
                      otherwise use the daemon's Claude Code projects directory.
                      --rebind-profile moves one named .jsonl transcript between

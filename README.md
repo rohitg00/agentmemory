@@ -597,7 +597,9 @@ Open **Memories** and filter by project to confirm storage. Check search separat
 
 Open **Replay** in the viewer and select a recorded session. The timeline shows the prompts, tool calls, results and responses retained by your integration. Press space to play or pause, use the arrows to step through events, or adjust playback speed from 0.5x to 4x.
 
-To bring in older Claude Code JSONL transcripts:
+To bring in older Claude Code transcripts, run `import-jsonl` against a running daemon. The CLI expands `~` and resolves relative paths on the machine where you run it. It sends the absolute path to the daemon on localhost. The daemon opens the file or scans the directory on its own filesystem. The CLI never uploads the transcript.
+
+**Local daemon** — When the CLI and daemon share a filesystem, use the transcript's normal path.
 
 ```bash
 # Scan ~/.claude/projects, or $CLAUDE_CONFIG_DIR/projects when that variable is set
@@ -607,7 +609,15 @@ npx -y @agentmemory/agentmemory@latest import-jsonl
 npx -y @agentmemory/agentmemory@latest import-jsonl ~/.claude/projects/-my-project/abc123.jsonl
 ```
 
-The daemon must be running. With a custom `CLAUDE_CONFIG_DIR`, set the same absolute path in the environment that starts the daemon, or in `~/.agentmemory/.env`. Directory scans default to 200 files; use `--max-files <N>` (up to 1,000) or import one subdirectory at a time. Imported sessions appear alongside native sessions in Replay. Transcripts are indexed for search and marked with origin channel `import`; session processing can also produce crystals and lessons.
+Without an argument, the CLI uses `$CLAUDE_CONFIG_DIR/projects` if configured. Set the same absolute path in the environment that starts the daemon or in `~/.agentmemory/.env`. Otherwise the daemon selects its own Claude Code projects directory.
+
+**Hosted or containerized daemon** — Copy the transcript to the server or mount its directory read-only in the container. For example, if the daemon sees the directory as `/srv/transcripts`, include that directory in the daemon's `AGENTMEMORY_IMPORT_ROOT` and restart it. Run the CLI on the server or inside the container with the path the daemon can read.
+
+```bash
+npx -y @agentmemory/agentmemory@latest import-jsonl /srv/transcripts/abc123.jsonl
+```
+
+Directory scans default to 200 files. Use `--max-files <N>` (up to 1,000) or import one subdirectory at a time. Imported sessions appear alongside native sessions in Replay. Transcripts are indexed for search and marked with origin channel `import`. Session processing can also produce crystals and lessons.
 
 > **Heads-up if you rely on `import-jsonl` as your primary capture path:** Claude Code's `cleanupPeriodDays` (in `~/.claude/settings.json`, default **30**) auto-deletes JSONL transcripts older than that window from `~/.claude/projects/`. If you install agentmemory fresh on a months-old Claude Code history, anything older than 30 days is already gone before the first import. Either run `import-jsonl` on a cron, raise `cleanupPeriodDays` to something higher, or wire the auto-capture hooks (the default plugin install path) so each turn lands in agentmemory while the session is live and the JSONL cleanup stops mattering.
 
