@@ -1,15 +1,19 @@
 import type { CompressedObservation } from "../types.js";
 import { checkPayloadFrameSize, payloadByteLength, SAFE_PAYLOAD_BYTES, type OversizedPayload } from "../state/frame-guard.js";
-import { normalizeObservationSource, OBSERVATION_SOURCE_MAX_BYTES, withoutObservationSource } from "./observation-source.js";
+import { normalizeFileCwd, normalizeObservationSource, OBSERVATION_SOURCE_MAX_BYTES } from "./observation-source.js";
 
 export const SESSION_SOURCE_MAX_BYTES = 8 * 1024 * 1024;
+
+function withoutToolText({ source: _source, ...row }: CompressedObservation): CompressedObservation {
+  return row;
+}
 
 export function budgetLiveObservationSource(
   observation: CompressedObservation,
   existing: CompressedObservation[],
 ): CompressedObservation {
   const planned = budgetImportedObservationSources([observation], existing);
-  return planned.success ? planned.observations[0]! : withoutObservationSource(observation);
+  return planned.success ? planned.observations[0]! : withoutToolText(observation);
 }
 
 export function budgetImportedObservationSources(
@@ -18,11 +22,15 @@ export function budgetImportedObservationSources(
   strategy: "merge" | "replace" | "skip" = "merge",
 ): { success: true; observations: CompressedObservation[]; sourceTruncated: number; sourceOmitted: number } | OversizedPayload {
   const existingById = new Map(existing.map((row) => [row.id, row]));
-  const rows = incoming.map((row) => ({ ...row, source: normalizeObservationSource(row.source) }));
+  const rows = incoming.map(({ source, fileCwd = source?.fileCwd, ...row }): CompressedObservation => ({
+    ...row,
+    ...(fileCwd === undefined ? {} : { fileCwd: normalizeFileCwd(fileCwd) }),
+    source: normalizeObservationSource(source),
+  }));
   const written = rows.filter((row) => strategy !== "skip" || !existingById.has(row.id));
   const replacedIds = new Set(written.map((row) => row.id));
   const kept = strategy === "replace" ? [] : existing.filter((row) => !replacedIds.has(row.id));
-  const base = [...kept, ...written.map(withoutObservationSource)];
+  const base = [...kept, ...written.map(withoutToolText)];
   const envelope = { message_type: "invocation_result", invocation_id: "00000000-0000-0000-0000-000000000000", result: base };
   const oversized = checkPayloadFrameSize(envelope, "observation summaries already exceed one session response; split the import into smaller sessions");
   if (oversized) return oversized;

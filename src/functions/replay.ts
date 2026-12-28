@@ -323,7 +323,7 @@ async function coversHistory(
   if (basename(sessionDir) !== sessionId) return false;
   if (child) {
     const parent = await readParent();
-    if (!parent || !matches(parent.observations.map(buildSyntheticCompression), parent.generatedTimeCount)) return false;
+    if (!parent || !matches(parent.observations.map((obs) => buildSyntheticCompression(obs)), parent.generatedTimeCount)) return false;
     if (!remaining.size) return true;
   }
   const children = join(sessionDir, "subagents");
@@ -335,7 +335,7 @@ async function coversHistory(
       if (!name.endsWith(".jsonl") || join(children, name) === file) continue;
       const sibling = await relatedTranscript(join(children, name), sessionId, profileId, roots);
       if (!sibling) continue;
-      if (!matches(sibling.observations.map(buildSyntheticCompression), sibling.generatedTimeCount)) return false;
+      if (!matches(sibling.observations.map((obs) => buildSyntheticCompression(obs)), sibling.generatedTimeCount)) return false;
       if (!remaining.size) return true;
     }
   } catch {
