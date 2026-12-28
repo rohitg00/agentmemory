@@ -5,6 +5,7 @@ import type { StateKV } from "../state/kv.js";
 import { lookupObservationSession } from "../state/obs-index.js";
 import { memoryToObservation } from "../state/memory-utils.js";
 import { createGraphIndexReader, getGraphIndexStatus, normalizeGraphIndexText, type GraphIndexReader } from "../state/graph-retrieval-index.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 export interface GraphRetrievalResult {
   obsId: string;
@@ -112,7 +113,7 @@ export class GraphQuery {
       if (!record || record.id !== result.obsId || ("isLatest" in record && record.isLatest === false)) continue;
       if ("sessionId" in record && record.sessionId !== result.sessionId) continue;
       if (this.authorize && !await this.authorize(record, result.sessionId, read)) continue;
-      current.push({ ...result, graphContext: `[graph evidence] ${record.title.slice(0, 512)}` });
+      current.push({ ...result, graphContext: `[graph evidence] ${sliceUtf16Safe(record.title, 512)}` });
     }
     if (reader.exhausted || results.length > MAX_RESULTS) this.truncated();
     if (!await reader.finish()) {
@@ -173,7 +174,7 @@ export class GraphQuery {
       if (!evidence || !matchesSearchLayer(id, evidence.observation.sessionId, layer, evidence.layer)) continue;
       results.delete(id);
       results.set(id, { obsId: id, sessionId: evidence.observation.sessionId, score, pathLength,
-        graphContext: `[graph evidence] ${evidence.observation.title.slice(0, 512)}` });
+        graphContext: `[graph evidence] ${sliceUtf16Safe(evidence.observation.title, 512)}` });
     }
   }
 
@@ -192,7 +193,7 @@ export class GraphQuery {
 
   async searchByEntities(entityNames: string[], maxDepth = 2, maxResults = 20, targetLayer: SearchLayer = "all"): Promise<GraphRetrievalResult[]> {
     if (entityNames.length > MAX_START_NODES || entityNames.some((name) => name.length > 512)) this.truncated();
-    const names = [...new Set(entityNames.slice(0, MAX_START_NODES).map((name) => normalizeGraphIndexText(name.slice(0, 512).trim())).filter(Boolean))];
+    const names = [...new Set(entityNames.slice(0, MAX_START_NODES).map((name) => normalizeGraphIndexText(sliceUtf16Safe(name, 512).trim())).filter(Boolean))];
     if (!names.length || maxResults <= 0) return [];
     return this.run(JSON.stringify(["entities", names, maxDepth, maxResults, targetLayer]), async () => {
       const reader = await this.load();

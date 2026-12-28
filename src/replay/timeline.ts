@@ -1,5 +1,6 @@
 import { ownWordsFirst } from "../capture/editor-notes.js";
 import type { RawObservation } from "../types.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 export type TimelineEventKind =
   | "prompt"
@@ -86,7 +87,8 @@ function labelFor(obs: ReplayObservation, kind: TimelineEventKind): string {
 
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  return text.slice(0, max - 1) + "…";
+  if (max <= 1) return sliceUtf16Safe(text, max);
+  return sliceUtf16Safe(text, max - 1) + "…";
 }
 
 function bodyFor(obs: RawObservation, kind: TimelineEventKind): string | undefined {
