@@ -467,7 +467,7 @@ function editedFiles(observations: StoredObservation[]): string | undefined {
 function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary }: Session, observations: StoredObservation[]): Titled {
   const renamed = observations.filter(agentTitle).at(-1);
   if (renamed) return { title: agentTitle(renamed), agentTitleAt: renamed.timestamp };
-  // The title that the agent sent at the start of the session is kept as its summary.
+  // Older sessions kept the title sent at session start in the summary.
   const given = givenTitle(summary);
   if (given) return { title: given };
   // A full session drops its oldest observations, so its first prompt can be gone. It still names the session.
@@ -514,8 +514,9 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   const canPrompt = !hookType || hookType === "prompt_submit";
   const canRename = !hookType || hookType === "session_updated";
   const { timestamp } = forgotten;
-  // Session start can seed all three fields. Only a literal duplicate implicates that label.
-  const duplicate = Boolean(summary && summary === storedPrompt(forgotten));
+  // Older sessions could seed all three fields with one label. Only a literal duplicate implicates it.
+  const prompt = storedPrompt(forgotten);
+  const duplicate = Boolean(summary && summary === prompt);
   let gaveFirstPrompt = false;
   if (firstPrompt && canPrompt) {
     if (firstPromptAt) gaveFirstPrompt = timestamp === firstPromptAt;
@@ -528,6 +529,7 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   if (titleAt) gaveTitle = canPrompt && (timestamp === titleAt || fromFirst);
   else if (agentTitleAt) gaveTitle = canRename && timestamp === agentTitleAt;
   else if (title === summary) gaveTitle = duplicate;
+  else if (title === prompt) gaveTitle = true;
   else gaveTitle = canRename && (Boolean(truncated) || title === agentTitle(forgotten));
   return {
     title: Boolean(title && gaveTitle),

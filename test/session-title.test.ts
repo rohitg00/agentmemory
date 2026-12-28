@@ -1640,8 +1640,11 @@ describe("a session after one of its observations is forgotten", () => {
     }
   });
 
-  it("keeps the title that the agent sent at the start, unless the forgotten prompt says the same", async () => {
-    const start = { title: "call Ada about her salary", summary: "call Ada about her salary", firstPrompt: "call Ada about her salary" };
+  it.each([
+    { title: "call Ada about her salary", summary: "call Ada about her salary", firstPrompt: "call Ada about her salary" },
+    { title: "call Ada about her salary", firstPrompt: "call Ada about her salary", firstPromptAt: at(2) },
+    { title: "call Ada about her salary", summary: "Planned the next meeting." },
+  ])("keeps a start title unless the forgotten prompt says the same (summary: $summary)", async (start) => {
     const kv = await store({ s1: [cut("<pasted_content>one more line"), prompt("pull the latest main", at(1)), prompt("call Ada about her salary", at(2))] }, start);
     await forget(kv, at(0));
     expect(await read(kv)).toMatchObject(start);

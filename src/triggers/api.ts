@@ -1356,7 +1356,6 @@ export function registerApiTriggers(
         startedAt: new Date().toISOString(),
         status: "active",
         observationCount: 0,
-        ...(title ? { title, summary: title, firstPrompt: title } : {}),
         ...(agentId ? { agentId } : {}),
       };
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
@@ -1378,10 +1377,10 @@ export function registerApiTriggers(
           titleAt: title ? undefined : existing?.titleAt,
           agentTitleAt: title ? undefined : existing?.agentTitleAt,
           fallbackTitle: existing?.fallbackTitle,
-          firstPrompt: freshSession.firstPrompt ?? existing?.firstPrompt,
-          firstPromptAt: title ? undefined : existing?.firstPromptAt,
+          firstPrompt: existing?.firstPrompt,
+          firstPromptAt: existing?.firstPromptAt,
           forgottenAt: existing?.forgottenAt,
-          summary: freshSession.summary ?? existing?.summary,
+          summary: existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
         };
         await kv.set(KV.sessions, sessionId, merged);
