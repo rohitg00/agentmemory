@@ -66,7 +66,9 @@ describe("Routines Functions", () => {
       method: "POST", headers: { "content-type": "application/json" }, body,
     });
 
-    it.each([{ tags: 5 }, { tags: ["ci", 5] }])("rejects invalid template tags %j at creation", async ({ tags }) => {
+    it.each([
+      { tags: 5 }, { tags: ["ci", 5] }, { tags: "" },
+    ])("rejects invalid template tags %j at creation", async ({ tags }) => {
       const result = await create({
         name: "Build",
         steps: [{ title: "Compile" }, { title: "Test", actionTemplate: { tags } }],
@@ -165,6 +167,23 @@ describe("Routines Functions", () => {
       expect(await kv.list("mem:routine-runs")).toHaveLength(0);
     });
 
+    it("runs a stored routine with legacy empty-string template tags", async () => {
+      const routine = (await kv.get<Routine>("mem:routines", routineId))!;
+      await kv.set("mem:routines", routineId, {
+        ...routine,
+        steps: routine.steps.map((step) =>
+          step.order === 2 ? { ...step, actionTemplate: { tags: "" } } : step),
+      });
+
+      const result = await run({ routineId, overrides: { 1: { title: "Compile release" } } });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
+      const [compileId, testId] = result.body.run.actionIds;
+      expect(await kv.get("mem:actions", compileId)).toMatchObject({ title: "Compile release" });
+      expect(await kv.get("mem:actions", testId)).toMatchObject({
+        title: "Test", priority: 5, tags: [`routine:${routineId}`],
+      });
+    });
+
     it("treats null overrides like omitted overrides", async () => {
       const result = await run({ routineId, overrides: null });
       expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
@@ -201,7 +220,7 @@ describe("Routines Functions", () => {
     });
 
     it.each([
-      { tags: 5 }, { tags: ["ci", 5] },
+      { tags: 5 }, { tags: ["ci", 5] }, { tags: "ci" },
     ])("rejects stored invalid template tags %j before writes", async ({ tags }) => {
       const routine = (await kv.get<Routine>("mem:routines", routineId))!;
       await kv.set("mem:routines", routineId, {

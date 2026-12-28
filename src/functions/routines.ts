@@ -186,8 +186,8 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
         if (overrideError) return { success: false, error: overrideError };
 
         for (const step of routine.steps) {
-          const templateTags = step.actionTemplate?.tags;
-          if (templateTags != null && !isStringArray(templateTags)) {
+          const templateTags: unknown = step.actionTemplate?.tags;
+          if (templateTags != null && templateTags !== "" && !isStringArray(templateTags)) {
             return { success: false, error: `step ${step.order} actionTemplate tags must be an array of strings` };
           }
         }
