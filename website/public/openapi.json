@@ -2920,6 +2920,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "enrichTimeoutMs": {},
                   "files": {
                     "type": "array",
                     "items": {}

@@ -12,6 +12,7 @@ on:
       - ".npmrc"
       - "tsconfig.json"
       - "src/auth.ts"
+      - "src/secret-store.ts"
       - "src/config.ts"
       - "src/capture/event-id.ts"
       - "src/capture/event-record.ts"
