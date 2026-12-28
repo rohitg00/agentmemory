@@ -44,7 +44,7 @@ import { IndexPersistence } from "./state/index-persistence.js";
 import { SHUTDOWN_FLUSH_TIMEOUT_MS, SHUTDOWN_HARD_EXIT_MS, runStartupCleanup, settleWithin } from "./shutdown.js";
 import { registerPrivacyFunction, withWriteScrubbing } from "./functions/privacy.js";
 import { withRegistrationDefaults } from "./runtime/registration.js";
-import { registerObserveFunction } from "./functions/observe.js";
+import { checkTurnCapacity, registerObserveFunction } from "./functions/observe.js";
 import { registerCaptureFunctions } from "./functions/capture.js";
 import { registerImageQuotaCleanup } from "./functions/image-quota-cleanup.js";
 import { registerVisionSearchFunctions } from "./functions/vision-search.js";
@@ -110,7 +110,7 @@ import { registerFlowCompressFunction } from "./functions/flow-compress.js";
 import { registerMeshFunction } from "./functions/mesh.js";
 import { singleFlight } from "./functions/status.js";
 import { registerBranchAwareFunction } from "./functions/branch-aware.js";
-import { registerSentinelsFunction } from "./functions/sentinels.js";
+import { rearmTimerSentinels, registerSentinelsFunction } from "./functions/sentinels.js";
 import { registerSketchesFunction } from "./functions/sketches.js";
 import { registerCrystallizeFunction } from "./functions/crystallize.js";
 import { registerDiagnosticsFunction } from "./functions/diagnostics.js";
@@ -284,6 +284,7 @@ async function main() {
       bootWarn(`Waiting for the state worker to register state::get and state::list (${error})`),
   });
   assertStateReady(stateReadiness);
+  await checkTurnCapacity(kv, config.maxObservationsPerSession);
   if (stateReadiness.attempts > 1) {
     bootLog(
       `State worker ready after ${stateReadiness.waitedMs}ms (${stateReadiness.attempts} attempts)`,
@@ -487,6 +488,9 @@ async function main() {
   setHybridRanker(hybridRanker);
   registerRecentSearchesSweepFunction(sdk, kv);
 
+  void rearmTimerSentinels(kv).catch((err) => {
+    bootWarn(`Timer sentinel recovery at boot failed: ${err instanceof Error ? err.message : String(err)}`);
+  });
   markKeywordRebuildPending();
   registerApiTriggers(sdk, kv, secret, metricsStore, provider);
   registerEventTriggers(sdk, kv);

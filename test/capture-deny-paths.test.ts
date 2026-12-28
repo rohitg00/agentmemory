@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -37,7 +37,8 @@ beforeAll(async () => {
     requests.set(run, (requests.get(run) ?? 0) + 1);
     req.resume();
     req.on("end", () => {
-      res.writeHead(200, { "content-type": "application/json" });
+      const status = req.url?.endsWith("/offline/agentmemory/observe") ? 503 : 200;
+      res.writeHead(status, { "content-type": "application/json" });
       res.end("{}");
     });
   });
@@ -61,7 +62,7 @@ async function requestsFrom(
 ): Promise<number> {
   const run = `run${++runs}`;
   mkdirSync(join(home, ".agentmemory"), { recursive: true });
-  const { envFile, ...env } = extra;
+  const { envFile, offline, ...env } = extra;
   if (envFile) writeFileSync(join(home, ".agentmemory", ".env"), envFile);
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(AGENTMEMORY_|CLAUDE_|DEVIN_|CURSOR_|VSCODE_|XDG_|PWD$)/i.test(key)),
@@ -74,7 +75,7 @@ async function requestsFrom(
       USERPROFILE: home,
       APPDATA: home,
       AGENTMEMORY_DATA_DIR: join(home, ".agentmemory"),
-      AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${run}`,
+      AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${run}${offline ? "/offline" : ""}`,
       AGENTMEMORY_INJECT_CONTEXT: "true",
       AGENTMEMORY_COMMIT_SHA: "0123456789abcdef0123456789abcdef01234567",
       ...env,
@@ -243,6 +244,27 @@ describe("hooks in a denied folder", () => {
     ]);
     expect(denied).toBe(0);
     expect(allowed).toBeGreaterThan(0);
+  });
+
+  it.each(["prompt-submit", "stop"])("%s skips Codex capture, offline storage and session end in denied folders", async (hook) => {
+    const denied = mkdtempSync(join(root, "denied-spool-"));
+    const allowed = mkdtempSync(join(root, "allowed-spool-"));
+    const fields = { source: "codex", turn_id: "turn-deny-paths", phase: "final_answer" };
+    const run = (cwd: string, spool: string) => requestsFrom(hook, cwd, {
+      offline: "true",
+      AGENTMEMORY_CAPTURE_DENY_PATHS: scratch,
+      AGENTMEMORY_CODEX_TURNS: "true",
+      AGENTMEMORY_RETAIN_TURN_TEXT: "true",
+      AGENTMEMORY_CAPTURE_SPOOL_DIR: spool,
+    }, undefined, undefined, fields);
+    expect(await run(join(scratch, "run"), denied)).toBe(0);
+    expect(readdirSync(denied)).toEqual([]);
+    expect(await run(project, allowed)).toBe(hook === "stop" ? 2 : 1);
+    const file = join(allowed, `local-${(server.address() as AddressInfo).port}.jsonl`);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+      reason: "server-error",
+      body: { hookType: hook === "stop" ? "stop" : "prompt_submit", data: { turn_id: fields.turn_id } },
+    });
   });
 
   it.each(["post-tool-use", "session-end"])("%s honors a wildcard through an alias", async (hook) => {

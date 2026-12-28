@@ -91,3 +91,35 @@ export function deriveEventId(
   const hostTime = hostScalar(source, HOST_TIME_FIELDS) ?? "";
   return `evc_${digest(["content", sessionId, hookType, hostTime, stableStringify(content)])}`;
 }
+
+export function internalCodexHost(host: Record<string, unknown>) {
+  return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent ||
+    host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" ||
+    (typeof host.source === "object" && host.source && "subagent" in host.source));
+}
+
+export function codexHost(host: Record<string, unknown>) {
+  return internalCodexHost(host) || host.source === "codex" || host.client === "codex" ||
+    ["turn_id", "turnId", "thread_id", "threadId", "phase"].some(key => key in host);
+}
+
+export function hookSessionId(host: Record<string, unknown>, codexTurns: boolean): string {
+  const ids = [host.session_id, host.sessionId, host.conversation_id];
+  if (codexTurns) ids.push(host.thread_id, host.threadId);
+  return ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+}
+
+/** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
+export function codexEvent(project: string, sessionId: string, event: string, host: Record<string, unknown>) {
+  const turnId = hostScalar(host, ["turn_id", "turnId"]);
+  if (!turnId || !project || !sessionId || sessionId === "unknown" ||
+      internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted ||
+      (host.status && !["completed", "final", "success"].includes(String(host.status))) ||
+      (host.phase && !["final_answer", "final"].includes(String(host.phase)))) return;
+  if (event !== "prompt_submit" && event !== "stop") return;
+  const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
+  if (typeof content !== "string" || !content.trim()) return;
+  const role = event === "stop" ? "assistant" : "user";
+  const eventId = "evc_" + digest([JSON.stringify([project, sessionId, turnId, role, event])]);
+  return { eventId, turn: { turnId, role, event } };
+}

@@ -71,10 +71,10 @@ import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/le
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
 import { isValidEventId } from "../capture/event-id.js";
-import { getCaptureController, type CaptureResult } from "../functions/capture.js";
+import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
-import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
+import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "../functions/session-owner.js";
 import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
@@ -239,6 +239,7 @@ function reflectDisabledResponse(): Response {
 export function captureStatusCode(result: CaptureResult): number {
   if (result.status === "duplicate") return 200;
   if (result.status === "accepted") return result.state === "completed" ? 201 : 202;
+  if (result.error === "turn_text_too_large") return 413;
   return result.retryable ? 503 : 422;
 }
 
@@ -853,7 +854,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::observe",
-    async (req: HttpRequest<Partial<HookPayload>>): Promise<Response> => {
+    async (req: HttpRequest<Partial<HookPayload> & { spooledAt?: string }>): Promise<Response> => {
       const body = req.body ?? {};
       const hookType = asNonEmptyString(body.hookType);
       const sessionId = asNonEmptyString(body.sessionId);
@@ -881,6 +882,12 @@ export function registerApiTriggers(
           },
         };
       }
+      if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
+        return {
+          status_code: 422,
+          body: { status: "rejected", error: "Invalid spool timestamp", retryable: false },
+        };
+      }
       const payload: HookPayload = {
         hookType: hookType as HookPayload["hookType"],
         sessionId,
@@ -892,7 +899,7 @@ export function registerApiTriggers(
       };
       const result = await sdk.trigger<unknown, CaptureResult>({
         function_id: "mem::capture",
-        payload: { payload, eventId },
+        payload: { payload, eventId, ...(body.spooledAt !== undefined ? { spooledAt: body.spooledAt } : {}) },
       });
       return {
         status_code: captureStatusCode(result),
@@ -1336,11 +1343,14 @@ export function registerApiTriggers(
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         if (sessionOwnerConflict(existing, project, agentId)) return null;
         const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
+        const preserveCaptureFingerprint = existing?.id === sessionId && existing.agentId === agentId &&
+          (existing.project !== project || existing.captureSessionFingerprint !== undefined);
         const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
           ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
+          ...(preserveCaptureFingerprint ? { captureSessionFingerprint: captureSessionFingerprint(existing) } : {}),
           ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
           ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
@@ -1846,6 +1856,7 @@ export function registerApiTriggers(
         terms?: string[];
         toolName?: string;
         project?: string;
+        enrichTimeoutMs?: number;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
@@ -1883,6 +1894,10 @@ export function registerApiTriggers(
           body: { error: "project must be a non-empty string" },
         };
       }
+      if (req.body.enrichTimeoutMs !== undefined &&
+        (!Number.isSafeInteger(req.body.enrichTimeoutMs) || req.body.enrichTimeoutMs < 1 || req.body.enrichTimeoutMs > 2_147_483_647)) {
+        return { status_code: 400, body: { error: "enrichTimeoutMs must be a positive integer" } };
+      }
       const result = await sdk.trigger({
         function_id: "mem::enrich",
         payload: {
@@ -1891,6 +1906,7 @@ export function registerApiTriggers(
           ...(req.body.terms !== undefined && { terms: req.body.terms }),
           ...(req.body.toolName !== undefined && { toolName: req.body.toolName }),
           ...(req.body.project !== undefined && { project: req.body.project }),
+          ...(req.body.enrichTimeoutMs !== undefined && { enrichTimeoutMs: req.body.enrichTimeoutMs }),
         },
       });
       return { status_code: 200, body: result };
@@ -2276,6 +2292,8 @@ export function registerApiTriggers(
         offset?: number;
         collectionLimit?: number;
         collectionOffset?: number;
+        observationLimit?: number;
+        observationOffset?: number;
         collections?: string;
       } = {};
       const rawMax = req.query_params?.["maxSessions"];
@@ -2283,6 +2301,18 @@ export function registerApiTriggers(
       const rawCollectionLimit = req.query_params?.["collectionLimit"];
       const rawCollectionOffset = req.query_params?.["collectionOffset"];
       const rawCollections = req.query_params?.["collections"];
+      const rawObservationLimit = req.query_params?.["observationLimit"];
+      const rawObservationOffset = req.query_params?.["observationOffset"];
+      if (rawObservationLimit !== undefined) {
+        const n = Number(rawObservationLimit);
+        if (!Number.isSafeInteger(n) || n <= 0) return { status_code: 400, body: { error: "Invalid observationLimit" } };
+        payload.observationLimit = n;
+      }
+      if (rawObservationOffset !== undefined) {
+        const n = Number(rawObservationOffset);
+        if (!Number.isSafeInteger(n) || n < 0) return { status_code: 400, body: { error: "Invalid observationOffset" } };
+        payload.observationOffset = n;
+      }
       if (typeof rawMax === "string") {
         const n = Number(rawMax);
         if (Number.isInteger(n) && n > 0) payload.maxSessions = n;

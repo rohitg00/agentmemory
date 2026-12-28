@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { readHookInput } from "./_input.js";
+import { codexEvent, codexHost, hookSessionId, internalCodexHost } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { isCaptureDeniedHere } from "./_capture-paths.js";
-import { hookAgentId } from "./_endpoint.js";
+import { codexHookEnabled, hookAgentId } from "./_endpoint.js";
 import { REST_URL, authHeaders, captureObservation, isDrainChild, runDrainChild, stripPrivateData, transportBlocked, withEventId } from "./_capture.js";
 
 // Inlined — see src/hooks/sdk-guard.ts for canonical version. Kept local
@@ -40,13 +41,17 @@ async function main() {
     return;
   }
 
-  const sessionId = ((data.session_id || data.sessionId || data.conversation_id) as string) || "unknown";
+  const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
+  const sessionId = hookSessionId(data, enabled);
   const cwd = hookCwd(data) || process.cwd();
   const project = resolveProject(cwd);
+  const bound = enabled ? codexEvent(project, sessionId, "stop", data) : undefined;
+  if (enabled && internalCodexHost(data)) return;
   const reply = data.last_assistant_message;
-  if (typeof reply === "string" && reply.trim()) {
+  if ((!enabled || !codexHost(data) || bound) && typeof reply === "string" && reply.trim()) {
     const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
-    const bounded = boundReply(reply);
+    const retain = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT");
+    const bounded = retain ? { text: stripPrivateData(reply), bytes: undefined } : boundReply(reply);
     const body = {
       hookType: "stop",
       sessionId,
@@ -54,11 +59,12 @@ async function main() {
       cwd,
       timestamp: new Date().toISOString(),
       data: {
+        ...(bound ? { turn_id: bound.turn.turnId } : {}),
         last_assistant_message: bounded.text,
         ...(bounded.bytes === undefined ? {} : { last_assistant_message_bytes: bounded.bytes }),
       },
     };
-    await captureObservation(withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
+    await captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
     clearTimeout(capture);
   }
 
