@@ -35,15 +35,30 @@ const CONDITION = /(?:^|[=(:,;{}!?&|)\[])\s*((?:(?:return|throw|case|yield|typeo
 const TYPE_TEST = /\b(?:extends|as|satisfies|instanceof|in)\s+(?:(?:infer|keyof|readonly|typeof|unique)\s+)*[$\p{ID_Continue}.]+\s*$/u;
 const BRANCHES = /^\s*[^;?:\s][^;:]*:\s*[^;\s}]/;
 const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
-const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+\p{L}+(?:\s+\p{L}|[.!?](?=\s|$))/u;
+const PROSE_BOUNDARY = /[\p{Sentence_Terminal};)}]\s+\p{L}[\p{L}\p{M}\p{N}.'’\s-]*$/u;
+const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+\p{L}+(?=\s+\p{L}|[.!?](?:\s|$))/u;
+
+// A cast, a postfix assertion or another conditional can continue either
+// branch, even where "!" or "?" looks like sentence punctuation.
+function continuesExpression(rest: string): boolean {
+  const suffix = rest.replace(/^\s*!*\s*/, "");
+  return /^(?:as|satisfies|instanceof|in)\b/.test(suffix) ||
+    /^(?:[:+*/%&|^<>=\[-]|\.\S|\?\.)/.test(suffix) ||
+    (suffix.startsWith("?") && BRANCHES.test(suffix.slice(1)));
+}
 
 function conditional(before: string, after: string): boolean {
   const condition = CONDITION.exec(before);
   const typeTest = TYPE_TEST.test(before);
   if (!condition && !typeTest) return false;
-  if ((typeTest || /^[;!)}]\s/.test(condition?.[0] ?? "")) && QUESTION_LABEL.test(after)) return false;
   const call = CALL_BRANCH.exec(after);
-  if (!call) return BRANCHES.test(after);
+  if (!call && !BRANCHES.test(after)) return false;
+  // Only consider a new sentence after a statement or closing delimiter.
+  if (!PROSE_BOUNDARY.test(before)) return true;
+  if (!call) {
+    const label = QUESTION_LABEL.exec(after);
+    return !label || continuesExpression(after.slice(label[0].length));
+  }
 
   // An argument can have its own colons. Look past the whole call before
   // deciding whether it begins a sentence ("return null? total() throws").
@@ -53,8 +68,9 @@ function conditional(before: string, after: string): boolean {
     if (after[i] === ")") depth--;
     if (depth) continue;
     const rest = after.slice(i + 1);
+    if (continuesExpression(rest)) return true;
     if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
-    if (!/^\s+\p{L}/u.test(rest) || /^\s+(?:as|satisfies|instanceof|in)\b/.test(rest)) return true;
+    if (!/^\s+\p{L}/u.test(rest)) return true;
     // A clipped "active? enable()" without a sentence ending is ambiguous.
     return (typeTest || /^\p{Ll}[\p{ID_Continue}.]*$/u.test(condition?.[1] ?? "")) &&
       !/\p{Sentence_Terminal}(?=\s|$)/u.test(rest);

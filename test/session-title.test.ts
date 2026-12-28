@@ -159,6 +159,14 @@ describe("a title from a prompt", () => {
     "<ide_selection>const result = input as boolean ? a ? b : c : d; ",
     "<ide_selection>function read() { return item?.active ? run({ id: 2 }) as T : none; } ",
     "<ide_selection>const form = read(); interface Form { id: string; name? : /* label */ string; } ",
+    "<ide_selection>function select() { return active ? getItem()! : null; } ",
+    "<ide_selection>function select() { return active ? getItem()! as Item : null; } ",
+    "<ide_selection>const ready = read(); active ? getItem()! : null; ",
+    "<ide_selection>const ready = read(); active ? check() ? a : b : null; ",
+    "<ide_selection>const mode = value instanceof Date ? Local: Fallback as Mode; ",
+    "<ide_selection>const mode = key in options ? Current: Default satisfies Mode; ",
+    "<ide_selection>function pick() { return value instanceof Date ? Local: Fallback as Mode; } ",
+    "<ide_selection>const mode = read(); active ? Local: Fallback as Mode; ",
     "<ide_selection>const line = ready? 42 : 43; ",
     "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
     "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
@@ -364,6 +372,10 @@ describe("a title from a prompt", () => {
     "<ide_selection>const total = 42; Works as intended? Expected: yes.",
     "<ide_selection>const total = 42; Why? Tax (VAT) + shipping = 0.",
     "<ide_selection>const total = read(); return null? calculateTotal(). Check the logs.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! It should never run.",
+    "<ide_selection>const total = read(); return null? calculateTotal()! Example: empty cart.",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); Works in Node.js? Expected: yes.",
   ])("preserves a standalone question in a legacy excerpt: %s", (start) => {
     const firstPrompt = (start + " More context.".repeat(20)).slice(0, 200);
     const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
