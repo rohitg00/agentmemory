@@ -128,7 +128,6 @@ describe("Routines Functions", () => {
 
     it.each([
       { overrides: [] },
-      { overrides: { 2: null } },
       { overrides: { 2: [] } },
       { overrides: { 2: { title: 42 } } },
       { overrides: { 2: { description: false } } },
@@ -154,12 +153,13 @@ describe("Routines Functions", () => {
       });
     });
 
-    it("applies supported overrides and preserves defaults for an empty override", async () => {
+    it.each([{}, null])("applies supported overrides and preserves defaults for %j", async (defaults) => {
       const result = await run({
         routineId,
         overrides: {
-          1: {},
+          1: defaults,
           2: { title: "Integration tests", description: "Run in CI", priority: 0, tags: ["integration"] },
+          99: { tags: 5 },
         },
       });
       expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });

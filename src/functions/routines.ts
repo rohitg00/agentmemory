@@ -20,18 +20,20 @@ export interface RunRoutineInput {
   routineId: string;
   initiatedBy?: string;
   project?: string;
-  overrides?: Record<number, ActionOverride> | null;
+  overrides?: Record<number, ActionOverride | null> | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function validateOverrides(overrides: unknown): string | undefined {
+function validateOverrides(overrides: unknown, steps: RoutineStep[]): string | undefined {
   if (overrides === undefined || overrides === null) return;
   if (!isRecord(overrides)) return "overrides must be an object";
 
-  for (const [order, override] of Object.entries(overrides)) {
+  for (const { order } of steps) {
+    const override = overrides[order];
+    if (override === undefined || override === null) continue;
     if (!isRecord(override)) return `override for step ${order} must be an object`;
     const { title, description, priority, tags } = override;
     if (title !== undefined && typeof title !== "string") {
@@ -164,14 +166,14 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "routineId is required" };
       }
 
-      const overrideError = validateOverrides(data.overrides);
-      if (overrideError) return { success: false, error: overrideError };
-
       return withKeyedLock(`mem:routine:${data.routineId}`, async () => {
         const routine = await kv.get<Routine>(KV.routines, data.routineId);
         if (!routine) {
           return { success: false, error: "routine not found" };
         }
+
+        const overrideError = validateOverrides(data.overrides, routine.steps);
+        if (overrideError) return { success: false, error: overrideError };
 
         const now = new Date().toISOString();
         const stepOrderToActionId = new Map<number, string>();
