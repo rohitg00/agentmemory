@@ -383,7 +383,16 @@ describe("tool comparisons", () => {
     const report = await get("/retrieval-0.9.37.json").then(r => r.json());
     const benchmark = await get("/benchmarks").then(r => r.text());
     const compare = await get("/vs").then(r => r.text());
-    const grids = text(benchmark.replaceAll("<!-- -->", "").split('id="score-grids"')[1]?.split("</section>")[0] ?? "");
+    const start = benchmark.indexOf('id="score-grids"');
+    assert.ok(start >= 0 && start < benchmark.indexOf('id="score-comparison"'), "local retrieval leads the comparisons");
+    assert.match(benchmark, /<input\b(?=[^>]*aria-controls="score-grids")(?=[^>]*type="checkbox")(?=[^>]*checked="")/);
+    const controls = [...benchmark.matchAll(/<button\b([^>]*aria-controls="score-grids"[^>]*)>([\s\S]*?)<\/button>/g)];
+    assert.deepEqual(controls.map(([, attrs, label]) => [text(label).trim(), attrs.includes('aria-pressed="true"')]), [
+      ["Top 5", false], ["400 tokens", true], ["1,200 tokens", false],
+    ]);
+    const grids = benchmark.slice(start, benchmark.indexOf("</section>", start)).replaceAll("<!-- -->", "");
+    const figures = grids.match(/<figure\b[\s\S]*?<\/figure>/g) ?? [];
+    assert.equal(figures.length, report.datasets.length);
     const match = text(compare.split('id="match-scores"')[1]?.split("</section>")[0] ?? "");
     const choices = [...compare.matchAll(/aria-pressed="(true|false)" aria-controls="match-scores"[^>]*>([^<]+)/g)]
       .map(([, pressed, label]) => [label, pressed]);
@@ -393,12 +402,26 @@ describe("tool comparisons", () => {
     assert.ok(text(benchmark).includes(margin + " more questions"));
     assert.match(text(compare), /AgentMemory led in 6 of 6/);
     assert.deepEqual(choices.slice(0, archived.length), archived.map(({ tool }, i) => [tool, String(i === 0)]));
-    for (const { n, rows } of report.datasets) {
+    for (const [i, { name, n, rows }] of report.datasets.entries()) {
+      const figure = figures[i];
+      const caption = figure.match(/<figcaption\b[\s\S]*?<\/figcaption>/)?.[0] ?? "";
+      assert.ok(text(caption).includes(name), name);
+      const lists = figure.match(/<ol\b[\s\S]*?<\/ol>/g) ?? [];
+      assert.equal(lists.length, 1, name);
+      const items = [...lists[0].matchAll(/<li\b([^>]*)>([\s\S]*?)<\/li>/g)];
+      const ranked = rows.filter(row => row.tool === "AgentMemory" || row.archived).sort((a, b) => b.short - a.short);
+      assert.equal(items.length, ranked.length, name);
+      for (const [rank, { tool, short }] of ranked.entries()) {
+        const [, attrs, body] = items[rank];
+        const place = 1 + ranked.filter(row => row.short > short).length;
+        assert.equal(text(body).trim(), `#${place} ${tool} ${Number((100 * short / n).toFixed(2))}%`, name);
+        assert.equal(attrs.includes('data-own="true"'), tool === "AgentMemory", tool);
+      }
       const candidate = rows.find(row => row.tool === "AgentMemory");
       const peer = rows.find(row => row.tool === archived[0].tool);
       const best = Math.max(...rows.filter(row => row.archived).map(row => row.short));
-      assert.ok(grids.includes(candidate.short.toLocaleString("en-US") + " of " + n.toLocaleString("en-US") + " questions"));
-      assert.ok(grids.includes("+" + (candidate.short - best) + " questions"));
+      assert.ok(text(figure).includes(candidate.short.toLocaleString("en-US") + " of " + n.toLocaleString("en-US") + " questions"));
+      assert.ok(text(figure).includes("+" + (candidate.short - best) + " questions"));
       for (const key of Object.keys(report.limits)) {
         for (const tool of [candidate, peer]) assert.ok(match.includes(Number((tool[key] * 100 / n).toFixed(2)) + "%"));
       }
@@ -583,7 +606,8 @@ describe("benchmark explorer", () => {
     for (const label of ["LongMemEval-S", "Show competitors", "Score vs. context", "AgentMemory", "Supermemory", "94.0%", ...results]) {
       assert.ok(visible.includes(label), label);
     }
-    assert.ok(section.includes(`href="${path}"`));
+    const own = section.match(/<a\b[^>]*href="\/longmemeval-answers\.json"[^>]*>[\s\S]*?<\/a>/g) ?? [];
+    assert.ok(own.some(link => text(link).includes("AgentMemory") && text(link).includes(results[0])), "AgentMemory score links to its run");
     assert.ok(section.includes('href="https://supermemory.ai/research/runs/longmemeval/"'));
     const readerInput = Math.round(report.readerPromptTokens / report.questions).toLocaleString("en-US");
     const guides = await Promise.all([accept("/benchmarks", "text/markdown"), get("/llms.txt"), get("/llms-full.txt")]);

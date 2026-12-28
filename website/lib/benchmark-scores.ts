@@ -46,7 +46,7 @@ export const benchmarks: Benchmark[] = [
   {
     name: "LoCoMo",
     metric: "Answer accuracy",
-    local: "#retrieval",
+    local: "#locomo",
     note: "These runs grade answers across four question categories. The full conversation and Zep results use GPT-4o mini. Honcho’s context size is approximate.",
     results: [
       { name: "Supermemory", score: .93, tokens: 4760, label: "top-left", source: research + "runs/locomo/" },

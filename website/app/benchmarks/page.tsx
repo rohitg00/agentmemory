@@ -7,6 +7,7 @@ import { Summit } from "./Summit";
 import { Scorecard } from "./Scorecard";
 import { ScoreComparison } from "./ScoreComparison";
 import answers from "@/public/longmemeval-answers.json";
+import { firsts, questions, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
@@ -34,16 +35,17 @@ export default function BenchmarksPage() {
       <main className={"wrap " + s.page}>
         <header className={s.hero}>
           <div>
-            <span className="eyebrow">Agent memory benchmarks</span>
-            <h1><span>{(100 * answers.accuracy).toFixed(1)}% accuracy</span><br /> on LongMemEval-S.</h1>
-            <p>Claude Sonnet 5.5 answered <strong>{answers.correct} of {answers.questions} questions</strong> correctly using context from AgentMemory. Our custom reader selected excerpts from the top {answers.k} sessions. GPT-4o graded the answers.</p>
+            <span className="eyebrow">AgentMemory benchmarks</span>
+            <h1><span>First in {firsts} of {total}</span><br /> local retrieval tests.</h1>
+            <p>We compared AgentMemory with five other tools on {questions} HotpotQA and LoCoMo questions. A hit requires every supporting source.</p>
             <div className={s.heroLinks}>
-              <a className={s.analysis} href="#score-comparison">Compare scores <span aria-hidden="true">↓</span></a>
-              <a className={s.analysis} href="/longmemeval-answers.json">Inspect the run <span aria-hidden="true">→</span></a>
+              <a className={s.analysis} href="#local-scores">Compare tools <span aria-hidden="true">↓</span></a>
+              <a className={s.analysis} href="#score-comparison"><span>LongMemEval-S <i>·</i> <b>{(100 * answers.accuracy).toFixed(1)}% accuracy <span aria-hidden="true">↓</span></b></span></a>
             </div>
           </div>
           <Summit />
         </header>
+        <Scorecard />
         <nav aria-label="Benchmark sections" className={s.contents}>
           <a href="#retrieval"><span aria-hidden="true">↓</span>Local tools</a>
           <a href="#retrieval-report"><span aria-hidden="true">↓</span>Compare builds</a>
@@ -54,7 +56,6 @@ export default function BenchmarksPage() {
           <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
         </nav>
         <ScoreComparison />
-        <Scorecard />
         <Retrieval />
         <RetrievalDataset />
         <RetrievalReport />
