@@ -468,6 +468,28 @@ describe("Export/Import Functions", () => {
     expect(JSON.stringify(await kv.list("mem:memories"))).toBe(before);
   });
 
+  it.each([
+    [KV.sessions, testSession.id, { sessions: [{ ...testSession, project: "incoming" }] }],
+    [KV.summaries, testSummary.sessionId, { summaries: [{ ...testSummary, title: "incoming" }] }],
+    [KV.profiles, testProfile.project, { profiles: [{ ...testProfile, sessionCount: 99 }] }],
+  ] as const)("preserves %s when a skip import cannot read the destination", async (scope, id, rows) => {
+    await kv.set(KV.profiles, testProfile.project, testProfile);
+    const read = kv.get;
+    const before = await read(scope, id);
+    const failure = new Error("destination unavailable");
+    vi.spyOn(kv, "get").mockImplementation(async (bucket, key) => {
+      if (bucket === scope && key === id) throw failure;
+      return read(bucket, key);
+    });
+
+    const exportData = {
+      version: VERSION, exportedAt: new Date().toISOString(),
+      sessions: [], summaries: [], memories: [], observations: {}, ...rows,
+    };
+    await expect(sdk.trigger("mem::import", { strategy: "skip", exportData })).rejects.toBe(failure);
+    expect(await read(scope, id)).toEqual(before);
+  });
+
   it("import with skip strategy does not overwrite existing", async () => {
     const exportData: ExportData = {
       version: "0.3.0",

@@ -843,7 +843,7 @@ export function createImporter(
 
         await runChunked(importData.sessions, async (session) => {
           if (strategy === "skip") {
-            const existing = await kv.get<Session>(KV.sessions, session.id).catch(() => null);
+            const existing = await kv.get<Session>(KV.sessions, session.id);
             if (existing) {
               stats.skipped++;
               return;
@@ -884,9 +884,7 @@ export function createImporter(
 
         await runChunked(importData.summaries, async (summary) => {
           if (strategy === "skip") {
-            const existing = await kv
-              .get<SessionSummary>(KV.summaries, summary.sessionId)
-              .catch(() => null);
+            const existing = await kv.get<SessionSummary>(KV.summaries, summary.sessionId);
             if (existing) {
               stats.skipped++;
               return;
@@ -930,7 +928,7 @@ export function createImporter(
         if (importData.semanticMemories) {
           await runChunked(importData.semanticMemories, async (sem) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.semantic, sem.id).catch(() => null);
+              const existing = await kv.get(KV.semantic, sem.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.semantic, sem.id, sem);
@@ -939,7 +937,7 @@ export function createImporter(
         if (importData.proceduralMemories) {
           await runChunked(importData.proceduralMemories, async (proc) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.procedural, proc.id).catch(() => null);
+              const existing = await kv.get(KV.procedural, proc.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.procedural, proc.id, proc);
@@ -948,9 +946,7 @@ export function createImporter(
         if (importData.profiles) {
           await runChunked(importData.profiles, async (profile) => {
             if (strategy === "skip") {
-              const existing = await kv
-                .get<ProjectProfile>(KV.profiles, profile.project)
-                .catch(() => null);
+              const existing = await kv.get<ProjectProfile>(KV.profiles, profile.project);
               if (existing) {
                 stats.skipped++;
                 return;
@@ -963,7 +959,7 @@ export function createImporter(
         if (importData.actions) {
           await runChunked(importData.actions, async (action) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.actions, action.id).catch(() => null);
+              const existing = await kv.get(KV.actions, action.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.actions, action.id, action);
@@ -972,7 +968,7 @@ export function createImporter(
         if (importData.actionEdges) {
           await runChunked(importData.actionEdges, async (edge) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.actionEdges, edge.id).catch(() => null);
+              const existing = await kv.get(KV.actionEdges, edge.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.actionEdges, edge.id, edge);
@@ -981,7 +977,7 @@ export function createImporter(
         if (importData.routines) {
           await runChunked(importData.routines, async (routine) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.routines, routine.id).catch(() => null);
+              const existing = await kv.get(KV.routines, routine.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.routines, routine.id, routine);
@@ -990,7 +986,7 @@ export function createImporter(
         if (importData.signals) {
           await runChunked(importData.signals, async (signal) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.signals, signal.id).catch(() => null);
+              const existing = await kv.get(KV.signals, signal.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.signals, signal.id, signal);
@@ -999,7 +995,7 @@ export function createImporter(
         if (importData.checkpoints) {
           await runChunked(importData.checkpoints, async (checkpoint) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.checkpoints, checkpoint.id).catch(() => null);
+              const existing = await kv.get(KV.checkpoints, checkpoint.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
@@ -1008,7 +1004,7 @@ export function createImporter(
         if (importData.sentinels) {
           await runChunked(importData.sentinels, async (sentinel) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.sentinels, sentinel.id).catch(() => null);
+              const existing = await kv.get(KV.sentinels, sentinel.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.sentinels, sentinel.id, sentinel);
@@ -1017,7 +1013,7 @@ export function createImporter(
         if (importData.sketches) {
           await runChunked(importData.sketches, async (sketch) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.sketches, sketch.id).catch(() => null);
+              const existing = await kv.get(KV.sketches, sketch.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.sketches, sketch.id, sketch);
@@ -1026,7 +1022,7 @@ export function createImporter(
         if (importData.crystals) {
           await runChunked(importData.crystals, async (crystal) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.crystals, crystal.id).catch(() => null);
+              const existing = await kv.get(KV.crystals, crystal.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.crystals, crystal.id, crystal);
@@ -1035,7 +1031,7 @@ export function createImporter(
         if (importData.facets) {
           await runChunked(importData.facets, async (facet) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.facets, facet.id).catch(() => null);
+              const existing = await kv.get(KV.facets, facet.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.facets, facet.id, facet);
@@ -1049,7 +1045,7 @@ export function createImporter(
         if (importData.insights) {
           await runChunked(importData.insights, async (insight) => {
             if (strategy === "skip") {
-              const existing = await kv.get(KV.insights, insight.id).catch(() => null);
+              const existing = await kv.get(KV.insights, insight.id);
               if (existing) { stats.skipped++; return; }
             }
             await kv.set(KV.insights, insight.id, insight);
