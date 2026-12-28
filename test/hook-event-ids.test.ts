@@ -179,13 +179,20 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
-  it("uses the REST session spelling in Codex prompt IDs before spooling", async () => {
+  it("leaves a padded non-Codex prompt free of Codex address hints", async () => {
+    const session_id = " " + SESSION + " ";
+    const body = await send("prompt-submit.mjs", { ...turn, session_id, hook_event_name: "UserPromptSubmit", prompt: "note" });
+    expect(body.sessionId).toBe(session_id);
+    expect(body).not.toHaveProperty("legacySessionJson");
+  });
+
+  it("keeps the original address and the canonical ID on a padded Codex prompt", async () => {
     env.AGENTMEMORY_CODEX_TURNS = "true";
     try {
       const prompt = { ...turn, hook_event_name: "UserPromptSubmit", turn_id: "padded", prompt: "follow up" };
       const original = await send("prompt-submit.mjs", prompt);
-      const padded = await send("prompt-submit.mjs", { ...prompt, session_id: " " + SESSION + " " });
-      expect(padded.sessionId).toBe(SESSION);
+      const padded = await send("prompt-submit.mjs", { ...prompt, session_id: " " + SESSION + " ", cwd: "/work/ hook-ids " });
+      expect(padded).toMatchObject({ sessionId: SESSION, project: " hook-ids ", legacySessionJson: JSON.stringify(" " + SESSION + " ") });
       expect(padded.eventId).toBe(original.eventId);
     } finally {
       delete env.AGENTMEMORY_CODEX_TURNS;
@@ -217,6 +224,7 @@ describe("hook event ids for distinct events under one prompt", () => {
       const first = await submit(" s\ud800 ", "t\udc00");
       const canonical = await submit(safeSessionId("s\ud800"), "t\ufffd");
       expect(first).toMatchObject({ sessionId: canonical.sessionId, eventId: canonical.eventId, data: canonical.data });
+      expect(first.legacySessionJson).toBe(JSON.stringify(" s\ud800 "));
       expect(first.sessionId).not.toBe((await submit("s\ud801", "t\udc00")).sessionId);
     } finally {
       delete env.AGENTMEMORY_CODEX_TURNS;

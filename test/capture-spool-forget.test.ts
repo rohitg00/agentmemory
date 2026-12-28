@@ -274,6 +274,133 @@ function oldPaddedTurn() {
   return { kv, sdk, controller, post, replay, eventId, key, sessionId, project, observationId, payload, codexTurn: turn.turn };
 }
 
+it.each([
+  ["http", " p", "s"], ["http", "p", " s "], ["http", " p ", " s\ud800 "],
+  ["local", " p ", " s "], ["cli", " p ", " s "],
+])("matches a locally stored v1 prompt on a v2 %s replay of %j / %j", async (path, project, session) => {
+  const dir = mkdtempSync(join(tmpdir(), "v2-prompt-"));
+  try {
+    const { kv, controller, post } = setup(dir);
+    const data = { turn_id: "t", prompt: "first" };
+    const sessionId = safeSessionId(session);
+    const canonical = safeSessionId(session.trim());
+    const legacy = codexEvent(project, sessionId, "prompt_submit", data)!;
+    const key = captureKey(project, sessionId, legacy.legacyEventId!);
+    const id = "obs_turn_" + key.slice(4);
+    await kv.set(KV.observations(sessionId), id, { id, sessionId, captureKey: key,
+      codexTurn: legacy.turn, source: { userPrompt: data.prompt } });
+    const eventId = codexEvent("p", canonical, "prompt_submit", data)!.eventId;
+    const body = { project, sessionId: canonical, hookType: "prompt_submit", data, eventId,
+      ...(session !== session.trim() ? { legacySessionJson: JSON.stringify(session) } : {}),
+      timestamp: new Date().toISOString(), cwd: "/p" };
+    if (path === "http") {
+      const result = await post(body);
+      expect(result).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId: id, eventId } });
+      expect(sendOutcome(result.status_code, result.body, body)).toBe("duplicate");
+    } else {
+      expect(appendSpool(url, eventId, body, "offline", { dir }).spooled).toBe(true);
+      if (path === "local") {
+        expect((await controller.drainLocalSpool())[0]).toMatchObject({ duplicates: 1, remaining: 0 });
+      } else {
+        const observed: string[] = [];
+        vi.stubGlobal("fetch", async (target: string, req: RequestInit) => {
+          if (req.method !== "POST") return Response.json({});
+          const result = await post(JSON.parse(String(req.body)));
+          observed.push(target.replace(url, "") + "/" + result.status_code);
+          return Response.json(result.body, { status: result.status_code });
+        });
+        expect(await runCaptureCommand({ base: url, args: ["--drain", "--json"], dirs: [dir], log: () => {} })).toBe(0);
+        expect(observed).toEqual(["/agentmemory/codex/observe/200"]);
+      }
+    }
+    expect(await kv.listKeys(KV.observations(canonical))).toEqual(sessionId === canonical ? [id] : []);
+    const next = { ...data, prompt: "follow-up" };
+    const follow = { ...body, data: next, eventId: codexEvent("p", canonical, body.hookType, next)!.eventId };
+    expect(await post(follow)).toMatchObject({ status_code: 201, body: { eventId: follow.eventId } });
+    expect(await post(follow)).toMatchObject({ status_code: 200, body: { eventId: follow.eventId } });
+    expect(await kv.listKeys(KV.observations(canonical))).toHaveLength(sessionId === canonical ? 2 : 1);
+  } finally {
+    vi.unstubAllGlobals();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["slot", "session", "pending", "wrong ID"])("checks the original v2 prompt address before admission (%s)", async state => {
+  const { kv, post, payload, sessionId, project, key, eventId, observationId, codexTurn } = oldPaddedTurn();
+  const current = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+  if (state === "slot") await kv.set(captureEventScope(key), key, { state: "deleted", observationId });
+  if (state === "session") await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.parse(payload.timestamp) });
+  if (state === "pending") await kv.set(KV.captureCodexInbox, key, { key, project, sessionId, observationId, eventId,
+    payload: { ...payload, codexTurn }, status: "retrying", acceptedAt: payload.timestamp, codexTurn: true });
+  const other = codexEvent("elsewhere", "s", payload.hookType, payload.data)!.eventId;
+  const replay = await post({ ...payload, eventId: state === "wrong ID" ? other : current, spooledAt: payload.timestamp });
+  expect(replay.status_code).toBe(state === "session" || state === "slot" ? 422 : 503);
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+});
+
+it("retires a matching uncommitted canonical copy on a verified v2 replay", async () => {
+  const { sdk, kv, payload, post, sessionId, observationId, key, codexTurn } = oldPaddedTurn();
+  const eventId = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn().mockRejectedValueOnce(new Error("retry")));
+  expect((await post({ ...payload, sessionId: "s", project: "p", eventId })).body).toMatchObject({ state: "retrying" });
+  sdk.fns.set("mem::observe", observe);
+  const canonical = captureKey("p", "s", eventId);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([canonical]);
+  await kv.set(KV.observations(sessionId), observationId, { id: observationId, captureKey: key, sessionId,
+    codexTurn, source: { userPrompt: payload.data.prompt } });
+  const replay = { ...payload, sessionId: "s", legacySessionJson: JSON.stringify(sessionId), eventId };
+  expect(await post(replay)).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId } });
+  await sdk.trigger("mem::capture-retry", { key: canonical });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+});
+
+it.each(["wrong text", "guarded", "missing pin"])("leaves an unverified %s canonical retry alone", async state => {
+  const { kv, post, payload, sessionId, key, observationId, codexTurn } = oldPaddedTurn();
+  const eventId = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+  const canonical = captureKey("p", "s", eventId);
+  const recovery = state !== "wrong text";
+  const scope = recovery ? KV.captureRecoveryInbox : KV.captureCodexInbox;
+  const copy = { key: canonical, project: "p", sessionId: "s", eventId, recovery, codexTurn: true,
+    status: "retrying", observationId: "obs_turn_" + canonical.slice(4), acceptedAt: payload.timestamp,
+    payload: { ...payload, codexTurn, sessionId: "s", project: "p",
+      ...(recovery ? { captureOrigin: { project: payload.project, sessionId, prior: key,
+        queuedAt: payload.timestamp, guarded: state === "guarded", pin: "gone" } }
+        : { data: { ...payload.data, prompt: "another prompt" } }) } };
+  await kv.set(scope, canonical, copy);
+  await kv.set(KV.observations(sessionId), observationId, { id: observationId, captureKey: key, sessionId,
+    codexTurn, source: { userPrompt: payload.data.prompt } });
+  const replay = { ...payload, sessionId: "s", legacySessionJson: JSON.stringify(sessionId), eventId };
+  expect(await post(replay)).toMatchObject({ status_code: 503, body: { code: "ambiguous_prompt" } });
+  expect(await kv.get(scope, canonical)).toEqual(copy);
+});
+
+it("rejects a v2 session hint that only agrees before trimming", async () => {
+  const { kv, post } = setup();
+  const original = " s\ud800 ", project = "p";
+  const data = { turn_id: "t", prompt: "first" };
+  const sessionId = safeSessionId(original);
+  const canonical = safeSessionId(original.trim());
+  const eventId = codexEvent(project, canonical, "prompt_submit", data)!.eventId;
+  const response = await post({ project, sessionId, eventId, data, hookType: "prompt_submit",
+    timestamp: new Date().toISOString(), cwd: "/p", legacySessionJson: JSON.stringify(original) });
+  expect(response.status_code).toBe(422);
+  expect(await kv.listKeys(KV.observations(canonical))).toEqual([]);
+});
+
+it("rejects contradictory v2 prompt addresses before repairing a malformed session", async () => {
+  const { kv, post } = setup();
+  const sessionId = " s\ud800 ", project = "p";
+  const data = { turn_id: "t", prompt: "first" };
+  const hash = safeSessionId(sessionId);
+  const eventId = codexEvent(project, hash, "prompt_submit", data)!.eventId;
+  const body = { project, sessionId, data, eventId, hookType: "prompt_submit", cwd: "/p",
+    timestamp: new Date().toISOString(), legacySessionJson: JSON.stringify(hash) };
+  expect((await post(body)).status_code).toBe(422);
+  expect(await kv.listKeys(KV.observations(hash))).toEqual([]);
+});
+
 it.each(["slot", "session"])("checks a padded legacy prompt's original %s deletion before storing", async kind => {
   const { kv, replay, key, sessionId, observationId, payload } = oldPaddedTurn();
   if (kind === "slot") await kv.set(captureEventScope(key), key, { state: "deleted", observationId });
@@ -968,6 +1095,26 @@ it("checks the canonical session owner before acknowledging a padded legacy prom
   await kv.set(KV.observations(sessionId), observationId, { id: observationId, captureKey: key, sessionId,
     codexTurn, source: { userPrompt: payload.data.prompt } });
   expect(await replay()).toMatchObject({ status_code: 422, body: { code: "session_conflict" } });
+});
+
+it("only acknowledges a v2 replay at the exact isolated project and agent of a stored v1 prompt", async () => {
+  const { kv, post } = setup();
+  vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+  const project = " p", sessionId = "s", agentId = "same";
+  await kv.set(KV.sessions, sessionId, { id: sessionId, project, agentId });
+  const data = { turn_id: "t", prompt: "first" };
+  const original = codexEvent(project, sessionId, "prompt_submit", data)!;
+  const key = captureKey(project, sessionId, original.legacyEventId!);
+  const id = "obs_turn_" + key.slice(4);
+  const eventId = codexEvent("p", sessionId, "prompt_submit", data)!.eventId;
+  const body = { project, sessionId, agentId, eventId, data, hookType: "prompt_submit", timestamp: new Date().toISOString(), cwd: "/p" };
+  expect((await post(body)).status_code).toBe(503);
+  await kv.set(KV.observations(sessionId), id, { id, sessionId, captureKey: key, codexTurn: original.turn,
+    source: { userPrompt: data.prompt } });
+  expect(await post({ ...body, agentId: "other" })).toMatchObject({ status_code: 422 });
+  expect(await post({ ...body, project: "p " })).toMatchObject({ status_code: 422 });
+  expect(await post(body)).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId: id } });
+  expect(await kv.listKeys(KV.observations(sessionId))).toEqual([id]);
 });
 
 it("holds a padded legacy prompt under its matching isolated owner without crossing projects", async () => {

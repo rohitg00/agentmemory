@@ -180,6 +180,19 @@ function retained() {
   return { ...s, post };
 }
 
+it.each(["prompt", "userPrompt"])("redacts %s after normalization for both the identity and storage", async field => {
+  const { kv, post } = retained();
+  const prompt = "keep password=foo\u000bbar after";
+  const expected = "keep [REDACTED_SECRET] after";
+  const result = await post({ turn_id: "cut", [field]: prompt });
+  const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
+  expect(result).toMatchObject({ state: "completed",
+    eventId: codexEvent("p", "s", "prompt_submit", { turn_id: "cut", prompt: expected })!.eventId });
+  expect(row.source?.userPrompt).toBe(expected);
+  expect(await readTurnText(kv as never, row)).toBe(expected);
+  expect(JSON.stringify(row)).not.toContain("bar after");
+});
+
 it("R1-1 retains userPrompt and makes a valid UTF-16 preview", async () => {
   const { kv, post } = retained();
   const userPrompt = "a".repeat(1999) + "😀" + "b".repeat(4000) + "😀" + "c".repeat(1998);

@@ -862,7 +862,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::observe",
-    async (req: HttpRequest<Partial<HookPayload> & { spooledAt?: string }>): Promise<Response> => {
+    async (req: HttpRequest<Partial<HookPayload> & { spooledAt?: string; legacySessionJson?: unknown }>): Promise<Response> => {
       const body = req.body ?? {};
       const hookType = asNonEmptyString(body.hookType);
       const rawSessionId = asNonEmptyString(body.sessionId);
@@ -892,10 +892,19 @@ export function registerApiTriggers(
           },
         };
       }
-      // Verify a v1 hook against the original spelling before RPC repairs
-      // strings. The old local drainer used the untrimmed session.
-      const legacy = eventId && eventId === legacyTurnSlot(eventId, body);
-      const original = legacy ? body.sessionId! : rawSessionId;
+      // Preserve the original address for the worker's v1 lookup. Only
+      // a turn-wide ID may be rewritten when RPC repairs the strings.
+      const slot = legacyTurnSlot(eventId, body);
+      const legacy = !!slot && eventId === slot;
+      const contentPrompt = !!slot && !legacy && hookType === "prompt_submit";
+      const original = slot ? body.sessionId! : rawSessionId;
+      // Only a canonical v2 prompt can supply its alternate spelling.
+      // Never let a client overwrite the pre-repair address below.
+      if (body.legacySessionJson !== undefined &&
+          (!contentPrompt || body.sessionId !== sessionId ||
+            typeof body.legacySessionJson !== "string")) {
+        return { status_code: 422, body: { status: "rejected", error: "Invalid legacy session", retryable: false } };
+      }
       if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
         return {
           status_code: 422,
@@ -904,8 +913,8 @@ export function registerApiTriggers(
       }
       const payload = sanitizeUtf16Deep({
         hookType: hookType as HookPayload["hookType"],
-        sessionId: legacy ? safeSessionId(original) : sessionId,
-        project: legacy ? body.project! : project,
+        sessionId: slot && !contentPrompt ? safeSessionId(original) : sessionId,
+        project: slot ? body.project! : project,
         cwd,
         timestamp,
         data: body.data,
@@ -916,9 +925,10 @@ export function registerApiTriggers(
         payload: {
           payload,
           eventId: legacy ? legacyTurnSlot(eventId, payload, true) ?? eventId : eventId,
-          // Hashing an ill-formed ID hides any surrounding whitespace.
-          // Preserve the spelling across RPC only when both forms differ.
-          ...(original !== rawSessionId && rawSessionId !== sessionId ? { legacySessionJson: JSON.stringify(original) } : {}),
+          // Preserve the original spelling for content IDs and when the
+          // hash of an ill-formed ID would hide surrounding whitespace.
+          legacySessionJson: original !== rawSessionId && (contentPrompt || rawSessionId !== sessionId)
+            ? JSON.stringify(original) : body.legacySessionJson,
           ...(body.spooledAt !== undefined ? { spooledAt: body.spooledAt } : {}),
         },
       });

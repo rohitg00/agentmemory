@@ -79,9 +79,50 @@ it.each(["s\ud800", " s\ud800 "])("guards and replays the captured UTF-16 addres
   };
   expect(await reconcileTurns(opts, service)).toMatchObject({ confirmed: 1 });
   const canonical = { project: "p\ufffd", session: safeSessionId(session.trim()), turn: "t\ufffd" };
-  expect(guard.mock.calls[0]?.[0]).toMatchObject(canonical);
+  expect(guard.mock.calls[0]?.[0]).toMatchObject({ project, session, turn: "t\ud800" });
+  expect(guard.mock.calls[1]?.[0]).toMatchObject(canonical);
   expect(await reconcileTurns(opts, service)).toMatchObject({ confirmed: 1 });
   expect(await kv.listKeys(KV.observations(canonical.session))).toHaveLength(1);
+});
+
+it.each(["prompt_submit", "stop"] as const)("honors a v1 exclusion on the selected address for %s", async hookType => {
+  const project = " p ", session = " s ", turn = " t ";
+  const message = hookType === "prompt_submit" ? { type: "user_message" } : { type: "agent_message", phase: "final_answer" };
+  const data = { turn_id: turn, prompt: "original", last_assistant_message: "original" };
+  writeFileSync(options().path, line("session_meta", { id: session }) +
+    line("event_msg", { ...message, turn_id: turn, message: "original" }));
+  const bound = codexEvent(project, session, hookType, data)!;
+  const deniedId = bound.legacyEventId ?? bound.eventId;
+  const invoke = vi.fn(async (name: string, _input: unknown) => {
+    if (name !== "mem::capture-drain") throw new Error("an excluded event reached capture");
+    return { discarded: true };
+  });
+  const save = vi.fn(async () => {});
+  const result = await reconcileTurns({ ...options(), project, session, dryRun: false }, {
+    async withExclusionGuard(address, run) {
+      if (address.project === project && address.session === session && address.turn === turn && address.eventId === deniedId) {
+        return "excluded";
+      }
+      return run();
+    }, invoke, save,
+  });
+  expect(result).toMatchObject({ confirmed: 0, excluded: 1 });
+  expect(invoke).toHaveBeenCalledWith("mem::capture-drain", expect.objectContaining({ discard: true }));
+  expect(save).toHaveBeenCalledTimes(1);
+});
+
+it("also respects an exclusion keyed by the canonical prompt ID", async () => {
+  writeFileSync(options().path, line("session_meta", { id: "s" }) + user("a"));
+  const id = codexEvent("p", "s", "prompt_submit", { turn_id: "a", prompt: "same question" })!.eventId;
+  const invoke = vi.fn(async (name: string) => {
+    if (name !== "mem::capture-drain") throw new Error("canonical exclusion bypassed");
+    return { discarded: true };
+  });
+  const result = await reconcileTurns({ ...options(), dryRun: false }, {
+    withExclusionGuard: async (address, apply) => address.eventId === id ? "excluded" as const : apply(),
+    invoke, save: async () => {},
+  });
+  expect(result).toMatchObject({ confirmed: 0, excluded: 1 });
 });
 
 it.each(["deleted", "forgotten", "existing", "cursor"] as const)(

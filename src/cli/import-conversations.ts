@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
 import { legacyTurnAddress, uncertainLegacyMask } from "../capture/legacy-turn.js";
 import { scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
-import { captureKey, codexEvent, legacyTurnPromptId } from "../capture/event-id.js";
+import { captureKey, codexEvent, legacyTurnPromptId, legacyTurnSlot } from "../capture/event-id.js";
 import { safeSessionId, toWellFormedUtf16 } from "../utils/utf16.js";
 import type { HookPayload } from "../types.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
@@ -346,12 +346,29 @@ interface TurnSelection {
   cursor?: TurnCheckpoint;
 }
 
+type TurnAddress = { project: string; session: string; turn: string; eventId: string };
+
 interface RecoveryService {
-  // Installed by the deletion/exclusion owner in-process. Never supplied by CLI flags or a transcript.
-  withExclusionGuard: (address: { project: string; session: string; turn: string; eventId: string },
-    apply: () => Promise<void>) => Promise<void | "allowed" | "excluded">;
+  // The in-process owner guards one exact address. Guards for different
+  // addresses must allow nesting, always from selection to delivery.
+  withExclusionGuard: (address: TurnAddress, apply: () => Promise<void>) => Promise<void | "allowed" | "excluded">;
   invoke: (name: string, input: unknown) => Promise<unknown>;
   save: (checkpoint: TurnCheckpoint) => Promise<void>;
+}
+
+// A v1 exclusion can name the original selection. A later exclusion may
+// name the canonical content ID. Hold both through the entire application.
+async function withTurnExclusions(service: RecoveryService, selected: TurnAddress, delivery: TurnAddress,
+  apply: () => Promise<void>) {
+  if (selected.eventId === delivery.eventId && selected.session === delivery.session &&
+      selected.project === delivery.project && selected.turn === delivery.turn) {
+    return service.withExclusionGuard(selected, apply);
+  }
+  let excluded = false;
+  const result = await service.withExclusionGuard(selected, async () => {
+    excluded = await service.withExclusionGuard(delivery, apply) === "excluded";
+  });
+  return excluded ? "excluded" : result;
 }
 
 function instant(input: unknown) {
@@ -376,8 +393,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const input = await readImportFile(file, /\.(zst|zstd)$/i.test(file));
   if (!input.endsWith("\n")) throw new Error("Incomplete JSONL tail");
   const hash = createHash("sha256").update(JSON.stringify([file, o.project, o.session, start, end]));
-  // Match session_meta and the cursor against the original selection, but
-  // address guards and deliveries exactly as the capture worker will.
+  // Keep the original selection for the exclusion owner and the cursor.
   const original = { project: toWellFormedUtf16(o.project), sessionId: safeSessionId(o.session) };
   const canonical = { project: toWellFormedUtf16(o.project.trim()), sessionId: safeSessionId(o.session.trim()) };
   const entries = rows(parseJsonLines(input));
@@ -406,8 +422,8 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     }
     if (row.type !== "event_msg") continue;
     if (p.type === "thread_rolled_back") throw new Error("Rolled back transcript requires exclusion review");
-    const rawTurn = (typeof p.turn_id === "string" ? p.turn_id : current ?? "").trim();
-    const turn = toWellFormedUtf16(rawTurn);
+    const rawTurn = typeof p.turn_id === "string" ? p.turn_id : current ?? "";
+    const turn = toWellFormedUtf16(rawTurn.trim());
     if (p.type === "turn_aborted" || p.type === "task_cancelled" || p.cancelled || p.canceled) {
       if (turn) cancelled.add(turn);
       current = undefined;
@@ -453,12 +469,12 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     ? codexEvent(original.project, original.sessionId, "stop", anchor[1].payload.data as Row)?.eventId : undefined;
   if (o.cursor && (!Number.isSafeInteger(offset) || offset < 1 || !anchor || !o.cursor.eventId ||
       (anchor[0] !== o.cursor.eventId && oldStop !== o.cursor.eventId && anchor[1].legacyEventId !== o.cursor.eventId &&
-          (!anchor[1].legacyEventId || legacyTurnPromptId(o.project, o.session, anchor[1].rawTurn) !== o.cursor.eventId)) ||
+          (!anchor[1].legacyEventId || legacyTurnPromptId(o.project, o.session, anchor[1].rawTurn.trim()) !== o.cursor.eventId)) ||
       anchor[1].prefix !== o.cursor.prefix)) throw new Error("Turn history or selection changed");
   let confirmed = 0;
   let excluded = 0;
   if (!dryRun && service) {
-    for (const [eventId, { payload, turn, prefix, legacyEventId, index: sourceIndex }] of selected.slice(offset)) {
+    for (const [eventId, { payload, turn, rawTurn, prefix, legacyEventId, index: sourceIndex }] of selected.slice(offset)) {
       let applied = false;
       const { project, sessionId: session } = payload;
       const key = captureKey(project, session, eventId);
@@ -469,7 +485,11 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       const origin = old ? { ...old, target: {
         project, sessionId: session, prior: prior ?? key, contentKey: key, queuedAt: spooledAt, mixedFinal: old.mixedFinal,
       } } : undefined;
-      const address = { project, session, turn, eventId };
+      const selectedId = legacyTurnSlot(eventId, {
+        hookType: payload.hookType, project: o.project, sessionId: o.session, data: { turn_id: rawTurn },
+      }, true);
+      if (!selectedId) invalid();
+      const address = { project: o.project, session: o.session, turn: rawTurn, eventId: selectedId };
       // Compare a legacy preview with what live capture saw before the
       // stricter import scrubber replaced the full field. Only the prefix
       // comparison and mask positions cross this in-process boundary.
@@ -505,7 +525,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
         if (slot === prior && actual === legacyId(true)) return eventId;
         if (origin && slot === origin.prior && actual === legacyId(true, true)) return origin.eventId;
       } : undefined;
-      const decision = await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
+      const decision = await withTurnExclusions(service, address, { project, session, turn, eventId }, () => guardedRecovery.run(key, async () => {
         const result = await service.invoke("mem::capture", {
           payload, eventId, recovery: true, spooledAt,
         });

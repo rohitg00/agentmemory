@@ -11,7 +11,7 @@ import type { StateKV } from "../state/kv.js";
 import { isKeyedLockHeld, withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId, legacyTurnSlot, versionedTurn } from "../capture/event-id.js";
+import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId, legacyTurnSlot } from "../capture/event-id.js";
 import {
   turnSlotDeleted, legacyPromptKey, originDeleted, originReceipt, matchesCapture,
   hasOriginPin, isOriginPin, originPinKey, removeQueuedCapture,
@@ -31,7 +31,7 @@ import { readTurnText, TurnTextIntegrityError, TURN_TEXT_LIMIT } from "./observa
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
-import { scrubRecord, stripImportData } from "./privacy.js";
+import { scrubImportText, scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
@@ -418,7 +418,7 @@ export function registerCaptureFunctions(
     return (await kv.get<CompletedEvent>(eventScope(key), key))?.state === "deleted";
   }
 
-  function rejectConflict(eventId: string): CaptureResult {
+  function rejectConflict(eventId: string): Extract<CaptureResult, { status: "rejected" }> {
     counters.rejected++;
     return { status: "rejected", eventId, code: "session_conflict", error: SESSION_OWNER_ERROR, retryable: false };
   }
@@ -557,7 +557,7 @@ export function registerCaptureFunctions(
   }
 
   async function capture(input: {
-    payload: HookPayload; eventId?: string; recovery?: boolean; spooledAt?: unknown; legacySessionJson?: string;
+    payload: HookPayload; eventId?: string; recovery?: boolean; spooledAt?: unknown; legacySessionJson?: unknown;
   }): Promise<CaptureResult> {
     const { codexTurn: _untrusted, ...rawPayload } = input.payload;
     const sessionId = safeSessionId(rawPayload.sessionId);
@@ -569,16 +569,22 @@ export function registerCaptureFunctions(
     const slot = legacyTurnSlot(input.eventId, payload, input.legacySessionJson !== undefined) ?? rawSlot;
     const legacyDelivery = !!slot && (input.eventId === slot || input.eventId === rawSlot);
     let original = rawPayload.sessionId;
-    if (legacyDelivery && input.legacySessionJson !== undefined) {
-      try { original = JSON.parse(input.legacySessionJson); } catch { original = ""; }
-      if (typeof original !== "string" || !original.trim() || safeSessionId(original) !== sessionId) {
+    if (slot && input.legacySessionJson !== undefined) {
+      try { original = typeof input.legacySessionJson === "string" ? JSON.parse(input.legacySessionJson) : ""; } catch { original = ""; }
+      const content = payload.hookType === "prompt_submit" && !legacyDelivery && !input.recovery;
+      if (typeof original !== "string" || !original.trim() || original === original.trim() ||
+          rawPayload.sessionId !== sessionId || sessionId !== sessionId.trim() ||
+          safeSessionId(content ? original.trim() : original) !== sessionId) {
         return { status: "rejected", eventId: input.eventId!, error: "Invalid legacy session", retryable: false };
       }
     }
-    const canonicalSession = legacyDelivery ? safeSessionId(original.trim()) : sessionId;
-    const deliveredOrigin = enabled && legacyDelivery && !input.recovery &&
-      (payload.project !== payload.project.trim() || sessionId !== canonicalSession)
-      ? legacyTurnAddress(payload, canonicalSession) : undefined;
+    // Both generations can carry the address used by a v1 local drain.
+    // Verify a content-based ID against the trimmed address before any I/O.
+    const canonicalSession = slot ? safeSessionId(original.trim()) : sessionId;
+    const originalSession = safeSessionId(original);
+    const deliveredOrigin = enabled && slot && !input.recovery &&
+      (payload.project !== payload.project.trim() || originalSession !== canonicalSession)
+      ? legacyTurnAddress({ ...payload, sessionId: originalSession }, canonicalSession) : undefined;
     if (deliveredOrigin) {
       payload.project = deliveredOrigin.project.trim();
       payload.sessionId = canonicalSession;
@@ -758,7 +764,9 @@ export function registerCaptureFunctions(
         const mixed = original.mixedFinal && await queuedRecord(original.mixedFinal);
         const outcome = await withKeyedLocks([...observationLocks, `obs:${original.sessionId}`], async () => {
           const conflict = await paddedOwnerConflict(original);
-          if (conflict) return conflict;
+          // An exact v2 replay can acknowledge its own old project in an
+          // isolated session. Never authorize a new write under that alias.
+          if (conflict && (conflict.code !== "prompt_identity" || !deliveredOrigin || legacyDelivery)) return conflict;
           const retries: InboxRecord[] = [];
           if (pending && queuedPriorTurn(pending, original.key)) retries.push(pending);
           if (mixed && queuedPriorTurn(mixed, original.mixedFinal)) retries.push(mixed);
@@ -788,9 +796,10 @@ export function registerCaptureFunctions(
               }
             } else if (!waiting) {
               stored = await priorTurnPrompt(kv, original.project, original.sessionId, original.prior, original.key,
-                fields?.prompt ?? fields?.userPrompt, { pending, legacyDelivery: !linked && !input.recovery, confirm: input.recovery });
+                fields?.prompt ?? fields?.userPrompt, { pending, maskKinds: fields?.maskKinds, legacyDelivery, confirm: input.recovery });
             }
           } catch (cause) { return verificationFailure(cause); }
+          if (conflict && !stored) return conflict;
           // Only the matching guarded import can finish a parked v1 recovery.
           // A hook must wait until that recovery commits or is discarded.
           if (waiting && !stored) {
@@ -804,8 +813,9 @@ export function registerCaptureFunctions(
               observationId: waiting.observationId, deduplicated: true } as const;
           }
           if (!stored) return;
-          if (input.recovery) {
-            if (!await retireCopy(key, await queuedRecord(key))) return deferMask();
+          if (input.recovery || (raw && prior && !legacyDelivery)) {
+            const replay = input.recovery ? undefined : { payload, prior: original.prior };
+            if (!await retireCopy(key, await queuedRecord(key), replay)) return deferMask();
             await rememberTurnAddress(kv, key, eventId, payload.sessionId, original, stored.id);
           }
           await repairIndex(stored.id, stored.captureKey ?? original.prior, stored.sessionId).catch(() => {});
@@ -908,7 +918,7 @@ export function registerCaptureFunctions(
         // credential. Apply import redaction before writing the inbox.
         for (const field of ["prompt", "userPrompt"]) {
           const value = data[field];
-          if (typeof value === "string") data[field] = stripImportData(value);
+          if (typeof value === "string") data[field] = scrubImportText(value);
         }
         cleanPayload.data = data;
       }
@@ -976,22 +986,37 @@ export function registerCaptureFunctions(
     });
   }
 
-  // Only the transcript guard can link a trimmed hook to the original v1
-  // session. The caller owns the content lock and both observation locks.
-  async function retireCopy(key: string, pending: InboxRecord | null | undefined) {
+  // The caller owns the content lock and both observation locks. Only
+  // a guarded import can retire another recovery. A live replay must
+  // independently verify its canonical queue entry before acknowledging it.
+  async function retireCopy(key: string, pending: InboxRecord | null | undefined,
+    replay?: { payload: HookPayload; prior: string }) {
     if (!pending) return true;
+    if (replay) {
+      const { payload } = replay;
+      const copy = pending.payload;
+      const origin = copy?.captureOrigin;
+      if (pending.key !== key || !copy?.data || typeof copy.data !== "object" ||
+          copy.hookType !== "prompt_submit" || copy.codexTurn?.role !== "user" ||
+          copy.project !== payload.project || copy.sessionId !== payload.sessionId ||
+          (pending.recovery && !origin) ||
+          (origin && (!origin.pin || origin.guarded || !await hasOriginPin(kv, origin, key)))) return false;
+      const bound = codexEvent(copy.project, copy.sessionId, copy.hookType, copy.data as Record<string, unknown>);
+      if (!bound || bound.eventId !== pending.eventId || bound.turn.turnId !== copy.codexTurn.turnId ||
+          sessionOwnerConflict(payload, payload.project, copy.agentId)) return false;
+    } else if (guardedRecovery.getStore() !== key) return false;
     if (pending.key !== key) {
       const old = guardedRecovery.origin(key);
       if (!old?.mixedFinal || (pending.key !== old.prior && pending.key !== old.mixedFinal) ||
           !pending.recovery || pending.payload?.captureOrigin || !queuedPriorTurn(pending, pending.key)) return false;
     }
-    if (!pending.payload?.codexTurn || guardedRecovery.getStore() !== key ||
+    if (!pending.payload?.codexTurn ||
         captureKey(pending.project, pending.sessionId, pending.eventId) !== pending.key ||
         pending.observationId !== "obs_turn_" + pending.key.slice(4) ||
         pending.payload.project !== pending.project || pending.payload.sessionId !== pending.sessionId ||
-        (pending.payload.captureOrigin && pending.payload.captureOrigin.prior !== guardedRecovery.origin(key)?.prior) ||
+        (pending.payload.captureOrigin && pending.payload.captureOrigin.prior !== (replay?.prior ?? guardedRecovery.origin(key)?.prior)) ||
         (pending.sessionFingerprint && pending.sessionFingerprint !== await sessionFingerprint(pending.sessionId)) ||
-        sessionOwnerConflict(pending.payload, pending.project, undefined)) return false;
+        sessionOwnerConflict(pending.payload, pending.project, replay?.payload.agentId)) return false;
     if (!await kv.get(KV.observations(pending.sessionId), pending.observationId)) await removeInbox(pending);
     return true;
   }
@@ -1181,12 +1206,8 @@ export function registerCaptureFunctions(
   async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "retry-record" | "rejected"> {
     const payload = spoolPayload(record.body);
     if (!payload) return "rejected";
-    // Use the same address as an HTTP submission of this turn.
-    if (versionedTurn(record.eventId, record.body) === "content") {
-      payload.sessionId = payload.sessionId.trim();
-      payload.project = payload.project.trim();
-    }
-    const outcome = await capture({ payload, eventId: record.eventId, spooledAt: record.body["spooledAt"] });
+    const outcome = await capture({ payload, eventId: record.eventId, spooledAt: record.body["spooledAt"],
+      legacySessionJson: record.body["legacySessionJson"] });
     if (outcome.status === "rejected") {
       if (isDeferredPrompt(outcome.code)) return "retry-record";
       return outcome.retryable ? "retry" : "rejected";

@@ -1746,6 +1746,9 @@
                   "hookType": {
                     "type": "string"
                   },
+                  "legacySessionJson": {
+                    "type": "string"
+                  },
                   "project": {
                     "type": "string"
                   },
@@ -8650,6 +8653,9 @@
                     "type": "string"
                   },
                   "hookType": {
+                    "type": "string"
+                  },
+                  "legacySessionJson": {
                     "type": "string"
                   },
                   "project": {

@@ -436,14 +436,17 @@ async function main() {
 	const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
 	const sessionId = hookSessionId(data, enabled);
 	const cwd = hookCwd(data) || process.cwd();
-	const project = enabled ? resolveProject(cwd).trim() : resolveProject(cwd);
+	const folder = resolveProject(cwd);
+	const project = enabled ? folder.trim() : folder;
 	const bound = enabled ? codexEvent(project, sessionId, "prompt_submit", data) : void 0;
 	if (enabled && codexHost(data) && !bound) return;
 	const prompt = data.prompt ?? data.userPrompt;
+	const original = bound ? originalHookSessionId(data, enabled) : sessionId;
 	const body = {
 		hookType: "prompt_submit",
 		sessionId,
-		project,
+		...bound && original !== original.trim() ? { legacySessionJson: JSON.stringify(original) } : {},
+		project: bound ? folder : project,
 		cwd,
 		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 		data: bound && typeof prompt === "string" ? {
