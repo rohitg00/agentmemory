@@ -233,8 +233,10 @@ Commands:
                      Use import --help for formats and --dry-run for a private preview.
   import entire      Import Entire checkpoints from the current repository.
   import-jsonl [p]   Import Claude Code JSONL transcripts. The daemon reads the files.
-                     If given a path, the CLI sends its absolute path and no file contents.
-                     For a container, pass the path inside the container.
+                     The CLI resolves paths locally and sends only the absolute path.
+                     The daemon must allow the directory (AGENTMEMORY_IMPORT_ROOT).
+                     Windows adds a drive to Linux paths. For a Linux container on
+                     Windows, run the CLI inside the Linux container.
                      Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
                      otherwise use the daemon's Claude Code projects directory.
                      --rebind-profile moves one named .jsonl transcript between

@@ -113,6 +113,15 @@ it("reports a managed store as unverified when its health probe fails", async ()
   expect(paths).toContain("/agentmemory/health");
 }, 20_000);
 
+it("explains local path resolution and daemon access before importing JSONL", async () => {
+  const { calls, output } = await cli(["--help"], () => ({}));
+  expect(calls).toHaveLength(0);
+  const help = output.split("import-jsonl [p]")[1]?.split("--rebind-profile")[0];
+  expect(help).toMatch(/CLI resolves.*locally/i);
+  expect(help).toContain("AGENTMEMORY_IMPORT_ROOT");
+  expect(help).toMatch(/inside the Linux container/i);
+});
+
 it("keeps flags out of the import path and warns about an empty import", async () => {
   const { calls, home, output } = await cli(
     ["import-jsonl", "--data-dir", "state", "--max-files", "2", "sessions"],

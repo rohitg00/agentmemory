@@ -599,7 +599,7 @@ Open **Replay** in the viewer and select a recorded session. The timeline shows 
 
 To bring in older Claude Code transcripts, run `import-jsonl` against a running daemon. The CLI expands `~` and resolves relative paths on the machine where you run it. It sends the absolute path to the daemon on localhost. The daemon opens the file or scans the directory on its own filesystem. The CLI never uploads the transcript.
 
-**Local daemon** — When the CLI and daemon share a filesystem, use the transcript's normal path.
+**Local daemon** — The file must be under a directory the daemon allows, even when the CLI and daemon share a filesystem. The default Claude Code projects directory is already allowed. For transcripts elsewhere, add their directory to `AGENTMEMORY_IMPORT_ROOT` on the daemon and restart it.
 
 ```bash
 # Scan ~/.claude/projects, or $CLAUDE_CONFIG_DIR/projects when that variable is set
@@ -611,7 +611,7 @@ npx -y @agentmemory/agentmemory@latest import-jsonl ~/.claude/projects/-my-proje
 
 Without an argument, the CLI uses `$CLAUDE_CONFIG_DIR/projects` if configured. Set the same absolute path in the environment that starts the daemon or in `~/.agentmemory/.env`. Otherwise the daemon selects its own Claude Code projects directory.
 
-**Hosted or containerized daemon** — Copy the transcript to the server or mount its directory read-only in the container. For example, if the daemon sees the directory as `/srv/transcripts`, include that directory in the daemon's `AGENTMEMORY_IMPORT_ROOT` and restart it. Run the CLI on the server or inside the container with the path the daemon can read.
+**Hosted or containerized daemon** — Copy the transcript to the server or mount its directory read-only in the container. For example, if the daemon sees the directory as `/srv/transcripts`, include that directory in the daemon's `AGENTMEMORY_IMPORT_ROOT` and restart it. Run the CLI where it can reach the daemon and resolve the same path. For a Linux container on Windows, run the command inside the container. A native Windows CLI resolves `/srv/transcripts` to a Windows drive path before sending it.
 
 ```bash
 npx -y @agentmemory/agentmemory@latest import-jsonl /srv/transcripts/abc123.jsonl
