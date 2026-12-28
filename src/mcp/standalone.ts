@@ -623,11 +623,12 @@ export async function handleToolCall(
       return await handleProxy(validated, handle);
     } catch (err) {
       invalidateHandle();
-      // A failed daemon query says nothing about matches in the user's store.
+      // A failed daemon read is not a result from the local store.
       if (
         toolName === "memory_sessions" ||
         toolName === "memory_recall" ||
         toolName === "memory_smart_search" ||
+        toolName === "memory_export" ||
         isConfigurationError(err) ||
         isProxyRequired()
       ) {
