@@ -39,7 +39,8 @@ function normalize(word: string): string {
 // same document, never additional results or inferred from inline role labels.
 export class EvidenceIndex {
   private readonly postings = new Map<string, number[]>();
-  private readonly norms: number[];
+  private readonly lengths: Uint32Array;
+  private readonly meanLength: number;
   private readonly scores: Float64Array;
   private readonly docs: { id: string; content: string }[] = [];
 
@@ -47,7 +48,7 @@ export class EvidenceIndex {
     this.scores = new Float64Array(sources.length);
     const cache = new Map<string, string>();
     const ids = new Set<string>();
-    const lengths: number[] = [];
+    this.lengths = new Uint32Array(sources.length);
     for (const [doc, source] of sources.entries()) {
       if (ids.has(source.id)) throw new Error("Duplicate evidence source");
       ids.add(source.id);
@@ -68,15 +69,30 @@ export class EvidenceIndex {
         }
         return tokens.length;
       };
-      lengths.push(add(source.content, "total"));
+      this.lengths[doc] = add(source.content, "total");
       for (const turn of source.userTurns ?? []) add(turn, "user");
     }
-    const mean = lengths.reduce((a, b) => a + b, 0) / lengths.length || 1;
-    this.norms = lengths.map(n => 0.3 + 0.9 * n / mean);
+    this.meanLength = this.lengths.reduce((a, b) => a + b, 0) / sources.length || 1;
   }
 
-  search(query: string, limit: number) {
+  search(query: string, limit: number, include?: (sourceIndex: number) => boolean) {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid evidence limit");
+    // Count only the requested subset in BM25 statistics, as if it had a separate index.
+    let size = this.docs.length, mean = this.meanLength;
+    let allowed: Uint8Array | undefined;
+    if (include) {
+      allowed = new Uint8Array(size);
+      let count = 0, total = 0;
+      for (let i = 0; i < size; i++) {
+        if (!include(i)) continue;
+        allowed[i] = 1;
+        count++;
+        total += this.lengths[i];
+      }
+      if (!count) return [];
+      size = count;
+      mean = total / count || 1;
+    }
     const raw = words(query);
     const keys = raw.filter(w => !stop.has(w) && (w.length > 1 || /\d/.test(w) || hasCjk(w)));
     const scores = this.scores;
@@ -85,12 +101,20 @@ export class EvidenceIndex {
     for (const term of new Set((keys.length ? keys : raw).map(normalize))) {
       const rows = this.postings.get(term);
       if (!rows) continue;
-      const idf = Math.log((this.docs.length + 1) / (rows.length / POSTING_SIZE + 0.5));
+      let frequency = rows.length / POSTING_SIZE;
+      if (allowed) {
+        frequency = 0;
+        for (let i = 0; i < rows.length; i += POSTING_SIZE) frequency += allowed[rows[i]];
+        if (!frequency) continue;
+      }
+      const idf = Math.log((size + 1) / (frequency + 0.5));
       const weight = idf ** 1.25 * (modifiers.has(term) || /^\d{1,2}$/.test(term) ? 1 / 3 : 1);
       for (let i = 0; i < rows.length; i += POSTING_SIZE) {
         const doc = rows[i], total = rows[i + 1], user = rows[i + 2];
+        if (allowed && !allowed[doc]) continue;
+        const norm = 0.3 + 0.9 * this.lengths[doc] / mean;
         // Saturate each field independently so a lengthy reply cannot drown out a short user statement.
-        const contribution = total / (total + this.norms[doc]) + boost * user / (user + 1.2);
+        const contribution = total / (total + norm) + boost * user / (user + 1.2);
         if (scores[doc] === 0) touched.push(doc);
         scores[doc] += weight * contribution;
       }
@@ -100,15 +124,16 @@ export class EvidenceIndex {
       (docs[a].content < docs[b].content ? -1 : docs[a].content > docs[b].content ? 1 : 0);
     // Prune only after every term has contributed. A later tie can win by
     // content, but identical hits retain the order in which they first matched.
-    let cutoff: number | undefined;
+    let cutoff = -Infinity;
     const best: number[] = [];
+    const batch = Math.ceil(limit * 1.5);
     for (const doc of touched) {
-      if (cutoff !== undefined && order(doc, cutoff) >= 0) continue;
+      if (scores[doc] < cutoff || (scores[doc] === cutoff && order(doc, best[limit - 1]) >= 0)) continue;
       best.push(doc);
-      if (best.length === limit * 2) {
+      if (best.length === batch) {
         best.sort(order);
         best.length = limit;
-        cutoff = best[limit - 1];
+        cutoff = scores[best[limit - 1]];
       }
     }
     best.sort(order);

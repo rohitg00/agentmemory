@@ -1,7 +1,7 @@
 import type { QaReceipt } from "./pipeline.js";
 import type { Packing } from "./compact-reader.js";
 
-function distribution(values: number[]) {
+export function distribution(values: number[]) {
   if (!values.length) return null;
   values.sort((a, b) => a - b);
   const at = (fraction: number) => values[Math.ceil(fraction * values.length) - 1];

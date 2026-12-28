@@ -8,7 +8,7 @@ On pull requests the baseline is the exact base commit. Release and manual compa
 
 ## Release decision
 
-Keep the release on hold until the candidate ranks first in **all eight** results in the [published comparison](https://supermemory.ai/research/). Check each row against the strongest documented peer result, including [shmem](https://github.com/second-moment-ai/shmem/blob/main/docs/site/content/benchmarks.md), [MeMoon](https://harnessrouter.ai/blog/memoon-under-the-hood) and [Mem0](https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning). A tie, missing score or incompatible evaluation leaves that row open. Record any use of question labels at inference. For example, shmem selects a LongMemEval prompt by question type and reports roughly 55,000 input tokens per question. Our compact reader does not receive that label.
+Keep the release on hold until the candidate ranks first in **all eight** settings from the [published comparison](https://supermemory.ai/research/). Check each row against the highest result among the [selected peers](../../website/lib/benchmark-scores.ts), including the updated [Mem0](https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning) and [livemem](https://todofor.ai/blog/agent-memory-benchmarks-livemem) results. A tie, missing score or incompatible evaluation leaves that row open. Record any use of question labels at inference. Our compact reader does not receive the question category.
 
 | Benchmark | Evidence needed for first place |
 | --- | --- |
@@ -109,6 +109,21 @@ npm run --silent eval:beam:audit -- --run eval/reports/beam-100K --data eval/dat
 ```
 
 Prepared runs show question counts and exclusions only. For a full judged run the audit checks saved model calls and recomputes the original scores on all questions. A separate view applies exclusions and uses event coverage in place of the event ordering coefficient. It preserves the original results. Differences in aggregation and model settings can still prevent a direct comparison.
+
+### LongMemEval-V2 text histories
+
+This optional check measures retrieval on [LongMemEval-V2](https://github.com/xiaowu0162/LongMemEval-V2). It makes no model calls. Pass `--download` once per tier to fetch missing [pinned text files](https://huggingface.co/datasets/xiaowu0162/longmemeval-v2/tree/f152293e235517d504809563c833d7190b8c713b). Both tiers share the 1.2 GB trajectory file. Use `--data-dir` to point to an existing cache.
+
+```sh
+for tier in small medium; do
+  npm run eval:longmemeval:v2 -- --tier "$tier" --view raw --download --out "eval/reports/v2-$tier-raw"
+  npm run eval:longmemeval:v2 -- --tier "$tier" --view changes --out "eval/reports/v2-$tier-changes"
+done
+```
+
+Both views use the task goal and accessible page text. The `changes` view keeps changed controls, nearby labels and the action target. It drops repeated lines while preserving distinct page titles. Only the trajectories assigned to the question contribute to BM25 statistics or results. Both views consider up to 400 ranked excerpts and pack up to 20,000 o200k_base tokens by default. Set `--context-tokens` to compare a different budget.
+
+The check processes all 451 questions as text. After packing, it counts how many of the 225 text-only questions with phrase references have every normalized phrase present in the excerpts. Each phrase must fit within a single line. The diagnostic ignores phrase order, does not read screenshots and cannot evaluate reasoning or actions. These public examples informed development. Compare the two views using the same tier and budget. Only a separate [official evaluation](https://github.com/xiaowu0162/LongMemEval-V2/blob/main/leaderboard/README.md) can establish answer accuracy. The local report saves digests and counts without the retrieved text.
 
 ## Judged LongMemEval-S run
 
