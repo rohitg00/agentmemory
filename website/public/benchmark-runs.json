@@ -92,8 +92,8 @@
       "method": "The first five distinct sessions are scored against the same 470 answerable questions. All 500 ran. The other 30 lack a reference session and are excluded from both scores. Workspace groups results by session on the local server. BM25 runs in process.",
       "rows": [
         {
-          "label": "BM25 95918c3",
-          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+          "label": "BM25 e627b92",
+          "revision": "e627b92a5b1ca63e5c89dec9f7ca2cec055ce14a"
         },
         {
           "label": "Workspace",
@@ -134,8 +134,8 @@
       "method": "We ran 1,540 non-adversarial questions and excluded six without labeled sources. Each method returns up to ten sessions. Session ranking groups hits on the server. Passage ranking takes the first match per source. Hybrid adds local embeddings to keyword search.",
       "rows": [
         {
-          "label": "BM25 95918c3",
-          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+          "label": "BM25 e627b92",
+          "revision": "e627b92a5b1ca63e5c89dec9f7ca2cec055ce14a"
         },
         {
           "label": "BM25",
@@ -365,7 +365,8 @@
     }
   ],
   "beamPreparation": {
-    "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54",
+    "revision": "e1f5b1462b3059179385ba9a1e5b0dfbeff98f7c",
+    "mode": "beam-compact-v2",
     "scope": "BM25 and compact prompts before generation. Exclusions apply only to the audited question set. No answers or judgments.",
     "tiers": [
       {
@@ -374,8 +375,8 @@
         "excluded": 9,
         "k": 30,
         "cap": 6095,
-        "mean": 6033.9325,
-        "max": 6079
+        "mean": 6077.9075,
+        "max": 6095
       },
       {
         "tier": "500K",
@@ -383,8 +384,8 @@
         "excluded": 20,
         "k": 30,
         "cap": 6096,
-        "mean": 6036.272857142857,
-        "max": 6086
+        "mean": 6080.725714285714,
+        "max": 6096
       },
       {
         "tier": "1M",
@@ -392,8 +393,8 @@
         "excluded": 22,
         "k": 30,
         "cap": 6090,
-        "mean": 6030.07,
-        "max": 6074
+        "mean": 6076.808571428572,
+        "max": 6090
       },
       {
         "tier": "10M",
@@ -401,13 +402,13 @@
         "excluded": 7,
         "k": 60,
         "cap": 13868,
-        "mean": 13756.45,
-        "max": 13821
+        "mean": 13850.64,
+        "max": 13868
       }
     ]
   },
   "readerEvidence": {
-    "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54",
+    "revision": "e627b92a5b1ca63e5c89dec9f7ca2cec055ce14a",
     "scope": "Only annotated questions enter coverage. Search depth counts distinct sessions. Prepared prompts have no answer score.",
     "longMemEvalDepth": [
       {
@@ -442,6 +443,35 @@
       }
     ],
     "variants": [
+      {
+        "bench": "LongMemEval-S",
+        "reader": "compact-bge-v2",
+        "k": 45,
+        "cap": 5012,
+        "prepared": 500,
+        "inputTokens": {
+          "n": 500,
+          "mean": 4917.224,
+          "p50": 4927,
+          "p95": 4947,
+          "max": 4979
+        },
+        "scorable": 470,
+        "complete": 470,
+        "sessionOrder": 315,
+        "embeddingPreparation": {
+          "model": {
+            "name": "BAAI/bge-small-en-v1.5",
+            "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+            "dtype": "fp32",
+            "pooling": "cls",
+            "maxTokens": 256
+          },
+          "texts": 94431,
+          "latencyMs": 957852.887625,
+          "cpuMs": 3785861.11
+        }
+      },
       {
         "bench": "LongMemEval-S",
         "reader": "timeline-v1",
@@ -484,8 +514,73 @@
             "maxTokens": 256
           },
           "texts": 7409,
-          "latencyMs": 45127.643958,
-          "cpuMs": 178476.111
+          "latencyMs": 44721.431625,
+          "cpuMs": 177757.877
+        }
+      }
+    ]
+  },
+  "trajectoryEvidence": {
+    "revision": "e1f5b1462b3059179385ba9a1e5b0dfbeff98f7c",
+    "dataset": "f152293e235517d504809563c833d7190b8c713b",
+    "scope": "Text retrieval only. Every reference phrase must appear on a single line after normalization. Phrases may occur on different lines. No reader or judge ran.",
+    "prepared": 451,
+    "withImages": 29,
+    "eligible": 225,
+    "cap": 20000,
+    "tiers": [
+      {
+        "tier": "small",
+        "raw": {
+          "complete": 120,
+          "meanTokens": 19809.2727,
+          "maxTokens": 19987,
+          "searchP95Ms": 5.3581,
+          "searchCpuMs": 3.8372,
+          "totalCpuMs": 10.0685,
+          "totalMs": 10.0949,
+          "peakRssMiB": 1266.2813,
+          "setupCpuMs": 7203.871,
+          "setupWallMs": 6759.2427
+        },
+        "changes": {
+          "complete": 179,
+          "meanTokens": 19887.9157,
+          "maxTokens": 19984,
+          "searchP95Ms": 0.8148,
+          "searchCpuMs": 0.6115,
+          "totalCpuMs": 5.4341,
+          "totalMs": 5.2109,
+          "peakRssMiB": 585.9375,
+          "setupCpuMs": 4793.989,
+          "setupWallMs": 4419.7696
+        }
+      },
+      {
+        "tier": "medium",
+        "raw": {
+          "complete": 107,
+          "meanTokens": 19804.7029,
+          "maxTokens": 19983,
+          "searchP95Ms": 24.6402,
+          "searchCpuMs": 15.537,
+          "totalCpuMs": 22.1678,
+          "totalMs": 21.3576,
+          "peakRssMiB": 3766.9688,
+          "setupCpuMs": 33261.57,
+          "setupWallMs": 31709.1708
+        },
+        "changes": {
+          "complete": 165,
+          "meanTokens": 19829.153,
+          "maxTokens": 19980,
+          "searchP95Ms": 4.5575,
+          "searchCpuMs": 2.7361,
+          "totalCpuMs": 9.6354,
+          "totalMs": 9.2548,
+          "peakRssMiB": 1186.9531,
+          "setupCpuMs": 19071.357,
+          "setupWallMs": 18447.9223
         }
       }
     ]

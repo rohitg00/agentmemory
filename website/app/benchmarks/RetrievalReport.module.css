@@ -53,7 +53,11 @@
 .outcomes { display: grid; grid-template-columns: repeat(4, 1fr); margin: 24px 0 16px; }
 .outcomes div + div { border-left: 1px solid var(--line); padding-left: 18%; }
 .outcomes dd { margin: 0; font-size: var(--t-25); color: var(--ink); letter-spacing: var(--track-head); }
-.note { font-size: .8125rem; }
+.note, .setup { font-size: .8125rem; }
+.setup { margin-top: 8px; }
+.setup summary { cursor: pointer; color: var(--ink); padding-block: 12px; font-weight: 530; }
+.setup p + p { margin-top: 10px; }
+.setup b { color: var(--ink); font-weight: 550; }
 
 @media (max-width: 860px) {
   .columns { grid-template-columns: minmax(0, 1fr); }

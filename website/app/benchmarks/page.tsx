@@ -54,6 +54,7 @@ export default function BenchmarksPage() {
           <a href="#retrieval"><span aria-hidden="true">↓</span>Local tools</a>
           <a href="#retrieval-report"><span aria-hidden="true">↓</span>Compare builds</a>
           <a href="#longmemeval-s"><span aria-hidden="true">↓</span>LongMemEval-S</a>
+          <a href="#longmemeval-v2"><span aria-hidden="true">↓</span>LongMemEval-V2</a>
           <a href="#reader-evidence"><span aria-hidden="true">↓</span>Reader inputs</a>
           <a href="#search-performance"><span aria-hidden="true">↓</span>Search performance</a>
           <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
@@ -80,7 +81,7 @@ export default function BenchmarksPage() {
         </div>
         {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
           .map((id) => <div id={id} key={id} aria-hidden="true" />)}
-        <p className={s.scope}>The eight suites below test AgentMemory itself. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison</a>. HotpotQA is a separate test.</p>
+        <p className={s.scope}>These eight suites test AgentMemory locally. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison at fixed retrieval budgets</a>. See <a href="#score-comparison">answer and task scores</a> for published results.</p>
         <Explorer />
         <SearchExample />
         <section className={s.notes} aria-labelledby="methods">

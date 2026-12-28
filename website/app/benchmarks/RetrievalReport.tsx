@@ -1,6 +1,7 @@
 import { REPO_URL } from "@/lib/site";
 import runs from "@/public/benchmark-runs.json";
 import report from "@/public/retrieval-report.json";
+import { TrajectoryReport } from "./TrajectoryReport";
 import s from "./RetrievalReport.module.css";
 
 const { date, longmemeval, performance } = report;
@@ -113,7 +114,7 @@ function LongMemEval() {
 function ReaderEvidence() {
   const { longMemEvalDepth, variants } = runs.readerEvidence;
   const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
-  const embedding = variants.find(v => v.embeddingPreparation)?.embeddingPreparation;
+  const duration = (ms: number) => ms < 60000 ? (ms / 1000).toFixed(1) + " s" : (ms / 60000).toFixed(1) + " min";
   const rows = [
     { bench: "LongMemEval-S", packing: report.packing },
     { bench: "LoCoMo", packing: report.locomoPacking },
@@ -123,9 +124,10 @@ function ReaderEvidence() {
       bench, name: "Compact", inputTokens: compact.inputTokens, scorable: compact.coverage.questions,
       complete: compact.coverage.complete, sessionOrder: sessionOrder.coverage.complete,
     };
-    const extra = variants.find(v => v.bench === bench);
-    if (!extra) return [standard];
-    return [standard, { ...extra, name: extra.embeddingPreparation ? "Compact + BGE" : "Timeline" }];
+    const extras = variants.filter(v => v.bench === bench).map(v => ({
+      ...v, name: v.embeddingPreparation ? "Compact + BGE" : "Timeline",
+    }));
+    return [standard, ...extras];
   });
 
   return (
@@ -153,7 +155,7 @@ function ReaderEvidence() {
       </div>
       <div>
         <h2>What fits in the prompt?</h2>
-        <p>A question counts when every marked turn fits in full. Both columns use the same sessions and token limit within each row.</p>
+        <p>Each row uses the same sessions and token limit in both columns. We count a question when every marked turn fits in full.</p>
         <table aria-label="Questions with every marked turn in the reader prompt">
           <thead><tr>
             <th scope="col">Reader input</th>
@@ -170,9 +172,18 @@ function ReaderEvidence() {
             ))}
           </tbody>
         </table>
-        <p className={s.note}>Token counts average the full user message. Timeline can use all sessions.
-          {embedding && <> BGE took {(embedding.latencyMs / 1000).toFixed(1)} seconds to embed {fmt(embedding.texts)} texts locally.</>}{" "}
-          These <a href="/benchmark-runs.json">input checks</a> stop before <a href="#longmemeval-answers">answer grading</a>.</p>
+        <p className={s.note}>Tokens are averages over the full user message. Timeline can use all sessions. These <a href="/benchmark-runs.json">input checks</a> stop before <a href="#longmemeval-answers">answer grading</a>.</p>
+        <details className={s.setup}>
+          <summary>Input limits and local embedding costs</summary>
+          <p>Compact uses up to 30 sessions. The other inputs use these limits. BGE setup runs once before the timed searches. CPU time adds up work across cores.</p>
+          {variants.map(({ bench, reader, k, cap, embeddingPreparation: prep }) => (
+            <p key={reader}>
+              <b>{bench} · {prep ? "Compact + BGE" : "Timeline"}</b>
+              <br />Up to {k} sessions and {fmt(cap)} tokens.
+              {prep && <> Local encoding of {fmt(prep.texts)} texts took {duration(prep.latencyMs)} ({duration(prep.cpuMs)} CPU).</>}
+            </p>
+          ))}
+        </details>
       </div>
     </div>
   );
@@ -230,6 +241,7 @@ export function RetrievalReport() {
         </div>
       </div>
       <ReaderEvidence />
+      <TrajectoryReport data={runs.trajectoryEvidence} />
     </section>
   );
 }

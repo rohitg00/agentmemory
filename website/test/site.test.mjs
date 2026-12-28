@@ -576,14 +576,44 @@ describe("benchmark explorer", () => {
     }
   });
 
-  test("the LongMemEval-S shortcut reopens the answer chart after changing benchmarks or views", {
+  const browserOnly = {
     skip: process.env.SITE_TEST_BROWSER ? false : "set SITE_TEST_BROWSER=chrome to run with installed Chrome",
-  }, async (t) => {
+  };
+
+  async function openBenchmarks(t) {
     const { chromium } = await import("playwright-core");
     const browser = await chromium.launch({ channel: process.env.SITE_TEST_BROWSER });
     t.after(() => browser.close());
     const page = await browser.newPage({ reducedMotion: "reduce" });
     await page.goto(base + "/benchmarks");
+    return page;
+  }
+
+  test("LongMemEval-V2 switches metrics and units on narrow screens", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    await page.setViewportSize({ width: 360, height: 800 });
+    const { trajectoryEvidence: data } = await (await get("/benchmark-runs.json")).json();
+    const chart = page.locator("#longmemeval-v2");
+    const controls = chart.getByRole("group", { name: "LongMemEval-V2 metric" });
+    for (const [name, key, label] of [
+      ["Latency", "searchP95Ms", n => n.toFixed(2) + " ms"],
+      ["CPU", "totalCpuMs", n => n.toFixed(2) + " ms"],
+      ["Setup", "setupCpuMs", n => (n / 1000).toFixed(2) + " s"],
+      ["Memory", "peakRssMiB", n => Math.round(n).toLocaleString("en-US") + " MiB"],
+      ["Evidence", "complete", n => n + " / " + data.eligible],
+    ]) {
+      await controls.getByRole("button", { name, exact: true }).press("Enter");
+      await controls.getByRole("button", { name, pressed: true }).waitFor();
+      const expected = data.tiers.flatMap(tier => [label(tier.raw[key]), label(tier.changes[key])]);
+      assert.deepEqual(await chart.locator("figure b").allTextContents(), expected);
+      assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    await page.locator("#reader-evidence summary").click();
+    assert.ok(await page.locator("#reader-evidence details").evaluate(el => el.open));
+  });
+
+  test("the LongMemEval-S shortcut reopens the answer chart after changing benchmarks or views", browserOnly, async t => {
+    const page = await openBenchmarks(t);
     const shortcut = page.getByRole("link", { name: /LongMemEval-S.*accuracy/ });
     const chart = page.getByRole("region", { name: "Answer and task scores" });
     const button = (name, pressed) => chart.getByRole("button", { name, exact: true, pressed });
@@ -667,8 +697,20 @@ describe("benchmark explorer", () => {
     const section = html.match(/<section id="retrieval-report"[\s\S]*?<\/section>/)?.[0] ?? "";
     const visible = text(section.replaceAll("<!-- -->", ""));
     assert.ok(section.includes(`href="${path}"`));
-    for (const target of ["retrieval-report", "longmemeval-s", "search-performance"]) {
+    for (const target of ["retrieval-report", "longmemeval-s", "search-performance", "reader-evidence", "longmemeval-v2"]) {
       assert.ok(html.includes(`href="#${target}"`) && section.includes(`id="${target}"`));
+    }
+    const runs = await (await get("/benchmark-runs.json")).json();
+    const table = section.match(/<table aria-label="Questions with every marked turn[\s\S]*?<\/table>/)?.[0] ?? "";
+    const rows = [...table.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map(m => text(m[1].replaceAll("<!-- -->", "")));
+    const fmt = n => Math.round(n).toLocaleString("en-US");
+    for (const v of runs.readerEvidence.variants) {
+      const name = v.embeddingPreparation ? "Compact + BGE" : "Timeline";
+      const label = v.bench + " " + name + " · " + fmt(v.inputTokens.mean) + " tokens";
+      assert.ok(rows.some(row => row.includes(label) && row.includes(fmt(v.complete) + "/" + fmt(v.scorable))), label);
+    }
+    for (const t of runs.trajectoryEvidence.tiers) {
+      for (const v of [t.raw, t.changes]) assert.ok(visible.includes(v.complete + " / " + runs.trajectoryEvidence.eligible));
     }
     for (const sha of [report.baseline, report.candidate]) {
       assert.match(sha, /^[0-9a-f]{40}$/);

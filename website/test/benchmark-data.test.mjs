@@ -34,26 +34,65 @@ test("input coverage only counts marked questions and full, bounded prompts", ()
     ["LongMemEval-S", report.packing, 5012, 500, 470],
     ["LoCoMo", report.locomoPacking, 4760, 1540, 1531],
   ]) {
-    const extra = variants.find(row => row.bench === name);
-    assert.equal(extra.prepared, prepared);
-    assert.equal(extra.scorable, annotated);
-    for (const value of [extra.sessionOrder, extra.complete]) {
-      assert.ok(Number.isInteger(value) && value >= 0 && value <= annotated);
-    }
     for (const { coverage: c, inputTokens } of [packing.sessionOrder, packing.compact]) {
       assert.equal(c.questions, annotated);
       assert.ok(0 <= c.complete && c.complete <= c.all && c.all <= c.any && c.any <= c.questions);
       assert.equal(inputTokens.n, prepared);
       assert.ok(inputTokens.mean > 0 && inputTokens.mean <= inputTokens.max && inputTokens.max <= cap);
     }
-    assert.equal(extra.inputTokens.n, prepared);
-    assert.ok(extra.inputTokens.mean > 0 && extra.inputTokens.mean <= extra.inputTokens.max);
-    assert.ok(extra.inputTokens.max <= extra.cap);
+    for (const extra of variants.filter(row => row.bench === name)) {
+      assert.equal(extra.prepared, prepared);
+      assert.equal(extra.scorable, annotated);
+      assert.equal(extra.inputTokens.n, prepared);
+      assert.ok(extra.inputTokens.mean > 0 && extra.inputTokens.mean <= extra.inputTokens.max);
+      assert.ok(extra.inputTokens.max <= extra.cap);
+      assert.equal(extra.accuracy, undefined);
+      for (const value of [extra.sessionOrder, extra.complete]) {
+        assert.ok(Number.isInteger(value) && value >= 0 && value <= annotated);
+      }
+    }
+  }
+});
+
+test("all optional inputs have distinct settings and report local encoder costs separately", () => {
+  assert.deepEqual(variants.map(v => [v.bench, v.reader, v.k, v.cap]), [
+    ["LongMemEval-S", "compact-bge-v2", 45, 5012],
+    ["LongMemEval-S", "timeline-v1", 64, 16000],
+    ["LoCoMo", "locomo-compact-bge-v1", 30, 4760],
+  ]);
+  for (const { reader, embeddingPreparation: prep } of variants) {
+    if (reader.includes("bge")) {
+      assert.equal(prep.model.name, "BAAI/bge-small-en-v1.5");
+      assert.ok(Number.isSafeInteger(prep.texts) && prep.texts > 0);
+      assert.ok(prep.latencyMs > 0 && prep.cpuMs > 0);
+    } else {
+      assert.equal(prep, undefined);
+    }
+  }
+});
+
+test("LongMemEval-V2 uses a common text budget and keeps phrase checks separate from answers", () => {
+  const data = runs.trajectoryEvidence;
+  assert.match(data.revision, /^[0-9a-f]{40}$/);
+  assert.match(data.dataset, /^[0-9a-f]{40}$/);
+  assert.deepEqual([data.prepared, data.eligible, data.withImages, data.cap], [451, 225, 29, 20000]);
+  assert.deepEqual(data.tiers.map(t => t.tier), ["small", "medium"]);
+  for (const { raw, changes } of data.tiers) {
+    for (const v of [raw, changes]) {
+      assert.ok(Number.isInteger(v.complete) && v.complete >= 0 && v.complete <= data.eligible);
+      assert.ok(v.meanTokens > 0 && v.meanTokens <= v.maxTokens && v.maxTokens <= data.cap);
+      assert.ok(v.searchP95Ms > 0 && v.totalMs > 0 && v.peakRssMiB > 0);
+      assert.ok(v.setupCpuMs > 0 && v.setupWallMs > 0);
+      assert.ok(v.totalCpuMs >= v.searchCpuMs && v.searchCpuMs > 0);
+      assert.equal(v.accuracy, undefined);
+      assert.equal(v.score, undefined);
+    }
   }
 });
 
 test("all four BEAM prompt counts include the audit exclusions and carry no answer scores", () => {
-  const { tiers, revision } = runs.beamPreparation;
+  const { tiers, revision, mode } = runs.beamPreparation;
+  assert.equal(mode, "beam-compact-v2");
   assert.match(revision, /^[0-9a-f]{40}$/);
   assert.deepEqual(tiers.map(t => [t.tier, t.prepared, t.excluded]), [
     ["100K", 400, 9], ["500K", 700, 20], ["1M", 700, 22], ["10M", 200, 7],
