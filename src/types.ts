@@ -1073,6 +1073,7 @@ export interface Sentinel {
   linkedActionIds: string[];
   unblockingPending?: true;
   triggerAuditPending?: {
+    expiryId?: string;
     functionId: string;
     details: Record<string, unknown>;
   };
