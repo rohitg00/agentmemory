@@ -3,12 +3,14 @@ import { AnthropicProvider } from "../src/providers/anthropic.js";
 import { fetchWithTimeout } from "../src/providers/_fetch.js";
 import { MinimaxProvider } from "../src/providers/minimax.js";
 import { OpenRouterProvider } from "../src/providers/openrouter.js";
+import { RequestyProvider } from "../src/providers/requesty.js";
 import { OpenAIProvider } from "../src/providers/openai.js";
 import { GeminiEmbeddingProvider } from "../src/providers/embedding/gemini.js";
 import { OpenAIEmbeddingProvider } from "../src/providers/embedding/openai.js";
 import { CohereEmbeddingProvider } from "../src/providers/embedding/cohere.js";
 import { VoyageEmbeddingProvider } from "../src/providers/embedding/voyage.js";
 import { OpenRouterEmbeddingProvider } from "../src/providers/embedding/openrouter.js";
+import { RequestyEmbeddingProvider } from "../src/providers/embedding/requesty.js";
 
 // A fetch mock that never resolves — simulates a hung upstream.
 function hangingFetch(_url: string, _init?: RequestInit): Promise<Response> {
@@ -396,6 +398,8 @@ describe("provider deadlines", () => {
     ["Cohere embeddings", () => new CohereEmbeddingProvider("test-key").embedBatch(["hello"])],
     ["Voyage embeddings", () => new VoyageEmbeddingProvider("test-key").embedBatch(["hello"])],
     ["OpenRouter embeddings", () => new OpenRouterEmbeddingProvider("test-key").embedBatch(["hello"])],
+    ["Requesty chat", () => new RequestyProvider("test-key", "openai/gpt-4o-mini", 1024).compress("system", "user")],
+    ["Requesty embeddings", () => new RequestyEmbeddingProvider("test-key").embedBatch(["hello"])],
   ] as const)("%s aborts the pending request", async (_, invoke) => {
     vi.stubEnv("AGENTMEMORY_LLM_TIMEOUT_MS", "50");
     const requests = vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
@@ -406,6 +410,23 @@ describe("provider deadlines", () => {
     await expect(invoke()).rejects.toThrow();
     expect(requests).toHaveBeenCalled();
     for (const [, init] of requests.mock.calls) expect(init?.signal?.aborted).toBe(true);
+  });
+});
+
+describe("RequestyProvider", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ["http://router.requesty.ai/v1/chat/completions", /must use https/],
+    ["not a url", /not a valid URL/],
+  ])("rejects %s before any request is made", (baseUrl, message) => {
+    expect(() => new RequestyProvider("test-key", "openai/gpt-4o-mini", 1024, baseUrl)).toThrow(message);
+  });
+
+  it.each([null, "", "  \n"])("rejects a reply without an answer: %j", async (content) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ message: { content } }] }));
+    await expect(new RequestyProvider("test-key", "openai/gpt-4o-mini", 1024).compress("s", "u"))
+      .rejects.toThrow("requesty returned unexpected response");
   });
 });
 

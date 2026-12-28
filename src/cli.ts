@@ -2463,7 +2463,7 @@ async function passiveServerChecks(graphPath: string): Promise<DoctorCheck[]> {
     typeof embeddingStatusLabel(flags.embeddingProvider) === "string",
     typeof flags.embeddingHint === "string"
       ? flags.embeddingHint
-      : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini or openrouter with that provider's key",
+      : "Search matches words only. Set EMBEDDING_PROVIDER=local for on-device semantic search, or EMBEDDING_PROVIDER=openai, voyage, cohere, gemini, openrouter or requesty with that provider's key",
   );
   for (const f of flags.flags as { label: string; enabled: boolean; enableHow: string }[]) {
     optional(f.label, f.enabled, f.enableHow);
