@@ -82,6 +82,41 @@ describe("question focus in keyword search", () => {
     }
   });
 
+  it("prioritizes the subject when likely follows a pronoun directly", () => {
+    const index = indexNotes({
+      delays: "Likely airport delays due to fog",
+      hotel: "Our hotel is close to the airport",
+    });
+    for (const clause of ["we likely be", "I likely stay", "they likely end up"]) {
+      const query = "How close to the airport would " + clause + "?";
+      expect(index.search(query, 1)[0]?.obsId, query).toBe("hotel");
+    }
+  });
+
+  it("keeps flag-only matches alongside other matches and inside a scope", () => {
+    const index = indexNotes({
+      flag: "likely is enabled in production",
+      schedule: "The rollout starts on Friday",
+    });
+    for (const query of [
+      "When would the rollout set likely true?",
+      "During the rollout when would we set likely false?",
+      "When would the rollout mark likely active?",
+    ]) {
+      expect(index.search(query).map(row => row.obsId).sort(), query).toEqual(["flag", "schedule"]);
+      expect(index.search(query, 1, "all", id => id === "flag")[0]?.obsId, query).toBe("flag");
+      expect(index.search(query, 1, "all", id => id === "schedule")[0]?.obsId, query).toBe("schedule");
+    }
+    expect(index.search("When would we set likely false?").map(row => row.obsId)).toEqual(["flag"]);
+    expect(index.search("When would the rollout set likely true?")).toEqual(index.search("rollout set likely true"));
+  });
+
+  it("keeps the full weight of other words with the same stem as likely", () => {
+    const index = indexNotes({ preference: "liked", food: "curry" });
+    const query = "What would people who liked curry likely order?";
+    expect(index.search(query)).toEqual(index.search(query.replace("likely ", "")));
+  });
+
   it("keeps a literal likely hint even in questions about hypothetical changes", () => {
     const index = indexNotes();
     for (const query of [

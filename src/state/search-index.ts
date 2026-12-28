@@ -127,40 +127,43 @@ const QUESTION_FILLERS = new Set(
     "there here with about many much").split(" "),
 );
 
-function likelyIsAdverb(query: string): boolean {
+function likelyRole(query: string): "filler" | "hint" | undefined {
   const would = query.search(/\bwould\b/i);
-  if (would < 0 || query.match(/\blikely\b/gi)?.length !== 1) return false;
+  if (would < 0 || query.match(/\blikely\b/gi)?.length !== 1) return;
   const clause = query.slice(would);
-  if (/^(?:what|which|who)\s+would\s+likely\s/i.test(query) || /\bbe\s+likely\s+to\s/i.test(clause)) return true;
+  if (/^(?:what|which|who)\s+would\s+likely\s/i.test(query) || /\bbe\s+likely\s+to\s/i.test(clause) ||
+      /^would\s+(?:i|we|you|they|he|she|it)\s+likely\s/i.test(clause)) return "filler";
 
-  // Require a noun before "likely" and a single final predicate. After a pronoun
-  // and verb, "likely" can instead name the object, as in "would we set likely true?".
-  if (/^would\s+(?:i|we|you|they|he|she|it)\s/i.test(clause)) return false;
-  const subject = /\s(\p{L}+)\s+likely\s+\p{L}+[?？]$/iu.exec(clause)?.[1].toLowerCase();
-  return subject !== undefined && !QUERY_STOP_WORDS.has(subject) && !QUESTION_FILLERS.has(subject);
+  const ending = /\s(\p{L}+)\s+likely\s+(\p{L}+)[?？]$/iu.exec(clause);
+  if (!ending) return;
+  const before = ending[1].toLowerCase();
+  if (QUERY_STOP_WORDS.has(before) || QUESTION_FILLERS.has(before) || /^(?:true|false)$/i.test(ending[2])) return;
+  // "permit likely expire" and "mark likely active" have the same shape.
+  // Keep an ambiguous match available even when other keywords also match.
+  return /^be$/i.test(ending[2]) ? "filler" : "hint";
 }
 
-function focusQuestion(query: string, keywords: string[]): string[] {
-  if (keywords.length < 3 || !/[?？]$/.test(query)) return keywords;
+function focusQuestion(query: string, keywords: string[]) {
+  if (keywords.length < 3 || !/[?？]$/.test(query)) return;
   // A possessive can introduce a second subject. Keep pronouns in that case,
   // and leave quotes, code and paths outside question filtering.
   const plain = query.replace(/(\p{L})['’]s\b/gu, "$1");
-  if (!/^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(plain)) return keywords;
-  if (plain !== query && /\b(?:he|she|they)\b/i.test(query)) return keywords;
+  if (!/^[\p{L}\p{M}\p{N}\s,]+[?？]$/u.test(plain)) return;
+  if (plain !== query && /\b(?:he|she|they)\b/i.test(query)) return;
 
   const asksLabel = /^(?:what|which)\s+(?:(?:is|was)\s+the\s+name\s+of\s+the|(?:types|kinds|sorts)\s+of)\s/i.test(query);
   const elapsed = /^how\s+many\s+(?:seconds|minutes|hours|days|weeks|months|years)\s+(?:have|had)\s+passed\s+since\s/i.test(query);
   const passed = elapsed ? keywords.findIndex(term => /^passed$/i.test(term)) : -1;
-  const dropLikely = keywords.includes("likely") && likelyIsAdverb(query);
+  const likely = keywords.includes("likely") ? likelyRole(query) : undefined;
   const focused = keywords.filter((term, i) => {
     if (/^[A-Z]{2,}$/.test(term)) return true;
     const word = term.toLowerCase();
     if (i === 0 && asksLabel) return false;
     if (passed >= 0 && (i === passed || i === passed + 1)) return false;
-    if (dropLikely && term === "likely") return false;
+    if (likely === "filler" && term === "likely") return false;
     return !QUESTION_FILLERS.has(word);
   });
-  return focused.length >= 2 ? focused : keywords;
+  if (focused.length >= 2) return { keywords: focused, hint: likely === "hint" ? "likely" : undefined };
 }
 
 export function normalizeKeywordText(value: string): string {
@@ -456,9 +459,11 @@ export class SearchIndex {
     targetLayer: SearchLayer = "all",
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const keywords = focusQuestion(query, queryKeywords(query));
+    const original = queryKeywords(query);
+    const focus = focusQuestion(query, original);
+    const keywords = focus?.keywords ?? original;
     const text = keywords.length ? keywords.join(" ") : query;
-    const results = this.searchTerms(text, limit, targetLayer, accepts, query);
+    const results = this.searchTerms(text, limit, targetLayer, accepts, query, focus?.hint);
     return keywords.length === 1 && results.length === 0 && limit > 0
       ? this.searchTerms(query, limit, targetLayer, accepts)
       : results;
@@ -480,6 +485,7 @@ export class SearchIndex {
     targetLayer: SearchLayer,
     accepts?: (obsId: string) => boolean,
     original = text,
+    hint?: string,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const rawTerms = this.tokenize(text);
     const fileKey = queryFilenameKey(original);
@@ -499,6 +505,13 @@ export class SearchIndex {
       for (const synonym of getSynonyms(term)) {
         if (!queryTerms.has(synonym)) queryTerms.set(synonym, { weight: 0.7, slashPhrase: false });
       }
+    }
+
+    if (hint) {
+      // A separate explicit term such as "liked" can have the same stem as "likely".
+      const key = stem(hint);
+      const entry = queryTerms.get(key);
+      if (entry && rawTerms.indexOf(key) === rawTerms.lastIndexOf(key)) entry.weight *= 0.5;
     }
 
     const scores = new Map<string, number>();
