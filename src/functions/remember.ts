@@ -8,13 +8,13 @@ import { removeSessionFromProjectIndex } from "../state/session-index.js";
 import { unindexObservationSession } from "../state/obs-index.js";
 import { memoryToObservation, observationEmbedText, sharesMemoryScope, writeSuccessor } from "../state/memory-utils.js";
 import { deleteAccessLog } from "./access-tracker.js";
-import { deleteFacetsForTargets } from "./facets.js";
+import { attachMemoryFacets, deleteFacetsForTargets } from "./facets.js";
 import { recordAudit } from "./audit.js";
 import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
-import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
+import { MEMORY_TYPES, TTL_TOO_LARGE, parseFacetsInput, ttlExpiry } from "../mcp/remember-arguments.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
 // extensions) mid surrogate pair, leaving a lone high surrogate that renders
@@ -36,6 +36,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       type?: string;
       concepts?: string[];
       files?: string[];
+      facets?: string[] | string;
       ttlDays?: number;
       sourceObservationIds?: string[];
       agentId?: string;
@@ -54,6 +55,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       }
       if (data.concepts && !Array.isArray(data.concepts)) {
         return { success: false, error: "concepts must be an array" };
+      }
+      const parsedFacets = parseFacetsInput(data.facets);
+      if (parsedFacets.error) {
+        return { success: false, error: parsedFacets.error };
       }
       if (data.sourceObservationIds && !Array.isArray(data.sourceObservationIds)) {
         return { success: false, error: "sourceObservationIds must be an array" };
@@ -79,7 +84,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
               ? data.callerAgentId.trim().slice(0, 128)
               : undefined) ?? getAgentId();
 
-      const { memory, supersededId, nearMatch } = await withKeyedLock("mem:remember", async () => {
+      const { memory, supersededId, nearMatch, writtenFacets } = await withKeyedLock("mem:remember", async () => {
         // Candidate generation: query the BM25 index with the new content
         // and Jaccard-compare only the top hits, instead of walking the
         // full memory corpus on every save. The index receives every
@@ -176,6 +181,30 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
 
         if (supersededMemory) {
           await writeSuccessor(kv, memory, supersededMemory, now);
+        } else {
+          await kv.set(KV.memories, memory.id, memory);
+        }
+
+        let writtenFacets: string[];
+        try {
+          writtenFacets = await attachMemoryFacets(kv, memory.id, parsedFacets.facets, {
+            migrateFromId: supersededMemory?.id,
+            now,
+          });
+        } catch (err) {
+          if (supersededMemory) {
+            const restored = await kv.set(KV.memories, supersededMemory.id, supersededMemory).then(
+              () => true,
+              () => false,
+            );
+            if (restored) await kv.delete(KV.memories, memory.id).catch(() => {});
+          } else {
+            await kv.delete(KV.memories, memory.id).catch(() => {});
+          }
+          throw err;
+        }
+
+        if (supersededMemory) {
           // The superseded version stays in KV (the viewer's version
           // chain reads it there) but leaves both search indexes:
           // recall returning an outdated fact as if current is worse
@@ -184,8 +213,6 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             getSearchIndex().remove(supersededMemory.id);
           } catch {}
           vectorIndexRemove(supersededMemory.id);
-        } else {
-          await kv.set(KV.memories, memory.id, memory);
         }
 
         try {
@@ -197,7 +224,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             error: err instanceof Error ? err.message : String(err),
           });
         }
-        return { memory, supersededId, nearMatch };
+        return { memory, supersededId, nearMatch, writtenFacets };
       });
 
       await vectorIndexAddGuarded(
@@ -243,6 +270,8 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       return {
         success: true,
         memory,
+        ...(writtenFacets.length > 0 ? { facets: writtenFacets } : {}),
+        ...(supersededId ? { supersededId } : {}),
         ...(nearMatch && !supersededId
           ? {
               similarTo: {

@@ -1945,6 +1945,7 @@ export function registerApiTriggers(
         type?: string;
         concepts?: string[];
         files?: string[];
+        facets?: string[] | string;
         ttlDays?: number;
         sourceObservationIds?: string[];
         project?: string;

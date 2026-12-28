@@ -9013,6 +9013,12 @@
                   "content": {
                     "type": "string"
                   },
+                  "facets": {
+                    "type": [
+                      "array",
+                      "string"
+                    ]
+                  },
                   "files": {
                     "type": [
                       "array",

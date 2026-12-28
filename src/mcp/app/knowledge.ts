@@ -198,6 +198,7 @@ function save(data: Fields) {
   const title = text(memory.title, memory.content, obsId);
   const body = [
     title !== memory.content && text(memory.content), list("Concepts", memory.concepts),
+    list("Facets", data.facets),
     list("Observations", memory.sourceObservationIds), list("Supersedes", memory.supersedes),
     text(memory.forgetAfter) && `Expires: ${memory.forgetAfter}`,
     text(similar.title, similar.id) && `Similar memory${similarity}: ${text(similar.title, similar.id)}`,

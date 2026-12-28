@@ -16,14 +16,14 @@ import { buildRecallResponse, MAX_RECALL_LIMIT } from "../functions/recall-respo
 import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { parseSearchExpansionIds, type SearchExpansionId } from "./search-arguments.js";
 import { parseSessionArguments } from "./session-arguments.js";
-import { normalizeRememberFields, normalizeStringList, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
+import { normalizeRememberFields, normalizeStringList, parseFacetEntry, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
 import type { Memory, SearchResult, Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { VERSION } from "../version.js";
 import { workspaceArguments } from "./workspace-tools.js";
 import { InsecureSecretTransportError, secretTransportAllowed } from "../secret-store.js";
-import { generateId } from "../state/schema.js";
+import { KV, generateId } from "../state/schema.js";
 import { queryAudit, safeAudit } from "../functions/audit.js";
 import { resolveProject } from "../hooks/_project.js";
 import {
@@ -109,6 +109,7 @@ interface Validated {
   type?: string;
   concepts?: string[];
   files?: string[];
+  facets?: string[];
   ttlDays?: number;
   sourceObservationIds?: string[];
   project?: string;
@@ -262,6 +263,7 @@ async function handleProxy(
           type: v.type,
           concepts: v.concepts,
           files: v.files,
+          ...(v.facets !== undefined && { facets: v.facets }),
           ...(v.ttlDays !== undefined && { ttlDays: v.ttlDays }),
           ...(v.sourceObservationIds !== undefined && { sourceObservationIds: v.sourceObservationIds }),
           ...(v.project !== undefined && { project: v.project }),
@@ -412,8 +414,27 @@ async function handleLocal(
         ...(v.project !== undefined && { project: v.project }),
         ...((v.agentId ?? getAgentId()) !== undefined && { agentId: v.agentId ?? getAgentId() }),
       });
+      if (v.facets?.length) {
+        for (const key of v.facets) {
+          const parsed = parseFacetEntry(key);
+          if (!parsed) continue;
+          const facetId = generateId("fct");
+          await kvInstance.set(KV.facets, facetId, {
+            id: facetId,
+            targetId: id,
+            targetType: "memory",
+            dimension: parsed.dimension,
+            value: parsed.value,
+            createdAt: isoNow,
+          });
+        }
+      }
       const persisted = kvInstance.persist();
-      return textResponse({ saved: id, ...localFallbackNotice(persisted, baseUrl) });
+      return textResponse({
+        saved: id,
+        ...(v.facets?.length ? { facets: v.facets } : {}),
+        ...localFallbackNotice(persisted, baseUrl),
+      });
     }
 
     case "memory_recall":

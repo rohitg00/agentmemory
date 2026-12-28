@@ -3,6 +3,7 @@ import type { StateKV } from "../state/kv.js";
 import { lookupObservationSession } from "../state/obs-index.js";
 import { KV, generateId } from "../state/schema.js";
 import type { Facet, Lesson } from "../types.js";
+import type { ParsedFacet } from "../mcp/remember-arguments.js";
 import { logger } from "../logger.js";
 
 interface TargetLiveness {
@@ -143,6 +144,83 @@ export async function isFacetStillOrphan(kv: StateKV, facet: Facet): Promise<boo
     if (present) return false;
   }
   return true;
+}
+
+export async function attachMemoryFacets(
+  kv: StateKV,
+  targetId: string,
+  facets: readonly ParsedFacet[],
+  options?: { migrateFromId?: string; now?: string },
+): Promise<string[]> {
+  const migrateFromId = options?.migrateFromId;
+  if (facets.length === 0 && !migrateFromId) return [];
+
+  const existingAll = await kv.list<Facet>(KV.facets);
+  const supersededFacets = migrateFromId
+    ? existingAll.filter((f) => f.targetId === migrateFromId && f.targetType === "memory")
+    : [];
+  if (facets.length === 0 && supersededFacets.length === 0) return [];
+
+  const now = options?.now ?? new Date().toISOString();
+  const existingKeys = new Set(
+    existingAll
+      .filter((f) => f.targetId === targetId && f.targetType === "memory")
+      .map((f) => `${f.dimension}:${f.value}`),
+  );
+  const desired: Array<{ dimension: string; value: string; key: string }> = [];
+  const seen = new Set<string>();
+  const addDesired = (dimension: string, value: string) => {
+    const key = `${dimension}:${value}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    desired.push({ dimension, value, key });
+  };
+
+  for (const prev of supersededFacets) {
+    addDesired(prev.dimension, prev.value);
+  }
+  for (const next of facets) {
+    addDesired(next.dimension, next.value);
+  }
+
+  // Write the successor's facets before deleting the superseded ones so a
+  // storage error mid-write can roll back without leaving the old version
+  // untagged.
+  const createdIds: string[] = [];
+  try {
+    for (const entry of desired) {
+      if (existingKeys.has(entry.key)) continue;
+      const facet: Facet = {
+        id: generateId("fct"),
+        targetId,
+        targetType: "memory",
+        dimension: entry.dimension,
+        value: entry.value,
+        createdAt: now,
+      };
+      await kv.set(KV.facets, facet.id, facet);
+      createdIds.push(facet.id);
+    }
+  } catch (error) {
+    await Promise.all(createdIds.map((id) => kv.delete(KV.facets, id).catch(() => {})));
+    throw error;
+  }
+
+  if (supersededFacets.length > 0) {
+    await Promise.all(
+      supersededFacets.map((f) =>
+        kv.delete(KV.facets, f.id).catch((err) => {
+          logger.warn("Failed to remove superseded facet after migration", {
+            facetId: f.id,
+            supersededId: migrateFromId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }),
+      ),
+    );
+  }
+
+  return desired.map((entry) => entry.key);
 }
 
 export function registerFacetsFunction(sdk: IIIClient, kv: StateKV): void {
