@@ -1044,7 +1044,10 @@ export function prefersHtml(accept: string | undefined, format: string | undefin
   for (const entry of accept.replace(/"(?:[^"\\]|\\.)*"/g, '""').split(",")) {
     const [mediaType, ...params] = entry.toLowerCase().split(";").map((part) => part.trim());
     if (mediaType !== "text/html" && mediaType !== "application/json") continue;
-    const weight = params.find((param) => /^q\s*=/.test(param));
+    const weightIndex = params.findIndex((param) => /^q\s*=/.test(param));
+    const mediaParams = weightIndex === -1 ? params : params.slice(0, weightIndex);
+    if (mediaType === "application/json" && mediaParams.some(Boolean)) continue;
+    const weight = params[weightIndex];
     const value = weight?.slice(weight.indexOf("=") + 1).trim();
     const quality = value === undefined ? 1 : /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(value) ? Number(value) : 0;
     if (mediaType === "text/html") htmlQuality = Math.max(htmlQuality, quality);

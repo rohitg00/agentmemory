@@ -626,6 +626,14 @@ describe("prefersHtml", () => {
     ]) expect(prefersHtml(accept, undefined), accept).toBe(true);
     expect(prefersHtml("text/html;q=0", "html")).toBe(true);
   });
+
+  it("does not count profiled JSON as a preference for plain JSON", () => {
+    const profiledJson = 'application/json;profile="https://example.com/v1"';
+    expect(prefersHtml(`${profiledJson}, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(`${profiledJson};q=0.9, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(profiledJson, undefined)).toBe(false);
+    expect(prefersHtml('application/json;q=0.9;ext="example", text/html;q=0.5', undefined)).toBe(false);
+  });
 });
 
 describe("status wiring", () => {
