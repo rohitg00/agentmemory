@@ -24,6 +24,15 @@ export function summaryObservations(observations: CompressedObservation[]): Comp
     (a.compressedAt ?? a.timestamp).localeCompare(b.compressedAt ?? b.timestamp) || a.id.localeCompare(b.id));
 }
 
+export type SummaryTarget = { sessionId: string; expectedRun?: string };
+
+// Coverage survives resumes, but a deferred stop only applies to the run that ended.
+export function summaryRunFingerprint(session: Session): string {
+  return createHash("sha256").update(JSON.stringify([
+    session.id, session.project, session.cwd, session.agentId, session.startedAt, session.endedAt, session.status,
+  ])).digest("hex");
+}
+
 export function summaryFingerprint(session: Session, observations: CompressedObservation[]): string {
   return createHash("sha256").update(JSON.stringify([
     session.id, session.project, session.firstCwd ?? session.cwd, session.agentId, session.firstStartedAt ?? session.startedAt,

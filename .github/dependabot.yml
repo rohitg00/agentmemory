@@ -18,6 +18,10 @@ updates:
       - dependency-name: iii-sdk
     groups:
       minor-and-patch:
+        # Review engine compatibility and Node 20 builds separately from routine updates.
+        exclude-patterns:
+          - "@iii-dev/helpers"
+          - "tsdown"
         update-types:
           - minor
           - patch

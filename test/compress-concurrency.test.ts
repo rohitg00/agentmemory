@@ -123,3 +123,27 @@ describe("live compression", () => {
     expect(getCompressConcurrency()).toBe(expected);
   });
 });
+
+it.each([false, true])("handles missing pages, missing before claim=%s", async missing => {
+  const kv = mockKV();
+  const sdk = mockSdk();
+  const pages = KV.turnText("s", "id");
+  const losePage = async () => kv.delete(pages, (await kv.listKeys(pages))[0]!);
+  registerCompressFunction(sdk as never, kv as never, { name: "test", compress: async () => { await losePage(); return xml; }, summarize: vi.fn() } as never);
+  const scope = KV.observations("s");
+  const row = {
+    id: "id", sessionId: "s", timestamp: "2026-12-22T10:00:00.000Z", title: "Edit", narrative: "edit", facts: [], concepts: [], files: [],
+    compression: { status: "pending" }, source: { hookType: "post_tool_use", toolName: "Edit", toolInput: { file: "a" }, toolOutput: "done" }
+  };
+  const { writeTurnText } = await import("../src/functions/observation-source.js");
+  await writeTurnText(kv as never, row, "source text");
+  await kv.set(scope, "id", row);
+  if (missing) await losePage();
+  const result = await sdk.trigger("mem::compress", { sessionId: "s", observationId: "id" }) as CompressResult;
+  if (missing) {
+    expect(result).toMatchObject({ success: false, error: "source_unavailable" });
+    expect(await kv.get(scope, "id")).toMatchObject({ compression: { status: "failed", error: "source_unavailable" } });
+  }
+  expect(result).not.toMatchObject({ error: "observation_changed", skipped: true });
+  expect(await kv.get(scope, "id")).not.toMatchObject({ compression: { status: "complete" } });
+});

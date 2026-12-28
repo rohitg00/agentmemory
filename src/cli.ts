@@ -15,7 +15,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, dirname, resolve, delimiter as PATH_DELIMITER } from "node:path";
+import { isAbsolute, join, dirname, resolve, delimiter as PATH_DELIMITER } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir, platform, uptime } from "node:os";
 import * as p from "@clack/prompts";
@@ -67,6 +67,7 @@ import { runtimeMetadataPath } from "./runtime-paths.js";
 import { createStartupStderrCapture } from "./cli/startup-stderr.js";
 import {
   configStartsAgentmemoryWorker,
+  isViewerPort,
   probeEngine,
   probeWorker,
   startWorkerAndWait,
@@ -85,13 +86,15 @@ import {
 import { inspectStateStore, stateStoreFix, stateStoreLabel, type StateStoreCheck } from "./cli/state-store-check.js";
 import { SHUTDOWN_HARD_EXIT_MS, registerStartupCleanup, runStartupCleanup } from "./shutdown.js";
 import { processStatIsRunning } from "./cli/process-state.js";
-import { classifyComposeProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
+import { classifyComposeProcess, inspectWindowsProcess, readLinuxProcessArgv, readUnixProcessCwd, readUnixProcessExecutable, writtenBeforeBoot, type ComposeProcessIdentity } from "./cli/compose-process.js";
 import { renderSplash } from "./cli/splash.js";
 import { hasAgentmemoryCommand, isOlder, outdatedGlobalInstall, runProgram, whichBinary } from "./cli/global-install.js";
 import { isFirstRun, readPrefs, resetPrefs, writePrefs } from "./cli/preferences.js";
 import { runOnboarding, shouldSkipInteractiveOnboarding } from "./cli/onboarding.js";
 import { setBootVerbose } from "./logger.js";
-import { envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { customClaudeConfigDir, envFilePath, getRedisUrl, getStateBackend, hydrateProcessEnvFromFile, isEnvFileValue } from "./config.js";
+import { hookAgentId } from "./hooks/_endpoint.js";
+import { isRebindSessionId } from "./replay/profile.js";
 import { III_PINNED_VERSION, VERSION } from "./version.js";
 import { getAllTools, ESSENTIAL_TOOLS } from "./mcp/tools-registry.js";
 import { knownAgents } from "./cli/connect/index.js";
@@ -132,12 +135,6 @@ setBootVerbose(IS_VERBOSE);
 
 const IS_RESET = args.includes("--reset");
 
-// Fold ~/.agentmemory/.env into process.env before any port/URL read
-// (getRestPort/getBaseUrl/getEnginePort) or the --port /
-// --instance / --tools handlers below. Only-if-unset, so a real
-// process.env value — including one just set by a CLI flag — still wins.
-const shellEnv = hydrateProcessEnvFromFile();
-
 // --version / -V early exit. Print VERSION + exit before any side effects
 // (engine boot, env load, dir mkdir). `-v` is taken by --verbose so we
 // reserve `-V` (capital) for version per POSIX convention.
@@ -145,6 +142,15 @@ if (args.includes("--version") || args.includes("-V")) {
   process.stdout.write(`${VERSION}\n`);
   process.exit(0);
 }
+
+const showHelp = args.includes("--help") || args.includes("-h");
+if (!showHelp && !isAbsolute(homedir())) {
+  console.error(`AgentMemory requires an absolute home directory. Set ${IS_WINDOWS ? "USERPROFILE" : "HOME"} and try again.`);
+  process.exit(1);
+}
+
+// Load private settings before resolving port and provider overrides.
+const shellEnv = showHelp ? process.env : hydrateProcessEnvFromFile();
 
 // Pinned iii-engine version. The engine, the iii-sdk and the @iii-dev/helpers
 // packages in package.json must stay on the same release: the worker speaks
@@ -210,7 +216,7 @@ function wrapList(items: readonly string[], indent: number, width = 78): string 
   return lines.join(`\n${" ".repeat(indent)}`);
 }
 
-if (args.includes("--help") || args.includes("-h")) {
+if (showHelp) {
   if (args[0] === "import") {
     console.log(args[1] === "entire" ? ENTIRE_IMPORT_HELP : IMPORT_HELP);
     process.exit(0);
@@ -255,12 +261,22 @@ Commands:
                      --agent-id <id> narrows it; --limit <N> bounds the batch.
                      --retry explicitly retries compression; --json for machine output.
   graph-index       Inspect bounded graph index status. --json for machine output.
+                     incomplete lists affected IDs and reasons, up to 100 records
+                     scanned per page. Use --limit <N> and --cursor <token>.
                      migrate --allow-legacy-scan explicitly scans legacy graph data.
                      resume continues a sealed migration without another full scan.
   import <source>    Import project memories from notes, exports or user messages.
                      Use import --help for formats and --dry-run for a private preview.
   import entire      Import Entire checkpoints from the current repository.
-  import-jsonl [p]   Import Claude Code JSONL transcripts (default: ~/.claude/projects)
+  import-jsonl [p]   Import Claude Code JSONL transcripts from the given path.
+                     Without a path, use $CLAUDE_CONFIG_DIR/projects if set,
+                     otherwise use the daemon's Claude Code projects directory.
+                     --rebind-profile moves one named .jsonl transcript between
+                     profiles when saved events match. Requires an authenticated daemon.
+                     If the transcript lacks sessionId, add --rebind-session <id>
+                     with the original sess_ ID from the viewer's Copy ID button
+                     or authenticated GET /agentmemory/replay/sessions.
+                     Session conflicts skip affected files and exit with status 1.
                      --max-files <N> | --max-files=<N>: override scan cap (default 200, max 1000;
                      out-of-range is rejected; for trees >1000 files, batch by subdirectory)
 
@@ -425,16 +441,9 @@ let discoveredViewerPort: number | null = null;
 export async function discoverViewerPort(): Promise<void> {
   if (discoveredViewerPort !== null) return;
   try {
-    const res = await fetch(`${getBaseUrl()}/agentmemory/livez`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(1000),
+    await probeWorker(getBaseUrl(), AbortSignal.timeout(1000), (port) => {
+      discoveredViewerPort = port;
     });
-    if (res.ok) {
-      const data = await res.json() as { viewerPort?: number | null };
-      if (typeof data.viewerPort === "number") {
-        discoveredViewerPort = data.viewerPort;
-      }
-    }
   } catch {}
 }
 
@@ -1191,20 +1200,7 @@ function composePidIdentity(pid: number, state: ComposeEngineState): ComposeProc
 }
 
 function inspectProcess(pid: number): InspectedProcess | null {
-  if (IS_WINDOWS) {
-    try {
-      // Preserve the existing PowerShell CIM ExecutablePath check on Windows;
-      // if CIM does not provide a path, the process is not considered owned.
-      // Search only Windows' own modules: a short-lived PowerShell otherwise reads
-      // every installed one each time, over 20 s with Az or AWS Tools present.
-      const script = `$env:PSModulePath = $PSHOME + '\\Modules'; $process = Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}'; if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | ConvertTo-Json -Compress }`;
-      const result = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-      const processInfo = JSON.parse(result) as { command?: string; executable?: string };
-      return { command: processInfo.command ?? "", executable: processInfo.executable ?? "" };
-    } catch {
-      return null;
-    }
-  }
+  if (IS_WINDOWS) return inspectWindowsProcess(pid);
   const os = platform() === "darwin" ? "darwin" : "linux";
   const executable = readUnixProcessExecutable(pid, os);
   const cwd = readUnixProcessCwd(pid, os);
@@ -1998,7 +1994,9 @@ async function runStatus() {
     else if (connection === "unrecognized") lines = unrecognizedServiceLines(base);
     else lines = [`A server answers at ${base}, but /agentmemory/livez and /agentmemory/health did not respond.`, "Check the agentmemory logs, then run status again."];
     p.log.error(lines.join("\n"));
-    process.exit(1);
+    // On Windows, Node aborts when process.exit() follows several fetch() calls, so let the process end by itself.
+    process.exitCode = 1;
+    return;
   }
 
   try {
@@ -2011,7 +2009,7 @@ async function runStatus() {
       apiFetch<any>(base, "diagnostics/followup"),
     ]);
 
-    if (typeof healthRes?.viewerPort === "number") {
+    if (isViewerPort(healthRes?.viewerPort)) {
       discoveredViewerPort = healthRes.viewerPort;
     }
     const h = healthRes?.health;
@@ -2120,7 +2118,7 @@ async function runStatus() {
     }
   } catch (err) {
     p.log.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    process.exitCode = 1;
   }
 }
 
@@ -3524,36 +3522,67 @@ async function runConnectCmd(): Promise<void> {
   await runConnect(args.slice(1));
 }
 
+async function daemonImportSource(base: string, headers: Record<string, string>) {
+  if (!headers.Authorization) return undefined;
+  const res = await fetch(`${base}/agentmemory/replay/import-source`, {
+    method: "GET",
+    headers: { ...headers, "x-agentmemory-source": "cli" },
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  });
+  // Older daemons select the directory themselves when the import omits path.
+  if (res.status === 404 || res.status === 405) return undefined;
+  if (res.status === 401) throw new Error("Replay source lookup failed. Set AGENTMEMORY_SECRET to match the server's secret.");
+  if (!res.ok) throw new Error(`Replay source lookup failed (HTTP ${res.status}).`);
+  const source = await res.json() as { path?: unknown; supportsProfileRebind?: unknown };
+  if (typeof source?.path !== "string" || !isAbsolute(source.path)) {
+    throw new Error("The daemon returned an invalid replay source. Pass an explicit file or directory.");
+  }
+  return { path: source.path, supportsProfileRebind: source.supportsProfileRebind === true };
+}
+
 async function runImportJsonl(): Promise<void> {
   // Long-form flags that take a value. Their value tokens must be
   // consumed alongside the flag so they don't leak into positional
   // args (e.g. `--port 3114 import-jsonl` would otherwise turn
   // 3114 into pathArg).
-  const VALUE_FLAGS = new Set(["--port", "--tools", "--data-dir"]);
+  const VALUE_FLAGS = new Set(["--port", "--instance", "--tools", "--data-dir"]);
   let maxFiles: number | undefined;
+  let rebindProfile = false;
+  let rebindSessionId: string | undefined;
   const tail = args.slice(1);
   const positional: string[] = [];
   for (let i = 0; i < tail.length; i++) {
     const a = tail[i]!;
-    if (a === "--max-files") {
-      const raw = tail[i + 1];
-      const parsed = raw !== undefined ? parseInt(raw, 10) : NaN;
-      if (Number.isInteger(parsed) && parsed > 0) {
-        maxFiles = parsed;
-      } else if (raw !== undefined) {
-        p.log.warn(`Ignoring --max-files ${raw}: expected a positive integer.`);
+    if (a === "--rebind-profile") {
+      if (rebindProfile) {
+        p.log.error("Pass --rebind-profile only once.");
+        process.exit(1);
       }
-      i++;
+      rebindProfile = true;
       continue;
     }
-    if (a.startsWith("--max-files=")) {
-      const raw = a.slice("--max-files=".length);
-      const parsed = parseInt(raw, 10);
-      if (Number.isInteger(parsed) && parsed > 0) {
-        maxFiles = parsed;
-      } else {
-        p.log.warn(`Ignoring --max-files=${raw}: expected a positive integer.`);
+    if (a.startsWith("--rebind-profile=")) {
+      p.log.error("--rebind-profile takes no value. Pass the .jsonl file as a separate argument.");
+      process.exit(1);
+    }
+    if (a === "--rebind-session" || a.startsWith("--rebind-session=")) {
+      const id = a === "--rebind-session" ? tail[++i] : a.slice("--rebind-session=".length);
+      if (rebindSessionId !== undefined || !isRebindSessionId(id)) {
+        p.log.error("Pass --rebind-session once with an ID consisting of sess_ followed by 16 lowercase hexadecimal digits.");
+        process.exit(1);
       }
+      rebindSessionId = id;
+      continue;
+    }
+    if (a === "--max-files" || a.startsWith("--max-files=")) {
+      const raw = a === "--max-files" ? tail[++i] : a.slice("--max-files=".length);
+      const limit = raw && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(limit) || limit < 1) {
+        p.log.error("--max-files must be a positive integer.");
+        process.exit(1);
+      }
+      maxFiles = limit;
       continue;
     }
     if (VALUE_FLAGS.has(a)) {
@@ -3564,7 +3593,14 @@ async function runImportJsonl(): Promise<void> {
     positional.push(a);
   }
   const pathArg = positional[0];
-
+  if (rebindSessionId && !rebindProfile) {
+    p.log.error("--rebind-session requires --rebind-profile and one explicit .jsonl file path.");
+    process.exit(1);
+  }
+  if (rebindProfile && (positional.length !== 1 || !pathArg?.endsWith(".jsonl"))) {
+    p.log.error("--rebind-profile requires one explicit .jsonl file path.");
+    process.exit(1);
+  }
   const port = getRestPort();
   const base = `http://localhost:${port}`;
 
@@ -3592,13 +3628,27 @@ async function runImportJsonl(): Promise<void> {
     process.exit(1);
   }
 
-  const body: Record<string, unknown> = {};
-  if (pathArg) body["path"] = resolve(pathArg.startsWith("~") ? join(homedir(), pathArg.slice(1)) : pathArg);
-  if (maxFiles !== undefined) body["maxFiles"] = maxFiles;
-
   const headers: Record<string, string> = { "content-type": "application/json", ...bearerHeaders(base) };
+  const customConfigDir = customClaudeConfigDir();
+  const daemonSource = rebindProfile || (!pathArg && !customConfigDir)
+    ? await daemonImportSource(base, headers)
+    : undefined;
+  if (rebindProfile && !daemonSource?.supportsProfileRebind) {
+    throw new Error("--rebind-profile requires an authenticated daemon that supports profile rebinding. Check AGENTMEMORY_SECRET and update the daemon.");
+  }
+  const path = pathArg
+    ? resolve(pathArg.startsWith("~") ? join(homedir(), pathArg.slice(1)) : pathArg)
+    : customConfigDir ? resolve(customConfigDir, "projects") : daemonSource?.path;
+  const source = pathArg || path || "the daemon's Claude Code projects directory";
+  const body: Record<string, unknown> = {};
+  if (path) body["path"] = path;
+  if (maxFiles !== undefined) body["maxFiles"] = maxFiles;
+  if (rebindProfile) body["rebindProfile"] = true;
+  if (rebindSessionId) body["rebindSessionId"] = rebindSessionId;
+  const agentId = hookAgentId();
+  if (agentId) body["agentId"] = agentId;
 
-  p.log.info(`Importing JSONL from ${pathArg || "~/.claude/projects"}…`);
+  p.log.info(`Importing JSONL from ${source}…`);
   const spinner = p.spinner();
   spinner.start("scanning files");
 
@@ -3615,6 +3665,7 @@ async function runImportJsonl(): Promise<void> {
       success?: boolean;
       error?: string;
       imported?: number;
+      conflicts?: number;
       sessionIds?: string[];
       observations?: number;
       discovered?: number;
@@ -3634,7 +3685,9 @@ async function runImportJsonl(): Promise<void> {
         process.exit(1);
       }
     }
-    if (!res.ok || json.success !== true) {
+    const conflicts = json.conflicts ?? 0;
+    const allConflicted = json.success === false && conflicts > 0;
+    if ((!res.ok || json.success !== true) && !allConflicted) {
       spinner.stop("failed");
       const detail =
         json.error ||
@@ -3659,7 +3712,13 @@ async function runImportJsonl(): Promise<void> {
     spinner.stop(
       `imported ${json.imported ?? 0} file(s), ${json.observations ?? 0} observation(s) across ${json.sessionIds?.length || 0} session(s)`,
     );
-    if(!json.imported || json.imported === 0) {
+    if (conflicts > 0) {
+      p.log.error(`Skipped ${conflicts} file(s) due to session conflicts.${json.error ? ` ${json.error}` : ""}`);
+      p.log.info(rebindProfile
+        ? "Check that this transcript has the same saved events, project and agent as the original session."
+        : "Check the source profile, project and agent. Only for a moved transcript with matching history, run import-jsonl <file.jsonl> --rebind-profile.");
+      process.exitCode = 1;
+    } else if (!json.imported) {
       p.log.warn('\n Warning: No valid JSONL session logs were imported.');
       p.log.info(`Note: Claude Code's default 'cleanupPeriodDays' setting auto-purges logs older than 30 days.`);
       p.log.info(`If your historical logs were cleaned up by Claude, use the recommended live auto-capture hooks instead:`);
@@ -3669,19 +3728,18 @@ async function runImportJsonl(): Promise<void> {
       const cap = json.maxFiles ?? 200;
       const upper = json.maxFilesUpperBound ?? 1000;
       const discovered = json.discovered ?? 0;
-      const skipped = discovered - (json.imported ?? 0);
-      const discoveredLabel = json.traversalCapped
-        ? `${discovered}+ (traversal halted at safety cap)`
-        : String(discovered);
-      const baseMsg = `Hit the ${cap}-file scan cap; ${skipped} of ${discoveredLabel} discovered file(s) were skipped.`;
+      const skipped = Math.max(0, discovered - cap);
+      const baseMsg = skipped
+        ? `Hit the ${cap}-file scan cap. ${skipped} of ${discovered} discovered file(s) were skipped by the cap.`
+        : `Discovered ${discovered} file(s).`;
       // If we already saw more than the server's hard cap (or the
       // walker stopped early), bumping --max-files won't help on its
       // own — recommend batching by subdirectory.
       if (discovered > upper || json.traversalCapped) {
-        p.log.warn(
-          `${baseMsg} Tree exceeds the server's --max-files limit of ${upper}; ` +
-            `batch by subdirectory (run import-jsonl once per project under ~/.claude/projects).`,
-        );
+        const reason = json.traversalCapped
+          ? "Traversal stopped at the safety cap. More files may remain."
+          : `Tree exceeds the server's --max-files limit of ${upper}.`;
+        p.log.warn(`${baseMsg} ${reason} Batch by subdirectory (run import-jsonl once per project under ${source}).`);
       } else {
         const suggested = Math.min(
           Math.max((discovered || cap) + 100, cap * 2),
@@ -3879,13 +3937,13 @@ function captureSpoolDirs(): string[] {
 }
 
 async function runCapture(): Promise<void> {
-  const code = await runCaptureCommand({
+  // Not process.exit(): on Windows, Node aborts when it follows several fetch() calls, as a drain makes.
+  process.exitCode = await runCaptureCommand({
     base: getBaseUrl(),
     args: args.slice(1),
     secret: resolveClientSecret(getBaseUrl()),
     dirs: captureSpoolDirs(),
   });
-  process.exit(code);
 }
 
 async function runCompression(): Promise<void> {
@@ -3900,7 +3958,10 @@ async function runCompression(): Promise<void> {
 
 async function runGraphIndex(): Promise<void> {
   const base = getBaseUrl();
-  process.exit(await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base) }));
+  // Check the original environment before CLI defaults and flags populated the data directory and port.
+  const usesClientEnv = ["AGENTMEMORY_URL", "III_REST_PORT", "AGENTMEMORY_DATA_DIR", "AGENTMEMORY_SECRET", "AGENTMEMORY_CREDENTIAL_MODE"]
+    .some(key => shellEnv[key] !== undefined);
+  process.exitCode = await runGraphIndexCommand({ base, args: args.slice(1), secret: resolveClientSecret(base), usesClientEnv });
 }
 
 async function runImport(): Promise<void> {
@@ -3912,7 +3973,7 @@ async function runImport(): Promise<void> {
   }
   const url = process.env["AGENTMEMORY_URL"];
   const base = url && !hasExplicitLocalPortOverride ? url.replace(/\/+$/, "") : getBaseUrl();
-  const secret = !args.includes("--dry-run") && isLoopbackUrl(base)
+  const secret = !args.includes("--dry-run") && !args.includes("--reconcile-turns") && isLoopbackUrl(base)
     ? resolveClientSecret(base, cliClientEnv(base, shellEnv))
     : undefined;
   const options = { base, args: args.slice(2), secret, shellEnv };
