@@ -1,11 +1,12 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
 import { registerCheckpointsFunction } from "../src/functions/checkpoints.js";
-import type { Action, ActionEdge, Checkpoint } from "../src/types.js";
+import { KV } from "../src/state/schema.js";
+import type { Action, ActionEdge, AuditEntry, Checkpoint } from "../src/types.js";
 
 function mockKV() {
   const store = new Map<string, Map<string, unknown>>();
@@ -154,6 +155,106 @@ describe("Checkpoint Functions", () => {
   });
 
   describe("mem::checkpoint-resolve", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it.each([
+      ["passed", 60001],
+      ["failed", 60000],
+    ] as const)(
+      "expires a checkpoint instead of resolving it as %s after %i ms",
+      async (status, elapsedMs) => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-02-01T00:00:00Z"));
+        await kv.set("mem:actions", "act_1", makeAction("act_1", "pending"));
+
+        const { checkpoint } = (await sdk.trigger("mem::checkpoint-create", {
+          name: "Expired Gate",
+          linkedActionIds: ["act_1"],
+          expiresInMs: 60000,
+        })) as { checkpoint: Checkpoint };
+        expect((await kv.get<Action>("mem:actions", "act_1"))?.status).toBe("blocked");
+
+        vi.setSystemTime(Date.now() + elapsedMs);
+        const result = await sdk.trigger("mem::checkpoint-resolve", {
+          checkpointId: checkpoint.id,
+          status,
+        });
+
+        expect.soft(result).toEqual({ success: false, error: "checkpoint already expired" });
+        expect.soft((await kv.get<Action>("mem:actions", "act_1"))?.status).toBe("blocked");
+        expect(await kv.get<Checkpoint>("mem:checkpoints", checkpoint.id)).toMatchObject({
+          status: "expired",
+          resolvedAt: expect.any(String),
+        });
+        expect(await sdk.trigger("mem::checkpoint-expire", {})).toEqual({ success: true, expired: 0 });
+        const audits = await kv.list<AuditEntry>(KV.auditMonth(checkpoint.createdAt.slice(0, 7)));
+        expect(audits.filter((audit) => audit.functionId === "mem::checkpoint-resolve")).toMatchObject([
+          {
+            operation: "checkpoint_resolve",
+            targetIds: [checkpoint.id],
+            details: { action: "expire", previousStatus: "pending", newStatus: "expired" },
+          },
+        ]);
+      },
+    );
+
+    it.each([
+      ["resolve", "expire", false],
+      ["expire", "resolve", true],
+    ] as const)(
+      "recovers an expiration audit from checkpoint-%s via checkpoint-%s (row stored: %s)",
+      async (firstOperation, retryOperation, storeBeforeError) => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-02-01T00:00:00Z"));
+        await kv.set(KV.actions, "act_1", makeAction("act_1", "pending"));
+        const { checkpoint } = (await sdk.trigger("mem::checkpoint-create", {
+          name: "Expired Gate",
+          linkedActionIds: ["act_1"],
+          expiresInMs: 1000,
+        })) as { checkpoint: Checkpoint };
+        vi.setSystemTime(Date.now() + 1000);
+        const resolvedAt = new Date().toISOString();
+        const auditScope = KV.auditMonth("2026-02");
+        const firstFunction = `mem::checkpoint-${firstOperation}`;
+        const run = (operation: string) => sdk.trigger(`mem::checkpoint-${operation}`, {
+          checkpointId: checkpoint.id, status: "passed",
+        });
+        const expirationAudits = async (scope: string) =>
+          (await kv.list<AuditEntry>(scope)).filter((entry) =>
+            entry.targetIds.includes(checkpoint.id) && entry.details.action === "expire");
+        const set = kv.set;
+        const spy = vi.spyOn(kv, "set").mockImplementation(async (scope, id, row) => {
+          if (scope === auditScope) {
+            if (storeBeforeError) await set(scope, id, row);
+            throw new Error("expiration audit unavailable");
+          }
+          return set(scope, id, row);
+        });
+        await expect(run(firstOperation)).rejects.toThrow("expiration audit unavailable");
+        spy.mockRestore();
+        expect(await kv.get<Checkpoint>(KV.checkpoints, checkpoint.id)).toMatchObject({
+          status: "expired", resolvedAt, expirationAuditPending: firstFunction,
+        });
+        expect(await expirationAudits(auditScope)).toHaveLength(storeBeforeError ? 1 : 0);
+        expect((await kv.get<Action>(KV.actions, "act_1"))?.status).toBe("blocked");
+
+        vi.setSystemTime(new Date("2026-03-01T00:00:00Z"));
+        const alreadyExpired = { success: false, error: "checkpoint already expired" };
+        const nothingExpired = { success: true, expired: 0 };
+        expect(await run(retryOperation)).toEqual(retryOperation === "resolve" ? alreadyExpired : nothingExpired);
+        expect(await kv.get<Checkpoint>(KV.checkpoints, checkpoint.id)).not.toHaveProperty("expirationAuditPending");
+        expect((await kv.get<Action>(KV.actions, "act_1"))?.status).toBe("blocked");
+        expect(await run("resolve")).toEqual(alreadyExpired);
+        expect(await run("expire")).toEqual(nothingExpired);
+        expect(await expirationAudits(auditScope)).toMatchObject([{
+          timestamp: resolvedAt,
+          functionId: firstFunction,
+          details: { action: "expire", previousStatus: "pending", newStatus: "expired" },
+        }]);
+        expect(await expirationAudits(KV.auditMonth("2026-03"))).toEqual([]);
+      },
+    );
+
     it("resolves a pending checkpoint to passed", async () => {
       const created = (await sdk.trigger("mem::checkpoint-create", {
         name: "CI Gate",
@@ -242,6 +343,7 @@ describe("Checkpoint Functions", () => {
         name: "Gate 2",
         type: "approval",
         linkedActionIds: ["act_1"],
+        expiresInMs: 60000,
       })) as { success: boolean; checkpoint: Checkpoint };
 
       await sdk.trigger("mem::checkpoint-resolve", {
@@ -415,7 +517,7 @@ describe("Checkpoint Functions", () => {
     it("does not expire non-pending checkpoints", async () => {
       const created = (await sdk.trigger("mem::checkpoint-create", {
         name: "Already Passed",
-        expiresInMs: 1,
+        expiresInMs: 60000,
       })) as { success: boolean; checkpoint: Checkpoint };
 
       await sdk.trigger("mem::checkpoint-resolve", {
