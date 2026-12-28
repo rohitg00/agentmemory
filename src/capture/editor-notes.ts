@@ -32,8 +32,9 @@ const SELECTED_FUNCTION = new RegExp(/^\s*(?:export\s+)?function\s+[$\p{ID_Conti
 // Declaration heads can also put words next to each other.
 const DECLARATION_WORD = /^(?:const|let|var|function|class|async|export|import|default|extends|implements|type|interface|enum|declare|as|satisfies|of)$/;
 const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}.]+/u;
-const BRANCHES = /\?(?=\s*[^;?:\s][^;?:]*:\s*[^;\s}])/;
+const BRANCHES = /\s*\?(?=\s*[^;?:\s][^;:]*:\s*[^;\s}]|\s*[$\p{ID_Continue}.]+\()/u;
 const CONDITIONAL = new RegExp(/(^|[=(:,;{}!?&|)\[])\s*/.source + CONDITION.source + BRANCHES.source, "gu");
+const QUESTION_LABEL = /^[;!)}]\s+[\p{L}\p{M}]+\s*\?\s+\p{Lu}\p{Ll}+:\s+\p{L}+(?:\s+\p{L}|[.!?](?=\s|$))/u;
 
 // Only used on legacy excerpts (at most 200 characters). Track the last
 // significant token without consuming it as part of a pattern. In particular,
@@ -88,10 +89,12 @@ function selectionProse(body: string): string {
     operand = cast || typeOperator || (expressionStart && !label && !BLOCK.test(word) && word !== "}");
     previous = word;
   }
-  // Only mask a conditional at an expression boundary with both branches
-  // visible. "How do I return this? Example: ..." is still a question.
+  // A call can start a conditional branch even when the colon was cut off.
+  // After a statement, "Why? Example: ..." introduces a label instead.
+  const visible = prose.replace(CONDITIONAL, (match, boundary, offset) =>
+    QUESTION_LABEL.test(prose.slice(offset)) ? match : boundary + " ");
   const explanation = body.replace(/[^\s?]*\/\*[^\s?]*/g, "path");
-  return (prose.replace(CONDITIONAL, "$1 ") + explanation).replace(/["'“”‘’\x60]/g, "")
+  return (visible + explanation).replace(/["'“”‘’\x60]/g, "")
     .replace(/\s+\([^()]*\)(?=\?)/g, "").replace(/(\p{L})\.(?=\p{L})/gu, "$1");
 }
 
@@ -102,7 +105,10 @@ function editorFragment(tag: string, body: string): boolean {
   // comment and a separate question can be identical. Prefer the code in
   // that case. Newly captured literal questions keep their typed attribution.
   const prose = tag === "ide_selection" ? selectionProse(body) : body;
-  if (/(?:\p{L}['’]?\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
+  // A question can stand alone after a sentence or a declaration. Leave
+  // optional fields ("name? : string") and nullish coalescing as code.
+  const question = /(?:\p{L}['’]?|[\p{N}\p{Sentence_Terminal};:…—–)\]}])\s+[\p{L}\p{M}'’-]+[ \t]*[?؟]!*(?=\s|$)(?!\s*:)/u;
+  if (question.test(prose) || /\p{L}？(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") {
     // Use the same comment-free declaration prefix as the annotation check.
