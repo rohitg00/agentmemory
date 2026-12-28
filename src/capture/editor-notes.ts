@@ -33,6 +33,7 @@ const SELECTED_FUNCTION = new RegExp(/^\s*(?:export\s+)?function\s+[$\p{ID_Conti
 const DECLARATION_WORD = /^(?:const|let|var|function|class|async|export|import|default|extends|implements|type|interface|enum|declare|as|satisfies|of)$/;
 const CONDITION = /(?:^|[=(:,;{}!?&|)\[])\s*((?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*[$\p{ID_Continue}.]+)\s*$/u;
 const TYPE_TEST = /\b(?:extends|as|satisfies|instanceof|in)\s+(?:(?:infer|keyof|readonly|typeof|unique)\s+)*[$\p{ID_Continue}.]+\s*$/u;
+const IS_EXPRESSION = /^\s*[$\p{ID_Continue}.]+\s+is!?\s+\S/u;
 const BRANCHES = /^\s*[^;?:\s][^;:]*:\s*[^;\s}]/;
 const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
 // A bracket can open a sentence after a statement. A bracket after an
@@ -47,9 +48,11 @@ const SWITCH_CLAUSE = /\b(?:case\s+[^:;]+:|switch\s*\([^;{}]*\)\s*\{)(?:[^{}]|\{
 // The scanner has already hidden literals and comments. Only a colon at
 // the same depth can close this conditional, not one in a nested branch,
 // an argument or an object literal.
-function continuesCallBranch(text: string): boolean {
+function continuesCallBranch(text: string, punctuationEnd: number): boolean {
   let groups = 0;
   let nested = 0;
+  const looksLikeProse = startsWithProse(text.slice(punctuationEnd), true);
+  let innerColon = -1;
   // A branch can be cut off before its colon. Only punctuation outside
   // groups, past the leading assertions and operators, can end a sentence.
   const start = /^\s*!*\s*\?{0,2}/.exec(text)![0].length;
@@ -65,6 +68,7 @@ function continuesCallBranch(text: string): boolean {
     if (groups) continue;
     if (ch === ";") return false;
     if (i >= start && /\p{Sentence_Terminal}/u.test(ch) && (i + 1 === text.length || /\s/.test(text[i + 1]))) {
+      if (looksLikeProse && ch === "!" && /\bis$/.test(text.slice(0, i))) continue;
       if (ch === ".") return false;
       sentence = true;
     }
@@ -74,13 +78,25 @@ function continuesCallBranch(text: string): boolean {
     }
     if (ch === ":") {
       if (!nested) {
+        if (looksLikeProse && innerColon < 0) return false;
         const label = /\s+\p{Lu}\p{Ll}+$/u.exec(text.slice(0, i));
         return !label || !proseLabel(text.slice(label.index));
       }
       nested--;
+      if (!nested && looksLikeProse) {
+        // "Check the logs: error at 10:30" has two colons, but the
+        // words before the first one cannot form a branch operand.
+        const operand = text.slice(punctuationEnd, i);
+        const alternate = text.slice(i + 1);
+        if (!IS_EXPRESSION.test(operand) && !/\s$/.test(operand)) return false;
+        if (startsWithProse(alternate, true) && !IS_EXPRESSION.test(alternate)) return false;
+        innerColon = i;
+      }
     }
   }
-  return !sentence;
+  // Only a clipped branch is ambiguous. In "Why? total()? Check the
+  // logs" there is no matching colon before the end of the preview.
+  return !sentence && (!looksLikeProse || (innerColon >= 0 && /\s/.test(text[innerColon - 1])));
 }
 
 function continuesExpression(rest: string): boolean {
@@ -197,12 +213,8 @@ function conditional(before: string, after: string, grouped: boolean): boolean {
   if (end < 0) return true;
   const rest = after.slice(end);
   if (continuesExpression(rest)) {
-    // "Why? total()? Check the logs" can end before the next period.
-    // Look past the call's punctuation for prose, allowing code such
-    // as "total()? new Item()" or "total()! as Item" to continue.
     const punctuation = /^\s*[!?]+(?=\s)/.exec(rest);
-    if (!punctuation) return true;
-    return !startsWithProse(rest.slice(punctuation[0].length), true) && continuesCallBranch(rest);
+    return !punctuation || continuesCallBranch(rest, punctuation[0].length);
   }
   if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
   if (!/^\s+\p{L}/u.test(rest)) return true;

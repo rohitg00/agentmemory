@@ -294,6 +294,11 @@ describe("a title from a prompt", () => {
     "active ? getItem()? function helper() {}",
     "active ? getItem()? class Example {}",
     "active ? getItem()! as Item",
+    "return active ? getItem()? value is Item : retry : fallback;",
+    "active ? getItem()? value is! Item : retry : fallback",
+    "active ? getItem()? item is not null : retry is Retry : fallback",
+    "active ? getItem()? value is Item : retry",
+    "active ? getItem()? value is Item : retry({ id: 2 }) : fallback",
     "active ? getItem()! ?? fallback",
     "if (ok) return active ? getItem() + offset",
     "if (ok) return active ? getItem()! - offset",
@@ -591,6 +596,8 @@ describe("a title from a prompt", () => {
     "Why? calculateTotal({ tax: 2 })? Check the logs",
     "Why? calculateTotal()? check the logs",
     "Why? calculateTotal()? Check 2 items",
+    "Why? calculateTotal()? This is wrong: missing total",
+    "Why? calculateTotal()? Check the logs: error at 10:30",
     "Почему? cart.total()? Проверь настройки",
   ])("preserves a question followed by a call when the next sentence is clipped: %s", (question) => {
     const end = '"; ' + question;
