@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { compactContext } from "../eval/runner/qa/compact-context.js";
+import { cachedInputCounter, countInput } from "../eval/runner/qa/compact-text.js";
 import type { RetrievedContext } from "../eval/runner/qa/pipeline.js";
 
 const count = (text: string) => text.length;
@@ -113,6 +114,19 @@ describe("compact reader context", () => {
     expect(compactContext("Beta", sessions, count, 2)).toEqual({ text: "", tokens: 0, passages: [] });
   });
 
+  it("matches whole-input tokenization around punctuation, whitespace and slashes after cache reuse", () => {
+    const counter = cachedInputCounter();
+    for (const end of ["ü", "🧵", "...", "3%", "//", "\r", "<|endoftext|>"]) {
+      for (const start of ["/path", "\n/", " \t\n", "\u0085", "新", "Next", "\r\n·"]) {
+        const a = "Speaker: " + end + "\n", b = start + "\n";
+        expect(counter.count(a)).toBe(countInput(a));
+        expect(counter.count(b)).toBe(countInput(b));
+        expect(counter.recount(a + b)).toBe(countInput(a + b));
+        expect(counter.count(a + b)).toBe(countInput(a + b));
+      }
+    }
+  });
+
   it("uses a bounded set of tokenizer calls for 30 sessions and caps passages", () => {
     const sessions = Array.from({ length: 30 }, (_, i) => ({
       sessionId: String(i),
@@ -136,5 +150,36 @@ describe("compact reader context", () => {
     expect(() => compactContext("Hi", sessions, () => NaN)).toThrow(/token count/);
     expect(() => compactContext("Hi", sessions, count, -1)).toThrow(/limits/);
     expect(() => compactContext("Hi", sessions, count, 30, 0.4)).toThrow(/limits/);
+  });
+});
+
+describe("semantic exchange selection", () => {
+  function pack(turns: ReturnType<typeof user>[], question = "Ferry terminal tickets") {
+    const other = Array.from({ length: 20 }, (_, i) => ({
+      sessionId: String(i + 1), content: "",
+      turns: Array.from({ length: 4 }, (_, j) => user("Ferry " + i + " plans " + j)),
+    }));
+    const rank = (s: string) => /terminal/i.test(s) ? 2 : /Ferry/.test(s) ? 1 : -1;
+    return compactContext(question, [{ sessionId: "trip", content: "", turns }, ...other],
+      count, 30_000, 34, "relevance", text => text, rank);
+  }
+
+  it("fills a single omitted report between matches without expanding a longer gap", () => {
+    const before = [user("Early ferry from terminal"), assistant("OK")];
+    const after = [assistant("Noted"), user("Late ferry from terminal")];
+    const aside = user("Boarding is by reservation.");
+    expect(pack([...before, aside, ...after]).text).toContain(aside.content);
+    expect(pack([...before, aside, user("Another aside"), ...after]).text).not.toContain(aside.content);
+  });
+
+  it("completes short opening replies but leaves long replies and elapsed-time queries bounded", () => {
+    const turns = (length: number) => [
+      user("Trip plans"), assistant("Ferry terminal tickets. " + "a".repeat(length) + " Last stop at sunset."),
+    ];
+    const reply = (length: number, question?: string) => pack(turns(length), question).passages
+      .filter(p => p.sessionId === "trip" && p.turnIndex === 1).map(p => p.text).join(" ");
+    expect(reply(480)).toBe(turns(480)[1].content);
+    expect(reply(4100)).not.toContain("sunset.");
+    expect(reply(480, "How many days until ferry terminal tickets?")).not.toContain("sunset.");
   });
 });

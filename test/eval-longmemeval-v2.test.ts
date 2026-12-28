@@ -97,6 +97,18 @@ describe("LongMemEval-V2 text preparation", () => {
     expect(createTrajectorySearch(sources, "raw")("kite", ["a"], 100).packed).toHaveLength(4);
   });
 
+  it.each(["raw", "changes"] as const)("preserves o200k boundaries across repeated %s lines", view => {
+    const texts = ["Kite!\n/flight\n\nMenu\n\nBranch", "Kite.\n \n  Login\n\nRésumé\n\tA",
+      "Kite\n\nα\n//路径\n\n©\r\n/\n<|endoftext|>", "Kite\n\n🪁\nLogin\nMenu"];
+    const search = createTrajectorySearch(new Map([["flight", texts]]), view);
+    for (const budget of [200, 27, 18, 7, 200]) {
+      const { packed, tokens } = search("kite", ["flight"], budget);
+      if (budget === 200) expect(packed).toHaveLength(texts.length);
+      expect(tokens).toBe(countInput(packed.join("\n\n")));
+      expect(tokens).toBeLessThanOrEqual(budget);
+    }
+  });
+
   it("counts normalized phrases only after retrieval, without bridging excerpts or counting partial words", () => {
     const row: V2Question = { id: "q", domain: "web", image: null, question: "Which projects?",
       eval_function: "norm_phrase_set_match_ordered|separators=,;|require_non_empty=true", answer: "West-End;CAFÉ, Pine" };

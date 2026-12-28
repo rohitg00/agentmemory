@@ -2,7 +2,7 @@ import { queryKeywords } from "../../../src/state/search-index.js";
 import { similarity, speakerLine, type Vectors } from "./compact-vectors.js";
 import type { Turn } from "../types.js";
 import { dateSortKey, locomo, locomoHistory, type JudgedQaBenchmark } from "./benchmarks.js";
-import { countInput, matchScore, words } from "./compact-text.js";
+import { cachedInputCounter, matchScore, words } from "./compact-text.js";
 import type { RetrievedContext } from "./pipeline.js";
 import { porterStem } from "./porter.js";
 
@@ -22,15 +22,21 @@ interface Candidate {
   score: number;
 }
 
-function describe(turn: Turn, cache: WeakMap<Turn, Line>) {
+interface ReaderCache {
+  groupKey: string;
+  lines: WeakMap<Turn, Line>;
+  tokens: ReturnType<typeof cachedInputCounter>;
+}
+
+function describe(turn: Turn, cache: ReaderCache) {
   const text = speakerLine(turn);
-  const previous = cache.get(turn);
+  const previous = cache.lines.get(turn);
   if (previous?.text === text) return previous;
   const line = {
-    text, stems: new Set(words(text).map(porterStem)), cost: countInput(text + "\n"),
+    text, stems: new Set(words(text).map(porterStem)), cost: cache.tokens.count(text + "\n"),
     firstPerson: /\b(i|me|my|mine|myself|we|us|our|ours|ourselves)\b/i.test(turn.content),
   };
-  cache.set(turn, line);
+  cache.lines.set(turn, line);
   return line;
 }
 
@@ -68,7 +74,7 @@ function prioritize(question: string, sessions: Candidate[][], vectors?: Vectors
 }
 
 function pack(question: string, contexts: RetrievedContext[], limit: number, relevance: boolean,
-  render: (history: RetrievedContext[]) => string, cache: WeakMap<Turn, Line>, vectors?: Vectors) {
+  render: (history: RetrievedContext[]) => string, cache: ReaderCache, vectors?: Vectors) {
   const start = performance.now();
   const cpu = process.cpuUsage();
   const sessions = contexts.map(({ turns }, rank) => {
@@ -80,9 +86,9 @@ function pack(question: string, contexts: RetrievedContext[], limit: number, rel
   const candidates = relevance ? prioritize(question, sessions, vectors) : sessions.flat();
   const dates = contexts.map(c => dateSortKey(c.timestamp));
   // The previous line already pays for the separator before a session header.
-  const headers = contexts.map(c => countInput(locomoHistory([{ ...c, content: "" }]).trimStart()));
+  const headers = contexts.map(c => cache.tokens.count(locomoHistory([{ ...c, content: "" }]).trimStart()));
   const empty = render([]);
-  let remaining = limit - countInput(empty);
+  let remaining = limit - cache.tokens.count(empty);
   if (remaining < 0) throw new Error("No room for history within --context-tokens");
   const selected: Candidate[] = [];
   const seen = new Set<number>();
@@ -104,7 +110,7 @@ function pack(question: string, contexts: RetrievedContext[], limit: number, rel
       grouped.get(rank)!.push(line.text);
     }
     const text = render([...grouped].map(([rank, lines]) => ({ ...contexts[rank], content: lines.join("\n") })));
-    const tokens = countInput(text);
+    const tokens = cache.tokens.recount(text);
     if (tokens <= limit) {
       const turns = ordered.map(t => contexts[t.rank].sessionId + ":" + t.index);
       const { user, system } = process.cpuUsage(cpu);
@@ -117,7 +123,7 @@ function pack(question: string, contexts: RetrievedContext[], limit: number, rel
 
 export function compactLocomo(limit: number, vectors?: Vectors): JudgedQaBenchmark {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
-  const cache = new WeakMap<Turn, Line>();
+  let cache: ReaderCache | undefined;
   const readerMode = vectors ? "locomo-compact-bge-v1" : "locomo-compact-v1";
   return {
     ...base,
@@ -126,6 +132,9 @@ export function compactLocomo(limit: number, vectors?: Vectors): JudgedQaBenchma
     protocolBlockers: ["custom compact LoCoMo reader with a " + limit + " token input cap"],
     contextSource: "dated whole speaker turns from retrieved sessions, including image captions",
     reader(item, contexts) {
+      if (!cache || cache.groupKey !== item.groupKey) {
+        cache = { groupKey: item.groupKey, lines: new WeakMap(), tokens: cachedInputCounter() };
+      }
       const render = (history: RetrievedContext[]) => base.reader(item, history).text;
       const compact = pack(item.question, contexts, limit, true, render, cache, vectors);
       const control = pack(item.question, contexts, limit, false, render, cache);

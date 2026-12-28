@@ -22,6 +22,33 @@ interface Candidate extends LocatedPassage {
   hits: Set<string>;
 }
 
+function addOpener(session: Candidate[], priority: Set<Candidate>) {
+  const first = session.find(c => c.offset === 0);
+  if (first?.passage.role === "user" && first.passage.parts === 1) priority.add(first);
+}
+
+function fillExchanges(sessions: Candidate[][], priority: Set<Candidate>) {
+  // Protect leading sessions before spending the remaining budget on detail.
+  for (const session of sessions.slice(0, 10)) addOpener(session, priority);
+  for (const session of sessions) {
+    const reports = session.filter(c => c.passage.role === "user").sort((a, b) => a.offset - b.offset);
+    // Only bridge one missing statement. A split message is not a complete anchor.
+    const anchors = reports.map(c => c.passage.parts === 1 && priority.has(c));
+    for (let i = 1; i + 1 < reports.length; i++) {
+      if (anchors[i - 1] && anchors[i + 1] && reports[i].passage.parts === 1) priority.add(reports[i]);
+    }
+  }
+  // Complete a relevant opening exchange without promoting unbounded replies.
+  for (const session of sessions.slice(0, 2)) {
+    const started = new Set<number>();
+    for (const candidate of session) {
+      const { turnIndex, parts } = candidate.passage;
+      if (turnIndex < 2 && parts > 1 && parts <= 8 && priority.has(candidate)) started.add(turnIndex);
+    }
+    for (const c of session) if (started.has(c.passage.turnIndex)) priority.add(c);
+  }
+}
+
 function rankPassages(question: string, contexts: readonly RetrievedContext[], inRankOrder: boolean,
   similarity?: (text: string) => number) {
   // Follow-ups need the original exchange, including replies without literal query terms.
@@ -86,11 +113,8 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
     reports.sort((a, b) => b.meaning! - a.meaning!);
     for (const candidate of reports.slice(0, firstPass)) priority.add(candidate);
   }
-  // The opening message can identify the subject of a later reply.
-  for (const candidates of sessions) {
-    const first = candidates.find(c => c.offset === 0);
-    if (first?.passage.role === "user" && first.passage.parts === 1) priority.add(first);
-  }
+  if (similarity && !duration) fillExchanges(sessions, priority);
+  for (const session of sessions) addOpener(session, priority);
   const rest = ranked.filter(c => !priority.has(c));
   for (const candidate of rest) {
     if (candidate.passage.role !== "user") continue;

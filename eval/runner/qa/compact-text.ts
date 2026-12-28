@@ -7,6 +7,39 @@ const ordinary = { disallowedSpecial: new Set<string>() };
 export const countInput = (text: string) => countTokens(text, ordinary);
 export const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 
+// o200k pieces can span punctuation, newlines and following slashes. Only
+// reuse counts across a newline when the next character starts a new piece.
+export function cachedInputCounter() {
+  const cache = new Map<string, number>();
+  function measure(text: string, remember: boolean) {
+    let total = 0;
+    for (let start = 0; start < text.length;) {
+      let end = text.indexOf("\n", start) + 1;
+      while (end && end < text.length && /[\/\p{White_Space}]/u.test(text[end])) {
+        end = text.indexOf("\n", end) + 1;
+      }
+      if (!end) end = text.length;
+      const line = text.slice(start, end);
+      let tokens = cache.get(line);
+      if (tokens === undefined) {
+        tokens = countInput(line);
+        // Avoid retaining slices of the full joined context across questions.
+        if (remember) {
+          if (cache.size >= 16_384) cache.clear();
+          cache.set(line, tokens);
+        }
+      }
+      total += tokens;
+      start = end;
+    }
+    return total;
+  }
+  return {
+    count: (text: string) => measure(text, true),
+    recount: (text: string) => measure(text, false),
+  };
+}
+
 export function splitExcerpts(content: string, width = 500) {
   if (!Number.isSafeInteger(width) || width < 2) throw new Error("Invalid excerpt width");
   const parts: string[] = [];

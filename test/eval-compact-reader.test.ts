@@ -174,7 +174,7 @@ describe("LongMemEval compact reader", () => {
     ]);
     expect(network).not.toHaveBeenCalled();
     expect(read("manifest")).toMatchObject({ adapter: { name: "agentmemory-bm25-bge" },
-      reader: { mode: "compact-bge-v1" }, config: { embeddingPreparation: { texts: 3 } } });
+      reader: { mode: "compact-bge-v2" }, config: { embeddingPreparation: { texts: 3 } } });
     expect(result.every(r => r.status === "ok" && !r.reader && !r.judge)).toBe(true);
     expect(read("summary")).toMatchObject({ prepared: 2, accuracy: null });
   });

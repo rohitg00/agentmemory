@@ -55,7 +55,7 @@ export function compactLongMemEval(limit: number, mode: "compact" | "timeline" |
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
   const timeline = mode === "timeline";
   const vectors = typeof mode === "string" ? undefined : mode;
-  const readerMode = typeof mode === "string" ? { compact: "compact-v3", timeline: "timeline-v1" }[mode] : "compact-bge-v1";
+  const readerMode = typeof mode === "string" ? { compact: "compact-v3", timeline: "timeline-v1" }[mode] : "compact-bge-v2";
   return {
     ...longMemEval({ cot: false }),
     readerMode,

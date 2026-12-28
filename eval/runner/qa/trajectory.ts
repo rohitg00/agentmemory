@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { EvidenceIndex, type EvidenceDocument } from "../../../src/state/evidence-index.js";
 import { sliceUtf16Safe } from "../../../src/utils/utf16.js";
-import { countInput } from "./compact-text.js";
+import { cachedInputCounter } from "./compact-text.js";
 
 export interface Trajectory {
   id: string;
@@ -145,7 +145,7 @@ export function createTrajectorySearch(sources: ReadonlyMap<string, readonly str
     }
   }
   const index = new EvidenceIndex(documents);
-  const tokenCounts = new Map<string, number>();
+  const counter = cachedInputCounter();
   return (question: string, history: readonly string[], limit: number) => {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid context token limit");
     const start = performance.now();
@@ -170,12 +170,7 @@ export function createTrajectorySearch(sources: ReadonlyMap<string, readonly str
         : { text: hit.content, header: [], body: [] };
       if (!excerpt) continue;
       const addition = (packed.length ? "\n\n" : "") + excerpt.text;
-      let tokens = tokenCounts.get(addition);
-      if (tokens === undefined) {
-        tokens = countInput(addition);
-        if (tokenCounts.size >= 4096) tokenCounts.clear();
-        tokenCounts.set(addition, tokens);
-      }
+      const tokens = counter.count(addition);
       if (cost + tokens > limit) {
         if (++misses === 5) break;
         continue;
@@ -186,11 +181,11 @@ export function createTrajectorySearch(sources: ReadonlyMap<string, readonly str
       packed.push(excerpt.text);
     }
     let text = packed.join("\n\n");
-    let tokens = countInput(text);
+    let tokens = counter.recount(text);
     while (tokens > limit) {
       packed.pop();
       text = packed.join("\n\n");
-      tokens = countInput(text);
+      tokens = counter.recount(text);
     }
     const { user, system } = process.cpuUsage(cpu);
     return { packed, tokens, searchMs, searchCpuMs: (searchCpu.user + searchCpu.system) / 1000,
