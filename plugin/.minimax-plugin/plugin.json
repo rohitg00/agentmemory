@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "agentmemory",
   "displayName": "AgentMemory",
-  "version": "0.9.40",
+  "version": "0.9.41",
   "description": "Save project decisions and recall them in another session through your local AgentMemory server.",
   "author": "Rohit Ghumare",
   "icon": "assets/icon-400.png",
