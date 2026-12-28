@@ -24,7 +24,7 @@ import {
 } from "../capture/legacy-turn.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
-import { readTurnText, TURN_TEXT_LIMIT } from "./observation-source.js";
+import { readTurnText, TurnTextIntegrityError, TURN_TEXT_LIMIT } from "./observation-source.js";
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
@@ -579,6 +579,15 @@ export function registerCaptureFunctions(
     const deferMask = (): CaptureResult => ({
       status: "rejected", eventId, error: "Cannot verify legacy prompt", code: "ambiguous_prompt", retryable: true,
     });
+    function verificationFailure(cause: unknown): CaptureResult {
+      if (cause === ambiguousPrompt) {
+        return { status: "rejected", eventId, error: ambiguousPrompt.message, code: "ambiguous_prompt", retryable: true };
+      }
+      // Both drainers already recognize prompt_identity as a single-record
+      // hold. A storage outage still stops the batch at the first failure.
+      return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true,
+        ...(cause instanceof TurnTextIntegrityError ? { code: "prompt_identity" as const } : {}) };
+    }
     async function paddedOwnerConflict() {
       if (!raw) return;
       const code = await legacyOwnerIssue(kv, payload, raw);
@@ -613,20 +622,22 @@ export function registerCaptureFunctions(
           return deleted;
         }
         if (checkHandoff && !committed && (live || state === "completed")) {
-          return { status: "rejected", eventId, error: "Cannot verify Codex observation", retryable: true };
+          return { status: "rejected", eventId, error: "Cannot verify Codex observation", code: "prompt_identity", retryable: true };
         }
-        if (live && prior && storedKey === prior && state !== "completed") {
-          // The old address can name a different message in this turn.
-          const match = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key,
-            fields?.prompt ?? fields?.userPrompt, { maskKinds: fields?.maskKinds, legacyDelivery }).catch(() => null);
-          if (!match) return deferMask();
-        } else if (live?.turnText) {
-          try { await readTurnText(kv, live); }
-          catch { return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true }; }
-        }
+        try {
+          if (live && prior && storedKey === prior && state !== "completed") {
+            // The old address can name a different message in this turn.
+            const match = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key,
+              fields?.prompt ?? fields?.userPrompt, { maskKinds: fields?.maskKinds, legacyDelivery });
+            if (!match) return deferMask();
+          } else if (live?.turnText) {
+            await readTurnText(kv, live);
+          }
+        } catch (cause) { return verificationFailure(cause); }
         if (maskedTurn) {
-          const match = await resolveMaskReceipt(kv, payload.project, payload.sessionId, maskedTurn, key)
-            .catch(() => undefined);
+          let match;
+          try { match = await resolveMaskReceipt(kv, payload.project, payload.sessionId, maskedTurn, key); }
+          catch (cause) { return verificationFailure(cause); }
           if (!match) return deferMask();
           if (match === "deleted") {
             counters.rejected++;
@@ -657,9 +668,11 @@ export function registerCaptureFunctions(
           if (deleted) return deleted;
           // A queued v1 observation may still be cancelled or discarded.
           if (waiting) return deferMask();
-          const stored = await priorTurnPrompt(kv, raw.project, raw.sessionId, raw.prior, raw.key,
-            fields?.prompt ?? fields?.userPrompt, { pending, legacyDelivery: true }).catch(() => null);
-          if (stored === null) return deferMask();
+          let stored;
+          try {
+            stored = await priorTurnPrompt(kv, raw.project, raw.sessionId, raw.prior, raw.key,
+              fields?.prompt ?? fields?.userPrompt, { pending, legacyDelivery: true });
+          } catch (cause) { return verificationFailure(cause); }
           if (!stored) return;
           await repairIndex(stored.id, raw.prior, raw.sessionId).catch(() => {});
           counters.duplicates++;
@@ -677,7 +690,7 @@ export function registerCaptureFunctions(
           const stored = await storedObservation(done);
           if (!raw && stored?.turnText) {
             try { await readTurnText(kv, stored); }
-            catch { return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true }; }
+            catch (cause) { return verificationFailure(cause); }
           }
           if (stored === undefined && done.observationId.startsWith("obs_turn_")) {
             return { status: "rejected", eventId, error: "Cannot verify Codex observation", retryable: true };
@@ -718,11 +731,12 @@ export function registerCaptureFunctions(
         if (pending && queuedPriorPrompt(pending, key)) {
           return queuedDuplicate(pending);
         }
-        const stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, {
-          maskKinds: data.maskKinds, pending, legacyDelivery,
-        }).catch(error => error === ambiguousPrompt ? ambiguousPrompt : null);
-        if (stored instanceof Error) return { status: "rejected", eventId, error: stored.message, code: "ambiguous_prompt", retryable: true };
-        if (stored === null) return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true };
+        let stored;
+        try {
+          stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, {
+            maskKinds: data.maskKinds, pending, legacyDelivery,
+          });
+        } catch (cause) { return verificationFailure(cause); }
         if (stored) return duplicate("completed", stored.id, {
           acceptedAt: marker?.acceptedAt, storedKey: prior, restore: () => repairIndex(stored.id, prior).catch(() => {}),
         });

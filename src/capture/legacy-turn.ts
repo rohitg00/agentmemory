@@ -1,5 +1,5 @@
 import type { InboxRecord } from "../functions/capture.js";
-import { readTurnText, validTurnText } from "../functions/observation-source.js";
+import { readTurnText, TurnTextIntegrityError, validTurnText } from "../functions/observation-source.js";
 import { scrubImportText, stripPrivateData } from "../functions/privacy.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
@@ -265,7 +265,7 @@ export async function priorTurnPrompt(
     try {
       return same(await readTurnText(kv, row));
     } catch (error) {
-      if (error === ambiguousPrompt) throw error;
+      if (!(error instanceof TurnTextIntegrityError)) throw error;
       // The page checksum covers raw bytes. Equivalent CRLF/NFC replays
       // still require repair before the original can be acknowledged.
       if (validTurnText(row, stripPrivateData(input)) || known(recorded)) throw error;

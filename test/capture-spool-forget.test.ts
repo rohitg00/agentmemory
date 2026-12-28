@@ -606,6 +606,76 @@ it("keeps a mismatched content address out of both the HTTP and local worker que
   for (const scope of [KV.captureInbox, KV.captureCodexInbox, KV.observations("s")]) expect(await kv.listKeys(scope)).toEqual([]);
 });
 
+for (const path of ["queued", "completed", "legacy", "offline", "legacy-offline"] as const) {
+  it.each(["http", "daemon"])(`drains past only record-specific turn failures (${path}, %s)`, async route => {
+    const dir = mkdtempSync(join(tmpdir(), "capture-damage-"));
+    try {
+      vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+      const turn = path === "queued" ? await interruptCompletionReceipt() : oldPaddedTurn();
+      const { post, controller, kv, payload, codexTurn } = turn;
+      const blocked = path.endsWith("offline");
+      const legacy = path.startsWith("legacy");
+      const current = { ...payload, sessionId: "s", project: "p", data: { ...payload.data } };
+      if (path === "legacy-offline") current.data.prompt = "x".repeat(3000) + "\ny";
+      const binding = codexEvent("p", "s", current.hookType, current.data)!;
+      const eventId = legacy ? binding.legacyEventId! : binding.eventId;
+      const key = captureKey("p", "s", eventId);
+      const id = "obs_turn_" + key.slice(4);
+      if (legacy) {
+        const { writeTurnText } = await import("../src/functions/observation-source.js");
+        // The old row can have different bytes but the same normalized identity.
+        const text = current.data.prompt.replace("\n", "\r\n");
+        const source = { userPrompt: text.slice(0, 2000), truncated: text.length > 2000 };
+        const row = { id, sessionId: "s", captureKey: key, codexTurn, source };
+        await writeTurnText(kv as never, row, text);
+        await kv.set(KV.observations("s"), id, row);
+      } else if (path !== "queued") {
+        expect(await post({ ...current, eventId })).toMatchObject({ status_code: 201 });
+      }
+      const pages = KV.turnText("s", id);
+      const page = (await kv.listKeys(pages))[0]!;
+      const value = await kv.get(pages, page);
+      expect(value).toBeTruthy();
+      const read = kv.get;
+      if (blocked) {
+        kv.get = async (scope, k) => {
+          if (scope === pages) throw new Error("Missing or invalid turn text page");
+          return read(scope, k);
+        };
+      } else await kv.delete(pages, page);
+
+      const first = path === "queued" ? { ...payload, eventId: turn.eventId } : { ...current, eventId: binding.eventId };
+      const next = { ...current, data: { turn_id: "next", prompt: "healthy" } };
+      const nextId = codexEvent("p", "s", next.hookType, next.data)!.eventId;
+      expect(appendSpool(url, first.eventId, first, "offline", { dir }).spooled).toBe(true);
+      expect(appendSpool(url, nextId, { ...next, eventId: nextId }, "offline", { dir }).spooled).toBe(true);
+      const drain = async () => route === "daemon" ? (await controller.drainLocalSpool())[0] :
+        drainSpool(url, async record => {
+          const body = { ...record.body, eventId: record.eventId };
+          const response = await post(body);
+          return { outcome: sendOutcome(response.status_code, response.body, body), mark: parseSentMark(response.body) };
+        }, { dir });
+      expect(await drain()).toMatchObject({ delivered: blocked ? 0 : 1, remaining: blocked ? 2 : 1, rejected: 0 });
+      expect(await kv.listKeys(KV.observations("s"))).toHaveLength(blocked ? 1 : 2);
+      kv.get = read;
+      await kv.set(pages, page, value);
+      expect(await drain()).toMatchObject({ remaining: 0, duplicates: 1, delivered: blocked ? 1 : 0 });
+      expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+it("defers only the mismatched queued handoff without acknowledging it", async () => {
+  const { post, kv, payload, eventId, id } = await interruptCompletionReceipt();
+  await kv.set(KV.observations("s"), id, { id, sessionId: "s", captureKey: "somewhere-else" });
+  const response = await post({ ...payload, eventId });
+  expect(response.status_code).toBe(503);
+  expect(sendOutcome(response.status_code, response.body)).toBe("retry-record");
+  expect(parseSentMark(response.body)).toBeNull();
+});
+
 it("drains healthy work around a legacy refusal without handing a separate prompt to a downgraded daemon", async () => {
   const dir = mkdtempSync(join(tmpdir(), "remote-prompts-"));
   const data = { turn_id: "a", prompt: "first" };
