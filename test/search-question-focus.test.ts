@@ -110,6 +110,14 @@ describe("question focus in keyword search", () => {
     expect(index.search("When would Mark likely arrive?")).toEqual(index.search("When would Mark arrive?"));
   });
 
+  it.each(["switch", "network switch"])("treats likely as an adverb after the subject %s", subject => {
+    const index = indexNotes({
+      update: "Switch: firmware update likely in June",
+      failure: "The switch fails above 85 degrees. The cooling fan must run continuously in the enclosed rack.",
+    });
+    expect(index.search(`When would the ${subject} likely fail?`, 1)[0]?.obsId).toBe("failure");
+  });
+
   it("prioritizes the subject when likely follows a pronoun directly", () => {
     const index = indexNotes({
       delays: "Likely airport delays due to fog",
@@ -148,6 +156,48 @@ describe("question focus in keyword search", () => {
       flag: "The rollout policy enables likely after canary checks pass",
     });
     expect(index.search(query, 1)[0]?.obsId).toBe("flag");
+  });
+
+  it.each([
+    ["When would we consider likely active?", "active"],
+    ["When would we deem likely active?", "active"],
+    ["When would we switch likely off?", "off"],
+    ["When would we set likely high?", "high"],
+    ["When would they mark likely ready?", "ready"],
+  ])("ranks the flag above a shorter state-only match for %s", (query, state) => {
+    const index = indexNotes({
+      rollout: `The rollout is ${state}`,
+      flag: "Treat likely as on after canary checks pass.",
+    });
+    expect(index.search(query, 1)[0]?.obsId).toBe("flag");
+    expect(index.search(query, 1, "all", id => id === "rollout")[0]?.obsId).toBe("rollout");
+  });
+
+  it("uses the requested state to distinguish policies for the same flag", () => {
+    const index = indexNotes({
+      rollout: "The rollout is active and the fallback is inactive",
+      active: "Treat likely as active after canary checks pass.",
+      inactive: "Treat likely as inactive after canary checks fail.",
+    });
+    for (const state of ["active", "inactive"]) {
+      const query = `When would we consider likely ${state}?`;
+      expect(index.search(query, 1)[0]?.obsId).toBe(state);
+      expect(index.search(query).at(-1)?.obsId).toBe("rollout");
+    }
+  });
+
+  it("does not promote a stem collision as a named flag after an index restore", () => {
+    const index = indexNotes({
+      preference: "I liked it",
+      rollout: "The rollout is active",
+      policy: "Treat likely as on after canary checks pass.",
+    });
+    const query = "When would we consider likely active?";
+    const restored = SearchIndex.deserialize(index.serialize());
+    for (const current of [index, restored]) {
+      expect(current.search(query, 1)[0]?.obsId).toBe("policy");
+      expect(current.search(query, 1, "all", id => id === "preference")[0]?.obsId).toBe("preference");
+    }
   });
 
   it("keeps the full weight of other words with the same stem as likely", () => {

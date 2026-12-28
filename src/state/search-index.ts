@@ -53,6 +53,9 @@ function normalizePath(word: string): string {
 // lifecycle of a word without changing the word's document frequency.
 const COMPONENT = "#";
 const V4_STEM = "#/";
+// "=" cannot occur in a token. Preserve this spelling separately from the
+// shared stem of like, liked and likely without changing BM25 document length.
+const LITERAL_LIKELY = "#=likely";
 
 // A full filename must stay distinct from the stem of a word, a path
 // component and the individual terms in a slash-separated phrase.
@@ -127,7 +130,9 @@ const QUESTION_FILLERS = new Set(
     "there here with about many much").split(" "),
 );
 
-function likelyRole(query: string): "filler" | "hint" | undefined {
+type LikelyRole = "filler" | "hint" | "flag";
+
+function likelyRole(query: string): LikelyRole | undefined {
   const would = query.search(/\bwould\b/i);
   if (would < 0 || query.match(/\blikely\b/gi)?.length !== 1) return;
   const clause = query.slice(would);
@@ -137,9 +142,16 @@ function likelyRole(query: string): "filler" | "hint" | undefined {
   const ending = /\s(\p{L}+)\s+likely\s+(\p{L}+)[?？]$/iu.exec(clause);
   if (!ending) return;
   const before = ending[1].toLowerCase();
-  if (QUERY_STOP_WORDS.has(before) || QUESTION_FILLERS.has(before) || /^(?:true|false)$/i.test(ending[2])) return;
-  // A state-setting verb takes the flag name as its object. Keep names like "Mark" distinct.
-  if (/^(?:mark|set|toggle|switch|turn|make|keep|label)$/.test(ending[1])) return;
+  if (QUERY_STOP_WORDS.has(before) || QUESTION_FILLERS.has(before)) return;
+  // "Switch" can be a subject or an action. In "we switch likely off"
+  // the preceding subject and final state identify the flag assignment.
+  const subject = clause.slice("would".length, ending.index).trim();
+  const flagState = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i.test(ending[2]);
+  // A pronoun also disambiguates actions with custom states ("we set likely high").
+  const assignment = /^(?:i|we|you|they|he|she|it)$/i.test(subject) &&
+    /^(?:mark|set|toggle|switch|turn|make|keep|label)$/i.test(before);
+  if (subject && (flagState || assignment)) return "flag";
+  if (flagState) return;
   return /^be$/i.test(ending[2]) ? "filler" : "hint";
 }
 
@@ -163,7 +175,7 @@ function focusQuestion(query: string, keywords: string[]) {
     if (likely === "filler" && term === "likely") return false;
     return !QUESTION_FILLERS.has(word);
   });
-  if (focused.length >= 2) return { keywords: focused, hint: likely === "hint" ? "likely" : undefined };
+  if (focused.length >= 2) return { keywords: focused, likely };
 }
 
 export function normalizeKeywordText(value: string): string {
@@ -463,7 +475,7 @@ export class SearchIndex {
     const focus = focusQuestion(query, original);
     const keywords = focus?.keywords ?? original;
     const text = keywords.length ? keywords.join(" ") : query;
-    const results = this.searchTerms(text, limit, targetLayer, accepts, query, focus?.hint);
+    const results = this.searchTerms(text, limit, targetLayer, accepts, query, focus?.likely);
     return keywords.length === 1 && results.length === 0 && limit > 0
       ? this.searchTerms(query, limit, targetLayer, accepts)
       : results;
@@ -485,7 +497,7 @@ export class SearchIndex {
     targetLayer: SearchLayer,
     accepts?: (obsId: string) => boolean,
     original = text,
-    hint?: string,
+    likely?: LikelyRole,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
     const rawTerms = this.tokenize(text);
     const fileKey = queryFilenameKey(original);
@@ -507,10 +519,10 @@ export class SearchIndex {
       }
     }
 
-    if (hint) {
+    if (likely === "hint") {
       // Keep hint-only postings eligible after scope filtering, without letting a rare
       // adverb boost a document. An explicit term like "liked" still owns its stem.
-      const key = stem(hint);
+      const key = stem("likely");
       const entry = queryTerms.get(key);
       if (entry && rawTerms.indexOf(key) === rawTerms.lastIndexOf(key)) entry.weight = 0;
     }
@@ -576,6 +588,25 @@ export class SearchIndex {
     if (accepts) {
       for (const obsId of scores.keys()) {
         if (!accepts(obsId)) scores.delete(obsId);
+      }
+    }
+
+    if (likely === "flag") {
+      // Rank the flag ahead of state-only matches, keeping BM25 order within
+      // each group. A short state match can otherwise dominate a longer policy.
+      const flag = this.invertedIndex.get(LITERAL_LIKELY);
+      const state = this.invertedIndex.get(rawTerms[rawTerms.length - 1]);
+      if (flag) {
+        const shared = this.invertedIndex.get(stem("likely"));
+        let bestOther = 0;
+        for (const [id, score] of scores) {
+          if (!flag.has(id) && (state?.has(id) || shared?.has(id))) bestOther = Math.max(bestOther, score);
+        }
+        if (bestOther) {
+          for (const [id, score] of scores) {
+            if (flag.has(id)) scores.set(id, score + bestOther);
+          }
+        }
       }
     }
 
@@ -754,6 +785,7 @@ export class SearchIndex {
       if (word.length < 2) continue;
       if (!isFileToken(word) || this.legacyFileStems) {
         addWord(out, word, source === "files" && !this.legacyFileStems ? COMPONENT : "");
+        if (word === "likely" && source === "prose") out.push(LITERAL_LIKELY);
       } else if (source === "query") {
         // Keep ./ and backslashes until scoring can distinguish an explicit path.
         out.push(word);

@@ -553,6 +553,48 @@ describe("benchmark explorer", () => {
     }
   });
 
+  test("the initial score comparison shows LongMemEval-S answers and the reported input size", async () => {
+    const path = "/longmemeval-answers.json";
+    const [page, data] = await Promise.all([accept("/benchmarks", "text/html"), accept(path, "application/json")]);
+    assert.equal(data.status, 200);
+    assert.match(data.headers.get("content-type"), /^application\/json/);
+    const report = await data.json();
+    assert.deepEqual(report, JSON.parse(readFileSync(join(websiteDir, "public", path), "utf8")));
+    assert.equal(report.dataset.name, "LongMemEval-S (cleaned)");
+    assert.equal(report.reader, "claude-sonnet-5-5");
+    assert.equal(report.judge, "gpt-4o-2024-08-06");
+    assert.equal(report.comparable, false);
+    assert.equal(report.questions, 500);
+    assert.equal(report.failed, 0);
+    const groups = Object.values(report.byType);
+    for (const key of ["questions", "correct", "failed"]) {
+      assert.equal(groups.reduce((sum, group) => sum + group[key], 0), report[key], key);
+    }
+    for (const row of [report, ...groups]) assert.equal(row.accuracy, row.correct / row.questions);
+    assert.ok(report.prompt.mean > 0 && report.prompt.mean <= report.prompt.cap);
+    assert.match(report.prompt.tokenizer, /o200k_base/);
+
+    const section = (await page.text()).match(/<section\b[^>]*id="score-comparison"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const visible = text(section.replaceAll("<!-- -->", ""));
+    const results = [
+      (100 * report.accuracy).toFixed(1) + "%", `${report.correct} of ${report.questions}`,
+      Math.round(report.prompt.mean).toLocaleString("en-US"),
+    ];
+    for (const label of ["LongMemEval-S", "Show competitors", "Score vs. context", "AgentMemory", "Supermemory", "94.0%", ...results]) {
+      assert.ok(visible.includes(label), label);
+    }
+    assert.ok(section.includes(`href="${path}"`));
+    assert.ok(section.includes('href="https://supermemory.ai/research/runs/longmemeval/"'));
+    const readerInput = Math.round(report.readerPromptTokens / report.questions).toLocaleString("en-US");
+    const guides = await Promise.all([accept("/benchmarks", "text/markdown"), get("/llms.txt"), get("/llms-full.txt")]);
+    for (const guide of guides) {
+      const line = (await guide.text()).split("\n").find(line => line.includes(SITE + "/benchmarks#score-comparison"));
+      for (const value of [SITE + path, readerInput, ...results]) {
+        assert.ok(line?.includes(value), guide.url + " missing " + value);
+      }
+    }
+  });
+
   test("full LongMemEval-S and search performance charts match the downloadable comparison", async () => {
     const path = "/retrieval-report.json";
     const [page, data] = await Promise.all([accept("/benchmarks", "text/html"), accept(path, "application/json")]);

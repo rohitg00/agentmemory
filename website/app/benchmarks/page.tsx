@@ -5,7 +5,8 @@ import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
 import { Summit } from "./Summit";
 import { Scorecard } from "./Scorecard";
-import { firsts, questions, results, retrieval, total } from "@/lib/retrieval";
+import { ScoreComparison } from "./ScoreComparison";
+import answers from "@/public/longmemeval-answers.json";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
@@ -27,7 +28,6 @@ export const metadata: Metadata = pageMetadata({
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
 
 export default function BenchmarksPage() {
-  const extra = results.reduce((sum, dataset) => sum + dataset.short.lead, 0);
   return (
     <>
       <Nav />
@@ -35,23 +35,25 @@ export default function BenchmarksPage() {
         <header className={s.hero}>
           <div>
             <span className="eyebrow">Agent memory benchmarks</span>
-            <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
-            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory {retrieval.version} found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
+            <h1><span>{(100 * answers.accuracy).toFixed(1)}% accuracy</span><br /> on LongMemEval-S.</h1>
+            <p>Claude Sonnet 5.5 answered <strong>{answers.correct} of {answers.questions} questions</strong> correctly using context from AgentMemory. Our custom reader selected excerpts from the top {answers.k} sessions. GPT-4o graded the answers.</p>
             <div className={s.heroLinks}>
-              <a className={s.analysis} href="#retrieval-report">Compare builds <span aria-hidden="true">↓</span></a>
-              <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+              <a className={s.analysis} href="#score-comparison">Compare scores <span aria-hidden="true">↓</span></a>
+              <a className={s.analysis} href="/longmemeval-answers.json">Inspect the run <span aria-hidden="true">→</span></a>
             </div>
           </div>
           <Summit />
         </header>
         <nav aria-label="Benchmark sections" className={s.contents}>
-          <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
+          <a href="#retrieval"><span aria-hidden="true">↓</span>Local tools</a>
+          <a href="#retrieval-report"><span aria-hidden="true">↓</span>Compare builds</a>
           <a href="#longmemeval-s"><span aria-hidden="true">↓</span>LongMemEval-S</a>
           <a href="#search-performance"><span aria-hidden="true">↓</span>Search performance</a>
           <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
           <a href="#suites"><span aria-hidden="true">↓</span>Eight suites</a>
           <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
         </nav>
+        <ScoreComparison />
         <Scorecard />
         <Retrieval />
         <RetrievalDataset />

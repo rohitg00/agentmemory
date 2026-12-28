@@ -39,6 +39,7 @@ const NON_PAGE_ROUTES = [
   "/agents.json",
   "/benchmark-runs.json",
   "/retrieval-report.json",
+  "/longmemeval-answers.json",
   "/multi-hop-evidence.json",
   "/comparison-runs.json",
   "/retrieval-0.9.37.json",

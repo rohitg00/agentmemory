@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { coveragePercent, limits, results, type Cutoff } from "@/lib/retrieval";
+import { coveragePercent, firsts, limits, questions, results, retrieval, total, type Cutoff } from "@/lib/retrieval";
 import s from "./page.module.css";
 
 const labels = { five: "Top 5", short: "400 tokens", long: "1,200 tokens" };
@@ -25,10 +25,11 @@ function QuestionGrid({ n, hits }: { n: number; hits: number }) {
 
 export function Scorecard() {
   const [cutoff, setCutoff] = useState<Cutoff>("short");
+  const extra = results.reduce((sum, dataset) => sum + dataset.short.lead, 0);
   return (
     <section className={s.overview} aria-labelledby="score-title">
       <div className={s.top}>
-        <h2 id="score-title">How much fits in context?</h2>
+        <h2 id="score-title">First in {firsts} of {total} local retrieval tests</h2>
         <div className={s.switch} role="group" aria-label="Retrieval cutoff">
           {limits.map(key => (
             <button key={key} type="button" aria-controls="score-grids" aria-pressed={cutoff === key}
@@ -36,7 +37,7 @@ export function Scorecard() {
           ))}
         </div>
       </div>
-      <p className={s.key}>Each square is one question. Orange means AgentMemory retrieved every source the answer needs.</p>
+      <p className={s.key}>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory {retrieval.version} found all the evidence for {extra} more questions than the best archived local run across both datasets. Each orange square marks one complete result. <a href="/research/retrieval-budgets">Read the analysis →</a></p>
       <div id="score-grids" className={s.grids} aria-live="polite" aria-atomic="true">
         {results.map(dataset => {
           const { name, n } = dataset;

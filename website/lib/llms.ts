@@ -1,5 +1,6 @@
 import "server-only";
 import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
+import answers from "@/public/longmemeval-answers.json";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
 import { COMPETITORS } from "./compare";
@@ -44,6 +45,12 @@ const SUMMARY =
 
 const comparison = comparisonSummary + " [Results](" + SITE_URL + "/benchmarks#retrieval) · [Counts and revisions](" + SITE_URL + reportPath + ").";
 const retrievalReport = `[Top-five retrieval coverage including LongMemEval-S](${SITE_URL}/benchmarks#retrieval-report) and [search latency, CPU and memory](${SITE_URL}/benchmarks#search-performance) · [Download results and revisions](${SITE_URL}/retrieval-report.json)`;
+const answerReport = [
+  `[LongMemEval-S answer accuracy](${SITE_URL}/benchmarks#score-comparison) · ${answers.correct} of ${answers.questions} correct (${(100 * answers.accuracy).toFixed(1)}%).`,
+  `In this custom run, AgentMemory selected excerpts from the top ${answers.k} BM25 sessions. ${answers.reader} answered and ${answers.judge} graded the answers.`,
+  `Input averaged ${Math.round(answers.prompt.mean).toLocaleString("en-US")} tokens (${answers.prompt.tokenizer}). The provider reported ${Math.round(answers.readerPromptTokens / answers.questions).toLocaleString("en-US")} input tokens per question for the reader.`,
+  `[Results and method](${SITE_URL}/longmemeval-answers.json)`,
+].join(" ");
 const { primary, readerTokens } = study;
 const coverage = primary.budgets.find((b) => b.tokens === readerTokens)!;
 const multiHop = [
@@ -77,6 +84,8 @@ export function benchmarkMarkdown(): string {
     retrievalMarkdown(SITE_URL),
     "",
     retrievalReport,
+    "",
+    answerReport,
     "",
     multiHop,
     "",
@@ -145,6 +154,7 @@ export async function llmsTxt(): Promise<string> {
     `- [Home](${SITE_URL}/): what agentmemory does and how it works`,
     `- [HotpotQA evidence and exact answers](${SITE_URL}/benchmarks#multi-hop) with [paired results](${SITE_URL}/multi-hop-evidence.json)`,
     "- " + retrievalReport,
+    "- " + answerReport,
     `- [Benchmarks](${SITE_URL}/benchmarks) with local results and [source revisions](${SITE_URL}/benchmark-runs.json)`,
     `- [Research](${SITE_URL}/research) · [Markdown](${SITE_URL}/research.md) · [JSON index with findings, limits and section links](${SITE_URL}${RESEARCH_CATALOG})`,
     ...POSTS.map((p) => `- [${p.title}](${postUrl(p)}.md) (${p.date}): ${p.dek}`),
@@ -293,6 +303,8 @@ export async function llmsFullTxt(): Promise<string> {
     "## Benchmark studies",
     "",
     retrievalReport,
+    "",
+    answerReport,
     "",
     multiHop,
     "",
