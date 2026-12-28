@@ -369,4 +369,35 @@ describe("standalone recall boundaries", () => {
     expect(result.results).toHaveLength(1);
     expect(result.results[0].observation.id).toBe("mem_legacy");
   });
+
+  it("preserves explicit agent IDs longer than 128 UTF-16 units on offline save and recall", async () => {
+    setLivezProbe(async () => ({ ok: false, status: 0, statusText: "offline" }));
+    const longAgent = "a".repeat(129);
+    const shortAgent = "a".repeat(128);
+    const kv = new InMemoryKV();
+
+    await handleToolCall(
+      "memory_save",
+      { content: "longagenttoken saved", agentId: longAgent },
+      kv,
+    );
+
+    const exact = JSON.parse(
+      (await handleToolCall(
+        "memory_recall",
+        { query: "longagenttoken", agentId: longAgent, targetLayer: "memory" },
+        kv,
+      )).content[0].text,
+    );
+    expect(exact.results).toHaveLength(1);
+
+    const prefix = JSON.parse(
+      (await handleToolCall(
+        "memory_recall",
+        { query: "longagenttoken", agentId: shortAgent, targetLayer: "memory" },
+        kv,
+      )).content[0].text,
+    );
+    expect(prefix.results).toHaveLength(0);
+  });
 });

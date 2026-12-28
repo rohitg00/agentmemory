@@ -8,7 +8,7 @@ import { createStdioTransport, JsonRpcError } from "./transport.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
 import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { installCrashHandlers } from "./crash-log.js";
-import { capAgentId, safeAgentId, sliceUtf16Safe } from "../utils/utf16.js";
+import { safeAgentId, sliceUtf16Safe } from "../utils/utf16.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
@@ -395,7 +395,7 @@ async function handleLocal(
     case "memory_save": {
       const id = generateId("mem");
       const isoNow = new Date().toISOString();
-      const savedAgentId = v.agentId !== undefined ? capAgentId(v.agentId) : getAgentId();
+      const savedAgentId = v.agentId !== undefined ? safeAgentId(v.agentId) : getAgentId();
       await kvInstance.set("mem:memories", id, {
         id,
         type: v.type,
