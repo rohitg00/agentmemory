@@ -6,6 +6,8 @@ vi.mock("../src/logger.js", () => ({
 
 import { rearmTimerSentinels, registerSentinelsFunction } from "../src/functions/sentinels.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
+import { queryAudit } from "../src/functions/audit.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerSketchesFunction } from "../src/functions/sketches.js";
 import type { Action, ActionEdge, Sentinel } from "../src/types.js";
 
@@ -611,6 +613,33 @@ describe("Sentinels Functions", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect((await read())?.status).toBe("triggered");
     });
+
+    it.each(["2026-02-01T00:00:00.000Z", "2026-03-01T00:00:00.000Z"])(
+      "keeps both expiry audits when a sentinel is restored and expires at %s",
+      async secondExpiry => {
+        const firstExpiry = "2026-02-01T00:00:00.000Z";
+        vi.setSystemTime(new Date(firstExpiry).getTime() - DAY_MS);
+        registerExportImportFunction(sdk as never, kv as never);
+        const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+          name: "restored", type: "approval", expiresInMs: DAY_MS,
+        });
+        const exportData = structuredClone(await sdk.trigger("mem::export", { collections: ["sentinels"] }));
+        vi.setSystemTime(new Date(firstExpiry));
+        expect(await sdk.trigger("mem::sentinel-expire", {})).toMatchObject({ expired: 1 });
+
+        expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+        expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "watching" });
+        vi.setSystemTime(new Date(secondExpiry));
+        expect(await sdk.trigger("mem::sentinel-expire", {})).toMatchObject({ expired: 1 });
+
+        const { entries } = await queryAudit(kv as never, {
+          operation: "sentinel_trigger", query: sentinel.id,
+        });
+        expect(entries).toMatchObject([secondExpiry, firstExpiry].map(timestamp => ({
+          functionId: "mem::sentinel-expire", targetIds: [sentinel.id], timestamp,
+        })));
+      },
+    );
 
     it.each(["mem::sentinel-check", "mem::sentinel-trigger", "mem::sentinel-expire"])(
       "recovers one expiry audit through %s after a failed write",

@@ -115,6 +115,7 @@ async function expireIfDue(kv: StateKV, sentinel: Sentinel, now: number): Promis
   sentinel.status = "expired";
   sentinel.triggeredAt = new Date(now).toISOString();
   sentinel.triggerAuditPending = {
+    expiryId: generateId("exp"),
     functionId: "mem::sentinel-expire",
     details: { action: "sentinel.expire", status: "expired" },
   };
@@ -567,8 +568,10 @@ async function saveTriggeredSentinel(
 async function finishSentinelTriggerAudit(kv: StateKV, sentinel: Sentinel): Promise<void> {
   const { triggerAuditPending, triggeredAt, id, ...audited } = sentinel;
   if (!triggerAuditPending || !triggeredAt) return;
-  await recordAudit(kv, "sentinel_trigger", triggerAuditPending.functionId, [id], triggerAuditPending.details,
-    undefined, undefined, { id: `aud_trigger_${id}`, timestamp: triggeredAt });
+  const { expiryId, functionId, details } = triggerAuditPending;
+  const auditId = expiryId ? `aud_expire_${id}_${expiryId}` : `aud_trigger_${id}`;
+  await recordAudit(kv, "sentinel_trigger", functionId, [id], details,
+    undefined, undefined, { id: auditId, timestamp: triggeredAt });
   await kv.set(KV.sentinels, id, { ...audited, id, triggeredAt });
   delete sentinel.triggerAuditPending;
 }
