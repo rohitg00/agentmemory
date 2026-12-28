@@ -382,7 +382,9 @@ export function registerObsidianExportFunction(
             const sourceTarget = (id: string) => {
               if (l.source === "crystal") return noteTarget(id, "crystals", crystalStems);
               if (l.source === "consolidation") return noteTarget(id, "sessions", sessionStems);
-              return id;
+              return sessionStems.has(id)
+                ? noteTarget(id, "sessions", sessionStems)
+                : noteTarget(id, "crystals", crystalStems);
             };
             await writeConfinedFile(filepath, lessonToMd(l, sourceTarget), roots);
             stats.lessons++;

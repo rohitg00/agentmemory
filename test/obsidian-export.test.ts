@@ -333,6 +333,29 @@ describe("Obsidian Export", () => {
     expect(moc).not.toContain("[[sessions/source_team-2|");
   });
 
+  it("links manual lessons to allocated source notes, preferring sessions", async () => {
+    for (const id of ["source/team", "source_team"]) {
+      await kv.set("mem:sessions", id, makeSession(id));
+      await kv.set("mem:crystals", id, makeCrystal(id));
+    }
+    await kv.set("mem:crystals", "crystal_only", makeCrystal("crystal_only"));
+    await kv.set("mem:lessons", "manual", {
+      ...makeLesson("manual"),
+      sourceIds: ["source/team", "source_team", "crystal_only", "unexported"],
+    });
+
+    await sdk.trigger("mem::obsidian-export", {});
+
+    const lesson = writtenFiles.get(join(exportRoot, "vault", "lessons", "manual.md"));
+    expect(lesson).toContain([
+      "## Sources",
+      "- [[sessions/source_team-2]]",
+      "- [[sessions/source_team]]",
+      "- [[crystals/crystal_only]]",
+      "- [[unexported]]",
+    ].join("\n"));
+  });
+
   it("respects types filter", async () => {
     await kv.set("mem:memories", "mem_001", makeMemory("mem_001"));
     await kv.set("mem:lessons", "lsn_001", makeLesson("lsn_001"));
