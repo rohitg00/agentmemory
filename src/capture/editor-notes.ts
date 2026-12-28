@@ -39,7 +39,7 @@ const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
 // identifier opens an argument or index instead. Allow balanced details
 // such as "(v22)" within the sentence, and exclude "??" as a boundary.
 const PROSE_OPENER = /([;.!)}\]]\s+)(?:[([]\s*)+/g;
-const PROSE_BOUNDARY = /(?<!\?)[\p{Sentence_Terminal};)}\]]\s+\p{L}(?:(?!&&|\|\||\?\?)[^;{}=()[\]]|\([^()]*\)|\[[^[\]]*\])*$/u;
+const PROSE_BOUNDARY = /(?<!\?)[\p{Sentence_Terminal};)}\]]\s+\p{L}(?:[^;{}=()[\]]|\([^()]*\)|\[[^[\]]*\])*$/u;
 const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+(\p{L}+)(?=\s+\p{L}|[.!?](?:\s|[)\]]|$))/u;
 const NEXT_LABEL = /^\p{L}[\p{L}\p{M} -]*:\s/u;
 const SWITCH_CLAUSE = /\b(?:case\s+[^:;]+:|switch\s*\([^;{}]*\)\s*\{)(?:[^{}]|\{[^{}]*\})*$/;
@@ -118,8 +118,10 @@ function proseLabel(text: string, before = ""): boolean {
         // look within this bracket for a second label or sentence ending.
         const close = groupEnd(tail, 0);
         const next = tail.slice(1, close < 0 ? undefined : close - 1).trim();
-        const words = /^(\p{L}+)\s+(\p{L}+)/u.exec(next);
-        return NEXT_LABEL.test(next) || /[.。]$/.test(next) ||
+        // A bare identifier cannot precede a number without an operator.
+        // Keep subtraction ("offset - 1") distinct from "not -1".
+        const words = /^(\p{L}+)\s+([\p{L}\p{N}]+)/u.exec(next);
+        return NEXT_LABEL.test(next) || /[.。]$/.test(next) || /^not\s+[+-]\.?\d/i.test(next) ||
           (!!words && !PREFIX_WORD.test(words[1]) && !PREFIX_WORD.test(words[2]) && !DECLARATION_WORD.test(words[2]));
       }
       if (tail.startsWith(";")) {
@@ -136,6 +138,17 @@ function proseLabel(text: string, before = ""): boolean {
   return !continuesExpression(rest);
 }
 
+function logicalCondition(before: string): boolean {
+  const operator = /(?:&&|\|\||\?\?)\s*[$\p{ID_Continue}][^;{}]*$/u.exec(before);
+  if (!operator) return false;
+  // Check the left operand in its statement, not just the word next
+  // to the operator. "return rows[i] && ..." can be a condition, but
+  // "Works with rows[i] && ..." starts with an explanation.
+  const left = before.slice(0, operator.index).trimEnd().replace(/\?\./g, ".")
+    .replace(/(?:\([^()]*\)|\[[^[\]]*\])(?=[.[(]|$)/g, "");
+  return CONDITION.test(left) || TYPE_TEST.test(left);
+}
+
 function conditional(before: string, after: string, grouped: boolean): boolean {
   const condition = CONDITION.exec(before);
   const typeTest = TYPE_TEST.test(before);
@@ -143,7 +156,7 @@ function conditional(before: string, after: string, grouped: boolean): boolean {
   const call = CALL_BRANCH.exec(after);
   // An excerpt can end inside an argument or property before either
   // branch is visible, e.g. "price({tax: taxable ? tax".
-  const boundary = PROSE_BOUNDARY.test(before.replace(PROSE_OPENER, "$1"));
+  const boundary = PROSE_BOUNDARY.test(before.replace(PROSE_OPENER, "$1")) && !logicalCondition(before);
   if (!call && !BRANCHES.test(after)) {
     const clipped = /^[([]\s*\p{Ll}/u.test(condition?.[0] ?? "") && /^\s*[$\p{ID_Continue}.]*\s*$/u.test(after);
     return grouped && (!boundary || clipped);
