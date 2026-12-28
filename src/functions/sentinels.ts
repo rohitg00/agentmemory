@@ -257,15 +257,15 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
         expiresAt,
       };
 
-      await kv.set(KV.sentinels, sentinel.id, sentinel);
-      await recordAudit(kv, "sentinel_create", "mem::sentinel-create", [sentinel.id], {
-        action: "sentinel.create",
-        type: sentinel.type,
-        linkedActionIds: sentinel.linkedActionIds,
-      });
+      await withKeyedLock(`mem:sentinel:${sentinel.id}`, async () => {
+        await kv.set(KV.sentinels, sentinel.id, sentinel);
+        await recordAudit(kv, "sentinel_create", "mem::sentinel-create", [sentinel.id], {
+          action: "sentinel.create",
+          type: sentinel.type,
+          linkedActionIds: sentinel.linkedActionIds,
+        });
 
-      if (data.linkedActionIds && data.linkedActionIds.length > 0) {
-        for (const actionId of data.linkedActionIds) {
+        for (const actionId of sentinel.linkedActionIds) {
           const edge: ActionEdge = {
             id: generateId("ae"),
             type: "gated_by",
@@ -282,7 +282,7 @@ export function registerSentinelsFunction(sdk: IIIClient, kv: StateKV): void {
             sourceActionId: actionId,
           });
         }
-      }
+      });
 
       if (data.type === "timer") armTimer(kv, sentinel.id, timerDeadline(sentinel));
 
@@ -578,9 +578,15 @@ async function unblockLinkedActions(
   sentinel: Sentinel,
 ): Promise<number> {
   let unblockedCount = 0;
+  const edges = sentinel.linkedActionIds.length > 0
+    ? await kv.list<ActionEdge>(KV.actionEdges)
+    : [];
+  const gated = new Set(edges
+    .filter((edge) => edge.type === "gated_by" && edge.targetActionId === sentinel.id)
+    .map((edge) => edge.sourceActionId));
 
   for (const actionId of sentinel.linkedActionIds) {
-    if (await unblockAction(kv, actionId, "mem::sentinel-unblock", {
+    if (gated.has(actionId) && await unblockAction(kv, actionId, "mem::sentinel-unblock", {
       action: "action.unblocked",
       sentinelId: sentinel.id,
     })) unblockedCount++;
