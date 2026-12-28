@@ -250,7 +250,7 @@ export function captureResponseBody(
   durability?: { bootId: string; durableAfterMs: number } | null,
 ): Record<string, unknown> {
   if (result.status === "rejected") return { ...result, success: false };
-  if (!durability) return { ...result };
+  if (!durability || (result.status === "duplicate" && result.deleted)) return { ...result };
   return { ...result, bootId: durability.bootId, acceptedAt: new Date().toISOString(), durableAfterMs: durability.durableAfterMs };
 }
 

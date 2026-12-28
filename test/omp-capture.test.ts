@@ -15,10 +15,12 @@ describe("OMP capture recovery", () => {
     const offline = createCapture(url, async () => ({ status, body: null }));
     offline.enqueue(body); await offline.flush(); offline.stop();
     expect(offline.status().records).toBe(1);
+    const spooledAt = offline.status().oldestAt;
+    expect(spooledAt).toBeTruthy();
     expect(readFileSync(offline.status().path, "utf8")).toContain(body.eventId);
     const send = vi.fn(async () => ({ status: 202, body: { status: "accepted" } }));
     const online = createCapture(url, send); await online.flush(); online.stop();
-    expect(send).toHaveBeenCalledWith(body);
+    expect(send).toHaveBeenCalledWith({ ...body, spooledAt });
     expect(online.status().records).toBe(0);
   });
   it.each([400, 422])("does not retry an agentmemory rejection (%i)", async status => {

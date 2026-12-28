@@ -79,7 +79,7 @@ export { captureKey };
 export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
   | { status: "accepted"; state: "retrying"; eventId: string; observationId: string; attempts: number; nextAttemptAt: string; error: string }
-  | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true }
+  | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true; deleted?: true }
   | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" | "ambiguous_prompt" };
 
 export interface CapturePolicy {
@@ -525,10 +525,16 @@ export function registerCaptureFunctions(
       uncertainLegacyMask(fields?.prompt ?? fields?.userPrompt);
     // Check under the observation lock before returning a durable ACK.
     // A deletion must not renew a queued copy past the lifetime of its fence.
-    async function queuedDeletion(): Promise<CaptureResult | undefined> {
-      if (typeof input.spooledAt !== "string") return;
-      if (await wasForgotten(kv, payload.sessionId, input.spooledAt) ||
+    async function deletedDelivery(observationId?: string, acceptedAt?: string): Promise<CaptureResult | undefined> {
+      const sentAt = typeof input.spooledAt === "string" ? input.spooledAt : undefined;
+      const queuedAt = acceptedAt && (!sentAt || Date.parse(acceptedAt) < Date.parse(sentAt)) ? acceptedAt : sentAt;
+      if ((queuedAt && await wasForgotten(kv, payload.sessionId, queuedAt)) ||
           (!maskedLegacy && await eventDeleted(key)) || (prior && await eventDeleted(prior))) {
+        // Old hooks replay ordinary events without a queue time. Preserve
+        // their duplicate result but do not issue a new durability mark.
+        if (input.spooledAt === undefined) {
+          return { status: "duplicate", state: "completed", eventId, observationId, deduplicated: true, deleted: true };
+        }
         counters.rejected++;
         return { status: "rejected", eventId, error: "Queued capture was deleted", retryable: false };
       }
@@ -537,15 +543,21 @@ export function registerCaptureFunctions(
       status: "rejected", eventId, error: "Cannot verify legacy prompt", code: "ambiguous_prompt", retryable: true,
     });
     function duplicate(
-      state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>, maskedTurn?: string,
+      state: "completed" | InboxState, observationId: string,
+      { acceptedAt, restore, maskedTurn }: {
+        acceptedAt?: string; restore?: () => Promise<unknown>; maskedTurn?: string;
+      } = {},
     ): Promise<CaptureResult> {
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
         if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") {
           const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
           if (sessionOwnerConflict(owner, payload.project ?? "", payload.agentId)) return rejectConflict(eventId);
         }
-        const deleted = await queuedDeletion();
-        if (deleted) return deleted;
+        const deleted = await deletedDelivery(observationId, acceptedAt);
+        if (deleted) {
+          if (deleted.status === "duplicate") counters.duplicates++;
+          return deleted;
+        }
         if (maskedTurn) {
           const match = await resolveMaskReceipt(kv, payload.project, payload.sessionId, maskedTurn, key)
             .catch(() => undefined);
@@ -557,7 +569,7 @@ export function registerCaptureFunctions(
           observationId = match.id;
           await repairIndex(match.id, match.target).catch(() => {});
         }
-        if (restore && (maskedLegacy || !await eventDeleted(key))) await restore();
+        if (restore) await restore();
         counters.duplicates++;
         return { status: "duplicate", state, eventId, observationId, deduplicated: true };
       });
@@ -580,8 +592,11 @@ export function registerCaptureFunctions(
           if (stored === undefined && done.observationId.startsWith("obs_turn_")) {
             return { status: "rejected", eventId, error: "Cannot verify Codex observation", retryable: true };
           }
-          if (stored !== null) {
-            return duplicate("completed", done.observationId, stored ? () => repairIndex(stored.id, key).catch(() => {}) : undefined);
+          if (stored !== null || await wasForgotten(kv, payload.sessionId, done.acceptedAt)) {
+            return duplicate("completed", done.observationId, {
+              acceptedAt: done.acceptedAt,
+              restore: stored ? () => repairIndex(stored.id, key).catch(() => {}) : undefined,
+            });
           }
           storedObservationId = done.observationId;
           logger.warn("capture event was marked stored but its observation is missing, storing it again", {
@@ -591,7 +606,7 @@ export function registerCaptureFunctions(
         }
       }
       const queued = maskedLegacy || knownEmpty() ? null : await queuedRecord(key);
-      if (queued) return duplicate(queued.status, queued.observationId);
+      if (queued) return duplicate(queued.status, queued.observationId, { acceptedAt: queued.acceptedAt });
       if (prior) {
         // A pre-follow-up deletion covered the whole prompt slot.
         const marker = await kv.get<CompletedEvent>(eventScope(prior), prior);
@@ -599,26 +614,30 @@ export function registerCaptureFunctions(
         const pending = knownEmpty() ? null : await queuedRecord(prior);
         const data = payload.data as Record<string, unknown>;
         const prompt = data.prompt ?? data.userPrompt;
-        if (pending && queuedPriorPrompt(pending, key)) return duplicate(pending.status, pending.observationId);
+        if (pending && queuedPriorPrompt(pending, key)) {
+          return duplicate(pending.status, pending.observationId, { acceptedAt: pending.acceptedAt });
+        }
         const stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, data.maskKinds, pending)
           .catch(error => error === ambiguousPrompt ? ambiguousPrompt : null);
         if (stored instanceof Error) return { status: "rejected", eventId, error: stored.message, code: "ambiguous_prompt", retryable: true };
         if (stored === null) return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true };
-        if (stored) return duplicate("completed", stored.id, () => repairIndex(stored.id, prior).catch(() => {}));
+        if (stored) return duplicate("completed", stored.id, {
+          acceptedAt: marker?.acceptedAt, restore: () => repairIndex(stored.id, prior).catch(() => {}),
+        });
         if (maskedLegacy && turn) {
-          return duplicate("completed", "", undefined, turn.turn.turnId);
+          return duplicate("completed", "", { maskedTurn: turn.turn.turnId });
         }
       }
       if (!turn && clientEventId && !storedObservationId) {
         const legacy = await legacyPromptCapture(payload, key);
-        if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
+        if (legacy) return duplicate("completed", legacy.observationId, { restore: legacy.claim });
       }
       const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, payload.sessionId);
-      // A queued turn can arrive for the first time after a session was forgotten.
+      // A queued event can arrive for the first time after a session was forgotten.
       // Replay time can veto admission but never supplies the server acceptance time.
       if (fence && typeof input.spooledAt === "string" && Date.parse(input.spooledAt) <= fence.forgottenAtMs) {
         counters.rejected++;
-        logger.warn("Rejected a queued turn at or before session deletion. Check the hook and daemon clocks.");
+        logger.warn("Rejected a queued event at or before session deletion. Check the hook and daemon clocks.");
         return { status: "rejected", eventId, error: "Spool time is at or before session deletion. Check the hook host clock.", retryable: false };
       }
       const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
@@ -661,8 +680,9 @@ export function registerCaptureFunctions(
       }
       counters.accepted++;
       const result = await attempt(rec, true);
-      if (input.spooledAt === undefined || result.status === "rejected") return result;
-      return withKeyedLock(`obs:${payload.sessionId}`, async () => (await queuedDeletion()) ?? result);
+      if (result.status === "rejected" || (input.spooledAt === undefined && result.status !== "duplicate")) return result;
+      return withKeyedLock(`obs:${payload.sessionId}`, async () =>
+        (await deletedDelivery(result.observationId, rec.acceptedAt)) ?? result);
     });
   }
 

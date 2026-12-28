@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { appendSpool, drainSpool, sendOutcome, spoolSummary } from "../src/capture/spool.js";
+import { appendSpool, drainSpool, parseSentMark, sendOutcome, spoolSummary } from "../src/capture/spool.js";
 import { registerCaptureFunctions, type InboxRecord } from "../src/functions/capture.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
@@ -144,6 +144,61 @@ it.each(["hook", "daemon"])("does not restore a forgotten turn on first delivery
     expect(await post({ ...fresh, spooledAt: new Date().toISOString() })).toMatchObject({ status_code: 201 });
     expect(await post({ ...body, data: { turn_id: "live", prompt: "live turn" } })).toMatchObject({ status_code: 201 });
     expect(await kv.list(KV.observations("s"))).toHaveLength(2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["retrying", "completed"])("withholds recovery marks during session cancellation for %s events", async state => {
+  const { sdk, kv, post } = setup();
+  if (state === "retrying") sdk.registerFunction("mem::observe", async () => { throw new Error("busy"); });
+  const body = {
+    eventId: "evc_legacy_ordinary", hookType: "prompt_submit", sessionId: "s", project: "p", cwd: "/p",
+    timestamp: new Date().toISOString(), data: { prompt: "no turn identifier" },
+  };
+  const initial = await post(body);
+  expect(initial.body).toMatchObject({ status: "accepted", state });
+  expect(parseSentMark((await post(body)).body)).not.toBeNull();
+
+  // Forget writes this fence before cancelling queued events under the capture lock.
+  await kv.set(KV.captureSessionForgotten, "s", { sessionId: "s", forgottenAtMs: Date.now() });
+  const old = await post(body);
+  expect(old.status_code).toBe(200);
+  expect(parseSentMark(old.body)).toBeNull();
+  const future = new Date(Date.now() + 60_000).toISOString();
+  expect(await post({ ...body, spooledAt: future })).toMatchObject({ status_code: 422 });
+});
+
+it.each(["hook", "daemon"])("never renews a deleted non-turn event from the %s spool", async route => {
+  const dir = mkdtempSync(join(tmpdir(), "capture-replay-"));
+  try {
+    const { sdk, kv, controller, post } = setup(dir);
+    const eventId = "evc_ordinary_prompt";
+    const body = {
+      hookType: "prompt_submit", sessionId: "s", project: "p", cwd: "/p",
+      timestamp: new Date().toISOString(), data: { prompt: "ordinary prompt without a turn id" },
+    };
+    expect(appendSpool(url, eventId, body, "offline", { dir }).spooled).toBe(true);
+    expect(await post({ ...body, eventId })).toMatchObject({ status_code: 201 });
+    const ids = await kv.listKeys(KV.observations("s"));
+    expect(ids).toHaveLength(1);
+    await sdk.trigger("mem::forget", { sessionId: "s", observationIds: ids });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(0);
+
+    // Older hooks send ordinary events without spooledAt and retain any
+    // response carrying a durability mark, even on a duplicate.
+    const legacy = await post({ ...body, eventId });
+    expect(legacy).toMatchObject({ status_code: 200, body: { status: "duplicate" } });
+    expect(parseSentMark(legacy.body)).toBeNull();
+    const result = route === "hook"
+      ? await drainSpool(url, async record => {
+          const response = await post({ ...record.body, eventId: record.eventId });
+          return { outcome: sendOutcome(response.status_code, response.body), mark: parseSentMark(response.body) };
+        }, { dir })
+      : (await controller.drainLocalSpool())[0];
+    expect(result).toMatchObject({ rejected: 1, duplicates: 0, remaining: 0 });
+    expect(spoolSummary(url, { dir })).toMatchObject({ records: 0, retained: 0 });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(0);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

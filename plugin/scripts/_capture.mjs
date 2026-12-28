@@ -734,13 +734,38 @@ function withoutImage(body) {
 		}
 	};
 }
-function encodeRecord(rec) {
+function encodeRecord(rec, keepAttempts = false, limit = rec.ackBytes ?? Infinity) {
 	if (rec.ackAtMs === void 0) return JSON.stringify(rec);
-	const { ackAtMs, reason, attempts, ...rest } = rec;
-	return JSON.stringify({
+	const { v: _v, ackAtMs, ackBytes: _bytes, bootId, spooledAt, attempts, ...rest } = rec;
+	const copy = {
 		...rest,
-		[reason === "held" ? "held" : "sent"]: ackAtMs,
-		n: attempts
+		spooledAt: new Date(ackAtMs).toISOString(),
+		...bootId ? {
+			v: 1,
+			bootId
+		} : {},
+		...attempts || keepAttempts ? { attempts } : {}
+	};
+	const at = Date.parse(spooledAt);
+	const line = JSON.stringify({
+		...copy,
+		at
+	});
+	if (!Number.isFinite(limit) || Buffer.byteLength(line) + 1 <= limit) return line;
+	const elapsed = (ackAtMs - at).toString(36);
+	const minimal = {
+		...rest,
+		spooledAt: copy.spooledAt
+	};
+	const overhead = Buffer.byteLength(JSON.stringify({
+		...minimal,
+		at: ""
+	})) + 1;
+	const width = Math.max(1, Math.min(11, limit - overhead) - elapsed.length - 1);
+	const count = Math.min(attempts, 36 ** width - 1).toString(36).padStart(width, "0");
+	return JSON.stringify({
+		...minimal,
+		at: elapsed + "." + count
 	});
 }
 function parseLines(text, onRecord) {
@@ -752,17 +777,34 @@ function parseLines(text, onRecord) {
 		try {
 			const rec = JSON.parse(line);
 			if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") {
-				const ack = rec.held ?? rec.sent;
-				if (rec.reason === void 0 && typeof ack === "number" && Number.isSafeInteger(ack)) {
+				if (rec.at !== void 0) {
+					const ack = Date.parse(rec.spooledAt);
+					const packed = typeof rec.at === "string" && /^(-?[0-9a-z]+)\.([0-9a-z]+)$/.exec(rec.at);
+					const at = packed ? ack - parseInt(packed[1], 36) : rec.at;
+					if (!Number.isFinite(ack) || typeof at !== "number" || !Number.isSafeInteger(at)) throw new Error("Invalid spool time");
+					if (packed && packed[2]) {
+						rec.attempts = parseInt(packed[2], 36) + (rec.attempts ?? 0);
+						if (!Number.isSafeInteger(rec.attempts)) throw new Error("Invalid retry count");
+					}
+					rec.v = 1;
+					rec.ackAtMs = ack;
+					rec.spooledAt = new Date(at).toISOString();
+					rec.attempts ??= 0;
+					delete rec.at;
+				} else if (rec.reason === void 0 && (rec.sent !== void 0 || rec.held !== void 0)) {
+					const ack = rec.held ?? rec.sent;
+					if (typeof ack !== "number" || !Number.isSafeInteger(ack)) throw new Error("Invalid acknowledgment time");
 					rec.ackAtMs = ack;
 					rec.reason = rec.held !== void 0 ? "held" : "sent";
-					rec.attempts = rec.n ?? 0;
+					rec.attempts = rec.attempts ?? rec.n ?? 0;
 					delete rec.sent;
 					delete rec.held;
 					delete rec.n;
 				}
+				const bytes = Buffer.byteLength(line) + (i < lines.length - 1 ? 1 : 0);
+				if (rec.ackAtMs !== void 0) rec.ackBytes = bytes;
 				records.push(rec);
-				onRecord?.(rec, Buffer.byteLength(line) + (i < lines.length - 1 ? 1 : 0));
+				onRecord?.(rec, bytes);
 			} else corrupt++;
 		} catch {
 			corrupt++;
@@ -778,7 +820,7 @@ function isExpired(rec, policy, now) {
 	return Number.isFinite(at) && now - at > policy.maxAgeMs;
 }
 function serialize(records) {
-	return records.map(encodeRecord).join("\n") + (records.length ? "\n" : "");
+	return records.map((rec) => encodeRecord(rec, !!rec.bootId)).join("\n") + (records.length ? "\n" : "");
 }
 function rewriteLocked(paths, records) {
 	const tmp = `${paths.file}.${process.pid}.tmp`;
@@ -967,7 +1009,7 @@ function recoveryCopy(eventId, body, now, maxRecordBytes, mode, spooledAt) {
 		attempts: 0,
 		body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true })
 	};
-	let compact = encodeRecord(record) + "\n";
+	let compact = encodeRecord(record, false, maxRecordBytes) + "\n";
 	if (mode === "live" && Buffer.byteLength(compact) > maxRecordBytes) {
 		record.body = withoutImage(record.body);
 		compact = encodeRecord(record) + "\n";
@@ -984,14 +1026,18 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 		const full = encodeRecord({
 			...copy,
 			bootId: mark.bootId
-		}) + "\n";
+		}, true) + "\n";
 		return withLock(paths.lock, (locked) => {
 			if (!locked || replacement && !replacement.valid()) return "failed";
 			const available = policy.maxBytes - heldBytes(paths);
 			const credit = replacement?.bytes ?? 0;
-			const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
-			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : encodeRecord(copy) + "\n";
-			if (Buffer.byteLength(line) > limit) return "failed";
+			const budget = Math.min(policy.maxRecordBytes, available + credit);
+			let line = full;
+			if (Buffer.byteLength(line) > budget) {
+				line = encodeRecord(copy, true) + "\n";
+				if (copy.ackAtMs !== void 0 && Buffer.byteLength(line) > budget) line = encodeRecord(copy, false, Math.max(credit, budget)) + "\n";
+			}
+			if (Buffer.byteLength(line) > Math.max(credit, budget)) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
 				writeFileSync(fd, line);
@@ -1240,14 +1286,13 @@ async function drainSpool(url, send, options = {}) {
 				else {
 					processed++;
 					const queued = withQueueAgent(rec, paths.dir);
-					const data = queued.body["data"];
-					const sent = await send(data && typeof data === "object" && ("turn_id" in data || "turnId" in data) ? {
+					const sent = await send({
 						...queued,
 						body: {
 							...queued.body,
 							spooledAt: rec.spooledAt ?? null
 						}
-					} : queued);
+					});
 					outcome = typeof sent === "string" ? sent : sent.outcome;
 					if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
 						const writePolicy = sameFile && migrating ? {
@@ -1257,7 +1302,10 @@ async function drainSpool(url, send, options = {}) {
 						const acknowledged = Date.now();
 						copy.ackAtMs = acknowledged;
 						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, acknowledged, replacement) !== "retained") {
-							retry = copy;
+							retry = {
+								...copy,
+								ackBytes: bytes
+							};
 							outcome = "deferred";
 						}
 					}

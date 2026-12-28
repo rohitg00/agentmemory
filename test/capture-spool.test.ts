@@ -224,6 +224,95 @@ describe("capture spool", () => {
     } finally { clock.mockRestore(); }
   });
 
+  it.each(["delivered", "duplicate"] as const)("keeps a %s recovery readable by a pre-upgrade hook", async outcome => {
+    const now = Date.now();
+    const original = new Date(now - policy.maxAgeMs + 500).toISOString();
+    const file = spoolPaths(URL, dir).file;
+    appendSpool(URL, "evc_old_reader", body("pending"), "offline", { dir, policy });
+    writeFileSync(file, JSON.stringify({ ...lines(file)[0], spooledAt: original }) + "\n");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const mark = { bootId: "oldWorker", durableAfterMs: 60_000 };
+      await drainSpool(URL, async () => ({ outcome, mark }), { dir, policy });
+      const [segment] = readdirSync(dir).filter(name => name.includes(".sent-"));
+      const [copy] = lines(join(dir, segment!));
+      expect(copy).toMatchObject({ v: 1, attempts: 0, reason: "sent" });
+      // v1 readers expire a recovery solely from the top-level spooledAt.
+      expect(now + 1_000 - Date.parse(copy!.spooledAt)).toBeLessThan(policy.maxAgeMs);
+      expect(reconcileSent(URL, "newWorker", { dir, policy }).requeued).toBe(1);
+      clock.mockReturnValue(now + 1_000);
+      let fence: unknown;
+      const retry = await drainSpool(URL, async rec => {
+        fence = rec.body.spooledAt;
+        return "delivered";
+      }, { dir, policy });
+      expect(retry).toMatchObject({ expired: 0, delivered: 1 });
+      expect(fence).toBe(original);
+    } finally { clock.mockRestore(); }
+  });
+
+  it.each(["sent", "held"])("reads the earlier packed %s time after restart", async reason => {
+    const now = Date.now();
+    const original = new Date(now - policy.maxAgeMs - 100).toISOString();
+    mkdirSync(dir, { recursive: true });
+    const old = { v: 1, eventId: "evc_preview", body: body("replay"), spooledAt: original, [reason]: now, n: 3 };
+    writeFileSync(spoolPaths(URL, dir).file, JSON.stringify(old) + "\n");
+    const seen: SpoolRecord[] = [];
+    const drain = await drainSpool(URL, async rec => { seen.push(rec); return "delivered"; }, { dir, policy });
+    expect(drain).toMatchObject({ expired: 0, delivered: 1 });
+    expect(seen).toMatchObject([{ reason, attempts: 3, spooledAt: original, body: { spooledAt: original } }]);
+  });
+
+  it.each(["sent", "held"])("replaces a tightly packed %s line without a second drain", async reason => {
+    const now = Date.now();
+    const file = spoolPaths(URL, dir).file;
+    const original = new Date(now - policy.maxAgeMs + 100).toISOString();
+    const row = { v: 1, eventId: "evc_preview", body: body("fit"), spooledAt: original, [reason]: now, n: 0 };
+    const line = JSON.stringify(row) + "\n";
+    const bytes = Buffer.byteLength(line);
+    const limits = { ...policy, maxRecordBytes: bytes, maxBytes: bytes };
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, line);
+    const mark = { bootId: "workerOne", durableAfterMs: 60_000 };
+    const result = await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy: limits });
+    expect(result).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(spoolSummary(URL, { dir, policy: limits }).retainedBytes).toBeLessThanOrEqual(limits.maxRecordBytes);
+    expect(reconcileSent(URL, "workerTwo", { dir, policy: limits }).requeued).toBe(1);
+    const available = () => spoolSummary(URL, { dir, policy: limits }).bytes;
+    const firstSize = available();
+    await drainSpool(URL, async () => "delivered", { dir, policy: limits, eligible: async () => false });
+    expect(available()).toBe(firstSize);
+    const retry = await drainSpool(URL, async () => "retry", { dir, policy: limits });
+    expect(retry.remaining).toBe(1);
+    expect(available()).toBeLessThanOrEqual(limits.maxBytes);
+    const copies: SpoolRecord[] = [];
+    const replay = await drainSpool(URL, async rec => {
+      copies.push(rec);
+      return { outcome: "delivered", mark: { ...mark, bootId: "workerTwo" } };
+    }, { dir, policy: limits });
+    expect(replay).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(copies).toMatchObject([{ spooledAt: original, reason, attempts: 1 }]);
+    expect(spoolSummary(URL, { dir, policy: limits }).retainedBytes).toBeLessThanOrEqual(bytes);
+  });
+
+  it("preserves the v1 retry counter before spending space on the optional boot ID", async () => {
+    const paths = spoolPaths(URL, dir);
+    const mark = { bootId: "oldWorker", durableAfterMs: 60_000 };
+    const at = new Date().toISOString();
+    const row = { v: 1, eventId: "tight", body: body("fit"), reason: "sent", attempts: 0, spooledAt: at };
+    const original = JSON.stringify(row) + "\n";
+    const room = Buffer.byteLength(original) + Buffer.byteLength(',"attempts":0');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(paths.file, original);
+    const limits = { ...policy, maxBytes: room, maxRecordBytes: room };
+    await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy: limits });
+    const [segment] = readdirSync(dir).filter(name => name.includes(".sent-"));
+    const [copy] = lines(join(dir, segment!));
+    expect(copy).toMatchObject({ attempts: 0, reason: "sent" });
+    expect(copy!.bootId).toBeUndefined();
+    expect(statSync(join(dir, segment!)).size).toBeLessThanOrEqual(room);
+  });
+
   it("expires a lost recovery copy relative to acknowledgment even after a failed retry", async () => {
     const policy = { enabled: true, maxBytes: 64 * 1024, maxAgeMs: 5_000, maxRecordBytes: 16 * 1024 };
     const now = Date.now();
@@ -259,11 +348,31 @@ describe("capture spool", () => {
         }, { dir, policy: small });
         expect(result).toMatchObject({ delivered: 1, remaining: 0, expired: 0 });
         expect(spoolSummary(URL, { dir, policy: small }).retainedBytes).toBeLessThanOrEqual(size);
-        expect(readdirSync(dir).some(name => name.endsWith(".held.jsonl"))).toBe(true);
+        const held = readdirSync(dir).find(name => name.endsWith(".held.jsonl"));
+        const [copy] = lines(join(dir, held!));
+        expect(copy!.reason).toBe("held");
+        // A v1 reader must have enough replacement credit to recreate its own envelope.
+        expect(statSync(join(dir, held!)).size).toBe(size);
         clock.mockReturnValue(start + 1_000);
         expect(reconcileSent(URL, null, { dir, policy: small }).requeued).toBe(1);
       }
     } finally { clock.mockRestore(); }
+  });
+
+  it("sheds a legacy retry counter that exceeded the original replacement budget", async () => {
+    const paths = spoolPaths(URL, dir);
+    const mark = { bootId: "newWorker", durableAfterMs: 60_000 };
+    const now = Date.now();
+    const row = { eventId: "tight", body: body("retry"), reason: "held",
+      spooledAt: new Date(now).toISOString(), at: now - 60_000 };
+    const maxBytes = Buffer.byteLength(JSON.stringify(row) + "\n");
+    const limits = { ...policy, maxBytes, maxRecordBytes: maxBytes - 1 };
+    mkdirSync(dir, { recursive: true });
+    // A v1 drainer always adds attempts when requeueing a failed replay.
+    writeFileSync(paths.file, JSON.stringify({ ...row, attempts: 1 }) + "\n");
+    const result = await drainSpool(URL, async () => ({ outcome: "duplicate", mark }), { dir, policy: limits });
+    expect(result).toMatchObject({ duplicates: 1, remaining: 0 });
+    expect(spoolSummary(URL, { dir, policy: limits }).retainedBytes).toBeLessThanOrEqual(maxBytes);
   });
 
   it("keeps the original spool time across a replay, lost process and second drain", async () => {
