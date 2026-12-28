@@ -607,6 +607,33 @@ describe("prefersHtml", () => {
     expect(prefersHtml("text/html", "json")).toBe(false);
     expect(prefersHtml("application/json", "html")).toBe(true);
   });
+
+  it("honors the quality of explicitly requested status formats", () => {
+    for (const accept of [
+      "application/json, text/html;q=0",
+      "text/html;q=0.0",
+      "text/html; Q = 0.000, */*",
+      "text/html;q=0.5, application/json",
+      "text/html;q=invalid",
+      'application/json;profile="a, text/html, b"',
+      "",
+    ]) expect(prefersHtml(accept, undefined), accept).toBe(false);
+    for (const accept of [
+      "text/html",
+      "TEXT/HTML; q=0.8, application/json;q=0.5",
+      'text/html;profile="a;q=0;b";q=0.8, application/json;q=0.5',
+      "application/json, text/html",
+    ]) expect(prefersHtml(accept, undefined), accept).toBe(true);
+    expect(prefersHtml("text/html;q=0", "html")).toBe(true);
+  });
+
+  it("does not count profiled JSON as a preference for plain JSON", () => {
+    const profiledJson = 'application/json;profile="https://example.com/v1"';
+    expect(prefersHtml(`${profiledJson}, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(`${profiledJson};q=0.9, text/html;q=0.5`, undefined)).toBe(true);
+    expect(prefersHtml(profiledJson, undefined)).toBe(false);
+    expect(prefersHtml('application/json;q=0.9;ext="example", text/html;q=0.5', undefined)).toBe(false);
+  });
 });
 
 describe("status wiring", () => {

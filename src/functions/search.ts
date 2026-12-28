@@ -20,6 +20,7 @@ import { buildRecallResponse, MAX_RECALL_LIMIT, type RecallFormat } from "./reca
 import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "./recall-evidence.js";
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
+import { capAgentId, safeAgentId, sliceUtf16Safe } from "../utils/utf16.js";
 import { withoutObservationSource } from "./observation-source.js";
 import { afterKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
@@ -231,7 +232,7 @@ const EMBED_MAX_CHARS = 16_000
 
 export function clipEmbedInput(text: string): string {
   if (text.length <= EMBED_MAX_CHARS) return text
-  return text.slice(0, EMBED_MAX_CHARS)
+  return sliceUtf16Safe(text, EMBED_MAX_CHARS)
 }
 
 export function unindexMemory(id: string): void {
@@ -1186,13 +1187,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       const isolated = isAgentScopeIsolated();
       const explicitAgentId =
         typeof data.agentId === "string" && data.agentId.trim().length > 0
-          ? data.agentId.trim()
+          ? safeAgentId(data.agentId.trim())
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
       const callerAgentId =
         !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
-          ? data.callerAgentId.trim().slice(0, 128)
+          ? capAgentId(data.callerAgentId)
           : undefined;
       const filterAgentId = wildcardAgent
         ? undefined

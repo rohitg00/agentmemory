@@ -1,4 +1,5 @@
 import { isLoopbackUrl, managedDaemonSecret, readClientFileSettings, readEnvFileValue, resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
+import { capAgentId } from "../utils/utf16.js";
 
 export { secretTransportAllowed };
 
@@ -31,7 +32,8 @@ export function hookSetting(
 // The machine the agent runs on knows its identity. A shared daemon only knows
 // its own.
 export function hookAgentId(): string | undefined {
-  return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+  const raw = hookSetting("AGENT_ID");
+  return raw ? capAgentId(raw) : undefined;
 }
 
 export function codexHookEnabled(name: "AGENTMEMORY_CODEX_TURNS" | "AGENTMEMORY_RETAIN_TURN_TEXT"): boolean {

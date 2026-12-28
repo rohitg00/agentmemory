@@ -45,6 +45,7 @@ describe("memory explorer over stdio", () => {
     expect(attached.map((t: { name: string }) => t.name).sort()).toEqual(["memory_recall", "memory_sessions", "memory_smart_search"]);
     expect(attached.find((t: { name: string }) => t.name === search.name).inputSchema.properties.view.enum).toContain("compare");
     expect(resources.result.resources).toContainEqual(expect.objectContaining({ uri, mimeType: RESOURCE_MIME_TYPE }));
+    expect(read.result).toMatchObject({ ttlMs: 300_000, cacheScope: "public" });
     const [resource] = read.result.contents;
     expect(resource).toMatchObject({ uri, mimeType: RESOURCE_MIME_TYPE, _meta: { ui: { csp: { connectDomains: [], resourceDomains: [] } } } });
     expect(resource.text).toBe(readFileSync("dist/memory-explorer.html", "utf8"));
@@ -90,6 +91,7 @@ describe("memory explorer over stdio", () => {
     expect(init.result.capabilities.extensions).toEqual({ "io.modelcontextprotocol/ui": {} });
     expect(list.result.tools.find((t: { name: string }) => t.name === "workspace_search")._meta.ui.resourceUri).toBe(workspaceUri);
     expect(templates.result.resourceTemplates[0].uriTemplate).toBe("ui://agentmemory-workspace/{tool}.html");
+    expect(read.result).toMatchObject({ ttlMs: 300_000, cacheScope: "public" });
     expect(read.result.contents[0].text.includes('data-tool="workspace_search"')).toBe(true);
     expect(denied.error.code).toBe(-32602);
     expect(skills.error.code).toBe(-32601);
