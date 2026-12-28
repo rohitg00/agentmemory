@@ -373,6 +373,19 @@ describe("temporal predecessor reconciliation", () => {
   };
   const input = { observations: [{ id: "obs", title: "test", narrative: "test", concepts: [], files: [], type: "discovery", timestamp: date }] };
 
+  it("keeps temporal links attached to the normalized owner when postings use another spelling", async () => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { persistGraphRecords } = await import("../src/state/graph-ingestion.js");
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    await persistGraphRecords(kv, [makeNode("a", "Ali\u200bce"), makeNode("b", "ACME")], []);
+    const sdk = mockSdk();
+    registerTemporalGraphFunctions(sdk as never, kv, provider);
+    expect(await sdk.trigger("mem::temporal-graph-extract", input)).toMatchObject({ success: true });
+    expect(await kv.list(KV.graphNodes)).toHaveLength(2);
+    expect(await kv.list(KV.graphEdges)).toMatchObject([{ sourceNodeId: "a", targetNodeId: "b" }]);
+  });
+
   it("rejects an older ready index without scans or creating another edge version", async () => {
     const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
     const fixture = createGraphIndexState();

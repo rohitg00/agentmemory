@@ -38,6 +38,7 @@ import {
   unindexObservationSession,
 } from "../state/obs-index.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
+import { beginSemanticReplace, resetSemanticProgress } from "../state/semantic-progress.js";
 import type { SearchIndexRevision } from "../state/search-index.js";
 import { EXPORT_VERSIONS, VERSION } from "../version.js";
 import { recordAudit, safeAudit } from "./audit.js";
@@ -654,6 +655,7 @@ export function createImporter(
       const indexMems = new Map<Memory, SearchIndexRevision>();
       // A memory that is forgotten between the read and the delete would give up its image twice.
       const storeKeys = strategy === "replace" ? ["mem:remember", ...sessionKeys] : sessionKeys;
+      let endSemanticReplace: (() => void) | undefined;
       const writeSessions = () => withKeyedLocks(storeKeys, async () => {
         if (strategy === "merge" && await conflictsWithRetained(kv, importData.observations)) {
           return { success: false as const, error: RETAINED_CONFLICT };
@@ -669,6 +671,8 @@ export function createImporter(
         }
 
         if (strategy === "replace") {
+          // Before the rows are listed, so that a consolidation run cannot add one after.
+          endSemanticReplace = await beginSemanticReplace();
           const existing = replaceSessions;
           const obsBySession: Array<{ session: Session; obs: CompressedObservation[] }> = [];
           for (let i = 0; i < existing.length; i += IMPORT_CHUNK_SIZE) {
@@ -712,6 +716,9 @@ export function createImporter(
           for (const rows of [memories, ...obsBySession.map(({ obs }) => obs)]) {
             for (const row of rows) snapshot?.removed?.push(row);
           }
+          // Replaced facts must be derived again, and a run that read them must not write.
+          // This goes first: if it fails, nothing has been deleted.
+          await resetSemanticProgress(kv);
           // Collect observation deletes across all sessions, then run them in
           // one bounded pass: a runChunked nested inside a runChunked callback
           // multiplies in-flight deletes to chunk-size squared.
@@ -1006,6 +1013,7 @@ export function createImporter(
           });
         }
       } finally {
+        endSemanticReplace?.();
         // Keep slow embeddings behind all restore writes. runChunked settles
         // siblings before throwing, so these lists contain only committed rows.
         if (indexObs.length || indexMems.size) {

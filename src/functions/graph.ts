@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { getGraphIndexStatus, graphSnapshotReaderOverhead, withGraphSnapshotRebuild } from "../state/graph-retrieval-index.js";
+import { createGraphIndexReader, getGraphIndexReadStatus, getGraphIndexStatus, graphSnapshotReaderOverhead, withGraphSnapshotRebuild } from "../state/graph-retrieval-index.js";
 import { readUnrankedAdjacency, queryGraphIndex, GRAPH_OVERVIEW_BYTES, type IndexedGraphQuery } from "./graph-index-query.js";
 import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
-import { GraphJournalSizeError, graphVisibility, graphWriteBatch } from "../state/graph-ingestion.js";
+import { GraphJournalSizeError, graphNameRepairs, graphVisibility, graphWriteBatch, matchingNode, nameIndexKey, readNameOwner, recordNameMembers } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type {
   GraphCoverage,
@@ -193,10 +193,10 @@ async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean, resetAt?: st
     snap.topNodes.sort((a, b) => count(b) - count(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     if (snap.topNodes.length > SNAPSHOT_TOP_NODES) snap.topNodes.length = SNAPSHOT_TOP_NODES;
     if (repairIndexes) {
-      await finishRepairs(nodes.flatMap(node => [
-        kv.set(KV.graphNameIndex, nameIndexKey(node.type, node.name), node.id),
-        kv.set(KV.graphNodeDegree, node.id, count(node)),
-      ]));
+      await finishRepairs([
+        ...graphNameRepairs(kv, nodes, legacyResetAt),
+        ...nodes.map(node => kv.set(KV.graphNodeDegree, node.id, count(node))),
+      ]);
     }
   }
   snap.topDegrees = Object.fromEntries(snap.topNodes.map(node => [node.id, count(node)]));
@@ -234,8 +234,20 @@ async function rebuildSnapshot(kv: StateKV, repairIndexes: boolean, resetAt?: st
   return snap;
 }
 
-function nameIndexKey(type: string, name: string): string {
-  return `${type}|${name}`;
+async function legacyNameOwner(kv: StateKV, node: GraphNode, key: string, resetAt?: string): Promise<GraphNode | null> {
+  if (node.type !== "concept" && node.type !== "library") return null;
+  // Older name keys used the exact spelling. The retrieval index already
+  // groups case variants, so use one bounded posting instead of listing nodes.
+  const reader = await createGraphIndexReader(kv);
+  if (!reader) return null;
+  const page = await reader.posting("name", node.name, { limit: 64 });
+  if (page.cursor || reader.exhausted || !page.ids.length) return null;
+  const candidates = await Promise.all(page.ids.map(id => reader.getNode(id)));
+  if (reader.exhausted || !await reader.finish()) return null;
+  const matches = candidates.filter((n): n is GraphNode => !!n && !n.stale && nameIndexKey(n.type, n.name) === key);
+  const literal = matches.filter(n => n.name === node.name).map(n => n.id).sort()[0];
+  const selected = literal ?? (matches.length === 1 ? matches[0].id : undefined);
+  return selected ? matchingNode(kv, selected, key, resetAt) : null;
 }
 
 function edgeIndexKey(
@@ -525,7 +537,7 @@ function parseGraphXml(
     candidates.set(entry.name, byId);
   }
 
-  const relationshipEnd = /\s*<\/relationship\s*>/y;
+  const relationshipEnd = /(?:[^<]|<(?!\/?relationship\b))*<\/relationship\s*>/y;
   for (const match of xml.matchAll(/<relationship\b([^<>]*?)(\/?>|(?=<|$))/g)) {
     if (match[2] !== "/>") {
       relationshipEnd.lastIndex = match.index + match[0].length;
@@ -598,16 +610,61 @@ function parseGraphXml(
 const HEURISTIC_EDGE_WEIGHT = 0.4;
 const MAX_HEURISTIC_EDGES_PER_OBS = 12;
 
-export function extractGraphHeuristics(
+type ConceptSpellings = Map<string, { name: string; sources: Set<string> } | null>;
+
+function visitConceptSpellings(
   observations: CompressedObservation[],
-): { nodes: GraphNode[]; edges: GraphEdge[]; conceptAliases: GraphNode[] } {
+  visit: (key: string, name: string, owner: string, id: string) => void,
+) {
+  const repeated = repeatedIds(observations);
+  for (const obs of observations) {
+    if (!obs.id || repeated.has(obs.id)) continue;
+    const primary = new Map<string, string>();
+    for (const value of obs.concepts ?? []) {
+      const name = value.trim();
+      if (!name) continue;
+      const key = nameIndexKey("concept", name);
+      const owner = primary.get(key) ?? name;
+      primary.set(key, owner);
+      visit(key, name, owner, obs.id);
+    }
+  }
+}
+
+// Covered rows still identify conflicting owners on resume. Keep source IDs local to each prompt.
+function ambiguousConceptKeys(observations: CompressedObservation[]) {
+  const owners = new Map<string, string>();
+  const ambiguous = new Set<string>();
+  visitConceptSpellings(observations, (key, name, owner) => {
+    const previous = owners.get(name);
+    if (previous === undefined) owners.set(name, owner);
+    else if (previous !== owner) ambiguous.add(key);
+  });
+  return ambiguous;
+}
+
+type HeuristicRow = { id: string; fileNodes: (GraphNode | null)[]; conceptNodes: (GraphNode | null)[] };
+
+function collectHeuristicNodes(
+  observations: CompressedObservation[],
+  ambiguous = new Set<string>(),
+  deferConceptFolding = false,
+) {
   const conceptAliases: GraphNode[] = [];
   const repeated = repeatedIds(observations);
+  const spellings: ConceptSpellings = new Map();
+  visitConceptSpellings(observations, (key, name, owner, id) => {
+    const previous = spellings.get(name);
+    if (previous === undefined) spellings.set(name, { name: owner, sources: new Set([id]) });
+    else if (previous?.name === owner) previous.sources.add(id);
+    else {
+      ambiguous.add(key);
+      spellings.set(name, null);
+    }
+  });
   const now = new Date().toISOString();
   const nodes: GraphNode[] = [];
   const nodeByKey = new Map<string, GraphNode>();
-  const edges: GraphEdge[] = [];
-  const edgeByPair = new Map<string, GraphEdge>();
 
   const nodeFor = (
     type: GraphNode["type"],
@@ -616,7 +673,9 @@ export function extractGraphHeuristics(
   ): GraphNode | null => {
     const trimmed = name.trim();
     if (!trimmed) return null;
-    const key = nameIndexKey(type, trimmed);
+    const folded = nameIndexKey(type, trimmed);
+    // Persistence can distinguish literal owners that a normalized key alone would conflate.
+    const key = (deferConceptFolding && type === "concept") || ambiguous.has(folded) ? type + "|" + trimmed : folded;
     let node = nodeByKey.get(key);
     if (!node) {
       node = {
@@ -635,52 +694,77 @@ export function extractGraphHeuristics(
     return node;
   };
 
+  const rows: HeuristicRow[] = [];
   for (const obs of observations) {
     if (!obs.id || repeated.has(obs.id)) continue;
-    let budget = MAX_HEURISTIC_EDGES_PER_OBS;
-    const link = (a: GraphNode | null, b: GraphNode | null): void => {
-      if (!a || !b || a.id === b.id) return;
-      const pair = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
-      const existing = edgeByPair.get(pair);
-      if (existing) {
-        if (!existing.sourceObservationIds.includes(obs.id)) {
-          existing.sourceObservationIds.push(obs.id);
-        }
-        return;
+    const fileNodes = (obs.files ?? []).map(f => nodeFor("file", f, obs.id));
+    const primary = new Map<string, GraphNode | null>();
+    const conceptNodes = (obs.concepts ?? []).map((concept) => {
+      const name = concept.trim();
+      const key = nameIndexKey("concept", name);
+      if (!primary.has(key)) primary.set(key, nodeFor("concept", name, obs.id));
+      const node = primary.get(key)!;
+      // The alias is evidence for this row only, never another persisted node.
+      if (node && node.name !== name) {
+        conceptAliases.push({ ...node, name, sourceObservationIds: [obs.id] });
       }
+      return node;
+    });
+    rows.push({ id: obs.id, fileNodes, conceptNodes });
+  }
+  return { nodes, rows, ambiguous, spellings, conceptAliases };
+}
+
+function heuristicEdges(rows: HeuristicRow[], idRemap?: ReadonlyMap<string, string>) {
+  const now = new Date().toISOString();
+  const edgeByPair = new Map<string, GraphEdge>();
+  // Keep a batch-local ID for each owner so heuristic and model edges follow the same remapping path.
+  const representatives = new Map<string, string>();
+  const representative = (node: GraphNode | null) => {
+    if (!node || !idRemap?.size) return node?.id;
+    const owner = idRemap.get(node.id) ?? node.id;
+    if (!representatives.has(owner)) representatives.set(owner, node.id);
+    return representatives.get(owner);
+  };
+  for (const obs of rows) {
+    const fileNodes = obs.fileNodes.map(representative);
+    const conceptNodes = obs.conceptNodes.map(representative);
+    let budget = MAX_HEURISTIC_EDGES_PER_OBS;
+    const cite = (edge: GraphEdge) => {
+      if (!edge.sourceObservationIds.includes(obs.id)) edge.sourceObservationIds.push(obs.id);
+    };
+    const link = (a: string | undefined, b: string | undefined): void => {
+      if (!a || !b || a === b) return;
+      const pair = a < b ? `${a}|${b}` : `${b}|${a}`;
+      const existing = edgeByPair.get(pair);
+      if (existing) return cite(existing);
       if (budget <= 0) return;
       budget -= 1;
       const edge: GraphEdge = {
         id: generateId("ge"),
         type: "related_to",
-        sourceNodeId: a.id,
-        targetNodeId: b.id,
+        sourceNodeId: a,
+        targetNodeId: b,
         weight: HEURISTIC_EDGE_WEIGHT,
         sourceObservationIds: [obs.id],
         createdAt: now,
       };
       edgeByPair.set(pair, edge);
-      edges.push(edge);
     };
 
-    const fileNodes = (obs.files ?? []).map((f) =>
-      nodeFor("file", f, obs.id),
-    );
-    // Fold aliases only inside one observation. Never transfer evidence between spellings.
-    const aliases = new Map<string, GraphNode | null>();
-    const conceptNodes = (obs.concepts ?? []).map((concept) => {
-      const key = concept.trim().toLowerCase();
-      if (!aliases.has(key)) aliases.set(key, nodeFor("concept", concept, obs.id));
-      const node = aliases.get(key)!;
-      // The alias is evidence for this row only, never another persisted node.
-      if (node && node.name !== concept.trim()) {
-        conceptAliases.push({ ...node, name: concept.trim(), sourceObservationIds: [obs.id] });
+    const concepts = new Set(conceptNodes);
+    const files = new Set(fileNodes);
+    pairs: for (const concept of concepts) {
+      for (const file of files) {
+        link(concept, file);
+        if (!budget) break pairs;
       }
-      return node;
-    });
-
-    for (const concept of conceptNodes) {
-      for (const file of fileNodes) link(concept, file);
+    }
+    // Once full, only earlier links can gain citations. Check those instead of the remaining product.
+    if (!budget) {
+      for (const edge of edgeByPair.values()) {
+        if (concepts.has(edge.sourceNodeId) && files.has(edge.targetNodeId)) cite(edge);
+      }
     }
     for (let i = 0; i + 1 < conceptNodes.length; i++) {
       link(conceptNodes[i], conceptNodes[i + 1]);
@@ -690,7 +774,16 @@ export function extractGraphHeuristics(
     }
   }
 
-  return { nodes, edges, conceptAliases };
+  return [...edgeByPair.values()];
+}
+
+export function extractGraphHeuristics(
+  observations: CompressedObservation[],
+  ambiguous = new Set<string>(),
+  deferConceptFolding = false,
+) {
+  const { rows, ...result } = collectHeuristicNodes(observations, ambiguous, deferConceptFolding);
+  return { ...result, edges: heuristicEdges(rows) };
 }
 
 // Older model replies stored XML entities verbatim. Do not reinterpret literal
@@ -783,8 +876,8 @@ export async function persistGraphDelta(
   kv: StateKV,
   rawNodes: GraphNode[],
   rawEdges: GraphEdge[],
-  options: { deadline?: number; importKey?: string; fromModel?: boolean } = {},
-): Promise<{ newNodeCount: number; newEdgeCount: number; pausedAt?: number }> {
+  options: { deadline?: number; importKey?: string; fromModel?: boolean; exactConceptKeys?: ReadonlySet<string>; heuristicRows?: HeuristicRow[] } = {},
+): Promise<{ newNodeCount: number; newEdgeCount: number; pausedAt?: number; heuristicCount?: number }> {
   kv = await pinGraphState(kv);
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
@@ -800,7 +893,7 @@ export async function persistGraphDelta(
     let newEdgeCount = 0;
     // Treat nodes followed by links as a single ordered sequence: all names
     // and endpoint remaps have been resolved by the time a link is persisted.
-    const total = nodes.length + edges.length;
+    let total = nodes.length + edges.length;
     const { importKey, deadline = Infinity } = options;
     const chunkSize = importKey && await getGraphIndexStatus(kv)
       ? MAX_INDEXED_IMPORT_RECORDS : MAX_DELTA_RECORDS;
@@ -812,12 +905,14 @@ export async function persistGraphDelta(
     }
     const resetAt = completed && await isLegacyGraphState(kv) ? (await readSnapshotStrict(kv))?.resetAt : undefined;
     const earlier = new Map(nodes.slice(0, completed).map(node => [node.id, node]));
+    let heuristicExpanded = !options.heuristicRows;
+    let heuristicCount = 0;
     const apply = async (start: number, end: number): Promise<void> => {
       if (Date.now() >= deadline) return;
       const chunkNodes = nodes.slice(start, end);
       const chunkEdges = edges.slice(Math.max(0, start - nodes.length), Math.max(0, end - nodes.length));
       try {
-        const result = await persistGraphChunk(kv, chunkNodes, chunkEdges, idRemap, capturedAt, deadline);
+        const result = await persistGraphChunk(kv, chunkNodes, chunkEdges, idRemap, capturedAt, deadline, options.exactConceptKeys);
         newNodeCount += result.newNodeCount;
         newEdgeCount += result.newEdgeCount;
         completed = start + result.processed;
@@ -831,7 +926,16 @@ export async function persistGraphDelta(
       }
     };
     while (completed < total && Date.now() < deadline) {
-      let end = Math.min(total, completed + chunkSize);
+      if (!heuristicExpanded && completed >= nodes.length) {
+        const derived = heuristicEdges(options.heuristicRows!, idRemap).map(edge => scrubRecord(edge));
+        edges.unshift(...derived);
+        total = nodes.length + edges.length;
+        heuristicCount = derived.length;
+        heuristicExpanded = true;
+        if (completed >= total) break;
+      }
+      const limit = !heuristicExpanded ? nodes.length : total;
+      let end = Math.min(limit, completed + chunkSize);
       if (earlier.size && end > nodes.length) {
         const first = Math.max(nodes.length, completed);
         const links = edges.slice(first - nodes.length, end - nodes.length);
@@ -841,15 +945,28 @@ export async function persistGraphDelta(
       await apply(completed, end);
       if (completed < end) break;
     }
+    if (!heuristicExpanded && completed >= nodes.length && Date.now() < deadline) {
+      const derived = heuristicEdges(options.heuristicRows!, idRemap).map(edge => scrubRecord(edge));
+      edges.unshift(...derived);
+      total = nodes.length + edges.length;
+      heuristicCount = derived.length;
+      heuristicExpanded = true;
+      while (completed < total && Date.now() < deadline) {
+        const end = Math.min(total, completed + chunkSize);
+        if (end === completed) break;
+        await apply(completed, end);
+        if (completed < end) break;
+      }
+    }
     if (completed < total) {
       if (importKey && completed) {
         const stamp = await importStamp(kv, importKey, completed);
         if (stamp) await kv.set(KV.graphControl, GRAPHIFY_CHECKPOINT, { offset: completed, stamp });
       }
-      return { newNodeCount, newEdgeCount, pausedAt: completed };
+      return { newNodeCount, newEdgeCount, pausedAt: completed, ...(options.heuristicRows && { heuristicCount }) };
     }
     if (saved) await kv.delete(KV.graphControl, GRAPHIFY_CHECKPOINT);
-    return { newNodeCount, newEdgeCount };
+    return { newNodeCount, newEdgeCount, ...(options.heuristicRows && { heuristicCount }) };
   });
 }
 
@@ -875,6 +992,7 @@ async function snapshotForDelta(kv: StateKV): Promise<GraphSnapshot> {
 
 async function persistGraphChunk(
   kv: StateKV, nodes: GraphNode[], edges: GraphEdge[], idRemap: Map<string, string>, capturedAt: string, deadline: number,
+  exactConceptKeys?: ReadonlySet<string>,
 ) {
   const snap = await snapshotForDelta(kv);
   const legacyResetAt = snap.resetAt && await isLegacyGraphState(kv) ? snap.resetAt : undefined;
@@ -891,19 +1009,28 @@ async function persistGraphChunk(
     if (Date.now() >= deadline) break;
     processed++;
     if (legacyResetAt && !current(node)) continue;
-    const indexKey = nameIndexKey(node.type, node.name);
-    const existingId = await batch.get<string>(KV.graphNameIndex, indexKey);
-
-    let existing: GraphNode | null = null;
-    if (existingId) {
-      const row = await batch.get<GraphNode>(KV.graphNodes, existingId);
-      if (row && isNameOwner(row, existingId, indexKey) && current(row)) {
-        existing = row;
+    const folded = nameIndexKey(node.type, node.name);
+    const separate = exactConceptKeys?.has(folded);
+    const indexKey = separate ? node.type + "|" + node.name : folded;
+    const { owner, exact, row } = await readNameOwner(batch, node, legacyResetAt);
+    let existing = row;
+    if (separate && row && row.name !== node.name) {
+      if (indexKey === folded) {
+        const oldKey = row.type + "|" + row.name;
+        if (!await batch.get(KV.graphNameIndex, oldKey)) batch.set(KV.graphNameIndex, oldKey, row.id);
       }
+      existing = null;
+    } else if (!separate && row?.name !== node.name) {
+      const legacy = await legacyNameOwner(kv, node, indexKey, legacyResetAt);
+      if (!row || legacy?.name === node.name) existing = legacy;
     }
 
     if (existing) {
       idRemap.set(node.id, existing.id);
+      const pointer = separate ? exact : owner;
+      if (!pointer || (pointer !== existing.id && indexKey === existing.type + "|" + existing.name)) {
+        batch.set(KV.graphNameIndex, indexKey, existing.id);
+      }
       if (addsNothing(existing, node)) continue;
       const merged = mergeNode(existing, node, capturedAt);
       batch.set(KV.graphNodes, existing.id, merged);
@@ -914,6 +1041,7 @@ async function persistGraphChunk(
     } else {
       node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
       batch.set(KV.graphNodes, node.id, node);
+      if (separate) await recordNameMembers(batch, folded, row ? [row.id, node.id] : [node.id]);
       batch.set(KV.graphNameIndex, indexKey, node.id);
       batch.set(KV.graphNodeDegree, node.id, 0);
       snap.stats.totalNodes += 1;
@@ -939,6 +1067,7 @@ async function persistGraphChunk(
       sourceNodeId: idRemap.get(rawEdge.sourceNodeId) ?? rawEdge.sourceNodeId,
       targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
     };
+    if (edge.sourceNodeId === edge.targetNodeId) continue;
     const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
     const keys = [eKey];
     if (edge.type === "related_to" && edge.sourceNodeId !== edge.targetNodeId) {
@@ -1180,6 +1309,7 @@ async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<G
 
 interface GraphExtractOptions {
   batchSize?: number;
+  ambiguous?: Set<string>;
   // After this time only the first batch starts, and not even that one when the
   // caller has made progress elsewhere (`mayStopFirst`).
   deadline?: number;
@@ -1268,15 +1398,24 @@ export function registerGraphFunction(
     batch: CompressedObservation[],
     prompt: string | undefined,
     repeated: Set<string>,
+    sessionAmbiguity: Set<string> | undefined,
     hardDeadline?: number,
   ): Promise<GraphBatchResult> {
     const obsIds = batch.map((o) => o.id);
     const observations = repeated.size ? batch.filter((row) => !repeated.has(row.id)) : batch;
+    let ambiguous = new Set<string>();
     let nodes: GraphNode[] = [];
     let edges: GraphEdge[] = [];
     let conceptAliases: GraphNode[] = [];
+    let heuristicRows: HeuristicRow[] | undefined;
     try {
-      ({ nodes, edges, conceptAliases } = extractGraphHeuristics(observations));
+      if (observations.length > 1 || sessionAmbiguity?.size) {
+        ({ nodes, rows: heuristicRows, ambiguous, conceptAliases } =
+          collectHeuristicNodes(observations, sessionAmbiguity, true));
+      } else {
+        ({ nodes, edges, ambiguous, conceptAliases } =
+          extractGraphHeuristics(observations));
+      }
     } catch (err) {
       logger.warn("heuristic graph extraction failed", {
         error: err instanceof Error ? err.message : String(err),
@@ -1304,7 +1443,10 @@ export function registerGraphFunction(
 
     const counts = { nodes: nodes.length, edges: edges.length };
     if (counts.nodes === 0 && counts.edges === 0) return { ...counts, newNodes: 0, newEdges: 0, outcome, llmError };
-    const { newNodeCount, newEdgeCount } = await persistGraphDelta(kv, nodes, edges, { fromModel: prompt !== undefined });
+    const { newNodeCount, newEdgeCount, heuristicCount = 0 } = await persistGraphDelta(kv, nodes, edges, {
+      fromModel: prompt !== undefined, exactConceptKeys: ambiguous, heuristicRows,
+    });
+    counts.edges += heuristicCount;
     await recordAudit(kv, "observe", "mem::graph-extract", obsIds, {
       nodesExtracted: counts.nodes,
       edgesExtracted: counts.edges,
@@ -1325,6 +1467,7 @@ export function registerGraphFunction(
     const batches = llmEnabled
       ? batchForGraphPrompt(observations, options.batchSize)
       : batchWithoutPrompt(observations, options.batchSize);
+    const ambiguous = options.ambiguous ?? (batches.length > 1 ? ambiguousConceptKeys(observations) : undefined);
     const { deadline, mayStopFirst = false } = options;
     // A first batch that has to run gets the full grace even when reading the
     // session used up the budget.
@@ -1339,7 +1482,7 @@ export function registerGraphFunction(
     for (const batch of batches) {
       if ((done > 0 || mayStopFirst) && deadline !== undefined && Date.now() >= deadline) break;
       try {
-        const result = await extractBatch(kv, batch.observations, batch.prompt, repeated, hardDeadline);
+        const result = await extractBatch(kv, batch.observations, batch.prompt, repeated, ambiguous, hardDeadline);
         for (const key of ["nodes", "edges", "newNodes", "newEdges"] as const) total[key] += result[key];
         if (result.llmError) {
           failedBatches++;
@@ -1378,11 +1521,12 @@ export function registerGraphFunction(
       extracting.add(sessionId);
       try {
         const kv = await pinGraphState(state);
-        const { known, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
+        const { known, titled, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
         if (pending.length === 0) {
           return { success: true, nodesAdded: 0, edgesAdded: 0, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
         }
-        return await extractAll(kv, pending, { ...options, fresh }, (batch, outcome) =>
+        const ambiguous = pending.length < titled.length ? ambiguousConceptKeys(titled) : undefined;
+        return await extractAll(kv, pending, { ...options, fresh, ambiguous }, (batch, outcome) =>
           markGraphCoverage(kv, sessionId, known, batch, outcome),
         );
       } finally {
@@ -1468,12 +1612,13 @@ export function registerGraphFunction(
 
   sdk.registerFunction("mem::graph-stats", async () => {
     const kv = await pinGraphState(state);
-    const index = await getGraphIndexStatus(kv);
+    const { control: index, busy } = await getGraphIndexReadStatus(kv);
     if (!index || index.status !== "ready" || index.pending || index.batchPending) {
       return {
         totalNodes: null, totalEdges: null, nodesByType: {}, edgesByType: {},
         fromSnapshot: false, fromIndex: false, available: false, coverage: "unknown",
-        warning: "Graph index counts are unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.",
+        warning: busy ? "Graph write in progress. Retry to read committed counts."
+          : "Graph index counts are unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.",
       };
     }
     return {
