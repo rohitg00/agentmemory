@@ -56,6 +56,21 @@ const V4_STEM = "#/";
 // "=" cannot occur in a token. Preserve this spelling separately from the
 // shared stem of like, liked and likely without changing BM25 document length.
 const LITERAL_LIKELY = "#=likely";
+const FLAG_LIKELY = "#=flag:likely";
+const NAMED_LIKELY_FLAG = /\b(?:the|this|our|my|your|which|what)[ \t]+likely[ \t]+(?:flag|field|option|setting)\b/i;
+
+function mentionsLikelyFlag(text: string, raw: string): boolean {
+  if (!text.includes("likely")) return false;
+  // Qualified names are otherwise indexed as filenames. Keep their alias
+  // private to flag questions so it cannot match a search for "liked".
+  if (/(?:^|[^\w./\\-])(?:--|(?:[a-z_$][\w$]*\.)+)likely\b(?![.-]\w)/.test(text)) return true;
+  // Keyword normalization strips the equals sign in assignments.
+  if (/\blikely[ \t]*=/i.test(raw) || /["']likely["'][ \t]*:|(?:^|[{,])[ \t]*likely[ \t]*:[ \t]*(?:true|false)\b/m.test(text)) return true;
+  return NAMED_LIKELY_FLAG.test(text) ||
+    /\b(?:sets? likely(?: to)?|likely (?:is|was)) (?:enabled|disabled|on|off|true|false)\b/.test(text) ||
+    /\btreats? likely as\b/.test(text) ||
+    /\b(?:raise|enable|disable|toggle)s? likely(?= (?:after|before|if|when|once|until|for|in)\b|[.,;!?]|$)/m.test(text);
+}
 
 // A full filename must stay distinct from the stem of a word, a path
 // component and the individual terms in a slash-separated phrase.
@@ -133,6 +148,7 @@ const QUESTION_FILLERS = new Set(
 type LikelyRole = "filler" | "hint" | "flag";
 
 function likelyRole(query: string): LikelyRole | undefined {
+  if (NAMED_LIKELY_FLAG.test(query)) return "flag";
   const would = query.search(/\bwould\b/i);
   if (would < 0 || query.match(/\blikely\b/gi)?.length !== 1) return;
   const clause = query.slice(would);
@@ -146,6 +162,9 @@ function likelyRole(query: string): LikelyRole | undefined {
   // "The team set likely high" has a value after the flag. A verb alone
   // is ambiguous because "training set" and "network switch" are nouns.
   const subject = clause.slice("would".length, ending.index).trim();
+  if (/^be$/i.test(ending[2])) return "filler";
+  // In "Which build would we mark likely stable?" the build is already the object.
+  if (subject && /^(?:(?:what|which|whose|whom?)\b|how\s+(?:many|much)\b)/i.test(query)) return "hint";
   const flagState = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i.test(ending[2]);
   if (subject && (flagState || /^(?:enable|disable)$/.test(before))) return "flag";
   const pronoun = /^(?:i|we|you|they|he|she|it)$/i.test(subject);
@@ -158,7 +177,7 @@ function likelyRole(query: string): LikelyRole | undefined {
   // cannot identify one because it also occurs in verbs such as "apply".
   if (pronoun && /^(?:activate|deactivate|archive|suspend|remove|delete|restore|rename|retire)$/.test(before)) return "flag";
   if (flagState) return;
-  return /^be$/i.test(ending[2]) ? "filler" : "hint";
+  return "hint";
 }
 
 function focusQuestion(query: string, keywords: string[]) {
@@ -526,11 +545,12 @@ export class SearchIndex {
     }
 
     if (likely === "hint") {
-      // Keep hint-only postings eligible after scope filtering, without letting a rare
-      // adverb boost a document. An explicit term like "liked" still owns its stem.
+      // Visit a zero-weight hint last so it cannot break ties between subject
+      // matches. An explicit term like "liked" still owns its stem.
       const key = stem("likely");
-      const entry = queryTerms.get(key);
-      if (entry && rawTerms.indexOf(key) === rawTerms.lastIndexOf(key)) entry.weight = 0;
+      if (rawTerms.indexOf(key) === rawTerms.lastIndexOf(key) && queryTerms.delete(key)) {
+        queryTerms.set(key, { weight: 0, slashPhrase: false });
+      }
     }
 
     const scores = new Map<string, number>();
@@ -548,6 +568,8 @@ export class SearchIndex {
     };
 
     for (const [term, { weight, slashPhrase }] of queryTerms) {
+      // A scope filter can still reject the subject hits and need the fallback.
+      if (weight === 0 && !accepts && limit > 0 && scores.size >= limit) continue;
       const bareFile = queryTerms.size === 1 && FILE_TERM.test(term) && !term.includes("/");
       const matchingDocs = this.invertedIndex.get(term);
       if (matchingDocs) {
@@ -591,42 +613,40 @@ export class SearchIndex {
       for (const id of files) scoreMatch(id, 1, weight, true);
     }
 
+    const flag = likely === "flag" ? this.invertedIndex.get(FLAG_LIKELY) : undefined;
+    if (flag) {
+      // A plain question scores each term at most once. One common offset
+      // above the BM25 bound preserves the ranking between flag policies.
+      const bonus = idf(1) * queryTerms.size * (this.k1 + 1);
+      for (const id of flag) {
+        const entry = this.entries.get(id)!;
+        if (matchesSearchLayer(id, entry.sessionId, targetLayer, entry.layer)) {
+          scores.set(id, (scores.get(id) ?? 0) + bonus);
+        }
+      }
+    }
+
     if (accepts) {
       for (const obsId of scores.keys()) {
         if (!accepts(obsId)) scores.delete(obsId);
       }
     }
 
-    if (likely === "flag") {
-      // An actor or state can outscore the flag. Give literal matches a
-      // common offset after filtering so BM25 still orders policies by state.
-      const flag = this.invertedIndex.get(LITERAL_LIKELY);
-      if (flag) {
-        let bestOther = 0;
-        for (const [id, score] of scores) {
-          if (!flag.has(id)) bestOther = Math.max(bestOther, score);
-        }
-        if (bestOther) {
-          for (const [id, score] of scores) {
-            if (flag.has(id)) scores.set(id, score + bestOther);
-          }
-        }
-      }
-    }
-
+    // Spelling alone breaks ties with "liked" without adding any score.
+    const exact = likely === "flag" ? this.invertedIndex.get(LITERAL_LIKELY) : undefined;
     type Hit = [obsId: string, score: number];
-    const byScore = (a: Hit, b: Hit) => b[1] - a[1];
+    const byScore = (a: Hit, b: Hit) => b[1] - a[1] || (exact ? Number(exact.has(b[0])) - Number(exact.has(a[0])) : 0);
     const batch = Number.isSafeInteger(limit) && limit > 0 ? 2 * limit : Infinity;
     const hits: Hit[] = [];
-    let cutoff = -Infinity;
+    let cutoff: Hit | undefined;
     for (const hit of scores) {
       // Stable sorting keeps the first match on ties, including at the cutoff.
-      if (hit[1] <= cutoff) continue;
+      if (cutoff && byScore(hit, cutoff) >= 0) continue;
       hits.push(hit);
       if (hits.length === batch) {
         hits.sort(byScore);
         hits.length = limit;
-        cutoff = hits[limit - 1][1];
+        cutoff = hits[limit - 1];
       }
     }
     return hits.sort(byScore).slice(0, limit).map(([obsId, score]) => ({
@@ -785,11 +805,14 @@ export class SearchIndex {
   private tokenize(text: string, source: TokenSource = "query"): string[] {
     if (this.legacyFileStems) text = text.replaceAll("-", " ");
     const out: string[] = [];
-    for (const word of splitTokens(normalizeKeywordText(text).toLowerCase())) {
+    const normalized = normalizeKeywordText(text).toLowerCase();
+    const flag = source === "prose" && mentionsLikelyFlag(normalized, text);
+    if (flag) out.push(FLAG_LIKELY);
+    for (const word of splitTokens(normalized)) {
       if (word.length < 2) continue;
       if (!isFileToken(word) || this.legacyFileStems) {
         addWord(out, word, source === "files" && !this.legacyFileStems ? COMPONENT : "");
-        if (word === "likely" && source === "prose") out.push(LITERAL_LIKELY);
+        if (word === "likely" && source === "prose" && !flag) out.push(LITERAL_LIKELY);
       } else if (source === "query") {
         // Keep ./ and backslashes until scoring can distinguish an explicit path.
         out.push(word);

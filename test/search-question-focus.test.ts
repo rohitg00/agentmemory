@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { SearchIndex } from "../src/state/search-index.js";
 
+function addNote(index: SearchIndex, id: string, narrative: string) {
+  index.add({
+    id, sessionId: id, narrative, timestamp: "2026-01-01T00:00:00Z", type: "discovery",
+    title: "", facts: [], concepts: [], files: [], importance: 5,
+  });
+}
+
 function indexNotes(notes: Record<string, string> = {
   subject: "lighthouse permit",
   context: "many she her with about",
@@ -9,12 +16,7 @@ function indexNotes(notes: Record<string, string> = {
   framing: "name likely types passed since",
 }) {
   const index = new SearchIndex();
-  for (const [id, narrative] of Object.entries(notes)) {
-    index.add({
-      id, sessionId: id, narrative, timestamp: "2026-01-01T00:00:00Z", type: "discovery",
-      title: "", facts: [], concepts: [], files: [], importance: 5,
-    });
-  }
+  for (const [id, narrative] of Object.entries(notes)) addNote(index, id, narrative);
   return index;
 }
 
@@ -105,9 +107,84 @@ describe("question focus in keyword search", () => {
     expect(index.search(query, 1, "memory")).toEqual([]);
   });
 
+  it("keeps the same subject order when a hint can be skipped at the result limit", () => {
+    const index = indexNotes({ first: "Apply today", second: "Likely apply", hint: "Downtime likely" });
+    const query = "When would we next likely apply?";
+    const subjects = index.search("next apply");
+    expect(index.search(query, 1)).toEqual(subjects.slice(0, 1));
+    expect(index.search(query, 2)).toEqual(subjects);
+    expect(index.search(query, 3).map(row => row.obsId)).toEqual(["first", "second", "hint"]);
+    expect(index.search(query, 1, "all", id => id === "hint")[0]).toMatchObject({ obsId: "hint", score: 0 });
+  });
+
   it("distinguishes Mark as a name from the verb in a flag assignment", () => {
     const index = indexNotes({ person: "Mark arrives tomorrow", guess: "The train will likely arrive late" });
     expect(index.search("When would Mark likely arrive?")).toEqual(index.search("When would Mark arrive?"));
+  });
+
+  it.each([
+    ["Which build would the release team mark likely stable?", "The release team marks build 42 stable after canary checks pass"],
+    ["Which records would we archive likely first?", "Archive the invoice records first"],
+    ["How many files would they delete likely first？", "Delete three temporary files first"],
+    ["What would they label likely ready?", "Label the migration ready after testing"],
+  ])("keeps the requested object ahead of predictions and flag notes for %s", (query, subject) => {
+    const index = indexNotes({ weather: "Rain is likely tomorrow.", flag: "likely is enabled", subject });
+    expect(index.search(query, 1)[0]?.obsId).toBe("subject");
+    expect(index.search(query, 1, "all", id => id === "weather")[0]?.score).toBe(0);
+  });
+
+  it("distinguishes a requested build from a request about the flag itself", () => {
+    const index = indexNotes({
+      build: "The release team marks build 42 stable after canary checks pass",
+      flag: "Raise likely after the rollout",
+    });
+    expect(index.search("Which build would the release team mark likely stable?", 1)[0]?.obsId).toBe("build");
+    expect(index.search("When would the release team mark likely stable?", 1)[0]?.obsId).toBe("flag");
+  });
+
+  it.each([
+    "The release team sets the flags.likely field after canary checks pass",
+    "settings.flags.likely",
+    "Set likely=true after the canary passes",
+    "Set likely true after the canary passes",
+    'The rollout config contains {"likely": true}',
+    "Pass --likely on the command line",
+    "Enable the likely flag after canary checks pass",
+  ])("prioritizes flag evidence in %s across filtering and restore", policy => {
+    const index = indexNotes({
+      weather: "Rain is likely tomorrow.",
+      team: "The release team set a true deadline",
+      policy,
+    });
+    const query = "When would the release team set likely true?";
+    for (const current of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(current.search(query, 1)[0]?.obsId).toBe("policy");
+      expect(current.search(query, 1, "all", id => id !== "policy")[0]?.obsId).toBe("team");
+      expect(current.search(query, 1, "all", id => id === "policy")[0]?.obsId).toBe("policy");
+      expect(current.search(query, 1, "memory")).toEqual([]);
+    }
+  });
+
+  it.each([
+    "Rain is likely tomorrow.", "We will likely flag this issue", "This flag likely needs testing",
+    "The monitor will flag likely spam", "Disable likely errors in the output", "Downtime likely: false alarm",
+    "Check src/flags.likely.json and --likely-mode",
+  ])("keeps normal BM25 ranking for %s", forecast => {
+    const index = indexNotes({ forecast, team: "The release team set a true deadline" });
+    expect(index.search("When would the release team set likely true?")).toEqual(index.search("release team set likely true"));
+  });
+
+  it("limits qualified identifiers to flag questions and clears their evidence on replacement", () => {
+    const query = "When would the release team set likely true?";
+    const index = indexNotes({ policy: "settings.flags.likely", team: "The release team set a true deadline" });
+    expect(index.search(query, 1)[0]?.obsId).toBe("policy");
+    expect(index.search("Which likely flag would fail validation?", 1)[0]?.obsId).toBe("policy");
+    expect(index.search("settings.flags.likely", 1)[0]?.obsId).toBe("policy");
+    expect(index.search("liked")).toEqual([]);
+    addNote(index, "policy", "Rain is likely tomorrow");
+    expect(index.search(query, 1)[0]?.obsId).toBe("team");
+    index.remove("policy");
+    expect(index.search(query).map(row => row.obsId)).toEqual(["team"]);
   });
 
   it.each([
@@ -195,7 +272,7 @@ describe("question focus in keyword search", () => {
   });
 
   it("prefers a literal flag to a tied stem match regardless of insertion order", () => {
-    for (const notes of [{ stem: "liked", flag: "likely" }, { flag: "likely", stem: "liked" }]) {
+    for (const notes of [{ stem: "liked", other: "liked", flag: "likely" }, { flag: "likely", stem: "liked", other: "liked" }]) {
       const index = indexNotes(notes);
       expect(index.search("When would the team set likely high?", 1)[0]?.obsId).toBe("flag");
     }
