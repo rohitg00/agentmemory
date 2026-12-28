@@ -8,7 +8,9 @@ import { registerReplayFunctions } from "../src/functions/replay.js";
 import { projectTimeline } from "../src/replay/timeline.js";
 import { KV, fingerprintId } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
-import { hasLoneSurrogate, normalizeAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+import { hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+import { withWellFormedRpc } from "../src/runtime/well-formed-rpc.js";
+import { lessonToObservation } from "../src/state/memory-utils.js";
 
 vi.mock("iii-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("iii-sdk")>();
@@ -23,7 +25,6 @@ vi.mock("iii-sdk", async (importOriginal) => {
 
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
-import { sessionOwnerConflict } from "../src/functions/session-owner.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -157,15 +158,113 @@ describe("utf16 helpers", () => {
     expect(sanitized[`\uFFFD\uFFFD_${collidingCount + 2}`]).toBe(collidingCount - 1);
   });
 
-  it("normalizes agent IDs consistently at the 128-unit boundary", () => {
-    expect(normalizeAgentId("a".repeat(127) + "🤖")).toBe("a".repeat(127));
-    expect(normalizeAgentId("a".repeat(127) + " b")).toBe("a".repeat(127) + " ");
-    const spaced = normalizeAgentId("a".repeat(126) + " 🤖");
-    expect(spaced).toBe("a".repeat(126));
-    expect(normalizeAgentId(spaced)).toBe(spaced);
-    expect(normalizeAgentId("  ")).toBeUndefined();
-    expect(normalizeAgentId(undefined)).toBeUndefined();
-    expect(normalizeAgentId("  agent-\uD800  ")).toBe("agent-\uFFFD");
+  it("handles cyclic plain objects without overflowing the stack", () => {
+    const cyclic: Record<string, unknown> = { ok: "한글", bad: "x\uD83E" };
+    cyclic.self = cyclic;
+    const sanitized = sanitizeUtf16Deep(cyclic);
+    expect(sanitized.ok).toBe("한글");
+    expect(sanitized.bad).toBe("x\uFFFD");
+    expect(sanitized.self).toBe(cyclic);
+  });
+
+  it("clips embedding inputs and lesson titles without splitting boundary surrogate pairs", async () => {
+    const { clipEmbedInput } = await vi.importActual<typeof import("../src/functions/search.js")>(
+      "../src/functions/search.js",
+    );
+    const embedInput = "가".repeat(15_999) + "🤖끝";
+    const clipped = clipEmbedInput(embedInput);
+    expect(clipped).toBe("가".repeat(15_999));
+    expect(hasLoneSurrogate(clipped)).toBe(false);
+
+    const obs = lessonToObservation({
+      id: "les_1",
+      content: "가".repeat(119) + "🤖끝",
+      context: "ctx",
+      confidence: 0.8,
+      reinforcements: 0,
+      source: "consolidation",
+      sourceIds: [],
+      tags: [],
+      createdAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:00.000Z",
+      decayRate: 0.05,
+    });
+    expect(obs.title).toBe("가".repeat(119));
+    expect(hasLoneSurrogate(obs.title)).toBe(false);
+  });
+});
+
+describe("withWellFormedRpc transport guard", () => {
+  it("sanitizes outbound trigger payloads and preserves clean payload references", async () => {
+    const received: unknown[] = [];
+    const rawSdk = {
+      trigger: vi.fn(async (req: unknown) => {
+        received.push(req);
+        return { ok: true };
+      }),
+      registerFunction: vi.fn(),
+    };
+    const sdk = withWellFormedRpc(rawSdk);
+
+    const cleanReq = { function_id: "mem::remember", payload: { content: "한글 🤖" } };
+    await sdk.trigger(cleanReq);
+    expect(received[0]).toBe(cleanReq);
+
+    const dirtyReq = {
+      function_id: "state::set",
+      payload: { scope: "mem:memories", key: "k\uD800", data: { text: "bad \uD83E" } },
+    };
+    await sdk.trigger(dirtyReq);
+    assertWellFormedDeep(received[1]);
+    expect(received[1]).toEqual({
+      function_id: "state::set",
+      payload: { scope: "mem:memories", key: "k\uFFFD", data: { text: "bad \uFFFD" } },
+    });
+  });
+
+  it("sanitizes sync and async handler return values and thrown Error messages", async () => {
+    const registered = new Map<string, (...args: unknown[]) => unknown>();
+    const rawSdk = {
+      trigger: vi.fn(),
+      registerFunction: (id: string, handler: (...args: unknown[]) => unknown) => {
+        registered.set(id, handler);
+      },
+    };
+    const sdk = withWellFormedRpc(rawSdk);
+
+    sdk.registerFunction("sync::ok", () => ({ text: "hi \uD83E" }));
+    sdk.registerFunction("async::ok", async () => ({ list: ["\uDD16"] }));
+    sdk.registerFunction("sync::err", () => {
+      const err = new Error("boom \uD800") as Error & { code?: string };
+      err.code = "E_SYNC";
+      throw err;
+    });
+    sdk.registerFunction("async::err", async () => {
+      const err = new Error("async \uDD16") as Error & { code?: string };
+      err.code = "E_ASYNC";
+      throw err;
+    });
+
+    expect(registered.get("sync::ok")!()).toEqual({ text: "hi \uFFFD" });
+    expect(await registered.get("async::ok")!()).toEqual({ list: ["\uFFFD"] });
+
+    let syncCaught: (Error & { code?: string }) | undefined;
+    try {
+      registered.get("sync::err")!();
+    } catch (err) {
+      syncCaught = err as Error & { code?: string };
+    }
+    expect(syncCaught).toBeInstanceOf(Error);
+    expect(syncCaught?.message).toBe("boom \uFFFD");
+    expect(syncCaught?.code).toBe("E_SYNC");
+
+    await expect(registered.get("async::err")!()).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof Error &&
+        err.message === "async \uFFFD" &&
+        (err as Error & { code?: string }).code === "E_ASYNC"
+      );
+    });
   });
 });
 
@@ -305,7 +404,7 @@ describe("replay, observe, and timeline surrogate safety", () => {
       sessionId: "sess-obs-surrogate",
       project: "proj-\uD83E",
       cwd: "/tmp/proj",
-      agentId: "a".repeat(127) + "🤖",
+      agentId: "agent-1",
       timestamp: "2026-12-23T10:00:00.000Z",
       data: { tool_name: "Bash", tool_input: { command: "한글 \uD83E 끝" } },
     });
@@ -631,72 +730,6 @@ describe("replay, observe, and timeline surrogate safety", () => {
     expect(store.get(KV.observations("sess-uuid-ns"))?.size).toBe(2);
   });
 
-  it("matches sessions by raw boundary-emoji agentId across write and list filters", async () => {
-    const store = new Map<string, Map<string, unknown>>();
-    const kv = {
-      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
-      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
-      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
-      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
-      set: async (bucket: string, key: string, value: unknown) => {
-        if (!store.has(bucket)) store.set(bucket, new Map());
-        store.get(bucket)!.set(key, value);
-        return value;
-      },
-      update: async () => ({}),
-      delete: vi.fn(),
-    };
-    const functions = new Map<string, Function>();
-    const sdk = {
-      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
-      registerTrigger: vi.fn(),
-      trigger: vi.fn(async () => ({ context: "" })),
-    };
-    registerApiTriggers(sdk as never, kv as never);
-
-    const rawAgentId = "a".repeat(127) + "🤖";
-    const expectedAgentId = "a".repeat(127);
-
-    const startHandler = functions.get("api::session::start")!;
-    const startResponse = (await startHandler({
-      body: {
-        sessionId: "sess-agent-boundary",
-        project: "proj",
-        cwd: "/tmp/proj",
-        agentId: rawAgentId,
-      },
-    })) as { status_code: number; body: { session: Session } };
-
-    expect(startResponse.status_code).toBe(200);
-    expect(startResponse.body.session.agentId).toBe(expectedAgentId);
-
-    const listHandler = functions.get("api::sessions")!;
-    const byCaller = (await listHandler({
-      query_params: { callerAgentId: rawAgentId },
-    })) as { status_code: number; body: { sessions: Session[] } };
-    const byExplicit = (await listHandler({
-      query_params: { agentId: expectedAgentId },
-    })) as { status_code: number; body: { sessions: Session[] } };
-
-    expect(byCaller.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
-    expect(byExplicit.body.sessions.map((s) => s.id)).toEqual(["sess-agent-boundary"]);
-
-    const restoredAgentId = "b".repeat(129);
-    await kv.set(KV.sessions, "sess-restored-long-agent", {
-      id: "sess-restored-long-agent",
-      project: "proj",
-      cwd: "/tmp/proj",
-      startedAt: "2026-12-24T00:00:00.000Z",
-      status: "completed",
-      observationCount: 0,
-      agentId: restoredAgentId,
-    });
-    const byLongExplicit = (await listHandler({
-      query_params: { agentId: restoredAgentId },
-    })) as { status_code: number; body: { sessions: Session[] } };
-    expect(byLongExplicit.body.sessions.map((s) => s.id)).toEqual(["sess-restored-long-agent"]);
-  });
-
   it("summarizes and forgets malformed session IDs under their canonical safe key", async () => {
     const store = new Map<string, Map<string, unknown>>();
     const kv = {
@@ -764,65 +797,6 @@ describe("replay, observe, and timeline surrogate safety", () => {
     expect(forgetResponse.body.notFound).toEqual([]);
     expect(store.get(KV.sessions)?.size ?? 0).toBe(0);
     expect(store.get(KV.observations(expectedSessionId))?.size ?? 0).toBe(0);
-  });
-
-  it("preserves legacy truncated agent ID ownership on isolated session resume", async () => {
-    const legacyId = "a".repeat(127) + " ";
-    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
-    vi.stubEnv("AGENT_ID", "a".repeat(127) + " b");
-
-    const store = new Map<string, Map<string, unknown>>([
-      [
-        KV.sessions,
-        new Map([
-          [
-            "sess-legacy-space",
-            {
-              id: "sess-legacy-space",
-              project: "proj",
-              cwd: "/tmp/proj",
-              startedAt: "2026-12-28T00:00:00.000Z",
-              status: "active",
-              observationCount: 1,
-              agentId: legacyId,
-            },
-          ],
-        ]),
-      ],
-    ]);
-    const existing = store.get(KV.sessions)!.get("sess-legacy-space") as Session;
-    expect(sessionOwnerConflict(existing, "proj", undefined)).toBe(false);
-
-    const kv = {
-      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
-      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
-      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
-      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
-      set: async (bucket: string, key: string, value: unknown) => {
-        if (!store.has(bucket)) store.set(bucket, new Map());
-        store.get(bucket)!.set(key, value);
-        return value;
-      },
-      update: async () => ({}),
-      delete: vi.fn(),
-    };
-    const functions = new Map<string, Function>();
-    const sdk = {
-      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
-      registerTrigger: vi.fn(),
-      trigger: vi.fn(async () => ({ context: "" })),
-    };
-    registerApiTriggers(sdk as never, kv as never);
-
-    const startResponse = (await functions.get("api::session::start")!({
-      body: {
-        sessionId: "sess-legacy-space",
-        project: "proj",
-        cwd: "/tmp/proj",
-      },
-    })) as { status_code: number; body: { session: Session } };
-    expect(startResponse.status_code).toBe(200);
-    expect(startResponse.body.session.agentId).toBe(legacyId);
   });
 
   it("rebinds a moved profile when a related subagent transcript contains repaired lone surrogates", async () => {

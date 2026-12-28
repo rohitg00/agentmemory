@@ -8,6 +8,7 @@ import { shouldExpireSentinel } from "./sentinels.js";
 import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
 import { collectAll } from "../state/kv.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import { isUsableLesson } from "../replay/lesson-extract.js";
 import type {
   Action,
@@ -1112,7 +1113,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
       if (data.categories?.includes("lessons")) {
         const timestamp = new Date().toISOString();
         for (const lesson of pinnedLegacyLessonFragments(await kv.list<Lesson>(KV.lessons))) {
-          const label = `auto-imported lesson ${lesson.id} "${lesson.content.slice(0, 60)}"`;
+          const label = `auto-imported lesson ${lesson.id} "${sliceUtf16Safe(lesson.content, 60)}"`;
           if (dryRun) {
             details.push(`[dry-run] Would reset reinforcements on ${label} so decay can retire it`);
             fixed++;

@@ -28,34 +28,28 @@ export function safeSessionId(sessionId: string): string {
   return `sess_utf16_${hash.slice(0, 16)}`;
 }
 
-export function normalizeAgentId(raw: unknown): string | undefined {
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const repaired = toWellFormedUtf16(trimmed);
-  const sliced = sliceUtf16Safe(repaired, 128);
-  const normalized = repaired.length > 128 && sliced.length < 128 ? sliced.trimEnd() : sliced;
-  return normalized || undefined;
-}
-
-export function sanitizeUtf16Deep<T>(value: T): T {
+export function sanitizeUtf16Deep<T>(value: T, seen = new WeakSet<object>()): T {
   if (typeof value === "string") return toWellFormedUtf16(value) as T;
   if (Array.isArray(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
     let changed = false;
     const copy = value.map((item) => {
-      const clean = sanitizeUtf16Deep(item);
+      const clean = sanitizeUtf16Deep(item, seen);
       if (clean !== item) changed = true;
       return clean;
     });
     return (changed ? copy : value) as T;
   }
   if (isPlainObject(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
     const rawEntries = Object.entries(value);
     const hasDirtyKey = rawEntries.some(([k]) => hasLoneSurrogate(k));
     if (!hasDirtyKey) {
       let changed = false;
       const entries = rawEntries.map(([k, v]) => {
-        const cv = sanitizeUtf16Deep(v);
+        const cv = sanitizeUtf16Deep(v, seen);
         if (cv !== v) changed = true;
         return [k, cv] as const;
       });
@@ -76,7 +70,7 @@ export function sanitizeUtf16Deep<T>(value: T): T {
         nextSuffix.set(base, suffix);
       }
       used.add(unique);
-      return [unique, sanitizeUtf16Deep(v)] as const;
+      return [unique, sanitizeUtf16Deep(v, seen)] as const;
     });
     return Object.fromEntries(entries) as T;
   }

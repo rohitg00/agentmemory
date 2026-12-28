@@ -28,7 +28,7 @@ import { scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
-import { normalizeAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
+import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import {
   drainSpool,
   endpointSpoolDir,
@@ -163,7 +163,7 @@ function backoffMs(attempts: number, policy: CapturePolicy): number {
 }
 
 function errorText(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).slice(0, ERROR_MAX_CHARS);
+  return sliceUtf16Safe(err instanceof Error ? err.message : String(err), ERROR_MAX_CHARS);
 }
 
 function serverSpoolTargets(restPort: number) {
@@ -874,7 +874,7 @@ function spoolPayload(body: Record<string, unknown>): HookPayload | null {
   const cwd = str(body["cwd"]);
   const timestamp = str(body["timestamp"]);
   if (!hookType || !sessionId || !project || !cwd || !timestamp) return null;
-  const agentId = normalizeAgentId(str(body["agentId"]));
+  const agentId = str(body["agentId"])?.trim().slice(0, 128);
   return {
     hookType: hookType as HookPayload["hookType"], sessionId, project, cwd, timestamp, data: body["data"],
     ...(agentId ? { agentId } : {}),

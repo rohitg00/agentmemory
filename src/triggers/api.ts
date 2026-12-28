@@ -59,7 +59,7 @@ import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { isRebindSessionId } from "../replay/profile.js";
-import { normalizeAgentId, safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
+import { safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -864,7 +864,7 @@ export function registerApiTriggers(
       const project = asNonEmptyString(body.project);
       const cwd = asNonEmptyString(body.cwd);
       const timestamp = asNonEmptyString(body.timestamp);
-      const agentId = normalizeAgentId(asNonEmptyString(body.agentId));
+      const agentId = asNonEmptyString(body.agentId)?.trim().slice(0, 128);
       if (!hookType || !rawSessionId || !project || !cwd || !timestamp) {
         return {
           status_code: 400,
@@ -1353,8 +1353,8 @@ export function registerApiTriggers(
       // (multi-agent runtimes that route many roles through one server
       // process). Falls back to the AGENT_ID env on the server.
       const requestAgentId =
-        typeof body.agentId === "string"
-          ? normalizeAgentId(body.agentId)
+        typeof body.agentId === "string" && body.agentId.trim().length > 0
+          ? body.agentId.trim().slice(0, 128)
           : undefined;
       const agentId = requestAgentId ?? getAgentId();
       const freshSession: Session = {
@@ -1692,8 +1692,8 @@ export function registerApiTriggers(
       const explicitAgentId =
         normalizedAgentId && !wildcardAgent ? normalizedAgentId : undefined;
       const callerAgentId =
-        typeof req.query_params?.["callerAgentId"] === "string"
-          ? normalizeAgentId(req.query_params["callerAgentId"])
+        typeof req.query_params?.["callerAgentId"] === "string" && req.query_params["callerAgentId"].trim()
+          ? req.query_params["callerAgentId"].trim().slice(0, 128)
           : undefined;
       const filterAgentId = wildcardAgent
         ? undefined

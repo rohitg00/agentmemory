@@ -1,7 +1,6 @@
 import { getAgentId, getEnvVar } from "../config.js";
 import { fingerprintId } from "../state/schema.js";
 import type { Session } from "../types.js";
-import { normalizeAgentId } from "../utils/utf16.js";
 
 export const SESSION_OWNER_ERROR = "Session ID belongs to another project or agent. Use a new session ID.";
 
@@ -23,6 +22,5 @@ export function sessionOwnerConflict(
   // Older session/end clients send only a session ID.
   if (project !== undefined && session.project && session.project !== project) return true;
   if (!session.agentId) return false;
-  if (agentId && session.agentId === agentId) return false;
-  return session.agentId !== (normalizeAgentId(agentId) || getAgentId());
+  return session.agentId !== (agentId?.trim().slice(0, 128) || getAgentId());
 }

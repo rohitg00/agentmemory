@@ -7,6 +7,7 @@ import { recordAudit } from "./audit.js";
 import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
 import { escapeXmlText } from "../prompts/xml.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 type SlotScope = "project" | "global";
 
@@ -435,7 +436,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
             ),
           ].join("\n");
           const next =
-            summary.length > slot.sizeLimit ? summary.slice(0, slot.sizeLimit) : summary;
+            summary.length > slot.sizeLimit ? sliceUtf16Safe(summary, slot.sizeLimit) : summary;
           await kv.set(scopeKv(scope), "session_patterns", {
             ...slot,
             content: next,

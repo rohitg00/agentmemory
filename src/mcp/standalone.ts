@@ -8,6 +8,7 @@ import { createStdioTransport, JsonRpcError } from "./transport.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
 import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { installCrashHandlers } from "./crash-log.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
@@ -397,7 +398,7 @@ async function handleLocal(
       await kvInstance.set("mem:memories", id, {
         id,
         type: v.type,
-        title: (v.content || "").slice(0, 80),
+        title: sliceUtf16Safe(v.content || "", 80),
         content: v.content,
         concepts: v.concepts,
         files: v.files,
@@ -777,7 +778,7 @@ const transport = createStdioTransport(async (method, params = {}) => {
   if (typeof version !== "string") throw new JsonRpcError(-32602, "Missing protocol version");
   if (version !== MODERN_VERSION) {
     throw new JsonRpcError(-32022, "Unsupported protocol version", {
-      supported: supportedVersions, requested: version.slice(0, 128),
+      supported: supportedVersions, requested: sliceUtf16Safe(version, 128),
     });
   }
   const client = meta?.["io.modelcontextprotocol/clientCapabilities"];

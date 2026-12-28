@@ -18,7 +18,7 @@ import {
   lookupObservationSession,
 } from "../state/obs-index.js";
 import { recordAccessBatch } from "./access-tracker.js";
-import { normalizeAgentId } from "../utils/utf16.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import {
   getAgentId,
   isAgentScopeIsolated,
@@ -113,7 +113,10 @@ export function registerSmartSearchFunction(
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
-      const callerAgentId = !isolated ? normalizeAgentId(data.callerAgentId) : undefined;
+      const callerAgentId =
+        !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
+          ? data.callerAgentId.trim().slice(0, 128)
+          : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
         : explicitAgentId ?? envAgentId ?? callerAgentId;
@@ -363,7 +366,7 @@ async function recallLessons(
       lessonId: l.id,
       content:
         l.content.length > LESSON_CONTENT_PREVIEW_CHARS
-          ? l.content.slice(0, LESSON_CONTENT_PREVIEW_CHARS) + "…"
+          ? sliceUtf16Safe(l.content, LESSON_CONTENT_PREVIEW_CHARS) + "…"
           : l.content,
       confidence: l.confidence,
       score: l.score ?? l.confidence,
