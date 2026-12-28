@@ -174,6 +174,18 @@ describe("a title from a prompt", () => {
     "<ide_selection>const mean = a! / factor; /* Is this slow? */ const div = b / 6; ",
     "<ide_selection>const bad = !/Is this slow?/.test(msg); ",
     "<ide_selection>const bad = !!/Is this slow?/.test(msg); ",
+    "<ide_selection>const ready = check()\n!/no matching items? found/.test(message) && warn() ",
+    "<ide_selection>const count = samples.length\r\n  !!/no matching items? found/.test(message) ",
+    "<ide_selection>const items = list[0] // test it\n!/no matching items? found/.test(message) ",
+    "<ide_selection>const ready = check() /* split\n here */ !/no matching items? found/.test(message) ",
+    "<ide_selection>const result = read() ?? (await ready ? Current: new Default()); ",
+    "<ide_selection>const result = read() && (key in config ? Current: new Default()); ",
+    "<ide_selection>const result = read(); cache[await ready ? Current: new Default()]; ",
+    "<ide_selection>const result = read(); render(await ready ? Current: new Default()); ",
+    "<ide_selection>function get() { if (ok) return active ? Current: new Default(); } ",
+    "<ide_selection>const result = read(); active ? Current: new Default(); ",
+    "<ide_selection>const result = read(); flag ? Current: typeof item; ",
+    "<ide_selection>const result = read() ?? await ready ? Current: await fallback; ",
     "<ide_selection>const line = ready? 42 : 43; ",
     "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
     "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
@@ -254,6 +266,11 @@ describe("a title from a prompt", () => {
     "active ? getItem()! ?? fallback",
     "if (ok) return active ? getItem() + offset",
     "if (ok) return active ? getItem()! - offset",
+    "active ? getItem()! + (taxable ? tax : 0)",
+    "active ? getItem()! + (taxable ? tax",
+    "active ? getItem()! + amounts[taxable ? 0 : 1]",
+    "active ? getItem()! + price({tax: taxable ? tax : 0})",
+    "active ? getItem()! + price({tax: taxable ? tax",
   ])(
     "keeps a selection clipped before the alternate branch after %s replaceable", (branch) => {
       const start = '<ide_selection>const label = "';
@@ -411,6 +428,17 @@ describe("a title from a prompt", () => {
     "<ide_selection>const total = read(); Why? calculateTotal()! - See example({ tax: 2 }).",
     "<ide_selection>const count = samples! / total; Why is this slow? Compare sum / 60.",
     "<ide_selection>const count = read()!! / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const count = read() /* same line */ ! / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const count = samples!\n / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const ready = check()\n!/no matching items? found/.test(message); Why?",
+    "<ide_selection>const total = read(); Works in Node.js (v22) or in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); (Works in Chrome? Expected: yes.)",
+    "<ide_selection>const total = read()\n(Works in Chrome? Expected: yes.)",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: new data.",
+    "<ide_selection>const total = read(); Why? Expected: new Date() instead of null.",
+    "<ide_selection>const total = read(); Why? Expected: new Date().",
+    "<ide_selection>const total = read(); Why? Expected: await fetch() first.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - This is unexpected; please help.",
   ])("preserves a standalone question in a legacy excerpt: %s", (start) => {
     const firstPrompt = (start + " More context.".repeat(20)).slice(0, 200);
     const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });

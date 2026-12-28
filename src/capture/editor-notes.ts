@@ -35,15 +35,21 @@ const CONDITION = /(?:^|[=(:,;{}!?&|)\[])\s*((?:(?:return|throw|case|yield|typeo
 const TYPE_TEST = /\b(?:extends|as|satisfies|instanceof|in)\s+(?:(?:infer|keyof|readonly|typeof|unique)\s+)*[$\p{ID_Continue}.]+\s*$/u;
 const BRANCHES = /^\s*[^;?:\s][^;:]*:\s*[^;\s}]/;
 const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
-const PROSE_BOUNDARY = /[\p{Sentence_Terminal};)}]\s+[^;{}=]*$/u;
-const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+\p{L}+(?=\s+\p{L}|[.!?](?:\s|$))/u;
+// Permit parenthetical prose and inline details such as "(v22)", but
+// don't cross an opening expression delimiter or treat "??" as a sentence.
+const PROSE_BOUNDARY = /(?<!\?)[\p{Sentence_Terminal};)}]\s+\(?\p{L}(?:[^;{}=()[\]]|\([^()]*\))*$/u;
+const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+(\p{L}+)(?=\s+\p{L}|[.!?](?:\s|[)\]]|$))/u;
 
 // The scanner has already hidden literals and comments. Only a colon at
 // the same depth can close this conditional, not one in a nested branch,
 // an argument or an object literal.
-function hasAlternate(text: string): boolean {
+function continuesCallBranch(text: string): boolean {
   let groups = 0;
   let nested = 0;
+  // A branch can be cut off before its colon. Only punctuation outside
+  // groups, past the leading assertions and operators, can end a sentence.
+  const start = /^\s*!*\s*\?{0,2}/.exec(text)![0].length;
+  let sentence = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if ("([{".includes(ch)) groups++;
@@ -53,7 +59,11 @@ function hasAlternate(text: string): boolean {
       continue;
     }
     if (groups) continue;
-    if (ch === ";" || (ch === "." && /\s/.test(text[i + 1]))) return false;
+    if (ch === ";") return false;
+    if (i >= start && /\p{Sentence_Terminal}/u.test(ch) && (i + 1 === text.length || /\s/.test(text[i + 1]))) {
+      if (ch === ".") return false;
+      sentence = true;
+    }
     if (ch === "?") {
       if (text[i + 1] === "?") i++;
       else if (text[i + 1] !== ".") nested++;
@@ -66,26 +76,33 @@ function hasAlternate(text: string): boolean {
       nested--;
     }
   }
-  return false;
+  return !sentence;
 }
 
 function continuesExpression(rest: string): boolean {
   const suffix = rest.replace(/^\s*!*\s*/, "");
   return /^(?:as|satisfies|instanceof|in)\b/.test(suffix) ||
-    /^(?:[:?+*/%&|^<>=\[-]|\.\S)/.test(suffix);
+    /^(?:[:?+*/%&|^<>=\[-]|\.[\p{ID_Continue}$#])/u.test(suffix);
 }
 
 function proseLabel(text: string): boolean {
   const label = QUESTION_LABEL.exec(text);
-  return !!label && !continuesExpression(text.slice(label[0].length));
+  if (!label) return false;
+  const rest = text.slice(label[0].length);
+  // Require a code delimiter after the operand. The same constructor
+  // can appear in prose: "Expected: new Date() instead of null."
+  if (PREFIX_WORD.test(label[1]) && /^\s+[$\p{ID_Continue}.]+(?:\([^;]*\)|\[[^;]*\])?\s*[;)}\]]/u.test(rest)) return false;
+  return !continuesExpression(rest);
 }
 
-function conditional(before: string, after: string): boolean {
+function conditional(before: string, after: string, grouped: boolean): boolean {
   const condition = CONDITION.exec(before);
   const typeTest = TYPE_TEST.test(before);
   if (!condition && !typeTest) return false;
   const call = CALL_BRANCH.exec(after);
-  if (!call && !BRANCHES.test(after)) return false;
+  // An excerpt can end inside an argument or property before either
+  // branch is visible, e.g. "price({tax: taxable ? tax".
+  if (!call && !BRANCHES.test(after)) return grouped && !PROSE_BOUNDARY.test(before);
   // Only consider a new sentence after a statement or closing delimiter.
   if (!PROSE_BOUNDARY.test(before)) return true;
   if (!call) return !proseLabel(after);
@@ -98,13 +115,8 @@ function conditional(before: string, after: string): boolean {
     if (after[i] === ")") depth--;
     if (depth) continue;
     const rest = after.slice(i + 1);
-    // At the preview limit the alternate branch may be cut off. Preserve
-    // a bare condition and an unfinished expression, but not a sentence
-    // ending after the call ("Why? compute()! - This is unexpected.").
     if (continuesExpression(rest)) {
-      if (!/^\s*[!?]+(?=\s)/.test(rest) || hasAlternate(rest)) return true;
-      const tail = rest.replace(/^\s*!*\s*\?{0,2}/, "");
-      return !/\p{Sentence_Terminal}(?=\s|$)/u.test(tail);
+      return !/^\s*[!?]+(?=\s)/.test(rest) || continuesCallBranch(rest);
     }
     if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
     if (!/^\s+\p{L}/u.test(rest)) return true;
@@ -124,6 +136,8 @@ function selectionProse(body: string): string {
   let parameters = false;
   let previous = "";
   let words = 0;
+  let lineBreak = false;
+  const groupedQuestions = new Set<number>();
   // Closing a control condition or a statement block permits a new
   // statement. Closing a call or an object leaves a value to divide.
   const statements: boolean[] = [];
@@ -144,6 +158,8 @@ function selectionProse(body: string): string {
       statements.push(CONTROL.test(previous) || DECLARATION.test(prose));
     }
     if (token === "{") statements.push(previous === ")" ? expressionStart : BLOCK.test(previous));
+    if (token === "[") statements.push(false);
+    if (token === "?" && statements.length) groupedQuestions.add(prose.length);
     // Outside a group, a prose label must not start a conditional. Inside
     // a group keep object properties and case labels as code boundaries.
     const label = token === ":" && !statements.length && !TYPED_BINDING.test(prose) &&
@@ -152,7 +168,10 @@ function selectionProse(body: string): string {
     // colon in the user's next sentence (including a smiley) is unrelated.
     if (token === ":" && statements.length) prose = prose.replace(/\?\s*$/, " ");
     prose += comment || label ? " " : literal ? "x" : token;
-    if (comment || !token.trim()) continue;
+    if (comment || !token.trim()) {
+      if (/[\r\n\u2028\u2029]/.test(token)) lineBreak = true;
+      continue;
+    }
     const word: string = previous === "." ? "" : token;
     // The value in "= index in'...'" is an operand, even if the closing
     // quote was cut off. Only a prose word can introduce "The return's".
@@ -168,17 +187,21 @@ function selectionProse(body: string): string {
     words = !operand && /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
     // Prefix negation still expects an operand. A postfix non-null
     // assertion leaves a value that can be divided, as in "samples! / n".
-    if (token !== "!") {
-      expressionStart = token === ")" || token === "}" ? statements.pop() === true :
+    // A non-null assertion cannot cross a line break, including one in a comment.
+    if (token === "!") {
+      expressionStart ||= lineBreak;
+    } else {
+      expressionStart = token === ")" || token === "}" || token === "]" ? statements.pop() === true :
         PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
     }
+    lineBreak = false;
     operand = cast || typeOperator || (expressionStart && !label && !BLOCK.test(word) && word !== "}");
     previous = word;
   }
   // Mask only the operator. Removing its condition can expose an earlier
   // optional chain as a question or hide the start of a nested condition.
   const visible = prose.replace(/\?(?=\s|$)/g, (mark, i) =>
-    conditional(prose.slice(0, i), prose.slice(i + 1) + body) ? " " : mark);
+    conditional(prose.slice(0, i), prose.slice(i + 1) + body, groupedQuestions.has(i)) ? " " : mark);
   const explanation = body.replace(/[^\s?]*\/\*[^\s?]*/g, "path");
   return (visible + explanation).replace(/["'“”‘’\x60]/g, "")
     .replace(/\s+\([^()]*\)(?=\?)/g, "").replace(/(\p{L})\.(?=\p{L})/gu, "$1");
