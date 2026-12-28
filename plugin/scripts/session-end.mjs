@@ -347,7 +347,7 @@ function isUserTurn(msg) {
 function queuedPrompt(msg) {
 	const queued = msg.type === "attachment" && !msg.isSidechain && !msg.isMeta ? msg.attachment : void 0;
 	if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return void 0;
-	return queued.prompt;
+	return turnTexts(queued.prompt).join("\n\n").trim();
 }
 function promptText(raw, unwrap) {
 	const m = unwrap ? raw.match(/<user_query>\n?([\s\S]*?)\n?<\/user_query>/) : null;
@@ -380,7 +380,7 @@ function linePrompts(line, limit) {
 	const queued = queuedPrompt(msg);
 	if (queued === void 0 && !isUserTurn(msg)) return [];
 	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
-	const texts = turnTexts(queued ?? msg.message?.content).map((text) => promptText(text, !promptId && queued === void 0)).filter(Boolean);
+	const texts = (queued === void 0 ? turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)) : [queued]).filter(Boolean);
 	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
 	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).flatMap((text) => {
 		const scrubbed = text.length > 8e3 ? stripPrivateData(text) : text;

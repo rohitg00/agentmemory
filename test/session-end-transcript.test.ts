@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import { createWriteStream, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stripPrivateData } from "../src/functions/privacy.js";
 
 let server: Server;
 let port: number;
@@ -281,6 +282,8 @@ describe("session-end transcript prompt backfill", () => {
           commandMode: "task-notification",
           origin: { kind: "task-notification" },
         }),
+        queued("<command-name> is the tag to document"),
+        queued([{ type: "text", text: "keep this <private>alpha" }, { type: "text", text: "beta</private> and this" }]),
         queued("too long to match its live capture once cut ".repeat(200)),
         queued("queued by a tool", { origin: { kind: "tool" } }),
         queued("queued inside a subagent", {}, { isSidechain: true }),
@@ -311,8 +314,10 @@ describe("session-end transcript prompt backfill", () => {
     });
 
     const observes = posts.filter((p) => p.path.includes("/observe"));
-    expect(observes.map((p) => (p.body.data as { prompt: string }).prompt).sort()).toEqual([
+    expect(observes.map((p) => stripPrivateData((p.body.data as { prompt: string }).prompt)).sort()).toEqual([
+      "<command-name> is the tag to document",
       "also update the cart tests",
+      "keep this [REDACTED] and this",
       "match this screenshot",
       "refactor the cart page",
     ]);

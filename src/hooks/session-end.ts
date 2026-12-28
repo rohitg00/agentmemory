@@ -49,10 +49,11 @@ function isUserTurn(msg: TranscriptLine): boolean {
 }
 
 // A message sent mid-turn has no user record, only this attachment holding what was typed.
-function queuedPrompt(msg: TranscriptLine): string | TranscriptBlock[] | undefined {
+// Join its blocks so a <private> span that crosses them is redacted as a whole.
+function queuedPrompt(msg: TranscriptLine): string | undefined {
   const queued = msg.type === "attachment" && !msg.isSidechain && !msg.isMeta ? msg.attachment : undefined;
   if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return undefined;
-  return queued.prompt;
+  return turnTexts(queued.prompt).join("\n\n").trim();
 }
 
 function promptText(raw: string, unwrap: boolean): string {
@@ -93,7 +94,7 @@ function linePrompts(line: string, limit: number): TranscriptPrompt[] {
   const queued = queuedPrompt(msg);
   if (queued === undefined && !isUserTurn(msg)) return [];
   const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
-  const texts = turnTexts(queued ?? msg.message?.content).map((text) => promptText(text, !promptId && queued === undefined)).filter(Boolean);
+  const texts = (queued === undefined ? turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)) : [queued]).filter(Boolean);
   const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
   return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).flatMap((text) => {
     const scrubbed = text.length > BACKFILL_PROMPT_LIMIT ? stripPrivateData(text) : text;
