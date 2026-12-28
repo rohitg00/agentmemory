@@ -97,6 +97,8 @@ The optional **LongMemEval-S timeline** keeps whole messages. It prioritizes the
 
 **BEAM** uses one run per tier. Set the tier, retrieval depth, cap and output directory for each run.
 
+The compact reader (`beam-compact-v2`) keeps the first pass of the original selection, shortens the chunk and turn labels and uses the saved space for additional excerpts in rank order. Both prompts restore conversation order and count the full input against the same token limit. The audit rebuilds both selections from the pinned conversations, including for preparation runs. It can still replay `beam-compact-v1` receipts.
+
 | Tier | Questions | Chunks | Input limit |
 | --- | ---: | ---: | ---: |
 | 100K | 400 | 30 | 6,095 |
@@ -191,4 +193,12 @@ Use `--base origin/main` without `--full` for a 50-question LongMemEval-S smoke 
 
 Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow.
 
-To refresh the website, run the full comparison from a clean checkout and copy the resulting `retrieval-report.json` into `website/public/`. Refresh the depth table and reader variants in `website/public/benchmark-runs.json` from the same revision. Use the distinct ranked session IDs for each search depth, the `packing` summaries for whole turns and the manifests for token caps. Run `npm --prefix website test` after the website build to check that the reports agree. The page is a dated snapshot. The workflow never publishes it automatically.
+### Refresh the website
+
+Run the full comparison from a clean checkout and copy `retrieval-report.json` into `website/public/`. In `website/public/benchmark-runs.json`, pin each group to the clean commit that produced it.
+
+* `readerEvidence` must use the same revision as `retrieval-report.json`. It counts distinct ranked sessions at each search depth. Use each reader's `packing` summary for whole turns and its manifest for the mode, session limit, token cap and local encoding costs. Include both compact BGE and timeline inputs for LongMemEval-S, plus compact BGE for LoCoMo.
+* `beamPreparation` uses four offline tier runs with one reader version. Verify the counts, caps and audited exclusions for each tier. Preparation gives no answer score.
+* `trajectoryEvidence` uses the four LongMemEval-V2 summaries from one revision. Keep the dataset revision, question counts and token limit fixed across views. Use `phraseCoverage.complete`, `searchMs.p95`, mean CPU times and `processPeakRssMiB`. The memory figure includes the whole process. The search table above it reports retained memory after garbage collection.
+
+Run `npm --prefix website run build` followed by `npm --prefix website test` to check the rendered page against the downloads. The workflow never publishes this dated snapshot automatically.

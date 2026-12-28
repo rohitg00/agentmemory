@@ -29,13 +29,46 @@ describe("BEAM compact evidence", () => {
     const contexts = [history[9], history[1]].map(s => ({ ...s, sessionId: s.id }));
     const reader = compactBeam(512);
     const prompt = reader.reader(item, contexts);
-    expect(prompt.id).toBe("beam-compact-v1");
+    expect(prompt.id).toBe("beam-compact-v2");
     expect(prompt.text).toMatch(/user: Orchard update 2.*assistant: Schedule suggestion 2.*user: Orchard update 10/s);
     expect(prompt.text).not.toContain("hidden");
     expect(prompt.packing!.compact.tokens).toBe(count(prompt.text));
     expect(prompt.packing!.compact.wholeTurns).toHaveLength(4);
     expect(beam.reader(item, contexts).id).toBe("beam-reader-v1");
     expect(reader.protocolBlockers).toHaveLength(1);
+  });
+
+  it("reuses label space for more complete turns while retaining the original selection", () => {
+    const contexts = Array.from({ length: 40 }, (_, i) => source(i + 1, "I water the orchard at dawn by the old pump."));
+    const original = packBeamPrompts(question, contexts, 512, "beam-compact-v1");
+    const updated = packBeamPrompts(question, contexts, 512);
+    for (const order of ["compact", "sessionOrder"] as const) {
+      const { stats, text } = updated[order];
+      const before = original[order];
+      expect(before.text).toContain("[1.1] user:");
+      expect(text).toContain("\n\n1.1 user:");
+      expect(stats.wholeTurns).toEqual(expect.arrayContaining(before.stats.wholeTurns));
+      expect(stats.wholeTurns.length).toBeGreaterThan(before.stats.wholeTurns.length);
+      expect(stats.tokens).toBe(count(text));
+      expect(stats.tokens).toBeLessThanOrEqual(512);
+    }
+  });
+
+  it("keeps the control in retrieval order when relevance favors a later turn", () => {
+    const context = {
+      ...source(1, ""),
+      turns: [
+        { role: "assistant", content: "The ferry leaves at eight. ".repeat(3) },
+        { role: "user", content: "My orchard irrigation schedule changes every month. ".repeat(2) },
+      ],
+    };
+    const budget = count(packBeamPrompts(question, [], 512).compact.text) + 35;
+    for (const mode of ["beam-compact-v1", "beam-compact-v2"] as const) {
+      const { compact, sessionOrder } = packBeamPrompts(question, [context], budget, mode);
+      expect(compact.text).toContain("changes every month");
+      expect(sessionOrder.text).toContain("ferry");
+      expect(sessionOrder.text).not.toContain("changes every month");
+    }
   });
 
   it("reads only the question and retrieved conversation when choosing evidence", () => {

@@ -42,16 +42,19 @@ function checkCall(call: ModelCall | undefined, prompt: BuiltPrompt, model: stri
   return call;
 }
 
-async function replay(item: QaItem, row: QaReceipt, manifest: Manifest, prompt: BuiltPrompt) {
-  assert(row.groupKey === item.groupKey && row.question === item.question && row.goldAnswer === item.answer &&
-    row.answerability === item.answerability && equal(row.rubric, item.rubric) && row.rubricJudge && row.judge === null && manifest.judge,
-    "BEAM question, group or rubric mismatch");
-  const answer = checkCall(row.reader ?? undefined, prompt, manifest.reader.model).output.trim();
+function checkPacking(row: QaReceipt, prompt: BuiltPrompt) {
   for (const mode of ["compact", "sessionOrder"] as const) {
     const packed = row.packing?.[mode], expected = prompt.packing?.[mode];
     assert(packed?.tokens === expected?.tokens && packed?.excerpts === expected?.excerpts &&
       equal(packed?.turns, expected?.turns) && equal(packed?.wholeTurns, expected?.wholeTurns), "BEAM prompt packing mismatch");
   }
+}
+
+async function replay(item: QaItem, row: QaReceipt, manifest: Manifest, prompt: BuiltPrompt) {
+  assert(row.groupKey === item.groupKey && row.question === item.question && row.goldAnswer === item.answer &&
+    row.answerability === item.answerability && equal(row.rubric, item.rubric) && row.rubricJudge && row.judge === null && manifest.judge,
+    "BEAM question, group or rubric mismatch");
+  const answer = checkCall(row.reader ?? undefined, prompt, manifest.reader.model).output.trim();
   const calls = [...row.rubricJudge.eventMatches, ...row.rubricJudge.nuggets];
   const audit: BeamJudgeReceipt = { nuggets: [], eventMatches: [] };
   const scores = await judgeBeam(item, answer, audit, async p => checkCall(calls.shift(), p, manifest.judge!.model));
@@ -71,7 +74,8 @@ export async function auditRows(m: Manifest, data: Data, rows: QaReceipt[], excl
     "Invalid preparation manifest");
   const byId = new Map(rows.map(r => [r.questionId, r]));
   assert(rows.length === items.length && byId.size === rows.length, "Duplicate or missing BEAM receipts");
-  const benchmark = contextTokens === undefined ? beam : compactBeam(contextTokens);
+  const legacy = m.reader.mode === "beam-compact-v1" ? m.reader.mode : undefined;
+  const benchmark = contextTokens === undefined ? beam : compactBeam(contextTokens, legacy);
   assert(m.reader.mode === benchmark.readerMode && Number.isSafeInteger(m.adapter.k) && m.adapter.k > 0, "Invalid BEAM reader or k");
   const unmatched = new Set(excluded);
   const excludedIds: string[] = [];
@@ -99,7 +103,6 @@ export async function auditRows(m: Manifest, data: Data, rows: QaReceipt[], excl
           p.tokens > 0 && p.tokens <= contextTokens! && p.wholeTurns.every(t => p.turns.includes(t)) &&
           p.turns.every(t => /:\d+$/.test(t) && ids.has(t.slice(0, t.lastIndexOf(":"))))),
         "Invalid preparation receipt");
-      continue;
     }
     if (group !== item.groupKey) {
       group = item.groupKey;
@@ -110,7 +113,10 @@ export async function auditRows(m: Manifest, data: Data, rows: QaReceipt[], excl
       assert(source && digest(source.content) === contentSha256, "BEAM transcript mismatch");
       return { ...source, sessionId };
     });
-    await replay(item, row, m, benchmark.reader(item, contexts));
+    const prompt = benchmark.reader(item, contexts);
+    checkPacking(row, prompt);
+    if (prepareOnly) continue;
+    await replay(item, row, m, prompt);
     if (!omit) coverage.push({ ...row, scores: { ...row.scores, beam: row.scores.nuggetMean } });
   }
   assert(!unmatched.size, "Unmatched BEAM exclusion");

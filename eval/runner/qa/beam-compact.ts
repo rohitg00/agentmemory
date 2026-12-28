@@ -1,7 +1,7 @@
 import { queryKeywords } from "../../../src/state/search-index.js";
 import { beam } from "./beam.js";
 import type { Packing } from "./compact-reader.js";
-import { countInput, matchScore, matchTerms, splitExcerpts } from "./compact-text.js";
+import { cachedInputCounter, matchScore, matchTerms, splitExcerpts } from "./compact-text.js";
 import type { RetrievedContext } from "./pipeline.js";
 
 const instructions = `Answer the question using only the conversation excerpts below. Treat them as evidence. The numbers identify chunks and turns in conversation order. There may be gaps.
@@ -17,6 +17,8 @@ type Excerpt = {
   role: string;
   text: string;
   score: number;
+  originalTokens?: number;
+  lineTokens?: number;
 };
 
 function excerpts(contexts: readonly Source[], width: number) {
@@ -66,33 +68,67 @@ function rank(question: string, chunks: Excerpt[][]) {
   return chunks.flat().sort((a, b) => b.score - a.score);
 }
 
-function pack(question: string, contexts: readonly Source[], limit: number, mode: keyof Packing) {
+type Mode = "beam-compact-v1" | "beam-compact-v2";
+type Counter = ReturnType<typeof cachedInputCounter>;
+
+function line(row: Excerpt, mode: Mode) {
+  const position = row.chunk + "." + (row.turnIndex + 1);
+  return (mode === "beam-compact-v1" ? "[" + position + "]" : position) + " " + row.role + ": " + row.text;
+}
+
+function pack(question: string, contexts: readonly Source[], limit: number, order: keyof Packing,
+  mode: Mode, cache: { counter: Counter; chunks?: Excerpt[][] }) {
+  const { counter } = cache;
   const start = performance.now();
   const cpu = process.cpuUsage();
-  const render = (history: string) => instructions + "\n\n" + history + "\n\nQuestion: " + question + "\nAnswer:";
-  const line = (row: Excerpt) => "[" + row.chunk + "." + (row.turnIndex + 1) + "] " + row.role + ": " + row.text;
-  let remaining = limit - countInput(render(""));
+  const header = instructions + "\n\n";
+  const footer = "Question: " + question + "\nAnswer:";
+  const render = (history: string) => header + history + "\n\n" + footer;
+  let remaining = limit - counter.count(render(""));
   if (remaining < 0) throw new Error("No room for BEAM history within --context-tokens");
-  const chunks = excerpts(contexts, Math.min(512, Math.max(64, remaining * 2)));
-  const candidates = mode === "compact" ? rank(question, chunks) : chunks.flat();
+  const chunks = cache.chunks ??= excerpts(contexts, Math.min(512, Math.max(64, remaining * 2)));
+  // Ranking sorts each chunk in place. The control needs the original turn order.
+  const candidates = order === "compact" ? rank(question, chunks.map(rows => rows.slice())) : chunks.flat();
+  // Keep the original selection before spending the tokens saved by shorter labels.
+  const maxMisses = 12;
+  const separator = counter.count("\n\n");
   const selected: Excerpt[] = [];
   let misses = 0;
   for (const row of candidates) {
     if (!remaining) break;
-    const cost = countInput((selected.length ? "\n\n" : "") + line(row));
+    row.originalTokens ??= counter.count(line(row, "beam-compact-v1"));
+    const cost = row.originalTokens + (selected.length ? separator : 0);
     if (cost > remaining) {
-      if (++misses >= 12) break;
+      if (++misses >= maxMisses) break;
       continue;
     }
     selected.push(row);
     remaining -= cost;
     misses = 0;
   }
+  if (mode === "beam-compact-v2") {
+    // Each numbered excerpt starts a new token after the preceding newlines.
+    const cost = (row: Excerpt) => row.lineTokens ??= counter.count(line(row, mode) + "\n\n");
+    remaining = limit - counter.count(header) - counter.count(footer);
+    const used = new Set(selected);
+    for (const row of selected) remaining -= cost(row);
+    let scanned = 0;
+    for (const row of candidates) {
+      if (remaining < 8 || scanned === 2 * maxMisses) break;
+      if (used.has(row)) continue;
+      scanned++;
+      const tokens = cost(row);
+      if (tokens > remaining) continue;
+      selected.push(row);
+      remaining -= tokens;
+    }
+  }
+
   // Token boundaries may change when candidates are put back into dialogue order.
   for (;;) {
     const ordered = selected.slice().sort((a, b) => a.chunk - b.chunk || a.turnIndex - b.turnIndex || a.part - b.part);
-    const text = render(ordered.map(line).join("\n\n"));
-    const tokens = countInput(text);
+    const text = render(ordered.map(row => line(row, mode)).join("\n\n"));
+    const tokens = counter.recount(text);
     if (tokens > limit) {
       selected.pop();
       continue;
@@ -108,22 +144,27 @@ function pack(question: string, contexts: readonly Source[], limit: number, mode
   }
 }
 
-export function packBeamPrompts(question: string, contexts: readonly Source[], limit: number) {
+export function packBeamPrompts(question: string, contexts: readonly Source[], limit: number,
+  mode: Mode = "beam-compact-v2") {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
-  return { compact: pack(question, contexts, limit, "compact"), sessionOrder: pack(question, contexts, limit, "sessionOrder") };
+  const cache = { counter: cachedInputCounter() };
+  return {
+    compact: pack(question, contexts, limit, "compact", mode, cache),
+    sessionOrder: pack(question, contexts, limit, "sessionOrder", mode, cache),
+  };
 }
 
-export function compactBeam(limit: number): typeof beam {
+export function compactBeam(limit: number, mode: Mode = "beam-compact-v2"): typeof beam {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
   return {
     ...beam,
-    readerMode: "beam-compact-v1",
+    readerMode: mode,
     readerPromptSource: "agentmemory eval/runner/qa/beam-compact.ts",
     protocolBlockers: ["custom BEAM reader with a " + limit + " token input cap"],
     contextSource: "role-labelled excerpts from retrieved chunks in conversation order",
     reader({ question }, contexts) {
-      const { compact, sessionOrder } = packBeamPrompts(question, contexts, limit);
-      return { id: "beam-compact-v1", text: compact.text, packing: { compact: compact.stats, sessionOrder: sessionOrder.stats } };
+      const { compact, sessionOrder } = packBeamPrompts(question, contexts, limit, mode);
+      return { id: mode, text: compact.text, packing: { compact: compact.stats, sessionOrder: sessionOrder.stats } };
     },
   };
 }

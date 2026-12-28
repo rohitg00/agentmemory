@@ -100,7 +100,8 @@ export function trajectoryBlocks(trace: Trajectory, view: TrajectoryView) {
     if (!parts.length && (action || (title && !lines.length))) parts.push("");
     parts.forEach((part, i) => {
       const header = heading + (i ? "" : action);
-      const body = header && part ? header + "\n" + part : header || part;
+      // Joining detaches short excerpts from slices of the original accessibility tree.
+      const body = header && part ? [header, part].join("\n") : header || part;
       if (view === "changes") {
         if (seen.has(body)) return;
         seen.add(body);

@@ -33,6 +33,20 @@ describe("evidence retrieval", () => {
     expect(other.search("hazel", 3).map(r => r.content)).toEqual(index.search("hazel", 3).map(r => r.content));
   });
 
+  it("scores plain documents identically in a mixed index with a scoped user field", () => {
+    const docs = [
+      { id: "a", content: "train ticket ticket" },
+      { id: "b", content: "ticket", userTurns: [] },
+      { id: "c", content: "train updates" },
+    ];
+    const plain = new EvidenceIndex(docs);
+    const mixed = new EvidenceIndex([...docs, { id: "d", content: "train", userTurns: ["ticket", "unlisted"] }]);
+    for (const query of ["ticket train", "train", "your ticket", "unlisted"]) {
+      expect(mixed.search(query, 4, i => i < docs.length)).toEqual(plain.search(query, 4));
+    }
+    expect(mixed.search("unlisted", 1)[0].id).toBe("d");
+  });
+
   it("preserves content ties and first matches when selecting a small prefix", () => {
     const docs = [..."zzzyxwvutsrqponmlkjihgfedcbaaa"].map((letter, i) => ({
       id: String(i), content: "invoice " + letter,

@@ -81,13 +81,16 @@ describe("offline BEAM audit", () => {
       retained: 2, excludedIds: [rows[0].questionId], officialAllQuestions: null, auditedRubricCoverage: null,
     });
     await expect(auditRows(manifest, data, rows, excluded)).rejects.toThrow(/preparation/);
+    const saved = prepared[0].packing!.compact.tokens;
+    prepared[0].packing!.compact.tokens = saved - 1;
+    await expect(auditRows(manifest, data, prepared, excluded)).rejects.toThrow(/packing/);
     prepared[0].packing!.compact.tokens = 501;
     await expect(auditRows(manifest, data, prepared, excluded)).rejects.toThrow(/preparation/);
   });
 
-  it("reconstructs the compact reader and checks its selected turns against the saved prompt", async () => {
+  it.each(["beam-compact-v1", "beam-compact-v2"] as const)("reconstructs %s and checks its selected turns", async mode => {
     const { manifest, data, rows, excluded, history } = await fixture();
-    const compact = compactBeam(500);
+    const compact = compactBeam(500, mode);
     manifest.config.contextTokens = 500;
     manifest.reader.mode = compact.readerMode;
     for (const [i, row] of rows.entries()) {

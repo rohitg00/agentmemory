@@ -7,9 +7,6 @@ export interface EvidenceDocument {
   userTurns?: readonly string[];
 }
 
-// Each posting stores a document index followed by total and user term counts.
-const POSTING_SIZE = 3;
-
 const stop = new Set((
   "a an the about of or and on in at to from by up as is are was were will would could should " +
   "can may might have has had having being been do does did be for before after between than " +
@@ -39,14 +36,21 @@ function normalize(word: string): string {
 // same document, never additional results or inferred from inline role labels.
 export class EvidenceIndex {
   private readonly postings = new Map<string, number[]>();
+  private readonly stride: 2 | 3;
   private readonly lengths: Uint32Array;
   private readonly meanLength: number;
+  private readonly norms: Float64Array;
   private readonly scores: Float64Array;
+  private readonly touched: Uint32Array;
   private readonly docs: { id: string; content: string }[] = [];
 
   constructor(sources: readonly EvidenceDocument[]) {
+    // Omit the user-count column for plain documents. Mixed corpora share one layout.
+    const stride = sources.some(source => source.userTurns?.length) ? 3 : 2;
+    this.stride = stride;
     this.scores = new Float64Array(sources.length);
-    const cache = new Map<string, string>();
+    this.touched = new Uint32Array(sources.length);
+    const cache = new Map<string, number[]>();
     const ids = new Set<string>();
     this.lengths = new Uint32Array(sources.length);
     for (const [doc, source] of sources.entries()) {
@@ -57,15 +61,18 @@ export class EvidenceIndex {
         const offset = field === "total" ? 1 : 2;
         const tokens = words(text);
         for (const token of tokens) {
-          let term = cache.get(token);
-          if (term === undefined) {
-            term = normalize(token);
-            if (cache.size < 65536) cache.set(token, term);
+          let rows = cache.get(token);
+          if (!rows) {
+            const term = normalize(token);
+            rows = this.postings.get(term);
+            if (!rows) this.postings.set(term, rows = []);
+            if (cache.size < 65536) cache.set(token, rows);
           }
-          let rows = this.postings.get(term);
-          if (!rows) this.postings.set(term, rows = []);
-          if (!rows.length || rows[rows.length - POSTING_SIZE] !== doc) rows.push(doc, 0, 0);
-          rows[rows.length - POSTING_SIZE + offset]++;
+          if (!rows.length || rows[rows.length - stride] !== doc) {
+            if (stride === 3) rows.push(doc, 0, 0);
+            else rows.push(doc, 0);
+          }
+          rows[rows.length - stride + offset]++;
         }
         return tokens.length;
       };
@@ -73,6 +80,7 @@ export class EvidenceIndex {
       for (const turn of source.userTurns ?? []) add(turn, "user");
     }
     this.meanLength = this.lengths.reduce((a, b) => a + b, 0) / sources.length || 1;
+    this.norms = Float64Array.from(this.lengths, length => 0.3 + 0.9 * length / this.meanLength);
   }
 
   search(query: string, limit: number, include?: (sourceIndex: number) => boolean) {
@@ -95,27 +103,27 @@ export class EvidenceIndex {
     }
     const raw = words(query);
     const keys = raw.filter(w => !stop.has(w) && (w.length > 1 || /\d/.test(w) || hasCjk(w)));
-    const scores = this.scores;
-    const touched: number[] = [];
+    const { scores, stride, touched } = this;
+    let matched = 0;
     const boost = /\b(you|your)\b/i.test(query) ? 1 : 3;
     for (const term of new Set((keys.length ? keys : raw).map(normalize))) {
       const rows = this.postings.get(term);
       if (!rows) continue;
-      let frequency = rows.length / POSTING_SIZE;
+      let frequency = rows.length / stride;
       if (allowed) {
         frequency = 0;
-        for (let i = 0; i < rows.length; i += POSTING_SIZE) frequency += allowed[rows[i]];
+        for (let i = 0; i < rows.length; i += stride) frequency += allowed[rows[i]];
         if (!frequency) continue;
       }
       const idf = Math.log((size + 1) / (frequency + 0.5));
       const weight = idf ** 1.25 * (modifiers.has(term) || /^\d{1,2}$/.test(term) ? 1 / 3 : 1);
-      for (let i = 0; i < rows.length; i += POSTING_SIZE) {
-        const doc = rows[i], total = rows[i + 1], user = rows[i + 2];
+      for (let i = 0; i < rows.length; i += stride) {
+        const doc = rows[i], total = rows[i + 1], user = stride === 3 ? rows[i + 2] : 0;
         if (allowed && !allowed[doc]) continue;
-        const norm = 0.3 + 0.9 * this.lengths[doc] / mean;
+        const norm = allowed ? 0.3 + 0.9 * this.lengths[doc] / mean : this.norms[doc];
         // Saturate each field independently so a lengthy reply cannot drown out a short user statement.
-        const contribution = total / (total + norm) + boost * user / (user + 1.2);
-        if (scores[doc] === 0) touched.push(doc);
+        const contribution = total / (total + norm) + (user ? boost * user / (user + 1.2) : 0);
+        if (scores[doc] === 0) touched[matched++] = doc;
         scores[doc] += weight * contribution;
       }
     }
@@ -127,7 +135,8 @@ export class EvidenceIndex {
     let cutoff = -Infinity;
     const best: number[] = [];
     const batch = Math.ceil(limit * 1.5);
-    for (const doc of touched) {
+    for (let i = 0; i < matched; i++) {
+      const doc = touched[i];
       if (scores[doc] < cutoff || (scores[doc] === cutoff && order(doc, best[limit - 1]) >= 0)) continue;
       best.push(doc);
       if (best.length === batch) {
@@ -138,8 +147,8 @@ export class EvidenceIndex {
     }
     best.sort(order);
     if (best.length > limit) best.length = limit;
-    const hits = best.map(i => ({ ...docs[i], score: scores[i] }));
-    for (const i of touched) scores[i] = 0;
+    const hits = best.map(i => ({ id: docs[i].id, content: docs[i].content, score: scores[i] }));
+    for (let i = 0; i < matched; i++) scores[touched[i]] = 0;
     return hits;
   }
 }
