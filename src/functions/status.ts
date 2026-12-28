@@ -1038,5 +1038,17 @@ export function prefersHtml(accept: string | undefined, format: string | undefin
   if (format === "json") return false;
   if (format === "html") return true;
   if (!accept) return false;
-  return /\btext\/html\b/.test(accept);
+
+  let htmlQuality = 0;
+  let jsonQuality = 0;
+  for (const entry of accept.replace(/"(?:[^"\\]|\\.)*"/g, '""').split(",")) {
+    const [mediaType, ...params] = entry.toLowerCase().split(";").map((part) => part.trim());
+    if (mediaType !== "text/html" && mediaType !== "application/json") continue;
+    const weight = params.find((param) => /^q\s*=/.test(param));
+    const value = weight?.slice(weight.indexOf("=") + 1).trim();
+    const quality = value === undefined ? 1 : /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.test(value) ? Number(value) : 0;
+    if (mediaType === "text/html") htmlQuality = Math.max(htmlQuality, quality);
+    else jsonQuality = Math.max(jsonQuality, quality);
+  }
+  return htmlQuality > 0 && htmlQuality >= jsonQuality;
 }
