@@ -101,8 +101,9 @@ function groupEnd(text: string, contentStart: number): number {
   return -1;
 }
 
-function startsWithProse(text: string): boolean {
+function startsWithProse(text: string, afterCall = false): boolean {
   const words = /^\s*(\p{L}+)\s+([\p{L}\p{N}]+)/u.exec(text);
+  if (afterCall && words && DECLARATION_WORD.test(words[1])) return false;
   return !!words && !PREFIX_WORD.test(words[1]) && !PREFIX_WORD.test(words[2]) && !DECLARATION_WORD.test(words[2]);
 }
 
@@ -196,7 +197,12 @@ function conditional(before: string, after: string, grouped: boolean): boolean {
   if (end < 0) return true;
   const rest = after.slice(end);
   if (continuesExpression(rest)) {
-    return !/^\s*[!?]+(?=\s)/.test(rest) || continuesCallBranch(rest);
+    // "Why? total()? Check the logs" can end before the next period.
+    // Look past the call's punctuation for prose, allowing code such
+    // as "total()? new Item()" or "total()! as Item" to continue.
+    const punctuation = /^\s*[!?]+(?=\s)/.exec(rest);
+    if (!punctuation) return true;
+    return !startsWithProse(rest.slice(punctuation[0].length), true) && continuesCallBranch(rest);
   }
   if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
   if (!/^\s+\p{L}/u.test(rest)) return true;

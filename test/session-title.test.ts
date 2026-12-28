@@ -285,6 +285,15 @@ describe("a title from a prompt", () => {
   it.each([
     "active ? getItem()! - offset",
     "active ? getItem() ? left : right",
+    "active ? getItem()? new Item()",
+    "active ? getItem()? value as Item",
+    "active ? getItem()? key in items",
+    "active ? getItem()? typeof value",
+    "active ? getItem()? await load()",
+    "active ? getItem()? async x => x",
+    "active ? getItem()? function helper() {}",
+    "active ? getItem()? class Example {}",
+    "active ? getItem()! as Item",
     "active ? getItem()! ?? fallback",
     "if (ok) return active ? getItem() + offset",
     "if (ok) return active ? getItem()! - offset",
@@ -540,6 +549,7 @@ describe("a title from a prompt", () => {
     "<ide_selection>const total = read(); timeout <= limit in Chrome? Expected: new data; actual: stale data.",
     "<ide_selection>const total = read(); foo && bar in Chrome? Expected: yes.",
     "<ide_selection>const total = read(); [timeout > 0 in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), default 0]",
     "<ide_selection>const total = read(); (timeout > 0 in Chrome? Please check.)",
     "<ide_selection>const total = read(); (Can we use timeout > 0 in Chrome? Expected: new Date())",
     "<ide_selection>const settings = { default: null }; Why? Expected: new Date(); default: null.",
@@ -571,6 +581,20 @@ describe("a title from a prompt", () => {
     "[timeout <= 0 in Chrome? Yes. Still broken",
   ])("keeps a wrapped question when the rest of the preview is cut off: %s", (question) => {
     const firstPrompt = ("<ide_selection>const total = read(); " + question + " Please verify the settings".repeat(10)).slice(0, 200);
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBe(title(firstPrompt));
+    expect(takeFromPrompt(old, "Fix the checkout total", "2026-12-19T11:00:00Z")).toEqual({});
+  });
+
+  it.each([
+    "Why? calculateTotal()? Check the logs",
+    "Why? calculateTotal({ tax: 2 })? Check the logs",
+    "Why? calculateTotal()? check the logs",
+    "Why? calculateTotal()? Check 2 items",
+    "Почему? cart.total()? Проверь настройки",
+  ])("preserves a question followed by a call when the next sentence is clipped: %s", (question) => {
+    const end = '"; ' + question;
+    const firstPrompt = '<ide_selection>const label = "'.padEnd(200 - end.length, "x") + end;
     const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
     expect(sessionTitle(old)).toBe(title(firstPrompt));
     expect(takeFromPrompt(old, "Fix the checkout total", "2026-12-19T11:00:00Z")).toEqual({});
