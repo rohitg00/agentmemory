@@ -268,11 +268,25 @@ export function registerCaptureFunctions(
 
   const inboxScope = (rec: InboxKey) => rec.recovery ? KV.captureRecoveryInbox
     : rec.codexTurn ? KV.captureCodexInbox : KV.captureInbox;
+
+  // A v1 worker cannot drain either half of a handoff. It excludes only
+  // capacity-blocked retries from the shared active queue. Preserve the
+  // actual state separately for current workers, including after a crash.
+  const legacyWait = { status: "retrying", capacityBlocked: true } as const;
+  type StoredInbox = InboxRecord & { handoffState?: Pick<InboxRecord, "status" | "capacityBlocked"> };
+
+  async function readInbox(scope: string, key: string): Promise<InboxRecord | null> {
+    const stored = await kv.get<StoredInbox>(scope, key);
+    if (!stored?.handoffState) return stored;
+    const { handoffState, ...record } = stored;
+    return { ...record, status: handoffState.status, capacityBlocked: handoffState.capacityBlocked };
+  }
+
   async function queuedRecord(key: string) {
     if (isOriginPin(key)) return null;
-    const record = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ??
-      await kv.get<InboxRecord>(KV.captureCodexInbox, key) ??
-      await kv.get<InboxRecord>(KV.captureInbox, key);
+    const record = await readInbox(KV.captureRecoveryInbox, key) ??
+      await readInbox(KV.captureCodexInbox, key) ??
+      await readInbox(KV.captureInbox, key);
     if (record && knownEmpty()) inventoryRevision = undefined;
     return record;
   }
@@ -283,7 +297,10 @@ export function registerCaptureFunctions(
     const scope = inboxScope(rec);
     rec.payloadBytes = payloadSize(rec);
     const before = kv.captureInboxRevision;
-    await kv.set(scope, rec.key, rec);
+    const stored: StoredInbox = rec.payload?.captureOrigin?.pin
+      ? { ...rec, ...legacyWait, handoffState: { status: rec.status, capacityBlocked: rec.capacityBlocked } }
+      : rec;
+    await kv.set(scope, rec.key, stored);
     noteMutation(before);
     inboxByteSizes.set(scope + ":" + rec.key, rec.payloadBytes);
   }
@@ -297,7 +314,7 @@ export function registerCaptureFunctions(
           pending?.pins.push(key.slice(7));
           continue;
         }
-        const record = await kv.get<InboxRecord>(scope, key);
+        const record = await readInbox(scope, key);
         if (!record) continue;
         const { payload, sessionFingerprint: _sessionFingerprint, ...header } = record;
         if (pending) {
@@ -332,7 +349,7 @@ export function registerCaptureFunctions(
         const id = scope + ":" + key;
         let size = inboxByteSizes.get(id);
         if (size === undefined) {
-          const rec = await kv.get<InboxRecord>(scope, key);
+          const rec = await readInbox(scope, key);
           if (!rec) continue;
           size = payloadSize(rec);
           inboxByteSizes.set(id, size);
@@ -811,7 +828,7 @@ export function registerCaptureFunctions(
         const origin = rec.payload.captureOrigin;
         const pin = origin && {
           key: originPinKey(key), nonce: origin.pin, sessionId: origin.sessionId, acceptedAt: origin.queuedAt,
-          updatedAt: rec.updatedAt, recovery: true, eventSource: "server", status: "pending",
+          updatedAt: rec.updatedAt, recovery: true, eventSource: "server", ...legacyWait,
           observationId: originPinKey(key), payloadBytes: 0,
         };
         if (pin) pin.payloadBytes = Buffer.byteLength(JSON.stringify(pin));
@@ -906,7 +923,7 @@ export function registerCaptureFunctions(
     for (const key of pending.pins) {
       if (transfers.has(key)) continue;
       await withKeyedLock(`capture:${key}`, async () => {
-        const current = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key);
+        const current = await readInbox(KV.captureRecoveryInbox, key);
         if (!current?.payload?.captureOrigin?.pin) await kv.delete(KV.captureRecoveryInbox, originPinKey(key));
       });
     }
@@ -962,7 +979,7 @@ export function registerCaptureFunctions(
       if (j >= policy.deadMax || Date.parse(rec.deadAt ?? rec.updatedAt) < cutoff) {
         await withKeyedLock(`capture:${rec.key}`, async () => {
           // A forced retry can return a dead letter to the queue during the sweep.
-          const current = await kv.get<InboxRecord>(inboxScope(rec), rec.key);
+          const current = await readInbox(inboxScope(rec), rec.key);
           if (current?.status !== "dead" || current.deadAt !== rec.deadAt ||
               current.updatedAt !== rec.updatedAt || current.acceptedAt !== rec.acceptedAt) return;
           await removeInbox(current);
@@ -1106,7 +1123,7 @@ export function registerCaptureFunctions(
         const keys = isCaptureKey(prior) ? [key, prior] : [key];
         return withKeyedLocks(keys.map(id => `capture:${id}`), async () => {
           for (const id of keys) {
-            const rec = await kv.get<InboxRecord>(KV.captureRecoveryInbox, id);
+            const rec = await readInbox(KV.captureRecoveryInbox, id);
             if (rec?.recovery && !rec.payload?.captureOrigin && rec.key === id &&
                 (id === key || queuedPriorPrompt(rec, key))) await removeInbox(rec);
           }

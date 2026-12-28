@@ -265,7 +265,9 @@ it("does not prune a dead record retried while checking deleted legacy slots", a
     .mockResolvedValueOnce({ code: "session_capacity" }));
   await replay();
   const key = (await kv.listKeys(KV.captureRecoveryInbox)).find(k => k.startsWith("cap_"))!;
-  expect(await kv.get(KV.captureRecoveryInbox, key)).toMatchObject({ status: "dead" });
+  expect(await sdk.trigger("mem::capture-list", { status: "dead" })).toMatchObject({
+    total: 1, items: [{ key, status: "dead" }],
+  });
   vi.setSystemTime(Date.now() + 10 * 24 * 3600_000);
   const list = kv.list;
   let raced = false;
@@ -278,7 +280,9 @@ it("does not prune a dead record retried while checking deleted legacy slots", a
   };
   await controller.prune();
   expect(raced).toBe(true);
-  expect(await kv.get(KV.captureRecoveryInbox, key)).toMatchObject({ status: "retrying", capacityBlocked: true });
+  expect(await sdk.trigger("mem::capture-list", { status: "retrying" })).toMatchObject({
+    total: 1, items: [{ key, status: "retrying", capacityBlocked: true }],
+  });
   await sdk.trigger("mem::capture-retry", { key });
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
 });
@@ -412,6 +416,48 @@ it.each(["resume", "forgotten", "replaced", "interrupted", "canonical"])(
     }
   },
 );
+
+it("keeps rollback reservations off the v1 active queue without losing the current retry state", async () => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "1");
+  const { kv, sdk, replay, post, payload } = oldPaddedTurn();
+  const scope = KV.captureRecoveryInbox;
+  const other = () => post({ ...payload, sessionId: "other", project: "p" });
+  const write = kv.set;
+  kv.set = async (target, key, value) => {
+    const result = await write(target, key, value);
+    if (target === scope && key.startsWith("cap_")) throw new Error("interrupted after admission");
+    return result;
+  };
+  await expect(replay()).rejects.toThrow("interrupted after admission");
+  kv.set = write;
+
+  async function check(status: InboxRecord["status"], blocked = false) {
+    // V1 counts every header except capacity-blocked retries as active,
+    // even when it cannot drain the recovery queue.
+    const rows = await kv.list<InboxRecord>(scope);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toMatchObject({ recovery: true, status: "retrying", capacityBlocked: true });
+    const list = await sdk.trigger("mem::capture-list", { status }) as { items: Pick<InboxRecord, "capacityBlocked">[] };
+    expect(list).toMatchObject({ total: 1, items: [{ status, sessionId: "s" }] });
+    expect(list.items[0]).not.toHaveProperty("handoffState");
+    expect(Boolean(list.items[0]?.capacityBlocked)).toBe(blocked);
+    expect(await other()).toMatchObject({ status_code: blocked ? 201 : 503 });
+  }
+  await check("pending");
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ error: "rejected" }).mockResolvedValueOnce({ code: "session_capacity" }));
+  const retry = () => sdk.trigger("mem::capture-retry", { all: true });
+  await retry();
+  await check("retrying");
+  await retry();
+  await check("dead");
+  await retry();
+  await check("retrying", true);
+  expect(await retry()).toMatchObject({ recovered: 1 });
+  expect(await kv.listKeys(scope)).toEqual([]);
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+});
 
 it("cleans an interrupted origin reservation without delivering a phantom prompt", async () => {
   const { kv, controller, replay } = oldPaddedTurn();
