@@ -101,6 +101,11 @@ function groupEnd(text: string, contentStart: number): number {
   return -1;
 }
 
+function startsWithProse(text: string): boolean {
+  const words = /^\s*(\p{L}+)\s+([\p{L}\p{N}]+)/u.exec(text);
+  return !!words && !PREFIX_WORD.test(words[1]) && !PREFIX_WORD.test(words[2]) && !DECLARATION_WORD.test(words[2]);
+}
+
 function proseLabel(text: string, before = ""): boolean {
   const label = QUESTION_LABEL.exec(text);
   if (!label) return false;
@@ -120,9 +125,7 @@ function proseLabel(text: string, before = ""): boolean {
         const next = tail.slice(1, close < 0 ? undefined : close - 1).trim();
         // A bare identifier cannot precede a number without an operator.
         // Keep subtraction ("offset - 1") distinct from "not -1".
-        const words = /^(\p{L}+)\s+([\p{L}\p{N}]+)/u.exec(next);
-        return NEXT_LABEL.test(next) || /[.。]$/.test(next) || /^not\s+[+-]\.?\d/i.test(next) ||
-          (!!words && !PREFIX_WORD.test(words[1]) && !PREFIX_WORD.test(words[2]) && !DECLARATION_WORD.test(words[2]));
+        return NEXT_LABEL.test(next) || /[.。]$/.test(next) || /^not\s+[+-]\.?\d/i.test(next) || startsWithProse(next);
       }
       if (tail.startsWith(";")) {
         // A semicolon can separate two labels, or a description such as
@@ -138,7 +141,7 @@ function proseLabel(text: string, before = ""): boolean {
   return !continuesExpression(rest);
 }
 
-function proseBoundary(before: string): boolean {
+function proseBoundary(before: string, after: string, grouped: boolean): boolean {
   // Only an operator at the depth of the question mark can belong to
   // its condition. Preserve the delimiters for calls and index access.
   let outer = "";
@@ -155,14 +158,14 @@ function proseBoundary(before: string): boolean {
   const normalized = outer.replace(/[!=]==?|[<>]=?/g, ">");
   if (!PROSE_BOUNDARY.test(normalized.replace(PROSE_OPENER, "$1"))) return false;
   const statement = normalized.slice(normalized.lastIndexOf(";") + 1);
-  const operator = /(?:&&|\|\||\?\?|>)\s*\S/u.exec(statement);
-  if (!operator) return true;
-  // Check the left operand in its statement, not just the word next
-  // to the operator. "return rows[i] && ..." can be a condition, but
-  // "Works with rows[i] && ..." starts with an explanation.
-  const left = statement.slice(0, operator.index).trimEnd()
-    .replace(/\?\./g, ".").replace(/(?:\(\)|\[\])(?=[.[(]|$)/g, "");
-  return !CONDITION.test(left) && !TYPE_TEST.test(left);
+  if (!/(?:&&|\|\||\?\?|>)\s*\S/.test(statement)) return true;
+  // A return expression can contain arbitrary arithmetic. A comparison
+  // alone, however, can be the subject of a question with a prose label.
+  if (/(?:^|[{}):])\s*(?:return|throw|yield)\b/.test(statement)) return false;
+  // In an unfinished group the preview can cut through a branch. Keep
+  // the code only when there is no label, explanation or closing bracket.
+  return !grouped || QUESTION_LABEL.test(after) || /^\s*[)\]}]/.test(after) ||
+    /[.。](?=\s|[)\]]|$)/u.test(after) || startsWithProse(after);
 }
 
 function conditional(before: string, after: string, grouped: boolean): boolean {
@@ -172,7 +175,7 @@ function conditional(before: string, after: string, grouped: boolean): boolean {
   const call = CALL_BRANCH.exec(after);
   // An excerpt can end inside an argument or property before either
   // branch is visible, e.g. "price({tax: taxable ? tax".
-  const boundary = proseBoundary(before);
+  const boundary = proseBoundary(before, after, grouped);
   if (!call && !BRANCHES.test(after)) {
     const clipped = /^[([]\s*\p{Ll}/u.test(condition?.[0] ?? "") && /^\s*[$\p{ID_Continue}.]*\s*$/u.test(after);
     return grouped && (!boundary || clipped);
