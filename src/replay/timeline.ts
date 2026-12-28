@@ -1,3 +1,4 @@
+import { ownWordsFirst } from "../capture/editor-notes.js";
 import type { RawObservation } from "../types.js";
 
 export type TimelineEventKind =
@@ -60,10 +61,12 @@ function kindFromHook(obs: RawObservation): TimelineEventKind {
   }
 }
 
-function labelFor(obs: RawObservation, kind: TimelineEventKind): string {
+export type ReplayObservation = RawObservation & { promptLabel?: string };
+
+function labelFor(obs: ReplayObservation, kind: TimelineEventKind): string {
   switch (kind) {
     case "prompt":
-      return truncate(obs.userPrompt || "User prompt", 80);
+      return truncate(obs.promptLabel || ownWordsFirst(obs.userPrompt || "User prompt"), 80);
     case "response":
       return truncate(obs.assistantResponse || "Assistant response", 80);
     case "tool_call":
@@ -105,7 +108,7 @@ function estimateDurationMs(ev: TimelineEvent): number {
   return Math.max(MIN_EVENT_MS, Math.min(MAX_EVENT_MS, ms));
 }
 
-export function projectTimeline(observations: RawObservation[]): Timeline {
+export function projectTimeline(observations: ReplayObservation[]): Timeline {
   if (observations.length === 0) {
     const now = new Date().toISOString();
     return {
