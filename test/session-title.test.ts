@@ -336,6 +336,12 @@ describe("a title from a prompt", () => {
     "[count + offset > 0 && key in config ? current!",
     "function get() { log(); count + offset >= min && key in config ? await fallback",
     "function get() { log(); count + offset >= min && key in config ? current ?? fallback",
+    "function get() { log(); active && key in config ? current?.",
+    "function get() { log(); active && key in config ? current.",
+    "function get() { log(); active && key in config ? Result: new Date()",
+    "function get() { log(); active && key in config ? Result: new Date(now())",
+    "function get() { log(); active && key in config ? Result: await load()",
+    "function get() { log(); active && key in config ? Result: typeof value",
   ])(
     "keeps a selection clipped before the alternate branch after %s replaceable", (branch) => {
       const start = '<ide_selection>const label = "';
@@ -535,6 +541,7 @@ describe("a title from a prompt", () => {
     "<ide_selection>const total = read(); foo && bar in Chrome? Expected: yes.",
     "<ide_selection>const total = read(); [timeout > 0 in Chrome? Expected: yes.]",
     "<ide_selection>const total = read(); (timeout > 0 in Chrome? Please check.)",
+    "<ide_selection>const total = read(); (Can we use timeout > 0 in Chrome? Expected: new Date())",
     "<ide_selection>const settings = { default: null }; Why? Expected: new Date(); default: null.",
     "<ide_selection>const total = read(); Works in Node.js[v22], or in Chrome? Expected: yes.",
     "<ide_selection>const total = read(); Works in Node.js [v22], or in Chrome? Expected: yes.",
@@ -553,6 +560,20 @@ describe("a title from a prompt", () => {
     expect(sessionTitle(old)).toBeDefined();
     expect(sessionTitle(old)).toBe(title(firstPrompt));
     expect(takeFromPrompt(old, "Check the release notes", "2026-12-19T11:00:00Z")).toEqual({});
+  });
+
+  it.each([
+    "(Can we use timeout > 0 in Chrome? Thanks)",
+    "[Can we use timeout >= 1 in Chrome? Thanks]",
+    "(timeout > 0 in Chrome? Thanks)",
+    "(Can we use timeout > 0 in Chrome? Thanks",
+    "(timeout > 0 in Chrome? Thanks.",
+    "[timeout <= 0 in Chrome? Yes. Still broken",
+  ])("keeps a wrapped question when the rest of the preview is cut off: %s", (question) => {
+    const firstPrompt = ("<ide_selection>const total = read(); " + question + " Please verify the settings".repeat(10)).slice(0, 200);
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBe(title(firstPrompt));
+    expect(takeFromPrompt(old, "Fix the checkout total", "2026-12-19T11:00:00Z")).toEqual({});
   });
 
   it("uses a real line break to separate a question from a selection comment", () => {

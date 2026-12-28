@@ -162,16 +162,22 @@ function proseBoundary(before: string, after: string, grouped: boolean): boolean
   // A return expression can contain arbitrary arithmetic. A comparison
   // alone, however, can be the subject of a question with a prose label.
   if (/(?:^|[{}):])\s*(?:return|throw|yield)\b/.test(statement)) return false;
-  // In an unfinished group the preview can cut through a branch. Keep
-  // the code only when there is no label, explanation or closing bracket.
-  return !grouped || QUESTION_LABEL.test(after) || /^\s*[)\]}]/.test(after) ||
-    /[.。](?=\s|[)\]]|$)/u.test(after) || startsWithProse(after);
+  // A sign-off can precede the closing bracket. A nested call's closing
+  // parenthesis, on the other hand, leaves the enclosing group unfinished.
+  if (!grouped || groupEnd(after, 0) >= 0) return true;
+  // At the cut, "current?." may still be waiting for a property and
+  // "Result: new Date()" may be two valid branches. Require prose.
+  return startsWithProse(after) || /(?<!\?)[.。]\s+\S/u.test(after) ||
+    (QUESTION_LABEL.test(after) && /[.。](?=\s|$)|;\s*\p{L}+:/u.test(after));
 }
 
 function conditional(before: string, after: string, grouped: boolean): boolean {
   const condition = CONDITION.exec(before);
   const typeTest = TYPE_TEST.test(before);
   if (!condition && !typeTest) return false;
+  // A wrapped sentence can itself quote a comparison or function call.
+  const wrapped = /[;)}]\s+[([]\s*([^;{}]*)$/u.exec(before);
+  if (wrapped && startsWithProse(wrapped[1])) return false;
   const call = CALL_BRANCH.exec(after);
   // An excerpt can end inside an argument or property before either
   // branch is visible, e.g. "price({tax: taxable ? tax".
