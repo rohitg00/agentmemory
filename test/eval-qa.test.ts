@@ -664,6 +664,13 @@ describe("dataset pinning", () => {
     file: "d.json", sha256, bytes: content.length, defaultPath: path });
   const digest = createHash("sha256").update(content).digest("hex");
 
+  function interruptedResponse(error: Error): Response {
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(Buffer.from("partial data")); },
+      pull(controller) { setImmediate(() => controller.error(error)); },
+    }));
+  }
+
   it("downloads, verifies and records the dataset", async () => {
     const path = join(temporary(), "nested", "d.json");
     const fetchImpl = vi.fn().mockResolvedValue(new Response(content));
@@ -682,6 +689,61 @@ describe("dataset pinning", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(unavailable.bodyUsed).toBe(true);
     expect(readFileSync(path, "utf8")).toBe(content);
+  });
+
+  it("retries a Node fetch failure caused by EPIPE", async () => {
+    const path = join(temporary(), "d.json");
+    const cause = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+    const fetchImpl = vi.fn().mockRejectedValueOnce(new TypeError("fetch failed", { cause }))
+      .mockResolvedValueOnce(new Response(content));
+    const wait = vi.fn(async () => {});
+    await expect(ensureDataset(spec(digest, path), path, { download: true, allowUnpinned: false, fetchImpl, wait }))
+      .resolves.toMatchObject({ pinned: true, downloaded: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(wait.mock.calls).toEqual([[1000]]);
+  });
+
+  it("restarts a truncated response without retaining bytes from the failed attempt", async () => {
+    const dir = temporary();
+    const path = join(dir, "d.json");
+    const cause = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+    const fetchImpl = vi.fn().mockResolvedValueOnce(interruptedResponse(new TypeError("terminated", { cause })))
+      .mockResolvedValueOnce(new Response(content));
+    const options = { download: true, allowUnpinned: false, fetchImpl, wait: async () => {} };
+    await expect(ensureDataset(spec(digest, path), path, options))
+      .resolves.toMatchObject({ sha256: digest, bytes: content.length, pinned: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(readFileSync(path, "utf8")).toBe(content);
+    expect(readdirSync(dir)).toEqual(["d.json"]);
+  });
+
+  it("shares three attempts across transport and HTTP failures and removes the last partial file", async () => {
+    const dir = temporary();
+    const path = join(dir, "d.json");
+    const reset = Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+    const fetchImpl = vi.fn().mockRejectedValueOnce(Object.assign(new Error("connect ETIMEDOUT"), { code: "ETIMEDOUT" }))
+      .mockResolvedValueOnce(new Response("unavailable", { status: 503, headers: { "Retry-After": "0" } }))
+      .mockResolvedValueOnce(interruptedResponse(reset));
+    const wait = vi.fn(async () => {});
+    await expect(ensureDataset(spec(digest, path), path, { download: true, allowUnpinned: false, fetchImpl, wait }))
+      .rejects.toMatchObject({ message: expect.stringMatching(/fixture.*d\.json.*ECONNRESET/), cause: reset });
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(wait.mock.calls).toEqual([[1000], [0]]);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("surfaces a permanent fetch error without retrying", async () => {
+    const dir = temporary();
+    const path = join(dir, "d.json");
+    const cause = Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" });
+    const error = new TypeError("fetch failed", { cause });
+    const fetchImpl = vi.fn().mockRejectedValue(error);
+    const wait = vi.fn(async () => {});
+    await expect(ensureDataset(spec(digest, path), path, { download: true, allowUnpinned: false, fetchImpl, wait }))
+      .rejects.toBe(error);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(wait).not.toHaveBeenCalled();
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it.each([[404, 1], [429, 3], [503, 3]])("bounds HTTP %i failures and leaves no partial file", async (status, calls) => {
