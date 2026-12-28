@@ -326,7 +326,10 @@ describe("Cascade Update Function", () => {
   it("replays named progress even when the lookup for unnamed progress fails", async () => {
     await kv.set(KV.memories, "superseded", memoryWithSources(["source"]));
     await kv.set(KV.graphNodes, "backed", graphNode("backed"));
-    await kv.set(KV.graphControl, "cascade:named", { schema: 1, generation: null, sourceFingerprint: "x", offset: 0, reason: "deferred", updatedAt: "now", supersededMemoryId: "superseded" });
+    const { createHash } = await import("node:crypto");
+    const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+    await kv.set(KV.graphControl, "cascade:" + hash("superseded"), { schema: 1, generation: null,
+      sourceFingerprint: hash(JSON.stringify(["source"])), offset: 0, reason: "deferred", updatedAt: "now", supersededMemoryId: "superseded" });
     await kv.set(KV.graphControl, "cascade:unnamed", { schema: 1, generation: null, sourceFingerprint: "x", offset: 0, reason: "deferred", updatedAt: "now" });
     fixture.intercept(async (id, payload) => { if (id === "state::list_keys" && payload.scope === KV.memories) throw new Error("listing failed"); });
     await expect(replayDeferredCascades(sdk as never, kv)).rejects.toThrow("listing failed");
