@@ -150,8 +150,11 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
     // The separate process measures peak RSS for QA preparation independently of the other suites.
     const prompts = values.full ? prepareCompactReport(() => {
       const dir = join(output, "compact");
+      // Reserve most of the 40-minute job for independent checks even if preparation hangs.
       execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
-        "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", long.path, "--out", dir], { stdio: "inherit" });
+        "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", long.path, "--out", dir], {
+        stdio: "inherit", timeout: 10 * 60_000, killSignal: "SIGKILL",
+      });
       return readFileSync(join(dir, "summary.json"), "utf8");
     }) : undefined;
     const promptFailure = prompts?.error ? "## " + prompts.error.message + "\n\nSee the worker error in the job log.\n" : "";
