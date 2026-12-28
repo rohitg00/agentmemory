@@ -216,14 +216,17 @@ function codexHost(host) {
 		"phase"
 	].some((key) => key in host);
 }
-function hookSessionId(host, codexTurns) {
+function originalHookSessionId(host, codexTurns) {
 	const ids = [
 		host.session_id,
 		host.sessionId,
 		host.conversation_id
 	];
 	if (codexTurns) ids.push(host.thread_id, host.threadId);
-	const id = ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+	return ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+}
+function hookSessionId(host, codexTurns) {
+	const id = originalHookSessionId(host, codexTurns);
 	return codexTurns ? safeSessionId(id.trim()) : id;
 }
 function legacyTurnPromptId(project, sessionId, turnId) {

@@ -5,17 +5,65 @@ import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
 import { getEnvVar } from "../config.js";
-import { sessionOwnerConflict } from "../functions/session-owner.js";
+import { withKeyedLocks } from "../state/keyed-mutex.js";
+import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
 import { captureKey, codexEvent, isValidEventId } from "./event-id.js";
-import { captureEventScope, guardedRecovery, type CompletedEvent } from "./event-record.js";
+import { captureEventScope, guardedRecovery, matchesCapture, originDeleted, turnSlotDeleted, wasForgotten, type CompletedEvent } from "./event-record.js";
 
-// V1 local drains addressed prompts by the original folder and session,
+// V1 local drains addressed turns by the original folder and session,
 // even when the HTTP receiver stripped their surrounding whitespace.
-export function legacyPromptAddress({ project, sessionId, hookType, data }: HookPayload) {
+export function legacyTurnAddress({ project, sessionId, hookType, data }: HookPayload) {
   const binding = codexEvent(project, sessionId, hookType, data as Record<string, unknown>);
-  if (!binding?.legacyEventId) return;
-  return { project, sessionId, prior: captureKey(project, sessionId, binding.legacyEventId),
-    key: captureKey(project, sessionId, binding.eventId) };
+  if (!binding) return;
+  const key = captureKey(project, sessionId, binding.eventId);
+  return { project, sessionId, prior: binding.legacyEventId ? captureKey(project, sessionId, binding.legacyEventId) : key, key, eventId: binding.eventId };
+}
+
+// After a lost ACK a hook can replay just the trimmed address. Keep a
+// routing hint in the existing, expiring receipt ledger. A hint cannot
+// acknowledge an event: the caller still checks the owner, fences and
+// actual observation under both session locks.
+// When a session contains invalid UTF-16, the stored session IDs are
+// separate hashes. Trimming one of those hashes cannot recover the other.
+type AddressHint = CompletedEvent & { canonicalSession: string };
+
+function addressHint(key: string) {
+  return key + ":v1-address";
+}
+
+export async function rememberTurnAddress(
+  kv: StateKV, key: string, eventId: string, canonicalSession: string,
+  original: Pick<HookPayload, "sessionId" | "project">, observationId: string,
+) {
+  const now = new Date().toISOString();
+  const hint: AddressHint = {
+    key: addressHint(key), eventId, canonicalSession, observationId, project: original.project, sessionId: original.sessionId,
+    acceptedAt: now, completedAt: now, attempts: 0,
+  };
+  await kv.set(captureEventScope(key), hint.key, hint);
+}
+
+export async function originalTurnAddress(kv: StateKV, payload: HookPayload, key: string, eventId: string) {
+  const hint = await kv.get<AddressHint>(captureEventScope(key), addressHint(key));
+  if (!hint || hint.key !== addressHint(key) || hint.eventId !== eventId ||
+      typeof hint.project !== "string" || typeof hint.sessionId !== "string" ||
+      hint.project.trim() !== payload.project || hint.canonicalSession !== payload.sessionId ||
+      (hint.project === payload.project && hint.sessionId === payload.sessionId)) return;
+  const old = legacyTurnAddress({ ...payload, project: hint.project, sessionId: hint.sessionId });
+  if (old && hint.observationId === "obs_turn_" + old.prior.slice(4)) return old;
+}
+
+// A stop has no content aliases. The exact old address is sufficient even
+// if the original hook clipped its reply or its receipt has since expired.
+export async function priorFinalAnswer(kv: StateKV, sessionId: string, key: string) {
+  const id = "obs_turn_" + key.slice(4);
+  const row = await kv.get<CompressedObservation>(KV.observations(sessionId), id);
+  if (!row) return;
+  if (!matchesCapture(row, sessionId, id, key) || row.codexTurn?.role !== "assistant" || row.codexTurn.event !== "stop") {
+    throw new Error("Cannot verify previous Codex final answer");
+  }
+  if (row.turnText) await readTurnText(kv, row);
+  return row;
 }
 
 // Check both addresses under their observation locks. A matching agent
@@ -35,6 +83,51 @@ export async function legacyOwnerIssue(
       sessionOwnerConflict(await kv.get<Session>(KV.sessions, origin.sessionId), origin.project, payload.agentId)) {
     return "session_conflict";
   }
+}
+
+// Check both spellings before the capacity fast path. Hold the same
+// locks as Forget and admission until the observation has been written.
+export function withTurnWriteLock<T>(
+  kv: StateKV, payload: HookPayload, prior: string | undefined, key: string, run: () => Promise<T>,
+  restoreIndex: (row: CompressedObservation, kv: StateKV) => Promise<void>,
+) {
+  const origin = payload.captureOrigin;
+  return withKeyedLocks(origin ? [key, `obs:${origin.sessionId}`] : [key], async () => {
+    const deleted = prior && prior !== payload.captureKey &&
+      turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(prior), prior));
+    if (origin || deleted) {
+      const code = await legacyOwnerIssue(kv, payload, origin ?? payload);
+      if (code) return { success: false, code, error: SESSION_OWNER_ERROR };
+    }
+    if (origin && payload.captureKey && await originDeleted(kv, origin, payload.captureKey)) {
+      return { success: false, code: "session_forgotten" };
+    }
+    if (deleted) return { deduplicated: true, sessionId: payload.sessionId };
+    // Confirmation can land after capture admission. Recheck the complete
+    // inbox text here, before observe clips it or makes any capacity changes.
+    const content = payload.captureKey;
+    if (prior && content && prior !== content && payload.observationId) {
+      const data = payload.data as Record<string, unknown>;
+      const prompt = data.prompt ?? data.userPrompt;
+      const old = origin && legacyTurnAddress({ ...payload, project: origin.project, sessionId: origin.sessionId });
+      const match = (old && await priorTurnPrompt(kv, old.project, old.sessionId, old.prior, old.key, prompt, { recheck: true }))
+        || await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, content, prompt, { recheck: true });
+      if (match && !await kv.get(KV.observations(payload.sessionId), payload.observationId)) {
+        if (!origin && await legacyOwnerIssue(kv, payload, payload)) {
+          return { success: false, code: "session_conflict", error: SESSION_OWNER_ERROR };
+        }
+        if (payload.captureAcceptedAt && await wasForgotten(kv, payload.sessionId, payload.captureAcceptedAt)) {
+          return { success: false, code: "session_forgotten" };
+        }
+        if ((await kv.get<CompletedEvent>(captureEventScope(content), content))?.state === "deleted") {
+          return { deduplicated: true, sessionId: payload.sessionId };
+        }
+        await restoreIndex(match, kv);
+        return { observationId: match.id, deduplicated: true, priorPrompt: true };
+      }
+    }
+    return run();
+  });
 }
 
 // The old hook could leave a qualifier before a mask or the tail of a
@@ -92,15 +185,16 @@ export async function resolveMaskReceipt(
 
 // Accept a new recovery guard for an old inbox key only when the stored
 // payload independently yields both addresses.
-export function queuedPriorPrompt(rec: InboxRecord, key: string | undefined) {
+export function queuedPriorTurn(rec: InboxRecord, key: string | undefined) {
   const { payload, sessionId, project } = rec;
-  if (!key || !payload?.codexTurn || payload.hookType !== "prompt_submit" ||
+  if (!key || !payload?.codexTurn ||
       payload.sessionId !== sessionId || payload.project !== project || !payload.data ||
       typeof payload.data !== "object") return false;
   const binding = codexEvent(project, sessionId, payload.hookType, payload.data as Record<string, unknown>);
-  if (!binding?.legacyEventId || binding.legacyEventId !== rec.eventId ||
-      binding.turn.turnId !== payload.codexTurn.turnId || captureKey(project, sessionId, rec.eventId) !== rec.key ||
+  if (!binding || binding.turn.turnId !== payload.codexTurn.turnId || captureKey(project, sessionId, rec.eventId) !== rec.key ||
       rec.observationId !== "obs_turn_" + rec.key.slice(4)) return false;
+  if (payload.hookType === "stop") return payload.codexTurn.role === "assistant" && rec.key === key && rec.eventId === binding.eventId;
+  if (!binding.legacyEventId || binding.legacyEventId !== rec.eventId) return false;
   return captureKey(project, sessionId, binding.eventId) === key || guardedRecovery.legacyId(key) === binding.eventId;
 }
 
@@ -214,7 +308,7 @@ function matchesPreview(input: string, preview: string, maskKinds: unknown) {
 // An expired receipt must not cause a second observation on replay.
 export async function priorTurnPrompt(
   kv: StateKV, project: string, sessionId: string, prior: string, key: string, input: unknown,
-  options: { maskKinds?: unknown; pending?: InboxRecord | null; legacyDelivery?: boolean; confirm?: boolean } = {},
+  options: { maskKinds?: unknown; pending?: InboxRecord | null; legacyDelivery?: boolean; confirm?: boolean; recheck?: boolean } = {},
 ) {
   if (typeof input !== "string") return;
   const { maskKinds, pending, legacyDelivery, confirm } = options;
@@ -227,6 +321,9 @@ export async function priorTurnPrompt(
   const row = await kv.get<CompressedObservation>(KV.observations(sessionId), id);
   if (!row?.codexTurn || row.id !== id || row.sessionId !== sessionId ||
       row.captureKey !== prior || row.codexTurn.role !== "user") return;
+  // The capture locks serialize legacy queue deliveries, but not a
+  // transcript confirming the old spelling under just the session lock.
+  if (options.recheck && !row.codexTurn.verifiedPromptEventId) return;
   const turn_id = row.codexTurn.turnId;
   const bind = (prompt: string) => codexEvent(project, sessionId, "prompt_submit", { turn_id, prompt });
   const binding = bind(input);

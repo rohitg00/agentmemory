@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
+import { codexEvent } from "../src/capture/event-id.js";
 import { safeSessionId } from "../src/utils/utf16.js";
 
 vi.mock("../src/logger.js", () => ({
@@ -62,7 +63,11 @@ describe("hook event ids for distinct events under one prompt", () => {
           received.push(JSON.parse(raw));
         } catch {}
         res.writeHead(201, { "content-type": "application/json" });
-        res.end(JSON.stringify({ status: "accepted", eventId: received.at(-1)?.eventId }));
+        const event = received.at(-1);
+        const eventId = event?.hookType === "stop"
+          ? codexEvent(String(event.project).trim(), String(event.sessionId).trim(), "stop", event.data as Record<string, unknown>)?.eventId
+          : event?.eventId;
+        res.end(JSON.stringify({ status: "accepted", eventId }));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -90,8 +95,8 @@ describe("hook event ids for distinct events under one prompt", () => {
       child.on("close", () => resolve());
       child.stdin.end(JSON.stringify(payload));
     });
-    expect(received).toHaveLength(before + 1);
-    return received[received.length - 1]!;
+    expect(received).toHaveLength(before + (script === "stop.mjs" ? 2 : 1));
+    return received[before]!;
   }
 
   it("gives two subagents that stop in the same prompt different ids", async () => {
@@ -182,6 +187,22 @@ describe("hook event ids for distinct events under one prompt", () => {
       const padded = await send("prompt-submit.mjs", { ...prompt, session_id: " " + SESSION + " " });
       expect(padded.sessionId).toBe(SESSION);
       expect(padded.eventId).toBe(original.eventId);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("keeps the old address for a padded final but ends the canonical Codex session", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const stop = { ...turn, hook_event_name: "Stop", turn_id: "padded", last_assistant_message: "done" };
+      const original = await send("stop.mjs", stop);
+      const padded = await send("stop.mjs", { ...stop, session_id: " " + SESSION + " ", cwd: "/work/ hook-ids " });
+      expect(original.eventId).toBe(codexEvent("hook-ids", SESSION, "stop", stop)?.eventId);
+      const sessionId = " " + SESSION + " ";
+      const project = " hook-ids ";
+      expect(padded).toMatchObject({ sessionId, project, eventId: codexEvent(project, sessionId, "stop", stop)?.eventId });
+      expect(received.at(-1)).toMatchObject({ sessionId: SESSION, project: "hook-ids" });
     } finally {
       delete env.AGENTMEMORY_CODEX_TURNS;
     }

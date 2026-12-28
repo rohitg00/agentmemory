@@ -1721,8 +1721,8 @@
     "/agentmemory/codex/observe": {
       "post": {
         "operationId": "postCodexObserve",
-        "summary": "Capture a content-addressed Codex user prompt with the same authentication as /agentmemory/observe",
-        "description": "Capture a content-addressed Codex user prompt with the same authentication as /agentmemory/observe. Handled by the iii function `api::observe`, which calls `mem::capture`. Requires the bearer secret.",
+        "summary": "Capture Codex user prompts, plus final answers when the project name or session ID has surrounding whitespace. Same authentication as /agentmemory/observe",
+        "description": "Capture Codex user prompts, plus final answers when the project name or session ID has surrounding whitespace. Same authentication as /agentmemory/observe. Handled by the iii function `api::observe`, which calls `mem::capture`. Requires the bearer secret.",
         "tags": [
           "codex"
         ],

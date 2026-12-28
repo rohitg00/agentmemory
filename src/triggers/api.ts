@@ -75,7 +75,7 @@ import { normalizeRememberFields, rememberFieldsError } from "../mcp/remember-ar
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
-import { isValidEventId, promptSlot } from "../capture/event-id.js";
+import { isValidEventId, legacyTurnSlot } from "../capture/event-id.js";
 import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
@@ -894,7 +894,7 @@ export function registerApiTriggers(
       }
       // Verify a v1 hook against the original spelling before RPC repairs
       // strings. The old local drainer used the untrimmed session.
-      const legacy = eventId && eventId === promptSlot(eventId, body);
+      const legacy = eventId && eventId === legacyTurnSlot(eventId, body);
       const original = legacy ? body.sessionId! : rawSessionId;
       if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
         return {
@@ -915,7 +915,7 @@ export function registerApiTriggers(
         function_id: "mem::capture",
         payload: {
           payload,
-          eventId: legacy ? promptSlot(eventId, payload) ?? eventId : eventId,
+          eventId: legacy ? legacyTurnSlot(eventId, payload, true) ?? eventId : eventId,
           // Hashing an ill-formed ID hides any surrounding whitespace.
           // Preserve the spelling across RPC only when both forms differ.
           ...(original !== rawSessionId && rawSessionId !== sessionId ? { legacySessionJson: JSON.stringify(original) } : {}),

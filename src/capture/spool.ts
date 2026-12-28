@@ -20,7 +20,7 @@ import { basename, join, resolve } from "node:path";
 import { readEnvFileValue } from "../secret-store.js";
 import { resolveDataDir } from "../cli-data-dir.js";
 import { scrubRecord } from "../functions/privacy.js";
-import { codexEvent, promptSlot, spoolDeliveryKey, versionedPrompt } from "./event-id.js";
+import { codexEvent, legacyTurnSlot, spoolDeliveryKey, versionedTurn } from "./event-id.js";
 
 export interface SpoolRecord {
   v: 1;
@@ -119,13 +119,13 @@ function rejectionBody(body: unknown) {
 }
 
 // A legacy daemon must reject the request before it can store a different
-// observation. Never fall back to the unversioned route for these prompts.
+// observation. Never fall back to the unversioned route for these turns.
 export function observePath(body: Record<string, unknown>) {
-  return versionedPrompt(body.eventId, body) ? "/codex/observe" : "/observe";
+  return versionedTurn(body.eventId, body) ? "/codex/observe" : "/observe";
 }
 
 export function sendOutcome(status: number, body: unknown, request?: Record<string, unknown>): SendOutcome {
-  const prompt = request && versionedPrompt(request.eventId, request);
+  const prompt = request && versionedTurn(request.eventId, request);
   if (prompt && (status === 404 || status === 405)) return "retry-record";
   if (status >= 200 && status < 300) {
     if (prompt) {
@@ -135,7 +135,7 @@ export function sendOutcome(status: number, body: unknown, request?: Record<stri
         // Padded v1 requests retain their raw key on the wire, but the
         // upgraded daemon acknowledges the canonical content address.
         const expected = prompt === "padded"
-          ? codexEvent(String(request.project).trim(), String(request.sessionId).trim(), "prompt_submit",
+          ? codexEvent(String(request.project).trim(), String(request.sessionId).trim(), String(request.hookType),
               request.data as Record<string, unknown>)?.eventId
           : request.eventId;
         if (!expected || (reply as { eventId?: unknown } | null)?.eventId !== expected) return "retry-record";
@@ -275,7 +275,7 @@ function queues(paths: SpoolPaths) {
 }
 
 function queueFor(paths: SpoolPaths, rec: Pick<SpoolRecord, "eventId" | "body">) {
-  return versionedPrompt(rec.eventId, rec.body) ? promptPaths(paths) : paths;
+  return versionedTurn(rec.eventId, rec.body) ? promptPaths(paths) : paths;
 }
 
 function ensureDir(dir: string): void {
@@ -1015,7 +1015,7 @@ export async function drainSpool(
       // Keep retrying turn-wide prompts behind other work, even when
       // a one-record drain moves between the two queue files.
       for (const rec of leftover) {
-        const prompt = promptSlot(rec.eventId, rec.body);
+        const prompt = legacyTurnSlot(rec.eventId, rec.body);
         (prompt ? prompts : ordinary).push(rec);
       }
       requeue(paths, ordinary);

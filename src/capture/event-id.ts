@@ -105,10 +105,14 @@ export function codexHost(host: Record<string, unknown>) {
     ["turn_id", "turnId", "thread_id", "threadId", "phase"].some(key => key in host);
 }
 
-export function hookSessionId(host: Record<string, unknown>, codexTurns: boolean): string {
+export function originalHookSessionId(host: Record<string, unknown>, codexTurns: boolean): string {
   const ids = [host.session_id, host.sessionId, host.conversation_id];
   if (codexTurns) ids.push(host.thread_id, host.threadId);
-  const id = ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+  return ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+}
+
+export function hookSessionId(host: Record<string, unknown>, codexTurns: boolean): string {
+  const id = originalHookSessionId(host, codexTurns);
   return codexTurns ? safeSessionId(id.trim()) : id;
 }
 
@@ -116,20 +120,24 @@ export function legacyTurnPromptId(project: string, sessionId: string, turnId: s
   return "evc_" + digest([JSON.stringify([project, sessionId, turnId, "user", "prompt_submit"])]);
 }
 
-// An ordinary content hash also starts with evc_. Only a Codex turn
-// has a second, turn-wide prompt address.
-export function promptSlot(eventId: unknown, body: Record<string, unknown>) {
+// An ordinary content hash also starts with evc_. Only Codex prompts and
+// padded final answers need an alternate address. UTF-16 repair can hide
+// padding when it replaces the session ID with a stable hash.
+export function legacyTurnSlot(eventId: unknown, body: Record<string, unknown>, repaired = false) {
   const { hookType, project, sessionId, data } = body;
-  if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) || hookType !== "prompt_submit" ||
+  if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) ||
       typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object") return;
   const turn = hostScalar(data as Record<string, unknown>, ["turn_id", "turnId"]);
-  return turn ? legacyTurnPromptId(project, sessionId, turn) : undefined;
+  if (!turn) return;
+  if (hookType === "prompt_submit") return legacyTurnPromptId(project, sessionId, turn);
+  if (hookType !== "stop" || (!repaired && project === project.trim() && sessionId === sessionId.trim())) return;
+  return "evc_" + digest([JSON.stringify([project, sessionId, turn, "assistant", "stop"])]);
 }
 
 // A v1 HTTP receiver trims a padded address before looking for deletion
-// markers. Keep both kinds of prompt away from v1 transports and drainers.
-export function versionedPrompt(eventId: unknown, body: Record<string, unknown>) {
-  const prior = promptSlot(eventId, body);
+// markers. Keep these deliveries away from v1 transports and drainers.
+export function versionedTurn(eventId: unknown, body: Record<string, unknown>) {
+  const prior = legacyTurnSlot(eventId, body);
   if (!prior) return;
   if (eventId !== prior) return "content";
   const { project, sessionId } = body;
@@ -141,7 +149,7 @@ export function versionedPrompt(eventId: unknown, body: Record<string, unknown>)
 // Only collapse exact resends of old, turn-wide spool records. The daemon
 // handles semantic equivalence and applies the forget fence at delivery.
 export function spoolDeliveryKey(eventId: string, body: Record<string, unknown>): string {
-  if (eventId !== promptSlot(eventId, body)) return eventId;
+  if (body.hookType !== "prompt_submit" || eventId !== legacyTurnSlot(eventId, body)) return eventId;
   const data = body.data as Record<string, unknown>;
   const prompt = data.prompt ?? data.userPrompt;
   return typeof prompt === "string" ? eventId + "\0" + digest([prompt]) : eventId;

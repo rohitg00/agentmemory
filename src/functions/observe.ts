@@ -10,11 +10,11 @@ import { addSessionToProjectIndex } from "../state/session-index.js";
 import { indexObservationSession } from "../state/obs-index.js";
 import { scrubRecord } from "./privacy.js";
 import { DedupMap, recordDedupSkip } from "./dedup.js";
-import { afterKeyedLock, withKeyedLock as lockOne, withKeyedLocks } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { turnSlotDeleted, legacyPromptKey, originDeleted, captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
-import { legacyOwnerIssue } from "../capture/legacy-turn.js";
+import { guardedRecovery, legacyPromptKey, captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
+import { withTurnWriteLock } from "../capture/legacy-turn.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -180,7 +180,8 @@ export function registerObserveFunction(
   dedupMap?: DedupMap,
   maxObservationsPerSession?: number,
 ): void {
-  sdk.registerFunction("mem::observe", 
+  const lockOne = withKeyedLock;
+  sdk.registerFunction("mem::observe",
     async (payload: HookPayload) => {
 
       if (
@@ -329,25 +330,10 @@ export function registerObserveFunction(
         }
       }
 
-      // Forget and replay must agree on the handoff point. Keep both session
-      // locks through the write, in the same order as admission and snapshots.
       const prior = durable && raw.captureKey ? legacyPromptKey(payload) : undefined;
-      const origin = prior ? payload.captureOrigin : undefined;
-      const withKeyedLock = prior
-        ? <T>(key: string, run: () => Promise<T>) => withKeyedLocks(origin ? [key, `obs:${origin.sessionId}`] : [key], async () => {
-          // Check the turn-wide deletion before the capacity fast path.
-          const deleted = prior !== raw.captureKey &&
-            turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(prior), prior));
-          if (origin || deleted) {
-            const code = await legacyOwnerIssue(kv, payload, origin ?? payload);
-            if (code) return { success: false, code, error: SESSION_OWNER_ERROR };
-          }
-          if (origin && raw.captureKey && await originDeleted(kv, origin, raw.captureKey)) {
-            return { success: false, code: "session_forgotten" };
-          }
-          if (deleted) return { deduplicated: true, sessionId: payload.sessionId };
-          return run();
-        })
+      const origin = durable && raw.captureKey && payload.codexTurn ? payload.captureOrigin : undefined;
+      const withKeyedLock = prior || origin
+        ? <T>(key: string, run: () => Promise<T>) => withTurnWriteLock(kv, payload, prior, key, run, restoreIndexEntries)
         : lockOne;
 
       const pendingImageData = extractedImage;
@@ -460,7 +446,11 @@ export function registerObserveFunction(
               payload.eventId === legacyTurnPromptId(payload.project, payload.sessionId, turn.turnId)) {
             const binding = codexEvent(payload.project, payload.sessionId, payload.hookType,
               { turn_id: turn.turnId, prompt: retained ?? submittedPrompt });
-            if (binding) synthetic.codexTurn = { ...turn, promptEventId: binding.eventId };
+            if (binding) {
+              const verifiedPromptEventId = raw.captureKey && guardedRecovery.verifiedPrompt(raw.captureKey, binding.eventId);
+              synthetic.codexTurn = { ...turn, promptEventId: binding.eventId,
+                ...(verifiedPromptEventId ? { verifiedPromptEventId } : {}) };
+            }
           }
         }
         if (retained) retained = await writeTurnText(kv, synthetic, retained);

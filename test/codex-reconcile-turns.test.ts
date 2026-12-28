@@ -125,6 +125,68 @@ it.each(["deleted", "forgotten", "existing", "cursor"] as const)(
   },
 );
 
+it.each(["live", "recover", "legacy", "pending", "deleted", "forget before write", "forget before confirmation"])(
+  "keeps one final answer across padded session addresses (%s)", async state => {
+    const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+    writeFileSync(o.path, line("session_meta", { id: o.session }) +
+      line("event_msg", { type: "task_complete", turn_id: "a", last_agent_message: "done" }));
+    const { sdk, kv, rec } = legacyPrompt("unused");
+    const data = { turn_id: "a", last_assistant_message: "done" };
+    const final = (project: string, sessionId: string) => {
+      const { turn, eventId } = codexEvent(project, sessionId, "stop", data)!;
+      const key = captureKey(project, sessionId, eventId);
+      const payload = { ...rec.payload, hookType: "stop" as const, data, project, sessionId, codexTurn: turn };
+      return { ...rec, hookType: payload.hookType, project, sessionId, payload, key, eventId, observationId: "obs_turn_" + key.slice(4) };
+    };
+    const old = final(o.project, o.session);
+    const current = final("p", "s");
+    const live = () => sdk.trigger("mem::capture", { payload: current.payload, eventId: current.eventId });
+    const save = vi.fn(async (_cursor: TurnCheckpoint) => {});
+    const service = {
+      withExclusionGuard: async (_address: unknown, run: () => Promise<void>) => run(),
+      invoke: async (fn: string, input: unknown) => {
+        if (state === "forget before confirmation" && fn === "mem::capture-drain") {
+          await kv.set(KV.captureSessionForgotten, "s", { forgottenAtMs: Date.now() });
+        }
+        return sdk.trigger(fn, input);
+      },
+      save,
+    };
+    if (state === "live") await live();
+    if (state === "legacy" || state === "forget before confirmation") {
+      await sdk.trigger("mem::observe", { ...old.payload, captureKey: old.key, eventId: old.eventId, observationId: old.observationId });
+    }
+    if (state === "pending") await kv.set(KV.captureRecoveryInbox, old.key, { ...old, recovery: true });
+    if (state === "deleted") await kv.set(captureEventScope(old.key), old.key, { state: "deleted" });
+    if (state === "forget before write") {
+      const observe = sdk.fns.get("mem::observe")!;
+      sdk.fns.set("mem::observe", async (payload: unknown) => {
+        await kv.set(KV.captureSessionForgotten, o.session, { forgottenAtMs: Date.now() });
+        return observe(payload);
+      });
+    }
+    if (state.startsWith("forget") || state === "deleted") {
+      await expect(reconcileTurns(o, service)).rejects.toThrow(/pending|refused/);
+      expect(save).not.toHaveBeenCalled();
+      expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+      if (state !== "forget before confirmation") expect(await kv.listKeys(KV.observations(o.session))).toEqual([]);
+      return;
+    }
+    expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
+    const cursor = { ...save.mock.calls[0][0], eventId: old.eventId };
+    expect(await reconcileTurns({ ...o, cursor }, service)).toMatchObject({ confirmed: 0 });
+    if (state === "recover") expect(await live()).toMatchObject({ status: "duplicate" });
+    // The upgraded hook passes both original spellings through to the worker.
+    expect(await sdk.trigger("mem::capture", { payload: old.payload, eventId: old.eventId }))
+      .toMatchObject({ status: "duplicate", eventId: current.eventId });
+    expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
+    const legacy = state === "legacy" || state === "pending";
+    expect(await kv.listKeys(KV.observations("s"))).toEqual(legacy ? [] : [current.observationId]);
+    expect(await kv.listKeys(KV.observations(o.session))).toEqual(legacy ? [old.observationId] : []);
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+  },
+);
+
 it("does not sweep a padded transcript recovery outside its exclusion guard", async () => {
   const o = { ...options(), project: " p ", dryRun: false };
   writeFileSync(o.path, line("session_meta", { id: o.session }) + user("a"));
@@ -269,27 +331,47 @@ async function oldMaskedPrompt(input: string, path: string) {
   return { ...fixture, reconcile };
 }
 
-const ownerCases = ["existing", "retry", "exclude", "unrelated", "forget before retry", "forget before write", "forget before confirmation"];
-it.each(ownerCases.flatMap(state => [false, true].map(canonical => ({ state, canonical }))))(
-  "checks the padded v1 mask and queued recovery ($state, canonical=$canonical)", async ({ state, canonical }) => {
-    const o = { ...options(), project: " p ", session: " s ", dryRun: false };
+const ownerCases = ["existing", "retry", "existing with hook", "retry with hook", "exclude", "unrelated", "forget before retry", "forget before write", "forget before confirmation"];
+it.each(ownerCases.flatMap(state => [
+  { state, canonical: true, session: " s " },
+  { state, canonical: false, session: " s " },
+  ...(state.endsWith("with hook") ? [{ state, canonical: false, session: " s\ud800 " }] : []),
+]))(
+  "checks the padded v1 mask and queued recovery ($state, canonical=$canonical, $session)", async ({ state, canonical, session }) => {
+    const o = { ...options(), project: " p ", session, dryRun: false };
     const message = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
     writeFileSync(o.path, line("session_meta", { id: o.session }) +
       line("event_msg", { type: "user_message", turn_id: "a", message }));
     const { sdk, kv, rec } = legacyPrompt(stripPrivateData(message));
+    const trimmed = safeSessionId(session.trim());
+    const send = (prompt: string) => sdk.trigger("mem::capture", {
+      payload: { ...rec.payload, sessionId: trimmed, data: { turn_id: "a", prompt } },
+    });
     const project = canonical ? "p" : o.project;
-    const sessionId = canonical ? "s" : o.session;
-    const other = canonical ? o.session : "s";
+    const sessionId = canonical ? trimmed : safeSessionId(o.session);
+    const other = canonical ? safeSessionId(o.session) : trimmed;
     const eventId = legacyTurnPromptId(project, sessionId, "a");
     const key = captureKey(project, sessionId, eventId);
     const observationId = "obs_turn_" + key.slice(4);
     const payload = { ...rec.payload, project, sessionId };
-    if (state === "existing") {
+    if (state.startsWith("existing")) {
       await sdk.trigger("mem::observe", { ...payload, eventId, captureKey: key, observationId });
     } else {
       if (state === "unrelated") payload.data = { turn_id: "a", prompt: "another prompt" };
       await kv.set(KV.captureRecoveryInbox, key, { ...rec, payload, project, sessionId,
         recovery: true, key, eventId, observationId });
+    }
+    // A trimmed HTTP request can already be waiting when the transcript
+    // identifies the original session. Retry it before the final drain.
+    let contentKey: string | undefined;
+    if (state.endsWith("with hook")) {
+      const { prompt } = scrubHookPrompt(message);
+      const id = codexEvent("p", trimmed, "prompt_submit", { turn_id: "a", prompt })!.eventId;
+      contentKey = captureKey("p", trimmed, id);
+      const observe = sdk.fns.get("mem::observe")!;
+      sdk.fns.set("mem::observe", vi.fn().mockRejectedValueOnce(new Error("paused")));
+      expect(await send(prompt)).toMatchObject({ state: "retrying" });
+      sdk.fns.set("mem::observe", observe);
     }
     const excluded = state === "exclude" || state === "unrelated";
     const { registerRememberFunction } = await import("../src/functions/remember.js");
@@ -300,6 +382,10 @@ it.each(ownerCases.flatMap(state => [false, true].map(canonical => ({ state, can
         if ((state === "forget before retry" && fn === "mem::capture-retry") ||
             (state === "forget before confirmation" && fn === "mem::capture-drain")) {
           await sdk.trigger("mem::forget", { sessionId: other });
+        }
+        if (contentKey && fn === "mem::capture-drain") {
+          expect(await send(scrubHookPrompt(message).prompt)).toMatchObject({ status: "duplicate", observationId });
+          await sdk.trigger("mem::capture-retry", { key: contentKey });
         }
         return sdk.trigger(fn, input);
       },
@@ -319,12 +405,20 @@ it.each(ownerCases.flatMap(state => [false, true].map(canonical => ({ state, can
       return;
     }
     expect(await reconcileTurns(o, service)).toMatchObject(excluded ? { excluded: 1 } : { confirmed: 1 });
+    expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
     expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual(state === "unrelated" ? [key] : []);
     expect(await kv.listKeys(KV.observations(other))).toEqual([]);
     expect(await kv.listKeys(KV.observations(sessionId))).toEqual(excluded ? [] : [observationId]);
     if (!excluded) {
       expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 1 });
       expect(await kv.listKeys(KV.observations(other))).toEqual([]);
+      if (contentKey) {
+        const { prompt } = scrubHookPrompt(message);
+        expect(await send(prompt)).toMatchObject({ status: "duplicate", observationId });
+        expect(await send("different follow-up")).toMatchObject({ status: "accepted" });
+        await sdk.trigger("mem::forget", { observationIds: [observationId], sessionId });
+        expect(await send(prompt)).toMatchObject({ status: "duplicate", deleted: true });
+      }
     }
   },
 );
@@ -837,6 +931,76 @@ it.each([[false, false], [true, false], [false, true], [true, true]])(
     expect(fresh.status).toBe("accepted");
     expect(fresh.observationId).not.toBe(observationId);
     expect(await send(literal, "?")).toMatchObject({ status: "duplicate", observationId: fresh.observationId });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  },
+);
+
+it.each(["preview", "verified", "pending", "recovery"])("matches a queued prompt to the transcript before retry (%s)", async state => {
+  const input = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const { sdk, kv, rec, send, observationId, reconcile } = await oldMaskedPrompt(input, state);
+  const { prompt } = scrubHookPrompt(input);
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn().mockRejectedValueOnce(new Error("paused")));
+  expect(await send(prompt)).toMatchObject({ state: "retrying" });
+  sdk.fns.set("mem::observe", observe);
+  const id = (text: string) => codexEvent("p", "s", "prompt_submit", { turn_id: "a", prompt: text })!.eventId;
+  const key = captureKey("p", "s", id(prompt));
+  if (state === "verified") {
+    await guardedRecovery.run(key, () => sdk.trigger("mem::capture-drain", {
+      key, priorPrompt: { project: "p", sessionId: "s", key: rec.key, prompt },
+    }), undefined, undefined, () => id(stripPrivateData(input)));
+  }
+  // A second drainer can run after the v1 write, before final confirmation.
+  const drain = sdk.fns.get("mem::capture-drain")!;
+  sdk.fns.set("mem::capture-drain", async (data: unknown) => {
+    if (state === "pending" || state === "recovery") await sdk.trigger("mem::capture-retry", { key });
+    return drain(data);
+  });
+  expect(await reconcile(input)).toMatchObject({ confirmed: 1 });
+  await sdk.trigger("mem::capture-retry", { key: rec.key });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.get(captureEventScope(key), key)).toBeNull();
+  expect(await send(prompt)).toMatchObject({ status: "duplicate", observationId });
+});
+
+it.each([false, true].flatMap(retained => ["fresh", "retry", "deleted"].map(path => ({ retained, path }))))(
+  "sees a legacy confirmation between admission and observe ($path, retained=$retained)", async ({ retained, path }) => {
+    const input = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+    const literal = stripPrivateData(input);
+    const { sdk, kv, publish, rec, send, observationId } = legacyPrompt(literal, retained);
+    await publish();
+    const { prompt } = scrubHookPrompt(input);
+    const id = (text: string) => codexEvent("p", "s", "prompt_submit", { turn_id: "a", prompt: text })!.eventId;
+    const key = captureKey("p", "s", id(prompt));
+    const observe = sdk.fns.get("mem::observe")!;
+    if (path === "retry") {
+      sdk.fns.set("mem::observe", vi.fn().mockRejectedValueOnce(new Error("paused")));
+      expect(await send(prompt)).toMatchObject({ state: "retrying" });
+    }
+    let confirmed = false;
+    sdk.fns.set("mem::observe", async (payload: unknown) => {
+      const result = await guardedRecovery.run(key, () => sdk.trigger("mem::capture-drain", {
+        key, priorPrompt: { project: "p", sessionId: "s", key: rec.key, prompt },
+      }), undefined, undefined, () => id(literal));
+      confirmed = (result as { observationId?: string })?.observationId === observationId;
+      if (path === "deleted") {
+        await kv.set(captureEventScope(rec.key), rec.key, { state: "deleted", observationId });
+        await kv.delete(KV.observations("s"), observationId);
+      }
+      return observe(payload);
+    });
+    const result = path === "retry" ? await sdk.trigger("mem::capture-retry", { key }) : await send(prompt);
+    sdk.fns.set("mem::observe", observe);
+    expect(confirmed).toBe(true);
+    expect(await kv.listKeys(KV.observations("s"))).toEqual(path === "deleted" ? [] : [observationId]);
+    expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+    if (path === "deleted") return;
+    if (path === "fresh") expect(result).toMatchObject({ status: "duplicate", observationId });
+    expect(await kv.get(captureEventScope(key), key)).toBeNull();
+    expect(await send(prompt)).toMatchObject({ status: "duplicate", observationId });
+    expect(await send(literal, "?")).toMatchObject({ status: "accepted" });
     expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
   },
 );

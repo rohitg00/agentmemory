@@ -11,11 +11,15 @@ import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 type CheckPreview = (preview: string) => boolean;
 type MaskPositions = () => string | undefined;
 type LegacyId = (maskedOnly?: boolean, original?: boolean) => string | undefined;
+type ConfirmPrompt = (slot: string, actual: string) => string | undefined;
 type RecoveryOrigin = {
   project: string; sessionId: string; prior: string; key: string;
   target: NonNullable<HookPayload["captureOrigin"]>;
 };
-type RecoveryScope = { key?: string; check?: CheckPreview; positions?: MaskPositions; legacy?: LegacyId; origin?: RecoveryOrigin };
+type RecoveryScope = {
+  key?: string; check?: CheckPreview; positions?: MaskPositions;
+  legacy?: LegacyId; origin?: RecoveryOrigin; confirm?: ConfirmPrompt;
+};
 const recovery = new AsyncLocalStorage<RecoveryScope>();
 function proofFor(key: string) {
   const active = recovery.getStore();
@@ -50,13 +54,16 @@ export const guardedRecovery = {
     const active = proofFor(key);
     return active?.legacy?.(maskedOnly, active.key !== key);
   },
+  verifiedPrompt(slot: string, actual: string) {
+    return recovery.getStore()?.confirm?.(slot, actual);
+  },
   async run<T>(key: string, work: () => Promise<T>, check?: CheckPreview, positions?: MaskPositions,
-    legacy?: LegacyId, origin?: RecoveryOrigin) {
-    const scope: RecoveryScope = { key, check, positions, legacy, origin };
+    legacy?: LegacyId, origin?: RecoveryOrigin, confirm?: ConfirmPrompt) {
+    const scope: RecoveryScope = { key, check, positions, legacy, origin, confirm };
     try { return await recovery.run(scope, work); }
     finally {
       // Detached work must not retain the import or its authorization.
-      scope.key = scope.check = scope.positions = scope.legacy = scope.origin = undefined;
+      scope.key = scope.check = scope.positions = scope.legacy = scope.origin = scope.confirm = undefined;
     }
   },
 };

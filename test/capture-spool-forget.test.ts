@@ -154,6 +154,41 @@ it("keeps padded legacy prompt masks guarded and rejects unrelated turn and cont
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
 });
 
+it.each(["local", "http", "deleted", "disabled"])("guards a padded final on a v1 spool retry (%s)", async path => {
+  const dir = mkdtempSync(join(tmpdir(), "padded-stop-"));
+  try {
+    const { controller, kv, post } = setup(dir);
+    const data = { turn_id: "t", last_assistant_message: "original final" };
+    const body = { sessionId: " s ", project: " p ", cwd: "/p", timestamp: new Date().toISOString(), hookType: "stop", data };
+    const eventId = codexEvent(body.project, body.sessionId, "stop", data)!.eventId;
+    const current = codexEvent("p", "s", "stop", data)!.eventId;
+    const request = { ...body, eventId, spooledAt: body.timestamp };
+    const key = captureKey(body.project, body.sessionId, eventId);
+    if (path === "deleted") {
+      await kv.set(captureEventScope(key), key, { state: "deleted" });
+      expect(await post(request)).toMatchObject({ status_code: 422 });
+    } else if (path === "disabled") {
+      vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "false");
+      expect(await post(request)).toMatchObject({ status_code: 503, body: { retryable: true } });
+    } else {
+      const canonical = { ...body, project: "p", sessionId: "s", eventId: current };
+      expect(await post(canonical)).toMatchObject({ status_code: 201 });
+      if (path === "local") {
+        expect(appendSpool(url, eventId, body, "offline", { dir }).spooled).toBe(true);
+        expect((await controller.drainLocalSpool())[0]).toMatchObject({ duplicates: 1, remaining: 0 });
+      } else {
+        expect(await post(request)).toMatchObject({ status_code: 200, body: { eventId: current } });
+        expect(sendOutcome(200, { eventId }, request)).toBe("retry-record");
+        expect(sendOutcome(200, { eventId: current }, request)).toBe("duplicate");
+      }
+    }
+    expect(await kv.listKeys(KV.observations(body.sessionId))).toEqual([]);
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(path === "http" || path === "local" ? 1 : 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("uses one identity for a padded legacy prompt across the local spool, HTTP and Forget", async () => {
   const dir = mkdtempSync(join(tmpdir(), "padded-prompt-"));
   try {

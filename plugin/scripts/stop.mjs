@@ -172,14 +172,17 @@ function codexHost(host) {
 		"phase"
 	].some((key) => key in host);
 }
-function hookSessionId(host, codexTurns) {
+function originalHookSessionId(host, codexTurns) {
 	const ids = [
 		host.session_id,
 		host.sessionId,
 		host.conversation_id
 	];
 	if (codexTurns) ids.push(host.thread_id, host.threadId);
-	const id = ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+	return ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
+}
+function hookSessionId(host, codexTurns) {
+	const id = originalHookSessionId(host, codexTurns);
 	return codexTurns ? safeSessionId(id.trim()) : id;
 }
 function legacyTurnPromptId(project, sessionId, turnId) {
@@ -189,6 +192,21 @@ function legacyTurnPromptId(project, sessionId, turnId) {
 		turnId,
 		"user",
 		"prompt_submit"
+	])]);
+}
+function legacyTurnSlot(eventId, body, repaired = false) {
+	const { hookType, project, sessionId, data } = body;
+	if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) || typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object") return;
+	const turn = hostScalar(data, ["turn_id", "turnId"]);
+	if (!turn) return;
+	if (hookType === "prompt_submit") return legacyTurnPromptId(project, sessionId, turn);
+	if (hookType !== "stop" || !repaired && project === project.trim() && sessionId === sessionId.trim()) return;
+	return "evc_" + digest([JSON.stringify([
+		project,
+		sessionId,
+		turn,
+		"assistant",
+		"stop"
 	])]);
 }
 /** Multiple user messages can share a turn. The final answer still has a single address. */
@@ -456,7 +474,8 @@ async function main() {
 	const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
 	const sessionId = hookSessionId(data, enabled);
 	const cwd = hookCwd(data) || process.cwd();
-	const project = resolveProject(cwd);
+	const folder = resolveProject(cwd);
+	const project = enabled ? folder.trim() : folder;
 	const bound = enabled ? codexEvent(project, sessionId, "stop", data) : void 0;
 	if (enabled && internalCodexHost(data)) return;
 	const reply = data.last_assistant_message;
@@ -466,10 +485,11 @@ async function main() {
 			text: stripPrivateData(reply),
 			bytes: void 0
 		} : boundReply(reply);
+		const original = bound ? originalHookSessionId(data, enabled) : sessionId;
 		const body = {
 			hookType: "stop",
-			sessionId,
-			project,
+			sessionId: original !== original.trim() ? original : sessionId,
+			project: bound ? folder : project,
 			cwd,
 			timestamp: (/* @__PURE__ */ new Date()).toISOString(),
 			data: {
@@ -480,7 +500,7 @@ async function main() {
 		};
 		await captureObservation(bound ? {
 			...body,
-			eventId: bound.eventId
+			eventId: legacyTurnSlot(bound.eventId, body) ?? bound.eventId
 		} : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
 		clearTimeout(capture);
 	}

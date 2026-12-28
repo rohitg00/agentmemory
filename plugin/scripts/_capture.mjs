@@ -550,21 +550,30 @@ function legacyTurnPromptId(project, sessionId, turnId) {
 		"prompt_submit"
 	])]);
 }
-function promptSlot(eventId, body) {
+function legacyTurnSlot(eventId, body, repaired = false) {
 	const { hookType, project, sessionId, data } = body;
-	if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) || hookType !== "prompt_submit" || typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object") return;
+	if (typeof eventId !== "string" || !/^evc_[a-f0-9]{32}$/.test(eventId) || typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object") return;
 	const turn = hostScalar(data, ["turn_id", "turnId"]);
-	return turn ? legacyTurnPromptId(project, sessionId, turn) : void 0;
+	if (!turn) return;
+	if (hookType === "prompt_submit") return legacyTurnPromptId(project, sessionId, turn);
+	if (hookType !== "stop" || !repaired && project === project.trim() && sessionId === sessionId.trim()) return;
+	return "evc_" + digest([JSON.stringify([
+		project,
+		sessionId,
+		turn,
+		"assistant",
+		"stop"
+	])]);
 }
-function versionedPrompt(eventId, body) {
-	const prior = promptSlot(eventId, body);
+function versionedTurn(eventId, body) {
+	const prior = legacyTurnSlot(eventId, body);
 	if (!prior) return;
 	if (eventId !== prior) return "content";
 	const { project, sessionId } = body;
 	if (typeof project === "string" && project !== project.trim() || typeof sessionId === "string" && sessionId !== sessionId.trim()) return "padded";
 }
 function spoolDeliveryKey(eventId, body) {
-	if (eventId !== promptSlot(eventId, body)) return eventId;
+	if (body.hookType !== "prompt_submit" || eventId !== legacyTurnSlot(eventId, body)) return eventId;
 	const data = body.data;
 	const prompt = data.prompt ?? data.userPrompt;
 	return typeof prompt === "string" ? eventId + "\0" + digest([prompt]) : eventId;
@@ -621,15 +630,15 @@ function rejectionBody(body) {
 	return isDeferredPrompt(record.code) ? "retry-record" : false;
 }
 function observePath(body) {
-	return versionedPrompt(body.eventId, body) ? "/codex/observe" : "/observe";
+	return versionedTurn(body.eventId, body) ? "/codex/observe" : "/observe";
 }
 function sendOutcome(status, body, request) {
-	const prompt = request && versionedPrompt(request.eventId, request);
+	const prompt = request && versionedTurn(request.eventId, request);
 	if (prompt && (status === 404 || status === 405)) return "retry-record";
 	if (status >= 200 && status < 300) {
 		if (prompt) try {
 			const reply = typeof body === "string" ? JSON.parse(body) : body;
-			const expected = prompt === "padded" ? codexEvent(String(request.project).trim(), String(request.sessionId).trim(), "prompt_submit", request.data)?.eventId : request.eventId;
+			const expected = prompt === "padded" ? codexEvent(String(request.project).trim(), String(request.sessionId).trim(), String(request.hookType), request.data)?.eventId : request.eventId;
 			if (!expected || reply?.eventId !== expected) return "retry-record";
 		} catch {
 			return "retry-record";
@@ -756,7 +765,7 @@ function queues(paths) {
 	return [paths, promptPaths(paths)];
 }
 function queueFor(paths, rec) {
-	return versionedPrompt(rec.eventId, rec.body) ? promptPaths(paths) : paths;
+	return versionedTurn(rec.eventId, rec.body) ? promptPaths(paths) : paths;
 }
 function ensureDir(dir) {
 	mkdirSync(dir, {
@@ -1448,7 +1457,7 @@ async function drainSpool(url, send, options = {}) {
 			if (!ownsDrain() || [...read.values()].some((valid) => !valid())) return false;
 			const requeue = locked ? requeueLocked : requeueUnlocked;
 			const prompts = [], ordinary = [];
-			for (const rec of leftover) (promptSlot(rec.eventId, rec.body) ? prompts : ordinary).push(rec);
+			for (const rec of leftover) (legacyTurnSlot(rec.eventId, rec.body) ? prompts : ordinary).push(rec);
 			requeue(paths, ordinary);
 			requeue(promptPaths(paths), prompts);
 			for (const file of read.keys()) try {
