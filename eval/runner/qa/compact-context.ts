@@ -111,16 +111,22 @@ export function compactContext(
   budget = 4400,
   maxPassages = 30,
   order: "relevance" | "session" = "relevance",
+  renderPrompt: (history: string) => string = history => history,
 ) {
   if (!Number.isSafeInteger(budget) || budget < 0 || !Number.isSafeInteger(maxPassages) || maxPassages < 0) {
     throw new Error("Invalid compact context limits");
   }
-  if (!budget || !maxPassages) return { text: "", tokens: 0, passages: [] };
   function measured(text: string) {
     const tokens = count(text);
     if (!Number.isSafeInteger(tokens) || tokens < 1) throw new Error("Invalid token count");
     return tokens;
   }
+
+  const emptyText = renderPrompt("");
+  const empty = { text: emptyText, tokens: emptyText ? measured(emptyText) : 0, passages: [] };
+  let remaining = budget - empty.tokens;
+  if (remaining < 0) throw new Error("No room for history within --context-tokens");
+  if (!remaining || !maxPassages) return empty;
 
   // Dataset IDs may contain labels. Only expose the local ordinal to the reader.
   const labels = contexts.map(({ timestamp, additionalTimestamps }, rank) => {
@@ -129,7 +135,6 @@ export function compactContext(
   });
   const render = ({ passage, rank }: Candidate) => labels[rank] + " " + passage.role + ": " + passage.text;
   const selected: Candidate[] = [];
-  let remaining = budget;
   let misses = 0;
   // Bound tokenizer work even when a few tokens remain and most passages cannot fit.
   for (const candidate of rankPassages(question, contexts, order === "session").slice(0, maxPassages * 3)) {
@@ -152,10 +157,10 @@ export function compactContext(
       const later = contexts[b.rank].timestamp ?? "";
       return earlier < later ? -1 : earlier > later ? 1 : a.rank - b.rank || a.offset - b.offset;
     });
-    const text = ordered.map(render).join("\n\n");
+    const text = renderPrompt(ordered.map(render).join("\n\n"));
     const tokens = measured(text);
     if (tokens <= budget) return { text, tokens, passages: ordered.map(item => item.passage) };
     selected.pop();
   }
-  return { text: "", tokens: 0, passages: [] };
+  return empty;
 }

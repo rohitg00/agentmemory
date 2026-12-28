@@ -127,6 +127,19 @@ const QUESTION_FILLERS = new Set(
     "there here with about many much").split(" "),
 );
 
+function likelyIsAdverb(query: string): boolean {
+  const would = query.search(/\bwould\b/i);
+  if (would < 0 || query.match(/\blikely\b/gi)?.length !== 1) return false;
+  const clause = query.slice(would);
+  if (/^(?:what|which|who)\s+would\s+likely\s/i.test(query) || /\bbe\s+likely\s+to\s/i.test(clause)) return true;
+
+  // Require a noun before "likely" and a single final predicate. After a pronoun
+  // and verb, "likely" can instead name the object, as in "would we set likely true?".
+  if (/^would\s+(?:i|we|you|they|he|she|it)\s/i.test(clause)) return false;
+  const subject = /\s(\p{L}+)\s+likely\s+\p{L}+[?？]$/iu.exec(clause)?.[1].toLowerCase();
+  return subject !== undefined && !QUERY_STOP_WORDS.has(subject) && !QUESTION_FILLERS.has(subject);
+}
+
 function focusQuestion(query: string, keywords: string[]): string[] {
   if (keywords.length < 3 || !/[?？]$/.test(query)) return keywords;
   // A possessive can introduce a second subject. Keep pronouns in that case,
@@ -138,16 +151,13 @@ function focusQuestion(query: string, keywords: string[]): string[] {
   const asksLabel = /^(?:what|which)\s+(?:(?:is|was)\s+the\s+name\s+of\s+the|(?:types|kinds|sorts)\s+of)\s/i.test(query);
   const elapsed = /^how\s+many\s+(?:seconds|minutes|hours|days|weeks|months|years)\s+(?:have|had)\s+passed\s+since\s/i.test(query);
   const passed = elapsed ? keywords.findIndex(term => /^passed$/i.test(term)) : -1;
-  const would = query.search(/\bwould\b/i);
-  const hypothetical = would >= 0 && query.match(/\blikely\b/gi)?.length === 1 &&
-    (/^(?:what|which|who)\s+would\s+likely\s/i.test(query) ||
-      /\b(?:be\s+likely\s+to\s|likely\s+be[?？]$)/i.test(query.slice(would)));
+  const dropLikely = keywords.includes("likely") && likelyIsAdverb(query);
   const focused = keywords.filter((term, i) => {
     if (/^[A-Z]{2,}$/.test(term)) return true;
     const word = term.toLowerCase();
     if (i === 0 && asksLabel) return false;
     if (passed >= 0 && (i === passed || i === passed + 1)) return false;
-    if (hypothetical && term === "likely") return false;
+    if (dropLikely && term === "likely") return false;
     return !QUESTION_FILLERS.has(word);
   });
   return focused.length >= 2 ? focused : keywords;

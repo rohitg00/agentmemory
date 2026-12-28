@@ -17,11 +17,7 @@ function pack(question: string, timestamp: string, contexts: RetrievedContext[],
   const cpu = process.cpuUsage();
   const prompt = (history: string) => instructions + "\n\nHistory Chats:\n\n" + history +
     "\n\nCurrent Date: " + timestamp + "\nQuestion: " + question + "\nAnswer:";
-  const remaining = limit - count(prompt(""));
-  if (remaining <= 0) throw new Error("No room for history within --context-tokens");
-  const { text: excerpts, passages } = compactContext(question, contexts, count, remaining, 60, order);
-  const text = prompt(excerpts);
-  const tokens = count(text);
+  const { text, tokens, passages } = compactContext(question, contexts, count, limit, 60, order, prompt);
   if (tokens > limit) throw new Error("Rendered prompt exceeds --context-tokens");
   const missing = new Map<string, number>();
   for (const p of passages) {

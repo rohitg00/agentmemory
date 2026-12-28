@@ -1,15 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { SearchIndex } from "../src/state/search-index.js";
 
-function indexNotes() {
+function indexNotes(notes: Record<string, string> = {
+  subject: "lighthouse permit",
+  context: "many she her with about",
+  file: "src/web/about.ts",
+  suffix: "hereafter withdrawal",
+  framing: "name likely types passed since",
+}) {
   const index = new SearchIndex();
-  for (const [id, narrative] of Object.entries({
-    subject: "lighthouse permit",
-    context: "many she her with about",
-    file: "src/web/about.ts",
-    suffix: "hereafter withdrawal",
-    framing: "name likely types passed since",
-  })) {
+  for (const [id, narrative] of Object.entries(notes)) {
     index.add({
       id, sessionId: id, narrative, timestamp: "2026-01-01T00:00:00Z", type: "discovery",
       title: "", facts: [], concepts: [], files: [], importance: 5,
@@ -69,6 +69,19 @@ describe("question focus in keyword search", () => {
     ]) expect(index.search(q).map(row => row.obsId)).toContain("framing");
   });
 
+  it("ranks the requested fact above a match on a medial adverb", () => {
+    const index = indexNotes({
+      schedule: "Likely schedule for a lighthouse permit",
+      date: "The lighthouse permit expires on May 20.",
+    });
+    for (const question of [
+      "When would the lighthouse permit likely expire?",
+      "Would the lighthouse permit likely expire？",
+    ]) {
+      expect(index.search(question, 1)[0]?.obsId, question).toBe("date");
+    }
+  });
+
   it("keeps a literal likely hint even in questions about hypothetical changes", () => {
     const index = indexNotes();
     for (const query of [
@@ -83,6 +96,12 @@ describe("question focus in keyword search", () => {
       "Which lighthouse permit would be likely?",
       "What would the staging URL for Likely be?",
       "What would Likely deploy on staging?",
+      "When would we enable the likely flag?",
+      "Why would we set likely true?",
+      "What would the default value of likely be?",
+      "How would the server handle my likely hint?",
+      "When would the staging service Likely restart?",
+      "Which lighthouse permit would use the field 'likely'?",
     ]) {
       expect(index.search(query).map(row => row.obsId), query).toContain("framing");
     }

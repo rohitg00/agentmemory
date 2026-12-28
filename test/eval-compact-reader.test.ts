@@ -40,6 +40,54 @@ afterEach(() => {
 });
 
 describe("LongMemEval compact reader", () => {
+  const rentQuestion: QaItem = {
+    id: "q", groupKey: "q", type: "multi-session", question: "How much rent do I pay?", timestamp: "2025/03/01",
+    answer: "950", answerability: "answerable", goldSessionIds: ["new"], haystack: [],
+  };
+  const rent = {
+    sessionId: "new", timestamp: "2025/02/10", content: "", turns: [{ role: "user", content: "My monthly rent is 950" }],
+  };
+  const fullReader = compactLongMemEval(4096);
+
+  it("allows the empty prompt at its exact size and rejects a smaller budget", () => {
+    const empty = fullReader.reader(rentQuestion, []).text;
+    const limit = countTokens(empty);
+    expect(compactLongMemEval(limit).reader(rentQuestion, [rent]).text).toBe(empty);
+    expect(() => compactLongMemEval(limit - 1).reader(rentQuestion, [rent])).toThrow(/No room/);
+  });
+
+  it("distinguishes equal-cost excerpts that render one token over the cap or exactly at it", () => {
+    const empty = fullReader.reader(rentQuestion, []).text;
+    const limit = countTokens(empty) + countTokens("[S1 2025/02/10] user: My monthly rent is 950");
+    expect(countTokens(fullReader.reader(rentQuestion, [rent]).text)).toBe(limit + 1);
+    const reader = compactLongMemEval(limit);
+    const dropped = reader.reader(rentQuestion, [rent]);
+    expect(dropped.text).toBe(empty);
+    const exact = reader.reader(rentQuestion, [{ ...rent, turns: [{ role: "user", content: "My rent is $950." }] }]);
+    expect(countTokens(exact.text)).toBe(limit);
+    for (const mode of ["compact", "sessionOrder"] as const) {
+      expect(dropped.packing![mode]).toMatchObject({ tokens: countTokens(dropped.text), excerpts: 0, turns: [], wholeTurns: [] });
+      expect(exact.packing![mode]).toMatchObject({ tokens: limit, excerpts: 1, turns: ["new:0"], wholeTurns: ["new:0"] });
+    }
+  });
+
+  it("evicts the lowest priority excerpt for each selector before recording coverage", () => {
+    const old = {
+      sessionId: "old", timestamp: "2025/01/10", content: "", turns: [{ role: "assistant", content: "Thank you for the information" }],
+    };
+    const full = fullReader.reader(rentQuestion, [old, rent]);
+    const reader = compactLongMemEval(countTokens(full.text) - 1);
+    const { text, packing } = reader.reader(rentQuestion, [old, rent]);
+    expect(text).toContain("[S2 2025/02/10] user: My monthly rent is 950");
+    expect(text).not.toContain("[S1");
+    expect(packing!.compact).toMatchObject({
+      tokens: countTokens(text), excerpts: 1, turns: ["new:0"], wholeTurns: ["new:0"],
+    });
+    expect(packing!.sessionOrder).toMatchObject({
+      tokens: countTokens(reader.reader(rentQuestion, [old]).text), excerpts: 1, turns: ["old:0"], wholeTurns: ["old:0"],
+    });
+  });
+
   it("meters the complete reader message and keeps labels separate from both ranking and prompt text", () => {
     const { data } = fixture();
     const labels = new Map<string, Set<string>>();
