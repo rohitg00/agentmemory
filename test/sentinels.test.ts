@@ -661,7 +661,7 @@ describe("Sentinels Functions", () => {
       exportData.sentinels = [{
         ...sentinel, status: "expired", triggeredAt, triggerAuditPending: { expiryId, functionId, details },
       }];
-      expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+      expect(await sdk.trigger("mem::import", { exportData: structuredClone(exportData), strategy: "merge" })).toMatchObject({ success: true });
 
       const set = kv.set;
       let failCleanup = true;
@@ -683,6 +683,11 @@ describe("Sentinels Functions", () => {
       expect(writes.mock.calls.map(([scope]) => scope)).toEqual([KV.sentinels]);
       expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
       expect(await kv.get(KV.sentinels, sentinel.id)).not.toHaveProperty("triggerAuditPending");
+
+      expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+      await sdk.trigger("mem::sentinel-expire", {});
+      expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
+      expect(await kv.get(KV.auditMonth("2026-02"), auditId)).toEqual(original);
     });
 
     it.each(["mem::sentinel-check", "mem::sentinel-trigger", "mem::sentinel-expire"])(

@@ -1,6 +1,6 @@
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
-import { KV, generateId } from "../state/schema.js";
+import { KV, fingerprintId, generateId } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import type { Action, ActionEdge, AuditEntry, CompressedObservation, FunctionMetrics, Sentinel, Session } from "../types.js";
 import { unblockAction } from "./actions.js";
@@ -573,6 +573,7 @@ async function finishSentinelTriggerAudit(kv: StateKV, sentinel: Sentinel): Prom
   let alreadyRecorded = false;
   if (expiryId) {
     let nextExpiryId = expiryId;
+    let conflicts = 0;
     const month = auditMonthOf(triggeredAt);
     for (;;) {
       auditId = `aud_expire_${id}_${nextExpiryId}`;
@@ -583,7 +584,7 @@ async function finishSentinelTriggerAudit(kv: StateKV, sentinel: Sentinel): Prom
         alreadyRecorded = true;
         break;
       }
-      nextExpiryId = generateId("exp");
+      nextExpiryId = fingerprintId("exp_replay", JSON.stringify([id, expiryId, triggeredAt, functionId, conflicts++]));
     }
     if (nextExpiryId !== expiryId) {
       await kv.set(KV.sentinels, id, {
