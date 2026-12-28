@@ -638,15 +638,15 @@ export class SearchIndex {
     const byScore = (a: Hit, b: Hit) => b[1] - a[1] || (exact ? Number(exact.has(b[0])) - Number(exact.has(a[0])) : 0);
     const batch = Number.isSafeInteger(limit) && limit > 0 ? 2 * limit : Infinity;
     const hits: Hit[] = [];
-    let cutoff: Hit | undefined;
+    let cutoff = -Infinity;
     for (const hit of scores) {
-      // Stable sorting keeps the first match on ties, including at the cutoff.
-      if (cutoff && byScore(hit, cutoff) >= 0) continue;
+      // Only flag questions can win a tie at the numeric cutoff.
+      if (hit[1] <= cutoff && (!exact || byScore(hit, hits[limit - 1]) >= 0)) continue;
       hits.push(hit);
       if (hits.length === batch) {
         hits.sort(byScore);
         hits.length = limit;
-        cutoff = hits[limit - 1];
+        cutoff = hits[limit - 1][1];
       }
     }
     return hits.sort(byScore).slice(0, limit).map(([obsId, score]) => ({
