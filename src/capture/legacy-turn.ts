@@ -1,0 +1,194 @@
+import type { InboxRecord } from "../functions/capture.js";
+import { readTurnText, validTurnText } from "../functions/observation-source.js";
+import { scrubImportText, stripPrivateData } from "../functions/privacy.js";
+import type { StateKV } from "../state/kv.js";
+import { KV } from "../state/schema.js";
+import type { CompressedObservation } from "../types.js";
+import { captureKey, codexEvent } from "./event-id.js";
+import { guardedRecovery } from "./event-record.js";
+
+// Accept a new recovery guard for an old inbox key only when the stored
+// payload independently yields both addresses.
+export function queuedPriorPrompt(rec: InboxRecord, key: string | undefined) {
+  const { payload, sessionId, project } = rec;
+  if (!key || !payload?.codexTurn || payload.hookType !== "prompt_submit" ||
+      payload.sessionId !== sessionId || payload.project !== project || !payload.data ||
+      typeof payload.data !== "object") return false;
+  const binding = codexEvent(project, sessionId, payload.hookType, payload.data as Record<string, unknown>);
+  if (!binding?.legacyEventId || binding.legacyEventId !== rec.eventId ||
+      binding.turn.turnId !== payload.codexTurn.turnId || captureKey(project, sessionId, rec.eventId) !== rec.key ||
+      rec.observationId !== "obs_turn_" + rec.key.slice(4)) return false;
+  return captureKey(project, sessionId, binding.eventId) === key || guardedRecovery.legacyId(key) === binding.eventId;
+}
+
+export const ambiguousPrompt = new Error("Cannot verify clipped legacy prompt");
+
+// Match every possible split at a visible qualifier separator. The
+// 64-character limit applies to the qualifier alone. API_KEY and
+// API-KEY contain a second separator that belongs to the field name.
+function clippedCredential(cut: string, kind: string | undefined) {
+  // The legacy worker already scrubbed this value before truncating it.
+  // Only a prefix of the mask itself can match, never a visible label.
+  if (kind === "s") return false;
+  if (/^(?:Bearer|Basic)\s+\S*$/i.test(cut)) return kind !== "q";
+  const label = /^([\w-]+)(?:[ \t]*[:=])?$/.exec(cut)?.[1]?.toLowerCase();
+  if (!label) return false;
+  const names = ["password", "passwd", "apikey", "api_key", "api-key", "token",
+    "secret", "credential", "authorization", "bearer", "basic"];
+  // A bare field can only explain a bare prefix. Never split a stored
+  // qualifier like APP_API_KEY when this mask came from "password".
+  if (kind === "b") return names.some(name => name.startsWith(label));
+  if (kind === "q" ? /^[\w-]{1,64}$/.test(cut) : names.some(name => name.startsWith(label))) return true;
+  for (let i = 1; i <= 64 && i < label.length; i++) {
+    if (label[i] !== "_" && label[i] !== "-") continue;
+    const tail = label.slice(i + 1);
+    if (names.some(name => name.startsWith(tail))) return true;
+  }
+  return false;
+}
+
+// In a pre-scrubbed hook replay, an old cut can end within the field
+// name or retain punctuation that a stricter scrub now hides. Compare
+// the rest of the visible text, even across several adjacent fields.
+function maskedPrefix(preview: string, prompt: string, maskKinds: unknown, complete = false) {
+  const mask = "[REDACTED_SECRET]";
+  const hints = typeof maskKinds === "string" && maskKinds.length <= 4096 ? maskKinds : "";
+  let i = 0, j = 0, ordinal = 0;
+  while (i < preview.length) {
+    if (prompt.startsWith(mask, j)) {
+      const kind = hints[ordinal];
+      const tail = hints[ordinal + 1];
+      // A literal placeholder cannot absorb a qualifier, a clipped field
+      // name or trailing punctuation. Older senders can lack hints.
+      if (kind === "?" || kind === "s") {
+        if (!preview.startsWith(mask, i)) return !complete && mask.startsWith(preview.slice(i));
+        ordinal++;
+        i += mask.length;
+        j += mask.length;
+        continue;
+      }
+      if (!preview.startsWith(mask, i)) {
+        const cut = preview.slice(i);
+        // The old scrubber could leave APP_ before a masked TOKEN value.
+        // Align the masks, then continue comparing the visible suffix.
+        if (kind === "q" || (!complete && !kind)) {
+          const qualifier = /^[\w-]{1,64}[_-](?=\[)/.exec(cut)?.[0];
+          if (qualifier) {
+            i += qualifier.length;
+            continue;
+          }
+        }
+        // Only a masked credential allows whitespace around its delimiter.
+        // Keep visible word separators significant in every other position.
+        return !complete && (mask.startsWith(cut) || clippedCredential(cut.trimEnd(), kind));
+      }
+      ordinal++;
+      i += mask.length;
+      j += mask.length;
+      if (tail === '"' || tail === "'") {
+        ordinal++;
+        while (i < preview.length && preview[i] !== tail) i += preview[i] === "\\" ? 2 : 1;
+        if (i >= preview.length) return !complete;
+        i++;
+      } else if (tail === "~" || (!complete && !kind && (j === prompt.length || /[\s,;]/.test(prompt[j])))) {
+        if (tail === "~") ordinal++;
+        while (i < preview.length && !/[\s,;]/.test(preview[i])) i++;
+      }
+    } else if (preview[i++] !== prompt[j++]) return false;
+  }
+  return !complete || j === prompt.length;
+}
+
+// The hook has only delimiter hints. Never use these to confirm a match.
+// A guarded import can compare both addresses from the original instead.
+function ambiguousMask(old: string, current: string, hints: unknown) {
+  if (!hints || !current.includes("[REDACTED_SECRET]")) return false;
+  return maskedPrefix(scrubImportText(old).trim(), scrubImportText(current).trim(), hints, true);
+}
+
+// A historical prefix can disprove a replay, never prove one. Check
+// the live prefix first because clipping can split a masked field.
+function matchesPreview(input: string, preview: string, maskKinds: unknown) {
+  if (stripPrivateData(input).startsWith(preview)) return true;
+  const prefix = scrubImportText(preview).trimStart().normalize("NFD");
+  const prompt = scrubImportText(input).trim().normalize("NFD");
+  if (prompt.startsWith(prefix) || prompt === prefix.trimEnd()) return true;
+  if (input.includes("[REDACTED_SECRET]") && maskedPrefix(prefix, prompt, maskKinds)) return true;
+  // Canonical ordering may insert later marks before the last visible
+  // mark. Those already visible must still occur in the same order.
+  const marks = /(?<!\p{M})\p{M}+$/u.exec(prefix);
+  if (!marks || !prompt.startsWith(prefix.slice(0, marks.index))) return false;
+  let offset = 0;
+  for (const mark of prompt.slice(marks.index)) {
+    if (!/\p{M}/u.test(mark)) break;
+    if (marks[0].startsWith(mark, offset)) offset += mark.length;
+    if (offset === marks[0].length) return true;
+  }
+  return false;
+}
+
+// Before follow-ups, one key identified every user message in the turn.
+// An expired receipt must not cause a second observation on replay.
+export async function priorTurnPrompt(
+  kv: StateKV, project: string, sessionId: string, prior: string, key: string, input: unknown, maskKinds?: unknown,
+  pending?: InboxRecord | null,
+) {
+  if (typeof input !== "string") return;
+  const data = pending?.payload?.data as Record<string, unknown> | undefined;
+  const queued = data?.prompt ?? data?.userPrompt;
+  if (typeof queued === "string" && !guardedRecovery.legacyId(key) && ambiguousMask(queued, input, maskKinds)) {
+    throw ambiguousPrompt;
+  }
+  const id = "obs_turn_" + prior.slice(4);
+  const row = await kv.get<CompressedObservation>(KV.observations(sessionId), id);
+  if (!row?.codexTurn || row.id !== id || row.sessionId !== sessionId ||
+      row.captureKey !== prior || row.codexTurn.role !== "user") return;
+  const turn_id = row.codexTurn.turnId;
+  const bind = (prompt: string) => codexEvent(project, sessionId, "prompt_submit", { turn_id, prompt });
+  const binding = bind(input);
+  if (!binding?.legacyEventId || captureKey(project, sessionId, binding.legacyEventId) !== prior ||
+      captureKey(project, sessionId, binding.eventId) !== key) return;
+  const legacyId = guardedRecovery.legacyId(key);
+  const known = (id?: string) => !!id && (id === binding.eventId || id === legacyId);
+  const same = (text: string) => {
+    if (known(bind(text)?.eventId)) return true;
+    if (!legacyId && ambiguousMask(text, input, maskKinds)) throw ambiguousPrompt;
+    return false;
+  };
+  const source = row.source;
+  const preview = source?.userPrompt;
+  const alias = row.codexTurn.promptEventId;
+  const recorded = typeof alias === "string" && /^evc_[a-f0-9]{32}$/.test(alias) ? alias : undefined;
+  if (row.turnText) {
+    try {
+      return same(await readTurnText(kv, row)) ? row : undefined;
+    } catch (error) {
+      if (error === ambiguousPrompt) throw error;
+      // The page checksum covers raw bytes. Equivalent CRLF/NFC replays
+      // still require repair before the original can be acknowledged.
+      if (validTurnText(row, stripPrivateData(input)) || known(recorded)) throw error;
+      if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
+      if (preview && validTurnText(row, preview)) {
+        if (same(preview)) throw error;
+        return;
+      }
+    }
+  } else {
+    if (preview && !source.truncated) return same(preview) ? row : undefined;
+    if (known(recorded)) return row;
+    if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
+  }
+  // Pre-upgrade previews may rule out a match. Neither their byte count
+  // nor a whitespace-folded ledger proves that the unseen suffix matches.
+  // Only retained previews splice their tail onto the first 2000 code
+  // units. The split can drop a dangling surrogate at the join.
+  const visible = row.turnText ? preview?.slice(0, 1999) : preview;
+  if (visible && !guardedRecovery.matchesPreview(key, visible) &&
+      !matchesPreview(input, visible, guardedRecovery.maskPositions(key) ?? maskKinds)) {
+    // A session budget can cut the source before a custom key's
+    // separator. A longer matching excerpt can rule out a safe insert,
+    // but never authorizes acknowledging an unseen suffix.
+    if (!row.narrative?.startsWith(visible) || bind(row.narrative)?.eventId !== binding.eventId) return;
+  }
+  throw ambiguousPrompt;
+}

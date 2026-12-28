@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { codexTurnsEnabled } from "../config.js";
 import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
+import { scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent } from "../capture/event-id.js";
 import type { HookPayload } from "../types.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
@@ -372,7 +373,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const hash = createHash("sha256").update(JSON.stringify([file, o.project, o.session, start, end]));
   const entries = rows(parseJsonLines(input));
   const lines = input.match(/[^\n]*\n/g) ?? [];
-  const events = new Map<string, { turn: string; digest: string; prefix: string; payload: HookPayload }>();
+  const events = new Map<string, { turn: string; index: number; digest: string; prefix: string; payload: HookPayload; legacyEventId?: string }>();
   const cancelled = new Set<string>();
   let current: string | undefined;
   let sessionSeen = false;
@@ -429,7 +430,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       continue;
     }
     events.set(binding.eventId, {
-      turn, digest, prefix: hash.copy().digest("hex"),
+      turn, index: index - 1, digest, prefix: hash.copy().digest("hex"), legacyEventId: binding.legacyEventId,
       payload: { hookType, project: o.project, sessionId: o.session, cwd: dirname(file),
         timestamp: new Date(at).toISOString(), data },
     });
@@ -437,28 +438,57 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   if (!sessionSeen) invalid();
   const selected = [...events].filter(([, event]) => !cancelled.has(event.turn));
   const offset = o.cursor?.index ?? 0;
-  if (o.cursor && (!Number.isSafeInteger(offset) || offset < 1 || selected[offset - 1]?.[0] !== o.cursor.eventId ||
-      selected[offset - 1]?.[1].prefix !== o.cursor.prefix)) throw new Error("Turn history or selection changed");
+  const anchor = selected[offset - 1];
+  if (o.cursor && (!Number.isSafeInteger(offset) || offset < 1 || !anchor || !o.cursor.eventId ||
+      (anchor[0] !== o.cursor.eventId && anchor[1].legacyEventId !== o.cursor.eventId) ||
+      anchor[1].prefix !== o.cursor.prefix)) throw new Error("Turn history or selection changed");
   let confirmed = 0;
   let excluded = 0;
   if (!dryRun && service) {
-    for (const [eventId, { payload, turn, prefix }] of selected.slice(offset)) {
+    for (const [eventId, { payload, turn, prefix, legacyEventId, index: sourceIndex }] of selected.slice(offset)) {
       let applied = false;
       const key = captureKey(o.project, o.session, eventId);
+      const prior = legacyEventId && captureKey(o.project, o.session, legacyEventId);
       const address = { project: o.project, session: o.session, turn, eventId };
+      // Compare a legacy preview with what live capture saw before the
+      // stricter import scrubber replaced the full field. Only the prefix
+      // comparison and mask positions cross this in-process boundary.
+      const checkPreview = prior ? (preview: string) => {
+        const message = (entries[sourceIndex]!.payload as Row).message;
+        return typeof message === "string" && stripPrivateData(message).startsWith(preview);
+      } : undefined;
+      const maskPositions = prior ? () => {
+        const message = (entries[sourceIndex]!.payload as Row).message;
+        return typeof message === "string" ? scrubHookPrompt(message).maskKinds : undefined;
+      } : undefined;
+      // A pre-upgrade hook may have left the qualifier or the end of a
+      // masked field visible. Compare its address in this guard only.
+      const legacyId = prior ? () => {
+        const message = (entries[sourceIndex]!.payload as Row).message;
+        if (typeof message !== "string") return;
+        return codexEvent(o.project, o.session, "prompt_submit", {
+          turn_id: turn, prompt: stripPrivateData(message),
+        })?.eventId;
+      } : undefined;
       const decision = await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
         const result = await service.invoke("mem::capture", { payload, eventId, recovery: true });
         if (!object(result) || result.status === "rejected" || result.eventId !== eventId ||
             typeof result.observationId !== "string" || !result.observationId.startsWith("obs_turn_")) {
           throw new Error("Codex capture refused");
         }
-        if (result.state !== "completed") await service.invoke("mem::capture-retry", { key });
-        const drained = await service.invoke("mem::capture-drain", { key });
+        const legacy = prior && result.observationId === "obs_turn_" + prior.slice(4);
+        if (result.state !== "completed") await service.invoke("mem::capture-retry", { key: legacy ? prior : key });
+        const drained = await service.invoke("mem::capture-drain", {
+          key, ...(legacy ? { priorPrompt: { project: o.project, sessionId: o.session,
+            key: prior, prompt: (payload.data as Row).prompt } } : {}),
+        });
         if (!object(drained) || drained.observationId !== result.observationId) throw new Error("Capture pending");
         applied = true;
-      }));
+      }, checkPreview, maskPositions, legacyId));
       if (decision === "excluded" && !applied) {
-        await guardedRecovery.run(key, () => service.invoke("mem::capture-drain", { key, discard: true }));
+        await guardedRecovery.run(key, () => service.invoke("mem::capture-drain", {
+          key, discard: true, ...(prior ? { discardLegacyKey: prior } : {}),
+        }), undefined, undefined, legacyId);
         excluded++;
       } else if (applied && (decision === undefined || decision === "allowed")) confirmed++;
       else throw new Error("Turn blocked by exclusion policy");

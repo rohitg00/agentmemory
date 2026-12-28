@@ -63,7 +63,7 @@ export function createCapture(
       track((async () => {
         const { outcome, mark } = await send({ eventId: body.eventId, body });
         if (mark && !(await retainLiveCapture(url, body.eventId, body, mark))) error = RECOVERY_WARNING;
-        if (outcome === "retry") {
+        if (outcome === "retry" || outcome === "retry-record") {
           const result = appendSpool(url, body.eventId, body, "client-delivery-failed");
           if (!result.spooled) error = "Capture could not be queued; check /agentmemory-status.";
         } else if (outcome === "rejected") error = "Capture was rejected; check the daemon URL and credentials.";

@@ -158,7 +158,7 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
-  codexTurn?: { turnId: string; role: string; event: string };
+  codexTurn?: { turnId: string; role: string; event: string; promptEventId?: string };
   compressedAt?: string;
   compression?: ObservationCompression;
 }

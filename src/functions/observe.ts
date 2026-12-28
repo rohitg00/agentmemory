@@ -1,3 +1,4 @@
+import { captureKey, codexEvent, legacyTurnPromptId } from "../capture/event-id.js";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
@@ -347,6 +348,16 @@ export function registerObserveFunction(
             (await kv.get<CompletedEvent>(captureEventScope(raw.captureKey), raw.captureKey))?.state === "deleted") {
           return { deduplicated: true, sessionId: payload.sessionId };
         }
+        // Forget can delete the turn-wide receipt after the capture
+        // worker checked it, including while this delivery was queued.
+        if (durable && raw.captureKey && payload.codexTurn?.role === "user") {
+          const prior = captureKey(payload.project, payload.sessionId,
+            legacyTurnPromptId(payload.project, payload.sessionId, payload.codexTurn.turnId));
+          if (prior !== raw.captureKey &&
+              (await kv.get<CompletedEvent>(captureEventScope(prior), prior))?.state === "deleted") {
+            return { deduplicated: true, sessionId: payload.sessionId };
+          }
+        }
         if (isolated && dedupHash && dedupMap?.isDuplicate(dedupHash)) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
@@ -422,7 +433,18 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw, TOOL_HOOKS.has(payload.hookType) ? payload.cwd : undefined);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
-        if (payload.codexTurn) synthetic.codexTurn = payload.codexTurn;
+        if (payload.codexTurn) {
+          const turn = payload.codexTurn;
+          synthetic.codexTurn = turn;
+          // Old inbox records have a turn-wide address. Save the canonical
+          // content address before the source is clipped or the ledger expires.
+          if (turn.role === "user" && submittedPrompt &&
+              payload.eventId === legacyTurnPromptId(payload.project, payload.sessionId, turn.turnId)) {
+            const binding = codexEvent(payload.project, payload.sessionId, payload.hookType,
+              { turn_id: turn.turnId, prompt: retained ?? submittedPrompt });
+            if (binding) synthetic.codexTurn = { ...turn, promptEventId: binding.eventId };
+          }
+        }
         if (retained) retained = await writeTurnText(kv, synthetic, retained);
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();

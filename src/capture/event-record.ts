@@ -7,7 +7,33 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 
 // Scope a historical write to its event inside the in-process exclusion guard.
 // No serialized API flag can recreate the authorization after an interruption.
-export const guardedRecovery = new AsyncLocalStorage<string>();
+type CheckPreview = (preview: string) => boolean;
+type MaskPositions = () => string | undefined;
+type RecoveryScope = { key?: string; check?: CheckPreview; positions?: MaskPositions; legacy?: () => string | undefined };
+const recovery = new AsyncLocalStorage<RecoveryScope>();
+export const guardedRecovery = {
+  getStore: () => recovery.getStore()?.key,
+  matchesPreview(key: string, preview: string) {
+    const active = recovery.getStore();
+    return active?.key === key && active.check?.(preview) === true;
+  },
+  maskPositions(key: string) {
+    const active = recovery.getStore();
+    return active?.key === key ? active.positions?.() : undefined;
+  },
+  legacyId(key: string) {
+    const active = recovery.getStore();
+    return active?.key === key ? active.legacy?.() : undefined;
+  },
+  async run<T>(key: string, work: () => Promise<T>, check?: CheckPreview, positions?: MaskPositions, legacy?: () => string | undefined) {
+    const scope: RecoveryScope = { key, check, positions, legacy };
+    try { return await recovery.run(scope, work); }
+    finally {
+      // Detached work must not retain the import or its authorization.
+      scope.key = scope.check = scope.positions = scope.legacy = undefined;
+    }
+  },
+};
 
 export const EVENT_SHARD_CHARS = 2;
 export const EVENT_SHARDS = 16 ** EVENT_SHARD_CHARS;

@@ -322,7 +322,7 @@ function hookAuthHeaders(endpoint) {
 }
 //#endregion
 //#region src/functions/privacy.ts
-const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
+const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
 function redactPrivateBlocks(input) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
 	let out = "";
@@ -330,6 +330,11 @@ function redactPrivateBlocks(input) {
 	let depth = 0;
 	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
 		const closing = match[0].startsWith("</");
+		if (!closing) {
+			const end = input.indexOf(">", tokens.lastIndex);
+			if (end === -1) break;
+			tokens.lastIndex = end + 1;
+		}
 		if (depth === 0) {
 			if (closing) continue;
 			out += input.slice(cursor, match.index);
@@ -370,14 +375,33 @@ function stripPrivateData(input) {
 function stripSecrets(input) {
 	return redactSecrets(input, false);
 }
-function redactSecrets(input, importing) {
-	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
-	result = result.replace(JSON_CREDENTIAL_RE, "$1[REDACTED_SECRET]\"");
-	if (importing) result = result.replace(/\b(?:[\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, "[REDACTED_SECRET]");
+function redactSecrets(input, importing, classify = false) {
+	if (!importing) return redactPass(input, false, false);
+	let text = input;
+	for (let pass = 0; pass < 4; pass++) {
+		const clean = redactPass(text, importing, classify);
+		if (clean === text) return clean;
+		text = clean;
+	}
+	return "[REDACTED_SECRET]";
+}
+function maskHint(field, qualified) {
+	const kind = qualified ? "q" : "b";
+	if (field.length < 20) return kind;
+	const previous = stripSecrets(field);
+	const at = previous.indexOf("[REDACTED_SECRET]");
+	if (at < 0 || at + 17 === previous.length) return kind;
+	return kind + (/[:=][ \t]*(["'])/.exec(field)?.[1] ?? "~");
+}
+function redactPass(input, importing, classify) {
+	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
+	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), standard);
+	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), standard + "@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + "\"");
+	if (importing) result = result.replace(/\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, (field, qualifier) => classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
 	for (const source of SECRET_PATTERN_SOURCES) {
 		const pattern = new RegExp(source.source, source.flags);
-		result = result.replace(pattern, "[REDACTED_SECRET]");
+		result = result.replace(pattern, standard);
 	}
 	return result;
 }
@@ -406,6 +430,100 @@ function scrubRecord(value, options = {}) {
 	return value;
 }
 //#endregion
+//#region src/capture/event-id.ts
+const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
+const HOST_ID_FIELDS = [
+	"event_id",
+	"eventId",
+	"tool_use_id",
+	"toolUseId",
+	"tool_call_id",
+	"toolCallId",
+	"call_id",
+	"callId",
+	...PROMPT_ID_FIELDS,
+	"message_id",
+	"messageId"
+];
+const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
+const HOST_TIME_FIELDS = [
+	"timestamp",
+	"ts",
+	"created_at",
+	"createdAt",
+	"event_time"
+];
+function stableStringify(value) {
+	if (value === void 0) return "null";
+	if (value === null || typeof value !== "object") {
+		const encoded = JSON.stringify(value);
+		return encoded === void 0 ? "null" : encoded;
+	}
+	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
+	const obj = value;
+	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
+}
+function hostScalar(host, fields) {
+	for (const field of fields) {
+		const v = host[field];
+		if (typeof v === "string" && v.trim()) return v.trim();
+		if (typeof v === "number" && Number.isFinite(v)) return String(v);
+	}
+}
+function digest(parts) {
+	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
+}
+function promptText(host) {
+	const prompt = host["prompt"] ?? host["userPrompt"];
+	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
+}
+function hasHostIdentity(host) {
+	const source = host && typeof host === "object" ? host : {};
+	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
+}
+function deriveEventId(hookType, sessionId, host, content) {
+	const source = host && typeof host === "object" ? host : {};
+	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
+	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
+	if (hostId) return `evh_${digest([
+		"host",
+		sessionId,
+		hookType,
+		hostId
+	])}`;
+	if (promptId) return `evm_${digest([
+		"prompt",
+		sessionId,
+		promptId,
+		promptText(source)
+	])}`;
+	return `evc_${digest([
+		"content",
+		sessionId,
+		hookType,
+		hostScalar(source, HOST_TIME_FIELDS) ?? "",
+		stableStringify(content)
+	])}`;
+}
+function legacyTurnPromptId(project, sessionId, turnId) {
+	return "evc_" + digest([JSON.stringify([
+		project,
+		sessionId,
+		turnId,
+		"user",
+		"prompt_submit"
+	])]);
+}
+function spoolDeliveryKey(eventId, body) {
+	const { project, sessionId, hookType, data } = body;
+	if (hookType !== "prompt_submit" || typeof project !== "string" || typeof sessionId !== "string" || !data || typeof data !== "object" || !eventId.startsWith("evc_")) return eventId;
+	const host = data;
+	const turn = hostScalar(host, ["turn_id", "turnId"]);
+	const prompt = host.prompt ?? host.userPrompt;
+	if (!turn || typeof prompt !== "string" || eventId !== legacyTurnPromptId(project, sessionId, turn)) return eventId;
+	return eventId + "\0" + digest([prompt]);
+}
+//#endregion
 //#region src/capture/spool.ts
 function rejectionBody(body) {
 	let value = body;
@@ -416,16 +534,24 @@ function rejectionBody(body) {
 	}
 	if (!value || typeof value !== "object") return false;
 	const record = value;
-	return record.status === "rejected" && record.retryable !== true;
+	if (record.status !== "rejected") return false;
+	if (record.retryable !== true) return "rejected";
+	return record.code === "ambiguous_prompt" ? "retry-record" : false;
 }
 function sendOutcome(status, body) {
 	if (status >= 200 && status < 300) return status === 200 || body?.status === "duplicate" ? "duplicate" : "delivered";
 	if (status === 413) return "rejected";
-	return (status === 400 || status === 422) && rejectionBody(body) ? "rejected" : "retry";
+	if (status === 400 || status === 422 || status === 503) {
+		const reason = rejectionBody(body);
+		if (status === 503) return reason === "retry-record" ? reason : "retry";
+		if (reason === "rejected") return reason;
+	}
+	return "retry";
 }
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MIN_MAX_BYTES = 64 * 1024;
 const MAX_RECORD_BYTES = 256 * 1024;
+const MAX_RETAINED_RECORD_BYTES = 25 * 1024 * 1024;
 const DEFAULT_MAX_AGE_HOURS = 168;
 const LOCK_STALE_MS = 1e4;
 const DRAIN_LOCK_STALE_MS = 12e4;
@@ -461,7 +587,7 @@ function spoolPolicy(env = process.env) {
 		enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
 		maxBytes,
 		maxAgeMs: maxAgeHours * 36e5,
-		maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
+		maxRecordBytes: retained ? Math.min(MAX_RETAINED_RECORD_BYTES, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
 	};
 }
 function spoolDir(env = process.env) {
@@ -813,11 +939,11 @@ function parseSentMark(body) {
 		durableAfterMs: Math.min(Math.ceil(after), MAX_DURABLE_AFTER_MS)
 	};
 }
-function recoveryCopy(eventId, body, now, maxRecordBytes, mode) {
+function recoveryCopy(eventId, body, now, maxRecordBytes, mode, spooledAt) {
 	const record = {
 		v: 1,
 		eventId,
-		spooledAt: new Date(now).toISOString(),
+		spooledAt: spooledAt ?? new Date(now).toISOString(),
 		reason: mode === "held" ? "held" : "sent",
 		attempts: 0,
 		body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true })
@@ -966,6 +1092,22 @@ function ownsFile(file, ttl) {
 		}
 	};
 }
+async function waitForDrainLock(paths) {
+	const waiter = paths.drainLock + ".next";
+	const end = Date.now() + DRAIN_LOCK_STALE_MS + 1e3;
+	const reserve = () => tryLock(waiter, DRAIN_LOCK_STALE_MS + 2e3);
+	if (!reserve() && (existsSync(waiter) || !reserve())) return false;
+	const ownsWait = ownsFile(waiter);
+	try {
+		while (Date.now() < end && ownsWait() && fileSize(paths.file) > 0) {
+			if (tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return true;
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		}
+		return false;
+	} finally {
+		if (ownsWait()) releaseLock(waiter);
+	}
+}
 async function drainSpool(url, send, options = {}) {
 	const policy = options.policy ?? spoolPolicy();
 	const result = {
@@ -989,11 +1131,11 @@ async function drainSpool(url, send, options = {}) {
 	try {
 		ensureDir(paths.dir);
 	} catch {}
-	const deadline = Date.now() + Math.min(options.deadlineMs || DRAIN_SEND_WINDOW_MS, DRAIN_SEND_WINDOW_MS);
-	if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return {
+	if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS) && !(options.waitForDrain && await waitForDrainLock(paths))) return {
 		...result,
 		skipped: "locked"
 	};
+	const deadline = Date.now() + Math.min(options.deadlineMs || DRAIN_SEND_WINDOW_MS, DRAIN_SEND_WINDOW_MS);
 	const ownsDrain = ownsFile(paths.drainLock, DRAIN_LOCK_STALE_MS);
 	try {
 		if (options.replayRetained && !sameFile) reconcileSent(url, null, {
@@ -1043,16 +1185,17 @@ async function drainSpool(url, send, options = {}) {
 		const now = Date.now();
 		const maxRecords = options.maxRecords ?? Number.POSITIVE_INFINITY;
 		const leftover = [];
+		const blocked = [];
 		let stopped = false;
 		let processed = 0;
 		for (const { rec, bytes, valid } of records) {
-			if (seen.has(rec.eventId)) {
-				result.duplicates++;
-				continue;
-			}
-			seen.add(rec.eventId);
 			if (isExpired(rec, policy, now)) {
 				result.expired++;
+				continue;
+			}
+			const id = spoolDeliveryKey(rec.eventId, rec.body);
+			if (seen.has(id)) {
+				result.duplicates++;
 				continue;
 			}
 			if (stopped || processed >= maxRecords || Date.now() >= deadline) {
@@ -1067,7 +1210,7 @@ async function drainSpool(url, send, options = {}) {
 			let outcome;
 			try {
 				const replacement = {
-					bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
+					bytes: sameFile ? Math.min(bytes, MAX_RETAINED_RECORD_BYTES) : 0,
 					valid: () => ownsDrain() && valid()
 				};
 				let limit = policy.maxRecordBytes;
@@ -1075,7 +1218,7 @@ async function drainSpool(url, send, options = {}) {
 				else if (migrating) limit = Math.min(limit, replacement.bytes);
 				else limit = Math.max(limit, replacement.bytes);
 				const hold = rec.reason === "held" || sameFile && bytes > policy.maxRecordBytes;
-				const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay");
+				const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay", rec.spooledAt);
 				if (policy.enabled && !copy) outcome = "deferred";
 				else {
 					processed++;
@@ -1101,13 +1244,18 @@ async function drainSpool(url, send, options = {}) {
 				outcome = "retry";
 				result.error = err instanceof Error ? err.message : String(err);
 			}
+			if (outcome === "delivered" || outcome === "duplicate") seen.add(id);
 			if (outcome === "delivered") result.delivered++;
 			else if (outcome === "duplicate") result.duplicates++;
 			else if (outcome === "rejected") result.rejected++;
 			else if (outcome === "deferred") {
 				result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
 				leftover.push(rec);
-			} else {
+			} else if (outcome === "retry-record") blocked.push({
+				...rec,
+				attempts: (rec.attempts ?? 0) + 1
+			});
+			else {
 				stopped = true;
 				leftover.push({
 					...rec,
@@ -1115,6 +1263,7 @@ async function drainSpool(url, send, options = {}) {
 				});
 			}
 		}
+		for (const rec of blocked) leftover.push(rec);
 		result.remaining = leftover.length;
 		if (!withLock(paths.lock, (locked) => {
 			if (!ownsDrain() || [...read.values()].some((valid) => !valid())) return false;
@@ -1147,82 +1296,6 @@ async function drainSpool(url, send, options = {}) {
 //#endregion
 //#region src/capture/client.ts
 const RECOVERY_WARNING = "AgentMemory acknowledged the capture but could not save its recovery copy. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES.";
-//#endregion
-//#region src/capture/event-id.ts
-const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
-const HOST_ID_FIELDS = [
-	"event_id",
-	"eventId",
-	"tool_use_id",
-	"toolUseId",
-	"tool_call_id",
-	"toolCallId",
-	"call_id",
-	"callId",
-	...PROMPT_ID_FIELDS,
-	"message_id",
-	"messageId"
-];
-const PER_EVENT_HOST_ID_FIELDS = HOST_ID_FIELDS.filter((field) => !PROMPT_ID_FIELDS.includes(field));
-const HOST_TIME_FIELDS = [
-	"timestamp",
-	"ts",
-	"created_at",
-	"createdAt",
-	"event_time"
-];
-function stableStringify(value) {
-	if (value === void 0) return "null";
-	if (value === null || typeof value !== "object") {
-		const encoded = JSON.stringify(value);
-		return encoded === void 0 ? "null" : encoded;
-	}
-	if (Array.isArray(value)) return `[${value.map(stableStringify).join(",")}]`;
-	const obj = value;
-	return `{${Object.keys(obj).filter((k) => obj[k] !== void 0).sort().map((k) => `${JSON.stringify(k)}:${stableStringify(obj[k])}`).join(",")}}`;
-}
-function hostScalar(host, fields) {
-	for (const field of fields) {
-		const v = host[field];
-		if (typeof v === "string" && v.trim()) return v.trim();
-		if (typeof v === "number" && Number.isFinite(v)) return String(v);
-	}
-}
-function digest(parts) {
-	return createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 32);
-}
-function promptText(host) {
-	const prompt = host["prompt"] ?? host["userPrompt"];
-	return typeof prompt === "string" ? prompt.replace(/\s+/g, " ").trim() : "";
-}
-function hasHostIdentity(host) {
-	const source = host && typeof host === "object" ? host : {};
-	return hostScalar(source, HOST_ID_FIELDS) !== void 0 || hostScalar(source, HOST_TIME_FIELDS) !== void 0;
-}
-function deriveEventId(hookType, sessionId, host, content) {
-	const source = host && typeof host === "object" ? host : {};
-	const promptId = hookType === "prompt_submit" ? hostScalar(source, PROMPT_ID_FIELDS) : void 0;
-	const hostId = hostScalar(source, promptId ? PER_EVENT_HOST_ID_FIELDS : HOST_ID_FIELDS);
-	if (hostId) return `evh_${digest([
-		"host",
-		sessionId,
-		hookType,
-		hostId
-	])}`;
-	if (promptId) return `evm_${digest([
-		"prompt",
-		sessionId,
-		promptId,
-		promptText(source)
-	])}`;
-	return `evc_${digest([
-		"content",
-		sessionId,
-		hookType,
-		hostScalar(source, HOST_TIME_FIELDS) ?? "",
-		stableStringify(content)
-	])}`;
-}
 //#endregion
 //#region src/hooks/_capture.ts
 const ENDPOINT = resolveHookEndpoint();
@@ -1286,9 +1359,9 @@ function keepUntilDurable(eventId, body, mark, deadline) {
 	}
 	return requeued;
 }
-function startDrainChild() {
+function startDrainChild(followUp = false) {
 	if (process.env[DRAIN_CHILD_ENV] === "1") return;
-	if (!process.argv[1] || drainInProgress(REST_URL)) return;
+	if (!process.argv[1] || !followUp && drainInProgress(REST_URL)) return;
 	try {
 		const child = spawn(process.execPath, [process.argv[1]], {
 			detached: true,
@@ -1320,7 +1393,7 @@ async function captureObservation(body, timeoutMs) {
 	const encoded = JSON.stringify(payload);
 	if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
 		if (appendSpool(REST_URL, eventId, payload, "large-turn").spooled) {
-			startDrainChild();
+			startDrainChild(true);
 			return "spooled";
 		}
 	}
@@ -1334,7 +1407,7 @@ async function captureObservation(body, timeoutMs) {
 	}
 	const { outcome, mark, status } = result;
 	reportRejectedLogin(status);
-	if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
+	if (outcome === "retry" || outcome === "retry-record") return queue(status >= 500 ? "server-error" : `http-${status}`);
 	if ((mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
 	return outcome;
 }
@@ -1349,7 +1422,8 @@ async function runDrainChild() {
 		dir,
 		recovery: { url: REST_URL },
 		maxRecords: DRAIN_MAX_RECORDS,
-		deadlineMs: DRAIN_DEADLINE_MS
+		deadlineMs: DRAIN_DEADLINE_MS,
+		waitForDrain: true
 	}).catch(() => void 0);
 }
 //#endregion

@@ -2,10 +2,12 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { codexEvent, legacyTurnPromptId } from "../src/capture/event-id.js";
 import {
   appendSpool,
   drainSpool,
   parseSentMark,
+  sendOutcome,
   reconcileSent,
   retainSent,
   spoolHasRecords,
@@ -143,6 +145,76 @@ describe("capture spool", () => {
     expect(second).toMatchObject({ claimed: 3, delivered: 3, remaining: 0 });
     expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 0 });
     expect(spoolSummary(URL, { dir, policy }).stats.lastDrainDelivered).toBe(3);
+  });
+
+  it("deduplicates old spooled Codex prompts by content even when their turn address is shared", async () => {
+    const key = legacyTurnPromptId("proj", "ses_spool", "old");
+    for (const prompt of ["first", "next", "first"]) {
+      appendSpool(URL, key, { ...body(prompt), hookType: "prompt_submit", data: { turn_id: "old", prompt } }, "offline", { dir, policy });
+    }
+    const sent: unknown[] = [];
+    const result = await drainSpool(URL, async rec => {
+      sent.push(rec.body.data);
+      return "delivered";
+    }, { dir, policy });
+    expect(sent).toEqual([{ turn_id: "old", prompt: "first" }, { turn_id: "old", prompt: "next" }]);
+    expect(result).toMatchObject({ delivered: 2, duplicates: 1 });
+  });
+
+  it.each(["legacy", "fresh"])("keeps a post-forget %s delivery eligible after a rejected legacy copy", async version => {
+    const old = legacyTurnPromptId("proj", "ses_spool", "old");
+    const data = { turn_id: "old", prompt: "same" };
+    const fresh = codexEvent("proj", "ses_spool", "prompt_submit", data)!.eventId;
+    for (const id of [old, version === "legacy" ? old : fresh]) {
+      appendSpool(URL, id, { ...body(id), hookType: "prompt_submit", data }, "offline", { dir, policy });
+    }
+    const file = spoolPaths(URL, dir).file;
+    const [before, after] = lines(file);
+    const fence = Date.now() - 1000;
+    writeFileSync(file, JSON.stringify({ ...before, spooledAt: new Date(fence - 1).toISOString() }) + "\n" +
+      JSON.stringify({ ...after, spooledAt: new Date(fence + 1).toISOString() }) + "\n");
+    const result = await drainSpool(URL, async rec => Date.parse(rec.spooledAt) <= fence ? "rejected" : "delivered", { dir, policy });
+    expect(result).toMatchObject({ delivered: 1, rejected: 1, duplicates: 0 });
+  });
+
+  it("rotates an ambiguous prompt behind unsent work when just one send fits", async () => {
+    for (const id of ["uncertain", "healthy"]) appendSpool(URL, id, body(id), "timeout", { dir, policy });
+    const seen: string[] = [];
+    for (let i = 0; i < 2; i++) await drainSpool(URL, async rec => {
+      seen.push(rec.eventId);
+      return rec.eventId === "uncertain" ? "retry-record" : "delivered";
+    }, { dir, policy, maxRecords: 1 });
+    expect(seen).toEqual(["uncertain", "healthy"]);
+    expect(lines(spoolPaths(URL, dir).file).map(r => r.eventId)).toEqual(["uncertain"]);
+  });
+
+  it("keeps the original spool time across a replay, lost process and second drain", async () => {
+    const key = legacyTurnPromptId("proj", "ses_spool", "old");
+    appendSpool(URL, key, { ...body("turn"), hookType: "prompt_submit", data: { turn_id: "old", prompt: "question" } },
+      "offline", { dir, policy });
+    const paths = spoolPaths(URL, dir);
+    const at = new Date(Date.now() - 60_000).toISOString();
+    writeFileSync(paths.file, JSON.stringify({ ...lines(paths.file)[0], spooledAt: at }) + "\n");
+    const mark = { bootId: "oldWorker", durableAfterMs: 60_000 };
+    await drainSpool(URL, async () => ({ outcome: "duplicate", mark }), { dir, policy });
+    expect(reconcileSent(URL, "newWorker", { dir, policy }).requeued).toBe(1);
+    const seen: unknown[] = [];
+    await drainSpool(URL, async rec => { seen.push(rec.body.spooledAt); return "delivered"; }, { dir, policy });
+    expect(seen).toEqual([at]);
+  });
+
+  it("defers just the ambiguous prompt and keeps ordinary server failures retryable in order", async () => {
+    for (const id of ["uncertain", "healthy", "offline", "later"]) appendSpool(URL, id, body(id), "timeout", { dir, policy });
+    const seen: string[] = [];
+    const result = await drainSpool(URL, async rec => {
+      seen.push(rec.eventId);
+      if (rec.eventId === "uncertain") return sendOutcome(503, JSON.stringify({
+        status: "rejected", retryable: true, code: "ambiguous_prompt",
+      }));
+      return rec.eventId === "offline" ? sendOutcome(503, "{}") : "delivered";
+    }, { dir, policy });
+    expect(seen).toEqual(["uncertain", "healthy", "offline"]);
+    expect(result).toMatchObject({ delivered: 1, remaining: 3 });
   });
 
   it("sends a spooled event id once even if it was spooled twice", async () => {
@@ -608,17 +680,17 @@ describe("capture spool retention until durable", () => {
 
   it("keeps ineligible records queued without spending the batch on them", async () => {
     const url = "http://localhost:4899";
-    for (let i = 0; i < 5; i++) appendSpool(url, `blocked-${i}`, { sessionId: "blocked" }, "offline");
-    for (let i = 0; i < 3; i++) appendSpool(url, `open-${i}`, { sessionId: "open" }, "offline");
+    for (let i = 0; i < 5; i++) appendSpool(url, `blocked-${i}`, { sessionId: "blocked" }, "offline", { dir });
+    for (let i = 0; i < 3; i++) appendSpool(url, `open-${i}`, { sessionId: "open" }, "offline", { dir });
     const sent: string[] = [];
     const drain = () => drainSpool(url, async record => { sent.push(record.eventId); return "delivered"; }, {
-      maxRecords: 2, eligible: async record => record.body.sessionId !== "blocked",
+      dir, maxRecords: 2, eligible: async record => record.body.sessionId !== "blocked",
     });
     const first = await drain();
     expect(first).toMatchObject({ delivered: 2, remaining: 6 });
     expect(first.error).toBeUndefined();
     await drain();
     expect(sent).toEqual(["open-0", "open-1", "open-2"]);
-    expect(lines(spoolPaths(url).file).map(record => record.eventId)).toEqual([0, 1, 2, 3, 4].map(i => `blocked-${i}`));
+    expect(lines(spoolPaths(url, dir).file).map(record => record.eventId)).toEqual([0, 1, 2, 3, 4].map(i => `blocked-${i}`));
   });
 });

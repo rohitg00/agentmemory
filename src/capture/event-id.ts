@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { scrubImportText } from "../functions/privacy.js";
 
 export const EVENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/;
 export const BACKFILL_PROMPT_LIMIT = 8000;
@@ -109,7 +110,24 @@ export function hookSessionId(host: Record<string, unknown>, codexTurns: boolean
   return ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
 }
 
-/** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
+export function legacyTurnPromptId(project: string, sessionId: string, turnId: string) {
+  return "evc_" + digest([JSON.stringify([project, sessionId, turnId, "user", "prompt_submit"])]);
+}
+
+// Only collapse exact resends of old, turn-wide spool records. The daemon
+// handles semantic equivalence and applies the forget fence at delivery.
+export function spoolDeliveryKey(eventId: string, body: Record<string, unknown>): string {
+  const { project, sessionId, hookType, data } = body;
+  if (hookType !== "prompt_submit" || typeof project !== "string" || typeof sessionId !== "string" ||
+      !data || typeof data !== "object" || !eventId.startsWith("evc_")) return eventId;
+  const host = data as Record<string, unknown>;
+  const turn = hostScalar(host, ["turn_id", "turnId"]);
+  const prompt = host.prompt ?? host.userPrompt;
+  if (!turn || typeof prompt !== "string" || eventId !== legacyTurnPromptId(project, sessionId, turn)) return eventId;
+  return eventId + "\0" + digest([prompt]);
+}
+
+/** Multiple user messages can share a turn. The final answer still has a single address. */
 export function codexEvent(project: string, sessionId: string, event: string, host: Record<string, unknown>) {
   const turnId = hostScalar(host, ["turn_id", "turnId"]);
   if (!turnId || !project || !sessionId || sessionId === "unknown" ||
@@ -120,6 +138,9 @@ export function codexEvent(project: string, sessionId: string, event: string, ho
   const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
   if (typeof content !== "string" || !content.trim()) return;
   const role = event === "stop" ? "assistant" : "user";
-  const eventId = "evc_" + digest([JSON.stringify([project, sessionId, turnId, role, event])]);
-  return { eventId, turn: { turnId, role, event } };
+  const identity = [project, sessionId, turnId, role, event];
+  const legacyEventId = role === "user" ? legacyTurnPromptId(project, sessionId, turnId) : undefined;
+  if (role === "user") identity.push(digest([scrubImportText(content).trim()]));
+  const eventId = "evc_" + digest([JSON.stringify(identity)]);
+  return { eventId, legacyEventId, turn: { turnId, role, event } };
 }

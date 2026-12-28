@@ -7,7 +7,7 @@ import type { CompressedObservation, HookPayload, Session } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
 import { STATE_SCOPE_SAVE_LIMIT_BYTES } from "../state/scope-size.js";
 import type { StateKV } from "../state/kv.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
 import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId } from "../capture/event-id.js";
@@ -18,13 +18,14 @@ import {
   captureEventScope as eventScope,
   type CompletedEvent,
 } from "../capture/event-record.js";
+import { ambiguousPrompt, priorTurnPrompt, queuedPriorPrompt } from "../capture/legacy-turn.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
 import { readTurnText, TURN_TEXT_LIMIT } from "./observation-source.js";
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
-import { scrubRecord } from "./privacy.js";
+import { scrubRecord, stripImportData } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
@@ -77,7 +78,7 @@ export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
   | { status: "accepted"; state: "retrying"; eventId: string; observationId: string; attempts: number; nextAttemptAt: string; error: string }
   | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true }
-  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" };
+  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" | "ambiguous_prompt" };
 
 export interface CapturePolicy {
   maxAttempts: number;
@@ -503,6 +504,16 @@ export function registerCaptureFunctions(
       }
     }
     const key = captureKey(payload.project, payload.sessionId, eventId);
+    // Called only by duplicate() under the observation lock. Forget may
+    // have committed its marker or deleted the row since the initial read.
+    async function repairIndex(id: string, expectedKey: string) {
+      const live = await kv.get<CompressedObservation>(KV.observations(payload.sessionId), id);
+      if (!live || live.id !== id || live.sessionId !== payload.sessionId ||
+          (live.captureKey !== expectedKey && (live.captureKey !== undefined || id.startsWith("obs_turn_")))) return;
+      const receipt = await kv.get<CompletedEvent>(eventScope(expectedKey), expectedKey);
+      if (receipt && (receipt.state === "deleted" || receipt.observationId !== id)) return;
+      await restoreIndexEntries(live, kv);
+    }
     if (input.recovery && (!turn || guardedRecovery.getStore() !== key)) {
       return { status: "rejected", eventId, error: "Missing exclusion guard", retryable: false };
     }
@@ -517,7 +528,10 @@ export function registerCaptureFunctions(
         return { status: "duplicate", state, eventId, observationId, deduplicated: true };
       });
     }
-    return withKeyedLock(`capture:${key}`, async () => {
+    const prior = turn?.legacyEventId && captureKey(payload.project, payload.sessionId, turn.legacyEventId);
+    const locks = [`capture:${key}`];
+    if (prior) locks.push(`capture:${prior}`);
+    return withKeyedLocks(locks, async () => {
       let storedObservationId: string | undefined;
       if (clientEventId) {
         const done = await kv.get<CompletedEvent>(eventScope(key), key);
@@ -532,7 +546,7 @@ export function registerCaptureFunctions(
             return { status: "rejected", eventId, error: "Cannot verify Codex observation", retryable: true };
           }
           if (stored !== null) {
-            return duplicate("completed", done.observationId, stored ? () => restoreIndexEntries(stored, kv).catch(() => {}) : undefined);
+            return duplicate("completed", done.observationId, stored ? () => repairIndex(stored.id, key).catch(() => {}) : undefined);
           }
           storedObservationId = done.observationId;
           logger.warn("capture event was marked stored but its observation is missing, storing it again", {
@@ -543,6 +557,20 @@ export function registerCaptureFunctions(
       }
       const queued = knownEmpty() ? null : await queuedRecord(key);
       if (queued) return duplicate(queued.status, queued.observationId);
+      if (prior) {
+        // A pre-follow-up deletion covered the whole prompt slot.
+        const marker = await kv.get<CompletedEvent>(eventScope(prior), prior);
+        if (marker?.state === "deleted") return duplicate("completed", marker.observationId);
+        const pending = knownEmpty() ? null : await queuedRecord(prior);
+        const data = payload.data as Record<string, unknown>;
+        const prompt = data.prompt ?? data.userPrompt;
+        if (pending && queuedPriorPrompt(pending, key)) return duplicate(pending.status, pending.observationId);
+        const stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, data.maskKinds, pending)
+          .catch(error => error === ambiguousPrompt ? ambiguousPrompt : null);
+        if (stored instanceof Error) return { status: "rejected", eventId, error: stored.message, code: "ambiguous_prompt", retryable: true };
+        if (stored === null) return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true };
+        if (stored) return duplicate("completed", stored.id, () => repairIndex(stored.id, prior).catch(() => {}));
+      }
       if (!turn && clientEventId && !storedObservationId) {
         const legacy = await legacyPromptCapture(payload, key);
         if (legacy) return duplicate("completed", legacy.observationId, legacy.claim);
@@ -557,6 +585,16 @@ export function registerCaptureFunctions(
       }
       const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
+      if (prior) {
+        const { maskKinds: _previewHint, ...data } = payload.data as Record<string, unknown>;
+        // A direct submission or an older hook can still contain a short
+        // credential. Apply import redaction before writing the inbox.
+        for (const field of ["prompt", "userPrompt"]) {
+          const value = data[field];
+          if (typeof value === "string") data[field] = stripImportData(value);
+        }
+        cleanPayload.data = data;
+      }
       const rec: InboxRecord = {
         ...(input.recovery ? { recovery: true } : {}),
         ...(turn ? { codexTurn: true, sessionFingerprint: await sessionFingerprint(payload.sessionId) } : {}),
@@ -592,7 +630,7 @@ export function registerCaptureFunctions(
     return withKeyedLock(`capture:${key}`, async () => {
       const rec = await queuedRecord(key);
       if (!rec || await cancelIfForgotten(rec)) return "gone";
-      if (rec.recovery && guardedRecovery.getStore() !== key) return "waiting";
+      if (rec.recovery && guardedRecovery.getStore() !== key && !queuedPriorPrompt(rec, guardedRecovery.getStore())) return "waiting";
       if (rec.payload?.codexTurn && !codexTurnsEnabled()) return "waiting";
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
@@ -702,11 +740,14 @@ export function registerCaptureFunctions(
     return removed;
   }
 
-  async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "rejected"> {
+  async function spoolSender(record: SpoolRecord): Promise<Delivery | "retry" | "retry-record" | "rejected"> {
     const payload = spoolPayload(record.body);
     if (!payload) return "rejected";
     const outcome = await capture({ payload, eventId: record.eventId, spooledAt: record.body["spooledAt"] });
-    if (outcome.status === "rejected") return outcome.retryable ? "retry" : "rejected";
+    if (outcome.status === "rejected") {
+      if (outcome.code === "ambiguous_prompt") return "retry-record";
+      return outcome.retryable ? "retry" : "rejected";
+    }
     return { outcome: outcome.status === "duplicate" ? "duplicate" : "delivered", mark };
   }
 
@@ -810,17 +851,33 @@ export function registerCaptureFunctions(
     };
   });
 
-  sdk.registerFunction("mem::capture-drain", async (input?: { key?: string; discard?: boolean }) => {
+  sdk.registerFunction("mem::capture-drain", async (input?: {
+    key?: string; discard?: boolean; discardLegacyKey?: string;
+    priorPrompt?: { project: string; sessionId: string; key: string; prompt: string };
+  }) => {
     // A scoped drain must never replay an unrelated local spool during reconciliation.
     if (input?.key !== undefined) {
       const key = input.key;
       if (!/^cap_[0-9a-f]{40}$/.test(key)) throw new Error("Invalid capture key");
       if (guardedRecovery.getStore() !== key) throw new Error("Missing exclusion guard");
       if (input.discard === true) {
-        return withKeyedLock(`capture:${key}`, async () => {
-          const rec = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key);
-          if (rec?.recovery && rec.key === key) await removeInbox(rec);
+        const prior = input.discardLegacyKey;
+        const keys = isCaptureKey(prior) ? [key, prior] : [key];
+        return withKeyedLocks(keys.map(id => `capture:${id}`), async () => {
+          for (const id of keys) {
+            const rec = await kv.get<InboxRecord>(KV.captureRecoveryInbox, id);
+            if (rec?.recovery && rec.key === id && (id === key || queuedPriorPrompt(rec, key))) await removeInbox(rec);
+          }
           return { discarded: true };
+        });
+      }
+      if (input.priorPrompt) {
+        const { project, sessionId, key: prior, prompt } = input.priorPrompt;
+        if (!isCaptureKey(prior)) throw new Error("Invalid capture key");
+        return withKeyedLock(`obs:${sessionId}`, async () => {
+          if ((await kv.get<CompletedEvent>(eventScope(prior), prior))?.state === "deleted") return {};
+          const live = await priorTurnPrompt(kv, project, sessionId, prior, key, prompt);
+          return live ? { observationId: live.id } : {};
         });
       }
       await retryOne(key, false);

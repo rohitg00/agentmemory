@@ -1,7 +1,8 @@
 import * as zlib from "node:zlib";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
-import { stripImportData } from "../functions/privacy.js";
+import { scrubImportText } from "../functions/privacy.js";
+export { scrubImportText };
 
 const maxBytes = 32 * 1024 * 1024;
 
@@ -21,11 +22,6 @@ export function restrictedMetadata(row: Row, restricted: (meta: Row) => boolean)
     if (object(privacy) && restricted(privacy)) return true;
   }
   return false;
-}
-
-export function scrubImportText(text: string): string {
-  const normalized = text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC");
-  return stripImportData(normalized);
 }
 
 export function filterImportText(text: string): string {

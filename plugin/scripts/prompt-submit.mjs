@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { execSync } from "node:child_process";
-import { captureObservation, isDrainChild, runDrainChild, stripPrivateData, withEventId } from "./_capture.mjs";
+import { captureObservation, isDrainChild, runDrainChild, withEventId } from "./_capture.mjs";
 //#region src/hooks/_input.ts
 async function readHookInput(stream = process.stdin) {
 	const input = await text(stream);
@@ -57,6 +57,110 @@ function codexHookEnabled(name) {
 	return (process.env[name] ?? readEnvFileValue(name)) === "true";
 }
 //#endregion
+//#region src/functions/privacy.ts
+const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
+function redactPrivateBlocks(input) {
+	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+	let out = "";
+	let cursor = 0;
+	let depth = 0;
+	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
+		const closing = match[0].startsWith("</");
+		if (!closing) {
+			const end = input.indexOf(">", tokens.lastIndex);
+			if (end === -1) break;
+			tokens.lastIndex = end + 1;
+		}
+		if (depth === 0) {
+			if (closing) continue;
+			out += input.slice(cursor, match.index);
+			depth = 1;
+		} else if (closing) {
+			depth -= 1;
+			if (depth === 0) {
+				out += "[REDACTED]";
+				cursor = match.index + match[0].length;
+			}
+		} else depth += 1;
+	}
+	if (depth > 0) return `${out}[REDACTED]`;
+	return out + input.slice(cursor);
+}
+const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
+const SECRET_PATTERN_SOURCES = [
+	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
+	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
+	/(?<![\p{L}\p{N}\p{M}_])sk-proj-[A-Za-z0-9\-_]{20,}/gu,
+	/(?<![\p{L}\p{N}\p{M}_])(?:sk|pk|rk|ak)-[A-Za-z0-9][A-Za-z0-9\-_]{19,}/gu,
+	/(?<![\p{L}\p{N}\p{M}_])sk-ant-[A-Za-z0-9\-_]{20,}/gu,
+	/gh[pus]_[A-Za-z0-9]{36,}/g,
+	/github_pat_[A-Za-z0-9_]{22,}/g,
+	/xoxb-[A-Za-z0-9\-]+/g,
+	/AKIA[0-9A-Z]{16}/g,
+	/AIza[A-Za-z0-9\-_]{35}/g,
+	/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
+	/npm_[A-Za-z0-9]{36}/g,
+	/glpat-[A-Za-z0-9\-_]{20,}/g,
+	/dop_v1_[A-Za-z0-9]{64}/g
+];
+const PRIVATE_KEY_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
+const URL_CREDENTIALS_RE = /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#@"'<>]+@/gi;
+function stripImportData(input) {
+	return redactSecrets(redactPrivateBlocks(input), true);
+}
+function normalizeImportText(text) {
+	return redactPrivateBlocks(text).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC");
+}
+function scrubImportText(text) {
+	return stripImportData(normalizeImportText(text));
+}
+function scrubHookPrompt(text) {
+	const tagged = redactSecrets(redactPrivateBlocks(normalizeImportText(text)), true, true);
+	if (!tagged.includes("[REDACTED_SECRET")) return { prompt: tagged };
+	let maskKinds = "";
+	for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs]["'~]?))?\]/g)) {
+		if (maskKinds.length >= 4095) break;
+		maskKinds += marker[1] ?? "?";
+	}
+	return maskKinds ? {
+		prompt: tagged.replace(/\0[qbs]["'~]?/g, ""),
+		maskKinds
+	} : { prompt: tagged };
+}
+function stripSecrets(input) {
+	return redactSecrets(input, false);
+}
+function redactSecrets(input, importing, classify = false) {
+	if (!importing) return redactPass(input, false, false);
+	let text = input;
+	for (let pass = 0; pass < 4; pass++) {
+		const clean = redactPass(text, importing, classify);
+		if (clean === text) return clean;
+		text = clean;
+	}
+	return "[REDACTED_SECRET]";
+}
+function maskHint(field, qualified) {
+	const kind = qualified ? "q" : "b";
+	if (field.length < 20) return kind;
+	const previous = stripSecrets(field);
+	const at = previous.indexOf("[REDACTED_SECRET]");
+	if (at < 0 || at + 17 === previous.length) return kind;
+	return kind + (/[:=][ \t]*(["'])/.exec(field)?.[1] ?? "~");
+}
+function redactPass(input, importing, classify) {
+	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
+	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), standard);
+	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), standard + "@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + "\"");
+	if (importing) result = result.replace(/\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, (field, qualifier) => classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
+	for (const source of SECRET_PATTERN_SOURCES) {
+		const pattern = new RegExp(source.source, source.flags);
+		result = result.replace(pattern, standard);
+	}
+	return result;
+}
+//#endregion
 //#region src/capture/event-id.ts
 const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
 [
@@ -103,7 +207,16 @@ function hookSessionId(host, codexTurns) {
 	if (codexTurns) ids.push(host.thread_id, host.threadId);
 	return ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
 }
-/** Bind only host-attested user prompts and final answers. Replays need no clock or text match. */
+function legacyTurnPromptId(project, sessionId, turnId) {
+	return "evc_" + digest([JSON.stringify([
+		project,
+		sessionId,
+		turnId,
+		"user",
+		"prompt_submit"
+	])]);
+}
+/** Multiple user messages can share a turn. The final answer still has a single address. */
 function codexEvent(project, sessionId, event, host) {
 	const turnId = hostScalar(host, ["turn_id", "turnId"]);
 	if (!turnId || !project || !sessionId || sessionId === "unknown" || internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted || host.status && ![
@@ -115,14 +228,18 @@ function codexEvent(project, sessionId, event, host) {
 	const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
 	if (typeof content !== "string" || !content.trim()) return;
 	const role = event === "stop" ? "assistant" : "user";
+	const identity = [
+		project,
+		sessionId,
+		turnId,
+		role,
+		event
+	];
+	const legacyEventId = role === "user" ? legacyTurnPromptId(project, sessionId, turnId) : void 0;
+	if (role === "user") identity.push(digest([scrubImportText(content).trim()]));
 	return {
-		eventId: "evc_" + digest([JSON.stringify([
-			project,
-			sessionId,
-			turnId,
-			role,
-			event
-		])]),
+		eventId: "evc_" + digest([JSON.stringify(identity)]),
+		legacyEventId,
 		turn: {
 			turnId,
 			role,
@@ -305,10 +422,10 @@ async function main() {
 		project,
 		cwd,
 		timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-		data: {
-			...bound ? { turn_id: bound.turn.turnId } : {},
-			prompt: bound && typeof prompt === "string" ? stripPrivateData(prompt) : prompt
-		}
+		data: bound && typeof prompt === "string" ? {
+			turn_id: bound.turn.turnId,
+			...scrubHookPrompt(prompt)
+		} : { prompt }
 	};
 	captureObservation(bound ? {
 		...body,

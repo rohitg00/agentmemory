@@ -20,6 +20,7 @@ import { basename, join, resolve } from "node:path";
 import { readEnvFileValue } from "../secret-store.js";
 import { resolveDataDir } from "../cli-data-dir.js";
 import { scrubRecord } from "../functions/privacy.js";
+import { spoolDeliveryKey } from "./event-id.js";
 
 export interface SpoolRecord {
   v: 1;
@@ -92,18 +93,20 @@ export interface SpoolSummary {
   stats: SpoolStats;
 }
 
-export type SendOutcome = "delivered" | "duplicate" | "rejected" | "retry";
+export type SendOutcome = "delivered" | "duplicate" | "rejected" | "retry" | "retry-record";
 export type Delivery = { outcome: SendOutcome; mark: SentMark | null };
 type DrainOutcome = SendOutcome | "deferred";
 
-function rejectionBody(body: unknown): boolean {
+function rejectionBody(body: unknown) {
   let value = body;
   if (typeof value === "string") {
     try { value = JSON.parse(value); } catch { return false; }
   }
   if (!value || typeof value !== "object") return false;
   const record = value as Record<string, unknown>;
-  return record.status === "rejected" && record.retryable !== true;
+  if (record.status !== "rejected") return false;
+  if (record.retryable !== true) return "rejected";
+  return record.code === "ambiguous_prompt" ? "retry-record" : false;
 }
 
 export function sendOutcome(status: number, body: unknown): SendOutcome {
@@ -111,7 +114,12 @@ export function sendOutcome(status: number, body: unknown): SendOutcome {
     return status === 200 || (body as { status?: unknown } | null)?.status === "duplicate" ? "duplicate" : "delivered";
   }
   if (status === 413) return "rejected";
-  return (status === 400 || status === 422) && rejectionBody(body) ? "rejected" : "retry";
+  if (status === 400 || status === 422 || status === 503) {
+    const reason = rejectionBody(body);
+    if (status === 503) return reason === "retry-record" ? reason : "retry";
+    if (reason === "rejected") return reason;
+  }
+  return "retry";
 }
 
 export interface DrainResult {
@@ -130,6 +138,7 @@ export interface DrainResult {
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const MIN_MAX_BYTES = 64 * 1024;
 const MAX_RECORD_BYTES = 256 * 1024;
+const MAX_RETAINED_RECORD_BYTES = 25 * 1024 * 1024;
 const DEFAULT_MAX_AGE_HOURS = 168;
 const LOCK_STALE_MS = 10_000;
 const DRAIN_LOCK_STALE_MS = 120_000;
@@ -165,7 +174,7 @@ export function spoolPolicy(env: NodeJS.ProcessEnv = process.env): SpoolPolicy {
     enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
     maxBytes,
     maxAgeMs: maxAgeHours * 3600_000,
-    maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4)),
+    maxRecordBytes: retained ? Math.min(MAX_RETAINED_RECORD_BYTES, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4)),
   };
 }
 
@@ -536,12 +545,12 @@ export type RetainOutcome = "retained" | "skipped" | "failed";
 // Retry counts, old boot IDs and delivery errors are not part of a new recovery copy.
 function recoveryCopy(
   eventId: string, body: Record<string, unknown>, now: number, maxRecordBytes: number,
-  mode: "live" | "replay" | "held",
+  mode: "live" | "replay" | "held", spooledAt?: string,
 ) {
   const record: SpoolRecord = {
     v: 1,
     eventId,
-    spooledAt: new Date(now).toISOString(),
+    spooledAt: spooledAt ?? new Date(now).toISOString(),
     // Keep the marker the same width as "sent" so an exact-fit replacement still fits.
     reason: mode === "held" ? "held" : "sent",
     attempts: 0,
@@ -725,6 +734,26 @@ function ownsFile(file: string, ttl?: number): () => boolean {
   };
 }
 
+// Only detached hooks wait. Coalesce the waiters and release their lock
+// before the next claim, so a later append can always schedule its own turn.
+async function waitForDrainLock(paths: SpoolPaths): Promise<boolean> {
+  const waiter = paths.drainLock + ".next";
+  const end = Date.now() + DRAIN_LOCK_STALE_MS + 1_000;
+  // tryLock removes expired files. Retry acquisition only for that case.
+  const reserve = () => tryLock(waiter, DRAIN_LOCK_STALE_MS + 2_000);
+  if (!reserve() && (existsSync(waiter) || !reserve())) return false;
+  const ownsWait = ownsFile(waiter);
+  try {
+    while (Date.now() < end && ownsWait() && fileSize(paths.file) > 0) {
+      if (tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return true;
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    return false;
+  } finally {
+    if (ownsWait()) releaseLock(waiter);
+  }
+}
+
 export async function drainSpool(
   url: string,
   send: (record: SpoolRecord) => Promise<DrainOutcome | Delivery>,
@@ -733,6 +762,7 @@ export async function drainSpool(
     dir?: string;
     maxRecords?: number;
     deadlineMs?: number;
+    waitForDrain?: boolean;
     replayRetained?: boolean;
     recovery?: { url: string; dir?: string };
     readCaptureStatus?: () => Promise<unknown>;
@@ -751,8 +781,10 @@ export async function drainSpool(
   try {
     ensureDir(paths.dir);
   } catch {}
+  if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS) && !(options.waitForDrain && await waitForDrainLock(paths))) {
+    return { ...result, skipped: "locked" };
+  }
   const deadline = Date.now() + Math.min(options.deadlineMs || DRAIN_SEND_WINDOW_MS, DRAIN_SEND_WINDOW_MS);
-  if (!tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) return { ...result, skipped: "locked" };
   const ownsDrain = ownsFile(paths.drainLock, DRAIN_LOCK_STALE_MS);
   try {
     // An HTTP upgrade on the same port shares a queue with the destination's new acknowledgements.
@@ -788,16 +820,17 @@ export async function drainSpool(
     const now = Date.now();
     const maxRecords = options.maxRecords ?? Number.POSITIVE_INFINITY;
     const leftover: SpoolRecord[] = [];
+    const blocked: SpoolRecord[] = [];
     let stopped = false;
     let processed = 0;
     for (const { rec, bytes, valid } of records) {
-      if (seen.has(rec.eventId)) {
-        result.duplicates++;
-        continue;
-      }
-      seen.add(rec.eventId);
       if (isExpired(rec, policy, now)) {
         result.expired++;
+        continue;
+      }
+      const id = spoolDeliveryKey(rec.eventId, rec.body);
+      if (seen.has(id)) {
+        result.duplicates++;
         continue;
       }
       if (stopped || processed >= maxRecords || Date.now() >= deadline) {
@@ -813,7 +846,7 @@ export async function drainSpool(
       try {
         // A smaller current budget must still allow replay of an older admitted line.
         const replacement = {
-          bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
+          bytes: sameFile ? Math.min(bytes, MAX_RETAINED_RECORD_BYTES) : 0,
           valid: () => ownsDrain() && valid(),
         };
         let limit = policy.maxRecordBytes;
@@ -821,7 +854,7 @@ export async function drainSpool(
         else if (migrating) limit = Math.min(limit, replacement.bytes);
         else limit = Math.max(limit, replacement.bytes);
         const hold = rec.reason === "held" || (sameFile && bytes > policy.maxRecordBytes);
-        const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay");
+        const copy = policy.enabled && recoveryCopy(rec.eventId, rec.body, now, limit, hold ? "held" : "replay", rec.spooledAt);
         if (policy.enabled && !copy) {
           outcome = "deferred";
         } else {
@@ -842,17 +875,24 @@ export async function drainSpool(
         outcome = "retry";
         result.error = err instanceof Error ? err.message : String(err);
       }
+      // A rejection may reflect an old spool time before a forget fence.
+      // Only an acknowledged delivery can suppress a later submission.
+      if (outcome === "delivered" || outcome === "duplicate") seen.add(id);
       if (outcome === "delivered") result.delivered++;
       else if (outcome === "duplicate") result.duplicates++;
       else if (outcome === "rejected") result.rejected++;
       else if (outcome === "deferred") {
         result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
         leftover.push(rec);
+      } else if (outcome === "retry-record") {
+        blocked.push({ ...rec, attempts: (rec.attempts ?? 0) + 1 });
       } else {
         stopped = true;
         leftover.push({ ...rec, attempts: (rec.attempts ?? 0) + 1 });
       }
     }
+    // Even a one-record batch must make progress past a held prompt.
+    for (const rec of blocked) leftover.push(rec);
     result.remaining = leftover.length;
     const finished = withLock(paths.lock, (locked) => {
       if (!ownsDrain() || [...read.values()].some(valid => !valid())) return false;
