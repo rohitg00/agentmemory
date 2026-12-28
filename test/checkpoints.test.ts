@@ -123,6 +123,14 @@ describe("Checkpoint Functions", () => {
       expect(expiresAt).toBeGreaterThanOrEqual(before + 60000);
     });
 
+    it("rejects an out-of-range expiresInMs", async () => {
+      await expect(sdk.trigger("mem::checkpoint-create", {
+        name: "Timed Gate",
+        expiresInMs: 1e16,
+      })).resolves.toEqual({ success: false, error: "expiresInMs exceeds the supported date range" });
+      expect(await kv.list(KV.checkpoints)).toEqual([]);
+    });
+
     it("creates action edges for linkedActionIds", async () => {
       await kv.set("mem:actions", "act_1", makeAction("act_1"));
       await kv.set("mem:actions", "act_2", makeAction("act_2"));
