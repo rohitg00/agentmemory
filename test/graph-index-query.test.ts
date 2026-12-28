@@ -294,10 +294,11 @@ describe("bounded graph query surfaces", () => {
     const snapshots = store.get(KV.graphSnapshot)!;
     const clean = snapshots.get("current") as Record<string, unknown>;
     for (const invalid of [null, { dirty: true }, { pendingMutation: {} }, { sampleIncomplete: true },
+      { stats: { totalNodes: 1, totalEdges: 1 } },
       { stats: { totalNodes: 3, totalEdges: 2 } }, { topDegrees: { a: 1 } }, { topNodes: [node("a")] }]) {
       snapshots.set("current", invalid && { ...clean, ...invalid });
       const page = await queryGraphIndex(kv, { overview: true, limit: 2 });
-      expect(page).toMatchObject({ fromSnapshot: false, degrees: { a: 1, b: 1 } });
+      expect(page).toMatchObject({ fromSnapshot: false, totalNodes: 3, totalEdges: 1, degrees: { a: 1, b: 1 } });
       expect(page.edges.map(e => e.id)).toEqual(["ab"]);
     }
     snapshots.set("current", clean);

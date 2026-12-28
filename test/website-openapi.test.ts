@@ -39,6 +39,14 @@ describe("website OpenAPI description", () => {
     expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
+  it("documents safe integer bounds for export observation paging", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    const params = spec.paths["/agentmemory/export"].get.parameters!;
+    for (const [name, minimum] of [["observationLimit", 1], ["observationOffset", 0]] as const) {
+      expect(params.find(p => p.name === name)?.schema).toEqual({ type: "integer", minimum, maximum: Number.MAX_SAFE_INTEGER });
+    }
+  });
+
   it("has one operation for every registered HTTP route", () => {
     const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));

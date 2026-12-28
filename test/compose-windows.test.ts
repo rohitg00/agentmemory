@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { inspectWindowsProcess } from "../src/cli/compose-process.js";
 import { parse } from "yaml";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +17,33 @@ const options = (overrides: Record<string, unknown> = {}) => ({
   startupTimeoutMs: 300_000,
   windows: true,
   ...overrides,
+});
+
+describe("Windows process identity", () => {
+  it("allows a cold PowerShell start within the 60 s smoke deadline and queries only the requested PID", () => {
+    const process = { command: "iii --compose", executable: "C:\\Tools\\iii.exe" };
+    const run = vi.fn((_file: string, _args: string[], _opts: { timeout?: number }) => JSON.stringify(process));
+    expect(inspectWindowsProcess(123, run)).toEqual(process);
+    const [[file, args, opts]] = run.mock.calls;
+    expect(file).toBe("powershell.exe");
+    expect(opts.timeout).toBeGreaterThanOrEqual(45_000);
+    expect(opts.timeout).toBeLessThan(60_000);
+    const script = args.at(-1)!;
+    const query = script.indexOf("CimCmdlets\\Get-CimInstance");
+    expect(query).toBeGreaterThan(0);
+    expect(script.slice(0, query)).toContain("$env:PSModulePath = $PSHOME + '\\Modules'");
+    expect(script.slice(query)).toContain("ProcessId = 123");
+  });
+
+  it("declines unverifiable ownership without querying an invalid PID", () => {
+    const run = vi.fn(() => "not json");
+    expect(inspectWindowsProcess(0, run)).toBeNull();
+    expect(inspectWindowsProcess(1.5, run)).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+    expect(inspectWindowsProcess(123, run)).toBeNull();
+    expect(inspectWindowsProcess(123, () => JSON.stringify({ command: "iii", executable: null }))).toBeNull();
+    expect(inspectWindowsProcess(123, () => { throw new Error("ETIMEDOUT"); })).toBeNull();
+  });
 });
 
 describe("Windows Worker Compose render", () => {

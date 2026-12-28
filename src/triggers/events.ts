@@ -11,10 +11,11 @@ import {
   getConsolidationCooldownMs,
   isAgentScopeIsolated,
   isConsolidationEnabled,
+  isGraphAutoExtractEnabled,
 } from "../config.js";
 import { logger } from "../logger.js";
 import { nameSession } from "../functions/session-title.js";
-import { getSummaryTriggerTimeoutMs } from "../functions/summary-state.js";
+import { getSummaryTriggerTimeoutMs, summaryRunFingerprint, type SummaryTarget } from "../functions/summary-state.js";
 import { noteMemoryChange, noteSessionChange } from "../state/viewer-counts.js";
 
 // Global marker recording when corpus consolidation last ran, used to debounce
@@ -48,13 +49,19 @@ function consolidationDue(kv: StateKV): Promise<boolean> {
 }
 
 export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
-  sdk.registerFunction("event::session::stopped", async (data: { sessionId: string; skipConsolidation?: boolean }) => {
+  sdk.registerFunction("event::session::stopped", async (data: SummaryTarget & { skipConsolidation?: boolean }) => {
+    const staleRun = async () => {
+      const session = await kv.get<Session>(KV.sessions, data.sessionId);
+      return !session || summaryRunFingerprint(session) !== data.expectedRun;
+    };
+    if (data.expectedRun !== undefined && await staleRun()) return { success: false, error: "stale_run" };
     const summary = await sdk.trigger<typeof data, { unchanged?: boolean } | undefined>({
       function_id: "mem::summarize",
       payload: data,
       timeoutMs: getSummaryTriggerTimeoutMs(),
     });
     if (summary?.unchanged === true) return summary;
+    if (data.expectedRun !== undefined && await staleRun()) return { success: false, error: "stale_run" };
     const fireVoid = (function_id: string, payload: unknown) =>
       sdk
         .trigger({ function_id, payload, action: TriggerAction.Void() })
@@ -67,8 +74,9 @@ export function registerEventTriggers(sdk: IIIClient, kv: StateKV): void {
     if (isReflectEnabled()) {
       fireVoid("mem::slot-reflect", { sessionId: data.sessionId });
     }
-    // Unconditional: mem::graph-extract gates its LLM pass internally.
-    fireVoid("mem::graph-extract", { sessionId: data.sessionId });
+    if (isGraphAutoExtractEnabled()) {
+      fireVoid("mem::graph-extract", { sessionId: data.sessionId });
+    }
     try {
       await nameSession(kv, data.sessionId);
     } catch (err) {

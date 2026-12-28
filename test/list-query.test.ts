@@ -80,6 +80,9 @@ describe("list query helpers", () => {
   it("matches text case-insensitively across fields", () => {
     expect(matchesText("AUTH", "fix auth bug", undefined)).toBe(true);
     expect(matchesText("auth", null, "other")).toBe(false);
+    expect(matchesText("ﾌｧｲﾙ", "ファイル名")).toBe(true);
+    expect(matchesText("Café", null, "Cafe\u0301")).toBe(true);
+    expect(matchesText("cafe", "café")).toBe(false);
     expect(matchesText(undefined, "anything")).toBe(true);
   });
 });
