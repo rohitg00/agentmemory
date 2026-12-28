@@ -249,6 +249,8 @@ it.each(["ahead", "missing"])("blocks only the cancelled padded prompt (client c
   const current = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
   expect(await post({ ...payload, project: "p", sessionId: "s", eventId: current })).toMatchObject({ status_code: 201 });
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  // A later independent canonical write must not erase the original cancellation.
+  expect(parseSentMark((await post(body)).body)).toBeNull();
 });
 
 it("does not prune a dead record retried while checking deleted legacy slots", async () => {
@@ -404,7 +406,8 @@ it("locks both sessions until a padded legacy prompt has been stored", async () 
 });
 
 it.each(["forget", "retry"])("keeps the committed padded legacy prompt receipt when inbox cleanup fails (%s)", async action => {
-  const { replay, kv, sdk, sessionId, payload } = oldPaddedTurn();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { replay, post, kv, sdk, sessionId, payload, eventId } = oldPaddedTurn();
   const remove = kv.delete;
   kv.delete = async (scope, id) => {
     if (scope === KV.captureCodexInbox) throw new Error("cleanup interrupted");
@@ -416,6 +419,7 @@ it.each(["forget", "retry"])("keeps the committed padded legacy prompt receipt w
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([key]);
   const receipt = await kv.get(captureEventScope(key), key);
   expect(receipt).toMatchObject({ key, sessionId: "s", observationId: "obs_turn_" + key.slice(4) });
+  vi.setSystemTime(Date.now() + 1000);
   if (action === "forget") await sdk.trigger("mem::forget", { sessionId });
   else {
     await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
@@ -423,7 +427,127 @@ it.each(["forget", "retry"])("keeps the committed padded legacy prompt receipt w
   }
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
   expect(await kv.get(captureEventScope(key), key)).toEqual(receipt);
-  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+  vi.setSystemTime(Date.now() + 1000);
+  expect(await replay()).toMatchObject({ status_code: 422 });
+  for (const clock of [{}, { spooledAt: new Date().toISOString() }]) {
+    const result = await post({ ...payload, eventId, ...clock });
+    expect(result).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId: "obs_turn_" + key.slice(4) } });
+    expect(parseSentMark(result.body)).not.toBeNull();
+  }
+  expect(await kv.listKeys(KV.observations("s"))).toEqual(["obs_turn_" + key.slice(4)]);
+});
+
+it.each(["missing", "later"])("uses the padded replay's own clock after a committed handoff (%s)", async clock => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { replay, post, kv, sdk, sessionId, payload, eventId } = oldPaddedTurn();
+  expect(await replay()).toMatchObject({ status_code: 201 });
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  vi.setSystemTime(Date.now() + 1000);
+  await sdk.trigger("mem::forget", { sessionId });
+  vi.setSystemTime(Date.now() + 1000);
+  const body = { ...payload, eventId, ...(clock === "later" ? { spooledAt: new Date().toISOString() } : {}) };
+  const result = await post(body);
+  expect(result).toMatchObject({ status_code: 200, body: { status: "duplicate" } });
+  expect(parseSentMark(result.body)).not.toBeNull();
+  await sdk.trigger("mem::forget", { sessionId: "s" });
+  expect(parseSentMark((await post(body)).body)).toBeNull();
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+});
+
+async function interruptCompletionReceipt() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const turn = oldPaddedTurn();
+  const { replay, kv, payload } = turn;
+  const key = captureKey("p", "s", codexEvent("p", "s", payload.hookType, payload.data)!.eventId);
+  const id = "obs_turn_" + key.slice(4);
+  const write = kv.set;
+  kv.set = async (scope, k, value) => {
+    if (scope === captureEventScope(key) && k === key) throw new Error("receipt interrupted");
+    return write(scope, k, value);
+  };
+  await replay().catch(() => {});
+  kv.set = write;
+  expect(await kv.get(captureEventScope(key), key)).toBeNull();
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([key]);
+  expect(await kv.get(KV.observations("s"), id)).toMatchObject({ id, captureKey: key, sessionId: "s" });
+  vi.setSystemTime(Date.now() + 1000);
+  return { ...turn, id };
+}
+
+it.each(["matching", "unrelated"])("checks the committed handoff before a completion receipt exists (%s row)", async identity => {
+  const { post, kv, sdk, sessionId, payload, eventId, id } = await interruptCompletionReceipt();
+  if (identity === "unrelated") await kv.set(KV.observations("s"), id, { id, sessionId: "s", captureKey: "elsewhere" });
+  await sdk.trigger("mem::forget", { sessionId });
+  vi.setSystemTime(Date.now() + 1000);
+  const result = await post({ ...payload, eventId, spooledAt: new Date().toISOString() });
+  if (identity === "matching") expect(parseSentMark(result.body)).not.toBeNull();
+  else expect(result).toMatchObject({ status_code: 422 });
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([id]);
+});
+
+it.each(["missing", "later", "damaged"])("verifies a committed handoff between the deletion fence and inbox cleanup (%s)", async mode => {
+  const { post, kv, sessionId, payload, eventId, id, replay } = await interruptCompletionReceipt();
+  await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+  vi.setSystemTime(Date.now() + 1000);
+  expect(await replay()).toMatchObject({ status_code: 422 });
+  if (mode === "damaged") {
+    const pages = KV.turnText("s", id);
+    const [page] = await kv.listKeys(pages);
+    expect(page).toBeDefined();
+    await kv.delete(pages, page);
+  }
+  const result = await post({ ...payload, eventId, ...(mode === "missing" ? {} : { spooledAt: new Date().toISOString() }) });
+  if (mode === "damaged") {
+    expect(result).toMatchObject({ status_code: 503, body: { retryable: true } });
+    expect(parseSentMark(result.body)).toBeNull();
+  } else {
+    expect(result).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId: id } });
+    expect(parseSentMark(result.body)).not.toBeNull();
+  }
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([id]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toHaveLength(1);
+});
+
+it.each(["missing", "later", "damaged", "different"])("verifies a committed handoff in a queued turn-wide slot (%s)", async mode => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { writeTurnText } = await import("../src/functions/observation-source.js");
+  const { post, kv, sdk, sessionId, payload, eventId, codexTurn, replay } = oldPaddedTurn();
+  // The old HTTP receiver normalized both names before persisting a turn-wide key.
+  const normalized = { ...payload, project: "p", sessionId: "s", codexTurn };
+  const prior = codexEvent("p", "s", payload.hookType, payload.data)!.legacyEventId!;
+  const key = captureKey("p", "s", prior);
+  const id = "obs_turn_" + key.slice(4);
+  await kv.set(KV.captureCodexInbox, key, {
+    key, sessionId: "s", project: "p", observationId: id, eventId: prior, payload: normalized,
+    status: "pending", acceptedAt: payload.timestamp, codexTurn: true,
+  });
+  const prompt = mode === "different" ? "first in turn" : payload.data.prompt;
+  const row = { id, sessionId: "s", captureKey: key, codexTurn, source: { userPrompt: prompt } };
+  await writeTurnText(kv as never, row, prompt);
+  await kv.set(KV.observations("s"), id, row);
+  if (mode === "damaged") {
+    const pages = KV.turnText("s", id);
+    await kv.delete(pages, (await kv.listKeys(pages))[0]!);
+  }
+
+  vi.setSystemTime(Date.now() + 1000);
+  await sdk.trigger("mem::forget", { sessionId });
+  vi.setSystemTime(Date.now() + 1000);
+  expect(await replay()).toMatchObject({ status_code: 422 });
+  const result = await post({ ...payload, eventId, ...(mode === "missing" ? {} : { spooledAt: new Date().toISOString() }) });
+  if (mode === "damaged" || mode === "different") {
+    const current = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+    for (const reply of [result, await post({ ...normalized, eventId: current })]) {
+      expect(reply).toMatchObject({ status_code: 503, body: { retryable: true } });
+      expect(parseSentMark(reply.body)).toBeNull();
+    }
+  } else {
+    expect(result).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId: id } });
+    expect(parseSentMark(result.body)).not.toBeNull();
+  }
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([id]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([key]);
 });
 
 it.each(["same", "other"])("rechecks a padded legacy prompt's isolated owner after admission (%s)", async agentId => {

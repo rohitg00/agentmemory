@@ -12,7 +12,8 @@ import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
 import { captureKey, codexHost, codexEvent, contentPrompt, isValidEventId, legacyPromptEventId, promptSlot } from "../capture/event-id.js";
 import {
-  turnSlotDeleted, legacyPromptKey, originDeleted, originReceipt, guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
+  turnSlotDeleted, legacyPromptKey, originDeleted, originReceipt, matchesCapture,
+  guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
   captureEventScope as eventScope,
@@ -554,11 +555,16 @@ export function registerCaptureFunctions(
       uncertainLegacyMask(fields?.prompt ?? fields?.userPrompt);
     // Check under the observation lock before returning a durable ACK.
     // A deletion must not renew a queued copy past the lifetime of its fence.
-    async function deletedDelivery(observationId?: string, acceptedAt?: string, transferred = false): Promise<CaptureResult | undefined> {
+    async function deletedDelivery(
+      observationId?: string, acceptedAt?: string, handoff?: "stored" | "transferred",
+    ): Promise<CaptureResult | undefined> {
       const sentAt = typeof input.spooledAt === "string" ? input.spooledAt : undefined;
       const queuedAt = acceptedAt && (!sentAt || Date.parse(acceptedAt) < Date.parse(sentAt)) ? acceptedAt : sentAt;
+      // A committed observation's acceptance time belongs to the canonical
+      // session. Only this replay's own clock can predate the origin's fence.
+      const originTime = handoff === "stored" ? sentAt : queuedAt;
       if ((queuedAt && await wasForgotten(kv, payload.sessionId, queuedAt)) ||
-          (!transferred && raw && ((queuedAt && raw.sessionId !== payload.sessionId && await wasForgotten(kv, raw.sessionId, queuedAt)) ||
+          (handoff !== "transferred" && raw && ((originTime && raw.sessionId !== payload.sessionId && await wasForgotten(kv, raw.sessionId, originTime)) ||
             await eventDeleted(originReceipt(raw, key)) || turnSlotDeleted(await kv.get<CompletedEvent>(eventScope(raw.prior), raw.prior)))) ||
           (!maskedLegacy && await eventDeleted(key)) || (prior && turnSlotDeleted(await kv.get<CompletedEvent>(eventScope(prior), prior)))) {
         // Old hooks replay ordinary events without a queue time. Preserve
@@ -582,8 +588,8 @@ export function registerCaptureFunctions(
     if (raw) observationLocks.push(`obs:${raw.sessionId}`);
     function duplicate(
       state: "completed" | InboxState, observationId: string,
-      { acceptedAt, restore, maskedTurn }: {
-        acceptedAt?: string; restore?: () => Promise<unknown>; maskedTurn?: string;
+      { acceptedAt, restore, maskedTurn, storedKey }: {
+        acceptedAt?: string; restore?: () => Promise<unknown>; maskedTurn?: string; storedKey?: string;
       } = {},
     ): Promise<CaptureResult> {
       return withKeyedLocks(observationLocks, async () => {
@@ -594,10 +600,29 @@ export function registerCaptureFunctions(
           const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
           if (sessionOwnerConflict(owner, payload.project ?? "", payload.agentId)) return rejectConflict(eventId);
         }
-        const deleted = await deletedDelivery(observationId, acceptedAt);
+        // A prompt can still be queued after its observation commits.
+        // Recheck under the session locks before renewing the recovery copy.
+        const checkHandoff = !!storedKey && (!!raw || (!!prior && state !== "completed"));
+        const live = checkHandoff
+          ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), observationId)
+          : null;
+        const committed = storedKey && matchesCapture(live, payload.sessionId, observationId, storedKey);
+        const deleted = await deletedDelivery(observationId, acceptedAt, committed ? "stored" : undefined);
         if (deleted) {
           if (deleted.status === "duplicate") counters.duplicates++;
           return deleted;
+        }
+        if (checkHandoff && !committed && (live || state === "completed")) {
+          return { status: "rejected", eventId, error: "Cannot verify Codex observation", retryable: true };
+        }
+        if (live && prior && storedKey === prior && state !== "completed") {
+          // The old address can name a different message in this turn.
+          const match = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key,
+            fields?.prompt ?? fields?.userPrompt, { maskKinds: fields?.maskKinds, legacyDelivery }).catch(() => null);
+          if (!match) return deferMask();
+        } else if (live?.turnText) {
+          try { await readTurnText(kv, live); }
+          catch { return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true }; }
         }
         if (maskedTurn) {
           const match = await resolveMaskReceipt(kv, payload.project, payload.sessionId, maskedTurn, key)
@@ -614,6 +639,9 @@ export function registerCaptureFunctions(
         counters.duplicates++;
         return { status: "duplicate", state, eventId, observationId, deduplicated: true };
       });
+    }
+    function queuedDuplicate(record: InboxRecord) {
+      return duplicate(record.status, record.observationId, { acceptedAt: record.acceptedAt, storedKey: record.key });
     }
     const locks = [`capture:${key}`];
     if (prior) locks.push(`capture:${prior}`);
@@ -647,7 +675,7 @@ export function registerCaptureFunctions(
         if (done?.state === "deleted") return duplicate("completed", done.observationId);
         if (done) {
           const stored = await storedObservation(done);
-          if (stored?.turnText) {
+          if (!raw && stored?.turnText) {
             try { await readTurnText(kv, stored); }
             catch { return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true }; }
           }
@@ -656,7 +684,7 @@ export function registerCaptureFunctions(
           }
           if (stored !== null || await wasForgotten(kv, payload.sessionId, done.acceptedAt)) {
             return duplicate("completed", done.observationId, {
-              acceptedAt: done.acceptedAt,
+              acceptedAt: done.acceptedAt, storedKey: stored ? key : undefined,
               restore: stored ? () => repairIndex(stored.id, key).catch(() => {}) : undefined,
             });
           }
@@ -671,7 +699,7 @@ export function registerCaptureFunctions(
       if (queued) {
         const origin = queued.payload?.captureOrigin;
         if (!origin || origin.prior === raw?.prior) {
-          return duplicate(queued.status, queued.observationId, { acceptedAt: queued.acceptedAt });
+          return queuedDuplicate(queued);
         }
         // A different address can still cancel this pending copy. Don't
         // acknowledge a new sender until its own observation is durable.
@@ -688,7 +716,7 @@ export function registerCaptureFunctions(
         const data = payload.data as Record<string, unknown>;
         const prompt = data.prompt ?? data.userPrompt;
         if (pending && queuedPriorPrompt(pending, key)) {
-          return duplicate(pending.status, pending.observationId, { acceptedAt: pending.acceptedAt });
+          return queuedDuplicate(pending);
         }
         const stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, {
           maskKinds: data.maskKinds, pending, legacyDelivery,
@@ -696,7 +724,7 @@ export function registerCaptureFunctions(
         if (stored instanceof Error) return { status: "rejected", eventId, error: stored.message, code: "ambiguous_prompt", retryable: true };
         if (stored === null) return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true };
         if (stored) return duplicate("completed", stored.id, {
-          acceptedAt: marker?.acceptedAt, restore: () => repairIndex(stored.id, prior).catch(() => {}),
+          acceptedAt: marker?.acceptedAt, storedKey: prior, restore: () => repairIndex(stored.id, prior).catch(() => {}),
         });
         if (maskedLegacy && turn) {
           return duplicate("completed", "", { maskedTurn: turn.turn.turnId });
@@ -770,7 +798,7 @@ export function registerCaptureFunctions(
       // deletion of a different, padded session cannot revoke that ACK.
       const transferred = result.status === "accepted" && result.state === "completed";
       return withKeyedLocks(observationLocks, async () =>
-        (await deletedDelivery(result.observationId, rec.acceptedAt, transferred)) ?? result);
+        (await deletedDelivery(result.observationId, rec.acceptedAt, transferred ? "transferred" : undefined)) ?? result);
     });
   }
 

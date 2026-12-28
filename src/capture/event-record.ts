@@ -279,6 +279,12 @@ export async function originDeleted(kv: StateKV, origin: HookPayload["captureOri
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(origin.prior), origin.prior)));
 }
 
+export function matchesCapture(
+  row: CompressedObservation | null, sessionId: string, observationId: string, key: string,
+) {
+  return row?.id === observationId && row.sessionId === sessionId && row.captureKey === key;
+}
+
 // The capture lock must be taken first. Never enter this path under an observation lock.
 export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () => Promise<void>, originOnly = false) {
   const origin = originOnly ? rec.payload?.captureOrigin : undefined;
@@ -286,7 +292,9 @@ export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () 
   if (origin) locks.push(`obs:${origin.sessionId}`);
   await withKeyedLocks(locks, async () => {
     const live = await kv.get<CompressedObservation>(KV.observations(rec.sessionId), rec.observationId);
-    if (origin) {
+    // The row can commit before its completion receipt or inbox cleanup.
+    // Forgetting the origin must not revoke a completed handoff.
+    if (origin && !matchesCapture(live, rec.sessionId, rec.observationId, rec.key)) {
       // A v1 retry may have no timestamp or a fast clock. Mark just the
       // cancelled prompt at the original address, leaving siblings and
       // the canonical session's receipt alone.
