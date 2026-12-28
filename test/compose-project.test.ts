@@ -219,6 +219,7 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_LLM_PROVIDER: "anthropic",
       EMBEDDING_PROVIDER: "openai",
       AGENTMEMORY_ALLOW_AGENT_SDK: "true",
+      AGENTMEMORY_MAX_PROVIDER_CONCURRENCY: "2",
       AGENTMEMORY_INJECT_CONTEXT: "true",
       ANTHROPIC_MODEL: "model-a",
       ANTHROPIC_BASE_URL: "http://127.0.0.1:4556",
