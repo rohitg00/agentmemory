@@ -33,7 +33,13 @@ type HeapEntry = {
 };
 
 function heapBefore(a: HeapEntry, b: HeapEntry): boolean {
-  return a.score < b.score || (a.score === b.score && a.rank < b.rank);
+  if (a.score < b.score) return true;
+  if (a.score > b.score) return false;
+  if (a.score === b.score) return a.rank < b.rank;
+  const aNaN = Number.isNaN(a.score);
+  const bNaN = Number.isNaN(b.score);
+  if (aNaN && bNaN) return a.rank < b.rank;
+  return aNaN;
 }
 
 function siftDown(heap: HeapEntry[], index: number, size: number): void {
@@ -226,7 +232,7 @@ export class VectorIndex {
           }
           minScore = heap[0].score;
         }
-      } else if (score > minScore) {
+      } else if (score > minScore || (Number.isNaN(minScore) && !Number.isNaN(score))) {
         const evicted = heap[0];
         evicted.obsId = obsId;
         evicted.sessionId = entry.sessionId;
@@ -237,7 +243,15 @@ export class VectorIndex {
       }
     }
 
-    heap.sort((a, b) => b.score - a.score || a.rank - b.rank);
+    heap.sort((a, b) => {
+      if (a.score === b.score) return a.rank - b.rank;
+      const aNaN = Number.isNaN(a.score);
+      const bNaN = Number.isNaN(b.score);
+      if (aNaN && bNaN) return a.rank - b.rank;
+      if (aNaN) return 1;
+      if (bNaN) return -1;
+      return b.score - a.score;
+    });
     return heap.map(({ obsId, sessionId, score }) => ({ obsId, sessionId, score }));
   }
 

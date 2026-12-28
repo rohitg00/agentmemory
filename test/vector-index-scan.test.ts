@@ -248,6 +248,24 @@ describe("exact vector search", () => {
     expect(index.search(query, Number.POSITIVE_INFINITY)).toHaveLength(5);
   });
 
+  it("evicts NaN-scoring embeddings before valid hits and keeps valid ranking intact", () => {
+    const index = new VectorIndex();
+    const query = Float32Array.of(1, 0);
+    index.add("bad_1", "s", Float32Array.of(Number.NaN, 0));
+    index.add("weak", "s", Float32Array.of(0.1, 0.995));
+    index.add("bad_2", "s", Float32Array.of(Number.NaN, 1));
+    index.add("strong_1", "s", Float32Array.of(0.95, 0.312));
+    index.add("strong_2", "s", Float32Array.of(1, 0));
+    index.add("bad_3", "s", Float32Array.of(Number.NaN, 0));
+
+    const top2 = index.search(query, 2);
+    expect(top2.map(hit => hit.obsId)).toEqual(["strong_2", "strong_1"]);
+
+    const top4 = index.search(query, 4);
+    expect(top4.map(hit => hit.obsId)).toEqual(["strong_2", "strong_1", "weak", "bad_2"]);
+    expect(Number.isNaN(top4[3].score)).toBe(true);
+  });
+
   it("sorts at most once during ascending top-k selection", () => {
     const index = new VectorIndex();
     const query = Float32Array.of(1, 0);
