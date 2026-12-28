@@ -38,6 +38,20 @@ describe("terminal plugin distribution", () => {
     expect(existsSync(bridge)).toBe(true);
   });
 
+  it("loads MiniMax Code skills and bridge from the plugin directory without hooks", () => {
+    const plugin = manifest("plugin/.minimax-plugin/plugin.json");
+    expect(plugin).toMatchObject({ schemaVersion: 1, name: "agentmemory", version });
+    expect(plugin.skills).toHaveLength(18);
+    for (const skill of plugin.skills) expect(existsSync(join("plugin", skill))).toBe(true);
+    expect(existsSync(join("plugin", plugin.icon))).toBe(true);
+    const [mcpFile] = plugin.mcpServers;
+    const server = manifest(join("plugin", mcpFile)).mcpServers.agentmemory;
+    expect(server.command).toBe("node");
+    expect(join("plugin", server.args[0])).toBe(bridge);
+    expect(existsSync(bridge)).toBe(true);
+    expect(plugin.hooks).toBeUndefined();
+  });
+
   it.each(["gemini", "qwen"])("%s loads only the shared client instructions and bridge", (host) => {
     const plugin = manifest(`${host}-extension.json`);
     expect(plugin).toMatchObject({ name: "agentmemory", version, contextFileName: "integrations/project-memory.md" });
