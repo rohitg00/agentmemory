@@ -553,6 +553,62 @@ describe("benchmark explorer", () => {
     }
   });
 
+  test("full LongMemEval-S and search performance charts match the downloadable comparison", async () => {
+    const path = "/retrieval-report.json";
+    const [page, data] = await Promise.all([accept("/benchmarks", "text/html"), accept(path, "application/json")]);
+    assert.equal(data.status, 200);
+    const report = await data.json();
+    assert.deepEqual(report, JSON.parse(readFileSync(join(websiteDir, "public", path), "utf8")));
+    const html = await page.text();
+    const section = html.match(/<section id="retrieval-report"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const visible = text(section.replaceAll("<!-- -->", ""));
+    assert.ok(section.includes(`href="${path}"`));
+    for (const target of ["retrieval-report", "longmemeval-s", "search-performance"]) {
+      assert.ok(html.includes(`href="#${target}"`) && section.includes(`id="${target}"`));
+    }
+    for (const sha of [report.baseline, report.candidate]) {
+      assert.match(sha, /^[0-9a-f]{40}$/);
+      assert.ok(section.includes("/commit/" + sha));
+    }
+    for (const response of await Promise.all([accept("/benchmarks", "text/markdown"), get("/llms-full.txt"), get("/llms.txt")])) {
+      assert.ok((await response.text()).includes(SITE + path), response.url);
+    }
+    const { coverage, longmemeval, performance } = report;
+    const { totals, byType } = longmemeval;
+    assert.ok(coverage.some(row => row.label === "LoCoMo multi-hop"));
+    const long = coverage.find(row => row.label === "LongMemEval-S");
+    for (const field of ["scored", "baseline", "candidate"]) assert.equal(long[field], totals[field]);
+    for (const { label, baseline, candidate, scored } of coverage) {
+      assert.ok(visible.includes(label));
+      for (const count of [baseline, candidate]) {
+        assert.ok(Number.isInteger(count) && count >= 0 && count <= scored);
+        assert.ok(visible.includes(`${count}/${scored} ${(100 * count / scored).toFixed(2)}%`));
+      }
+    }
+    assert.equal(longmemeval.metric, "recall-all");
+    assert.equal(longmemeval.k, 5);
+    assert.equal(totals.scored + totals.unscorable, 500, "a smoke run cannot replace the full dataset");
+    assert.equal(totals.candidate, totals.both + totals.gains);
+    assert.equal(totals.baseline, totals.both + totals.regressions);
+    assert.ok(visible.includes((100 * totals.candidate / totals.scored).toFixed(2) + "%"));
+    const groups = Object.values(byType);
+    for (const key of ["scored", "unscorable", "baseline", "candidate", "gains", "regressions"]) {
+      assert.equal(groups.reduce((n, group) => n + group[key], 0), totals[key], key);
+    }
+    for (const { baseline, candidate, scored } of groups) {
+      if (scored) assert.ok(visible.includes(`${baseline}/${scored} ${candidate}/${scored}`));
+    }
+    for (const workload of ["keyword", "vector"]) {
+      const rows = performance.rows.filter(row => row.workload === workload);
+      assert.deepEqual(rows.map(r => r.metric).sort(), ["cpuMsPerQuery", "p50Ms", "p95Ms", "retainedMiB", "writeCpuMsPer1k"]);
+      for (const { metric, baseline, candidate } of rows) {
+        assert.ok([baseline, candidate].every(n => Number.isFinite(n) && n > 0));
+        const unit = metric === "retainedMiB" ? " MiB" : " ms";
+        assert.ok(visible.includes(baseline.toPrecision(3) + unit + " " + candidate.toPrecision(3) + unit), workload + " " + metric);
+      }
+    }
+  });
+
   test("multi-hop results link to the study and preserve the paired counts", async () => {
     const dataPath = "/multi-hop-evidence.json";
     const [home, vs, page, md, full, data] = await Promise.all([

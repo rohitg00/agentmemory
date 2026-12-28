@@ -5,13 +5,14 @@ import { Prose } from "@/components/site/Doc";
 import { QuestionDots } from "@/components/site/BenchFigures";
 import { Summit } from "./Summit";
 import { Scorecard } from "./Scorecard";
-import { firsts, questions, results, total } from "@/lib/retrieval";
+import { firsts, questions, results, retrieval, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
 import { REPO_URL, src } from "@/lib/site";
 import { ADAPTERS, ADAPTER_LABELS, EVALUATION, REPRODUCE, percent } from "@/lib/bench";
 import { pageMetadata } from "@/lib/seo";
 import runs from "@/public/benchmark-runs.json";
 import { Retrieval, RetrievalDataset } from "@/components/site/Retrieval";
+import { RetrievalReport } from "./RetrievalReport";
 import { MultiHop } from "./MultiHop";
 import { Explorer } from "./Explorer";
 import { SearchExample } from "./SearchExample";
@@ -19,8 +20,8 @@ import s from "./page.module.css";
 
 export const metadata: Metadata = pageMetadata({
   path: "/benchmarks",
-  title: "AI agent memory benchmarks | HotpotQA and LoCoMo",
-  description: "AgentMemory placed first in six local evidence coverage comparisons on HotpotQA and LoCoMo. Explore scores, answer accuracy and the inputs behind each result.",
+  title: "AI agent memory benchmarks | HotpotQA, LoCoMo and LongMemEval-S",
+  description: "Compare evidence retrieval on HotpotQA, LoCoMo and LongMemEval-S. Inspect search latency, CPU time, memory use and answer accuracy in separate tests.",
 });
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
@@ -35,23 +36,29 @@ export default function BenchmarksPage() {
           <div>
             <span className="eyebrow">Agent memory benchmarks</span>
             <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
-            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
-            <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+            <p>We tested {questions} questions on HotpotQA and LoCoMo. At 400 tokens, AgentMemory {retrieval.version} found all the evidence for <strong>{extra} more questions</strong> than the best archived local run across both datasets.</p>
+            <div className={s.heroLinks}>
+              <a className={s.analysis} href="#retrieval-report">Compare builds <span aria-hidden="true">↓</span></a>
+              <a className={s.analysis} href="/research/retrieval-budgets">Read the analysis <span aria-hidden="true">→</span></a>
+            </div>
           </div>
           <Summit />
         </header>
         <nav aria-label="Benchmark sections" className={s.contents}>
           <a href="#retrieval"><span aria-hidden="true">↓</span>Tool comparison</a>
+          <a href="#longmemeval-s"><span aria-hidden="true">↓</span>LongMemEval-S</a>
+          <a href="#search-performance"><span aria-hidden="true">↓</span>Search performance</a>
           <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
-          <a href="#suites"><span aria-hidden="true">↓</span>Eight benchmark suites</a>
+          <a href="#suites"><span aria-hidden="true">↓</span>Eight suites</a>
           <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
         </nav>
         <Scorecard />
         <Retrieval />
         <RetrievalDataset />
+        <RetrievalReport />
         <MultiHop />
         <div id="suites" className={s.toolbar}>
-          <span>Local development builds <span>·</span> <time dateTime={runs.date}>
+          <span>Archived local builds <span>·</span> <time dateTime={runs.date}>
             {new Date(runs.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}
           </time></span>
           <a href="/vs">Compare tools <span aria-hidden="true">→</span></a>

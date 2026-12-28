@@ -130,7 +130,8 @@ export function renderPerformance(report: PerformanceReport, revision: string) {
     text(850, "Result");
     for (const { metric, baseline, candidate, limit, failed, workload: key } of report.rows) {
       if (key !== workload) continue;
-      const change = (candidate > baseline ? "+" : "") + ((candidate / baseline - 1) * 100).toFixed(1) + "%";
+      const percent = Number(((candidate / baseline - 1) * 100).toFixed(1));
+      const change = (percent > 0 ? "+" : "") + percent.toFixed(1) + "%";
       const result = failed ? "Over limit" : "Pass";
       const values = [labels[metric], baseline.toFixed(3), candidate.toFixed(3), change, limit.toFixed(3), result];
       md.push("| " + values.join(" | ") + " |");

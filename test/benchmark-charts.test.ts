@@ -72,6 +72,7 @@ describe("CI benchmark comparison", () => {
       regressions: ["vector retainedMiB"],
       rows: [
         { workload: "keyword", metric: "p95Ms", baseline: 2, candidate: 1, limit: 2.7, failed: false },
+        { workload: "keyword", metric: "retainedMiB", baseline: 15, candidate: 14.999, limit: 16.2, failed: false },
         { workload: "vector", metric: "retainedMiB", baseline: 20, candidate: 24, limit: 21.6, failed: true },
       ],
     }, "test <revision>");
@@ -81,7 +82,7 @@ describe("CI benchmark comparison", () => {
       expect(output).toContain("Retained memory (MiB)");
       expect(output).toContain("+20.0%");
       expect(output).toContain("Over limit");
-      expect(output).not.toMatch(/NaN|Infinity|<revision>/);
+      expect(output).not.toMatch(/NaN|Infinity|<revision>|[+-]0\.0%/);
     }
     expect(svg).toContain("&lt;revision&gt;");
     expect(svg).toContain('width="140"');

@@ -1,0 +1,217 @@
+{
+  "baseline": "7c76ac38033b57ec40b4635c972cf49b8636ddca",
+  "candidate": "e10074304f2bd2f1b1441c82556ed0537372d642",
+  "date": "2026-12-28",
+  "coverage": [
+    {
+      "label": "Coding Agent Life",
+      "scored": 15,
+      "baseline": 15,
+      "candidate": 15
+    },
+    {
+      "label": "LoCoMo",
+      "scored": 1534,
+      "baseline": 1239,
+      "candidate": 1246
+    },
+    {
+      "label": "LoCoMo multi-hop",
+      "scored": 281,
+      "baseline": 99,
+      "candidate": 102
+    },
+    {
+      "label": "HotpotQA · articles",
+      "scored": 200,
+      "baseline": 188,
+      "candidate": 188
+    },
+    {
+      "label": "LongMemEval-S",
+      "scored": 470,
+      "baseline": 409,
+      "candidate": 411
+    }
+  ],
+  "longmemeval": {
+    "benchmark": "longmemeval",
+    "datasetSha256": "f92fce317e7a00945830a5043fe8e877a599d0726c76e00796a1bac75902f6bd",
+    "k": 5,
+    "metric": "recall-all",
+    "baselineAdapter": "previous",
+    "candidateAdapter": "candidate",
+    "maxPossible": 467,
+    "totals": {
+      "scored": 470,
+      "unscorable": 30,
+      "baseline": 409,
+      "candidate": 411,
+      "both": 409,
+      "neither": 59,
+      "gains": 2,
+      "regressions": 0
+    },
+    "byType": {
+      "single-session-user": {
+        "scored": 64,
+        "unscorable": 6,
+        "baseline": 63,
+        "candidate": 64,
+        "both": 63,
+        "neither": 0,
+        "gains": 1,
+        "regressions": 0
+      },
+      "multi-session": {
+        "scored": 121,
+        "unscorable": 12,
+        "baseline": 93,
+        "candidate": 93,
+        "both": 93,
+        "neither": 28,
+        "gains": 0,
+        "regressions": 0
+      },
+      "knowledge-update": {
+        "scored": 72,
+        "unscorable": 6,
+        "baseline": 71,
+        "candidate": 71,
+        "both": 71,
+        "neither": 1,
+        "gains": 0,
+        "regressions": 0
+      },
+      "single-session-preference": {
+        "scored": 30,
+        "unscorable": 0,
+        "baseline": 27,
+        "candidate": 27,
+        "both": 27,
+        "neither": 3,
+        "gains": 0,
+        "regressions": 0
+      },
+      "temporal-reasoning": {
+        "scored": 127,
+        "unscorable": 6,
+        "baseline": 99,
+        "candidate": 100,
+        "both": 99,
+        "neither": 27,
+        "gains": 1,
+        "regressions": 0
+      },
+      "single-session-assistant": {
+        "scored": 56,
+        "unscorable": 0,
+        "baseline": 56,
+        "candidate": 56,
+        "both": 56,
+        "neither": 0,
+        "gains": 0,
+        "regressions": 0
+      }
+    }
+  },
+  "performance": {
+    "fixtures": {
+      "keyword": {
+        "records": 10000,
+        "k": 5
+      },
+      "vector": {
+        "records": 2048,
+        "k": 20,
+        "dimensions": 3072
+      }
+    },
+    "rounds": 6,
+    "platform": "darwin-arm64",
+    "node": "v24.22.1",
+    "rows": [
+      {
+        "workload": "keyword",
+        "metric": "p50Ms",
+        "baseline": 0.41314599999998336,
+        "candidate": 0.4015205000000037,
+        "limit": 0.5331459999999834,
+        "failed": false
+      },
+      {
+        "workload": "keyword",
+        "metric": "p95Ms",
+        "baseline": 1.2559160000000134,
+        "candidate": 1.2776875000000132,
+        "limit": 1.695486600000018,
+        "failed": false
+      },
+      {
+        "workload": "keyword",
+        "metric": "cpuMsPerQuery",
+        "baseline": 0.5559754464285714,
+        "candidate": 0.554359375,
+        "limit": 0.6759754464285714,
+        "failed": false
+      },
+      {
+        "workload": "keyword",
+        "metric": "retainedMiB",
+        "baseline": 14.999046325683594,
+        "candidate": 14.994586944580078,
+        "limit": 16.19897003173828,
+        "failed": false
+      },
+      {
+        "workload": "keyword",
+        "metric": "writeCpuMsPer1k",
+        "baseline": 32.355000000000004,
+        "candidate": 32.34895,
+        "limit": 40.44375000000001,
+        "failed": false
+      },
+      {
+        "workload": "vector",
+        "metric": "p50Ms",
+        "baseline": 6.269916500000022,
+        "candidate": 6.2940205000001015,
+        "limit": 7.523899800000026,
+        "failed": false
+      },
+      {
+        "workload": "vector",
+        "metric": "p95Ms",
+        "baseline": 6.508395499999892,
+        "candidate": 6.51368750000006,
+        "limit": 8.786333924999855,
+        "failed": false
+      },
+      {
+        "workload": "vector",
+        "metric": "cpuMsPerQuery",
+        "baseline": 6.544895833333333,
+        "candidate": 6.5449270833333335,
+        "limit": 7.853875,
+        "failed": false
+      },
+      {
+        "workload": "vector",
+        "metric": "retainedMiB",
+        "baseline": 24.690338134765625,
+        "candidate": 24.690338134765625,
+        "limit": 26.665565185546875,
+        "failed": false
+      },
+      {
+        "workload": "vector",
+        "metric": "writeCpuMsPer1k",
+        "baseline": 15.80322265625,
+        "candidate": 15.851318359375,
+        "limit": 19.7540283203125,
+        "failed": false
+      }
+    ],
+    "regressions": []
+  }
+}
