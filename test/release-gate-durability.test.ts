@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { decodeRkyvJsonScope, hasPersistedVectorFixture, isVectorLogAcknowledged } from "../scripts/release-gate/recovery.mjs";
+import { decodeRkyvJsonScope, hasPersistedVectorCheckpoint, hasPersistedVectorFixture, isVectorLogAcknowledged } from "../scripts/release-gate/recovery.mjs";
 
 const dirs: string[] = [];
 
@@ -76,6 +76,18 @@ describe("release gate vector durability", () => {
     expect(isVectorLogAcknowledged(status, 20, 1)).toBe(true);
     status.indexPersistence.pendingLogError = "write refused";
     expect(isVectorLogAcknowledged(status, 20, 1)).toBe(false);
+  });
+
+  it("waits for the expected vector rows when the metadata file lands first", () => {
+    const { rows } = fixture();
+    const meta = { v: 3, count: 2, bucketCount: 1 };
+    const ready = (bucket: Record<string, unknown>) =>
+      hasPersistedVectorCheckpoint(meta, bucket, 2, 3, ["checkpoint", "pending"]);
+    expect(ready({ checkpoint: rows.checkpoint })).toBe(false);
+    expect(ready({ checkpoint: rows.checkpoint, other: { ...rows.pending, id: "other" } })).toBe(false);
+    expect(ready({ ...rows, pending: { ...rows.pending, id: "checkpoint" } })).toBe(false);
+    expect(ready({ ...rows, pending: { ...rows.pending, e: "AA==" } })).toBe(false);
+    expect(ready(rows)).toBe(true);
   });
 
   it("waits for the actual checkpoint and every pending row to reach disk", () => {

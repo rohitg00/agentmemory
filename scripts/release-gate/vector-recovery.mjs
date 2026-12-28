@@ -8,7 +8,7 @@ import net from "node:net";
 import { arch, homedir, platform, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { registerWorker } from "iii-sdk";
-import { decodeRkyvJsonScope } from "./recovery.mjs";
+import { decodeRkyvJsonScope, hasPersistedVectorCheckpoint } from "./recovery.mjs";
 
 const options = {};
 for (let i = 2; i < process.argv.length; i++) {
@@ -184,15 +184,18 @@ async function start(name, extra = {}) {
   secret = readFileSync(join(runtime, "secret"), "utf8").trim();
 }
 const results = [];
-async function check(name, vectors, pending, state, expectedInputs) {
+async function check(name, vectors, pending, state, expectedInputs, requiredIds = []) {
   const status = await poll(name, async () => {
     const value = await rest("/status");
     return value.index?.keywordRebuildRunning === false && value.index.vectorDocuments === vectors && value.index.pendingVectorBackfill === pending && value.index.vectorBackfillState === state ? value : null;
   });
-  assert.equal(inputs, expectedInputs, `${name} embedding inputs`);
-  if (state !== "waiting-for-opt-in") await poll("durable checkpoint and recovery marker", () => {
-    const saved = persisted(); return saved["vectors:meta"]?.count === vectors && (pending ? saved["vectors:backfill"]?.since === null : !saved["vectors:backfill"]);
+  if (state !== "waiting-for-opt-in") await poll(`${name} durable vector rows and recovery marker`, () => {
+    const saved = persisted();
+    const bucket = persisted("mem:index:bm25:vec:0000");
+    return hasPersistedVectorCheckpoint(saved["vectors:meta"], bucket, vectors, dimensions, requiredIds) &&
+      (pending ? saved["vectors:backfill"]?.since === null : !saved["vectors:backfill"]);
   });
+  assert.equal(inputs, expectedInputs, `${name} embedding inputs`);
   const record = { name, vectors, pending, state, embeddingInputs: inputs, persistence: status.indexPersistence };
   results.push(record); console.log(JSON.stringify(record));
 }
@@ -241,8 +244,10 @@ try {
   await start("completed-restart"); await check("completed-restart", 3, 0, "idle", 0);
   assert((await rest("/search", { query: "Cobalt", limit: 3 })).results.length > 0);
   failEmbeddings = true;
-  assert.equal((await rest("/remember", { content: "Amber baseline migration uses durable retries", project: "fixture" })).success, true);
-  await sleep(3_000); await stop();
+  const amber = await rest("/remember", { content: "Amber baseline migration uses durable retries", project: "fixture" });
+  assert(amber.success && amber.memory?.id);
+  await poll("baseline memory on disk", () => persisted("mem:memories")[amber.memory.id]?.id === amber.memory.id);
+  await stop();
   failEmbeddings = false; holdNext = true;
   await start("concurrent-write", { AGENTMEMORY_VECTOR_BACKFILL: "all" });
   await poll("held recovery request", () => releaseHeld);
@@ -254,9 +259,15 @@ try {
   assert.match(viewer.headers.get("content-type") ?? "", /^text\/html\b/i);
   await viewer.body?.cancel();
   failEmbeddings = true;
-  assert.equal((await rest("/remember", { content: "Zircon late canonical record needs vector coverage", project: "fixture" })).success, true);
+  const zircon = await rest("/remember", { content: "Zircon late canonical record needs vector coverage", project: "fixture" });
+  assert(zircon.success && zircon.memory?.id);
   failEmbeddings = false; releaseHeld(); releaseHeld = undefined;
-  await check("concurrent-write", 4, 1, "paused", 4); await stop();
+  await poll("both concurrent memories on disk", () => {
+    const memories = persisted("mem:memories");
+    return [amber.memory.id, zircon.memory.id].every((id) => memories[id]?.id === id);
+  });
+  await check("concurrent-write", 4, 1, "paused", 4, [...rows.map(row => row.id), amber.memory.id]);
+  await stop();
   await start("concurrent-write-restart", { AGENTMEMORY_VECTOR_BACKFILL: "all" });
   await check("concurrent-write-restart", 5, 0, "idle", 1);
   await state("state::set", { scope: "mem:index:bm25", key: "vectors:backfill", value: { v: 2, since: "invalid fixture timestamp" } });
