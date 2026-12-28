@@ -1,4 +1,4 @@
-import { VectorIndex, base64ToFloat32, float32ToBase64, type VectorEntry } from "./vector-index.js";
+import { VectorIndex, base64ToFloat32 } from "./vector-index.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
 import { logger } from "../logger.js";
@@ -12,7 +12,6 @@ const LEGACY_BM25_MANIFEST_KEY = "data:manifest";
 const LEGACY_VECTOR_KEY = "vectors";
 const LEGACY_VECTOR_MANIFEST_KEY = "vectors:manifest";
 const VECTOR_META_KEY = "vectors:meta";
-const VECTOR_BUCKET_SCOPE_PREFIX = `${KV.bm25Index}:vec:`;
 const WRITE_CONCURRENCY = 32;
 const LOAD_CONCURRENCY = 8;
 const FIRST_CHECKPOINT_DELAY_MS = 5_000;
@@ -121,9 +120,7 @@ export interface VectorLoadResult {
   backfillSince?: string | null;
 }
 
-export function vectorBucketScope(bucket: number): string {
-  return `${VECTOR_BUCKET_SCOPE_PREFIX}${String(bucket).padStart(4, "0")}`;
-}
+export const vectorBucketScope = KV.vectorBucket;
 
 function statePath(scope: string, key: string): string {
   return `${scope}/${key}`;
@@ -246,7 +243,7 @@ export class IndexPersistence {
     options: IndexPersistenceOptions = {},
   ) {
     this.recoveryReady = !options.requireRecoveryPlan || !vector;
-    this.vector?.setChangeListener((id, entry) => this.logChange(id, entry));
+    this.vector?.setChangeSignal((id, present) => this.logChange(id, present));
     this.now = options.now ?? Date.now;
     const interval = options.saveIntervalMs;
     this.saveIntervalMs =
@@ -320,7 +317,7 @@ export class IndexPersistence {
   removeWhileDisabled(id: string): void {
     if (this.vector) {
       // An unread or unreplayed journal may hide an older add for this ID.
-      if (this.pendingLogUnknown || this.pendingReplay?.length) this.logChange(id, null);
+      if (this.pendingLogUnknown || this.pendingReplay?.length) this.logChange(id, false);
       return;
     }
     this.offlineHistory ??= this.hasVectorHistory().catch(() => true);
@@ -369,7 +366,7 @@ export class IndexPersistence {
         if ((this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
         if (row.c === 1) {
           if (hasLiveWrites) {
-            for (const [id] of vector.entries()) {
+            for (const id of vector.keys()) {
               if ((this.pendingLog.get(id) ?? -Infinity) <= row.q) vector.remove(id);
             }
           } else {
@@ -398,7 +395,7 @@ export class IndexPersistence {
           result.skipped++;
           continue;
         }
-        vector.add(id, typeof row.s === "string" ? row.s : "", embedding);
+        vector.addTransferred(id, typeof row.s === "string" ? row.s : "", embedding);
         result.added++;
       }
     } finally {
@@ -561,12 +558,14 @@ export class IndexPersistence {
     return this.seq;
   }
 
-  private logChange(id: string | null, entry: VectorEntry | null): void {
+  private logChange(id: string | null, present: boolean): void {
     if (this.logSuppressed) return;
     // An unreadable journal blocks checkpoints and global clears. Individual
     // live writes can still update their own keys without replacing the index.
     if (this.isRecoveryPaused() && (!this.pendingLogUnknown || id === null)) return;
     const key = id ?? PENDING_CLEAR_KEY;
+    // The queued write may run after another version has replaced this ID.
+    const entry = present && id !== null ? this.vector?.encodedEntry(id) : undefined;
     const q = this.nextSeq();
     let row: PendingVectorRow;
     if (id === null) {
@@ -577,7 +576,7 @@ export class IndexPersistence {
         id,
         s: entry.sessionId,
         k: id.startsWith(MEMORY_ID_PREFIX) ? "memory" : "observation",
-        e: float32ToBase64(entry.embedding),
+        e: entry.embedding,
       };
     } else {
       row = { q, id, t: 1 };
@@ -761,7 +760,7 @@ export class IndexPersistence {
       if (!this.pendingLogUnknown) return;
       await this.flushPendingLog();
       for (const [id, q] of this.pendingLog) {
-        if (this.acknowledgedLog.get(id) !== q) this.logChange(id, vector.get(id) ?? null);
+        if (this.acknowledgedLog.get(id) !== q) this.logChange(id, vector.has(id));
       }
       return this.flushPendingLog();
     }
@@ -803,14 +802,14 @@ export class IndexPersistence {
     if (changes.size === 0 && !this.needsRecoveryCheckpoint()) return;
     const failed = new Map<string, boolean>();
     const failures = await inBatches([...changes], WRITE_CONCURRENCY, async ([id, present]) => {
-      const entry = present ? vector.get(id) : undefined;
       try {
+        const entry = present ? vector.encodedEntry(id) : undefined;
         if (entry) {
           const bucket = this.assignBucket(id);
           await this.kv.set<PersistedVector>(vectorBucketScope(bucket), id, {
             id,
             s: entry.sessionId,
-            e: float32ToBase64(entry.embedding),
+            e: entry.embedding,
           });
         } else {
           const bucket = this.bucketOfId.get(id);
@@ -859,7 +858,7 @@ export class IndexPersistence {
       for (const row of rows) {
         if (!isPersistedVector(row)) continue;
         try {
-          loaded.loadPersisted(row.id, row.s, base64ToFloat32(row.e));
+          loaded.loadPersisted(row.id, row.s, row.e);
         } catch {
           continue;
         }
@@ -907,15 +906,15 @@ export class IndexPersistence {
       (manifest.value && typeof manifest.value === "object" ? generationTime(manifest.value.generation) : null) ??
       new Date(this.now()).toISOString();
 
-    const staging = new VectorIndex();
-    for (const [id, entry] of legacy.entries()) staging.add(id, entry.sessionId, entry.embedding);
     try {
       await this.markBackfillSince(savedAt);
-      await this.writeChanges(staging);
+      legacy.markAllChanged();
+      await this.writeChanges(legacy);
     } catch (err) {
       logger.warn("index persistence: migrating the legacy vector snapshot failed; it stays in place and the next save retries", {
         message: errorMessage(err),
       });
+      // A partial write only requeues failed IDs, but no checkpoint covers the others yet.
       legacy.markAllChanged();
       return { vector: legacy, state: "unavailable", savedAt };
     }
@@ -930,9 +929,7 @@ export class IndexPersistence {
       vectors: legacy.size,
       buckets: this.bucketCountInUse(),
     });
-    const migrated = new VectorIndex();
-    for (const [id, entry] of legacy.entries()) migrated.loadPersisted(id, entry.sessionId, entry.embedding);
-    return { vector: migrated, state: "migrated", savedAt };
+    return { vector: legacy, state: "migrated", savedAt };
   }
 
   private async removeLegacyVectorSnapshot(manifest: IndexShardManifest | null): Promise<void> {

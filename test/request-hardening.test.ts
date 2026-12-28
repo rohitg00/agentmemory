@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -141,6 +142,106 @@ describe("REST request validation", () => {
     return sdk._fns.get("middleware::api-auth")!({ request });
   }
 
+  async function replayImport(body: Record<string, unknown>, authorization: string | null = BEARER) {
+    return sdk._fns.get("api::replay::import")!({
+      method: "POST",
+      headers: { ...(authorization ? { authorization } : {}), "content-type": "application/json" },
+      body,
+    });
+  }
+
+  function mockImporter() {
+    const importer = vi.fn(async (_payload: unknown) => ({ success: true }));
+    sdk.registerFunction("mem::replay::import-jsonl", importer);
+    return importer;
+  }
+
+  it("reveals the resolved replay directory only to direct authenticated lookups without importing", async () => {
+    const importer = mockImporter();
+    const lookup = (headers: Record<string, string>) =>
+      sdk._fns.get("api::replay::import-source")!({ method: "GET", headers });
+    const direct = { "x-agentmemory-source": "cli" };
+    expect(await lookup(direct)).toEqual({ status_code: 401, body: { error: "unauthorized" } });
+    expect(await lookup({ ...direct, authorization: "Bearer invalid" })).toMatchObject({ status_code: 401 });
+    expect(await lookup({ authorization: BEARER })).toMatchObject({ status_code: 403 });
+    vi.stubEnv("CLAUDE_CONFIG_DIR", "daemon profile");
+    try {
+      expect(await lookup({ ...direct, authorization: BEARER })).toEqual({
+        status_code: 200,
+        headers: { "Cache-Control": "no-store" },
+        body: { path: resolve("daemon profile", "projects"), supportsProfileRebind: true },
+      });
+      registerApiTriggers(sdk as never, mockKV() as never);
+      expect(await lookup({ ...direct, authorization: BEARER })).toMatchObject({ status_code: 503 });
+      expect(importer).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    { path: "session.jsonl", rebindProfile: "true" },
+    { path: "session.jsonl", rebindProfile: 1 },
+    { path: "session.jsonl", rebindProfile: null },
+    { rebindProfile: true },
+    { path: "  ", rebindProfile: true },
+    { path: "session.jsonl", rebindSessionId: "sess_0123456789abcdef" },
+    { path: "session.jsonl", rebindProfile: false, rebindSessionId: "sess_0123456789abcdef" },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: null },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: ["sess_0123456789abcdef"] },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789ABCDEF" },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789abcde" },
+    { path: "session.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789abcdef " },
+    { agentId: " " },
+    { agentId: "a".repeat(129) },
+    { agentId: 7 },
+    { agentId: null },
+  ])("rejects invalid replay options before dispatch for %j", async body => {
+    const importer = mockImporter();
+    expect(await replayImport(body)).toMatchObject({ status_code: 400 });
+    expect(importer).not.toHaveBeenCalled();
+  });
+
+  it("forwards an authenticated replay agent and explicit rebinding while ignoring project and profile overrides", async () => {
+    const importer = mockImporter();
+    const response = await replayImport({
+      path: " session.jsonl ", maxFiles: 1, rebindProfile: true,
+      agentId: " hook-agent ", project: "foreign", replayProfileId: "foreign",
+    });
+    expect(response).toEqual({ status_code: 202, body: { success: true } });
+    expect(importer).toHaveBeenCalledWith({ path: "session.jsonl", maxFiles: 1, rebindProfile: true, agentId: "hook-agent" });
+  });
+
+  it("forwards only the validated prior session ID when rebinding a file", async () => {
+    const importer = mockImporter();
+    const request = { path: "moved.jsonl", rebindProfile: true, rebindSessionId: "sess_0123456789abcdef" };
+    expect(await replayImport({ ...request, replaySourceId: "foreign" })).toMatchObject({ status_code: 202 });
+    expect(importer).toHaveBeenCalledWith(request);
+  });
+
+  it("requires the configured bearer before dispatching replay", async () => {
+    const importer = mockImporter();
+    expect(await replayImport({ agentId: "hook-agent" }, null)).toMatchObject({ status_code: 401 });
+    expect(await replayImport({ agentId: "hook-agent" }, "Bearer invalid")).toMatchObject({ status_code: 401 });
+    expect(importer).not.toHaveBeenCalled();
+  });
+
+  it("leaves agent identity to the daemon when it has no configured bearer", async () => {
+    registerApiTriggers(sdk as never, mockKV() as never);
+    const importer = mockImporter();
+    const body = { path: "session.jsonl", agentId: "hook-agent" };
+    expect(await replayImport(body, null)).toMatchObject({ status_code: 202 });
+    expect(await replayImport(body)).toMatchObject({ status_code: 202 });
+    expect(importer.mock.calls).toEqual([[{ path: "session.jsonl" }], [{ path: "session.jsonl" }]]);
+  });
+
+  it("keeps ordinary replay imports unchanged when rebinding is absent or false", async () => {
+    const importer = mockImporter();
+    expect(await replayImport({ rebindProfile: false })).toMatchObject({ status_code: 202 });
+    expect(await replayImport({ path: "sessions" })).toMatchObject({ status_code: 202 });
+    expect(importer.mock.calls).toEqual([[{}], [{ path: "sessions" }]]);
+  });
+
   it("middleware rejects a disallowed origin even with a valid bearer", async () => {
     const out = await middleware({
       method: "POST",
@@ -219,6 +320,13 @@ describe("viewer request validation", () => {
     viewer = startViewerServer(0, null, null, TOKEN, upstreamPort);
     return listening(viewer);
   }
+
+  it("keeps direct CLI source discovery unavailable through the viewer's injected bearer", async () => {
+    const port = await startViewer();
+    await send(port, "/agentmemory/replay/import-source", { headers: { "x-agentmemory-source": "cli" } });
+    expect(seen).toHaveLength(1);
+    expect(seen[0].headers["x-agentmemory-source"]).toBeUndefined();
+  });
 
   it("rejects a cross-origin write before proxying it", async () => {
     const port = await startViewer();

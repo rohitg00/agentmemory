@@ -630,16 +630,8 @@ function debugLayer(layer: string, result: Workspace | null): Workspace | null {
   return result;
 }
 
-export function resolveWorkspace(data: HookData): Workspace {
-  const sessionId = [data?.["session_id"], data?.["sessionId"], data?.["conversation_id"]].find((value): value is string => typeof value === "string" && Boolean(value.trim()));
-  // A cached workspace that has since moved or been deleted is stale; fall
-  // through so the current payload can replace it.
-  const cached = recallSession(sessionId);
-  if (cached?.cwd && !isBadPath(cached.cwd) && existingDirectory(cached.cwd)) {
-    return { project: canonicalProject(cached.cwd), cwd: cached.cwd };
-  }
-
-  const payloadCandidates: unknown[] = [
+export function reportedWorkspacePaths(data: HookData): unknown[] {
+  return [
     ...(Array.isArray(data?.["workspace_roots"]) ? (data["workspace_roots"] as unknown[]) : []),
     ...(Array.isArray(data?.["workspace_folders"]) ? (data["workspace_folders"] as unknown[]) : []),
     data?.["workspace_folder"],
@@ -649,8 +641,18 @@ export function resolveWorkspace(data: HookData): Workspace {
     data?.["root_path"],
     data?.["project_path"],
   ];
+}
 
-  const fromPayload = debugLayer("payload", resolveFromPathCandidates(payloadCandidates, sessionId));
+export function resolveWorkspace(data: HookData): Workspace {
+  const sessionId = [data?.["session_id"], data?.["sessionId"], data?.["conversation_id"]].find((value): value is string => typeof value === "string" && Boolean(value.trim()));
+  // A cached workspace that has since moved or been deleted is stale; fall
+  // through so the current payload can replace it.
+  const cached = recallSession(sessionId);
+  if (cached?.cwd && !isBadPath(cached.cwd) && existingDirectory(cached.cwd)) {
+    return { project: canonicalProject(cached.cwd), cwd: cached.cwd };
+  }
+
+  const fromPayload = debugLayer("payload", resolveFromPathCandidates(reportedWorkspacePaths(data), sessionId));
   if (fromPayload) return fromPayload;
 
   const toolPaths = collectPathStrings(data?.["tool_input"] ?? data?.["toolArgs"])
