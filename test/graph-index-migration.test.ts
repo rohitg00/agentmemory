@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,7 +94,7 @@ describe("explicit graph index migration", () => {
     expect(intent).toBeGreaterThanOrEqual(0); expect(intent).toBeLessThan(scan);
     release.resolve(); await controller.waitForIdle();
     expect(await controller.status()).toMatchObject({ ready: true, processed: 1, total: 1, coverage: "complete" });
-    expect(calls.filter((call) => call.fn.startsWith("state::list")).map((call) => call.scope)).toEqual([KV.graphNodes, KV.graphEdges, KV.graphEdgeHistory]);
+    expect(calls.filter((call) => call.fn.startsWith("state::list")).map((call) => call.scope)).toEqual([KV.graphIndexManifest, KV.graphNodes, KV.graphEdges, KV.graphEdgeHistory]);
   });
 
   it("indexes empty scopes and history without changing the canonical generation or rows", async () => {
@@ -167,16 +167,19 @@ describe("explicit graph index migration", () => {
   });
 
   it("bounds manifests by entry count and UTF-8 bytes", async () => {
-    const { controller, rows } = setup();
+    const { controller, rows, calls } = setup();
     const ids = Array.from({ length: 300 }, (_, i) => `${i}:` + "界".repeat(300));
     rows.set(KV.graphNodes, new Map(ids.map((id) => [id, node(id)])));
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
-    const pages = [...(rows.get(KV.graphIndexManifest)?.values() ?? [])] as GraphIndexManifestPage[];
+    const pages = calls
+      .filter((call) => call.fn === "state::set" && call.scope === KV.graphIndexManifest)
+      .map((call) => call.value as GraphIndexManifestPage);
     expect(pages.length).toBeGreaterThan(3);
     for (const page of pages) {
       expect(page.ids.length).toBeLessThanOrEqual(GRAPH_INDEX_MANIFEST_MAX_IDS);
       expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(GRAPH_INDEX_MANIFEST_MAX_BYTES);
     }
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
     expect(await controller.status()).toMatchObject({ ready: true, processed: 300 });
   });
 
@@ -575,5 +578,139 @@ describe("explicit graph index migration", () => {
     const id = "x".repeat(1025); rows.set(KV.graphNodes, new Map([[id, node(id)]]));
     await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
     expect(await controller.status()).toMatchObject({ state: "paused", sealed: false, error: expect.stringContaining("oversized ID") });
+  });
+
+  it("deletes manifest pages after completion and purges orphaned pages from earlier jobs", async () => {
+    const { controller, rows, calls, intercept, sdk } = setup();
+    const staleManifest = new Map<string, unknown>([
+      [graphIndexManifestKey("11111111-1111-4111-8111-111111111111", "nodes", 0), { schema: 1, jobId: "11111111-1111-4111-8111-111111111111", phase: "nodes", page: 0, ids: ["old"], checksum: "x" }],
+      [graphIndexManifestKey("22222222-2222-4222-8222-222222222222", "edges", 0), { schema: 1, jobId: "22222222-2222-4222-8222-222222222222", phase: "edges", page: 0, ids: ["old-e"], checksum: "y" }],
+    ]);
+    rows.set(KV.graphIndexManifest, staleManifest);
+    rows.set(KV.graphNodes, new Map([["a", node("a")], ["b", node("b")], ["c", node("c")]]));
+
+    let pause = true;
+    intercept((fn, payload) => {
+      if (pause && fn === "state::get" && payload.scope === KV.graphNodes && payload.key === "b") throw new Error("interrupt");
+    });
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ state: "paused", sealed: true, processed: 1 });
+    // Orphaned pages from prior jobs were purged during discovery; current job's page remains for resume.
+    expect([...(rows.get(KV.graphIndexManifest)?.keys() ?? [])]).toHaveLength(1);
+
+    pause = false;
+    intercept();
+    calls.length = 0;
+    const restarted = new GraphIndexMigrationController(new StateKV(sdk as never));
+    await restarted.resumeOnBoot(); await restarted.waitForIdle();
+    expect(await restarted.status()).toMatchObject({ ready: true, nodes: 3, processed: 3 });
+    expect(rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
+    expect(calls.some((call) => call.fn.startsWith("state::list"))).toBe(false);
+  });
+
+  it("skips redundant per-record removal probes for already-swept builds while still removing stale compact records", async () => {
+    const { controller, kv, rows, calls } = setup();
+    const old = await legacyIndex(kv, rows, 5);
+    const oldPrefix = keyPrefix(old.buildId);
+    // Add 20 active nodes so any per-record probing of the swept build stands out clearly.
+    for (let i = 0; i < 20; i++) await kv.set(KV.graphNodes, `active-${i}`, node(`active-${i}`));
+    rows.get(KV.graphRetrievalControl)!.set("current", { ...(await getGraphIndexStatus(kv))!, status: "paused" });
+    calls.length = 0;
+
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, schema: 5, nodes: 22, edges: 1 });
+    expect(oldKeys(rows, oldPrefix)).toEqual([]);
+
+    const sealedIndex = calls.findIndex((call) =>
+      call.fn === "state::set" && call.scope === KV.graphIndexMigration && (call.value as GraphIndexMigration).sealed === true,
+    );
+    expect(sealedIndex).toBeGreaterThan(0);
+    const postSealOldGets = calls
+      .slice(sealedIndex + 1)
+      .filter((call) => call.fn === "state::get" && call.scope.startsWith(KV.graphRetrievalData) && String(call.key).startsWith(`${oldPrefix}:`));
+    // Only the 2 stale nodes ("stale", "emptied") that are absent from the inventory should be probed.
+    expect(postSealOldGets.length).toBeLessThanOrEqual(2);
+
+    // For a swept non-compact build (schema 3), scope listing already deleted all leftovers, so 0 post-seal probes run.
+    const legacy = setup();
+    const old3 = await legacyIndex(legacy.kv, legacy.rows, 3);
+    legacy.calls.length = 0;
+    await legacy.controller.resumeOnBoot(); await legacy.controller.waitForIdle();
+    expect(oldKeys(legacy.rows, old3.buildId)).toEqual([]);
+    const sealed3 = legacy.calls.findIndex((call) =>
+      call.fn === "state::set" && call.scope === KV.graphIndexMigration && (call.value as GraphIndexMigration).sealed === true,
+    );
+    const postSeal3OldGets = legacy.calls
+      .slice(sealed3 + 1)
+      .filter((call) => call.fn === "state::get" && call.scope.startsWith(KV.graphRetrievalData) && String(call.key).startsWith(`${old3.buildId}:`));
+    expect(postSeal3OldGets).toEqual([]);
+  });
+
+  it("checkpoints once per page instead of once per record, and checkpoints mid-page on time interval", async () => {
+    const { controller, rows, calls } = setup();
+    const ids = Array.from({ length: 50 }, (_, i) => `node-${i}`);
+    rows.set(KV.graphNodes, new Map(ids.map((id) => [id, node(id)])));
+
+    await controller.start({ allowLegacyScan: true }); await controller.waitForIdle();
+    expect(await controller.status()).toMatchObject({ ready: true, nodes: 50, processed: 50 });
+
+    const buildingSaves = calls.filter((call) =>
+      call.fn === "state::set"
+      && call.scope === KV.graphIndexMigration
+      && (call.value as GraphIndexMigration).state === "building"
+      && (call.value as GraphIndexMigration).processed > 0,
+    );
+    // 50 records fit in 1 manifest page -> 1 page checkpoint (+ phase transitions), far fewer than 50.
+    expect(buildingSaves.length).toBeLessThanOrEqual(3);
+
+    // Verify time-interval checkpoint fires mid-page when elapsed time exceeds threshold.
+    const slow = setup();
+    slow.rows.set(KV.graphNodes, new Map(Array.from({ length: 10 }, (_, i) => [`slow-${i}`, node(`slow-${i}`)])));
+    let fakeNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+    let reconciled = 0;
+    slow.intercept((fn, payload) => {
+      if (fn === "state::get" && payload.scope === KV.graphNodes && String(payload.key).startsWith("slow-")) {
+        reconciled++;
+        if (reconciled === 5) fakeNow += 2_500;
+      }
+    });
+    try {
+      await slow.controller.start({ allowLegacyScan: true }); await slow.controller.waitForIdle();
+      expect(await slow.controller.status()).toMatchObject({ ready: true, nodes: 10, processed: 10 });
+      const midPageSaves = slow.calls.filter((call) =>
+        call.fn === "state::set"
+        && call.scope === KV.graphIndexMigration
+        && (call.value as GraphIndexMigration).state === "building"
+        && (call.value as GraphIndexMigration).offset > 0,
+      );
+      expect(midPageSaves.length).toBe(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Verify controller.stop() mid-page persists exact offset/processed and resumes cleanly.
+    const stopped = setup();
+    stopped.rows.set(KV.graphNodes, new Map(Array.from({ length: 6 }, (_, i) => [`stop-${i}`, node(`stop-${i}`)])));
+    const hitThird = deferred();
+    const releaseThird = deferred();
+    let pausedOnce = false;
+    stopped.intercept(async (fn, payload) => {
+      if (!pausedOnce && fn === "state::get" && payload.scope === KV.graphNodes && payload.key === "stop-2") {
+        pausedOnce = true;
+        hitThird.resolve();
+        await releaseThird.promise;
+      }
+    });
+    await stopped.controller.start({ allowLegacyScan: true });
+    await hitThird.promise;
+    const stopPromise = stopped.controller.stop();
+    releaseThird.resolve();
+    await stopPromise;
+    expect(await stopped.controller.status()).toMatchObject({ state: "paused", sealed: true, processed: 3 });
+    stopped.intercept();
+    await stopped.controller.start({ resume: true }); await stopped.controller.waitForIdle();
+    expect(await stopped.controller.status()).toMatchObject({ ready: true, nodes: 6, processed: 6 });
+    expect(stopped.rows.get(KV.graphIndexManifest)?.size ?? 0).toBe(0);
   });
 });

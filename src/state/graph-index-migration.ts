@@ -31,6 +31,8 @@ import {
 export const GRAPH_INDEX_MIGRATION_KEY = "current";
 export const GRAPH_INDEX_MANIFEST_MAX_IDS = 128;
 export const GRAPH_INDEX_MANIFEST_MAX_BYTES = 32 * 1024;
+export const GRAPH_INDEX_MIGRATION_CHECKPOINT_INTERVAL_MS = 2_000;
+const MANIFEST_CLEANUP_BATCH = 16;
 const PHASES = ["nodes", "edges", "history"] as const;
 type Phase = (typeof PHASES)[number];
 const SCOPES = { nodes: KV.graphNodes, edges: KV.graphEdges, history: KV.graphEdgeHistory };
@@ -360,10 +362,51 @@ export class GraphIndexMigrationController {
     await state.set(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY, job);
   }
 
+  private async purgeManifestPages(state: StateKV, job: GraphIndexMigration): Promise<void> {
+    await this.assertActive(state, job);
+    let keys: string[];
+    try { keys = await state.listKeys(KV.graphIndexManifest); } catch { return; }
+    for (let start = 0; start < keys.length; start += MANIFEST_CLEANUP_BATCH) {
+      await this.assertActive(state, job);
+      await Promise.all(keys.slice(start, start + MANIFEST_CLEANUP_BATCH).map((key) => state.delete(KV.graphIndexManifest, key).catch(() => {})));
+      if (start + MANIFEST_CLEANUP_BATCH < keys.length) await yieldToEventLoop();
+    }
+  }
+
+  private async deleteJobManifestPages(state: StateKV, job: GraphIndexMigration): Promise<void> {
+    const keys: string[] = [];
+    for (const phase of PHASES) {
+      for (let page = 0; page < job.pages[phase]; page++) {
+        keys.push(graphIndexManifestKey(job.jobId, phase, page));
+      }
+    }
+    for (let start = 0; start < keys.length; start += MANIFEST_CLEANUP_BATCH) {
+      await Promise.all(keys.slice(start, start + MANIFEST_CLEANUP_BATCH).map((key) => state.delete(KV.graphIndexManifest, key).catch(() => {})));
+      if (start + MANIFEST_CLEANUP_BATCH < keys.length) await yieldToEventLoop();
+    }
+  }
+
+  private needsPreviousRecordRemoval(build: GraphIndexPreviousBuild, job: GraphIndexMigration, phase: Phase, row: GraphNode | GraphEdge | null): boolean {
+    if (!build.swept || job.unlistedScopes) return true;
+    // Non-compact builds (schema 2/3) and builds with unreachableWrites already
+    // removed every leftover key via scope listing in removePrevious().
+    if (build.schema < 4 || build.unreachableWrites) return false;
+    // Compact builds (schema 4/5) swept every inventory-listed record in
+    // removePrevious(); only records absent from the inventory (deleted, stale,
+    // or edges with invalid endpoints that project to row === null) can remain.
+    if (row === null || row.stale === true) return true;
+    if (phase !== "nodes") {
+      const edge = row as GraphEdge;
+      if (!validId(edge.sourceNodeId) || !validId(edge.targetNodeId)) return true;
+    }
+    return false;
+  }
+
   private async discover(state: StateKV, job: GraphIndexMigration): Promise<void> {
     job.totals = { nodes: 0, edges: 0, history: 0 };
     job.pages = { nodes: 0, edges: 0, history: 0 };
     job.processed = 0; job.page = 0; job.offset = 0;
+    await this.purgeManifestPages(state, job);
     for (const phase of PHASES) {
       job.phase = phase;
       await this.assertActive(state, job);
@@ -427,6 +470,7 @@ export class GraphIndexMigrationController {
         while (job.page < job.pages[phase]) {
           await this.assertActive(state, job);
           const page = readPage(await state.get(KV.graphIndexManifest, graphIndexManifestKey(job.jobId, phase, job.page)), job);
+          let lastCheckpoint = Date.now();
           while (job.offset < page.ids.length) {
             await withKeyedLock("graph:persist", async () => {
               await this.assertActive(state, job);
@@ -437,9 +481,16 @@ export class GraphIndexMigrationController {
               const row = await withoutGraphRecovery(() => state.get<GraphNode | GraphEdge>(SCOPES[phase], id));
               if (row !== null && row.id !== id) throw new GraphIndexMigrationError("invalid-state", "A canonical graph record does not match its manifest ID; repair it before resuming.");
               await reconcileGraphIndexRecord(state, KINDS[phase], id, row, { readCanonical: true });
-              for (const build of job.previous ?? []) await removeGraphIndexRecord(state, build, KINDS[phase], id);
+              for (const build of job.previous ?? []) {
+                if (this.needsPreviousRecordRemoval(build, job, phase, row)) {
+                  await removeGraphIndexRecord(state, build, KINDS[phase], id);
+                }
+              }
               job.offset++; job.processed++;
-              await this.save(state, job);
+              if (job.offset < page.ids.length && Date.now() - lastCheckpoint >= GRAPH_INDEX_MIGRATION_CHECKPOINT_INTERVAL_MS) {
+                await this.save(state, job);
+                lastCheckpoint = Date.now();
+              }
             });
             await yieldToEventLoop();
           }
@@ -454,6 +505,7 @@ export class GraphIndexMigrationController {
         await finishGraphIndexBuild(state, job.buildId);
         job.state = "ready"; job.error = undefined; delete job.previous; await this.save(state, job);
       });
+      await this.deleteJobManifestPages(state, job).catch(() => {});
       await this.onReady?.().catch(() => {});
     } catch (error) {
       if (job.state !== "superseded") job.state = "paused";
