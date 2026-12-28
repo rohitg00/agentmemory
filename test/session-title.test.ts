@@ -186,6 +186,12 @@ describe("a title from a prompt", () => {
     "<ide_selection>const result = read(); active ? Current: new Default(); ",
     "<ide_selection>const result = read(); flag ? Current: typeof item; ",
     "<ide_selection>const result = read() ?? await ready ? Current: await fallback; ",
+    "<ide_selection>const value = read(); cache[ key in config ? Current: new Default() ]; ",
+    "<ide_selection>const value = read(); show( await ready ? Current: typeof item ); ",
+    "<ide_selection>const value = read(); active ? Current: new Widget; ",
+    "<ide_selection>const value = read(); active ? Current: new widget; ",
+    "<ide_selection>const value = read(); active ? Current: new Default(arg()); ",
+    "<ide_selection>const value = read(); active ? Current: await rows[index()]; ",
     "<ide_selection>const line = ready? 42 : 43; ",
     "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
     "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
@@ -271,6 +277,11 @@ describe("a title from a prompt", () => {
     "active ? getItem()! + amounts[taxable ? 0 : 1]",
     "active ? getItem()! + price({tax: taxable ? tax : 0})",
     "active ? getItem()! + price({tax: taxable ? tax",
+    "cache[ await ready ? current",
+    "render( key in options ? current",
+    "active ? getItem()! + (taxable ? (ready ? rate",
+    "[active ? current",
+    "(await ready ? current",
   ])(
     "keeps a selection clipped before the alternate branch after %s replaceable", (branch) => {
       const start = '<ide_selection>const label = "';
@@ -439,6 +450,19 @@ describe("a title from a prompt", () => {
     "<ide_selection>const total = read(); Why? Expected: new Date().",
     "<ide_selection>const total = read(); Why? Expected: await fetch() first.",
     "<ide_selection>const total = read(); Why? calculateTotal()! - This is unexpected; please help.",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: new data; actual: old data.",
+    "<ide_selection>const total = read(); Why? Expected: new data; actual: old data.",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: new data; still seeing stale results.",
+    "<ide_selection>const total = read(); Why? Expected: new Date(); actual: null.",
+    "<ide_selection>const total = read(); [Does this work in Chrome? Please compare it with Firefox.]",
+    "<ide_selection>const total = read(); [Does this work in Chrome?]",
+    "<ide_selection>const total = read(); ( Why?)",
+    "<ide_selection>const total = read(); [ ( Why? Expected: new Date() instead of null. ) ]",
+    "<ide_selection>const total = read(); ( Does this work in Chrome? Please compare it with Firefox. )",
+    "<ide_selection>const total = read(); [ Does this work in Chrome? Expected: yes. ]",
+    "<ide_selection>const total = read(); [Why? Please compare it with Firefox.]",
+    "<ide_selection>const total = read(); ( Works in Chrome? Expected: new data; actual: old data. )",
+    "<ide_selection>const total = read(); [Works in Node.js (v22), or in Chrome? Expected: yes.]",
   ])("preserves a standalone question in a legacy excerpt: %s", (start) => {
     const firstPrompt = (start + " More context.".repeat(20)).slice(0, 200);
     const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });

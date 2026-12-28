@@ -35,9 +35,11 @@ const CONDITION = /(?:^|[=(:,;{}!?&|)\[])\s*((?:(?:return|throw|case|yield|typeo
 const TYPE_TEST = /\b(?:extends|as|satisfies|instanceof|in)\s+(?:(?:infer|keyof|readonly|typeof|unique)\s+)*[$\p{ID_Continue}.]+\s*$/u;
 const BRANCHES = /^\s*[^;?:\s][^;:]*:\s*[^;\s}]/;
 const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
-// Permit parenthetical prose and inline details such as "(v22)", but
-// don't cross an opening expression delimiter or treat "??" as a sentence.
-const PROSE_BOUNDARY = /(?<!\?)[\p{Sentence_Terminal};)}]\s+\(?\p{L}(?:[^;{}=()[\]]|\([^()]*\))*$/u;
+// A bracket can open a sentence after a statement. A bracket after an
+// identifier opens an argument or index instead. Allow balanced details
+// such as "(v22)" within the sentence, and exclude "??" as a boundary.
+const PROSE_OPENER = /([;.!)}\]]\s+)(?:[([]\s*)+/g;
+const PROSE_BOUNDARY = /(?<!\?)[\p{Sentence_Terminal};)}\]]\s+\p{L}(?:[^;{}=()[\]]|\([^()]*\)|\[[^[\]]*\])*$/u;
 const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+(\p{L}+)(?=\s+\p{L}|[.!?](?:\s|[)\]]|$))/u;
 
 // The scanner has already hidden literals and comments. Only a colon at
@@ -85,13 +87,40 @@ function continuesExpression(rest: string): boolean {
     /^(?:[:?+*/%&|^<>=\[-]|\.[\p{ID_Continue}$#])/u.test(suffix);
 }
 
+// Literals and comments have already been masked. Match the first
+// closing delimiter at this depth, not the last one in the excerpt.
+function groupEnd(text: string, start: number): number {
+  let depth = 0;
+  for (let i = start; i < text.length; i++) {
+    if ("([{".includes(text[i])) depth++;
+    if (")]}".includes(text[i])) depth--;
+    if (!depth) return i + 1;
+  }
+  return -1;
+}
+
 function proseLabel(text: string): boolean {
   const label = QUESTION_LABEL.exec(text);
   if (!label) return false;
   const rest = text.slice(label[0].length);
-  // Require a code delimiter after the operand. The same constructor
-  // can appear in prose: "Expected: new Date() instead of null."
-  if (PREFIX_WORD.test(label[1]) && /^\s+[$\p{ID_Continue}.]+(?:\([^;]*\)|\[[^;]*\])?\s*[;)}\]]/u.test(rest)) return false;
+  if (PREFIX_WORD.test(label[1])) {
+    const name = /^\s+[$\p{ID_Continue}]+(?:\.[$\p{ID_Continue}]+)*/u.exec(rest)?.[0];
+    if (name) {
+      const call = rest[name.length] === "(" || rest[name.length] === "[";
+      const end = call ? groupEnd(rest, name.length) : name.length;
+      if (end < 0) return false;
+      const tail = rest.slice(end).trimStart();
+      if (/^[)}\]]/.test(tail)) return false;
+      if (tail.startsWith(";")) {
+        // A semicolon can separate two labels, or a description such as
+        // "new data" from a following sentence. Keep bare code operands.
+        const next = tail.slice(1).trimStart();
+        return /^\p{L}[\p{L}\p{M} -]*:\s/u.test(next) ||
+          (label[1] === "new" && !call && /^\p{Ll}\p{L}*$/u.test(name.trim()) &&
+            /^\p{L}+(?:\s+\p{L}+)+[.!?]/u.test(next));
+      }
+    }
+  }
   return !continuesExpression(rest);
 }
 
@@ -102,28 +131,27 @@ function conditional(before: string, after: string, grouped: boolean): boolean {
   const call = CALL_BRANCH.exec(after);
   // An excerpt can end inside an argument or property before either
   // branch is visible, e.g. "price({tax: taxable ? tax".
-  if (!call && !BRANCHES.test(after)) return grouped && !PROSE_BOUNDARY.test(before);
+  const boundary = PROSE_BOUNDARY.test(before.replace(PROSE_OPENER, "$1"));
+  if (!call && !BRANCHES.test(after)) {
+    const clipped = /^[([]\s*\p{Ll}/u.test(condition?.[0] ?? "") && /^\s*[$\p{ID_Continue}.]*\s*$/u.test(after);
+    return grouped && (!boundary || clipped);
+  }
   // Only consider a new sentence after a statement or closing delimiter.
-  if (!PROSE_BOUNDARY.test(before)) return true;
+  if (!boundary) return true;
   if (!call) return !proseLabel(after);
 
   // An argument can have its own colons. Look past the whole call before
   // deciding whether it begins a sentence ("return null? total() throws").
-  let depth = 1;
-  for (let i = call[0].length; i < after.length; i++) {
-    if (after[i] === "(") depth++;
-    if (after[i] === ")") depth--;
-    if (depth) continue;
-    const rest = after.slice(i + 1);
-    if (continuesExpression(rest)) {
-      return !/^\s*[!?]+(?=\s)/.test(rest) || continuesCallBranch(rest);
-    }
-    if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
-    if (!/^\s+\p{L}/u.test(rest)) return true;
-    return (typeTest || /^\p{Ll}[\p{ID_Continue}.]*$/u.test(condition?.[1] ?? "")) &&
-      !/\p{Sentence_Terminal}(?=\s|$)/u.test(rest);
+  const end = groupEnd(after, call[0].length - 1);
+  if (end < 0) return true;
+  const rest = after.slice(end);
+  if (continuesExpression(rest)) {
+    return !/^\s*[!?]+(?=\s)/.test(rest) || continuesCallBranch(rest);
   }
-  return true;
+  if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
+  if (!/^\s+\p{L}/u.test(rest)) return true;
+  return (typeTest || /^\p{Ll}[\p{ID_Continue}.]*$/u.test(condition?.[1] ?? "")) &&
+    !/\p{Sentence_Terminal}(?=\s|$)/u.test(rest);
 }
 
 // Only used on legacy excerpts (at most 200 characters). Track the last
@@ -138,6 +166,7 @@ function selectionProse(body: string): string {
   let words = 0;
   let lineBreak = false;
   const groupedQuestions = new Set<number>();
+  const proseLabels = new Set<number>();
   // Closing a control condition or a statement block permits a new
   // statement. Closing a call or an object leaves a value to divide.
   const statements: boolean[] = [];
@@ -167,7 +196,8 @@ function selectionProse(body: string): string {
     // A type annotation can follow an optional member or parameter. A
     // colon in the user's next sentence (including a smiley) is unrelated.
     if (token === ":" && statements.length) prose = prose.replace(/\?\s*$/, " ");
-    prose += comment || label ? " " : literal ? "x" : token;
+    if (label) proseLabels.add(prose.length);
+    prose += comment ? " " : literal ? "x" : token;
     if (comment || !token.trim()) {
       if (/[\r\n\u2028\u2029]/.test(token)) lineBreak = true;
       continue;
@@ -200,10 +230,13 @@ function selectionProse(body: string): string {
   }
   // Mask only the operator. Removing its condition can expose an earlier
   // optional chain as a question or hide the start of a nested condition.
-  const visible = prose.replace(/\?(?=\s|$)/g, (mark, i) =>
-    conditional(prose.slice(0, i), prose.slice(i + 1) + body, groupedQuestions.has(i)) ? " " : mark);
+  // A label cannot introduce a condition, but a second label after a
+  // semicolon is evidence for prose when looking ahead from a question.
+  const prefix = prose.replace(/:/g, (colon, i) => proseLabels.has(i) ? " " : colon);
+  const visible = prefix.replace(/\?(?=\s|$)/g, (mark, i) =>
+    conditional(prefix.slice(0, i), prose.slice(i + 1) + body, groupedQuestions.has(i)) ? " " : mark);
   const explanation = body.replace(/[^\s?]*\/\*[^\s?]*/g, "path");
-  return (visible + explanation).replace(/["'“”‘’\x60]/g, "")
+  return (visible + explanation).replace(PROSE_OPENER, "$1").replace(/([?؟？])[)\]]+/g, "$1").replace(/["'“”‘’\x60]/g, "")
     .replace(/\s+\([^()]*\)(?=\?)/g, "").replace(/(\p{L})\.(?=\p{L})/gu, "$1");
 }
 
