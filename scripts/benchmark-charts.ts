@@ -190,9 +190,9 @@ export function compactPanels(packing: PackingSummary) {
       { label: "Compact", hits: candidate.complete }, { label: "Session order", hits: control.complete },
     ] });
   }
-  add("All answerable questions", compact.coverage, sessionOrder.coverage, 470, 438);
+  add("All answerable questions", compact.coverage, sessionOrder.coverage, 470, 440);
   for (const [type, n, floor] of [
-    ["multi-session", 121, 101], ["temporal-reasoning", 127, 118], ["knowledge-update", 72, 72],
+    ["multi-session", 121, 102], ["temporal-reasoning", 127, 119], ["knowledge-update", 72, 72],
     ["single-session-assistant", 56, 56], ["single-session-user", 64, 64], ["single-session-preference", 30, 27],
   ] as const) add(type, compact.byType[type], sessionOrder.byType[type], n, floor);
   return { packing, panels, regressions };

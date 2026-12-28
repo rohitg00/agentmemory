@@ -91,9 +91,10 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
     for (const candidate of candidates) {
       const { offset, passage } = candidate;
       const neighbor = Math.max(scores[offset - 1] ?? 0, scores[offset + 1] ?? 0);
-      const role = passage.role === "user" ? 3 : 1;
+      // A complete opening message can supply the subject of a later reply in one slot.
+      const wholeOpener = offset === 0 && passage.parts === 1;
+      const role = passage.role === "user" ? (wholeOpener ? 3.6 : 3) : 1;
       const relevance = scores[offset] + 0.45 * neighbor;
-      // The opening message often establishes the subject for later replies.
       const prior = (offset === 0 ? 2 : 1) / (rank + 1);
       candidate.score = role * (relevance + prior) / (1 + rank / 30);
     }

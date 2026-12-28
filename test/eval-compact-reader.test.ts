@@ -142,7 +142,7 @@ describe("LongMemEval compact reader", () => {
   it("uses the compact prompt for the reader and the official per-question judge for scoring", async () => {
     const { args, read } = fixture();
     const receipts = await runQaCommand("longmemeval-s", [...args, "--mock", "--reader-model", "claude-sonnet-5-5"]);
-    expect(receipts.every(r => r.reader?.promptId === "longmemeval-compact-v1")).toBe(true);
+    expect(receipts.every(r => r.reader?.promptId === "longmemeval-compact-v2")).toBe(true);
     expect(receipts.find(r => r.questionId === "q_abs")?.judge?.promptId).toBe("longmemeval-judge-abstention");
     expect(read("manifest").reader.request).toEqual({ max_tokens: 4596 });
     expect(read("summary")).toMatchObject({ completed: 2, failed: 0, comparable: false,
@@ -188,7 +188,11 @@ describe("LongMemEval compact reader", () => {
       JSON.stringify({ prepared: 500, failed: 0, accuracy: null, packing }));
     expect(prepare(summary).report?.regressions).toEqual([]);
     expect(prepare({ ...summary, compact: { ...summary.compact, latencyMs: null } }).error).toBeDefined();
-    summary.compact.byType["multi-session"].complete = 98;
+    summary.compact.coverage.complete = 439;
+    summary.sessionOrder.coverage.complete = 438;
+    expect(prepare(summary).report?.regressions).toContain("All answerable questions");
+    summary.sessionOrder.byType["multi-session"].complete = 100;
+    summary.compact.byType["multi-session"].complete = 101;
     expect(prepare(summary).report?.regressions).toContain("multi-session");
     delete summary.compact.byType["multi-session"];
     expect(prepare(summary).error?.cause).toMatchObject({ message: expect.stringContaining("multi-session") });

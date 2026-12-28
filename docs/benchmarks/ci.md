@@ -48,7 +48,9 @@ A separate in-memory fixture exercises smart search, project and agent isolation
 Full runs also prepare 500 prompts locally. Each question gets one BM25 search over its own history, up to 30 distinct sessions and a maximum of 5,012 `o200k_base` tokens for the complete user message, including the instructions, dates and question. The two selectors use the same tokenizer, source texts, excerpt boundaries, labels and 60-excerpt limit.
 
 * **Session order** fills the budget from the highest-ranked sessions first.
-* **Compact** scores excerpts by query terms, speaker, adjacent evidence and session rank. It discounts repeated matches within a session. For follow-ups about a previous reply, it keeps the original exchange in session order. Both selectors present the selected excerpts chronologically.
+* **Compact** scores excerpts by query terms, speaker, adjacent evidence and session rank. It discounts repeated matches within a session. Version 2 gives an opening user message 20% more weight if it fits in one excerpt. For follow-ups about a previous reply, it keeps the original exchange in session order. Both selectors present the selected excerpts chronologically.
+
+The [published answer run](../../website/public/longmemeval-answers.json) used `compact-v1`. Report coverage for `compact-v2` separately until a new reader and judge run measures answer accuracy.
 
 The [loader](../../eval/runner/load.ts) keeps `has_answer` labels separate from the indexed sessions. **Complete** means the prompt contains every part of every marked turn for a question. The pinned data has 886 marked turns across 470 answerable questions. Some reference sessions lack turn labels. A reader can still answer incorrectly or lack a required fact. The other 30 questions test abstention in a judged run.
 

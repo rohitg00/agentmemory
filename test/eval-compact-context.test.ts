@@ -70,6 +70,18 @@ describe("compact reader context", () => {
     expect(passages.map(p => p.text)).toEqual(turns.map(t => t.content));
   });
 
+  it("prefers a complete opening statement over a similar fragment without changing session order mode", () => {
+    const topic = "Maya reserved the blue cabin near Pine Lake on this date";
+    const fact = topic + " in June.";
+    const sessions = [
+      { sessionId: "long", content: "", turns: [user(topic + ". " + "Background details. ".repeat(40))] },
+      { sessionId: "short", content: "", turns: [user(fact)] },
+    ];
+    const question = "What date did Maya reserve the blue cabin near Pine Lake?";
+    expect(compactContext(question, sessions, count, 600, 1).passages[0].text).toBe(fact);
+    expect(compactContext(question, sessions, count, 600, 1, "session").passages[0].sessionId).toBe("long");
+  });
+
   it("preserves independent repeated events across sessions when space is scarce", () => {
     const text = "I attended a workshop.";
     const sessions = ["2024/06/10", "2024/06/11"].map((timestamp, i) => ({

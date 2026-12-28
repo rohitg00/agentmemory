@@ -36,14 +36,14 @@ export function compactLongMemEval(limit: number): JudgedQaBenchmark {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
   return {
     ...longMemEval({ cot: false }),
-    readerMode: "compact-v1",
+    readerMode: "compact-v2",
     readerPromptSource: "agentmemory eval/runner/qa/compact-reader.ts",
     protocolBlockers: ["custom compact reader with a " + limit + " token input cap"],
     contextSource: "dated, role-labelled excerpts selected across retrieved sessions",
     reader({ question, timestamp }, contexts) {
       const compact = pack(question, timestamp ?? "", contexts, limit, "relevance");
       const control = pack(question, timestamp ?? "", contexts, limit, "session");
-      return { id: "longmemeval-compact-v1", text: compact.text, packing: { compact: compact.stats, sessionOrder: control.stats } };
+      return { id: "longmemeval-compact-v2", text: compact.text, packing: { compact: compact.stats, sessionOrder: control.stats } };
     },
   };
 }
