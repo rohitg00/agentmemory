@@ -99,9 +99,9 @@ export function rawFromCompressed(obs: CompressedObservation): RawObservation {
   };
 }
 
-async function indexImported(observations: CompressedObservation[]): Promise<void> {
+async function indexImported(observations: CompressedObservation[], kv: StateKV): Promise<void> {
   try {
-    await indexRecords(observations, []);
+    await indexRecords(observations, [], kv);
   } catch (err) {
     logger.warn("Import indexing failed; restart rebuild will recover", {
       error: err instanceof Error ? err.message : String(err),
@@ -672,7 +672,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
           // Add the rows and register their vector revisions before a forget can remove them.
           // The embedding work can finish outside the lock. A removed revision is discarded.
-          const indexing = indexImported(planned.observations);
+          const indexing = indexImported(planned.observations, kv);
           const revision = Symbol();
           const keys = planned.observations.map(row => `${parsed.sessionId}:${row.id}`);
           for (const key of keys) pendingSummaries.set(key, revision);

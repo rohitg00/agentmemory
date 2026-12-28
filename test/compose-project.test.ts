@@ -122,6 +122,17 @@ describe("Worker Compose project", () => {
     expect(result.stdout).toBe("value with spaces;$(false)");
   });
 
+  it.each([false, true])("passes shell turn flags to the worker (env file: %s)", override => {
+    const flags = { AGENTMEMORY_CODEX_TURNS: "true", AGENTMEMORY_RETAIN_TURN_TEXT: "true" };
+    const envFile = join(root, "turn.env");
+    if (override) {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(envFile, Object.keys(flags).map(k => k + "=false").join("\n"));
+    }
+    const spec = renderWorkerCompose(options({ workerEnvironment: flags, ...(override ? { envFile } : {}) }));
+    expect(parse(spec).containers.agentmemory.environment).toMatchObject(flags);
+  });
+
   it("forwards CLI and viewer overrides from the shell ahead of env-file values", () => {
     const text = renderWorkerCompose(options({ workerEnvironment: {
       AGENTMEMORY_TOOLS: "core", AGENTMEMORY_VIEWER_HOST: "127.0.0.1",
@@ -208,6 +219,7 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_LLM_PROVIDER: "anthropic",
       EMBEDDING_PROVIDER: "openai",
       AGENTMEMORY_ALLOW_AGENT_SDK: "true",
+      AGENTMEMORY_MAX_PROVIDER_CONCURRENCY: "2",
       AGENTMEMORY_INJECT_CONTEXT: "true",
       ANTHROPIC_MODEL: "model-a",
       ANTHROPIC_BASE_URL: "http://127.0.0.1:4556",
@@ -226,7 +238,7 @@ describe("Worker Compose project", () => {
       "deploy/coolify/docker-compose.yml": parse(readFileSync(new URL("../deploy/coolify/docker-compose.yml", import.meta.url), "utf8")).services.agentmemory.environment,
     };
     for (const [file, environment] of Object.entries(files)) {
-      for (const key of Object.keys(selectors)) {
+      for (const key of [...Object.keys(selectors), "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_API_KEY", "RERANK_MODEL", "RERANK_TIMEOUT_MS", "OPENAI_BASE_URL", "OPENAI_API_KEY"]) {
         expect(environment[key], `${file} forwards ${key}`).toBe("${" + key + ":-}");
       }
     }
@@ -272,6 +284,9 @@ describe("Worker Compose project", () => {
       MINIMAX_BASE_URL: "https://example.test/anthropic",
       AGENTMEMORY_LLM_TIMEOUT_MS: "45000",
       AGENTMEMORY_CAPTURE_INBOX_MAX: "1234",
+      AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES: "43210",
+      AGENTMEMORY_CODEX_TURNS: "true",
+      AGENTMEMORY_RETAIN_TURN_TEXT: "true",
       AGENTMEMORY_EXPORT_ROOT: "/tmp/exports",
       AGENTMEMORY_IMPORT_ROOT: "/tmp/imports",
       AGENTMEMORY_TOOLS: "core",
@@ -283,6 +298,13 @@ describe("Worker Compose project", () => {
       AGENTMEMORY_REFLECT_BUDGET_MS: "900000",
       AGENTMEMORY_GRAPH_BUDGET_MS: "2500",
       GRAPH_EXTRACTION_BATCH_SIZE: "5",
+      RERANK_ENABLED: "true",
+      RERANK_BASE_URL: "http://127.0.0.1:4558",
+      RERANK_API_KEY: "rerank-secret",
+      RERANK_MODEL: "bge-reranker-v2-m3",
+      RERANK_TIMEOUT_MS: "30000",
+      OPENAI_BASE_URL: "https://api.openai.com",
+      OPENAI_API_KEY: "openai-secret",
       AUTO_FORGET_ENABLED: "false",
       LESSON_DECAY_ENABLED: "false",
       INSIGHT_DECAY_ENABLED: "false",
