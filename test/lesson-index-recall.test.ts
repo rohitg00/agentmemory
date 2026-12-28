@@ -70,6 +70,37 @@ describe("lesson recall through the lesson index", () => {
     expect(await sdk.trigger("mem::lesson-recall", { query: "calibration" })).toMatchObject(expected);
   });
 
+  it("does not count literal-only matches when the cutoff triggers fallback", async () => {
+    const { sdk } = await setup();
+    const save = (content: string, confidence: number) =>
+      sdk.trigger("mem::lesson-save", { content, confidence });
+    const recall = (minConfidence: number) =>
+      sdk.trigger("mem::lesson-recall", { query: "where is my calibration", minConfidence });
+    await save("Calibration schedule", 0.05);
+    await save("Where to store the tools", 0.05);
+    expect(await recall(0)).toMatchObject({
+      lessons: [{ content: "Calibration schedule" }], hiddenBelowMinConfidence: 0,
+    });
+    expect(await recall(0.1)).toMatchObject({ lessons: [], hiddenBelowMinConfidence: 1 });
+    await save("Where to find spare parts", 0.8);
+    expect(await recall(0.1)).toMatchObject({
+      lessons: [{ content: "Where to find spare parts" }], hiddenBelowMinConfidence: 1,
+    });
+  });
+
+  it("counts literal matches when the project has no keyword hits even without the cutoff", async () => {
+    const { sdk } = await setup();
+    await sdk.trigger("mem::lesson-save", { content: "Calibration schedule", confidence: 0.8, project: "lab" });
+    await sdk.trigger("mem::lesson-save", { content: "Where to store the tools", confidence: 0.05, project: "shop" });
+    const data = { query: "where is my calibration", project: "shop" };
+    expect(await sdk.trigger("mem::lesson-recall", data)).toMatchObject({
+      lessons: [{ content: "Where to store the tools" }], hiddenBelowMinConfidence: 0,
+    });
+    expect(await sdk.trigger("mem::lesson-recall", { ...data, minConfidence: 0.1 })).toMatchObject({
+      lessons: [], hiddenBelowMinConfidence: 1,
+    });
+  });
+
   it("counts only matching active lessons hidden by the confidence cutoff in this project", async () => {
     const { sdk } = await setup();
     const save = (content: string, confidence = 0.05, project = "web") =>
@@ -95,7 +126,7 @@ describe("lesson recall through the lesson index", () => {
   it.each([
     { filter: "project", queryFilters: { project: "web" }, otherProject: "infra", otherConfidence: 0.9 },
     { filter: "confidence", queryFilters: { minConfidence: 0.8 }, otherProject: "web", otherConfidence: 0.3 },
-  ])("recalls a matching lesson below the global candidate limit when filtered by $filter", async ({ queryFilters, otherProject, otherConfidence }) => {
+  ])("recalls a matching lesson below the global candidate limit when filtered by $filter", async ({ filter, queryFilters, otherProject, otherConfidence }) => {
     const { sdk } = await setup();
     for (let i = 0; i < 101; i++) {
       await sdk.trigger("mem::lesson-save", {
@@ -117,6 +148,7 @@ describe("lesson recall through the lesson index", () => {
       ...queryFilters,
     })) as { lessons: Array<{ id: string }> };
     expect(res.lessons.map((lesson) => lesson.id)).toEqual([saved.lesson.id]);
+    expect(res).toMatchObject({ hiddenBelowMinConfidence: filter === "confidence" ? 101 : 0 });
   });
 
   it.each([

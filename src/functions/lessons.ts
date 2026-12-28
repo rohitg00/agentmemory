@@ -272,17 +272,28 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       const fetchLimit = filtering
         ? Math.max(limit * 10, 100)
         : Math.max(limit * 5, 50);
-      // A literal fallback can visit the same lesson twice when the first pass has no eligible hits.
-      const hidden = new Set<string>();
-      const hits = idx.search(data.query, fetchLimit, "all", (id) => {
+      const activeLesson = (id: string) => {
         const lesson = lessonRecords.get(id);
-        if (!lesson || lesson.deleted || (data.project && lesson.project !== data.project)) return false;
-        if (lesson.confidence < minConfidence) {
-          hidden.add(id);
-          return false;
-        }
+        if (!lesson || lesson.deleted || (data.project && lesson.project !== data.project)) return undefined;
+        return lesson;
+      };
+      // Let project scope alone decide whether literal fallback is needed. The
+      // index visits every match before limiting results, once per active ID.
+      let hiddenBelowMinConfidence = 0;
+      let hits = idx.search(data.query, fetchLimit, "all", (id) => {
+        const lesson = activeLesson(id);
+        if (!lesson) return false;
+        if (lesson.confidence < minConfidence) hiddenBelowMinConfidence++;
         return true;
       });
+      // Filtering can uncover lower-ranked or literal-only hits. Keep those
+      // results without counting extra matches from a cutoff-induced fallback.
+      if (hiddenBelowMinConfidence > 0) {
+        hits = idx.search(data.query, fetchLimit, "all", (id) => {
+          const lesson = activeLesson(id);
+          return !!lesson && lesson.confidence >= minConfidence;
+        });
+      }
       const maxHit = hits.length > 0 ? hits[0].score : 0;
 
       const scored: Array<{ lesson: Lesson; score: number }> = [];
@@ -315,7 +326,7 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
 
       return {
         success: true,
-        hiddenBelowMinConfidence: hidden.size,
+        hiddenBelowMinConfidence,
         lessons: scored.slice(0, limit).map((s) => ({
           ...s.lesson,
           score: Math.round(s.score * 1000) / 1000,
