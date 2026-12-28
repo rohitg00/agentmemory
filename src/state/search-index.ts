@@ -147,10 +147,14 @@ function likelyRole(query: string): LikelyRole | undefined {
   // the preceding subject and final state identify the flag assignment.
   const subject = clause.slice("would".length, ending.index).trim();
   const flagState = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i.test(ending[2]);
-  // A pronoun also disambiguates actions with custom states ("we set likely high").
-  const assignment = /^(?:i|we|you|they|he|she|it)$/i.test(subject) &&
-    /^(?:mark|set|toggle|switch|turn|make|keep|label)$/i.test(before);
-  if (subject && (flagState || assignment)) return "flag";
+  if (subject && (flagState || /^(?:enable|disable)$/.test(before))) return "flag";
+  if (/^(?:i|we|you|they|he|she|it)$/i.test(subject)) {
+    if (/^(?:mark|set|toggle|switch|turn|make|keep|label)$/.test(before)) return "flag";
+    // "We archive likely permanently" has an object. In "we most likely apply"
+    // the word before "likely" is itself a modifier.
+    const modifier = /^(?:most|least|more|less|both|all|each|still|not|also|very|\p{L}+ly)$/u.test(before);
+    if (!modifier && /\p{L}{3}ly$/iu.test(ending[2])) return "flag";
+  }
   if (flagState) return;
   return /^be$/i.test(ending[2]) ? "filler" : "hint";
 }

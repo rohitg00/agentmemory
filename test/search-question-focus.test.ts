@@ -112,11 +112,21 @@ describe("question focus in keyword search", () => {
 
   it.each(["switch", "network switch"])("treats likely as an adverb after the subject %s", subject => {
     const index = indexNotes({
+      hint: "likely",
       update: "Switch: firmware update likely in June",
       failure: "The switch fails above 85 degrees. The cooling fan must run continuously in the enclosed rack.",
     });
     expect(index.search(`When would the ${subject} likely fail?`, 1)[0]?.obsId).toBe("failure");
   });
+
+  it.each(["we most likely apply", "they both likely reply", "the network switch likely comply"])(
+    "keeps the adverb secondary when the verb ends in ly in %s", clause => {
+      const index = indexNotes({ hint: "likely", action: "We apply, reply and comply with the policy" });
+      const hits = index.search(`When would ${clause}?`);
+      expect(hits[0]?.obsId).toBe("action");
+      expect(hits.find(hit => hit.obsId === "hint")?.score).toBe(0);
+    },
+  );
 
   it("prioritizes the subject when likely follows a pronoun directly", () => {
     const index = indexNotes({
@@ -164,6 +174,7 @@ describe("question focus in keyword search", () => {
     ["When would we switch likely off?", "off"],
     ["When would we set likely high?", "high"],
     ["When would they mark likely ready?", "ready"],
+    ["When would they suspend likely temporarily?", "temporarily"],
   ])("ranks the flag above a shorter state-only match for %s", (query, state) => {
     const index = indexNotes({
       rollout: `The rollout is ${state}`,
@@ -184,6 +195,21 @@ describe("question focus in keyword search", () => {
       expect(index.search(query, 1)[0]?.obsId).toBe(state);
       expect(index.search(query).at(-1)?.obsId).toBe("rollout");
     }
+  });
+
+  it.each([
+    "When would we disable likely permanently?",
+    "When would the team disable likely permanently?",
+    "When would they archive likely permanently?",
+    "When would I remove likely permanently?",
+  ])("recognizes the flag before a trailing modifier in %s", query => {
+    const index = indexNotes({
+      flag: "likely is enabled in production",
+      state: "The cache size remains permanently fixed at the configured value in all environments unless the operator changes the project defaults",
+      other: "It was permanently removed from service",
+    });
+    expect(index.search(query, 1)[0]?.obsId).toBe("flag");
+    expect(index.search(query, 1, "all", id => id !== "flag")[0]?.obsId).toBe("other");
   });
 
   it("does not promote a stem collision as a named flag after an index restore", () => {
