@@ -95,15 +95,17 @@ function linePrompts(line: string, limit: number): TranscriptPrompt[] {
   const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
   const texts = turnTexts(queued ?? msg.message?.content).map((text) => promptText(text, !promptId && queued === undefined)).filter(Boolean);
   const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
-  return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
+  return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).flatMap((text) => {
     const scrubbed = text.length > BACKFILL_PROMPT_LIMIT ? stripPrivateData(text) : text;
-    return {
+    // Queued messages have no prompt ID, so the server could not match a cut one to its live capture.
+    if (queued !== undefined && scrubbed.length > BACKFILL_PROMPT_LIMIT) return [];
+    return [{
       prompt: truncateText(text, BACKFILL_PROMPT_LIMIT),
       promptId,
       fullText: text,
       proof: scrubbed.length > BACKFILL_PROMPT_LIMIT ? backfillPromptProof(scrubbed) : undefined,
       timestamp,
-    };
+    }];
   });
 }
 

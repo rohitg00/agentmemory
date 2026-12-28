@@ -281,6 +281,7 @@ describe("session-end transcript prompt backfill", () => {
           commandMode: "task-notification",
           origin: { kind: "task-notification" },
         }),
+        queued("too long to match its live capture once cut ".repeat(200)),
         queued("queued by a tool", { origin: { kind: "tool" } }),
         queued("queued inside a subagent", {}, { isSidechain: true }),
         JSON.stringify({ type: "attachment", attachment: { type: "hook_additional_context", content: ["recalled text"] } }),
