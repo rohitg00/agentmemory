@@ -29,15 +29,30 @@ type TranscriptLine = {
   promptId?: string;
   timestamp?: string;
   message?: { role?: string; content?: string | TranscriptBlock[] };
+  attachment?: {
+    type?: string;
+    commandMode?: string;
+    origin?: { kind?: string };
+    prompt?: string | TranscriptBlock[];
+  };
 };
 
 type TranscriptPrompt = { prompt: string; promptId?: string; fullText?: string; proof?: string; timestamp?: string };
 
 function isUserTurn(msg: TranscriptLine): boolean {
+  // Claude Code logs a copy of each API request. It repeats prompts and wraps mid-turn messages in instructions to the model.
+  if (msg.type === "api-request-blob") return false;
   if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
   return (
     msg.role === "user" || msg.type === "user" || msg.message?.role === "user"
   );
+}
+
+// A message sent mid-turn has no user record, only this attachment holding what was typed.
+function queuedPrompt(msg: TranscriptLine): string | TranscriptBlock[] | undefined {
+  const queued = msg.type === "attachment" && !msg.isSidechain && !msg.isMeta ? msg.attachment : undefined;
+  if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return undefined;
+  return queued.prompt;
 }
 
 function promptText(raw: string, unwrap: boolean): string {
@@ -75,9 +90,10 @@ function linePrompts(line: string, limit: number): TranscriptPrompt[] {
     const text = (match ? match[1] : msg.content).trim();
     return text ? [{ prompt: truncateText(text, BACKFILL_PROMPT_LIMIT) }] : [];
   }
-  if (!isUserTurn(msg)) return [];
+  const queued = queuedPrompt(msg);
+  if (queued === undefined && !isUserTurn(msg)) return [];
   const promptId = typeof msg.promptId === "string" ? msg.promptId : undefined;
-  const texts = turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)).filter(Boolean);
+  const texts = turnTexts(queued ?? msg.message?.content).map((text) => promptText(text, !promptId && queued === undefined)).filter(Boolean);
   const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : undefined;
   return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
     const scrubbed = text.length > BACKFILL_PROMPT_LIMIT ? stripPrivateData(text) : text;

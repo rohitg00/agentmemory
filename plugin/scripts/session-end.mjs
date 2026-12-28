@@ -340,8 +340,14 @@ function isSdkChildContext(payload) {
 	return payload.entrypoint === "sdk-ts";
 }
 function isUserTurn(msg) {
+	if (msg.type === "api-request-blob") return false;
 	if (msg.isSidechain || msg.isMeta || msg.isCompactSummary) return false;
 	return msg.role === "user" || msg.type === "user" || msg.message?.role === "user";
+}
+function queuedPrompt(msg) {
+	const queued = msg.type === "attachment" && !msg.isSidechain && !msg.isMeta ? msg.attachment : void 0;
+	if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.origin?.kind !== "human") return void 0;
+	return queued.prompt;
 }
 function promptText(raw, unwrap) {
 	const m = unwrap ? raw.match(/<user_query>\n?([\s\S]*?)\n?<\/user_query>/) : null;
@@ -371,9 +377,10 @@ function linePrompts(line, limit) {
 		const text = (match ? match[1] : msg.content).trim();
 		return text ? [{ prompt: truncateText(text, BACKFILL_PROMPT_LIMIT) }] : [];
 	}
-	if (!isUserTurn(msg)) return [];
+	const queued = queuedPrompt(msg);
+	if (queued === void 0 && !isUserTurn(msg)) return [];
 	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
-	const texts = turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)).filter(Boolean);
+	const texts = turnTexts(queued ?? msg.message?.content).map((text) => promptText(text, !promptId && queued === void 0)).filter(Boolean);
 	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
 	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
 		const scrubbed = text.length > 8e3 ? stripPrivateData(text) : text;

@@ -257,6 +257,68 @@ describe("session-end transcript prompt backfill", () => {
     ]);
   });
 
+  it("takes a message sent mid-turn from its queued record, not from the replayed API request", async () => {
+    posts.length = 0;
+    const transcript = join(dir, "t-cc-queued.jsonl");
+    const queued = (prompt: unknown, extra: Record<string, unknown> = {}, line: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        type: "attachment",
+        timestamp: "2026-12-20T10:00:05.000Z",
+        ...line,
+        attachment: { type: "queued_command", commandMode: "prompt", origin: { kind: "human" }, prompt, ...extra },
+      });
+    writeFileSync(
+      transcript,
+      [
+        JSON.stringify({
+          type: "user",
+          promptId: "8f1d2c3b-0000-4000-8000-000000000003",
+          message: { role: "user", content: "refactor the cart page" },
+        }),
+        queued("also update the cart tests"),
+        queued([{ type: "text", text: "match this screenshot" }, { type: "image", source: {} }]),
+        queued("<task-notification><task-id>b1</task-id></task-notification>", {
+          commandMode: "task-notification",
+          origin: { kind: "task-notification" },
+        }),
+        queued("queued by a tool", { origin: { kind: "tool" } }),
+        queued("queued inside a subagent", {}, { isSidechain: true }),
+        JSON.stringify({ type: "attachment", attachment: { type: "hook_additional_context", content: ["recalled text"] } }),
+        JSON.stringify({
+          type: "api-request-blob",
+          message: {
+            role: "user",
+            content: [
+              { type: "tool_result", content: "ok" },
+              {
+                type: "text",
+                text: "The user sent a new message while you were working:\nalso update the cart tests\n\nAddress the message above as you continue this turn.",
+              },
+            ],
+          },
+        }),
+        JSON.stringify({ type: "api-request-blob", message: { role: "user", content: "refactor the cart page" } }),
+        "",
+      ].join("\n"),
+    );
+
+    await runHook({
+      session_id: "ses_cc_queued",
+      hook_event_name: "sessionEnd",
+      reason: "completed",
+      transcript_path: transcript,
+    });
+
+    const observes = posts.filter((p) => p.path.includes("/observe"));
+    expect(observes.map((p) => (p.body.data as { prompt: string }).prompt).sort()).toEqual([
+      "also update the cart tests",
+      "match this screenshot",
+      "refactor the cart page",
+    ]);
+    const midTurn = observes.find((p) => (p.body.data as { prompt: string }).prompt === "also update the cart tests");
+    expect(midTurn?.body.timestamp).toBe("2026-12-20T10:00:05.000Z");
+  });
+
   it("gives a backfilled Claude Code prompt the event id of its live capture", async () => {
     posts.length = 0;
     const transcript = join(dir, "t-cc-live.jsonl");
