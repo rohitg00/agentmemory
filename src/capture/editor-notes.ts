@@ -39,8 +39,10 @@ const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
 // identifier opens an argument or index instead. Allow balanced details
 // such as "(v22)" within the sentence, and exclude "??" as a boundary.
 const PROSE_OPENER = /([;.!)}\]]\s+)(?:[([]\s*)+/g;
-const PROSE_BOUNDARY = /(?<!\?)[\p{Sentence_Terminal};)}\]]\s+\p{L}(?:[^;{}=()[\]]|\([^()]*\)|\[[^[\]]*\])*$/u;
+const PROSE_BOUNDARY = /(?<!\?)[\p{Sentence_Terminal};)}\]]\s+\p{L}(?:(?!&&|\|\||\?\?)[^;{}=()[\]]|\([^()]*\)|\[[^[\]]*\])*$/u;
 const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+(\p{L}+)(?=\s+\p{L}|[.!?](?:\s|[)\]]|$))/u;
+const NEXT_LABEL = /^\p{L}[\p{L}\p{M} -]*:\s/u;
+const SWITCH_CLAUSE = /\b(?:case\s+[^:;]+:|switch\s*\([^;{}]*\)\s*\{)(?:[^{}]|\{[^{}]*\})*$/;
 
 // The scanner has already hidden literals and comments. Only a colon at
 // the same depth can close this conditional, not one in a nested branch,
@@ -88,10 +90,10 @@ function continuesExpression(rest: string): boolean {
 }
 
 // Literals and comments have already been masked. Match the first
-// closing delimiter at this depth, not the last one in the excerpt.
-function groupEnd(text: string, start: number): number {
-  let depth = 0;
-  for (let i = start; i < text.length; i++) {
+// closing delimiter at this depth, starting just inside the open group.
+function groupEnd(text: string, contentStart: number): number {
+  let depth = 1;
+  for (let i = contentStart; i < text.length; i++) {
     if ("([{".includes(text[i])) depth++;
     if (")]}".includes(text[i])) depth--;
     if (!depth) return i + 1;
@@ -99,7 +101,7 @@ function groupEnd(text: string, start: number): number {
   return -1;
 }
 
-function proseLabel(text: string): boolean {
+function proseLabel(text: string, before = ""): boolean {
   const label = QUESTION_LABEL.exec(text);
   if (!label) return false;
   const rest = text.slice(label[0].length);
@@ -107,15 +109,25 @@ function proseLabel(text: string): boolean {
     const name = /^\s+[$\p{ID_Continue}]+(?:\.[$\p{ID_Continue}]+)*/u.exec(rest)?.[0];
     if (name) {
       const call = rest[name.length] === "(" || rest[name.length] === "[";
-      const end = call ? groupEnd(rest, name.length) : name.length;
+      const end = call ? groupEnd(rest, name.length + 1) : name.length;
       if (end < 0) return false;
       const tail = rest.slice(end).trimStart();
       if (/^[)}\]]/.test(tail)) return false;
+      if (tail.startsWith(",") && before.lastIndexOf("[") > before.lastIndexOf("]")) {
+        // A comma can separate array elements or prose clauses. Only
+        // look within this bracket for a second label or sentence ending.
+        const close = groupEnd(tail, 0);
+        const next = tail.slice(1, close < 0 ? undefined : close - 1).trim();
+        const words = /^(\p{L}+)\s+(\p{L}+)/u.exec(next);
+        return NEXT_LABEL.test(next) || /[.。]$/.test(next) ||
+          (!!words && !PREFIX_WORD.test(words[1]) && !PREFIX_WORD.test(words[2]) && !DECLARATION_WORD.test(words[2]));
+      }
       if (tail.startsWith(";")) {
         // A semicolon can separate two labels, or a description such as
         // "new data" from a following sentence. Keep bare code operands.
         const next = tail.slice(1).trimStart();
-        return /^\p{L}[\p{L}\p{M} -]*:\s/u.test(next) ||
+        if (/^(?:default\s*:|case\s)/.test(next) && SWITCH_CLAUSE.test(before)) return false;
+        return NEXT_LABEL.test(next) ||
           (label[1] === "new" && !call && /^\p{Ll}\p{L}*$/u.test(name.trim()) &&
             /^\p{L}+(?:\s+\p{L}+)+[.!?]/u.test(next));
       }
@@ -138,11 +150,11 @@ function conditional(before: string, after: string, grouped: boolean): boolean {
   }
   // Only consider a new sentence after a statement or closing delimiter.
   if (!boundary) return true;
-  if (!call) return !proseLabel(after);
+  if (!call) return !proseLabel(after, before);
 
   // An argument can have its own colons. Look past the whole call before
   // deciding whether it begins a sentence ("return null? total() throws").
-  const end = groupEnd(after, call[0].length - 1);
+  const end = groupEnd(after, call[0].length);
   if (end < 0) return true;
   const rest = after.slice(end);
   if (continuesExpression(rest)) {
