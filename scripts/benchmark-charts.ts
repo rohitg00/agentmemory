@@ -164,12 +164,18 @@ ${body.join("\n")}
 
 type PackingSummary = ReturnType<typeof summarizePacking>;
 
-export function compactPanels({ compact, sessionOrder, readerMs, judgeMs }: PackingSummary) {
+export function compactPanels(packing: PackingSummary) {
+  const { compact, sessionOrder, readerMs, judgeMs, processPeakRssMiB } = packing;
   for (const run of [compact, sessionOrder]) {
     if (run.inputTokens?.n !== 500 || !Number.isSafeInteger(run.inputTokens.max) || run.inputTokens.max < 1 ||
         run.inputTokens.max > 5012 || run.coverage.questions !== 470 ||
-        run.coverage.marked !== 886 || readerMs || judgeMs) {
+        run.coverage.marked !== 886 || readerMs !== null || judgeMs !== null) {
       throw new Error("Expected 500 unjudged LongMemEval-S prompts within the 5,012 token cap and all pinned labels");
+    }
+    if (!Number.isFinite(run.inputTokens.mean) || run.inputTokens.mean < 1 || run.inputTokens.mean > run.inputTokens.max ||
+        run.latencyMs?.n !== 500 || run.cpuMs?.n !== 500 ||
+        ![run.latencyMs.p50, run.latencyMs.p95, run.cpuMs.p50, processPeakRssMiB].every(n => Number.isFinite(n) && n >= 0)) {
+      throw new Error("Incomplete LongMemEval-S prompt measurements");
     }
   }
   const regressions: string[] = [];
@@ -189,13 +195,26 @@ export function compactPanels({ compact, sessionOrder, readerMs, judgeMs }: Pack
     ["multi-session", 121, 101], ["temporal-reasoning", 127, 118], ["knowledge-update", 72, 72],
     ["single-session-assistant", 56, 56], ["single-session-user", 64, 64], ["single-session-preference", 30, 27],
   ] as const) add(type, compact.byType[type], sessionOrder.byType[type], n, floor);
-  return { panels, regressions };
+  return { packing, panels, regressions };
+}
+
+// An unavailable prompt report must fail CI only after the independent retrieval results are saved.
+export function prepareCompactReport(prepare: () => string) {
+  try {
+    const summary = JSON.parse(prepare());
+    if (summary.prepared !== 500 || summary.failed !== 0 || summary.accuracy !== null || !summary.packing) {
+      throw new Error("Incomplete LongMemEval-S prompt preparation");
+    }
+    return { report: compactPanels(summary.packing) };
+  } catch (cause) {
+    return { error: new Error("LongMemEval-S prompt preparation failed", { cause }) };
+  }
 }
 
 export function render(
   live: Panel[], history: ReturnType<typeof archivedPanels>, tag: string, baseline: string, candidate: string,
   dirty = false, matched?: Panel[], longMemEval?: { panels: Panel[]; unscorable: number },
-  packing?: PackingSummary,
+  promptReport?: ReturnType<typeof compactPanels>,
 ) {
   const body: string[] = [];
   const md: string[] = [];
@@ -240,10 +259,11 @@ export function render(
       `All required sessions in the top five · ${longMemEval.unscorable} questions excluded because they lack reference sessions`,
       longMemEval.panels);
   }
-  if (packing) {
+  if (promptReport) {
+    const { packing, panels } = promptReport;
     const { compact, sessionOrder } = packing;
     section("LongMemEval-S · complete marked turns in the prompt",
-      "Same top 30 sessions · 5,012 input tokens maximum · All marked turns must fit · No model calls", compactPanels(packing).panels);
+      "Same top 30 sessions · 5,012 input tokens maximum · All marked turns must fit · No model calls", panels);
     md.push("The 500 prompts averaged " + compact.inputTokens!.mean.toFixed(0) + " tokens with compact selection and " +
       sessionOrder.inputTokens!.mean.toFixed(0) + " in session order (o200k_base). " +
       "Coverage excludes 30 unanswerable questions. It measures the evidence shown to a reader, not answer accuracy.", "",

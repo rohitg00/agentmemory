@@ -49,6 +49,20 @@ describe("compact reader context", () => {
     expect(passages.map(p => p.text)).toEqual([turns[1].content]);
   });
 
+  it.each([
+    ["What was dying?", "My fern was dying."],
+    ["What died?", "My fern was dying."],
+    ["Where was I lying?", "I was lying on the sofa."],
+    ["Where did I lie?", "I was lying on the sofa."],
+    ["What was I tying?", "I was tying a knot."],
+    ["What did I tie?", "I was tying a knot."],
+    ["What was dying?", "My fern died."],
+  ])("answers '%s' with '%s' when only one excerpt fits", (question, evidence) => {
+    const sessions = [{ sessionId: "a", content: "Other plans." }, { sessionId: "b", content: evidence }];
+    const { passages } = compactContext(question, sessions, count, 40, 1);
+    expect(passages.map(p => p.text)).toEqual([evidence]);
+  });
+
   it("retains an adjacent assistant answer even when it omits the query subject", () => {
     const turns = [user("Which violin teacher would you suggest?"), assistant("Try Daria on 12th Street.")];
     const sessions = [{ sessionId: "a", content: "", turns }, { sessionId: "b", content: "Other plans." }];

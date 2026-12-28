@@ -11,13 +11,14 @@ describe("retrieval quality checks", () => {
   it.skipIf(!isBuiltin("node:sqlite")).each([false, true])("reports checkout state before writing --out, dirty=%s", dirty => {
     const dir = mkdtempSync(join(tmpdir(), "retrieval-ci-"));
     try {
-      execFileSync("git", ["init", "--quiet", dir]);
+      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+      execFileSync("git", ["init", "--quiet", dir], { env });
       if (dirty) writeFileSync(join(dir, "pending.ts"), "export {};");
       const out = join(dir, "report");
       const result = spawnSync(process.execPath, [
         "--import", "tsx", "scripts/benchmark-ci.ts", "--full", "--base", " ", "--out", out,
       ], { encoding: "utf8", timeout: 15_000,
-        env: { ...process.env, GIT_DIR: join(dir, ".git"), GIT_WORK_TREE: dir } });
+        env: { ...env, GIT_DIR: join(dir, ".git"), GIT_WORK_TREE: dir } });
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("Missing base revision");
       const report = readFileSync(join(out, "summary.md"), "utf8");

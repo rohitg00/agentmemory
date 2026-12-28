@@ -8,11 +8,11 @@ import { runQaCommand } from "../eval/runner/qa/command.js";
 import { compactLongMemEval } from "../eval/runner/qa/compact-reader.js";
 import { summarizePacking } from "../eval/runner/qa/compact-report.js";
 import type { QaItem } from "../eval/runner/qa/pipeline.js";
-import { compactPanels } from "../scripts/benchmark-charts.js";
+import { compactPanels, prepareCompactReport } from "../scripts/benchmark-charts.js";
 
 const roots: string[] = [];
 
-function fixture() {
+function fixture(hasAnswer: unknown = true) {
   const dir = mkdtempSync(join(tmpdir(), "compact-reader-"));
   roots.push(dir);
   const data = join(dir, "test.json");
@@ -22,7 +22,7 @@ function fixture() {
     question_date: "2025/03/01", answer: "secret answer", answer_session_ids: ["answer_new", "answer_old"],
     haystack_session_ids: ["answer_new", "answer_old"], haystack_dates: ["2025/02/10", "2025/01/10"],
     haystack_sessions: [
-      [{ role: "user", content: "My rent went up to $950.", has_answer: true },
+      [{ role: "user", content: "My rent went up to $950.", has_answer: hasAnswer },
         { role: "assistant", content: "Thanks for the update." }],
       [{ role: "user", content: "I pay $900 in rent.", has_answer: true }],
     ],
@@ -86,6 +86,12 @@ describe("LongMemEval compact reader", () => {
     expect(packing!.sessionOrder).toMatchObject({
       tokens: countTokens(reader.reader(rentQuestion, [old]).text), excerpts: 1, turns: ["old:0"], wholeTurns: ["old:0"],
     });
+  });
+
+  it("validates turn labels only when collecting compact coverage", () => {
+    const { data } = fixture(null);
+    expect(loadLongMemEval(data)).toEqual(loadLongMemEval(fixture().data));
+    expect(() => loadLongMemEval(data, undefined, new Map())).toThrow(/has_answer/);
   });
 
   it("meters the complete reader message and keeps labels separate from both ranking and prompt text", () => {
@@ -152,6 +158,18 @@ describe("LongMemEval compact reader", () => {
     }
   });
 
+  it("defers worker and summary failures without supplying partial prompt evidence", () => {
+    const failure = new Error("Preparation exited early");
+    const result = prepareCompactReport(() => { throw failure; });
+    expect(result.report).toBeUndefined();
+    expect(result.error?.cause).toBe(failure);
+    for (const raw of ["", "{", "null", '{"prepared":499,"failed":1,"accuracy":null,"packing":{}}']) {
+      const { report, error } = prepareCompactReport(() => raw);
+      expect(report).toBeUndefined();
+      expect(error?.message).toContain("prompt preparation failed");
+    }
+  });
+
   it("blocks a lost category, a budget overrun and missing measurements in full CI", async () => {
     const [one] = await runQaCommand("longmemeval-s", [...fixture().args, "--prepare-only"]);
     const labels = new Map<string, Set<string>>();
@@ -166,11 +184,14 @@ describe("LongMemEval compact reader", () => {
       return { ...one, questionId, questionType };
     }));
     const summary = summarizePacking(rows, labels);
-    expect(compactPanels(summary).regressions).toEqual([]);
+    const prepare = (packing: typeof summary) => prepareCompactReport(() =>
+      JSON.stringify({ prepared: 500, failed: 0, accuracy: null, packing }));
+    expect(prepare(summary).report?.regressions).toEqual([]);
+    expect(prepare({ ...summary, compact: { ...summary.compact, latencyMs: null } }).error).toBeDefined();
     summary.compact.byType["multi-session"].complete = 98;
-    expect(compactPanels(summary).regressions).toContain("multi-session");
+    expect(prepare(summary).report?.regressions).toContain("multi-session");
     delete summary.compact.byType["multi-session"];
-    expect(() => compactPanels(summary)).toThrow(/multi-session/);
+    expect(prepare(summary).error?.cause).toMatchObject({ message: expect.stringContaining("multi-session") });
     for (const max of [5013, NaN, 0]) {
       summary.compact.inputTokens!.max = max;
       expect(() => compactPanels(summary)).toThrow(/cap/);

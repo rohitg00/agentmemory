@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { Question, Session } from "./types.js";
 
 const nonempty = z.string().trim().min(1);
+const turnSchema = z.object({ role: nonempty, content: z.string() });
 const rawRow = z.object({
   question_id: nonempty,
   question_type: nonempty,
@@ -13,7 +14,10 @@ const rawRow = z.object({
   answer_session_ids: z.array(nonempty),
   haystack_session_ids: z.array(nonempty),
   haystack_dates: z.array(nonempty).optional(),
-  haystack_sessions: z.array(z.array(z.object({ role: nonempty, content: z.string(), has_answer: z.boolean().optional() }))),
+  haystack_sessions: z.array(z.array(turnSchema)),
+});
+const labeledRow = rawRow.extend({
+  haystack_sessions: z.array(z.array(turnSchema.extend({ has_answer: z.boolean().optional() }))),
 });
 
 export function opaqueSessionId(namespace: string, id: string): string {
@@ -26,7 +30,7 @@ const questionSchema = z.object({
   goldSessionIds: z.array(nonempty), coalescedSources: z.number().int().nonnegative().optional(),
   haystack: z.array(z.object({ id: nonempty, content: z.string(), timestamp: nonempty.optional(),
     additionalTimestamps: z.array(nonempty).optional(),
-    turns: z.array(z.object({ role: nonempty, content: z.string() })).optional() })).min(1),
+    turns: z.array(turnSchema).optional() })).min(1),
 });
 
 export function validateQuestion(input: Question): Question {
@@ -76,7 +80,7 @@ function coalesceRepeatedSources(sessions: Session[]): Session[] {
 
 export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<string, Set<string>>): Question[] {
   if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) throw new Error("limit must be positive");
-  const raw = z.array(rawRow).parse(JSON.parse(readFileSync(path, "utf8")));
+  const raw = z.array(markedTurns ? labeledRow : rawRow).parse(JSON.parse(readFileSync(path, "utf8")));
   const seen = new Set<string>();
   const questions = raw.map((r): Question => {
     if (seen.has(r.question_id)) throw new Error("Duplicate question ID: " + r.question_id);
@@ -92,7 +96,7 @@ export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<
       r.haystack_sessions.forEach((turns, i) => {
         const sessionId = opaqueSessionId(r.question_id, r.haystack_session_ids[i]);
         turns.forEach((turn, index) => {
-          if (turn.has_answer === true) labels.add(sessionId + ":" + index);
+          if ("has_answer" in turn && turn.has_answer === true) labels.add(sessionId + ":" + index);
         });
       });
       markedTurns.set(r.question_id, labels);

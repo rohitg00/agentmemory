@@ -18,7 +18,7 @@ import * as search from "../src/functions/search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { hotpotSample, replayPassages, savedMemory } from "./benchmark-hotpot.js";
 import { replayTurns, studyTokenizer, tokenizerRevision } from "./benchmark-passages.js";
-import { archivedPanels, compactPanels, matchedPanels, measuredPanel, previousTag, render, renderPerformance, type Panel } from "./benchmark-charts.js";
+import { archivedPanels, matchedPanels, measuredPanel, prepareCompactReport, previousTag, render, renderPerformance, type Panel } from "./benchmark-charts.js";
 import { runBenchmarkChecks, type PerformanceReport } from "./benchmark-performance.js";
 
 function lexical(name: string, Index: typeof SearchIndex): Adapter<SearchIndex> {
@@ -146,16 +146,16 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
 
   const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
   // The separate process measures peak RSS for QA preparation independently of the other suites.
-  let packing;
-  if (values.full) {
+  const prompts = values.full ? prepareCompactReport(() => {
     const dir = join(output, "compact");
     execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
       "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", long.path, "--out", dir], { stdio: "inherit" });
-    const prepared = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
-    if (prepared.prepared !== 500 || prepared.failed !== 0 || prepared.accuracy !== null || !prepared.packing) {
-      throw new Error("Incomplete LongMemEval-S prompt preparation");
-    }
-    packing = prepared.packing;
+    return readFileSync(join(dir, "summary.json"), "utf8");
+  }) : undefined;
+  const promptFailure = prompts?.error ? "## " + prompts.error.message + "\n\nSee the worker error in the job log.\n" : "";
+  if (prompts?.error) {
+    console.error(prompts.error);
+    appendFileSync(join(output, "summary.md"), "\n" + promptFailure);
   }
   const questions = loadLongMemEval(long.path);
   const { paired, control } = await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
@@ -186,7 +186,7 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
     tag, baseline, candidate, dirty, tokenizerRevision, hotpot: articles, locomo: turns,
   }, null, 2));
   writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
-  const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval, packing);
+  const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval, prompts?.report);
   writeFileSync(join(output, "benchmarks.svg"), svg);
   const passageLosses = [
     ...lostPassageEvidence("hotpot", articles.results, cited),
@@ -201,13 +201,13 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
     ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
-  const report = [summary, costSummary, longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
+  const report = [promptFailure, summary, costSummary, longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
   writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
-  if (packing) {
-    const { regressions } = compactPanels(packing);
-    if (regressions.length) throw new Error("Lost complete turn coverage for " + regressions.join(", "));
+  if (prompts?.error) throw prompts.error;
+  if (prompts?.report.regressions.length) {
+    throw new Error("Lost complete turn coverage for " + prompts.report.regressions.join(", "));
   }
   if (values.base !== undefined && (losses.length || passageLosses.length || performance?.regressions.length)) {
     throw new Error(
@@ -217,11 +217,11 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
       ". See the benchmark artifacts.",
     );
   }
-  if (performance && values.full && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
+  if (performance && prompts?.report && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
     const { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType } = paired;
     const { fixtures, rounds, platform, node, rows, regressions } = performance;
     writeFileSync(join(output, "retrieval-report.json"), JSON.stringify({
-      baseline, candidate, date: new Date().toISOString().slice(0, 10), coverage, packing,
+      baseline, candidate, date: new Date().toISOString().slice(0, 10), coverage, packing: prompts.report.packing,
       longmemeval: { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType },
       performance: { fixtures, rounds, platform, node, rows, regressions },
     }, null, 2) + "\n");

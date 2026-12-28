@@ -35,20 +35,24 @@ function excerpts(content: string) {
   return parts;
 }
 
-// Only stem words that can match a query term. Keep the cache local to this question.
 function matcher(question: string) {
   const terms = queryKeywords(question.replace(/[^\p{L}\p{M}\p{N}]+/gu, " "), 1)
     .filter(term => !/^(?:many|much|with|about|there|here|some|any)$/i.test(term)).map(porterStem);
-  const prefixes = new Set(terms.map(term => term.slice(0, 2)));
+  // Porter preserves the first letter, but can change the second (dying -> die).
+  const initials = new Set(terms.map(term => term[0]));
   const unique = new Set(terms);
-  const cache = new Map<string, string>();
+  const cache = new Map<string, string | null>();
   return (text: string) => {
     const hits = new Set<string>();
     for (const word of text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []) {
-      if (!prefixes.has(word.slice(0, 2))) continue;
-      const stem = cache.get(word) ?? porterStem(word);
-      cache.set(word, stem);
-      if (unique.has(stem)) hits.add(stem);
+      if (!initials.has(word[0])) continue;
+      let hit = cache.get(word);
+      if (hit === undefined) {
+        const stem = porterStem(word);
+        hit = unique.has(stem) ? stem : null;
+        cache.set(word, hit);
+      }
+      if (hit !== null) hits.add(hit);
     }
     return hits;
   };
