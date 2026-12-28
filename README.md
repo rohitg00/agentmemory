@@ -1133,11 +1133,13 @@ The normal npm install includes the optional `@huggingface/transformers` runtime
 | Provider | Model | Cost | Notes |
 |---|---|---|---|
 | **Local (recommended opt-in)** | `all-MiniLM-L6-v2` | Free | On-device after the first model download |
-| Gemini | `gemini-embedding-001` | Free tier | AgentMemory requests 768 dimensions |
+| Gemini | `gemini-embedding-001` or `gemini-embedding-2` | Free tier | Defaults to 768 dimensions for 001 and 3072 for Embedding 2 |
 | OpenAI | `text-embedding-3-small` | [Provider pricing](https://openai.com/api/pricing/) | Remote embeddings |
 | Voyage AI | `voyage-code-3` | Paid | Optimized for code |
 | Cohere | `embed-english-v3.0` | Free trial | General purpose |
 | OpenRouter | `openai/text-embedding-3-small` | Varies | Override with `OPENROUTER_EMBEDDING_MODEL` |
+
+With `EMBEDDING_PROVIDER=gemini` and `GEMINI_API_KEY` set, AgentMemory keeps using `gemini-embedding-001` by default. Set `GEMINI_EMBEDDING_MODEL=gemini-embedding-2` to switch models. Both accept `GEMINI_EMBEDDING_DIMENSIONS` from 128 to 3072. [Gemini embedding models](https://ai.google.dev/gemini-api/docs/embeddings) use different vector spaces. Re-embed all existing records when changing models, even if the width stays the same.
 
 ---
 
@@ -1340,7 +1342,7 @@ agentmemory sends session content to an LLM only after you select a provider wit
 | **No-op (default)** | No config needed | LLM-backed compress/summarize is disabled. Synthetic compression and BM25 recall still work. See `AGENTMEMORY_ALLOW_AGENT_SDK` below if you used to rely on the Claude-subscription fallback. |
 | Anthropic API | `AGENTMEMORY_LLM_PROVIDER=anthropic` + `ANTHROPIC_API_KEY` | Per-token billing |
 | MiniMax | `AGENTMEMORY_LLM_PROVIDER=minimax` + `MINIMAX_API_KEY` | Anthropic-compatible |
-| Gemini | `AGENTMEMORY_LLM_PROVIDER=gemini` + `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Gemini embeddings require `EMBEDDING_PROVIDER=gemini` and `GEMINI_API_KEY` |
+| Gemini | `AGENTMEMORY_LLM_PROVIDER=gemini` + `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Embeddings require `EMBEDDING_PROVIDER=gemini` and `GEMINI_API_KEY`. Optionally set `GEMINI_EMBEDDING_MODEL` and `GEMINI_EMBEDDING_DIMENSIONS`. |
 | OpenRouter | `AGENTMEMORY_LLM_PROVIDER=openrouter` + `OPENROUTER_API_KEY` | Any model |
 | OpenAI API | `AGENTMEMORY_LLM_PROVIDER=openai` + `OPENAI_API_KEY` | Default `gpt-5.6-luna`, override with `OPENAI_MODEL` |
 | **Local (Ollama / LM Studio / vLLM / llama.cpp)** | `AGENTMEMORY_LLM_PROVIDER=openai` + `OPENAI_API_KEY=local` + `OPENAI_BASE_URL=http://localhost:11434/v1` (Ollama) or `http://localhost:1234/v1` (LM Studio) + `OPENAI_MODEL=<your model>` | Anything OpenAI-API-compatible. Zero cost, runs on your hardware. See [Local models](#local-models-ollama--lm-studio--vllm) below. |

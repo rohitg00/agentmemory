@@ -3,17 +3,28 @@ import { getEnvVar } from "../../config.js";
 import { fetchWithTimeout } from "../_fetch.js";
 
 const BATCH_LIMIT = 100;
-const MODEL = "models/gemini-embedding-001";
-const API_BASE = `https://generativelanguage.googleapis.com/v1beta/${MODEL}:batchEmbedContents`;
+const API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
 export class GeminiEmbeddingProvider implements EmbeddingProvider {
   readonly name = "gemini";
-  readonly dimensions = 768;
+  readonly dimensions: number;
+  private readonly model: string;
   private apiKey: string;
 
   constructor(apiKey?: string) {
     this.apiKey = apiKey || getEnvVar("GEMINI_API_KEY") || "";
     if (!this.apiKey) throw new Error("GEMINI_API_KEY is required");
+
+    const model = getEnvVar("GEMINI_EMBEDDING_MODEL")?.trim() || "gemini-embedding-001";
+    if (model !== "gemini-embedding-001" && model !== "gemini-embedding-2") {
+      throw new Error("GEMINI_EMBEDDING_MODEL must be gemini-embedding-001 or gemini-embedding-2");
+    }
+    this.model = `models/${model}`;
+    const width = getEnvVar("GEMINI_EMBEDDING_DIMENSIONS")?.trim();
+    if (width && (!/^\d+$/.test(width) || Number(width) < 128 || Number(width) > 3072)) {
+      throw new Error("GEMINI_EMBEDDING_DIMENSIONS must be an integer from 128 to 3072");
+    }
+    this.dimensions = width ? Number(width) : model === "gemini-embedding-2" ? 3072 : 768;
   }
 
   async embed(text: string): Promise<Float32Array> {
@@ -26,12 +37,12 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
 
     for (let i = 0; i < texts.length; i += BATCH_LIMIT) {
       const chunk = texts.slice(i, i + BATCH_LIMIT);
-      const response = await fetchWithTimeout(`${API_BASE}?key=${this.apiKey}`, {
+      const response = await fetchWithTimeout(`${API_BASE}/${this.model}:batchEmbedContents?key=${this.apiKey}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           requests: chunk.map((t) => ({
-            model: MODEL,
+            model: this.model,
             content: { parts: [{ text: t }] },
             outputDimensionality: this.dimensions,
           })),
@@ -48,7 +59,8 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
       };
 
       for (const emb of data.embeddings) {
-        results.push(l2Normalize(new Float32Array(emb.values)));
+        const vector = new Float32Array(emb.values);
+        results.push(this.model === "models/gemini-embedding-2" ? vector : l2Normalize(vector));
       }
     }
 
