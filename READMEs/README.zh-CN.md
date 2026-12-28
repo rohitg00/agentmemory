@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 个 MCP 工具" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 个自动 hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 个外部数据库" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="9,000+ 项测试通过" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="9,100+ 项测试通过" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -1231,19 +1231,24 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**捕获投递。** 钩子将观测发送到 `POST /agentmemory/observe`。启用 `AGENTMEMORY_CODEX_TURNS=true` 后，Codex 轮次中的用户消息会发送到 `POST /agentmemory/codex/observe`。每个请求都包含一个 `eventId`。当负载中自带一个 id 时(例如 Claude Code 的 `tool_use_id`),就用宿主自己的这个 id;否则就用会话、hook 类型、工具名、输入、输出和宿主时间戳计算出的一个哈希值。服务器会把这个事件写入状态存储中的一个捕获收件箱,存储这条观测,然后移除收件箱条目。状态码说明了发生了什么:
+**捕获投递。** 对于普通观测，钩子会向 `POST /agentmemory/observe` 发送带有 `eventId` 的请求。当负载中自带一个 id 时(例如 Claude Code 的 `tool_use_id`),就用宿主自己的这个 id;否则就用会话、hook 类型、工具名、输入、输出和宿主时间戳计算出的一个哈希值。服务器会把这个事件写入状态存储中的一个捕获收件箱,存储这条观测,然后移除收件箱条目。状态码说明了发生了什么:
 
 | 状态码 | `status` 字段 | 含义 |
 |---|---|---|
 | `201` | `accepted` | 已存储。`observationId` 就是这条新观测。 |
 | `202` | `accepted`(`state: "retrying"`) | 已接受,但存储失败。服务器会重试它,重启后也会重试。 |
 | `200` | `duplicate` | 这个 `eventId` 已经被接受过了。`observationId` 是那条既有的观测;不会存储任何新内容。 |
-| `400` / `422` | `rejected` | 负载无效,或存储彻底失败(该事件会作为死信保留)。 |
-| `503` | `rejected`(`retryable: true`) | 收件箱已满(`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB))。Hooks 会把事件存入队列,稍后再发送。 |
+| `400` / `422` | `rejected` | 负载无效,或存储彻底失败。重发队列中已删除的事件会收到 `422`。 |
+| `413` | `rejected` | `AGENTMEMORY_RETAIN_TURN_TEXT=true` · `turn_text_too_large` (16 MiB / JSON 24 MiB) |
+| `503` | `rejected`(`retryable: true`) | 收件箱已满(`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB))。如果无法核实旧消息（`ambiguous_prompt`）、无法确认 ID（`prompt_identity`）或没有足够空间接收旧地址的消息（`handoff_capacity`），该消息也会留在队列中。 |
 
-失败的事件会每隔 `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS`(10 秒)以倍增退避的方式重试,最多重试 `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS`(5)次。仍然失败的事件会作为死信留在收件箱中,会在 `/agentmemory/status` 和查看器的 Health 页面上列出,并可以用 `POST /agentmemory/capture/retry`(`{"eventId": "..."}` 或 `{"all": true}`)重试。已接受的事件 id 会被记住 `AGENTMEMORY_CAPTURE_DEDUP_HOURS`(168 小时,最多 `AGENTMEMORY_CAPTURE_EVENTS_MAX` 个 id),所以超时或重启后重放的一次 hook 只会被存储一次,而两次各自带有自己宿主 id 的独立工具调用,即使内容完全相同,也会被存储两次。当一条观测被删除时(forget、删除会话、驱逐、自动遗忘,或是一次替换整个存储的导入),它的事件会在观测被移除之前先被标记为已删除,所以在同一个时间窗口内重放那个事件,会被当作重复事件来回应,不会存储任何内容。状态存储每 2 秒写一次磁盘,所以一个已经应答的事件可能仍然只存在于内存中片刻。为了覆盖这种情况,每个 `2xx` 应答都会附带服务器的 `bootId`(每次启动都是新的)、`acceptedAt` 和 `durableAfterMs`(保存间隔加上文件存储的 1.5 秒,或 redis 上的 1.5 秒,持久化本身是操作者的设置)。Hooks 会把事件留在本地队列中,直到这个时间窗口过去,然后在之后的某次调用中删除它,而不需要再发一次请求。如果到那时 `bootId` 已经变化,说明服务器重启过了,于是 hook 会用同一个 `eventId` 再发送一次这个事件;已经到达磁盘的事件不会被存储两次。服务器自己也会在启动时以及每个重试周期发送这类事件,所以即使之后没有任何 hook 运行,重启也不会丢失任何内容。旧版 hooks 会忽略这些额外字段,而针对旧版服务器的新版 hooks,仍然会像以前一样在 `2xx` 时丢弃该事件。
+**[Codex](../README.md#codex-turn-capture)** 请同时升级守护进程、各客户端的钩子和处理队列的 CLI。钩子和守护进程都要设置 `AGENTMEMORY_CODEX_TURNS=true`。守护进程还必须明确设置 `MAX_OBS_PER_SESSION=5000`，使用默认值 500 将无法启动。首条用户消息和后续消息都发往 `POST /agentmemory/codex/observe`。在同一项目、会话和轮次内，规范化和脱敏后的文本相同就会复用 `eventId`，即使宿主 ID 或时间戳不同。最终答复每轮只有一个 ID，发往 `POST /agentmemory/observe`。
 
-当服务器宕机、没有及时应答,或返回 5xx 时,hook 会把观测追加到一个本地队列文件 `<data dir>/capture-spool/<host>-<port>.jsonl` 中(用 `AGENTMEMORY_CAPTURE_SPOOL_DIR` 覆盖这个文件夹)。这个文件只对你的用户私有(权限 600),密钥会按服务器同样的方式被遮蔽,它最多容纳 `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES`(默认值 5 MiB, `AGENTMEMORY_RETAIN_TURN_TEXT=true` → 100 MiB),并会丢弃超过 `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS`(168)的条目。当它满了之后,新条目会被丢弃并计数,`/agentmemory/status` 会报告这一情况。当服务器健康时,hook 仍然会在它的时间限制内退出 0,并且不会增加任何请求。队列会在下次启动时,以及由第一个重新连接到服务器的 hook,在一个后台进程中发送,这样代理就不需要等待。事件 id 让这一切是安全的:一条确实在超时之前到达的观测不会被存储两次。`npx -y @agentmemory/agentmemory@latest capture` 会显示队列和服务器收件箱,`--drain` 会立即发送队列,`GET /agentmemory/capture` 会以 JSON 返回同样的信息。设置 `AGENTMEMORY_CAPTURE_SPOOL=false` 可以关闭队列。
+失败的事件会每隔 `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS`(10 秒)以倍增退避的方式重试,最多重试 `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS`(5)次 (`session_capacity` / `prompt_identity` 等待时除外)。仍然失败的事件会作为死信留在收件箱中,会在 `/agentmemory/status` 和查看器的 Health 页面上列出,并可以用 `POST /agentmemory/capture/retry`(`{"eventId": "..."}` 或 `{"all": true}`)重试。已接受的事件 id 会被记住 `AGENTMEMORY_CAPTURE_DEDUP_HOURS`(168 小时,最多 `AGENTMEMORY_CAPTURE_EVENTS_MAX` 个 id),所以超时或重启后重放的一次 hook 只会被存储一次,而两次各自带有自己宿主 id 的独立工具调用,即使内容完全相同,也会被存储两次。(无 `spooledAt`) 当一条观测被删除时(forget、删除会话、驱逐、自动遗忘,或是一次替换整个存储的导入),它的事件会在观测被移除之前先被标记为已删除,所以在同一个时间窗口内重放那个事件,会被当作重复事件来回应,不会存储任何内容。状态存储每 2 秒写一次磁盘,所以一个已经应答的事件可能仍然只存在于内存中片刻。为了覆盖这种情况,每个 `2xx` (仅限有效事件) 应答都会附带服务器的 `bootId`(每次启动都是新的)、`acceptedAt` 和 `durableAfterMs`(保存间隔加上文件存储的 1.5 秒,或 redis 上的 1.5 秒,持久化本身是操作者的设置)。Hooks 会把事件留在本地队列中,直到这个时间窗口过去,然后在之后的某次调用中删除它,而不需要再发一次请求。如果到那时 `bootId` 已经变化,说明服务器重启过了,于是 hook 会用同一个 `eventId` 再发送一次这个事件;已经到达磁盘的事件不会被存储两次。服务器在启动和每次重试时检查本地队列。对于 Codex 专用路径，即使收到 `2xx`，只要响应中没有预期的 `eventId`，钩子也会保留该消息。
+
+普通事件和无版本标记的消息使用 `<data dir>/capture-spool/<host>-<port>.jsonl`。按内容生成 ID 的消息以及项目或会话 ID 首尾带空白的旧消息使用 `<data dir>/capture-spool/<host>-<port>.prompts.jsonl`。两个文件共用容量和保留时限。以上是首次写入的位置。重新排队时，带轮次 ID 的旧版 Codex 待处理消息也会移到第二个文件中。
+
+当服务器宕机、没有及时应答,或返回 5xx 时,hook 会把观测追加到一个本地队列文件中(用 `AGENTMEMORY_CAPTURE_SPOOL_DIR` 覆盖这个文件夹)。这个文件只对你的用户私有(权限 600),密钥会按服务器同样的方式被遮蔽,它最多容纳 `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES`(默认值 5 MiB, `AGENTMEMORY_RETAIN_TURN_TEXT=true` → 100 MiB),并会丢弃超过 `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS`(168)的条目。当它满了之后,新条目会被丢弃并计数,`/agentmemory/status` 会报告这一情况。当服务器健康时,hook 仍然会在它的时间限制内退出 0,并且不会增加任何请求。队列会在下次启动时,以及由第一个重新连接到服务器的 hook,在一个后台进程中发送,这样代理就不需要等待。事件 id 让这一切是安全的:一条确实在超时之前到达的观测不会被存储两次。`npx -y @agentmemory/agentmemory@latest capture` 显示本地队列和服务器收件箱，加上 `--drain` 可立即发送。`GET /agentmemory/capture` 只报告服务器端状态。设置 `AGENTMEMORY_CAPTURE_SPOOL=false` 可以关闭队列。
 
 **压缩图溯源数据。** 旧溯源数据的压缩会在启动时延后，因为它需要读取完整的旧作用域。`/agentmemory/status` 显示 `deferred`，设置 `AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false` 时显示 `off`。请在维护期间执行下面的手动压缩。检索索引迁移是独立操作：按照[维护指南](../docs/reliability/graph-index-migration.md)使用 `agentmemory graph-index migrate --allow-legacy-scan`。
 
@@ -1267,7 +1272,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 9,000+ tests
+npm test                  # 9,100+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

@@ -5,6 +5,7 @@ import type { IIIClient } from "iii-sdk";
 import { z } from "zod";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
+import { SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import { STATE_SCOPE_SAVE_LIMIT_BYTES } from "../state/scope-size.js";
 import type { StateKV } from "../state/kv.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
@@ -36,6 +37,7 @@ import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-con
 import {
   drainSpool,
   endpointSpoolDir,
+  isDeferredPrompt,
   reconcileSent,
   spoolDir,
   spoolHasRecords,
@@ -82,7 +84,7 @@ export type CaptureResult =
   | { status: "accepted"; state: "completed"; eventId: string; observationId: string; attempts: number }
   | { status: "accepted"; state: "retrying"; eventId: string; observationId: string; attempts: number; nextAttemptAt: string; error: string }
   | { status: "duplicate"; state: "completed" | InboxState; eventId: string; observationId?: string; deduplicated: true; deleted?: true }
-  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" | "ambiguous_prompt" | "prompt_identity" };
+  | { status: "rejected"; eventId: string; error: string; retryable: boolean; observationId?: string; code?: "session_conflict" | "ambiguous_prompt" | "prompt_identity" | "handoff_capacity" };
 
 export interface CapturePolicy {
   maxAttempts: number;
@@ -311,6 +313,7 @@ export function registerCaptureFunctions(
     for (const scope of inboxScopes) {
       for (const key of await kv.listKeys(scope)) {
         if (isOriginPin(key)) {
+          if (knownEmpty()) inventoryRevision = undefined;
           pending?.pins.push(key.slice(7));
           continue;
         }
@@ -337,15 +340,29 @@ export function registerCaptureFunctions(
     return headers;
   }
 
-  async function inboxFull(sessionId: string, incomingBytes: number) {
-    if (knownEmpty()) return incomingBytes > policy.inboxMaxBytes;
+  async function inboxFull(sessionId: string, incomingBytes: number, handoffKey?: string) {
+    // V1 counts parked handoffs against both byte limits even though it
+    // cannot drain them. Leave room for a normal frame (half on small
+    // inboxes) and account for the pin, the payload and that future row.
+    const handoff = handoffKey !== undefined;
+    const reserve = handoff ? Math.min(SAFE_PAYLOAD_BYTES, Math.ceil(policy.inboxMaxBytes / 2)) : 0;
+    const exceedsBudget = (bytes: number, rows: number) =>
+      bytes + reserve > policy.inboxMaxBytes ||
+      (kv.backend !== "redis" &&
+        bytes + reserve + (rows + (handoff ? 3 : 1)) * INBOX_HEADER_RESERVE > FILE_INBOX_BUDGET);
+    if (!handoff && knownEmpty()) return exceedsBudget(incomingBytes, 0);
     const before = kv.captureInboxRevision;
     if (before === undefined || before !== inventoryRevision) inboxByteSizes.clear();
     // Reconcile keys too: a forget may remove a record outside this controller.
     const present = new Set<string>();
+    // Retry can replace its own pin after an interrupted payload write.
+    // Check for a restored payload too, even with a warm empty inventory.
+    const replacement = handoffKey && originPinKey(handoffKey);
     let bytes = incomingBytes;
+    let rowsCharged = 0;
     for (const scope of inboxScopes) {
       for (const key of await kv.listKeys(scope)) {
+        if (key === handoffKey) return true;
         const id = scope + ":" + key;
         let size = inboxByteSizes.get(id);
         if (size === undefined) {
@@ -355,13 +372,14 @@ export function registerCaptureFunctions(
           inboxByteSizes.set(id, size);
         }
         present.add(id);
+        if (scope === KV.captureRecoveryInbox && key === replacement) continue;
+        rowsCharged++;
         bytes += size;
       }
     }
     for (const id of inboxByteSizes.keys()) if (!present.has(id)) inboxByteSizes.delete(id);
     inventoryRevision = before === kv.captureInboxRevision ? before : undefined;
-    if (bytes > policy.inboxMaxBytes) return true;
-    if (kv.backend !== "redis" && bytes + (present.size + 1) * INBOX_HEADER_RESERVE > FILE_INBOX_BUDGET) return true;
+    if (exceedsBudget(bytes, rowsCharged)) return true;
     if (present.size < policy.inboxMax) return false;
     const rows = await inboxHeaders();
     // A session waiting for room has its own bounded backlog.
@@ -738,7 +756,7 @@ export function registerCaptureFunctions(
         const receipt = await completed();
         if (receipt) return receipt;
       }
-      const queued = maskedLegacy || knownEmpty() ? null : await queuedRecord(key);
+      const queued = maskedLegacy || (!raw && knownEmpty()) ? null : await queuedRecord(key);
       if (queued) {
         const origin = queued.payload?.captureOrigin;
         if (!origin || (origin.prior === raw?.prior && await hasOriginPin(kv, origin, key))) {
@@ -756,7 +774,7 @@ export function registerCaptureFunctions(
         // A pre-follow-up deletion covered the whole prompt slot.
         const marker = await kv.get<CompletedEvent>(eventScope(prior), prior);
         if (marker && turnSlotDeleted(marker)) return duplicate("completed", marker.observationId);
-        const pending = knownEmpty() ? null : await queuedRecord(prior);
+        const pending = !raw && knownEmpty() ? null : await queuedRecord(prior);
         const data = payload.data as Record<string, unknown>;
         const prompt = data.prompt ?? data.userPrompt;
         if (pending && queuedPriorPrompt(pending, key)) {
@@ -832,7 +850,7 @@ export function registerCaptureFunctions(
           observationId: originPinKey(key), payloadBytes: 0,
         };
         if (pin) pin.payloadBytes = Buffer.byteLength(JSON.stringify(pin));
-        if (await inboxFull(rec.sessionId, rec.payloadBytes! + (pin?.payloadBytes ?? 0))) return false;
+        if (await inboxFull(rec.sessionId, rec.payloadBytes! + (pin?.payloadBytes ?? 0), pin ? rec.key : undefined)) return false;
         if (pin) await kv.set(KV.captureRecoveryInbox, pin.key, pin);
         await saveInbox(rec);
         return true;
@@ -845,6 +863,8 @@ export function registerCaptureFunctions(
       if (typeof admitted !== "boolean") return admitted;
       if (!admitted) {
         counters.rejected++;
+        if (raw) return { status: "rejected", eventId, error: "Insufficient inbox capacity for a legacy prompt handoff",
+          code: "handoff_capacity", retryable: true };
         return { status: "rejected", eventId, error: "capture inbox is full (event or byte limit)", retryable: true };
       }
       counters.accepted++;
@@ -1003,7 +1023,7 @@ export function registerCaptureFunctions(
     }
     const outcome = await capture({ payload, eventId: record.eventId, spooledAt: record.body["spooledAt"] });
     if (outcome.status === "rejected") {
-      if (outcome.code === "ambiguous_prompt" || outcome.code === "prompt_identity") return "retry-record";
+      if (isDeferredPrompt(outcome.code)) return "retry-record";
       return outcome.retryable ? "retry" : "rejected";
     }
     return { outcome: outcome.status === "duplicate" ? "duplicate" : "delivered", mark };

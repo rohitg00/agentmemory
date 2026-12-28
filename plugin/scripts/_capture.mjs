@@ -579,6 +579,9 @@ function codexEvent(project, sessionId, event, host) {
 }
 //#endregion
 //#region src/capture/spool.ts
+function isDeferredPrompt(code) {
+	return code === "ambiguous_prompt" || code === "prompt_identity" || code === "handoff_capacity";
+}
 function rejectionBody(body) {
 	let value = body;
 	if (typeof value === "string") try {
@@ -590,7 +593,7 @@ function rejectionBody(body) {
 	const record = value;
 	if (record.status !== "rejected") return false;
 	if (record.retryable !== true) return "rejected";
-	return record.code === "ambiguous_prompt" || record.code === "prompt_identity" ? "retry-record" : false;
+	return isDeferredPrompt(record.code) ? "retry-record" : false;
 }
 function observePath(body) {
 	return versionedPrompt(body.eventId, body) ? "/codex/observe" : "/observe";

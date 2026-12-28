@@ -102,6 +102,10 @@ export type SendOutcome = "delivered" | "duplicate" | "rejected" | "retry" | "re
 export type Delivery = { outcome: SendOutcome; mark: SentMark | null };
 type DrainOutcome = SendOutcome | "deferred";
 
+export function isDeferredPrompt(code: unknown): boolean {
+  return code === "ambiguous_prompt" || code === "prompt_identity" || code === "handoff_capacity";
+}
+
 function rejectionBody(body: unknown) {
   let value = body;
   if (typeof value === "string") {
@@ -111,7 +115,7 @@ function rejectionBody(body: unknown) {
   const record = value as Record<string, unknown>;
   if (record.status !== "rejected") return false;
   if (record.retryable !== true) return "rejected";
-  return record.code === "ambiguous_prompt" || record.code === "prompt_identity" ? "retry-record" : false;
+  return isDeferredPrompt(record.code) ? "retry-record" : false;
 }
 
 // A legacy daemon must reject the request before it can store a different

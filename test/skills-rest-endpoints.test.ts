@@ -36,7 +36,11 @@ describe("generated REST endpoint methods", () => {
     const missing = translations.filter(name => {
       const text = readFileSync(new URL(name, folder), "utf8");
       return !text.includes("`POST /agentmemory/observe`") || !text.includes("`POST /agentmemory/codex/observe`")
-        || !text.includes("| `POST` | `/agentmemory/codex/observe` |");
+        || !text.includes("| `POST` | `/agentmemory/codex/observe` |")
+        || !text.includes("`AGENTMEMORY_CODEX_TURNS=true`") || !text.includes("`MAX_OBS_PER_SESSION=5000`")
+        || !text.includes("<host>-<port>.prompts.jsonl") || !text.includes("<host>-<port>.jsonl")
+        || !text.split("\n").some(line => line.includes("`503`") && line.includes("ambiguous_prompt")
+          && line.includes("prompt_identity") && line.includes("handoff_capacity"));
     });
     expect(missing).toEqual([]);
   });

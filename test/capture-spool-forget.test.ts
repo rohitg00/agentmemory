@@ -10,6 +10,8 @@ import { captureKey, codexEvent } from "../src/capture/event-id.js";
 import { captureEventScope } from "../src/capture/event-record.js";
 import { runCaptureCommand } from "../src/cli/capture.js";
 import { isKeyedLockHeld } from "../src/state/keyed-mutex.js";
+import { SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
+import { STATE_SCOPE_SAVE_LIMIT_BYTES } from "../src/state/scope-size.js";
 import { KV } from "../src/state/schema.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
@@ -416,6 +418,102 @@ it.each(["resume", "forgotten", "replaced", "interrupted", "canonical"])(
     }
   },
 );
+
+it("reserves inbox bytes for an unrelated session when a padded prompt must wait on rollback", async () => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", "8192");
+  const { post, payload, kv, sdk } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn().mockResolvedValue({ code: "session_capacity" }));
+  const queue = (sessionId: string) => {
+    const data = { turn_id: "old", prompt: "legacy " + "x".repeat(1700) };
+    const eventId = codexEvent(payload.project, sessionId, payload.hookType, data)!.legacyEventId!;
+    return post({ ...payload, data, sessionId, eventId, spooledAt: payload.timestamp });
+  };
+  expect(await queue(" first ")).toMatchObject({ status_code: 202 });
+  const held = await queue(" second ");
+  expect(held).toMatchObject({ status_code: 503, body: { code: "handoff_capacity", retryable: true } });
+  expect(sendOutcome(held.status_code, held.body)).toBe("retry-record");
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toHaveLength(2); // No pin left for the refused prompt.
+  sdk.fns.set("mem::observe", observe);
+  const other = { ...payload, project: "p", sessionId: "other", data: { turn_id: "new", prompt: "y".repeat(3400) } };
+  expect(await post(other)).toMatchObject({ status_code: 201 });
+});
+
+it("charges both handoff rows and leaves a file header and one frame available on rollback", async () => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", String(STATE_SCOPE_SAVE_LIMIT_BYTES));
+  const { kv, replay } = oldPaddedTurn();
+  // Simulate an orphan pin after a crash, with the remaining byte budget
+  // just large enough for the two new headers but not the next ordinary one.
+  const pin = "origin:" + captureKey("elsewhere", "other", "old");
+  const remaining = SAFE_PAYLOAD_BYTES + 3 * 4096 + 2048;
+  await kv.set(KV.captureRecoveryInbox, pin, { payloadBytes: STATE_SCOPE_SAVE_LIMIT_BYTES / 2 - remaining });
+  expect(await replay()).toMatchObject({ status_code: 503, body: { code: "handoff_capacity" } });
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([pin]);
+  await kv.delete(KV.captureRecoveryInbox, pin);
+  expect(await replay()).toMatchObject({ status_code: 201 });
+});
+
+it("reuses only its own interrupted pin before the next prune at the exact handoff limit", async () => {
+  const probe = oldPaddedTurn();
+  probe.sdk.fns.set("mem::observe", vi.fn().mockResolvedValue({ code: "session_capacity" }));
+  await probe.replay();
+  const scope = KV.captureRecoveryInbox;
+  const rows = await probe.kv.list<InboxRecord>(scope);
+  expect(rows).toHaveLength(2);
+  const bytes = rows.reduce((total, row) => total + row.payloadBytes!, 0);
+  vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", String(2 * bytes));
+  const { kv, replay } = oldPaddedTurn();
+  const write = kv.set;
+  kv.set = async (target, key, value) => {
+    if (target === scope && key.startsWith("cap_")) throw new Error("payload write interrupted");
+    return write(target, key, value);
+  };
+  await expect(replay()).rejects.toThrow("payload write interrupted");
+  kv.set = write;
+  expect(await kv.listKeys(scope)).toHaveLength(1);
+  expect(await replay()).toMatchObject({ status_code: 201 });
+  expect(await kv.listKeys(scope)).toEqual([]);
+});
+
+it.each(["admission", "status"])("accounts for restored pins after a cached empty inbox (%s)", async path => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", "4096");
+  const { kv, replay, post, controller, payload } = oldPaddedTurn();
+  Object.assign(kv, { captureInboxRevision: 0 });
+  // A rejected submission establishes an empty inventory without writing.
+  const large = { ...payload, project: "p", sessionId: "other", data: { turn_id: "new", prompt: "x".repeat(5200) } };
+  expect(await post(large)).toMatchObject({ status_code: 503 });
+  const pin = "origin:" + captureKey("other", "pending", "other");
+  await kv.set(KV.captureRecoveryInbox, pin, { payloadBytes: 1990 });
+  if (path === "status") {
+    await controller.status();
+    expect(await post({ ...large, data: { turn_id: "new", prompt: "x".repeat(2400) } })).toMatchObject({ status_code: 503 });
+  } else {
+    expect(await replay()).toMatchObject({ status_code: 503, body: { code: "handoff_capacity" } });
+  }
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([pin]);
+});
+
+it("drains past a padded prompt that cannot use the rollback reserve even in an empty inbox", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "capture-reserve-"));
+  try {
+    vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_DIR", dir);
+    vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES", "4096");
+    const { controller, payload, eventId, kv, post } = oldPaddedTurn();
+    Object.assign(kv, { captureInboxRevision: 0 });
+    const data = { ...payload.data, prompt: "x".repeat(2300) };
+    const large = { ...payload, eventId, data };
+    expect(await post(large)).toMatchObject({ status_code: 503, body: { code: "handoff_capacity" } });
+    const next = { ...payload, project: "p", sessionId: "new", data };
+    const nextId = codexEvent("p", "new", next.hookType, data)!.eventId;
+    expect(appendSpool(url, eventId, large, "offline", { dir }).spooled).toBe(true);
+    expect(appendSpool(url, nextId, { ...next, eventId: nextId }, "offline", { dir }).spooled).toBe(true);
+    expect((await controller.drainLocalSpool())[0]).toMatchObject({ delivered: 1, remaining: 1, rejected: 0 });
+    expect(await kv.listKeys(KV.observations("new"))).toHaveLength(1);
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it("keeps rollback reservations off the v1 active queue without losing the current retry state", async () => {
   vi.stubEnv("AGENTMEMORY_CAPTURE_INBOX_MAX", "1");
