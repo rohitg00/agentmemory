@@ -1,5 +1,7 @@
-import { graphNameRepairs, matchingNode, nameIndexKey, readNameOwner, recordNameMembers } from "../state/graph-ingestion.js";
 import { createGraphIndexReader, getGraphIndexReadStatus, getGraphIndexStatus } from "../state/graph-retrieval-index.js";
+import { projectGraph, projectKey, projectScoped, writeGraph } from "../state/graph-project.js";
+import { allSources, expandSources, protectedSources, storeSources, planSources } from "../state/graph-provenance.js";
+import { graphNameRepairs, matchingNode, nameIndexKey, readNameOwner, recordNameMembers } from "../state/graph-ingestion.js";
 import { backfillPromotedEdges, queryGraphIndex, type IndexedGraphQuery } from "./graph-index-query.js";
 import { getGraphGeneration, isLegacyGraphState, pinGraphState, resetGraphGeneration } from "../state/graph-generation.js";
 import type { IIIClient } from "iii-sdk";
@@ -203,18 +205,20 @@ async function legacyNameOwner(kv: StateKV, node: GraphNode, key: string, resetA
   if (page.cursor || reader.exhausted || !page.ids.length) return null;
   const candidates = await Promise.all(page.ids.map(id => reader.getNode(id)));
   if (reader.exhausted || !await reader.finish()) return null;
-  const matches = candidates.filter((n): n is GraphNode => !!n && !n.stale && nameIndexKey(n.type, n.name) === key);
+  const prefix = projectScoped() ? projectKey(node.project) : "";
+  const matches = candidates.filter((n): n is GraphNode => !!n && !n.stale && prefix + nameIndexKey(n.type, n.name) === key);
   const literal = matches.filter(n => n.name === node.name).map(n => n.id).sort()[0];
   const selected = literal ?? (matches.length === 1 ? matches[0].id : undefined);
-  return selected ? matchingNode(kv, selected, key, resetAt) : null;
+  return selected ? matchingNode(kv, selected, key, resetAt, prefix) : null;
 }
 
 function edgeIndexKey(
   sourceNodeId: string,
   targetNodeId: string,
   type: string,
+  project?: string,
 ): string {
-  return `${sourceNodeId}|${targetNodeId}|${type}`;
+  return projectKey(project) + `${sourceNodeId}|${targetNodeId}|${type}`;
 }
 
 // Mutates `snap` to apply a +1 (or -1) degree delta for nodeId,
@@ -286,6 +290,11 @@ export const MAX_GRAPH_SOURCE_OBSERVATIONS = 32;
 
 export function boundSources(existing: string[], incoming: string[]): string[] {
   const merged = new Set(existing);
+  // Full history is append-only. Reordering old IDs shifts every sealed page.
+  if (allSources()) {
+    for (const id of incoming) merged.add(id);
+    return [...merged];
+  }
   for (const id of incoming) {
     merged.delete(id);
     merged.add(id);
@@ -295,7 +304,7 @@ export function boundSources(existing: string[], incoming: string[]): string[] {
 
 export function boundRecordSources<R extends object>(record: R): R {
   const sources = (record as { sourceObservationIds?: unknown } | null)?.sourceObservationIds;
-  if (!Array.isArray(sources) || sources.length <= MAX_GRAPH_SOURCE_OBSERVATIONS) return record;
+  if (allSources() || !Array.isArray(sources) || sources.length <= MAX_GRAPH_SOURCE_OBSERVATIONS) return record;
   return { ...record, sourceObservationIds: boundSources([], sources as string[]) };
 }
 
@@ -318,6 +327,7 @@ function mergeNode(
 function mergeEdge(existing: GraphEdge, incoming: GraphEdge): GraphEdge {
   return {
     ...existing,
+    updatedAt: new Date().toISOString(),
     sourceObservationIds: boundSources(
       existing.sourceObservationIds ?? [],
       incoming.sourceObservationIds ?? [],
@@ -785,12 +795,14 @@ async function confirmsModelSpelling(kv: StateKV, prior: GraphNode, name: string
 
 async function reconcileModelSpellings(kv: StateKV, nodes: GraphNode[], resetAt?: string) {
   const functions = new Set(nodes.filter(n => n.type === "function").map(n => n.name));
+  if (!functions.size) return 0;
+  const prefix = projectScoped() ? projectKey(nodes[0]?.project) : "";
   const renamed: GraphNode[] = [];
   for (const name of functions) {
     const encoded = escapeXml(name);
     if (encoded === name || functions.has(encoded)) continue;
-    if (await kv.get(KV.graphNameIndex, nameIndexKey("function", name))) continue;
-    const id = await kv.get<string>(KV.graphNameIndex, nameIndexKey("function", encoded));
+    if (await kv.get(KV.graphNameIndex, prefix + nameIndexKey("function", name))) continue;
+    const id = await kv.get<string>(KV.graphNameIndex, prefix + nameIndexKey("function", encoded));
     if (!id) continue;
     const prior = await kv.get<GraphNode>(KV.graphNodes, id);
     if (!prior || prior.id !== id || prior.type !== "function" || prior.name !== encoded || prior.stale ||
@@ -808,9 +820,11 @@ export async function persistGraphDelta(
   options: { fromModel?: boolean; exactConceptKeys?: ReadonlySet<string>; heuristicRows?: HeuristicRow[] } = {},
 ): Promise<{ newNodeCount: number; newEdgeCount: number; heuristicCount?: number }> {
   kv = await pinGraphState(kv);
+  if (!rawNodes.length && !rawEdges.length) return { newNodeCount: 0, newEdgeCount: 0 };
   const nodes = rawNodes.map((node) => scrubRecord(node));
   const edges = rawEdges.map((edge) => scrubRecord(edge));
   return withKeyedLock("graph:persist", async () => {
+    if (projectScoped()) kv = await writeGraph(kv, nodes, edges);
     let snap = (await readSnapshotStrict(kv)) ?? emptySnapshot();
     const legacyResetAt = await isLegacyGraphState(kv) ? snap.resetAt : undefined;
     if (options.fromModel && await reconcileModelSpellings(kv, nodes, legacyResetAt)) {
@@ -822,6 +836,7 @@ export async function persistGraphDelta(
     // Merge-only batches mutate cached topNodes/topEdges entries without
     // changing the counts; track that separately so the snapshot still persists.
     let snapMutated = false;
+    const retirements: Array<() => Promise<void>> = [];
     const newEdgesForTopCheck: GraphEdge[] = [];
     const known = new Set(snap.topNodes.map(n => n.id));
     // When a freshly-minted node merges into an existing row via the name
@@ -831,16 +846,18 @@ export async function persistGraphDelta(
     const idRemap = new Map<string, string>();
 
     for (const node of nodes) {
+      const prefix = projectScoped() ? projectKey(node.project) : "";
       const folded = nameIndexKey(node.type, node.name);
       const separate = options?.exactConceptKeys?.has(folded);
-      const indexKey = separate ? node.type + "|" + node.name : folded;
+      const foldedKey = prefix + folded;
+      const indexKey = separate ? prefix + node.type + "|" + node.name : foldedKey;
       const { owner, exact, row } = await readNameOwner(kv, node, legacyResetAt);
       let existing = row;
       if (separate && row && row.name !== node.name) {
         // Before the literal spelling takes over a folded key, keep the
         // previous owner reachable under its own name.
-        if (indexKey === folded) {
-          const oldKey = row.type + "|" + row.name;
+        if (indexKey === foldedKey) {
+          const oldKey = prefix + row.type + "|" + row.name;
           if (!await kv.get(KV.graphNameIndex, oldKey)) await kv.set(KV.graphNameIndex, oldKey, row.id);
         }
         existing = null;
@@ -854,12 +871,16 @@ export async function persistGraphDelta(
       if (existing) {
         idRemap.set(node.id, existing.id);
         const pointer = separate ? exact : owner;
-        if (!pointer || (pointer !== existing.id && indexKey === existing.type + "|" + existing.name)) {
+        if (!pointer || (pointer !== existing.id && indexKey === prefix + existing.type + "|" + existing.name)) {
           await kv.set(KV.graphNameIndex, indexKey, existing.id);
         }
-        if (addsNothing(existing, node)) continue;
-        const merged = mergeNode(existing, node, capturedAt);
+        if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+        const prior = await expandSources(kv, existing);
+        if (addsNothing(prior, node)) continue;
+        const { row: merged, publish, reclaim } = await planSources(kv, mergeNode(prior, node, capturedAt), existing, prior.sourceObservationIds);
+        await publish?.();
         await kv.set(KV.graphNodes, existing.id, merged);
+        if (reclaim) retirements.push(reclaim);
         // Update topNodes entry if present so a stale clone isn't
         // returned from the snapshot fast path.
         const topIdx = snap.topNodes.findIndex((n) => n.id === existing!.id);
@@ -869,8 +890,9 @@ export async function persistGraphDelta(
         }
       } else {
         node.sourceObservationIds = boundSources([], node.sourceObservationIds ?? []);
+        Object.assign(node, await storeSources(kv, node));
         await kv.set(KV.graphNodes, node.id, node);
-        if (separate) await recordNameMembers(kv, folded, row ? [row.id, node.id] : [node.id]);
+        if (separate) await recordNameMembers(kv, foldedKey, row ? [row.id, node.id] : [node.id]);
         await kv.set(KV.graphNameIndex, indexKey, node.id);
         await kv.set(KV.graphNodeDegree, node.id, 0);
         snap.stats.totalNodes += 1;
@@ -889,7 +911,8 @@ export async function persistGraphDelta(
 
     // Only the persisted IDs distinguish duplicate mentions from separate imported owners.
     if (options?.heuristicRows) {
-      edges.unshift(...heuristicEdges(options.heuristicRows, idRemap).map(edge => scrubRecord(edge)));
+      const project = nodes[0]?.project;
+      edges.unshift(...heuristicEdges(options.heuristicRows, idRemap).map(edge => scrubRecord(project ? { ...edge, project } : edge)));
     }
     for (const rawEdge of edges) {
       const edge: GraphEdge = {
@@ -898,12 +921,12 @@ export async function persistGraphDelta(
         targetNodeId: idRemap.get(rawEdge.targetNodeId) ?? rawEdge.targetNodeId,
       };
       if (edge.sourceNodeId === edge.targetNodeId) continue;
-      const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type);
+      const eKey = edgeIndexKey(edge.sourceNodeId, edge.targetNodeId, edge.type, edge.project);
       // "related_to" has no direction: a batch that names the pair in the other
       // order means the same link.
       const existingId = await kv.get<string>(KV.graphEdgeKey, eKey) ??
         (edge.type === "related_to"
-          ? await kv.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type))
+          ? await kv.get<string>(KV.graphEdgeKey, edgeIndexKey(edge.targetNodeId, edge.sourceNodeId, edge.type, edge.project))
           : null);
 
       let existing: GraphEdge | null = null;
@@ -920,9 +943,13 @@ export async function persistGraphDelta(
       }
 
       if (existing) {
-        if (addsNothing(existing, edge)) continue;
-        const merged = mergeEdge(existing, edge);
+        if (existing.sourceRef && !allSources()) throw Error("Protected graph provenance");
+        const prior = await expandSources(kv, existing);
+        if (addsNothing(prior, edge)) continue;
+        const { row: merged, publish, reclaim } = await planSources(kv, mergeEdge(prior, edge), existing, prior.sourceObservationIds);
+        await publish?.();
         await kv.set(KV.graphEdges, existing.id, merged);
+        if (reclaim) retirements.push(reclaim);
         // Replace cached topEdges entry too if present.
         const topIdx = snap.topEdges.findIndex((e) => e.id === existing!.id);
         if (topIdx !== -1) {
@@ -931,6 +958,7 @@ export async function persistGraphDelta(
         }
       } else {
         edge.sourceObservationIds = boundSources([], edge.sourceObservationIds ?? []);
+        Object.assign(edge, await storeSources(kv, edge));
         await kv.set(KV.graphEdges, edge.id, edge);
         await kv.set(KV.graphEdgeKey, eKey, edge.id);
         snap.stats.totalEdges += 1;
@@ -965,6 +993,7 @@ export async function persistGraphDelta(
       await kv.set(KV.graphSnapshot, SNAPSHOT_KEY, snap);
     }
 
+    for (const reclaim of retirements) await reclaim();
     return { newNodeCount, newEdgeCount, ...(options?.heuristicRows && { heuristicCount: edges.length - rawEdges.length }) };
   });
 }
@@ -985,6 +1014,7 @@ export interface GraphCompactResult {
 export type GraphCompactScope = "nodes" | "edges" | "history" | "snapshot";
 
 export interface GraphCompactOptions {
+  project?: string;
   scope?: GraphCompactScope;
   offset?: number;
   limit?: number;
@@ -1020,26 +1050,29 @@ export async function compactGraphProvenance(
   if (opts.dryRun !== undefined && typeof opts.dryRun !== "boolean") {
     throw new Error("dryRun must be a boolean");
   }
-  kv = await pinGraphState(kv);
-  if (!opts.dryRun) return scanProvenance(kv, opts);
+  if (!opts.dryRun) {
+    kv = await projectGraph(kv, opts.project);
+    return scanProvenance(kv, opts);
+  }
 
   // Ordinary reads can apply an unfinished import. Keep recovery off for the entire preview.
   return withoutGraphRecovery(async () => {
+    const target = await projectGraph(kv, opts.project);
     // Lock only the consistency checks and individual reads. Holding the
     // writer lock for the full scan would block capture on large stores.
     const stamp = () => withKeyedLock("graph:persist", async () => {
-      const snapshot = previewSnapshotStamp(await readSnapshotWithRetry(kv), opts.scope);
-      const index = await getGraphIndexStatus(kv);
-      const current = await kv.get<string>(KV.graphControl, "generation");
-      const generation = await getGraphGeneration(kv);
-      const revision = kv.graphRevision;
+      const snapshot = previewSnapshotStamp(await readSnapshotWithRetry(target), opts.scope);
+      const index = await getGraphIndexStatus(target);
+      const current = await target.get<string>(KV.graphControl, "generation");
+      const generation = await getGraphGeneration(target);
+      const revision = target.graphRevision;
       if (revision === null || (current ?? null) !== generation || index?.pending || index?.batchPending) {
         throw new PreviewConflict("graph-changed");
       }
       return JSON.stringify([revision, index?.buildId, index?.revision, index?.status, snapshot]);
     });
     const before = await stamp();
-    const preview = await scanProvenance(kv, opts);
+    const preview = await scanProvenance(target, opts);
     if (before !== await stamp()) throw new PreviewConflict("graph-changed");
     return preview;
   });
@@ -1071,6 +1104,8 @@ async function scanProvenance(kv: StateKV, opts: GraphCompactOptions): Promise<G
     snapshotTrimmed: false,
     nextOffset: null,
   };
+
+  if (await protectedSources(kv)) return result;
 
   const trimScope = async <R extends { sourceObservationIds: string[] }>(
     listIds: () => Promise<unknown[]>,
@@ -1296,6 +1331,16 @@ export function registerGraphFunction(
     if (!extracted && Object.keys(rejected).length === 0) {
       return { ...counts, newNodes: 0, newEdges: 0, rejected, outcome, llmError };
     }
+    if (extracted && projectScoped()) {
+      const projects = new Set<string>();
+      for (const id of new Set(observations.map(obs => obs.sessionId))) {
+        const session = await kv.get<Session>(KV.sessions, id);
+        if (!session?.project) throw Error("Missing observation project");
+        projects.add(session.project);
+      }
+      if (projects.size !== 1) throw Error("Mixed graph projects");
+      for (const row of [...nodes, ...edges]) row.project = [...projects][0];
+    }
     const { newNodeCount, newEdgeCount, heuristicCount = 0 } = extracted
       ? await persistGraphDelta(kv, nodes, edges, {
         fromModel: prompt !== undefined, exactConceptKeys: ambiguous, heuristicRows,
@@ -1379,7 +1424,9 @@ export function registerGraphFunction(
     return withKeyedLock(`graph:extract:${sessionId}`, async () => {
       extracting.add(sessionId);
       try {
-        const kv = await pinGraphState(state);
+        const kv = projectScoped()
+          ? await projectGraph(state, (await state.get<Session>(KV.sessions, sessionId))?.project)
+          : await pinGraphState(state);
         const { known, titled, pending, fresh } = await graphWork(kv, sessionId, llmPassEnabled());
         if (pending.length === 0) {
           return { success: true, nodesAdded: 0, edgesAdded: 0, nodesRejected: {}, llm: llmPassEnabled(), batches: 0, failedBatches: 0, remaining: 0 };
@@ -1472,8 +1519,8 @@ export function registerGraphFunction(
     },
   );
 
-  sdk.registerFunction("mem::graph-stats", async () => {
-    const kv = await pinGraphState(state);
+  sdk.registerFunction("mem::graph-stats", async (data?: { project?: string }) => {
+    const kv = await projectGraph(state, data?.project);
     const { control: index, busy } = await getGraphIndexReadStatus(kv);
     if (!index || index.status !== "ready" || index.pending || index.batchPending) {
       return {
@@ -1497,8 +1544,8 @@ export function registerGraphFunction(
 
   sdk.registerFunction(
     "mem::graph-snapshot-rebuild",
-    async (data?: { force?: boolean }) => {
-      const kv = await pinGraphState(state);
+    async (data?: { force?: boolean; project?: string }) => {
+      const kv = await projectGraph(state, data?.project);
       const started = Date.now();
       const forceRebuild = data?.force === true;
       try {
@@ -1565,7 +1612,7 @@ export function registerGraphFunction(
               batch.map((e) =>
                 kv.set(
                   KV.graphEdgeKey,
-                  edgeIndexKey(e.sourceNodeId, e.targetNodeId, e.type),
+                  edgeIndexKey(e.sourceNodeId, e.targetNodeId, e.type, e.project),
                   e.id,
                 ),
               ),
@@ -1652,6 +1699,7 @@ export function registerGraphFunction(
   });
 
   sdk.registerFunction("mem::graph-reset", async () => {
+    if (projectScoped()) return { success: false, error: "Global graph reset is disabled in project mode" };
     const started = Date.now();
     // Publish a fresh namespace without enumerating or deleting the old graph.
     const resetSnapshot: GraphSnapshot = {

@@ -1,5 +1,7 @@
 import { pinGraphState } from "../state/graph-generation.js";
-import { persistGraphRecords } from "../state/graph-ingestion.js";
+import { allSources } from "../state/graph-provenance.js";
+import { meshGraphDelta, projectScoped as partitionedGraph, requiresGraphSyncV2 } from "../state/graph-project.js";
+import { persistGraphRecords, validateGraphImport } from "../state/graph-ingestion.js";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { collectAll } from "../state/kv.js";
@@ -76,6 +78,8 @@ interface MeshSyncPayload {
   semantic?: SemanticMemory[];
   procedural?: ProceduralMemory[];
   relations?: MemoryRelation[];
+  graphScope?: "project";
+  graphProvenance?: "all";
   graphNodes?: GraphNode[];
   graphEdges?: GraphEdge[];
 }
@@ -113,10 +117,6 @@ async function lwwMergeList<T extends { id: string }>(
     }
   }
   return count;
-}
-
-function graphNodeTs(node: GraphNode): string {
-  return node.updatedAt || node.createdAt;
 }
 
 export function registerMeshFunction(
@@ -243,8 +243,24 @@ export function registerMeshFunction(
 
           const syncStartedAt = new Date().toISOString();
           if (direction === "push" || direction === "both") {
-            const pushData = await collectSyncData(kv, scopes, peer.lastSyncAt, peer.syncFilter);
+            const parsed = peer.lastSyncAt ? Date.parse(peer.lastSyncAt) : 0;
+            const sinceTime = Number.isFinite(parsed) ? parsed : 0;
+            const pushData = await collectSyncData(kv, scopes, sinceTime, peer.syncFilter);
             try {
+              const needsFull = pushData.graphProvenance === "all";
+              const needsV2 = requiresGraphSyncV2(pushData.graphNodes, pushData.graphEdges, sinceTime);
+              if (pushData.graphScope === "project" || needsFull || needsV2) {
+                const probe = await fetch(`${peer.url}/agentmemory/mesh/export?capabilities=1&limit=1`, {
+                  headers: { Authorization: `Bearer ${meshAuthToken}` },
+                  signal: AbortSignal.timeout(30000), redirect: "error",
+                });
+                const capabilities = probe.ok ? await probe.json() as { graphProtocol?: string; provenance?: string; graphSync?: string } : {};
+                if (needsV2 && capabilities.graphSync !== "v2") throw Error("Upgrade the peer to graphSync v2 before syncing graph revisions.");
+                if (needsFull && capabilities.provenance !== "all") throw Error("Peer cannot retain full graph provenance");
+                if (pushData.graphScope === "project" && capabilities.graphProtocol !== "project-v1") {
+                  throw Error("Peer does not support project graph sync. Upgrade and enable project scope before retrying.");
+                }
+              }
               const response = await fetch(`${peer.url}/agentmemory/mesh/receive`, {
                 method: "POST",
                 headers: {
@@ -268,13 +284,17 @@ export function registerMeshFunction(
 
           if (direction === "pull" || direction === "both") {
             try {
+              // A project-filtered peer does not share graph collections.
+              const pullScopes = peer.syncFilter?.project
+                ? scopes.filter(scope => scope !== "graph:nodes" && scope !== "graph:edges")
+                : scopes;
               let cursor: string | undefined;
               let pulled = 0;
               let failed = false;
               let pages = 0;
               for (;;) {
                 const response = await fetch(
-                  `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}&limit=${MESH_PULL_PAGE_LIMIT}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+                  `${peer.url}/agentmemory/mesh/export?since=${peer.lastSyncAt || ""}${partitionedGraph() ? "&graphProtocol=project-v1" : ""}${allSources() ? "&provenance=all" : ""}&graphSync=v2&limit=${MESH_PULL_PAGE_LIMIT}&collections=${encodeURIComponent(scopes.join(","))}${peer.syncFilter?.project ? `&project=${encodeURIComponent(peer.syncFilter.project)}` : ""}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
                   {
                     headers: {
                       Authorization: `Bearer ${meshAuthToken}`,
@@ -289,7 +309,7 @@ export function registerMeshFunction(
                   break;
                 }
                 const pullData = (await response.json()) as MeshSyncPayload & { nextCursor?: string };
-                pulled += await applySyncData(kv, pullData, scopes);
+                pulled += await applySyncData(kv, pullData, pullScopes);
                 pages++;
                 const next = typeof pullData.nextCursor === "string" ? pullData.nextCursor : undefined;
                 if (next && next === cursor) {
@@ -345,6 +365,7 @@ export function registerMeshFunction(
       if (!data || typeof data !== "object") {
         return { success: false, error: "payload required" };
       }
+      await preflightMeshGraph(kv, data, DEFAULT_SHARED_SCOPES);
       let accepted = 0;
 
       accepted += await lwwMergeList(kv, KV.memories, data.memories, "mem:memory", "updatedAt", (memory) => indexMemory(kv, memory));
@@ -372,7 +393,7 @@ export function registerMeshFunction(
         kv,
         Array.isArray(data.graphNodes) ? data.graphNodes : [],
         Array.isArray(data.graphEdges) ? data.graphEdges : [],
-        { mode: "lww" },
+        { mode: "lww", graphScope: data.graphScope },
       );
       accepted += graph.nodesWritten + graph.edgesWritten;
       await recordAudit(kv, "mesh_sync", "mem::mesh-receive", [], {
@@ -411,12 +432,10 @@ function deltaFilter<T>(
 async function collectSyncData(
   kv: StateKV,
   scopes: string[],
-  since?: string,
+  sinceTime: number,
   syncFilter?: { project?: string },
 ): Promise<MeshSyncPayload> {
   const result: MeshSyncPayload = {};
-  const parsed = since ? new Date(since).getTime() : 0;
-  const sinceTime = Number.isNaN(parsed) ? 0 : parsed;
 
   if (scopes.includes("memories")) {
     let all = await collectAll<Memory>(kv, KV.memories);
@@ -451,19 +470,31 @@ async function collectSyncData(
     result.relations = deltaFilter(all, sinceTime, "createdAt");
   }
 
-  if (scopes.includes("graph:nodes") && !projectScoped) {
-    const all = await collectAll<GraphNode>(kv, KV.graphNodes);
-    result.graphNodes = all.filter(
-      (n) => new Date(graphNodeTs(n)).getTime() > sinceTime,
-    );
-  }
-
-  if (scopes.includes("graph:edges") && !projectScoped) {
-    const all = await collectAll<GraphEdge>(kv, KV.graphEdges);
-    result.graphEdges = deltaFilter(all, sinceTime, "createdAt");
+  const nodes = scopes.includes("graph:nodes"), edges = scopes.includes("graph:edges");
+  if (!projectScoped && (nodes || edges)) {
+    const delta = await meshGraphDelta(kv, sinceTime, nodes, edges);
+    if ([...delta.graphNodes, ...delta.graphEdges].some(row => row.sourceObservationIds?.length > 32)) result.graphProvenance = "all";
+    if (nodes) result.graphNodes = delta.graphNodes;
+    if (edges) result.graphEdges = delta.graphEdges;
+    if (partitionedGraph() && (delta.graphNodes.length || delta.graphEdges.length)) result.graphScope = "project";
   }
 
   return result;
+}
+
+async function preflightMeshGraph(kv: StateKV, data: MeshSyncPayload, scopes: string[]) {
+  const nodes = scopes.includes("graph:nodes") ? data.graphNodes ?? [] : [];
+  const edges = scopes.includes("graph:edges") ? data.graphEdges ?? [] : [];
+  if (Array.isArray(nodes) && Array.isArray(edges) && !nodes.length && !edges.length) return;
+  if (partitionedGraph() && data.graphScope !== "project") {
+    throw Error('Project graph mesh receiver requires graphScope "project"');
+  }
+  // Legacy peers sent unbounded arrays to bounded receivers. New peers
+  // mark transfers that require lossless ingestion before the checkpoint.
+  await validateGraphImport(kv, nodes, edges, { mode: "lww", graphScope: data.graphScope, preserveHistory: data.graphProvenance === "all" });
+  if (partitionedGraph() && nodes.some(n => !Number.isFinite(Date.parse(n.updatedAt || n.createdAt)))) {
+    throw Error("Invalid project endpoint timestamp");
+  }
 }
 
 async function applySyncData(
@@ -471,6 +502,7 @@ async function applySyncData(
   data: MeshSyncPayload,
   scopes: string[],
 ): Promise<number> {
+  await preflightMeshGraph(kv, data, scopes);
   let applied = 0;
 
   if (scopes.includes("memories")) {
@@ -504,7 +536,7 @@ async function applySyncData(
     kv,
     scopes.includes("graph:nodes") && Array.isArray(data.graphNodes) ? data.graphNodes : [],
     scopes.includes("graph:edges") && Array.isArray(data.graphEdges) ? data.graphEdges : [],
-    { mode: "lww" },
+    { mode: "lww", graphScope: data.graphScope },
   );
   applied += graph.nodesWritten + graph.edgesWritten;
 

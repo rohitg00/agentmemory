@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from "node:path";
 import type { HookType, RawObservation } from "../types.js";
 import { fingerprintId, generateId } from "../state/schema.js";
 import { normalizeFileCwd } from "../functions/observation-source.js";
+import { hasLoneSurrogate, safeSessionId } from "../utils/utf16.js";
 
 interface JsonlEntry {
   type?: string;
@@ -141,6 +142,7 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
   }
 
   let sessionId = "";
+  let sessionIdMalformed = false;
   let cwd = "";
   let ambiguousCwd = false;
   let firstTs = "";
@@ -151,9 +153,20 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
 
   for (const [index, entry] of entries.entries()) {
     let produced = 0;
-    const nextId = () =>
-      fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${produced++}`);
-    if (entry.sessionId && !sessionId) sessionId = entry.sessionId;
+    const nextId = () => {
+      const seq = produced++;
+      if (typeof entry.uuid === "string" && hasLoneSurrogate(entry.uuid)) {
+        return fingerprintId("obs_utf16", `${JSON.stringify(entry.uuid)}:${seq}`);
+      }
+      if (entry.uuid == null && sessionIdMalformed) {
+        return fingerprintId("obs_utf16", `${sessionId}:${index}:${seq}`);
+      }
+      return fingerprintId("obs", `${entry.uuid ?? `${sessionId}:${index}`}:${seq}`);
+    };
+    if (entry.sessionId && !sessionId) {
+      sessionIdMalformed = hasLoneSurrogate(entry.sessionId);
+      sessionId = safeSessionId(entry.sessionId);
+    }
     // Validate before replay scrubs the raw data. A redaction is not a checkout path.
     const fileCwd = entry.cwd === undefined ? undefined : normalizeFileCwd(entry.cwd);
     if (fileCwd === null || (fileCwd && cwd && fileCwd !== cwd)) ambiguousCwd = true;
@@ -227,7 +240,8 @@ export function parseJsonlText(text: string, fallbackSessionId?: string): Parsed
     if (!lastTs) generatedTimeCount = observations.length;
   }
 
-  const effectiveSessionId = sessionId || fallbackSessionId || generateId("sess");
+  const effectiveSessionId =
+    sessionId || (fallbackSessionId ? safeSessionId(fallbackSessionId) : generateId("sess"));
   for (const obs of observations) {
     if (obs.sessionId === "imported") obs.sessionId = effectiveSessionId;
     if ("fileCwd" in obs && obs.fileCwd === undefined) {
