@@ -119,7 +119,7 @@ function oldPaddedTurn() {
   const key = captureKey(project, sessionId, eventId);
   const observationId = "obs_turn_" + key.slice(4);
   const replay = () => post({ ...payload, eventId, spooledAt: time });
-  return { kv, sdk, controller, replay, eventId, key, sessionId, project, observationId, payload, codexTurn: turn.turn };
+  return { kv, sdk, controller, post, replay, eventId, key, sessionId, project, observationId, payload, codexTurn: turn.turn };
 }
 
 it.each(["slot", "session"])("checks a padded legacy prompt's original %s deletion before storing", async kind => {
@@ -194,6 +194,159 @@ it("cancels a padded legacy prompt when its original session is forgotten during
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
   await sdk.trigger("mem::capture-retry", { all: true });
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+});
+
+it.each(["forget", "retry"])("does not block a valid canonical prompt after a padded session deletion (%s)", async action => {
+  const { replay, kv, sdk, sessionId, payload, post } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ code: "session_capacity" }));
+  expect(await replay()).toMatchObject({ body: { state: "retrying" } });
+  if (action === "forget") await sdk.trigger("mem::forget", { sessionId });
+  else {
+    await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+    await sdk.trigger("mem::capture-retry", { all: true });
+  }
+  expect(await replay()).toMatchObject({ status_code: 422 });
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  const eventId = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+  const key = captureKey("p", "s", eventId);
+  expect(await kv.get(captureEventScope(key), key)).toBeNull();
+  const current = { ...payload, eventId, sessionId: "s", project: "p" };
+  expect(await post(current)).toMatchObject({ status_code: 201 });
+  expect(await post(current)).toMatchObject({ status_code: 200, body: { status: "duplicate" } });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual(["obs_turn_" + key.slice(4)]);
+});
+
+it("does not acknowledge a valid canonical prompt against a cancellable padded copy", async () => {
+  const { replay, kv, sdk, sessionId, payload, post } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ code: "session_capacity" }));
+  expect(await replay()).toMatchObject({ body: { state: "retrying" } });
+  const eventId = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+  const current = { ...payload, eventId, sessionId: "s", project: "p" };
+  expect(await post(current)).toMatchObject({ status_code: 503, body: { retryable: true } });
+  // Crash after publishing the original session's fence but before cancelling its inbox record.
+  await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+  expect(await post(current)).toMatchObject({ status_code: 201 });
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+});
+
+it.each(["ahead", "missing"])("blocks only the cancelled padded prompt (client clock %s)", async clock => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { kv, sdk, sessionId, payload, post, eventId } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ code: "session_capacity" }));
+  const body = { ...payload, eventId, ...(clock === "ahead" ? { spooledAt: new Date(Date.now() + 60_000).toISOString() } : {}) };
+  expect(await post(body)).toMatchObject({ body: { state: "retrying" } });
+  vi.setSystemTime(Date.now() + 1000);
+  await sdk.trigger("mem::forget", { sessionId });
+  vi.setSystemTime(Date.now() + 1000);
+  expect(await post(body)).toMatchObject(clock === "ahead" ? { status_code: 422 } :
+    { status_code: 200, body: { status: "duplicate", deleted: true } });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(await post({ ...body, data: { ...body.data, prompt: "new sibling" } })).toMatchObject({ status_code: 201 });
+  const current = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+  expect(await post({ ...payload, project: "p", sessionId: "s", eventId: current })).toMatchObject({ status_code: 201 });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+});
+
+it("does not prune a dead record retried while checking deleted legacy slots", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { kv, sdk, controller, replay } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ error: "failed" })
+    .mockResolvedValueOnce({ code: "session_capacity" }));
+  await replay();
+  const [key] = await kv.listKeys(KV.captureCodexInbox);
+  expect(await kv.get(KV.captureCodexInbox, key)).toMatchObject({ status: "dead" });
+  vi.setSystemTime(Date.now() + 10 * 24 * 3600_000);
+  const list = kv.list;
+  let raced = false;
+  kv.list = async <T>(scope: string) => {
+    if (!raced && scope === KV.captureEvents("00")) {
+      raced = true;
+      await sdk.trigger("mem::capture-retry", { key });
+    }
+    return list<T>(scope);
+  };
+  await controller.prune();
+  expect(raced).toBe(true);
+  expect(await kv.get(KV.captureCodexInbox, key)).toMatchObject({ status: "retrying", capacityBlocked: true });
+  await sdk.trigger("mem::capture-retry", { key });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+});
+
+it("retains a deleted legacy slot created during a prune under shard pressure", async () => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_EVENTS_MAX", "256");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { kv, sdk, controller, post } = setup();
+  const sessionId = "s", project = "p", hookType = "prompt_submit";
+  const data = { turn_id: "t", prompt: "after the scan" };
+  const { eventId, legacyEventId } = codexEvent(project, sessionId, hookType, data)!;
+  const prior = captureKey(project, sessionId, legacyEventId!);
+  const shard = captureEventScope(prior);
+  const list = kv.list;
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ code: "session_capacity" }));
+  let raced = false;
+  kv.list = async <T>(scope: string) => {
+    if (!raced && scope === shard) {
+      raced = true;
+      const timestamp = new Date().toISOString();
+      await post({ project, sessionId, hookType, eventId, data, cwd: "/p", timestamp });
+      await kv.set(shard, prior, { key: prior, sessionId, project, state: "deleted", deletedAt: timestamp,
+        observationId: "obs_turn_" + prior.slice(4), completedAt: timestamp });
+      const next = prior.slice(0, -1) + (prior.endsWith("0") ? "1" : "0");
+      vi.setSystemTime(Date.now() + 1000);
+      await kv.set(shard, next, { key: next, sessionId, project, completedAt: new Date().toISOString() });
+    }
+    return list<T>(scope);
+  };
+  await controller.prune();
+  expect(raced).toBe(true);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toHaveLength(1);
+  await sdk.trigger("mem::capture-retry", { all: true });
+  expect(await kv.listKeys(KV.observations(sessionId))).toEqual([]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  await controller.prune();
+  expect(await kv.get(shard, prior)).toBeNull();
+});
+
+it.each(["retry", "prune", "arrival"])("retires a deleted legacy slot in a full session before it can resume (%s)", async action => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { kv, sdk, controller, post } = setup();
+  const sessionId = "s", project = "p", hookType = "prompt_submit";
+  const data = { turn_id: "t", prompt: "queued follow-up" };
+  const { eventId, legacyEventId } = codexEvent(project, sessionId, hookType, data)!;
+  const prior = captureKey(project, sessionId, legacyEventId!);
+  const mark = async () => {
+    const now = new Date().toISOString();
+    await kv.set(captureEventScope(prior), prior, { key: prior, sessionId, project, state: "deleted",
+      observationId: "obs_turn_" + prior.slice(4), completedAt: now, deletedAt: now });
+  };
+  const list = kv.list;
+  kv.list = async <T>(scope: string) => scope === KV.observations(sessionId) ? Array<T>(5000) : list<T>(scope);
+  if (action === "arrival") {
+    const observe = sdk.fns.get("mem::observe")!;
+    sdk.fns.set("mem::observe", async request => { await mark(); return observe(request); });
+  }
+  const result = await post({ project, sessionId, hookType, eventId, data, cwd: "/p", timestamp: new Date().toISOString() });
+  if (action !== "arrival") {
+    expect(result).toMatchObject({ body: { state: "retrying" } });
+    await mark();
+    if (action === "prune") {
+      vi.setSystemTime(Date.now() + 10 * 24 * 3600_000);
+      await controller.prune();
+    }
+    await sdk.trigger("mem::capture-retry", { all: true });
+  }
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  kv.list = list;
+  vi.setSystemTime(Date.now() + 10 * 24 * 3600_000);
+  await controller.prune();
+  await sdk.trigger("mem::capture-retry", { all: true });
+  expect(await kv.listKeys(KV.observations(sessionId))).toEqual([]);
 });
 
 it("keeps the old deletion cutoff while a padded legacy prompt is queued past spool expiry", async () => {

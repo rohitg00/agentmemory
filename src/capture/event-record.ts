@@ -4,7 +4,7 @@ import { logger } from "../logger.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
 import type { CompressedObservation, HookPayload } from "../types.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 
 // Scope a historical write to its event inside the in-process exclusion guard.
 // No serialized API flag can recreate the authorization after an interruption.
@@ -259,20 +259,41 @@ export async function wasForgotten(kv: StateKV, sessionId: string, acceptedAt: s
   return !!fence && Date.parse(acceptedAt) <= fence.forgottenAtMs;
 }
 
-export async function originDeleted(kv: StateKV, origin: HookPayload["captureOrigin"]) {
-  return !!origin && (await wasForgotten(kv, origin.sessionId, origin.queuedAt) ||
+export function legacyPromptKey(payload: HookPayload) {
+  if (payload.codexTurn?.role !== "user") return;
+  const { project, sessionId, codexTurn } = payload;
+  return captureKey(project, sessionId, legacyTurnPromptId(project, sessionId, codexTurn.turnId));
+}
+
+// The original address and canonical key survive inbox restarts. Do not
+// recompute the identity from a scrubbed body. '/' cannot occur in client IDs.
+export function originReceipt(origin: Pick<HookPayload, "project" | "sessionId">, key: string) {
+  return captureKey(origin.project, origin.sessionId, "replay/" + key);
+}
+
+export async function originDeleted(kv: StateKV, origin: HookPayload["captureOrigin"], key: string) {
+  if (!origin) return false;
+  const receipt = originReceipt(origin, key);
+  return (await wasForgotten(kv, origin.sessionId, origin.queuedAt) ||
+    turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(receipt), receipt)) ||
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(origin.prior), origin.prior)));
 }
 
 // The capture lock must be taken first. Never enter this path under an observation lock.
 export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () => Promise<void>, originOnly = false) {
-  await withKeyedLock(`obs:${rec.sessionId}`, async () => {
+  const origin = originOnly ? rec.payload?.captureOrigin : undefined;
+  const locks = [`obs:${rec.sessionId}`];
+  if (origin) locks.push(`obs:${origin.sessionId}`);
+  await withKeyedLocks(locks, async () => {
     const live = await kv.get<CompressedObservation>(KV.observations(rec.sessionId), rec.observationId);
-    // Cleanup may have failed after the new owner committed its row. A later
-    // deletion at just the old address must not tombstone the live receipt.
-    const transferred = originOnly && live?.id === rec.observationId &&
-      live.sessionId === rec.sessionId && live.captureKey === rec.key;
-    if (!transferred && rec.eventSource === "client") {
+    if (origin) {
+      // A v1 retry may have no timestamp or a fast clock. Mark just the
+      // cancelled prompt at the original address, leaving siblings and
+      // the canonical session's receipt alone.
+      await markCaptureEventDeleted(kv, {
+        id: "", sessionId: origin.sessionId, captureKey: originReceipt(origin, rec.key),
+      });
+    } else if (!originOnly && rec.eventSource === "client") {
       await markCaptureEventDeleted(kv, { id: rec.observationId, sessionId: rec.sessionId, captureKey: rec.key });
     }
     await remove();

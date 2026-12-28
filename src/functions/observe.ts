@@ -1,4 +1,4 @@
-import { captureKey, codexEvent, legacyTurnPromptId } from "../capture/event-id.js";
+import { codexEvent, legacyTurnPromptId } from "../capture/event-id.js";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
@@ -13,7 +13,7 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock as lockOne, withKeyedLocks } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { turnSlotDeleted, originDeleted, captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
+import { turnSlotDeleted, legacyPromptKey, originDeleted, captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import { legacyOwnerIssue } from "../capture/legacy-turn.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
@@ -326,26 +326,25 @@ export function registerObserveFunction(
 
       // Forget and replay must agree on the handoff point. Keep both session
       // locks through the write, in the same order as admission and snapshots.
-      const origin = durable && raw.captureKey && payload.codexTurn?.role === "user" ? payload.captureOrigin : undefined;
-      const withKeyedLock = origin
-        ? <T>(key: string, run: () => Promise<T>) => withKeyedLocks([key, `obs:${origin.sessionId}`], async () => {
-          const code = await legacyOwnerIssue(kv, payload, origin);
-          if (code) return { success: false, code, error: SESSION_OWNER_ERROR };
+      const prior = durable && raw.captureKey ? legacyPromptKey(payload) : undefined;
+      const origin = prior ? payload.captureOrigin : undefined;
+      const withKeyedLock = prior
+        ? <T>(key: string, run: () => Promise<T>) => withKeyedLocks(origin ? [key, `obs:${origin.sessionId}`] : [key], async () => {
+          // Check the turn-wide deletion before the capacity fast path.
+          const deleted = prior !== raw.captureKey &&
+            turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(prior), prior));
+          if (origin || deleted) {
+            const code = await legacyOwnerIssue(kv, payload, origin ?? payload);
+            if (code) return { success: false, code, error: SESSION_OWNER_ERROR };
+          }
+          if (origin && raw.captureKey && await originDeleted(kv, origin, raw.captureKey)) {
+            return { success: false, code: "session_forgotten" };
+          }
+          if (deleted) return { deduplicated: true, sessionId: payload.sessionId };
           return run();
         })
         : lockOne;
 
-      // Read only while holding the observation lock. A queued prompt
-      // can outlive its turn-wide receipt or its original session.
-      const priorDeletion = async () => {
-        if (!durable || !raw.captureKey || payload.codexTurn?.role !== "user") return;
-        if (await originDeleted(kv, origin)) return { success: false, code: "session_forgotten" };
-        const prior = captureKey(payload.project, payload.sessionId,
-          legacyTurnPromptId(payload.project, payload.sessionId, payload.codexTurn.turnId));
-        if (prior !== raw.captureKey && turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(prior), prior))) {
-          return { deduplicated: true, sessionId: payload.sessionId };
-        }
-      };
       const pendingImageData = extractedImage;
       const submittedPrompt =
         payload.hookType === "prompt_submit" && typeof raw.userPrompt === "string" ? raw.userPrompt : undefined;
@@ -395,8 +394,6 @@ export function registerObserveFunction(
           }
         }
         if (stored) {
-          const deleted = await priorDeletion();
-          if (deleted) return deleted;
           if (stored.turnText) await readTurnText(kv, stored);
           if (livePrompt) await recordLivePrompt(kv, payload.sessionId, livePrompt, promptRef);
           await restoreIndexEntries(stored, kv);
@@ -410,8 +407,6 @@ export function registerObserveFunction(
           return { deduplicated: true, sessionId: payload.sessionId };
         }
 
-        const deleted = await priorDeletion();
-        if (deleted) return deleted;
         // Existing session is the source of truth for agentId (even
         // undefined). Env AGENT_ID only fires when no session row
         // exists yet — otherwise an unscoped session would get

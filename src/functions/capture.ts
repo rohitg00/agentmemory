@@ -12,7 +12,7 @@ import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
 import { captureKey, codexHost, codexEvent, contentPrompt, isValidEventId, legacyPromptEventId, promptSlot } from "../capture/event-id.js";
 import {
-  turnSlotDeleted, originDeleted, guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
+  turnSlotDeleted, legacyPromptKey, originDeleted, originReceipt, guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
   captureEventScope as eventScope,
@@ -286,14 +286,24 @@ export function registerCaptureFunctions(
   }
 
   // Each transport response carries at most one capture. Never accumulate bodies in a sweep.
-  async function inboxHeaders(previews = false, pendingOrigins?: Set<string>) {
+  async function inboxHeaders(previews = false, pending?: { sessions: Set<string>; receipts: Set<string> }) {
     const headers: Array<Omit<InboxRecord, "payload"> & { preview?: string }> = [];
     for (const scope of inboxScopes) {
       for (const key of await kv.listKeys(scope)) {
         const record = await kv.get<InboxRecord>(scope, key);
         if (!record) continue;
         const { payload, sessionFingerprint: _sessionFingerprint, ...header } = record;
-        if (payload?.captureOrigin) pendingOrigins?.add(payload.captureOrigin.sessionId);
+        if (pending) {
+          pending.sessions.add(record.sessionId);
+          pending.receipts.add(record.key);
+          const prior = payload && legacyPromptKey(payload);
+          if (prior) pending.receipts.add(prior);
+          if (payload?.captureOrigin) {
+            pending.sessions.add(payload.captureOrigin.sessionId);
+            pending.receipts.add(payload.captureOrigin.prior);
+            pending.receipts.add(originReceipt(payload.captureOrigin, record.key));
+          }
+        }
         if (previews) headers.push({ ...header, preview: previewPayload(payload) });
         else headers.push(header);
       }
@@ -354,7 +364,7 @@ export function registerCaptureFunctions(
     // A first turn may legitimately have no session yet.
     const cancelled = await wasForgotten(kv, rec.sessionId, rec.acceptedAt) ||
       (!!rec.sessionFingerprint && rec.sessionFingerprint !== await sessionFingerprint(rec.sessionId));
-    if (!cancelled && !await originDeleted(kv, rec.payload?.captureOrigin)) return false;
+    if (!cancelled && !await originDeleted(kv, rec.payload?.captureOrigin, rec.key)) return false;
     await cancelCapture(kv, rec, () => removeInbox(rec), !cancelled);
     return true;
   }
@@ -549,7 +559,7 @@ export function registerCaptureFunctions(
       const queuedAt = acceptedAt && (!sentAt || Date.parse(acceptedAt) < Date.parse(sentAt)) ? acceptedAt : sentAt;
       if ((queuedAt && await wasForgotten(kv, payload.sessionId, queuedAt)) ||
           (!transferred && raw && ((queuedAt && raw.sessionId !== payload.sessionId && await wasForgotten(kv, raw.sessionId, queuedAt)) ||
-            turnSlotDeleted(await kv.get<CompletedEvent>(eventScope(raw.prior), raw.prior)))) ||
+            await eventDeleted(originReceipt(raw, key)) || turnSlotDeleted(await kv.get<CompletedEvent>(eventScope(raw.prior), raw.prior)))) ||
           (!maskedLegacy && await eventDeleted(key)) || (prior && turnSlotDeleted(await kv.get<CompletedEvent>(eventScope(prior), prior)))) {
         // Old hooks replay ordinary events without a queue time. Preserve
         // their duplicate result but do not issue a new durability mark.
@@ -658,7 +668,18 @@ export function registerCaptureFunctions(
         }
       }
       const queued = maskedLegacy || knownEmpty() ? null : await queuedRecord(key);
-      if (queued) return duplicate(queued.status, queued.observationId, { acceptedAt: queued.acceptedAt });
+      if (queued) {
+        const origin = queued.payload?.captureOrigin;
+        if (!origin || origin.prior === raw?.prior) {
+          return duplicate(queued.status, queued.observationId, { acceptedAt: queued.acceptedAt });
+        }
+        // A different address can still cancel this pending copy. Don't
+        // acknowledge a new sender until its own observation is durable.
+        if (!await cancelIfForgotten(queued)) {
+          return { status: "rejected", eventId, error: "Legacy prompt still pending", code: "prompt_identity", retryable: true };
+        }
+        if (await eventDeleted(key)) return duplicate("completed", queued.observationId);
+      }
       if (prior) {
         // A pre-follow-up deletion covered the whole prompt slot.
         const marker = await kv.get<CompletedEvent>(eventScope(prior), prior);
@@ -805,9 +826,14 @@ export function registerCaptureFunctions(
   }
 
   async function prune(): Promise<number> {
-    const cutoff = Date.now() - policy.dedupRetentionHours * 3600_000;
+    const startedAt = Date.now();
+    const cutoff = startedAt - policy.dedupRetentionHours * 3600_000;
     const perShard = Math.max(1, Math.ceil(policy.eventsMax / EVENT_SHARDS));
     const retainedAt = (ev: CompletedEvent) => ev.deletedAt ?? ev.completedAt;
+    // A whole turn can be deleted while a follow-up waits for capacity.
+    // The worker may be offline longer than the ordinary receipt lifetime.
+    const pending = { sessions: new Set<string>(), receipts: new Set<string>() };
+    const inbox = await inboxHeaders(false, pending);
     let removed = 0;
     for (let i = 0; i < EVENT_SHARDS; i++) {
       const scope = KV.captureEvents(i.toString(16).padStart(EVENT_SHARD_CHARS, "0"));
@@ -816,7 +842,10 @@ export function registerCaptureFunctions(
       const sorted = events.filter(Boolean).sort((a, b) => retainedAt(b).localeCompare(retainedAt(a)));
       for (const [j, ev] of sorted.entries()) {
         const expired = Date.parse(retainedAt(ev)) < cutoff;
-        const drop = expired || j >= perShard;
+        // New deletions may cover work admitted after the inbox scan.
+        const protectedDeletion = ev.state === "deleted" &&
+          (pending.receipts.has(ev.key) || Date.parse(retainedAt(ev)) >= startedAt);
+        const drop = !protectedDeletion && (expired || j >= perShard);
         const legacyTurn = ev.state === "deleted" && !ev.turnCleanupTracked && isCaptureKey(ev.key) &&
           ev.observationId === "obs_turn_" + ev.key.slice(4);
         if (!drop && !legacyTurn) continue;
@@ -839,12 +868,9 @@ export function registerCaptureFunctions(
       }
     }
     await drainDeletedTurnPages(kv, undefined, repairRetainedIndex).catch(() => []);
-    const pending = new Set<string>();
-    const inbox = await inboxHeaders(false, pending);
-    for (const row of inbox) pending.add(row.sessionId);
     const fenceCutoff = Math.min(cutoff, Date.now() - spoolPolicy().maxAgeMs);
     for (const sessionId of await kv.listKeys(KV.captureSessionForgotten)) {
-      if (pending.has(sessionId)) continue;
+      if (pending.sessions.has(sessionId)) continue;
       const fence = await kv.get<ForgetFence>(KV.captureSessionForgotten, sessionId);
       if (fence?.sessionId !== sessionId || !Number.isFinite(fence.forgottenAtMs) || fence.forgottenAtMs >= fenceCutoff) continue;
       await withKeyedLock(`obs:${sessionId}`, async () => {
@@ -858,8 +884,14 @@ export function registerCaptureFunctions(
     for (let j = 0; j < dead.length; j++) {
       const rec = dead[j]!;
       if (j >= policy.deadMax || Date.parse(rec.deadAt ?? rec.updatedAt) < cutoff) {
-        await removeInbox(rec).catch(() => {});
-        removed++;
+        await withKeyedLock(`capture:${rec.key}`, async () => {
+          // A forced retry can return a dead letter to the queue during the sweep.
+          const current = await kv.get<InboxRecord>(inboxScope(rec), rec.key);
+          if (current?.status !== "dead" || current.deadAt !== rec.deadAt ||
+              current.updatedAt !== rec.updatedAt || current.acceptedAt !== rec.acceptedAt) return;
+          await removeInbox(rec);
+          removed++;
+        }).catch(() => {});
       }
     }
     removed += await prunePromptLedgers(kv, cutoff, policy.eventsMax);
