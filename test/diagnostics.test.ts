@@ -9,6 +9,7 @@ import { isFacetStillOrphan } from "../src/functions/facets.js";
 import type {
   Action,
   ActionEdge,
+  Checkpoint,
   DiagnosticCheck,
   Lease,
   Sentinel,
@@ -751,6 +752,96 @@ describe("Diagnostics Functions", () => {
 
       const unchanged = await kv.get<Action>(KV.actions, blocked.id);
       expect(unchanged!.status).toBe("blocked");
+    });
+  });
+
+  describe("gated_by gates", () => {
+    async function seedGated(
+      gate: Checkpoint | Sentinel,
+      scope: string,
+    ): Promise<string> {
+      const dep = makeAction({ status: "done" });
+      const blocked = makeAction({ status: "blocked" });
+      await kv.set(KV.actions, dep.id, dep);
+      await kv.set(KV.actions, blocked.id, blocked);
+      await kv.set(scope, gate.id, gate);
+      for (const edge of [
+        makeEdge({ id: "ae_requires", sourceActionId: blocked.id, targetActionId: dep.id }),
+        makeEdge({ id: "ae_gate", type: "gated_by", sourceActionId: blocked.id, targetActionId: gate.id }),
+      ]) {
+        await kv.set(KV.actionEdges, edge.id, edge);
+      }
+      return blocked.id;
+    }
+
+    const checkpoint = (status: Checkpoint["status"]): Checkpoint => ({
+      id: "ckpt_gate",
+      name: "Gate",
+      description: "",
+      status,
+      type: "external",
+      createdAt: new Date().toISOString(),
+      linkedActionIds: [],
+    });
+
+    const unmet = [
+      ["pending checkpoint", checkpoint("pending"), KV.checkpoints],
+      ["failed checkpoint", checkpoint("failed"), KV.checkpoints],
+      ["watching sentinel", makeSentinel(), KV.sentinels],
+    ] as const;
+
+    const met = [
+      ["passed checkpoint", checkpoint("passed"), KV.checkpoints],
+      ["triggered sentinel", makeSentinel({ status: "triggered" }), KV.sentinels],
+    ] as const;
+
+    const run = async (id: string) => {
+      const diagnosed = (await sdk.trigger("mem::diagnose", {
+        categories: ["actions"],
+      })) as { checks: DiagnosticCheck[] };
+      const preview = (await sdk.trigger("mem::heal", {
+        categories: ["actions"],
+        dryRun: true,
+      })) as { fixed: number };
+      const healed = (await sdk.trigger("mem::heal", {
+        categories: ["actions"],
+      })) as { fixed: number };
+      return {
+        flagged: diagnosed.checks.some((c) => c.name === `blocked-deps-done:${id}`),
+        previewed: preview.fixed,
+        healed: healed.fixed,
+        status: (await kv.get<Action>(KV.actions, id))!.status,
+      };
+    };
+
+    it.each(unmet)("keeps an action blocked behind a %s", async (_label, gate, scope) => {
+      const id = await seedGated(gate, scope);
+      expect(await run(id)).toEqual({ flagged: false, previewed: 0, healed: 0, status: "blocked" });
+    });
+
+    it.each(met)("unblocks an action behind a %s", async (_label, gate, scope) => {
+      const id = await seedGated(gate, scope);
+      expect(await run(id)).toEqual({ flagged: true, previewed: 1, healed: 1, status: "pending" });
+    });
+
+    it("skips the repair when a gate appears after the scan", async () => {
+      const id = await seedGated(checkpoint("passed"), KV.checkpoints);
+      const get = kv.get;
+      let reads = 0;
+      vi.spyOn(kv, "get").mockImplementation(async <T,>(scope: string, key: string) => {
+        if (scope === KV.actions && key === id && reads++ === 0) {
+          await kv.set(KV.checkpoints, "ckpt_gate", checkpoint("pending"));
+        }
+        return get<T>(scope, key);
+      });
+
+      const result = (await sdk.trigger("mem::heal", { categories: ["actions"] })) as {
+        fixed: number;
+        skipped: number;
+      };
+
+      expect(result).toMatchObject({ fixed: 0, skipped: 1 });
+      expect((await get<Action>(KV.actions, id))!.status).toBe("blocked");
     });
   });
 

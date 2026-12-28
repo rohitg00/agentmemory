@@ -1,3 +1,4 @@
+import { ATTACHMENT, NOTE_START, WRAPPER, withoutEditorNotes } from "../capture/editor-notes.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { logger } from "../logger.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -5,15 +6,14 @@ import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, ObservationSource, Origin, Session, SessionSummary } from "../types.js";
 import type { StoredObservation } from "./compression-state.js";
-import { stripPrivateData } from "./privacy.js";
+import { retainedRequest } from "./observation-source.js";
+import { stripImportData } from "./privacy.js";
 
 const MAX_TITLE = 80;
 const MAX_PREVIEW = 200;
 const MIN_WORDS = 3;
 const MAX_READ = 2000;
 
-// The VS Code extension of Claude Code puts the open file and the selected text in front of a prompt.
-const EDITOR_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
 // T3 Code sends an agent that takes its instructions no other way an envelope: the instructions, then the prompt in <user_request>.
 // Only an envelope at the very start counts, and what is in the request stays as it is, so a prompt that is about these tags keeps
 // its words.
@@ -27,9 +27,6 @@ const HOST_REQUEST = /^([\s\S]*)<\/user_request>(?:\s*<[\s\S]*)?\s*$/;
 const HOST_NOTE_START = "<runtime_info>In case you're asked: you are running in T3 Code";
 const HOST_NOTE_END = "</runtime_info>";
 const PASTED = /<pasted_content\b[^<>]*(?:>|$)([\s\S]*?)(?:<\/pasted_content\b[^<>]*>|$)/g;
-// "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
-const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
-const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
 const CODE_BLOCK = /```[\s\S]*?(?:```|$)/g;
 const LINE_MARK = /^[\s#>*-]+/;
 const LINK = /\bhttps?:\/\/[^\s<>"'`]+/g;
@@ -113,7 +110,7 @@ function withoutHost(prompt: string): string {
 function readPrompt(prompt: unknown): { own: string; pasted: string } | null {
   if (typeof prompt !== "string") return null;
   // A typed command only counts at the start, so what a tool put around it goes first.
-  const text = withoutHost(prompt).replace(EDITOR_NOTE, " ").replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
+  const text = withoutEditorNotes(withoutHost(prompt)).replace(WRAPPER, " ").trim().replace(TYPED_COMMAND, "$1 $2").trim();
   if (!text || fromHarness(text) || PLACEHOLDER.test(text)) return null;
   const pasted: string[] = [];
   const own = text
@@ -214,13 +211,43 @@ function isEarlier(at: string, stored: string | undefined): boolean {
   return !Number.isNaN(time) && !(time >= Date.parse(stored));
 }
 
+// Cutting through a tag or its body can make a note look like a literal question.
+// Keep only the opener if the cut would change who the excerpt is attributed to.
+function noteExcerpt(sent: string): string {
+  const kept = excerpt(sent.replace(NOTE_START, "$1"));
+  return withoutEditorNotes(kept).trim() ? kept.slice(0, kept.indexOf(">") + 1) : kept;
+}
+
+// Old first prompts can end inside an editor note with no heading or closing tag.
+// Only a stored excerpt at the limit is evidence of a cut.
+function storedFirstPrompt(text: string | undefined): string | undefined {
+  if (typeof text !== "string" || text.length !== MAX_PREVIEW) return text;
+  const visible = withoutEditorNotes(text, { legacyExcerpt: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim();
+  return visible ? text : undefined;
+}
+
+// Only ambiguous typed excerpts need to stay below the legacy cut length.
+// Never split a surrogate pair or leave a trailing space that replay would trim.
+function shorterExcerpt(text: string): string {
+  return text.slice(0, -1).replace(/[\uD800-\uDBFF]$/, "").trimEnd();
+}
+
+// Older versions shortened a wider set of quotations. Require the exact saved form.
+function matchesShorterExcerpt(preview: string, text: string): boolean {
+  return preview.length === MAX_PREVIEW && shorterExcerpt(preview) === text &&
+    (!storedFirstPrompt(preview) || !withoutEditorNotes(preview, { truncated: true }).trim());
+}
+
 // The first prompt of a session is the earliest one a person sent and, until there is one, the earliest text their agent's harness sent.
 // Null when it stays as it is.
 // A prompt that is only a paste keeps its tags. Without them the paste would pass for the person's own words and name the session.
 export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "firstPrompt" | "firstPromptAt">> | null {
-  const text = excerpt(readPrompt(prompt)?.own || withoutHost(prompt));
+  const sent = withoutHost(prompt);
+  // A long note that an editor puts in front must not push the paste out of what is kept.
+  const kept = excerpt(readPrompt(prompt)?.own || withoutEditorNotes(sent)) || noteExcerpt(sent);
   const isTyped = Boolean(promptPreview(prompt));
-  const wasTyped = Boolean(promptPreview(firstPrompt));
+  const text = isTyped && !storedFirstPrompt(kept) ? shorterExcerpt(kept) : kept;
+  const wasTyped = Boolean(promptPreview(storedFirstPrompt(firstPrompt)));
   const isBetter = !firstPrompt || (isTyped === wasTyped ? isEarlier(at, firstPromptAt) : isTyped);
   return text && isBetter ? { firstPrompt: text, firstPromptAt: at } : null;
 }
@@ -234,7 +261,7 @@ export function givenTitle(title: unknown): string | undefined {
 // A session is named after its earliest prompt that says what it is about, whatever order the prompts arrive in.
 // A title without titleAt came from the agent itself, so it stays. A row from before titles counts as named by its first prompt.
 export function titleFromPrompt({ title, titleAt, firstPrompt, firstPromptAt }: Titled, prompt: string, at: string): Required<Pick<Session, "title" | "titleAt">> | null {
-  const [name, namedAt] = title ? [title, titleAt] : [promptTitle(firstPrompt), firstPromptAt];
+  const [name, namedAt] = title ? [title, titleAt] : [promptTitle(storedFirstPrompt(firstPrompt)), firstPromptAt];
   const next = name && !isEarlier(at, namedAt) ? undefined : promptTitle(prompt);
   return next ? { title: next, titleAt: at } : null;
 }
@@ -259,7 +286,7 @@ export function summaryTitle(session: Session, summary?: SessionSummary | null):
 // Undefined when nothing says what the session is about. A list then shows its project and its prompt.
 export function sessionTitle(session: Session, summary?: SessionSummary | null): string | undefined {
   if (session.title && !session.titleAt) return session.title;
-  return summaryTitle(session, summary) ?? session.title ?? promptTitle(session.firstPrompt) ?? session.fallbackTitle;
+  return summaryTitle(session, summary) ?? session.title ?? promptTitle(storedFirstPrompt(session.firstPrompt)) ?? session.fallbackTitle;
 }
 
 type Captured = Partial<Pick<ObservationSource, "userPrompt" | "payload" | "truncated">> & { hookType?: string };
@@ -296,24 +323,63 @@ function agentTitle(observation: StoredObservation): string | undefined {
   return hookType === "session_updated" ? givenTitle((payload as { title?: unknown } | undefined)?.title) : undefined;
 }
 
-// Every text that a session can have taken from an observation. Older versions kept the first prompt with its tags.
-function wordsOf(observation: StoredObservation): (string | undefined)[] {
-  const prompt = storedPrompt(observation);
-  return [agentTitle(observation), promptTitle(prompt), promptPreview(prompt), excerpt(prompt ?? "")];
-}
+// Older versions removed IDE notes even in the middle of a request.
+const LEGACY_IDE_NOTE = /<(ide_[a-z_]+)>[\s\S]*?(?:<\/\1>|$)/g;
 
-// How a prompt starts, with its tags and without them.
-function startsOf(prompt: string): string[] {
-  return [excerpt(prompt), promptPreview(prompt)].filter(Boolean).map((start) => stripPrivateData(start).slice(0, MAX_PREVIEW / 2));
-}
-
-// Whether a first prompt is the prompt of an observation, also when the two were not kept in the same way: 0.9.30 could leave a
-// key in the first prompt that it redacted in the observation. Only the first half counts, because a key can be cut at the end.
+// 0.9.30 could keep a key in the first prompt and redact it in the observation.
+// The excerpt may end inside the value, so redact before limiting the comparison to the retained text.
 function isPromptOf(observation: StoredObservation, firstPrompt: unknown): boolean {
   const prompt = storedPrompt(observation);
-  if (!prompt || typeof firstPrompt !== "string") return false;
-  const starts = startsOf(firstPrompt);
-  return startsOf(prompt).some((start) => starts.includes(start));
+  if (!prompt || typeof firstPrompt !== "string" || !firstPrompt) return false;
+  const cut = firstPrompt.length === MAX_PREVIEW;
+  const kept = excerpt(firstPrompt);
+  // Shortened quotations carry their own timestamp. Without it, a shared
+  // prefix alone cannot establish that the forgotten row supplied the text.
+  // A shared note can fill the whole excerpt without identifying the request behind it.
+  if (cut && !withoutEditorNotes(kept, { truncated: true }).replace(ATTACHMENT, "").replace(WRAPPER, "").trim()) {
+    return promptPreview(prompt) === firstPrompt;
+  }
+  // Cleaning a full-length excerpt can leave just a few letters of a request.
+  // Only the entire excerpt is evidence of a shared prefix.
+  const starts = cut ? [firstPrompt.replace(/\s+/g, " ").trimStart()] : [...new Set([kept, promptPreview(kept)].filter(Boolean))];
+  if (cut) {
+    // Some old previews kept attachment markers which the observation omitted.
+    // Keep the entire note in this comparison. A few letters after it are not enough.
+    const unmarked = firstPrompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ").replace(/\s+/g, " ").trimStart();
+    const visible = withoutEditorNotes(unmarked, { truncated: true });
+    if (unmarked !== starts[0] && (visible === unmarked || visible.trim().length >= MAX_PREVIEW / 2)) starts.push(unmarked);
+  }
+  const matches = (text: string): boolean => {
+    const words = text.replace(/\s+/g, " ").trim();
+    const same = (start: string) => cut ? words.startsWith(start) : words === start;
+    if (starts.some(same)) return true;
+    if (!words.includes("[REDACTED")) return false;
+    return starts.some((start) => {
+      const redacted = stripImportData(start);
+      if (same(redacted)) return true;
+      // Old copies also masked numbers explicitly labelled as keys. A mask alone
+      // cannot stand for an arbitrary word in an unrelated prompt.
+      if (same(redacted.replace(/\b(key is )\d{4,}\b/gi, "$1[REDACTED_SECRET]"))) return true;
+      if (!cut) return false;
+      // A cut inside a credential can leave too few characters for the redactor.
+      const last = redacted.lastIndexOf(" ") + 1;
+      const token = redacted.slice(last);
+      if (!token || !same(redacted.slice(0, last) + "[REDACTED_SECRET]")) return false;
+      // Digits are valid in both uppercase-only IDs and mixed-case tokens.
+      // Let the redactor check the provider prefix, alphabet and required length.
+      return /^api[_-](?:k(?:e(?:y[=:]?)?)?)?$/i.test(token)
+        || stripImportData(token + "0".repeat(40)).startsWith("[REDACTED_SECRET]");
+    });
+  };
+  const unattached = prompt.replace(ATTACHMENT, " ");
+  const unmarked = unattached.replace(WRAPPER, " ");
+  if (matches(prompt) || (unattached !== prompt && matches(unattached)) ||
+      (unmarked !== unattached && matches(unmarked)) || matches(unmarked.replace(PASTED, " $1 "))) return true;
+  for (const candidate of [prompt, unmarked.replace(LEGACY_IDE_NOTE, " ")]) {
+    const read = readPrompt(candidate);
+    if (read && matches(read.own || read.pasted)) return true;
+  }
+  return false;
 }
 
 function isUntyped(observation: StoredObservation): boolean {
@@ -323,15 +389,52 @@ function isUntyped(observation: StoredObservation): boolean {
 // Whether a text is a prompt that a person typed and that these observations still hold. All of it has to match, because
 // another prompt can start in the same way.
 export function isTypedPromptOf(observations: StoredObservation[], text: string): boolean {
-  const told = promptPreview(text);
-  return Boolean(told) && observations.some((observation) => observation && !isUntyped(observation) && promptPreview(storedPrompt(observation)) === told);
+  if (!promptPreview(text)) return false;
+  // Older crystals included the editor note. A shared preview cannot vouch for the note itself.
+  const matches = (prompt: string) => {
+    const preview = promptPreview(prompt);
+    // Replay reads the saved excerpt again, trimming a space at the cut.
+    // Match that exact result, never an arbitrary shorter prefix.
+    if (preview === text || (preview.length === MAX_PREVIEW && preview.trimEnd() === text) ||
+        excerpt(prompt.replace(ATTACHMENT, " ").replace(WRAPPER, " ")) === text) return true;
+    return matchesShorterExcerpt(preview, text);
+  };
+  return observations.some((observation) => {
+    if (!observation || isUntyped(observation)) return false;
+    const prompt = storedPrompt(observation);
+    if (!prompt) return false;
+    if (matches(prompt)) return true;
+    if ("hookType" in observation || (observation.source && !observation.source.truncated)) return false;
+    // A synthetic copy may have moved the notes behind the request before cutting it to fit.
+    // The original source can stop inside the note, even when the copy still has the words.
+    const request = retainedRequest(observation.source);
+    if (request) return matches(request);
+    if (isRewritten(observation)) return false;
+    const copy = observation.narrative;
+    const split = copy.search(/\n<(?:ide_[a-z_]+|browser_instruction)>/);
+    if (split <= 0) return false;
+    const notes = copy.slice(split + 1);
+    if (withoutEditorNotes(notes, { truncated: notes.endsWith("…") }).trim()) return false;
+    const own = copy.slice(0, split);
+    return matches(own) || matches(`${notes}\n${own}`);
+  });
 }
 
 function fromPrompts(observations: StoredObservation[]): Titled {
   const found: Titled = {};
   for (const observation of observations) {
     const prompt = isUntyped(observation) ? undefined : storedPrompt(observation);
-    if (prompt) Object.assign(found, takeFromPrompt(found, prompt, observation.timestamp));
+    if (!prompt) continue;
+    const request = "hookType" in observation ? undefined : retainedRequest(observation.source);
+    // The original can get past a paste that fills the shorter search copy.
+    // A prefix ending inside an editor note is not a request, however.
+    let text = prompt;
+    if (request) {
+      const original = readPrompt(withoutEditorNotes(prompt, { truncated: true }))?.own;
+      const copy = readPrompt(request)?.own;
+      if (!original || (copy && copy.length > original.length && copy.startsWith(original))) text = request;
+    }
+    Object.assign(found, takeFromPrompt(found, text, observation.timestamp));
   }
   return found;
 }
@@ -368,8 +471,8 @@ function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary }: Se
   const given = givenTitle(summary);
   if (given) return { title: given };
   // A full session drops its oldest observations, so its first prompt can be gone. It still names the session.
-  const first = promptTitle(firstPrompt);
-  if (first && !observations.some((observation) => isPromptOf(observation, firstPrompt))) {
+  const first = promptTitle(storedFirstPrompt(firstPrompt));
+  if (first && !observations.some((observation) => (!firstPromptAt || firstPromptAt === observation.timestamp) && isPromptOf(observation, firstPrompt))) {
     return { title: first, titleAt: firstPromptAt ?? startedAt };
   }
   const { title, titleAt } = fromPrompts(observations);
@@ -404,29 +507,32 @@ export async function nameSession(kv: StateKV, id: string): Promise<boolean | un
   });
 }
 
-// Which texts of a session go with an observation that somebody forgets: those with the same words and those of the same time.
-// A text without a time also goes when the row no longer tells everything it held, because nothing can show then that
-// the text came from somewhere else.
+// Only an untimed field needs a text comparison. A rewritten or truncated row may no longer hold its original words.
 function textsToForget(forgotten: StoredObservation, session: Session): Record<"title" | "firstPrompt" | "summary" | "files", boolean> {
   const { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, startedAt, summary } = session;
   const { hookType, truncated } = capturedFrom(forgotten);
-  const words = wordsOf(forgotten);
-  const gave = (text: string | undefined, at: string | undefined, hook: string): boolean => {
-    if (!text) return false;
-    if (words.includes(text)) return true;
-    if (hookType && hookType !== hook) return false;
-    if (at) return forgotten.timestamp === at;
-    // The summary is the title that the agent sent at the start, so the same text came from no observation.
-    return text !== summary && Boolean(truncated);
-  };
-  const gaveTitle = titleAt ? gave(title, titleAt, "prompt_submit") : gave(title, agentTitleAt, "session_updated");
-  const gaveFirstPrompt = gave(firstPrompt, firstPromptAt, "prompt_submit") || (!firstPromptAt && isPromptOf(forgotten, firstPrompt));
-  // A title that says the same as the first prompt, or has its time, came from it, so one does not outlive the other.
-  const isSame = Boolean(title && (title === promptTitle(firstPrompt) || (titleAt && titleAt === (firstPromptAt ?? startedAt))));
+  const canPrompt = !hookType || hookType === "prompt_submit";
+  const canRename = !hookType || hookType === "session_updated";
+  const { timestamp } = forgotten;
+  // Session start can seed all three fields. Only a literal duplicate implicates that label.
+  const duplicate = Boolean(summary && summary === storedPrompt(forgotten));
+  let gaveFirstPrompt = false;
+  if (firstPrompt && canPrompt) {
+    if (firstPromptAt) gaveFirstPrompt = timestamp === firstPromptAt;
+    else if (firstPrompt === summary) gaveFirstPrompt = duplicate;
+    else gaveFirstPrompt = Boolean(truncated) || isPromptOf(forgotten, firstPrompt);
+  }
+  // Older backfills used the session start when the first prompt lacked a time.
+  const fromFirst = !firstPromptAt && titleAt === startedAt && gaveFirstPrompt;
+  let gaveTitle: boolean;
+  if (titleAt) gaveTitle = canPrompt && (timestamp === titleAt || fromFirst);
+  else if (agentTitleAt) gaveTitle = canRename && timestamp === agentTitleAt;
+  else if (title === summary) gaveTitle = duplicate;
+  else gaveTitle = canRename && (Boolean(truncated) || title === agentTitle(forgotten));
   return {
-    title: gaveTitle || (isSame && gaveFirstPrompt),
-    firstPrompt: gaveFirstPrompt || (isSame && gaveTitle),
-    summary: words.includes(summary),
+    title: Boolean(title && gaveTitle),
+    firstPrompt: gaveFirstPrompt,
+    summary: duplicate,
     // An LLM can have given an edit another type since, or left out its files.
     files: Boolean(fallbackTitle) && (isEdit(forgotten) || isRewritten(forgotten)),
   };

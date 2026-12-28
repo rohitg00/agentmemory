@@ -35,6 +35,15 @@ vi.mock("../src/providers/openrouter.js", () => ({
   },
 }));
 
+vi.mock("../src/providers/agent-sdk.js", () => ({
+  AgentSDKProvider: class {
+    name = "agent-sdk";
+    constructor(model: string) {
+      captured.push({ provider: "agent-sdk", model });
+    }
+  },
+}));
+
 vi.mock("../src/providers/anthropic.js", () => ({
   AnthropicProvider: class {
     name = "anthropic";
@@ -97,6 +106,15 @@ describe("Fallback provider model resolution", () => {
       if (savedEnv[k] === undefined) delete process.env[k];
       else process.env[k] = savedEnv[k];
     }
+  });
+
+  it("resolves the SDK fallback from the deployment model", () => {
+    process.env.ANTHROPIC_MODEL = "deployment-model";
+    createFallbackProvider(
+      { provider: "noop", model: "noop", maxTokens: 4096 },
+      { providers: ["agent-sdk"] },
+    );
+    expect(captured).toEqual([{ provider: "agent-sdk", model: "deployment-model" }]);
   });
 
   it("primary OpenAI + fallback Gemini: Gemini is built with GEMINI_MODEL, NOT the primary's model", () => {

@@ -25,13 +25,13 @@ import { parseJsonlText, type ParsedTranscript } from "../replay/jsonl-parser.js
 import { checkPayloadFrameSize } from "../state/frame-guard.js";
 import { reinforceLesson, resetLessonIndex, withProjectLesson } from "./lessons.js";
 import { extractLessonSentences } from "../replay/lesson-extract.js";
-import { projectTimeline, type Timeline } from "../replay/timeline.js";
+import { projectTimeline, type ReplayObservation, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
-import { buildSyntheticCompression } from "./compress-synthetic.js";
+import { buildSyntheticCompression, syntheticNarrative } from "./compress-synthetic.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { requestSummaryRefresh } from "./summary-state.js";
-import { rawFromObservationSource } from "./observation-source.js";
+import { rawFromObservationSource, retainedRequest } from "./observation-source.js";
 import { budgetImportedObservationSources } from "./observation-source-budget.js";
 import { UNTYPED_PROMPT, isTypedPromptOf, nameSession, promptPreview, takeFromPrompt } from "./session-title.js";
 
@@ -79,9 +79,12 @@ function splitSyntheticNarrative(narrative: string): { input: unknown; output: s
   }
 }
 
-export function rawFromCompressed(obs: CompressedObservation): RawObservation {
+export function rawFromCompressed(obs: CompressedObservation): ReplayObservation {
   const retained = rawFromObservationSource(obs);
-  if (retained) return retained;
+  if (retained) {
+    const promptLabel = retainedRequest(obs.source);
+    return promptLabel ? { ...retained, promptLabel } : retained;
+  }
   const isPrompt = obs.type === "conversation";
   const narrative = obs.narrative || "";
   const split = isPrompt ? null : splitSyntheticNarrative(narrative);
@@ -99,14 +102,24 @@ export function rawFromCompressed(obs: CompressedObservation): RawObservation {
   };
 }
 
+async function indexImported(observations: CompressedObservation[], kv: StateKV): Promise<void> {
+  try {
+    await indexRecords(observations, [], kv);
+  } catch (err) {
+    logger.warn("Import indexing failed; restart rebuild will recover", {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 async function deriveCrystalAndLessons(
   kv: StateKV,
   sessionId: string,
   project: string,
   rawObs: RawObservation[],
   compressed: CompressedObservation[],
+  surviving: CompressedObservation[],
 ): Promise<void> {
-  if (rawObs.length === 0) return;
   const createdAt = new Date().toISOString();
   // The session can hold a prompt that is not in this transcript, and somebody can have forgotten that one by now.
   const firstPrompt = promptPreview(takeFromTranscript({}, rawObs).firstPrompt);
@@ -191,12 +204,11 @@ async function deriveCrystalAndLessons(
     const existing = await kv.get<Crystal>(KV.crystals, crystalId);
     // Parent and child files share a crystal. Only retain details backed by
     // surviving replay rows and live lessons from this project.
-    const rows = existing ? await kv.list<CompressedObservation>(KV.observations(sessionId)) : compressed;
     const files = new Set<string>();
     const tools = new Set<string>();
     const current = new Set(compressed.map(row => row.id));
     let partial = false;
-    for (const row of rows) {
+    for (const row of surviving) {
       if (!isReplayRow(row)) continue;
       if (!current.has(row.id)) partial = true;
       for (const file of row.files || []) files.add(file);
@@ -212,7 +224,7 @@ async function deriveCrystalAndLessons(
       }
     }
     const told = existing?.narrative;
-    const kept = !firstPrompt && told && isTypedPromptOf(rows, told) ? told : "";
+    const kept = !firstPrompt && told && isTypedPromptOf(surviving, told) ? told : "";
     const crystal: Crystal = {
       id: crystalId,
       narrative: firstPrompt || kept || firstEvents || `Session ${sessionId.slice(0, 12)} (${rawObs.length} observations)`,
@@ -237,7 +249,7 @@ function isRawShape(o: unknown): o is RawObservation {
 async function loadObservations(
   kv: StateKV,
   sessionId: string,
-): Promise<{ observations: RawObservation[]; sourceRetention: SourceRetention[] }> {
+): Promise<{ observations: ReplayObservation[]; sourceRetention: SourceRetention[] }> {
   const rows = await kv.list<RawObservation | CompressedObservation>(
     KV.observations(sessionId),
   );
@@ -287,6 +299,32 @@ async function relatedTranscript(file: string, sessionId: string, profileId: str
   }
 }
 
+function matchesReplayEvent(old: CompressedObservation, row: CompressedObservation): boolean {
+  if (old.type !== row.type) return false;
+  const prompt = row.source?.userPrompt;
+  const sameText = old.narrative === row.narrative;
+  // Older imports kept editor notes first. Recover that rendering only if
+  // the retained evidence still identifies the original prompt.
+  if (old.source && !old.source.truncated) {
+    if (stableStringify(old.source) !== stableStringify(row.source)) return false;
+    return sameText || (!!prompt && old.narrative === syntheticNarrative(prompt));
+  }
+  if (!prompt) return sameText && !old.source?.userPrompt;
+  if (!sameText) return !old.source && !row.source?.truncated && old.narrative === prompt;
+
+  // Moving a note behind the request can hide edits outside the narrative.
+  const source = old.source;
+  if (source) {
+    if (row.source?.originalBytes !== source.originalBytes) return false;
+    if (source.userPrompt && !prompt.startsWith(source.userPrompt)) return false;
+    if (source.searchPrompt && !row.source.searchPrompt?.startsWith(source.searchPrompt)) return false;
+  }
+  if (row.narrative.endsWith("…") && row.narrative !== syntheticNarrative(prompt)) {
+    return syntheticNarrative(source?.userPrompt ?? "") === syntheticNarrative(prompt);
+  }
+  return true;
+}
+
 async function coversHistory(
   file: string, profileId: string, roots: string[], parsed: ParsedTranscript,
   incoming: CompressedObservation[], saved: CompressedObservation[], native: boolean, project: string,
@@ -312,8 +350,7 @@ async function coversHistory(
       const old = prior.get(row.id);
       if (!old) continue;
       if (i >= generatedTimeCount && old.timestamp !== row.timestamp) return false;
-      if (old.narrative !== row.narrative || old.type !== row.type) return false;
-      if (old.source && !old.source.truncated && stableStringify(old.source) !== stableStringify(row.source)) return false;
+      if (!matchesReplayEvent(old, row)) return false;
       remaining.delete(row.id);
     }
     return true;
@@ -323,7 +360,7 @@ async function coversHistory(
   if (basename(sessionDir) !== sessionId) return false;
   if (child) {
     const parent = await readParent();
-    if (!parent || !matches(parent.observations.map(buildSyntheticCompression), parent.generatedTimeCount)) return false;
+    if (!parent || !matches(parent.observations.map((obs) => buildSyntheticCompression(obs)), parent.generatedTimeCount)) return false;
     if (!remaining.size) return true;
   }
   const children = join(sessionDir, "subagents");
@@ -335,7 +372,7 @@ async function coversHistory(
       if (!name.endsWith(".jsonl") || join(children, name) === file) continue;
       const sibling = await relatedTranscript(join(children, name), sessionId, profileId, roots);
       if (!sibling) continue;
-      if (!matches(sibling.observations.map(buildSyntheticCompression), sibling.generatedTimeCount)) return false;
+      if (!matches(sibling.observations.map((obs) => buildSyntheticCompression(obs)), sibling.generatedTimeCount)) return false;
       if (!remaining.size) return true;
     }
   } catch {
@@ -413,6 +450,10 @@ function takeFromTranscript(session: Partial<Session>, observations: RawObservat
 }
 
 export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
+  // An import can replace a row while its embeddings are pending. Even a changed
+  // transcript can have the same compressedAt, narrative and truncated source.
+  const pendingSummaries = new Map<string, symbol>();
+
   sdk.registerFunction(
     "mem::replay::load",
     async (data: { sessionId: string }): Promise<
@@ -657,7 +698,13 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
             if (failure) throw failure.reason;
           }
           await kv.set(KV.sessions, parsed.sessionId, sessionRow);
-          return { ...planned, sessionRow, added };
+          // Add the rows and register their vector revisions before a forget can remove them.
+          // The embedding work can finish outside the lock. A removed revision is discarded.
+          const indexing = indexImported(planned.observations, kv);
+          const revision = Symbol();
+          const keys = planned.observations.map(row => `${parsed.sessionId}:${row.id}`);
+          for (const key of keys) pendingSummaries.set(key, revision);
+          return { ...planned, sessionRow, added, indexing, keys, revision };
         });
         // Only path-derived IDs need an alias lookup. Serialize the lookup and write
         // so an ordinary import cannot create a second session during a move.
@@ -681,36 +728,50 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
           return { ...committed, imported, sessionIds: [...sessionIds], observations: observationCount };
         }
         const { sessionRow, observations: compressed } = committed;
-        // Prompts that say too little leave a session without a title. It is then named after the files it edited.
-        await nameSession(kv, parsed.sessionId);
-        sourceTruncated += committed.sourceTruncated;
-        sourceOmitted += committed.sourceOmitted;
-        await addSessionToProjectIndex(kv, sessionRow.project, {
-          id: sessionRow.id,
-          startedAt: sessionRow.startedAt,
-          ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
-        }).catch(() => {});
-
-        // BM25 + vector in one path so jsonl-imported observations are
-        // reachable by semantic search, not just keyword.
         try {
-          await indexRecords(compressed, [], kv);
-        } catch (err) {
-          logger.warn("Import indexing failed; restart rebuild will recover", {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-        observationCount += committed.added;
-        imported++;
-        sessionIds.add(parsed.sessionId);
+          // Prompts that say too little leave a session without a title. It is then named after the files it edited.
+          await nameSession(kv, parsed.sessionId);
+          sourceTruncated += committed.sourceTruncated;
+          sourceOmitted += committed.sourceOmitted;
+          await addSessionToProjectIndex(kv, sessionRow.project, {
+            id: sessionRow.id,
+            startedAt: sessionRow.startedAt,
+            ...(sessionRow.agentId ? { agentId: sessionRow.agentId } : {}),
+          }).catch(() => {});
 
-        await deriveCrystalAndLessons(
-          kv,
-          parsed.sessionId,
-          sessionRow.project || parsed.project,
-          parsed.observations,
-          compressed,
-        );
+          await committed.indexing;
+          observationCount += committed.added;
+          imported++;
+          sessionIds.add(parsed.sessionId);
+
+          // Indexing leaves time for a forget or another import to replace rows with the same transcript UUID.
+          await withKeyedLock(`obs:${parsed.sessionId}`, async () => {
+            if (committed.keys.some(key => pendingSummaries.get(key) !== committed.revision)) return;
+            const surviving = await kv.list<CompressedObservation>(KV.observations(parsed.sessionId));
+            if (!surviving.length && !(await kv.get(KV.sessions, parsed.sessionId))) return;
+            const current = new Map(surviving.map(row => [row.id, row]));
+            const liveRaw: RawObservation[] = [];
+            const liveCompressed: CompressedObservation[] = [];
+            for (const [i, row] of compressed.entries()) {
+              const live = current.get(row.id);
+              if (!live) continue;
+              // A replacement owns the summary, even if only part of the transcript overlapped.
+              if (live.compressedAt !== row.compressedAt || live.timestamp !== row.timestamp || live.narrative !== row.narrative ||
+                  live.source?.assistantResponse !== row.source?.assistantResponse ||
+                  live.source?.userPrompt !== row.source?.userPrompt || live.source?.searchPrompt !== row.source?.searchPrompt ||
+                  live.origin?.detail !== row.origin?.detail) return;
+              liveRaw.push(parsed.observations[i]);
+              liveCompressed.push(live);
+            }
+            await deriveCrystalAndLessons(kv, parsed.sessionId, sessionRow.project || parsed.project, liveRaw, liveCompressed, surviving);
+          }).catch((err) => {
+            logger.warn("Replay summary failed", { sessionId: parsed.sessionId, error: err instanceof Error ? err.message : String(err) });
+          });
+        } finally {
+          for (const key of committed.keys) {
+            if (pendingSummaries.get(key) === committed.revision) pendingSummaries.delete(key);
+          }
+        }
       }
 
       if (rebind && !imported) {

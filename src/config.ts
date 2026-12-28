@@ -328,7 +328,7 @@ function detectProvider(env: Record<string, string>): ProviderConfig {
   );
   return {
     provider: "agent-sdk",
-    model: "claude-sonnet-5",
+    model: env["ANTHROPIC_MODEL"]?.trim() || "claude-sonnet-5",
     maxTokens,
   };
 }

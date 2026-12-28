@@ -6,7 +6,10 @@ vi.mock("../src/logger.js", () => ({
 
 import { rearmTimerSentinels, registerSentinelsFunction } from "../src/functions/sentinels.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
+import { queryAudit, recordAudit, runAuditRetentionSweep } from "../src/functions/audit.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerSketchesFunction } from "../src/functions/sketches.js";
+import { KV } from "../src/state/schema.js";
 import type { Action, ActionEdge, Sentinel } from "../src/types.js";
 
 function mockKV() {
@@ -585,6 +588,40 @@ describe("Sentinels Functions", () => {
       expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "expired" });
     });
 
+    it.each([
+      { when: "at its deadline", elapsedMs: DAY_MS, expiresInMs: undefined },
+      { when: "after its deadline and later expiry", elapsedMs: 3 * DAY_MS, expiresInMs: 2 * DAY_MS },
+    ])("keeps timer_elapsed on a manual trigger $when after its callback was lost", async ({ elapsedMs, expiresInMs }) => {
+      const { action } = await sdk.trigger("mem::action-create", { title: "after timer" });
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "overdue", type: "timer", config: { durationMs: DAY_MS }, expiresInMs, linkedActionIds: [action.id],
+      });
+      await sdk.trigger("mem::action-update", { actionId: action.id, status: "blocked" });
+      vi.clearAllTimers();
+      await vi.advanceTimersByTimeAsync(elapsedMs);
+
+      expect(await sdk.trigger("mem::sentinel-trigger", { sentinelId: sentinel.id, result: "manual" }))
+        .toEqual({ success: false, error: "sentinel already triggered" });
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({
+        status: "triggered",
+        result: { reason: "timer_elapsed", durationMs: DAY_MS },
+      });
+      expect(await sdk.trigger("mem::action-get", { actionId: action.id })).toMatchObject({
+        action: { status: "pending" },
+      });
+    });
+
+    it("accepts a manual result before the timer deadline", async () => {
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "early", type: "timer", config: { durationMs: DAY_MS },
+      });
+      await vi.advanceTimersByTimeAsync(DAY_MS - 1);
+      expect(await sdk.trigger("mem::sentinel-trigger", { sentinelId: sentinel.id, result: "manual" }))
+        .toMatchObject({ success: true, sentinel: { status: "triggered", result: "manual" } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ result: "manual" });
+    });
+
     it.each([DAY_MS, 2 * DAY_MS])("lets healing expire timers when expiry comes first or ties (%i)", async durationMs => {
       const { registerDiagnosticsFunction } = await import("../src/functions/diagnostics.js");
       registerDiagnosticsFunction(sdk as never, kv as never);
@@ -610,6 +647,92 @@ describe("Sentinels Functions", () => {
       expect((await read())?.status).toBe("watching");
       await vi.advanceTimersByTimeAsync(1);
       expect((await read())?.status).toBe("triggered");
+    });
+
+    it.each(["2026-02-01T00:00:00.000Z", "2026-03-01T00:00:00.000Z"])(
+      "keeps both expiry audits when a sentinel is restored and expires at %s",
+      async secondExpiry => {
+        const firstExpiry = "2026-02-01T00:00:00.000Z";
+        vi.setSystemTime(new Date(firstExpiry).getTime() - DAY_MS);
+        registerExportImportFunction(sdk as never, kv as never);
+        const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+          name: "restored", type: "approval", expiresInMs: DAY_MS,
+        });
+        const exportData = structuredClone(await sdk.trigger("mem::export", { collections: ["sentinels"] }));
+        vi.setSystemTime(new Date(firstExpiry));
+        expect(await sdk.trigger("mem::sentinel-expire", {})).toMatchObject({ expired: 1 });
+
+        expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+        expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "watching" });
+        vi.setSystemTime(new Date(secondExpiry));
+        expect(await sdk.trigger("mem::sentinel-expire", {})).toMatchObject({ expired: 1 });
+
+        const { entries } = await queryAudit(kv as never, {
+          operation: "sentinel_trigger", query: sentinel.id,
+        });
+        expect(entries).toMatchObject([secondExpiry, firstExpiry].map(timestamp => ({
+          functionId: "mem::sentinel-expire", targetIds: [sentinel.id], timestamp,
+        })));
+      },
+    );
+
+    it.each([
+      ["a matching replay", "2026-02-01T00:00:00.000Z", 1],
+      ["a conflict in the same month", "2026-02-02T00:00:00.000Z", 2],
+      ["a conflict in another month", "2026-03-01T00:00:00.000Z", 2],
+    ])("preserves the original expiry audit after importing %s", async (_, triggeredAt, count) => {
+      const timestamp = "2026-02-01T00:00:00.000Z";
+      vi.setSystemTime(new Date(timestamp));
+      registerExportImportFunction(sdk as never, kv as never);
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", { name: "replayed", type: "approval" });
+      const expiryId = "exp_test_000000000001";
+      const auditId = `aud_expire_${sentinel.id}_${expiryId}`;
+      const functionId = "mem::sentinel-expire";
+      const details = { action: "sentinel.expire", status: "expired" };
+      const original = await recordAudit(kv as never, "sentinel_trigger", functionId, [sentinel.id], details,
+        undefined, undefined, { id: auditId, timestamp });
+      const exportData = await sdk.trigger("mem::export", { collections: ["sentinels"] });
+      exportData.sentinels = [{
+        ...sentinel, status: "expired", triggeredAt, triggerAuditPending: { expiryId, functionId, details },
+      }];
+      expect(await sdk.trigger("mem::import", { exportData: structuredClone(exportData), strategy: "merge" })).toMatchObject({ success: true });
+
+      const set = kv.set;
+      let failCleanup = true;
+      const writes = vi.spyOn(kv, "set").mockImplementation(async (scope, key, row) => {
+        if (failCleanup && scope === KV.sentinels && key === sentinel.id && !(row as Sentinel).triggerAuditPending) {
+          throw new Error("cleanup offline");
+        }
+        return set(scope, key, row);
+      });
+      await expect(sdk.trigger("mem::sentinel-expire", {})).rejects.toThrow("cleanup offline");
+      if (count === 1) expect(writes).not.toHaveBeenCalledWith(KV.auditMonth("2026-02"), auditId, expect.anything());
+      expect(await kv.get(KV.auditMonth("2026-02"), auditId)).toEqual(original);
+      const auditFilter = { operation: "sentinel_trigger", query: sentinel.id } as const;
+      expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
+
+      failCleanup = false;
+      writes.mockClear();
+      await sdk.trigger("mem::sentinel-expire", {});
+      expect(writes.mock.calls.map(([scope]) => scope)).toEqual([KV.sentinels]);
+      expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
+      expect(await kv.get(KV.sentinels, sentinel.id)).not.toHaveProperty("triggerAuditPending");
+
+      expect(await sdk.trigger("mem::import", { exportData: structuredClone(exportData), strategy: "merge" })).toMatchObject({ success: true });
+      await sdk.trigger("mem::sentinel-expire", {});
+      expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
+      expect(await kv.get(KV.auditMonth("2026-02"), auditId)).toEqual(original);
+
+      if (triggeredAt.slice(0, 7) !== timestamp.slice(0, 7)) {
+        vi.setSystemTime(new Date("2026-04-01T00:00:00.000Z"));
+        expect(await runAuditRetentionSweep(kv as never, 1)).toMatchObject({ droppedMonths: ["2026-02"] });
+        const retained = (await queryAudit(kv as never, auditFilter)).entries;
+        expect(retained).toHaveLength(1);
+
+        expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+        await sdk.trigger("mem::sentinel-expire", {});
+        expect((await queryAudit(kv as never, auditFilter)).entries).toEqual(retained);
+      }
     });
 
     it.each(["mem::sentinel-check", "mem::sentinel-trigger", "mem::sentinel-expire"])(
