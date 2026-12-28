@@ -528,6 +528,7 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   let gaveTitle: boolean;
   if (titleAt) gaveTitle = canPrompt && (timestamp === titleAt || fromFirst);
   else if (agentTitleAt) gaveTitle = canRename && timestamp === agentTitleAt;
+  else if (session.titleFromStart) gaveTitle = title === prompt;
   else if (title === summary) gaveTitle = duplicate;
   else if (title === prompt) gaveTitle = true;
   else gaveTitle = canRename && (Boolean(truncated) || title === agentTitle(forgotten));
@@ -549,8 +550,8 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
   const forgotten = await kv.get<StoredObservation>(KV.observations(id), observationId);
   if (!session || !forgotten) return { remove: async () => {}, putBack: async () => {} };
 
-  const { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt } = session;
-  const before = { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
+  const { title, titleAt, agentTitleAt, titleFromStart, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt } = session;
+  const before = { title, titleAt, agentTitleAt, titleFromStart, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
   const after: typeof before = { ...before, forgottenAt: new Date().toISOString() };
   const goes = textsToForget(forgotten, session);
   if (goes.summary) after.summary = undefined;
@@ -562,7 +563,10 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
       Object.assign(after, { firstPrompt: left.firstPrompt, firstPromptAt: left.firstPromptAt });
     }
     if (goes.files) after.fallbackTitle = editedFiles(rest);
-    if (goes.title) Object.assign(after, { title: undefined, titleAt: undefined, agentTitleAt: undefined }, titleFromCapture({ ...session, ...after }, rest));
+    if (goes.title) {
+      after.titleFromStart = undefined;
+      Object.assign(after, { title: undefined, titleAt: undefined, agentTitleAt: undefined }, titleFromCapture({ ...session, ...after }, rest));
+    }
   }
 
   const write = async (texts: typeof before): Promise<void> => {

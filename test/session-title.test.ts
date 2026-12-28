@@ -1619,6 +1619,57 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.title).toBe("Cart tax");
   });
 
+  async function restart(kv: StateKV, title: string) {
+    const sdk = mockSdk();
+    registerApiTriggers(sdk as never, kv);
+    sdk.fns.set("mem::context", async () => ({ context: "" }));
+    const result = await sdk.trigger("api::session::start", {
+      body: { sessionId: "s1", project: "app", cwd: "/src/app", title },
+    }) as { body: { session: Session } };
+    expect(result.body.session).not.toHaveProperty("titleFromStart");
+    return sdk;
+  }
+
+  it("drops old start copies from search and cannot restore them by forgetting the new prompt", async () => {
+    const old = "Parser work";
+    const name = "Handle escaped quotes";
+    const kv = await store({ s1: [] }, { title: old, firstPrompt: old, summary: old });
+    const sdk = await restart(kv, name);
+    const { body } = await sdk.trigger("api::sessions", { headers: {}, query_params: { q: old } }) as { body: { sessions: Session[] } };
+    expect(body.sessions).toEqual([]);
+    const id = await capture(kv).ask(name, at(3));
+    expect(await read(kv)).toMatchObject({ firstPrompt: name, firstPromptAt: at(3) });
+    await forget(kv, id);
+    const stored = await read(kv);
+    expect(stored?.title).toBeUndefined();
+    expect(stored?.titleFromStart).toBeUndefined();
+    expect(stored?.summary).toBeUndefined();
+    expect(stored?.firstPrompt).toBeUndefined();
+  });
+
+  it("keeps a real timestamped prompt and summary even when both match the old title", async () => {
+    const text = "Check the parser";
+    const fields = { firstPrompt: text, firstPromptAt: at(1), summary: text };
+    const kv = await store({ s1: [prompt(text, at(1))] }, { title: text, ...fields });
+    await restart(kv, "New parser work");
+    expect(await read(kv)).toMatchObject({ title: "New parser work", ...fields });
+  });
+
+  it("keeps an independent start title when an older identical rename is forgotten", async () => {
+    const name = "Release checklist";
+    const kv = await store({ s1: [prompt("Check the parser", at(1)), renamed(name, at(2))] },
+      { title: name, agentTitleAt: at(2), firstPrompt: "Check the parser", firstPromptAt: at(1) });
+    await restart(kv, name);
+    await restart(kv, "New session - 2026-12-19T10:00:00.000Z");
+    await forget(kv, name);
+    expect((await read(kv))?.title).toBe(name);
+    const newer = await capture(kv).rename("Other name", at(4));
+    expect((await read(kv))?.title).toBe("Other name");
+    expect((await read(kv))?.titleFromStart).toBeUndefined();
+    await forget(kv, newer);
+    expect((await read(kv))?.title).not.toBe("Other name");
+  });
+
   it("loses a name whose event no longer holds it", async () => {
     const event = observation({ id: "event", title: "session_updated", narrative: '{"title":"Call Ada"}' });
     const kv = await store({ s1: [event, prompt("add a cart page", at(2))] }, { title: "Call Ada" });

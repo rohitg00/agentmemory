@@ -546,6 +546,7 @@ export function registerObserveFunction(
             updates.push(
               { type: "set", path: "title", value: agentTitle },
               { type: "set", path: "agentTitleAt", value: raw.timestamp },
+              { type: "remove", path: "titleFromStart" },
               { type: "remove", path: "titleAt" },
             );
           } else if (submittedPrompt) {

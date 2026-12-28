@@ -25,6 +25,8 @@ export interface Session {
   titleAt?: string;
   // When the agent sent that title in an event. Missing for a title from a prompt or from the start of the session.
   agentTitleAt?: string;
+  // An explicit name from session/start, independent of earlier rename events.
+  titleFromStart?: boolean;
   // The files it edited, for a session whose prompts don't say what it is about.
   fallbackTitle?: string;
   firstPrompt?: string;
@@ -38,12 +40,12 @@ export interface Session {
 }
 
 // Keep the original path and recovery identities in restorable state only.
-export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint"> {
-  if (session.firstCwd === undefined && session.replayProfileId === undefined &&
+export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint" | "titleFromStart"> {
+  if (session.titleFromStart === undefined && session.firstCwd === undefined && session.replayProfileId === undefined &&
       session.replaySourceId === undefined && session.captureSessionFingerprint === undefined) return session;
   const {
     firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId,
-    captureSessionFingerprint: _captureSessionFingerprint, ...visible
+    captureSessionFingerprint: _captureSessionFingerprint, titleFromStart: _titleFromStart, ...visible
   } = session;
   return visible;
 }

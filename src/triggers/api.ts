@@ -1364,6 +1364,11 @@ export function registerApiTriggers(
         const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
         const preserveCaptureFingerprint = existing?.id === sessionId && existing.agentId === agentId &&
           (existing.project !== project || existing.captureSessionFingerprint !== undefined);
+        // Older starts copied one name into all three fields. Only discard that
+        // exact untimed pattern on a named start; a captured prompt owns its time.
+        const legacyCopies = title && existing?.title && !existing.titleFromStart &&
+          !existing.titleAt && !existing.agentTitleAt && !existing.firstPromptAt &&
+          existing.firstPrompt === existing.title && existing.summary === existing.title;
         const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
@@ -1374,13 +1379,14 @@ export function registerApiTriggers(
           ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
+          titleFromStart: title ? true : existing?.titleFromStart,
           titleAt: title ? undefined : existing?.titleAt,
           agentTitleAt: title ? undefined : existing?.agentTitleAt,
           fallbackTitle: existing?.fallbackTitle,
-          firstPrompt: existing?.firstPrompt,
+          firstPrompt: legacyCopies ? undefined : existing?.firstPrompt,
           firstPromptAt: existing?.firstPromptAt,
           forgottenAt: existing?.forgottenAt,
-          summary: existing?.summary,
+          summary: legacyCopies ? undefined : existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,
         };
         await kv.set(KV.sessions, sessionId, merged);
