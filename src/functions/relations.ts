@@ -53,6 +53,21 @@ function computeConfidence(
   return Math.max(0, Math.min(1, score));
 }
 
+function indexRelationsByEndpoint(relations: MemoryRelation[]): Map<string, MemoryRelation[]> {
+  const byEndpoint = new Map<string, MemoryRelation[]>();
+  const add = (id: string, relation: MemoryRelation) => {
+    const bucket = byEndpoint.get(id);
+    if (bucket) bucket.push(relation);
+    else byEndpoint.set(id, [relation]);
+  };
+  for (const relation of relations) {
+    const { sourceId, targetId } = relation;
+    add(sourceId, relation);
+    if (targetId !== sourceId) add(targetId, relation);
+  }
+  return byEndpoint;
+}
+
 export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::relate", 
     async (data: {
@@ -282,6 +297,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
 
       const allRelations = await collectAll<MemoryRelation>(kv, KV.relations)
         .catch(() => []);
+      let relationsByEndpoint: Map<string, MemoryRelation[]> | undefined;
 
       const visited = new Set<string>();
       const result: Array<{
@@ -301,8 +317,10 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         const memory = await kv.get<Memory>(KV.memories, current.id);
         if (!memory) continue;
 
+        relationsByEndpoint ??= indexRelationsByEndpoint(allRelations);
+        const incidentRelations = relationsByEndpoint.get(current.id) ?? [];
         if (current.hop > 0) {
-          const matchingRelations = allRelations.filter(
+          const matchingRelations = incidentRelations.filter(
             (r) =>
               (r.sourceId === current.id && visited.has(r.targetId)) ||
               (r.targetId === current.id && visited.has(r.sourceId)),
@@ -320,9 +338,9 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         const supersedes = memory.supersedes || [];
         const parentId = memory.parentId ? [memory.parentId] : [];
 
-        const kvLinked = allRelations
-          .filter((r) => r.sourceId === current.id || r.targetId === current.id)
-          .map((r) => (r.sourceId === current.id ? r.targetId : r.sourceId));
+        const kvLinked = incidentRelations.map(
+          (r) => (r.sourceId === current.id ? r.targetId : r.sourceId),
+        );
 
         const allLinks = [
           ...new Set([...relatedIds, ...supersedes, ...parentId, ...kvLinked]),
