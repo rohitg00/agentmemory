@@ -572,25 +572,33 @@ async function finishSentinelTriggerAudit(kv: StateKV, sentinel: Sentinel): Prom
   let auditId = `aud_trigger_${id}`;
   let alreadyRecorded = false;
   if (expiryId) {
-    let nextExpiryId = expiryId;
-    let conflicts = 0;
+    const expiryAuditId = (candidate: string) => `aud_expire_${id}_${candidate}`;
+    auditId = expiryAuditId(expiryId);
+    let primaryAvailable = false;
     const month = auditMonthOf(triggeredAt);
-    for (;;) {
-      auditId = `aud_expire_${id}_${nextExpiryId}`;
-      const existing = await findExpiryAuditById(kv, auditId, month);
-      if (!existing) break;
-      if (existing.operation === "sentinel_trigger" && existing.functionId === functionId &&
+    for (let attempt = 0; ; attempt++) {
+      const candidate = attempt === 0 ? expiryId
+        : fingerprintId("exp_replay", JSON.stringify([id, expiryId, triggeredAt, functionId, attempt - 1]));
+      const candidateAuditId = expiryAuditId(candidate);
+      const existing = await findExpiryAuditById(kv, candidateAuditId, month);
+      if (existing?.operation === "sentinel_trigger" && existing.functionId === functionId &&
           existing.timestamp === triggeredAt && existing.targetIds?.[0] === id) {
         alreadyRecorded = true;
         break;
       }
-      nextExpiryId = fingerprintId("exp_replay", JSON.stringify([id, expiryId, triggeredAt, functionId, conflicts++]));
-    }
-    if (nextExpiryId !== expiryId) {
-      await kv.set(KV.sentinels, id, {
-        ...sentinel,
-        triggerAuditPending: { ...triggerAuditPending, expiryId: nextExpiryId },
-      });
+      if (existing) continue;
+      if (attempt === 0) {
+        primaryAvailable = true;
+        continue;
+      }
+      if (!primaryAvailable) {
+        auditId = candidateAuditId;
+        await kv.set(KV.sentinels, id, {
+          ...sentinel,
+          triggerAuditPending: { ...triggerAuditPending, expiryId: candidate },
+        });
+      }
+      break;
     }
   }
   if (!alreadyRecorded) {

@@ -6,7 +6,7 @@ vi.mock("../src/logger.js", () => ({
 
 import { rearmTimerSentinels, registerSentinelsFunction } from "../src/functions/sentinels.js";
 import { registerActionsFunction } from "../src/functions/actions.js";
-import { queryAudit, recordAudit } from "../src/functions/audit.js";
+import { queryAudit, recordAudit, runAuditRetentionSweep } from "../src/functions/audit.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerSketchesFunction } from "../src/functions/sketches.js";
 import { KV } from "../src/state/schema.js";
@@ -684,10 +684,21 @@ describe("Sentinels Functions", () => {
       expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
       expect(await kv.get(KV.sentinels, sentinel.id)).not.toHaveProperty("triggerAuditPending");
 
-      expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+      expect(await sdk.trigger("mem::import", { exportData: structuredClone(exportData), strategy: "merge" })).toMatchObject({ success: true });
       await sdk.trigger("mem::sentinel-expire", {});
       expect((await queryAudit(kv as never, auditFilter)).entries).toHaveLength(count);
       expect(await kv.get(KV.auditMonth("2026-02"), auditId)).toEqual(original);
+
+      if (triggeredAt.slice(0, 7) !== timestamp.slice(0, 7)) {
+        vi.setSystemTime(new Date("2026-04-01T00:00:00.000Z"));
+        expect(await runAuditRetentionSweep(kv as never, 1)).toMatchObject({ droppedMonths: ["2026-02"] });
+        const retained = (await queryAudit(kv as never, auditFilter)).entries;
+        expect(retained).toHaveLength(1);
+
+        expect(await sdk.trigger("mem::import", { exportData, strategy: "merge" })).toMatchObject({ success: true });
+        await sdk.trigger("mem::sentinel-expire", {});
+        expect((await queryAudit(kv as never, auditFilter)).entries).toEqual(retained);
+      }
     });
 
     it.each(["mem::sentinel-check", "mem::sentinel-trigger", "mem::sentinel-expire"])(
