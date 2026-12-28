@@ -61,6 +61,37 @@ describe("lesson recall through the lesson index", () => {
     expect(res.lessons[0].score).toBeGreaterThan(res.lessons[1].score);
   });
 
+  it("recalls active lessons below 0.1 by default just as lesson-list does", async () => {
+    const { sdk } = await setup();
+    const content = "Check calibration before starting a batch";
+    await sdk.trigger("mem::lesson-save", { content, confidence: 0.05 });
+    const expected = { lessons: [{ content, confidence: 0.05 }] };
+    expect(await sdk.trigger("mem::lesson-list", {})).toMatchObject(expected);
+    expect(await sdk.trigger("mem::lesson-recall", { query: "calibration" })).toMatchObject(expected);
+  });
+
+  it("counts only matching active lessons hidden by the confidence cutoff in this project", async () => {
+    const { sdk } = await setup();
+    const save = (content: string, confidence = 0.05, project = "web") =>
+      sdk.trigger("mem::lesson-save", { content, confidence, project });
+    await save("Calibration schedule");
+    await save("Calibration checklist", 0.05, "infra");
+    await save("Release checklist");
+    const removed = await save("Calibration reminder") as { lesson: { id: string } };
+    await sdk.trigger("mem::lesson-delete", { lessonId: removed.lesson.id });
+
+    const recall = () => sdk.trigger("mem::lesson-recall", {
+      query: "calibration", project: "web", minConfidence: 0.1, limit: 1,
+    });
+    expect(await recall()).toMatchObject({ lessons: [], hiddenBelowMinConfidence: 1 });
+    await save("Calibration instructions", 0.1);
+    expect(await recall()).toMatchObject({
+      lessons: [{ content: "Calibration instructions" }], hiddenBelowMinConfidence: 1,
+    });
+    await save("Calibration override", 0.9);
+    expect(await recall()).toMatchObject({ hiddenBelowMinConfidence: 1 });
+  });
+
   it.each([
     { filter: "project", queryFilters: { project: "web" }, otherProject: "infra", otherConfidence: 0.9 },
     { filter: "confidence", queryFilters: { minConfidence: 0.8 }, otherProject: "web", otherConfidence: 0.3 },

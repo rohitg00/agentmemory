@@ -264,18 +264,24 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
         return { success: false, error: "query is required" };
       }
 
-      const minConfidence = data.minConfidence ?? 0.1;
+      const minConfidence = data.minConfidence ?? 0;
       const limit = data.limit ?? 10;
 
       const idx = await ensureLessonIndex(kv);
-      const filtering = !!data.project || minConfidence > 0.1;
+      const filtering = !!data.project || minConfidence > 0;
       const fetchLimit = filtering
         ? Math.max(limit * 10, 100)
         : Math.max(limit * 5, 50);
+      // A literal fallback can visit the same lesson twice when the first pass has no eligible hits.
+      const hidden = new Set<string>();
       const hits = idx.search(data.query, fetchLimit, "all", (id) => {
         const lesson = lessonRecords.get(id);
-        if (!lesson || lesson.deleted || lesson.confidence < minConfidence) return false;
-        return !data.project || lesson.project === data.project;
+        if (!lesson || lesson.deleted || (data.project && lesson.project !== data.project)) return false;
+        if (lesson.confidence < minConfidence) {
+          hidden.add(id);
+          return false;
+        }
+        return true;
       });
       const maxHit = hits.length > 0 ? hits[0].score : 0;
 
@@ -309,6 +315,7 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
 
       return {
         success: true,
+        hiddenBelowMinConfidence: hidden.size,
         lessons: scored.slice(0, limit).map((s) => ({
           ...s.lesson,
           score: Math.round(s.score * 1000) / 1000,
