@@ -18,7 +18,9 @@ import {
   captureEventScope as eventScope,
   type CompletedEvent,
 } from "../capture/event-record.js";
-import { ambiguousPrompt, priorTurnPrompt, queuedPriorPrompt } from "../capture/legacy-turn.js";
+import {
+  ambiguousPrompt, priorTurnPrompt, queuedPriorPrompt, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
+} from "../capture/legacy-turn.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
 import { readTurnText, TURN_TEXT_LIMIT } from "./observation-source.js";
@@ -517,23 +519,56 @@ export function registerCaptureFunctions(
     if (input.recovery && (!turn || guardedRecovery.getStore() !== key)) {
       return { status: "rejected", eventId, error: "Missing exclusion guard", retryable: false };
     }
-    function duplicate(state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>): Promise<CaptureResult> {
+    const prior = turn?.legacyEventId && captureKey(payload.project, payload.sessionId, turn.legacyEventId);
+    const fields = payload.data as Record<string, unknown> | undefined;
+    const maskedLegacy = turn?.legacyEventId && input.eventId === turn.legacyEventId &&
+      uncertainLegacyMask(fields?.prompt ?? fields?.userPrompt);
+    // Check under the observation lock before returning a durable ACK.
+    // A deletion must not renew a queued copy past the lifetime of its fence.
+    async function queuedDeletion(): Promise<CaptureResult | undefined> {
+      if (typeof input.spooledAt !== "string") return;
+      if (await wasForgotten(kv, payload.sessionId, input.spooledAt) ||
+          (!maskedLegacy && await eventDeleted(key)) || (prior && await eventDeleted(prior))) {
+        counters.rejected++;
+        return { status: "rejected", eventId, error: "Queued capture was deleted", retryable: false };
+      }
+    }
+    const deferMask = (): CaptureResult => ({
+      status: "rejected", eventId, error: "Cannot verify legacy prompt", code: "ambiguous_prompt", retryable: true,
+    });
+    function duplicate(
+      state: "completed" | InboxState, observationId: string, restore?: () => Promise<unknown>, maskedTurn?: string,
+    ): Promise<CaptureResult> {
       return withKeyedLock(`obs:${payload.sessionId}`, async () => {
         if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated") {
           const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
           if (sessionOwnerConflict(owner, payload.project ?? "", payload.agentId)) return rejectConflict(eventId);
         }
-        if (restore && !await eventDeleted(key)) await restore();
+        const deleted = await queuedDeletion();
+        if (deleted) return deleted;
+        if (maskedTurn) {
+          const match = await resolveMaskReceipt(kv, payload.project, payload.sessionId, maskedTurn, key)
+            .catch(() => undefined);
+          if (!match) return deferMask();
+          if (match === "deleted") {
+            counters.rejected++;
+            return { status: "rejected", eventId, error: "Queued capture was deleted", retryable: false };
+          }
+          observationId = match.id;
+          await repairIndex(match.id, match.target).catch(() => {});
+        }
+        if (restore && (maskedLegacy || !await eventDeleted(key))) await restore();
         counters.duplicates++;
         return { status: "duplicate", state, eventId, observationId, deduplicated: true };
       });
     }
-    const prior = turn?.legacyEventId && captureKey(payload.project, payload.sessionId, turn.legacyEventId);
     const locks = [`capture:${key}`];
     if (prior) locks.push(`capture:${prior}`);
     return withKeyedLocks(locks, async () => {
       let storedObservationId: string | undefined;
-      if (clientEventId) {
+      // An old masked spelling may equal a literal prompt's current key.
+      // Its ordinary receipt, deletion and pending record prove nothing here.
+      if (clientEventId && !maskedLegacy) {
         const done = await kv.get<CompletedEvent>(eventScope(key), key);
         if (done?.state === "deleted") return duplicate("completed", done.observationId);
         if (done) {
@@ -555,7 +590,7 @@ export function registerCaptureFunctions(
           });
         }
       }
-      const queued = knownEmpty() ? null : await queuedRecord(key);
+      const queued = maskedLegacy || knownEmpty() ? null : await queuedRecord(key);
       if (queued) return duplicate(queued.status, queued.observationId);
       if (prior) {
         // A pre-follow-up deletion covered the whole prompt slot.
@@ -570,6 +605,9 @@ export function registerCaptureFunctions(
         if (stored instanceof Error) return { status: "rejected", eventId, error: stored.message, code: "ambiguous_prompt", retryable: true };
         if (stored === null) return { status: "rejected", eventId, error: "Incomplete turn text", retryable: true };
         if (stored) return duplicate("completed", stored.id, () => repairIndex(stored.id, prior).catch(() => {}));
+        if (maskedLegacy && turn) {
+          return duplicate("completed", "", undefined, turn.turn.turnId);
+        }
       }
       if (!turn && clientEventId && !storedObservationId) {
         const legacy = await legacyPromptCapture(payload, key);
@@ -622,7 +660,9 @@ export function registerCaptureFunctions(
         return { status: "rejected", eventId, error: "capture inbox is full (event or byte limit)", retryable: true };
       }
       counters.accepted++;
-      return attempt(rec, true);
+      const result = await attempt(rec, true);
+      if (input.spooledAt === undefined || result.status === "rejected") return result;
+      return withKeyedLock(`obs:${payload.sessionId}`, async () => (await queuedDeletion()) ?? result);
     });
   }
 
@@ -883,10 +923,18 @@ export function registerCaptureFunctions(
       await retryOne(key, false);
       const done = await kv.get<CompletedEvent>(eventScope(key), key);
       if (!done || done.state === "deleted") return {};
-      const stored = await storedObservation(done);
-      if (!stored || stored.captureKey !== key || !stored.codexTurn) return {};
-      if (stored.turnText) await readTurnText(kv, stored);
-      return { observationId: stored.id };
+      const legacyId = guardedRecovery.legacyId(key, true);
+      const confirm = async () => {
+        const stored = await storedObservation(done);
+        if (!stored || stored.captureKey !== key || !stored.codexTurn) return {};
+        if (stored.turnText) await readTurnText(kv, stored);
+        if (legacyId && stored.codexTurn.role === "user") {
+          if (await eventDeleted(key)) return {};
+          await recordMaskReceipt(kv, legacyId, done);
+        }
+        return { observationId: stored.id };
+      };
+      return legacyId ? withKeyedLock(`obs:${done.sessionId}`, confirm) : confirm();
     }
     const results = await drainLocalSpool();
     return { results };

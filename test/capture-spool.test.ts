@@ -188,6 +188,84 @@ describe("capture spool", () => {
     expect(lines(spoolPaths(URL, dir).file).map(r => r.eventId)).toEqual(["uncertain"]);
   });
 
+  it.each(["delivered", "duplicate"] as const)("renews a %s recovery copy without moving its forget fence", async outcome => {
+    const policy = { enabled: true, maxBytes: 64 * 1024, maxAgeMs: 5_000, maxRecordBytes: 16 * 1024 };
+    const start = Date.now();
+    const original = new Date(start - policy.maxAgeMs + 500).toISOString();
+    const key = legacyTurnPromptId("proj", "ses_spool", "old");
+    const payload = { ...body("queued"), hookType: "prompt_submit", spooledAt: new Date(start + 90_000).toISOString(),
+      data: { turn_id: "old", prompt: "question" } };
+    appendSpool(URL, key, payload, "offline", { dir, policy });
+    const file = spoolPaths(URL, dir).file;
+    writeFileSync(file, JSON.stringify({ ...lines(file)[0], spooledAt: original }) + "\n");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      const mark = { bootId: "oldWorker", durableAfterMs: 60_000 };
+      const accepted = await drainSpool(URL, async () => {
+        clock.mockReturnValue(start + 2_000);
+        return { outcome, mark };
+      }, { dir, policy });
+      expect(accepted.remaining).toBe(0);
+      clock.mockReturnValue(start + 3_000);
+      expect(reconcileSent(URL, "newWorker", { dir, policy }).requeued).toBe(1);
+      const seen: unknown[] = [];
+      const retry = await drainSpool(URL, async rec => {
+        seen.push(rec.body.spooledAt);
+        return "retry";
+      }, { dir, policy });
+      expect(retry).toMatchObject({ expired: 0, remaining: 1 });
+      clock.mockReturnValue(start + policy.maxAgeMs + 1_000);
+      const replay = await drainSpool(URL, async rec => {
+        seen.push(rec.body.spooledAt);
+        return "delivered";
+      }, { dir, policy });
+      expect(replay).toMatchObject({ expired: 0, delivered: 1 });
+      expect(seen).toEqual([original, original]);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("expires a lost recovery copy relative to acknowledgment even after a failed retry", async () => {
+    const policy = { enabled: true, maxBytes: 64 * 1024, maxAgeMs: 5_000, maxRecordBytes: 16 * 1024 };
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      appendSpool(URL, "queued", body("old"), "offline", { dir, policy });
+      const mark = { bootId: "oldWorker", durableAfterMs: 60_000 };
+      await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy });
+      reconcileSent(URL, null, { dir, policy });
+      clock.mockReturnValue(now + 2_000);
+      expect((await drainSpool(URL, async () => "retry", { dir, policy })).remaining).toBe(1);
+      clock.mockReturnValue(now + policy.maxAgeMs + 1);
+      expect((await drainSpool(URL, async () => "delivered", { dir, policy })).expired).toBe(1);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("replays an exact-fit recovery twice under a smaller limit after worker changes", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    try {
+      const at = new Date(start - policy.maxAgeMs + 500).toISOString();
+      const target = spoolPaths(URL, dir);
+      mkdirSync(dir, { recursive: true });
+      const row = { v: 1, eventId: "tight", body: body("exact"), reason: "sent", attempts: 0, spooledAt: at };
+      const line = JSON.stringify(row) + "\n";
+      const size = Buffer.byteLength(line);
+      writeFileSync(target.file, line);
+      const small = { ...policy, maxBytes: size, maxRecordBytes: size - 1 };
+      for (const bootId of ["oldWorker", "newWorker"]) {
+        const result = await drainSpool(URL, async rec => {
+          expect(rec.spooledAt).toBe(at);
+          return { outcome: "delivered", mark: { bootId, durableAfterMs: 60_000 } };
+        }, { dir, policy: small });
+        expect(result).toMatchObject({ delivered: 1, remaining: 0, expired: 0 });
+        expect(spoolSummary(URL, { dir, policy: small }).retainedBytes).toBeLessThanOrEqual(size);
+        expect(readdirSync(dir).some(name => name.endsWith(".held.jsonl"))).toBe(true);
+        clock.mockReturnValue(start + 1_000);
+        expect(reconcileSent(URL, null, { dir, policy: small }).requeued).toBe(1);
+      }
+    } finally { clock.mockRestore(); }
+  });
+
   it("keeps the original spool time across a replay, lost process and second drain", async () => {
     const key = legacyTurnPromptId("proj", "ses_spool", "old");
     appendSpool(URL, key, { ...body("turn"), hookType: "prompt_submit", data: { turn_id: "old", prompt: "question" } },

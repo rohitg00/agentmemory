@@ -4,8 +4,61 @@ import { scrubImportText, stripPrivateData } from "../functions/privacy.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation } from "../types.js";
-import { captureKey, codexEvent } from "./event-id.js";
-import { guardedRecovery } from "./event-record.js";
+import { captureKey, codexEvent, isValidEventId } from "./event-id.js";
+import { captureEventScope, guardedRecovery, type CompletedEvent } from "./event-record.js";
+
+// The old hook could leave a qualifier before a mask or the tail of a
+// partially matched credential after it. Neither is safe prompt content.
+// Only a recovery with the original message can attest both spellings.
+export function uncertainLegacyMask(prompt: unknown): boolean {
+  if (typeof prompt !== "string") return false;
+  const at = prompt.indexOf("[REDACTED_SECRET]");
+  if (at < 0) return false;
+  // A quote may have been consumed before an unterminated value. Even
+  // whitespace after the first mask could introduce a hidden value tail.
+  return /[_-]/.test(prompt[at - 1] ?? "") || at + "[REDACTED_SECRET]".length < prompt.length;
+}
+
+// The suffix is outside the capture key format so a literal user-supplied
+// placeholder can never claim or satisfy a recovery receipt. The ordinary
+// capture-event retention policy expires these alongside other receipts.
+function maskReceiptKey(key: string) {
+  return key + ":legacy-mask";
+}
+
+type MaskReceipt = CompletedEvent & { ambiguous?: true };
+
+// Both helpers run under the observation lock. Replaying the transcript
+// must not change the winner. A literal spelling cannot replace a proven
+// conversion. Two distinct conversions cannot identify the queued copy.
+export async function recordMaskReceipt(kv: StateKV, legacyId: string, done: CompletedEvent) {
+  const old = captureKey(done.project, done.sessionId, legacyId);
+  const scope = captureEventScope(old);
+  const key = maskReceiptKey(old);
+  const prior = await kv.get<MaskReceipt>(scope, key);
+  if (prior?.ambiguous || (prior && prior.eventId !== legacyId && done.eventId === legacyId)) return;
+  const collision = prior && prior.eventId !== legacyId && prior.eventId !== done.eventId;
+  await kv.set(scope, key, { ...done, key, ...(collision ? { ambiguous: true } : {}) });
+}
+
+export async function resolveMaskReceipt(
+  kv: StateKV, project: string, sessionId: string, turnId: string, key: string,
+) {
+  const alias = await kv.get<MaskReceipt>(captureEventScope(key), maskReceiptKey(key));
+  if (!alias || alias.ambiguous || alias.key !== maskReceiptKey(key) || alias.project !== project ||
+      alias.sessionId !== sessionId || !isValidEventId(alias.eventId)) return;
+  const target = captureKey(project, sessionId, alias.eventId);
+  if (alias.observationId !== "obs_turn_" + target.slice(4)) return;
+  const receipt = await kv.get<CompletedEvent>(captureEventScope(target), target);
+  if (receipt?.state === "deleted") return "deleted" as const;
+  if (receipt?.observationId !== alias.observationId || receipt.eventId !== alias.eventId ||
+      receipt.sessionId !== sessionId || receipt.project !== project || receipt.key !== target) return;
+  const row = await kv.get<CompressedObservation>(KV.observations(sessionId), receipt.observationId);
+  if (!row || row.id !== alias.observationId || row.captureKey !== target || row.sessionId !== sessionId ||
+      row.codexTurn?.role !== "user" || row.codexTurn.turnId !== turnId) return;
+  if (row.turnText) await readTurnText(kv, row);
+  return { id: row.id, target };
+}
 
 // Accept a new recovery guard for an old inbox key only when the stored
 // payload independently yields both addresses.

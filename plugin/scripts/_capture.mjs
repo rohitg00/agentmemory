@@ -734,6 +734,15 @@ function withoutImage(body) {
 		}
 	};
 }
+function encodeRecord(rec) {
+	if (rec.ackAtMs === void 0) return JSON.stringify(rec);
+	const { ackAtMs, reason, attempts, ...rest } = rec;
+	return JSON.stringify({
+		...rest,
+		[reason === "held" ? "held" : "sent"]: ackAtMs,
+		n: attempts
+	});
+}
 function parseLines(text, onRecord) {
 	const records = [];
 	let corrupt = 0;
@@ -743,6 +752,15 @@ function parseLines(text, onRecord) {
 		try {
 			const rec = JSON.parse(line);
 			if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") {
+				const ack = rec.held ?? rec.sent;
+				if (rec.reason === void 0 && typeof ack === "number" && Number.isSafeInteger(ack)) {
+					rec.ackAtMs = ack;
+					rec.reason = rec.held !== void 0 ? "held" : "sent";
+					rec.attempts = rec.n ?? 0;
+					delete rec.sent;
+					delete rec.held;
+					delete rec.n;
+				}
 				records.push(rec);
 				onRecord?.(rec, Buffer.byteLength(line) + (i < lines.length - 1 ? 1 : 0));
 			} else corrupt++;
@@ -756,11 +774,11 @@ function parseLines(text, onRecord) {
 	};
 }
 function isExpired(rec, policy, now) {
-	const at = Date.parse(rec.spooledAt);
+	const at = rec.ackAtMs ?? Date.parse(rec.spooledAt);
 	return Number.isFinite(at) && now - at > policy.maxAgeMs;
 }
 function serialize(records) {
-	return records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "");
+	return records.map(encodeRecord).join("\n") + (records.length ? "\n" : "");
 }
 function rewriteLocked(paths, records) {
 	const tmp = `${paths.file}.${process.pid}.tmp`;
@@ -944,29 +962,27 @@ function recoveryCopy(eventId, body, now, maxRecordBytes, mode, spooledAt) {
 		v: 1,
 		eventId,
 		spooledAt: spooledAt ?? new Date(now).toISOString(),
+		...mode !== "live" ? { ackAtMs: now } : {},
 		reason: mode === "held" ? "held" : "sent",
 		attempts: 0,
 		body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true })
 	};
-	let compact = JSON.stringify(record) + "\n";
+	let compact = encodeRecord(record) + "\n";
 	if (mode === "live" && Buffer.byteLength(compact) > maxRecordBytes) {
 		record.body = withoutImage(record.body);
-		compact = JSON.stringify(record) + "\n";
+		compact = encodeRecord(record) + "\n";
 	}
-	return Buffer.byteLength(compact) <= maxRecordBytes ? {
-		record,
-		compact
-	} : null;
+	return Buffer.byteLength(compact) <= maxRecordBytes ? record : null;
 }
 function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 	if (!policy.enabled || !BOOT_ID_RE.test(mark.bootId)) return "skipped";
 	try {
 		ensureDir(paths.dir);
 		const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
-		const suffix = copy.record.reason === "held" ? ".held.jsonl" : ".jsonl";
+		const suffix = copy.reason === "held" ? ".held.jsonl" : ".jsonl";
 		const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
-		const full = JSON.stringify({
-			...copy.record,
+		const full = encodeRecord({
+			...copy,
 			bootId: mark.bootId
 		}) + "\n";
 		return withLock(paths.lock, (locked) => {
@@ -974,7 +990,7 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 			const available = policy.maxBytes - heldBytes(paths);
 			const credit = replacement?.bytes ?? 0;
 			const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
-			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
+			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : encodeRecord(copy) + "\n";
 			if (Buffer.byteLength(line) > limit) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
@@ -1208,6 +1224,7 @@ async function drainSpool(url, send, options = {}) {
 			}
 			if (!ownsDrain() || !valid()) return changedClaim();
 			let outcome;
+			let retry = rec;
 			try {
 				const replacement = {
 					bytes: sameFile ? Math.min(bytes, MAX_RETAINED_RECORD_BYTES) : 0,
@@ -1237,7 +1254,12 @@ async function drainSpool(url, send, options = {}) {
 							...policy,
 							maxRecordBytes: limit
 						} : policy;
-						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, Date.now(), replacement) !== "retained") outcome = "deferred";
+						const acknowledged = Date.now();
+						copy.ackAtMs = acknowledged;
+						if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, acknowledged, replacement) !== "retained") {
+							retry = copy;
+							outcome = "deferred";
+						}
 					}
 				}
 			} catch (err) {
@@ -1250,7 +1272,7 @@ async function drainSpool(url, send, options = {}) {
 			else if (outcome === "rejected") result.rejected++;
 			else if (outcome === "deferred") {
 				result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
-				leftover.push(rec);
+				leftover.push(retry);
 			} else if (outcome === "retry-record") blocked.push({
 				...rec,
 				attempts: (rec.attempts ?? 0) + 1

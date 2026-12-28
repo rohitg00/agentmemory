@@ -26,6 +26,8 @@ export interface SpoolRecord {
   v: 1;
   eventId: string;
   spooledAt: string;
+  // Acknowledging a delivery renews its recovery window, never its forget fence.
+  ackAtMs?: number;
   reason: string;
   attempts: number;
   body: Record<string, unknown>;
@@ -316,6 +318,17 @@ function withoutImage(body: Record<string, unknown>): Record<string, unknown> {
   return { ...body, data: { ...d, image_data: IMAGE_PLACEHOLDER } };
 }
 
+// Keep the two clocks even for a replacement with no spare bytes. On disk
+// "sent" or "held" carries the ACK time and "n" the retry count. At 13
+// millisecond digits this fits in the old reason + attempts fields.
+type PackedAck = { sent?: number; held?: number; n?: number };
+
+function encodeRecord(rec: SpoolRecord): string {
+  if (rec.ackAtMs === undefined) return JSON.stringify(rec);
+  const { ackAtMs, reason, attempts, ...rest } = rec;
+  return JSON.stringify({ ...rest, [reason === "held" ? "held" : "sent"]: ackAtMs, n: attempts });
+}
+
 function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number) => void): { records: SpoolRecord[]; corrupt: number } {
   const records: SpoolRecord[] = [];
   let corrupt = 0;
@@ -323,8 +336,17 @@ function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number
   for (const [i, line] of lines.entries()) {
     if (!line.trim()) continue;
     try {
-      const rec = JSON.parse(line) as SpoolRecord;
+      const rec = JSON.parse(line) as SpoolRecord & PackedAck;
       if (rec && typeof rec.eventId === "string" && rec.body && typeof rec.body === "object") {
+        const ack = rec.held ?? rec.sent;
+        if (rec.reason === undefined && typeof ack === "number" && Number.isSafeInteger(ack)) {
+          rec.ackAtMs = ack;
+          rec.reason = rec.held !== undefined ? "held" : "sent";
+          rec.attempts = rec.n ?? 0;
+          delete rec.sent;
+          delete rec.held;
+          delete rec.n;
+        }
         records.push(rec);
         onRecord?.(rec, Buffer.byteLength(line) + (i < lines.length - 1 ? 1 : 0));
       } else corrupt++;
@@ -336,12 +358,12 @@ function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number
 }
 
 function isExpired(rec: SpoolRecord, policy: SpoolPolicy, now: number): boolean {
-  const at = Date.parse(rec.spooledAt);
+  const at = rec.ackAtMs ?? Date.parse(rec.spooledAt);
   return Number.isFinite(at) && now - at > policy.maxAgeMs;
 }
 
 function serialize(records: SpoolRecord[]): string {
-  return records.map((r) => JSON.stringify(r)).join("\n") + (records.length ? "\n" : "");
+  return records.map(encodeRecord).join("\n") + (records.length ? "\n" : "");
 }
 
 function rewriteLocked(paths: SpoolPaths, records: SpoolRecord[]): void {
@@ -551,17 +573,18 @@ function recoveryCopy(
     v: 1,
     eventId,
     spooledAt: spooledAt ?? new Date(now).toISOString(),
-    // Keep the marker the same width as "sent" so an exact-fit replacement still fits.
+    // Budget the packed copy before sending. Stamp it again after the ACK.
+    ...(mode !== "live" ? { ackAtMs: now } : {}),
     reason: mode === "held" ? "held" : "sent",
     attempts: 0,
     body: scrubRecord(JSON.parse(JSON.stringify(body)), { scrubKeys: true }),
   };
-  let compact = JSON.stringify(record) + "\n";
+  let compact = encodeRecord(record) + "\n";
   if (mode === "live" && Buffer.byteLength(compact) > maxRecordBytes) {
     record.body = withoutImage(record.body);
-    compact = JSON.stringify(record) + "\n";
+    compact = encodeRecord(record) + "\n";
   }
-  return Buffer.byteLength(compact) <= maxRecordBytes ? { record, compact } : null;
+  return Buffer.byteLength(compact) <= maxRecordBytes ? record : null;
 }
 
 function saveRecoveryCopy(
@@ -577,9 +600,9 @@ function saveRecoveryCopy(
     ensureDir(paths.dir);
     const dueAt = Math.ceil((now + mark.durableAfterMs) / SENT_BUCKET_MS) * SENT_BUCKET_MS;
     // Older writers evict any segment they recognize, without inspecting the rows.
-    const suffix = copy.record.reason === "held" ? ".held.jsonl" : ".jsonl";
+    const suffix = copy.reason === "held" ? ".held.jsonl" : ".jsonl";
     const file = join(paths.dir, `${paths.name}.sent-${mark.bootId}-${dueAt}${suffix}`);
-    const full = JSON.stringify({ ...copy.record, bootId: mark.bootId }) + "\n";
+    const full = encodeRecord({ ...copy, bootId: mark.bootId }) + "\n";
     return withLock(paths.lock, (locked) => {
       if (!locked || (replacement && !replacement.valid())) return "failed";
       // A replay may replace its own admitted line. Fresh writes count every claim.
@@ -587,7 +610,7 @@ function saveRecoveryCopy(
       const credit = replacement?.bytes ?? 0;
       const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
       // The segment name carries the boot ID even when the line cannot fit it.
-      const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
+      const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : encodeRecord(copy) + "\n";
       if (Buffer.byteLength(line) > limit) return "failed";
       const fd = openSync(file, "a", 0o600);
       try {
@@ -843,6 +866,7 @@ export async function drainSpool(
       }
       if (!ownsDrain() || !valid()) return changedClaim();
       let outcome: DrainOutcome;
+      let retry = rec;
       try {
         // A smaller current budget must still allow replay of an older admitted line.
         const replacement = {
@@ -868,7 +892,12 @@ export async function drainSpool(
           outcome = typeof sent === "string" ? sent : sent.outcome;
           if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
             const writePolicy = sameFile && migrating ? { ...policy, maxRecordBytes: limit } : policy;
-            if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, Date.now(), replacement) !== "retained") outcome = "deferred";
+            const acknowledged = Date.now();
+            copy.ackAtMs = acknowledged;
+            if (saveRecoveryCopy(target, copy, sent.mark, writePolicy, acknowledged, replacement) !== "retained") {
+              retry = copy;
+              outcome = "deferred";
+            }
           }
         }
       } catch (err) {
@@ -883,7 +912,7 @@ export async function drainSpool(
       else if (outcome === "rejected") result.rejected++;
       else if (outcome === "deferred") {
         result.error ??= "Recovery copy could not be retained. Check spool storage and AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES before retrying.";
-        leftover.push(rec);
+        leftover.push(retry);
       } else if (outcome === "retry-record") {
         blocked.push({ ...rec, attempts: (rec.attempts ?? 0) + 1 });
       } else {

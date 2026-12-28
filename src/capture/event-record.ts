@@ -9,7 +9,8 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 // No serialized API flag can recreate the authorization after an interruption.
 type CheckPreview = (preview: string) => boolean;
 type MaskPositions = () => string | undefined;
-type RecoveryScope = { key?: string; check?: CheckPreview; positions?: MaskPositions; legacy?: () => string | undefined };
+type LegacyId = (maskedOnly?: boolean) => string | undefined;
+type RecoveryScope = { key?: string; check?: CheckPreview; positions?: MaskPositions; legacy?: LegacyId };
 const recovery = new AsyncLocalStorage<RecoveryScope>();
 export const guardedRecovery = {
   getStore: () => recovery.getStore()?.key,
@@ -21,11 +22,11 @@ export const guardedRecovery = {
     const active = recovery.getStore();
     return active?.key === key ? active.positions?.() : undefined;
   },
-  legacyId(key: string) {
+  legacyId(key: string, maskedOnly = false) {
     const active = recovery.getStore();
-    return active?.key === key ? active.legacy?.() : undefined;
+    return active?.key === key ? active.legacy?.(maskedOnly) : undefined;
   },
-  async run<T>(key: string, work: () => Promise<T>, check?: CheckPreview, positions?: MaskPositions, legacy?: () => string | undefined) {
+  async run<T>(key: string, work: () => Promise<T>, check?: CheckPreview, positions?: MaskPositions, legacy?: LegacyId) {
     const scope: RecoveryScope = { key, check, positions, legacy };
     try { return await recovery.run(scope, work); }
     finally {

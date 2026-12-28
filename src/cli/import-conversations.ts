@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { codexTurnsEnabled } from "../config.js";
 import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
+import { uncertainLegacyMask } from "../capture/legacy-turn.js";
 import { scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent } from "../capture/event-id.js";
 import type { HookPayload } from "../types.js";
@@ -463,12 +464,18 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       } : undefined;
       // A pre-upgrade hook may have left the qualifier or the end of a
       // masked field visible. Compare its address in this guard only.
-      const legacyId = prior ? () => {
-        const message = (entries[sourceIndex]!.payload as Row).message;
-        if (typeof message !== "string") return;
-        return codexEvent(o.project, o.session, "prompt_submit", {
-          turn_id: turn, prompt: stripPrivateData(message),
-        })?.eventId;
+      let previous: { eventId?: string; masked: boolean } | undefined;
+      const legacyId = prior ? (maskedOnly = false) => {
+        if (!previous) {
+          const message = (entries[sourceIndex]!.payload as Row).message;
+          if (typeof message !== "string") return;
+          const prompt = stripPrivateData(message);
+          const masked = uncertainLegacyMask(prompt);
+          if (maskedOnly && !masked) return;
+          const eventId = codexEvent(o.project, o.session, "prompt_submit", { turn_id: turn, prompt })?.eventId;
+          previous = { eventId, masked };
+        }
+        return maskedOnly && !previous.masked ? undefined : previous.eventId;
       } : undefined;
       const decision = await service.withExclusionGuard(address, () => guardedRecovery.run(key, async () => {
         const result = await service.invoke("mem::capture", { payload, eventId, recovery: true });

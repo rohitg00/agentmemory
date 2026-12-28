@@ -133,8 +133,8 @@ function legacyPrompt(prompt: string, retained = false) {
   return { sdk, kv, rec, publish, send, recover, observationId };
 }
 
-it("keeps a legacy deletion that wins between receipt lookup and observation publication", async () => {
-  const { kv, publish, rec, send, observationId } = legacyPrompt("removed while waiting");
+it.each([true, false])("keeps a legacy deletion that wins between receipt lookup and observation publication (queued=%s)", async queued => {
+  const { sdk, kv, publish, rec, send, observationId } = legacyPrompt("removed while waiting");
   await publish();
   const get = kv.get;
   let removed = false;
@@ -147,7 +147,12 @@ it("keeps a legacy deletion that wins between receipt lookup and observation pub
     }
     return value;
   };
-  expect(await send()).toMatchObject({ status: "duplicate" });
+  if (queued) {
+    expect(await sdk.trigger("mem::capture", { payload: rec.payload, eventId: rec.eventId, spooledAt: time }))
+      .toMatchObject({ status: "rejected", retryable: false });
+  } else {
+    expect(await send()).toMatchObject({ status: "duplicate" });
+  }
   expect(removed).toBe(true);
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
 });
@@ -682,6 +687,164 @@ it("uses the original ledger when the session budget clips the legacy source fur
   const { normalizeObservationSource } = await import("../src/functions/observation-source.js");
   await kv.set(KV.observations("s"), observationId, { ...row, source: normalizeObservationSource(row.source, 512) });
   expect(await send()).toMatchObject({ status: "duplicate", observationId });
+});
+
+it.each(["old-first", "new-first", "together", "reconcile-first"])(
+  "does not duplicate a masked pre-upgrade spool across hook and import (%s)", async order => {
+    const original = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+    const { sdk, kv, send, rec } = legacyPrompt(stripPrivateData(original));
+    const hook = scrubHookPrompt(original);
+    expect(stripPrivateData(original)).toBe("inspect APP_[REDACTED_SECRET] next");
+    expect(hook.prompt).toBe("inspect [REDACTED_SECRET] next");
+    const drain = () => sdk.trigger("mem::capture", {
+      payload: rec.payload, eventId: rec.eventId, spooledAt: time,
+    }) as Promise<CaptureResult>;
+    const live = () => send(hook.prompt, hook.maskKinds);
+    const reconcile = async () => {
+      writeFileSync(options().path, line("session_meta", { id: "s" }) +
+        line("event_msg", { type: "user_message", turn_id: "a", message: original }));
+      return reconcileTurns({ ...options(), dryRun: false }, {
+        withExclusionGuard: async (_, work) => work(), invoke: (name, arg) => sdk.trigger(name, arg), save: async () => {},
+      });
+    };
+    const deferred = { status: "rejected", retryable: true, code: "ambiguous_prompt" };
+    if (order === "reconcile-first") await reconcile();
+    if (order === "together") await Promise.all([drain(), live()]);
+    else if (order === "old-first") {
+      expect(await drain()).toMatchObject(deferred);
+      expect(await kv.listKeys(KV.observations("s"))).toHaveLength(0);
+      await live();
+    } else { await live(); await drain(); }
+    const before = await kv.listKeys(KV.observations("s"));
+    expect(before).toHaveLength(1);
+    expect(await reconcile()).toMatchObject({ confirmed: 1 });
+    expect(await live()).toMatchObject({ status: "duplicate", observationId: before[0] });
+    expect(await drain()).toMatchObject({ status: "duplicate", observationId: before[0] });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+    expect(await send(hook.prompt + " again", hook.maskKinds)).toMatchObject({ status: "accepted" });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  },
+);
+
+it.each(["APP_TOKEN=", "token=", "demo_password=", 'password="', "secret='"])(
+  "keeps unrecoverable old mask suffixes out of storage until the transcript attests %s", async name => {
+    const original = "read " + name + "x".repeat(22) + (/['"]$/.test(name) ? " canary now" : "!canary now");
+    const { sdk, kv, rec } = legacyPrompt(stripPrivateData(original), true);
+    const replay = () => sdk.trigger("mem::capture", { payload: rec.payload, eventId: rec.eventId, spooledAt: time });
+    expect(await replay()).toMatchObject({ status: "rejected", retryable: true, code: "ambiguous_prompt" });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(0);
+    writeFileSync(options().path, line("session_meta", { id: "s" }) +
+      line("event_msg", { type: "user_message", turn_id: "a", message: original }));
+    const service = {
+      withExclusionGuard: async (_: unknown, work: () => Promise<void>) => work(),
+      invoke: (name: string, arg: unknown) => sdk.trigger(name, arg), save: async () => {},
+    };
+    expect(await reconcileTurns({ ...options(), dryRun: false }, service)).toMatchObject({ confirmed: 1 });
+    const [row] = await kv.list<CompressedObservation>(KV.observations("s"));
+    expect(JSON.stringify(row)).not.toContain("canary");
+    expect(await replay()).toMatchObject({ status: "duplicate", observationId: row!.id });
+    await kv.delete(KV.observations("s"), row!.id);
+    expect(await replay()).toMatchObject({ status: "rejected", retryable: true });
+    await kv.set(captureEventScope(row!.captureKey!), row!.captureKey!, { state: "deleted", observationId: row!.id });
+    expect(await replay()).toMatchObject({ status: "rejected", retryable: false });
+  },
+);
+
+it("admits unambiguous old spooled follow-ups and keeps a literal outside the mask alias", async () => {
+  const input = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const { sdk, kv, rec, send } = legacyPrompt(stripPrivateData(input));
+  const replay = () => sdk.trigger("mem::capture", { eventId: rec.eventId, payload: rec.payload, spooledAt: time });
+  const literal = await send(stripPrivateData(input), "?");
+  expect(literal).toMatchObject({ status: "accepted" });
+  expect(await replay()).toMatchObject({ status: "rejected", retryable: true, code: "ambiguous_prompt" });
+  for (const prompt of ["one", "two", "one"]) {
+    await sdk.trigger("mem::capture", { eventId: rec.eventId, spooledAt: time,
+      payload: { ...rec.payload, data: { turn_id: "a", prompt } } });
+  }
+  writeFileSync(options().path, line("session_meta", { id: "s" }) +
+    line("event_msg", { type: "user_message", turn_id: "a", message: input }));
+  await reconcileTurns({ ...options(), dryRun: false }, {
+    withExclusionGuard: async (_, work) => work(), invoke: (name, arg) => sdk.trigger(name, arg), save: async () => {},
+  });
+  const hook = scrubHookPrompt(input);
+  const actual = await send(hook.prompt, hook.maskKinds);
+  expect(actual.observationId).not.toBe(literal.observationId);
+  expect(await replay()).toMatchObject({ status: "duplicate", observationId: actual.observationId });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(4);
+  const saved = await kv.get<CompressedObservation>(KV.observations("s"), literal.observationId!);
+  const key = saved!.captureKey!;
+  await kv.set(captureEventScope(key), key, { state: "deleted", observationId: literal.observationId });
+  expect(await replay()).toMatchObject({ status: "duplicate", observationId: actual.observationId });
+});
+
+it("can verify an unchanged old mask after recovery without acknowledging it on hints alone", async () => {
+  const { sdk, rec, recover } = legacyPrompt("inspect [REDACTED_SECRET] then continue");
+  const replay = () => sdk.trigger("mem::capture", { payload: rec.payload, eventId: rec.eventId, spooledAt: time });
+  expect(await replay()).toMatchObject({ status: "rejected", retryable: true, code: "ambiguous_prompt" });
+  expect(await recover()).toMatchObject({ confirmed: 1 });
+  expect(await replay()).toMatchObject({ status: "duplicate" });
+});
+
+it.each([false, true])("prefers the verified mask conversion when both spellings are recovered (literal first=%s)", async first => {
+  const original = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+  const literal = stripPrivateData(original);
+  const { sdk, kv, rec, send } = legacyPrompt(literal);
+  const prompts = first ? [literal, original] : [original, literal];
+  writeFileSync(options().path, line("session_meta", { id: "s" }) +
+    prompts.map(message => line("event_msg", { type: "user_message", turn_id: "a", message })).join(""));
+  const service = {
+    withExclusionGuard: async (_: unknown, work: () => Promise<void>) => work(),
+    invoke: (name: string, arg: unknown) => sdk.trigger(name, arg), save: async () => {},
+  };
+  expect(await reconcileTurns({ ...options(), dryRun: false }, service)).toMatchObject({ confirmed: 2 });
+  const hook = scrubHookPrompt(original);
+  const expected = await send(hook.prompt, hook.maskKinds);
+  const other = await send(literal, "?");
+  expect(expected.observationId).not.toEqual(other.observationId);
+  const old = () => sdk.trigger("mem::capture", { eventId: rec.eventId, payload: rec.payload, spooledAt: time });
+  expect(await old()).toMatchObject({ status: "duplicate", observationId: expected.observationId });
+  const row = await kv.get<CompressedObservation>(KV.observations("s"), other.observationId!);
+  const key = row!.captureKey!;
+  await kv.set(captureEventScope(key), key, { state: "deleted", observationId: row!.id });
+  await kv.delete(KV.observations("s"), row!.id);
+  expect(await old()).toMatchObject({ status: "duplicate", observationId: expected.observationId });
+});
+
+it.each([false, true])("defers conflicting mask conversions in either recovery order (reverse=%s)", async reverse => {
+  const field = "inspect APP_TOKEN=";
+  const value = "x".repeat(32) + " next";
+  const older = field + value;
+  const newer = field + '"' + value;
+  expect(stripPrivateData(older)).toBe(stripPrivateData(newer));
+  expect(scrubHookPrompt(older).prompt).not.toBe(scrubHookPrompt(newer).prompt);
+  const { sdk, kv, rec } = legacyPrompt(stripPrivateData(older));
+  const pair = reverse ? [newer, older] : [older, newer];
+  writeFileSync(options().path, line("session_meta", { id: "s" }) +
+    pair.map(message => line("event_msg", { type: "user_message", turn_id: "a", message })).join(""));
+  const service = {
+    withExclusionGuard: async (_: unknown, work: () => Promise<void>) => work(),
+    invoke: (name: string, arg: unknown) => sdk.trigger(name, arg), save: async () => {},
+  };
+  for (let i = 0; i < 2; i++) {
+    expect(await reconcileTurns({ ...options(), dryRun: false }, service)).toMatchObject({ confirmed: 2 });
+    expect(await sdk.trigger("mem::capture", { eventId: rec.eventId, payload: rec.payload, spooledAt: time }))
+      .toMatchObject({ status: "rejected", retryable: true, code: "ambiguous_prompt" });
+  }
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+});
+
+it("does not renew a queued delivery suppressed by a deleted prompt or session", async () => {
+  const { sdk, kv, rec, publish } = legacyPrompt("original");
+  await publish();
+  const replay = () => sdk.trigger("mem::capture", {
+    payload: rec.payload, eventId: rec.eventId, spooledAt: time,
+  });
+  expect(await replay()).toMatchObject({ status: "duplicate" });
+  await kv.set(KV.captureSessionForgotten, "s", { sessionId: "s", forgottenAtMs: Date.parse(time) });
+  expect(await replay()).toMatchObject({ status: "rejected", retryable: false });
+  await kv.delete(KV.captureSessionForgotten, "s");
+  await kv.set(captureEventScope(rec.key), rec.key, { ...rec, state: "deleted" });
+  expect(await replay()).toMatchObject({ status: "rejected", retryable: false });
 });
 
 it("serializes a legacy retry with an arriving spool replay", async () => {
