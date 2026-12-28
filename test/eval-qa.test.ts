@@ -672,10 +672,34 @@ describe("dataset pinning", () => {
     expect(readFileSync(path, "utf8")).toBe(content);
   });
 
+  it("retries a temporary dataset outage without caching the error page", async () => {
+    const path = join(temporary(), "d.json");
+    const unavailable = new Response("Unavailable", { status: 503, headers: { "Retry-After": "0" } });
+    const fetchImpl = vi.fn().mockResolvedValueOnce(unavailable).mockResolvedValueOnce(new Response(content));
+    const options = { download: true, allowUnpinned: false, fetchImpl };
+    await expect(ensureDataset(spec(digest, path), path, options)).resolves.toMatchObject({ pinned: true, downloaded: true });
+    await expect(ensureDataset(spec(digest, path), path, options)).resolves.toMatchObject({ pinned: true, downloaded: false });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(unavailable.bodyUsed).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe(content);
+  });
+
+  it.each([[404, 1], [429, 3], [503, 3]])("bounds HTTP %i failures and leaves no partial file", async (status, calls) => {
+    const dir = temporary();
+    const path = join(dir, "d.json");
+    const fetchImpl = vi.fn(async () => new Response("failed", { status, headers: { "Retry-After": "0" } }));
+    await expect(ensureDataset(spec(digest, path), path, { download: true, allowUnpinned: false, fetchImpl }))
+      .rejects.toThrow("HTTP " + status);
+    expect(fetchImpl).toHaveBeenCalledTimes(calls);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
   it("rejects a mismatched download or local file unless explicitly allowed", async () => {
     const path = join(temporary(), "d.json");
-    await expect(ensureDataset(spec("0".repeat(64), path), path, { download: true, allowUnpinned: false,
-      fetchImpl: vi.fn().mockResolvedValue(new Response(content)) })).rejects.toThrow(/download has SHA256/);
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(content));
+    await expect(ensureDataset(spec("0".repeat(64), path), path, { download: true, allowUnpinned: false, fetchImpl }))
+      .rejects.toThrow(/download has SHA256/);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
     writeFileSync(path, content);
     await expect(ensureDataset(spec("0".repeat(64), path), path, { download: false, allowUnpinned: false })).rejects.toThrow(/--allow-unpinned/);
     const receipt = await ensureDataset(spec("0".repeat(64), path), path, { download: false, allowUnpinned: true });

@@ -1,3 +1,5 @@
+import type { EXPORT_VERSIONS } from "./version.js";
+
 export interface Session {
   id: string;
   project: string;
@@ -6,6 +8,12 @@ export interface Session {
   // Retrieval uses the latest start and directory. Summary coverage follows the original pair.
   firstStartedAt?: string;
   firstCwd?: string;
+  // Project changes reset summary coverage but do not invalidate queued captures.
+  captureSessionFingerprint?: string;
+  // A fingerprint binds replay to one Claude projects root without storing its path.
+  replayProfileId?: string;
+  // For a moved transcript without an embedded ID, remember its new path fingerprint.
+  replaySourceId?: string;
   updatedAt?: string;
   endedAt?: string;
   status: "active" | "completed" | "abandoned";
@@ -29,10 +37,14 @@ export interface Session {
   agentId?: string;
 }
 
-// Keep the original path in restorable state only. Session readers need the current cwd.
-export function publicSession(session: Session): Omit<Session, "firstCwd"> {
-  if (session.firstCwd === undefined) return session;
-  const { firstCwd: _, ...visible } = session;
+// Keep the original path and recovery identities in restorable state only.
+export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint"> {
+  if (session.firstCwd === undefined && session.replayProfileId === undefined &&
+      session.replaySourceId === undefined && session.captureSessionFingerprint === undefined) return session;
+  const {
+    firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId,
+    captureSessionFingerprint: _captureSessionFingerprint, ...visible
+  } = session;
   return visible;
 }
 
@@ -93,6 +105,7 @@ export interface RawObservation {
   origin?: Origin;
   eventId?: string;
   captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
 }
 
 export interface ObservationSource {
@@ -132,6 +145,7 @@ export interface CompressedObservation {
   importance: number;
   confidence?: number;
   source?: ObservationSource;
+  turnText?: { bytes: number; sha256: string; count: number; gen?: string };
   imageRef?: string;
   imageData?: string;
   imageDescription?: string;
@@ -139,6 +153,7 @@ export interface CompressedObservation {
   agentId?: string;
   origin?: Origin;
   captureKey?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
   compressedAt?: string;
   compression?: ObservationCompression;
 }
@@ -236,6 +251,8 @@ export interface HookPayload {
   eventId?: string;
   observationId?: string;
   captureKey?: string;
+  captureAcceptedAt?: string;
+  codexTurn?: { turnId: string; role: string; event: string };
 }
 
 export interface ProviderConfig {
@@ -296,6 +313,7 @@ export interface FunctionMetrics {
   failureCount: number;
   avgLatencyMs: number;
   avgQualityScore: number;
+  qualitySamples?: number;
   recent?: string;
   lastCallAt?: string;
 }
@@ -431,10 +449,14 @@ export interface ExportCollectionPagination {
 }
 
 export interface ExportData {
-  version: "0.3.0" | "0.4.0" | "0.5.0" | "0.6.0" | "0.6.1" | "0.7.0" | "0.7.2" | "0.7.3" | "0.7.4" | "0.7.5" | "0.7.6" | "0.7.7" | "0.7.9" | "0.8.0" | "0.8.1" | "0.8.2" | "0.8.3" | "0.8.4" | "0.8.5" | "0.8.6" | "0.8.7" | "0.8.8" | "0.8.9" | "0.8.10" | "0.8.11" | "0.8.12" | "0.8.13" | "0.9.0" | "0.9.1" | "0.9.2" | "0.9.3" | "0.9.4" | "0.9.5" | "0.9.6" | "0.9.7" | "0.9.8" | "0.9.9" | "0.9.10" | "0.9.11" | "0.9.12" | "0.9.13" | "0.9.14" | "0.9.15" | "0.9.16" | "0.9.17" | "0.9.18" | "0.9.19" | "0.9.20" | "0.9.21" | "0.9.22" | "0.9.23" | "0.9.24" | "0.9.25" | "0.9.26" | "0.9.27" | "0.9.28" | "0.9.29" | "0.9.30" | "0.9.31" | "0.9.32" | "0.9.33" | "0.9.34" | "0.9.35" | "0.9.36" | "0.9.37" | "0.9.38" | "0.9.39" | "0.9.40";
+  version: (typeof EXPORT_VERSIONS)[number];
   exportedAt: string;
   sessions: Session[];
   observations: Record<string, CompressedObservation[]>;
+  turnTextData?: Record<string, Record<string, string>>;
+  observationPagination?: Record<string, {
+    offset: number; limit: number | null; returned: number; total: number; hasMore: boolean; nextOffset: number | null;
+  }>;
   memories: Memory[];
   summaries: SessionSummary[];
   profiles?: ProjectProfile[];
@@ -945,6 +967,7 @@ export interface Lease {
   expiresAt: string;
   renewedAt?: string;
   status: "active" | "expired" | "released";
+  completionPending?: { result: string; releaseAuditAt?: string; actionAuditAt?: string };
 }
 
 export interface Routine {
@@ -1004,6 +1027,8 @@ export interface Checkpoint {
   result?: unknown;
   expiresAt?: string;
   linkedActionIds: string[];
+  unblockingPending?: true;
+  resolutionAuditPending?: true;
 }
 
 export interface Sketch {
@@ -1039,6 +1064,11 @@ export interface Sentinel {
   triggeredAt?: string;
   expiresAt?: string;
   linkedActionIds: string[];
+  unblockingPending?: true;
+  triggerAuditPending?: {
+    functionId: string;
+    details: Record<string, unknown>;
+  };
   escalatedAt?: string;
 }
 

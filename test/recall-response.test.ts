@@ -174,6 +174,30 @@ describe.each(formats)("recall response in %s format", (format) => {
   });
 });
 
+it.each([
+  ["परियोजना स्वीकृति निर्णय वापसी", "वापसी, निर्णय, स्वीकृति, परियोजना।"],
+  ["القَرار المَشروع المَوافقة التَراجع", "التَراجع، المَوافقة، المَشروع، القَرار."],
+  ["القرار المشروع الموافقة التراجع", "التَراجع، المَوافقة، المَشروع، القَرارُ."],
+])("centers a passage on reordered words with combining marks in %s", (query, passage) => {
+  const item = savedMemory();
+  item.observation.narrative = "x ".repeat(800) + passage + " appendix".repeat(300);
+  const response = buildRecallResponse([item], "narrative", 160, query);
+  if (response.format !== "narrative") throw new Error("Expected narrative response");
+  expect(response.text).toContain(passage);
+});
+
+it("centers short narratives on equivalent terms using original offsets", () => {
+  const item = savedMemory();
+  const decision = "Ｚｅｐｈｙｒ, Ｇａｔｅｗａｙ, Ｔｉｍｅｏｕｔ, Ｒｅｓｅｔ";
+  item.observation.narrative = "ﬃ ".repeat(800) + decision + " appendix".repeat(300);
+  for (const query of ["reset timeout gateway zephyr", "Ｒｅｓｅｔ　Ｚｅｐｈｙｒ"]) {
+    const result = buildRecallResponse([item], "narrative", 160, query);
+    if (result.format !== "narrative") throw new Error("Expected narrative response");
+    expect(result.text).toContain(decision);
+    expect(result.text.length).toBeLessThan(600);
+  }
+});
+
 describe("full recall previews", () => {
   it("retains ownership and trust metadata while omitting oversized origin detail", () => {
     const result = savedMemory();

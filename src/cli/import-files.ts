@@ -6,7 +6,7 @@ import { fingerprintId } from "../state/schema.js";
 import type { Memory } from "../types.js";
 import { knownAgents } from "./connect/index.js";
 import { clean, importCommandEnv, importOptions, importProject, saveMemories, validateTarget } from "./import-common.js";
-import { conversationSources, parseConversation } from "./import-conversations.js";
+import { conversationSources, parseConversation, reconcileTurns } from "./import-conversations.js";
 import { filterImportText, readImportFile, scrubImportText } from "./import-input.js";
 import { parseRecords, recordSources } from "./import-records.js";
 
@@ -25,7 +25,7 @@ export const IMPORT_HELP = `Usage: agentmemory import <source> <file> [options]
   Checkpoints    entire (run agentmemory import entire --help)
   Agent names    ${knownAgents().join(", ")}
 
-  --dry-run            Preview filtered text offline without writing
+  --reconcile-turns    Preview Codex JSONL[.zst] with --project, --session, --from and --to (ISO timestamps)\n  --dry-run            Preview filtered text offline without writing
   --json               Print counts and, for previews, the selected memories
   --file PATH          Alternative to the positional file path
   --project NAME       Override the current project
@@ -247,7 +247,8 @@ export async function runFileImport({
     }
     const { values, positionals, tokens } = parseArgs({
       args, allowPositionals: true, tokens: true,
-      options: { ...importOptions, file: { type: "string" }, offset: { type: "string" }, "expect-preview": { type: "string" } },
+      options: { ...importOptions, "reconcile-turns": { type: "boolean" }, session: { type: "string" },
+        from: { type: "string" }, to: { type: "string" }, file: { type: "string" }, offset: { type: "string" }, "expect-preview": { type: "string" } },
     });
     const flags = tokens.flatMap(t => t.kind === "option" ? [t.name] : []);
     if (new Set(flags).size !== flags.length) throw new Error("Specify each option only once.");
@@ -255,6 +256,15 @@ export async function runFileImport({
     if (!path || path.startsWith("-") || positionals.length !== (values.file === undefined ? 1 : 0)) {
       throw new Error("Specify one local file, e.g. agentmemory import markdown ./MEMORY.md --dry-run.");
     }
+    if (values["reconcile-turns"]) {
+      if (source !== "codex" || !values.project || !values.session || !values.from || !values.to ||
+          flags.some(flag => !["reconcile-turns", "session", "project", "from", "to", "file", "json", "dry-run"].includes(flag))) {
+        throw new Error("Specify codex, one file, --project, --session, --from and --to");
+      }
+      log(JSON.stringify(await reconcileTurns({ path, session: values.session, project: values.project, from: values.from, to: values.to })));
+      return 0;
+    }
+    if (values.session !== undefined || values.from !== undefined || values.to !== undefined) throw new Error("Selection requires --reconcile-turns");
     const dryRun = !!values["dry-run"];
     validateTarget(base, dryRun, values.port, values.instance);
     const offset = integer(values.offset, 0, "--offset") ?? 0;

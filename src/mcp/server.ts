@@ -886,6 +886,7 @@ export function registerMcpEndpoints(
                 actionId: args.actionId,
                 agentId: args.agentId,
                 result: args.result,
+                leaseId: args.leaseId,
               } });
             } else if (op === "renew") {
               leaseResult = await sdk.trigger({ function_id: "mem::lease-renew", payload: {
@@ -1477,7 +1478,7 @@ export function registerMcpEndpoints(
           const countScope = async (scope: string): Promise<number> =>
             typeof kv.count === "function"
               ? kv.count(scope)
-              : (await kv.list(scope)).length;
+              : (await collectAll(kv, scope)).length;
           const sessionCount = await countScope(KV.sessions);
           const memoryCount = await countScope(KV.memories);
           const healthCount = await countScope(KV.health).catch(() => 0);
