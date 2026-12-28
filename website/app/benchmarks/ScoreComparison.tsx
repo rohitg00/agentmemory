@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type CSSProperties } from "react";
-import { answerReport, benchmarks, displayScore, type Benchmark, type Result } from "@/lib/benchmark-scores";
+import { useEffect, useState, type CSSProperties } from "react";
+import { answerAnchor, answerReport, benchmarks, displayScore, longMemEval, type Benchmark, type Result } from "@/lib/benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import { REPO_URL } from "@/lib/site";
 import runs from "@/public/benchmark-runs.json";
@@ -18,6 +18,7 @@ function visibleRows(b: Benchmark, peers: boolean) {
 }
 const views = ["Scores", "Score vs. context", "All benchmarks"] as const;
 type View = typeof views[number];
+const answerChart: { suite: Benchmark; view: View } = { suite: longMemEval, view: "Scores" };
 
 function Bars({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
   return (
@@ -135,24 +136,37 @@ function Overview({ peers, choose }: { peers: boolean; choose: (suite: Benchmark
 }
 
 export function ScoreComparison() {
-  const [suite, setSuite] = useState(benchmarks[0]);
-  const [view, setView] = useState<View>("Scores");
+  const [{ suite, view }, setChart] = useState(answerChart);
   const [peers, setPeers] = useState(true);
   const all = view === "All benchmarks";
   const rows = visibleRows(suite, peers);
   const hasOwn = suite.results.some(own);
   const hasContext = (b: Benchmark) => visibleRows(b, peers).filter(r => r.tokens).length >= 2;
+  useEffect(() => {
+    function sync() {
+      if (location.hash === "#" + answerAnchor) setChart(answerChart);
+    }
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  function changeChart(next: Benchmark, mode: View) {
+    // A second click on the same fragment would not fire hashchange.
+    if (location.hash === "#" + answerAnchor && (next !== longMemEval || mode !== "Scores")) {
+      history.replaceState(history.state, "", "#score-comparison");
+    }
+    setChart({ suite: next, view: mode });
+  }
   function changeView(v: View) {
-    if (v === "Score vs. context" && !hasContext(suite)) setSuite(benchmarks[0]);
-    setView(v);
+    changeChart(v === "Score vs. context" && !hasContext(suite) ? longMemEval : suite, v);
   }
   function select(b: Benchmark) {
-    setSuite(b);
-    if (all || !hasContext(b)) setView("Scores");
+    changeChart(b, all || !hasContext(b) ? "Scores" : view);
   }
   return (
     <section id="score-comparison" className={s.section} aria-labelledby="comparison-heading">
-      <header className={s.header}>
+      <header id={answerAnchor} className={s.header}>
         <h2 id="comparison-heading">Answer and task scores</h2>
         <div className={s.switch} role="group" aria-label="Chart view">
           {views.map(v => <button key={v} type="button" aria-label={v} aria-pressed={view === v}
@@ -176,7 +190,7 @@ export function ScoreComparison() {
           </select>
           <Competitors checked={peers} controls="published-results" onChange={checked => {
             setPeers(checked);
-            if (!checked && !hasOwn && view === "Score vs. context") setView("Scores");
+            if (!checked && !hasOwn && view === "Score vs. context") changeView("Scores");
           }} />
         </div>
         <div id="published-results" aria-live="polite">

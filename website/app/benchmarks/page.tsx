@@ -6,6 +6,7 @@ import { QuestionDots } from "@/components/site/BenchFigures";
 import { Summit } from "./Summit";
 import { Scorecard } from "./Scorecard";
 import { ScoreComparison } from "./ScoreComparison";
+import { answerAnchor } from "@/lib/benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import { firsts, questions, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
@@ -40,7 +41,7 @@ export default function BenchmarksPage() {
             <p>We compared AgentMemory with five other tools on {questions} HotpotQA and LoCoMo questions. A hit requires every supporting source.</p>
             <div className={s.heroLinks}>
               <a className={s.analysis} href="#local-scores">Compare tools <span aria-hidden="true">↓</span></a>
-              <a className={s.analysis} href="#score-comparison"><span>LongMemEval-S <i>·</i> <b>{(100 * answers.accuracy).toFixed(1)}% accuracy <span aria-hidden="true">↓</span></b></span></a>
+              <a className={s.analysis} href={"#" + answerAnchor}><span>LongMemEval-S <i>·</i> <b>{(100 * answers.accuracy).toFixed(1)}% accuracy <span aria-hidden="true">↓</span></b></span></a>
             </div>
           </div>
           <Summit />

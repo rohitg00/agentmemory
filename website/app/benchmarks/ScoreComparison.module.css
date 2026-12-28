@@ -13,6 +13,7 @@
   gap: 12px 24px;
 }
 .header, .controls, .foot { justify-content: space-between; }
+.header { scroll-margin-top: 1rem; }
 .header h2 { font-size: var(--t-31); letter-spacing: -.035em; }
 .intro { margin: 10px 0 22px; font-size: .9375rem; color: var(--quiet); }
 .panel {

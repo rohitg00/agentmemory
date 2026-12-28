@@ -1,5 +1,6 @@
 import "server-only";
 import { comparisonSummary, reportPath, retrievalMarkdown } from "./retrieval";
+import { answerAnchor } from "./benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
@@ -46,7 +47,7 @@ const SUMMARY =
 const comparison = comparisonSummary + " [Results](" + SITE_URL + "/benchmarks#retrieval) · [Counts and revisions](" + SITE_URL + reportPath + ").";
 const retrievalReport = `[Top-five retrieval coverage including LongMemEval-S](${SITE_URL}/benchmarks#retrieval-report) and [search latency, CPU and memory](${SITE_URL}/benchmarks#search-performance) · [Download results and revisions](${SITE_URL}/retrieval-report.json)`;
 const answerReport = [
-  `[LongMemEval-S answer accuracy](${SITE_URL}/benchmarks#score-comparison) · ${answers.correct} of ${answers.questions} correct (${(100 * answers.accuracy).toFixed(1)}%).`,
+  `[LongMemEval-S answer accuracy](${SITE_URL}/benchmarks#${answerAnchor}) · ${answers.correct} of ${answers.questions} correct (${(100 * answers.accuracy).toFixed(1)}%).`,
   `In this custom run, AgentMemory selected excerpts from the top ${answers.k} BM25 sessions. ${answers.reader} answered and ${answers.judge} graded the answers.`,
   `Input averaged ${Math.round(answers.prompt.mean).toLocaleString("en-US")} tokens (${answers.prompt.tokenizer}). The provider reported ${Math.round(answers.readerPromptTokens / answers.questions).toLocaleString("en-US")} input tokens per question for the reader.`,
   `[Results and method](${SITE_URL}/longmemeval-answers.json)`,

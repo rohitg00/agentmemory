@@ -576,6 +576,40 @@ describe("benchmark explorer", () => {
     }
   });
 
+  test("the LongMemEval-S shortcut reopens the answer chart after changing benchmarks or views", {
+    skip: process.env.SITE_TEST_BROWSER ? false : "set SITE_TEST_BROWSER=chrome to run with installed Chrome",
+  }, async (t) => {
+    const { chromium } = await import("playwright-core");
+    const browser = await chromium.launch({ channel: process.env.SITE_TEST_BROWSER });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+    await page.goto(base + "/benchmarks");
+    const shortcut = page.getByRole("link", { name: /LongMemEval-S.*accuracy/ });
+    const chart = page.getByRole("region", { name: "Answer and task scores" });
+    const button = (name, pressed) => chart.getByRole("button", { name, exact: true, pressed });
+    const score = (await shortcut.innerText()).match(/[\d.]+%/)?.[0];
+    assert.ok(score);
+    const answer = chart.getByRole("link", { name: "AgentMemory " + score, exact: true });
+    for (const choice of ["LoCoMo", "All benchmarks", "Score vs. context"]) {
+      await button(choice).click();
+      await button(choice, true).waitFor();
+      await shortcut.click();
+      await button("Scores", true).waitFor();
+      await button("LongMemEval-S", true).waitFor();
+      await answer.waitFor();
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    const picker = chart.getByRole("combobox", { name: "Published benchmark" });
+    const peers = chart.getByRole("switch", { name: "Show competitors" });
+    await peers.uncheck();
+    await picker.selectOption("LoCoMo");
+    await answer.waitFor({ state: "hidden" });
+    await shortcut.press("Enter");
+    await answer.waitFor();
+    assert.equal(await picker.inputValue(), "LongMemEval-S");
+    assert.equal(await peers.isChecked(), false);
+  });
+
   test("the initial score comparison shows LongMemEval-S answers and the reported input size", async () => {
     const path = "/longmemeval-answers.json";
     const [page, data] = await Promise.all([accept("/benchmarks", "text/html"), accept(path, "application/json")]);
@@ -597,7 +631,11 @@ describe("benchmark explorer", () => {
     assert.ok(report.prompt.mean > 0 && report.prompt.mean <= report.prompt.cap);
     assert.match(report.prompt.tokenizer, /o200k_base/);
 
-    const section = (await page.text()).match(/<section\b[^>]*id="score-comparison"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const html = await page.text();
+    const section = html.match(/<section\b[^>]*id="score-comparison"[\s\S]*?<\/section>/)?.[0] ?? "";
+    const shortcut = html.match(/<a\b[^>]*href="#longmemeval-answers"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? "";
+    assert.match(text(shortcut), /LongMemEval-S.*accuracy/);
+    assert.ok(section.includes('id="longmemeval-answers"'));
     const visible = text(section.replaceAll("<!-- -->", ""));
     const results = [
       (100 * report.accuracy).toFixed(1) + "%", `${report.correct} of ${report.questions}`,
@@ -612,7 +650,7 @@ describe("benchmark explorer", () => {
     const readerInput = Math.round(report.readerPromptTokens / report.questions).toLocaleString("en-US");
     const guides = await Promise.all([accept("/benchmarks", "text/markdown"), get("/llms.txt"), get("/llms-full.txt")]);
     for (const guide of guides) {
-      const line = (await guide.text()).split("\n").find(line => line.includes(SITE + "/benchmarks#score-comparison"));
+      const line = (await guide.text()).split("\n").find(line => line.includes(SITE + "/benchmarks#longmemeval-answers"));
       for (const value of [SITE + path, readerInput, ...results]) {
         assert.ok(line?.includes(value), guide.url + " missing " + value);
       }

@@ -27,22 +27,25 @@ const locomo = "https://arxiv.org/abs/2504.19413";
 const atm = "https://arxiv.org/abs/2603.01990";
 const dolphin = research + "dolphinbench/";
 
+export const answerAnchor = "longmemeval-answers";
 export const answerReport = "/longmemeval-answers.json";
+export const longMemEval: Benchmark = {
+  name: "LongMemEval-S",
+  metric: "Answer accuracy",
+  local: "#longmemeval-s",
+  note: "The full-history baseline and Zep use GPT-4o in the same study. Mem0 reports retrieved tokens only. Honcho’s context size is approximate.",
+  results: [
+    { name: "AgentMemory", score: answers.accuracy, tokens: answers.prompt.mean, label: "bottom-left", source: answerReport },
+    { name: "Mem0", score: .944, source: mem0 },
+    { name: "Supermemory", score: .94, tokens: 5012, label: "top-left", source: research + "runs/longmemeval/" },
+    { name: "Honcho", score: .904, tokens: 12000, label: "top-right", estimate: true, source: honcho },
+    { name: "Zep", score: .712, tokens: 1600, label: "top-right", source: zep },
+    { name: "Full history", score: .602, tokens: 115000, label: "bottom-left", source: zep, baseline: true },
+  ],
+};
+
 export const benchmarks: Benchmark[] = [
-  {
-    name: "LongMemEval-S",
-    metric: "Answer accuracy",
-    local: "#longmemeval-s",
-    note: "The full-history baseline and Zep use GPT-4o in the same study. Mem0 reports retrieved tokens only. Honcho’s context size is approximate.",
-    results: [
-      { name: "AgentMemory", score: answers.accuracy, tokens: answers.prompt.mean, label: "bottom-left", source: answerReport },
-      { name: "Mem0", score: .944, source: mem0 },
-      { name: "Supermemory", score: .94, tokens: 5012, label: "top-left", source: research + "runs/longmemeval/" },
-      { name: "Honcho", score: .904, tokens: 12000, label: "top-right", estimate: true, source: honcho },
-      { name: "Zep", score: .712, tokens: 1600, label: "top-right", source: zep },
-      { name: "Full history", score: .602, tokens: 115000, label: "bottom-left", source: zep, baseline: true },
-    ],
-  },
+  longMemEval,
   {
     name: "LoCoMo",
     metric: "Answer accuracy",
