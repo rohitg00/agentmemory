@@ -282,6 +282,23 @@ describe("Obsidian Export", () => {
     expect(notes()).toEqual(firstExport);
   });
 
+  it("avoids suffixed filename collisions on case-insensitive, normalization-insensitive volumes", async () => {
+    const ids = ["J\u030c/", "J\u030c_", "\u01f0_-2"];
+    for (const id of ids) await kv.set("mem:sessions", id, makeSession(id));
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+
+    expect(result).toMatchObject({ success: true, exported: { sessions: ids.length } });
+    expect(result.errors).toBeUndefined();
+    const dir = join(result.vaultDir, "sessions");
+    const notes = [...writtenFiles.entries()].filter(([path]) => dirname(path) === dir);
+    const distinctPaths = new Set(notes.map(([path]) => basename(path).toLowerCase().normalize("NFC")));
+    expect(distinctPaths.size).toBe(ids.length);
+    expect(writtenFiles.get(join(dir, "\u01f0_-2.md"))).toContain('id: "\u01f0_-2"');
+    const moc = writtenFiles.get(join(result.vaultDir, "MOC.md"));
+    for (const [path] of notes) expect(moc).toContain(`[[sessions/${basename(path, ".md")}|`);
+  });
+
   it("does not split surrogate pairs when truncating base or suffixed stems", async () => {
     const prefix = "x".repeat(97);
     const longPrefix = "y".repeat(99);

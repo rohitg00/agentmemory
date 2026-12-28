@@ -37,7 +37,7 @@ function sanitize(name: string): string {
 }
 
 function noteStemKey(stem: string): string {
-  return stem.normalize("NFC").toLowerCase();
+  return stem.toLowerCase().normalize("NFC");
 }
 
 function allocateNoteStems(records: readonly { id: string }[]): Map<string, string> {
