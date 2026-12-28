@@ -87,3 +87,38 @@ it("calls a feature off only when the server says so", async () => {
     server.close();
   }
 });
+
+it("R17 C4 rejects a missing project value before any doctor requests", async () => {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url!);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ status: "healthy", flags: [] }));
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    for (const args of [["--dry-run", "--project"], ["--project", "--dry-run"]]) {
+      const output = await doctorDryRun({ AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` }, args);
+      expect.soft(output).toContain("--project requires a value");
+    }
+    expect(requests).toEqual([]);
+  } finally { server.closeAllConnections(); server.close(); }
+}, 30000);
+
+it("passes the selected graph project to the diagnostic endpoint", async () => {
+  const paths: string[] = [];
+  const server = createServer((request, response) => {
+    paths.push(request.url!);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ status: "healthy", totalNodes: 1, flags: [] }));
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    await doctorDryRun({ AGENTMEMORY_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
+      ["--dry-run", "--project", "a & b"]);
+    expect(paths).toContain("/agentmemory/graph/stats?project=a%20%26%20b");
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+});

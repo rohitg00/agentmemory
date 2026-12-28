@@ -5,6 +5,7 @@ import { guardedRecovery } from "../capture/event-record.js";
 import { uncertainLegacyMask } from "../capture/legacy-turn.js";
 import { scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent } from "../capture/event-id.js";
+import { safeSessionId, toWellFormedUtf16 } from "../utils/utf16.js";
 import type { HookPayload } from "../types.js";
 import { HARNESS_TEXT } from "../capture/harness-text.js";
 import { readImportFile, filterImportText, object, parseJson, parseJsonLines, restrictedMetadata, type Row } from "./import-input.js";
@@ -372,6 +373,10 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const input = await readImportFile(file, /\.(zst|zstd)$/i.test(file));
   if (!input.endsWith("\n")) throw new Error("Incomplete JSONL tail");
   const hash = createHash("sha256").update(JSON.stringify([file, o.project, o.session, start, end]));
+  // Match session_meta and the cursor against the original selection, but
+  // address guards and deliveries exactly as the capture worker will.
+  const project = toWellFormedUtf16(o.project);
+  const session = safeSessionId(o.session);
   const entries = rows(parseJsonLines(input));
   const lines = input.match(/[^\n]*\n/g) ?? [];
   const events = new Map<string, { turn: string; index: number; digest: string; prefix: string; payload: HookPayload; legacyEventId?: string }>();
@@ -398,7 +403,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     }
     if (row.type !== "event_msg") continue;
     if (p.type === "thread_rolled_back") throw new Error("Rolled back transcript requires exclusion review");
-    const turn = typeof p.turn_id === "string" ? p.turn_id : current;
+    const turn = toWellFormedUtf16((typeof p.turn_id === "string" ? p.turn_id : current ?? "").trim());
     if (p.type === "turn_aborted" || p.type === "task_cancelled" || p.cancelled || p.canceled) {
       if (turn) cancelled.add(turn);
       current = undefined;
@@ -421,7 +426,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     const hookType = user ? "prompt_submit" : "stop";
     const field = user ? "prompt" : "last_assistant_message";
     const data = { turn_id: turn, [field]: filtered };
-    const binding = codexEvent(o.project, o.session, hookType, { ...p, ...data });
+    const binding = codexEvent(project, session, hookType, { ...p, ...data });
     if (!binding) continue;
     const known = events.get(binding.eventId);
     if (known) {
@@ -432,7 +437,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
     }
     events.set(binding.eventId, {
       turn, index: index - 1, digest, prefix: hash.copy().digest("hex"), legacyEventId: binding.legacyEventId,
-      payload: { hookType, project: o.project, sessionId: o.session, cwd: dirname(file),
+      payload: { hookType, project, sessionId: session, cwd: dirname(file),
         timestamp: new Date(at).toISOString(), data },
     });
   }
@@ -448,9 +453,9 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   if (!dryRun && service) {
     for (const [eventId, { payload, turn, prefix, legacyEventId, index: sourceIndex }] of selected.slice(offset)) {
       let applied = false;
-      const key = captureKey(o.project, o.session, eventId);
-      const prior = legacyEventId && captureKey(o.project, o.session, legacyEventId);
-      const address = { project: o.project, session: o.session, turn, eventId };
+      const key = captureKey(project, session, eventId);
+      const prior = legacyEventId && captureKey(project, session, legacyEventId);
+      const address = { project, session, turn, eventId };
       // Compare a legacy preview with what live capture saw before the
       // stricter import scrubber replaced the full field. Only the prefix
       // comparison and mask positions cross this in-process boundary.
@@ -472,7 +477,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
           const prompt = stripPrivateData(message);
           const masked = uncertainLegacyMask(prompt);
           if (maskedOnly && !masked) return;
-          const eventId = codexEvent(o.project, o.session, "prompt_submit", { turn_id: turn, prompt })?.eventId;
+          const eventId = codexEvent(project, session, "prompt_submit", { turn_id: turn, prompt })?.eventId;
           previous = { eventId, masked };
         }
         return maskedOnly && !previous.masked ? undefined : previous.eventId;
@@ -486,7 +491,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
         const legacy = prior && result.observationId === "obs_turn_" + prior.slice(4);
         if (result.state !== "completed") await service.invoke("mem::capture-retry", { key: legacy ? prior : key });
         const drained = await service.invoke("mem::capture-drain", {
-          key, ...(legacy ? { priorPrompt: { project: o.project, sessionId: o.session,
+          key, ...(legacy ? { priorPrompt: { project, sessionId: session,
             key: prior, prompt: (payload.data as Row).prompt } } : {}),
         });
         if (!object(drained) || drained.observationId !== result.observationId) throw new Error("Capture pending");

@@ -1324,6 +1324,7 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       } | null>>()
       const hybridRequest: HybridSearchRequest = {
         accepts,
+        ...(projectFilter ? { project: projectFilter } : {}),
         ...(typeof data.rerankDeadline === "number" && Number.isFinite(data.rerankDeadline)
           ? { rerankDeadline: data.rerankDeadline, rerankDeadlineIsHard: data.rerankDeadlineIsHard === true }
           : {}),

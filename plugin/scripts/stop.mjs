@@ -113,6 +113,28 @@ function redactPass(input, importing, classify) {
 	return result;
 }
 //#endregion
+//#region src/utils/utf16.ts
+const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+function hasLoneSurrogate(text) {
+	return HAS_LONE_SURROGATE_RE.test(text);
+}
+function toWellFormedUtf16(text) {
+	if (!hasLoneSurrogate(text)) return text;
+	return text.replace(LONE_SURROGATE_RE, "�");
+}
+function safeSessionId(sessionId) {
+	if (!hasLoneSurrogate(sessionId)) return sessionId;
+	return `sess_utf16_${createHash("sha256").update(JSON.stringify(sessionId)).digest("hex").slice(0, 16)}`;
+}
+function safeAgentId(agentId) {
+	if (!hasLoneSurrogate(agentId)) return agentId;
+	return `agent_utf16_${createHash("sha256").update(JSON.stringify(agentId)).digest("hex").slice(0, 16)}`;
+}
+function capAgentId(raw) {
+	return safeAgentId(raw.trim().slice(0, 128));
+}
+//#endregion
 //#region src/capture/event-id.ts
 const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
 [
@@ -158,7 +180,7 @@ function hookSessionId(host, codexTurns) {
 	];
 	if (codexTurns) ids.push(host.thread_id, host.threadId);
 	const id = ids.find((id) => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
-	return codexTurns ? id.trim() : id;
+	return codexTurns ? safeSessionId(id.trim()) : id;
 }
 function legacyTurnPromptId(project, sessionId, turnId) {
 	return "evc_" + digest([JSON.stringify([
@@ -171,7 +193,7 @@ function legacyTurnPromptId(project, sessionId, turnId) {
 }
 /** Multiple user messages can share a turn. The final answer still has a single address. */
 function codexEvent(project, sessionId, event, host) {
-	const turnId = hostScalar(host, ["turn_id", "turnId"]);
+	const turnId = toWellFormedUtf16(hostScalar(host, ["turn_id", "turnId"]) ?? "");
 	if (!turnId || !project || !sessionId || sessionId === "unknown" || internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted || host.status && ![
 		"completed",
 		"final",
@@ -181,6 +203,8 @@ function codexEvent(project, sessionId, event, host) {
 	const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
 	if (typeof content !== "string" || !content.trim()) return;
 	const role = event === "stop" ? "assistant" : "user";
+	project = toWellFormedUtf16(project);
+	sessionId = safeSessionId(sessionId);
 	const identity = [
 		project,
 		sessionId,
@@ -377,19 +401,6 @@ function isCaptureDeniedHere(data, fallback) {
 	const patterns = process.env[name] ?? readEnvFileValue(name);
 	if (!patterns?.trim()) return false;
 	return isPathDenied(sessionStartDir() ?? hookCwd(data) ?? (fallback || process.cwd()), patterns);
-}
-//#endregion
-//#region src/utils/utf16.ts
-const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-function hasLoneSurrogate(text) {
-	return HAS_LONE_SURROGATE_RE.test(text);
-}
-function safeAgentId(agentId) {
-	if (!hasLoneSurrogate(agentId)) return agentId;
-	return `agent_utf16_${createHash("sha256").update(JSON.stringify(agentId)).digest("hex").slice(0, 16)}`;
-}
-function capAgentId(raw) {
-	return safeAgentId(raw.trim().slice(0, 128));
 }
 //#endregion
 //#region src/hooks/_endpoint.ts

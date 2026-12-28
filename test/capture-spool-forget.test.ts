@@ -13,6 +13,7 @@ import { isKeyedLockHeld } from "../src/state/keyed-mutex.js";
 import { SAFE_PAYLOAD_BYTES } from "../src/state/frame-guard.js";
 import { STATE_SCOPE_SAVE_LIMIT_BYTES } from "../src/state/scope-size.js";
 import { KV } from "../src/state/schema.js";
+import { safeSessionId } from "../src/utils/utf16.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
@@ -68,6 +69,24 @@ it.each([[" p ", "s"], ["p", " s "], [" p ", " s "]])(
     expect(await kv.listKeys(KV.observations(" s "))).toEqual([]);
   },
 );
+
+it.each([
+  ["s\ud800", "p", "t"], ["s", "p\udfff", "t"], ["s", "p", "t\ud800"],
+])("matches the UTF-16 receiver across offline drain and HTTP retry (%j, %j, %j)", async (sessionId, project, turn_id) => {
+  const dir = mkdtempSync(join(tmpdir(), "turn-utf16-"));
+  try {
+    const { controller, kv, post } = setup(dir);
+    const data = { turn_id, prompt: "hello" };
+    const body = { sessionId, project, cwd: "/p", timestamp: new Date().toISOString(), hookType: "prompt_submit", data };
+    const eventId = codexEvent(project, sessionId, body.hookType, data)!.eventId;
+    expect(appendSpool(url, eventId, body, "offline", { dir }).spooled).toBe(true);
+    expect((await controller.drainLocalSpool())[0]).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(await post({ ...body, eventId })).toMatchObject({ status_code: 200, body: { status: "duplicate", eventId } });
+    expect(await kv.listKeys(KV.observations(safeSessionId(sessionId)))).toHaveLength(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it("keeps padded legacy prompt masks guarded and rejects unrelated turn and content IDs", async () => {
   const { kv, post } = setup();

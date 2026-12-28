@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
+import { safeSessionId } from "../src/utils/utf16.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -181,6 +182,21 @@ describe("hook event ids for distinct events under one prompt", () => {
       const padded = await send("prompt-submit.mjs", { ...prompt, session_id: " " + SESSION + " " });
       expect(padded.sessionId).toBe(SESSION);
       expect(padded.eventId).toBe(original.eventId);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("binds a UTF-16 repaired turn and the stable session ID before sending", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const submit = (session_id: string, turn_id: string) => send("prompt-submit.mjs", {
+        ...turn, hook_event_name: "UserPromptSubmit", session_id, turn_id, prompt: "follow up",
+      });
+      const first = await submit(" s\ud800 ", "t\udc00");
+      const canonical = await submit(safeSessionId("s\ud800"), "t\ufffd");
+      expect(first).toMatchObject({ sessionId: canonical.sessionId, eventId: canonical.eventId, data: canonical.data });
+      expect(first.sessionId).not.toBe((await submit("s\ud801", "t\udc00")).sessionId);
     } finally {
       delete env.AGENTMEMORY_CODEX_TURNS;
     }

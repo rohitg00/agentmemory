@@ -4488,6 +4488,7 @@
                   "dryRun": {},
                   "limit": {},
                   "offset": {},
+                  "project": {},
                   "scope": {}
                 },
                 "additionalProperties": true
@@ -4697,7 +4698,10 @@
                 "type": "object",
                 "properties": {
                   "cwd": {},
-                  "path": {}
+                  "path": {},
+                  "project": {
+                    "type": "string"
+                  }
                 },
                 "additionalProperties": true
               }
@@ -5158,6 +5162,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5246,8 +5258,38 @@
                   "overview": {
                     "type": "boolean"
                   },
+                  "project": {
+                    "type": "string"
+                  },
                   "query": {},
+                  "sourceCursor": {
+                    "type": "string"
+                  },
+                  "sourceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sourceKind": {
+                    "type": "string",
+                    "enum": [
+                      "node",
+                      "edge",
+                      "observation"
+                    ]
+                  },
                   "startNodeId": {}
+                },
+                "dependentRequired": {
+                  "sourceKind": [
+                    "sourceId"
+                  ],
+                  "sourceId": [
+                    "sourceKind"
+                  ],
+                  "sourceCursor": [
+                    "sourceKind",
+                    "sourceId"
+                  ]
                 },
                 "additionalProperties": true
               }
@@ -5265,6 +5307,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing or wrong bearer token",
             "content": {
@@ -5277,6 +5329,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
             "content": {
               "application/json": {
                 "schema": {
@@ -5357,6 +5419,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "415": {
             "description": "Content-Type must be application/json",
             "content": {
@@ -5387,6 +5459,16 @@
         "description": "POST /agentmemory/graph/snapshot-rebuild. Handled by the iii function `api::graph-snapshot-rebuild`, which calls `mem::graph-snapshot-rebuild`. Requires the bearer secret.",
         "tags": [
           "graph"
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -5450,6 +5532,16 @@
         "tags": [
           "graph"
         ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -5457,6 +5549,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -7625,7 +7727,39 @@
         ],
         "parameters": [
           {
+            "name": "capabilities",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "collections",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "graphProtocol",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "graphSync",
             "in": "query",
             "required": false,
             "schema": {
@@ -7642,6 +7776,14 @@
           },
           {
             "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provenance",
             "in": "query",
             "required": false,
             "schema": {
@@ -7690,6 +7832,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -7888,6 +8040,8 @@
                     "type": "array",
                     "items": {}
                   },
+                  "graphProvenance": {},
+                  "graphScope": {},
                   "memories": {},
                   "procedural": {},
                   "relations": {

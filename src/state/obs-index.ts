@@ -74,8 +74,8 @@ export async function locateObservations(
 export async function lookupObservationSession(
   kv: StateKV,
   obsId: string,
+  options?: { strict?: boolean },
 ): Promise<string | null> {
-  return kv
-    .get<string>(KV.obsSessionIndex(shardFor(obsId)), obsId)
-    .catch(() => null);
+  const read = kv.get<string>(KV.obsSessionIndex(shardFor(obsId)), obsId);
+  return options?.strict ? read : read.catch(() => null);
 }

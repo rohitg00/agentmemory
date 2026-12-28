@@ -5,7 +5,7 @@ import type { IIIClient } from "iii-sdk";
 import type { GraphEdge, GraphEdgeType, GraphNode, GraphNodeType } from "../types.js";
 import { generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import { pinGraphState } from "../state/graph-generation.js";
+import { projectGraph, projectScoped } from "../state/graph-project.js";
 import { persistGraphDelta } from "./graph.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
@@ -215,8 +215,8 @@ export function parseGraphifyGraph(
 export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): void {
   sdk.registerFunction(
     "mem::graph::import-graphify",
-    async (data?: { path?: string; cwd?: string }): Promise<GraphifyImportResult> => {
-      const kv = await pinGraphState(state);
+    async (data?: { path?: string; cwd?: string; project?: string }): Promise<GraphifyImportResult> => {
+      const kv = await projectGraph(state, data?.project);
       const explicitPath = typeof data?.path === "string" ? data.path : undefined;
       const cwd = typeof data?.cwd === "string" ? data.cwd : process.cwd();
       const requested = explicitPath ?? join(cwd, "graphify-out", "graph.json");
@@ -253,6 +253,9 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
           maxNodes: limits.nodes,
           maxEdges: limits.edges,
         });
+        if (projectScoped()) {
+          for (const row of [...parsed.nodes, ...parsed.edges]) row.project = data?.project;
+        }
         const { newNodeCount, newEdgeCount } = await persistGraphDelta(
           kv,
           parsed.nodes,
@@ -284,7 +287,7 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
           });
         }
 
-        const index = await getGraphIndexMigrationStatus(state);
+        const index = await getGraphIndexMigrationStatus(kv);
         const graphIndex = {
           state: index.state,
           ready: index.ready,

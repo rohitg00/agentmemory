@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { scrubImportText } from "../functions/privacy.js";
+import { safeSessionId, toWellFormedUtf16 } from "../utils/utf16.js";
 
 export const EVENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/;
 export const BACKFILL_PROMPT_LIMIT = 8000;
@@ -108,7 +109,7 @@ export function hookSessionId(host: Record<string, unknown>, codexTurns: boolean
   const ids = [host.session_id, host.sessionId, host.conversation_id];
   if (codexTurns) ids.push(host.thread_id, host.threadId);
   const id = ids.find((id): id is string => typeof id === "string" && Boolean(id.trim())) ?? "unknown";
-  return codexTurns ? id.trim() : id;
+  return codexTurns ? safeSessionId(id.trim()) : id;
 }
 
 export function legacyTurnPromptId(project: string, sessionId: string, turnId: string) {
@@ -148,7 +149,8 @@ export function spoolDeliveryKey(eventId: string, body: Record<string, unknown>)
 
 /** Multiple user messages can share a turn. The final answer still has a single address. */
 export function codexEvent(project: string, sessionId: string, event: string, host: Record<string, unknown>) {
-  const turnId = hostScalar(host, ["turn_id", "turnId"]);
+  // The receiver repairs these strings before verifying the event ID.
+  const turnId = toWellFormedUtf16(hostScalar(host, ["turn_id", "turnId"]) ?? "");
   if (!turnId || !project || !sessionId || sessionId === "unknown" ||
       internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted ||
       (host.status && !["completed", "final", "success"].includes(String(host.status))) ||
@@ -157,6 +159,8 @@ export function codexEvent(project: string, sessionId: string, event: string, ho
   const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
   if (typeof content !== "string" || !content.trim()) return;
   const role = event === "stop" ? "assistant" : "user";
+  project = toWellFormedUtf16(project);
+  sessionId = safeSessionId(sessionId);
   const identity = [project, sessionId, turnId, role, event];
   const legacyEventId = role === "user" ? legacyTurnPromptId(project, sessionId, turnId) : undefined;
   if (role === "user") identity.push(digest([scrubImportText(content).trim()]));

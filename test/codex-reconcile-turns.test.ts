@@ -16,6 +16,7 @@ import { scrubHookPrompt, stripPrivateData } from "../src/functions/privacy.js";
 import { getSearchIndex } from "../src/functions/search.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
+import { safeSessionId, sanitizeUtf16Deep } from "../src/utils/utf16.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 let dir: string;
@@ -60,6 +61,27 @@ it("recovers distinct follow-ups in a single turn once, with the original live e
   expect(live).toMatchObject({ state: "completed" });
   expect(await reconcileTurns({ ...options(), dryRun: false }, service)).toMatchObject({ candidates: 3 });
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(3);
+});
+
+it("guards and replays the same UTF-16 address that the capture worker receives", async () => {
+  const session = "s\ud800", project = "p\udc00";
+  writeFileSync(options().path, line("session_meta", { id: session }) + user("t\ud800"));
+  const sdk = mockSdk({ looseTrigger: true });
+  const kv = mockKV();
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
+  registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+  const guard = vi.fn(async (_address: unknown, run: () => Promise<void>) => run());
+  const opts = { ...options(), session, project, dryRun: false };
+  const service = {
+    withExclusionGuard: guard,
+    invoke: (id: string, payload: unknown) => sdk.trigger(id, sanitizeUtf16Deep(payload)),
+    save: vi.fn(async () => {}),
+  };
+  expect(await reconcileTurns(opts, service)).toMatchObject({ confirmed: 1 });
+  const canonical = { project: "p\ufffd", session: safeSessionId(session), turn: "t\ufffd" };
+  expect(guard.mock.calls[0]?.[0]).toMatchObject(canonical);
+  expect(await reconcileTurns(opts, service)).toMatchObject({ confirmed: 1 });
+  expect(await kv.listKeys(KV.observations(canonical.session))).toHaveLength(1);
 });
 
 it.each([false, true])("reuses verified single-prompt rows across the address change, retained=%s", async retained => {

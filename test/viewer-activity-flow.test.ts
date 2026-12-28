@@ -14,7 +14,7 @@ const names = [
   "graphFlowModel", "graphFlowLayout", "graphFlowHtml", "graphNodeList", "graphEdgeList", "graphNodeVisible",
   "graphTypeVisible", "graphDetailRelations", "graphNodeLabel", "stopGraphTrace", "traceGraphFlow", "setGraphMode",
   "handleGraphAction", "clearGraphView", "syncGraphSim", "requestGraphDraw",
-  "fetchGraphDetail", "renderGraphFlow", "setViewHtml",
+  "graphProjectPath", "fetchGraphDetail", "renderGraphFlow", "setViewHtml",
 ];
 const functions = source.statements
   .filter((s) => ts.isFunctionDeclaration(s) && names.includes(s.name!.text))
@@ -35,7 +35,7 @@ function viewer() {
     tabRendered: {}, tabDirty: {}, renderTab: vi.fn(), renderActivity: vi.fn(),
     document: { hidden: false, getElementById: vi.fn(), querySelector: vi.fn(), querySelectorAll: vi.fn<() => unknown[]>(() => []) },
     window: { matchMedia: vi.fn(() => ({ matches: false })) },
-    graphSim: {}, graphReloadTimer: null, setRouteEntity: vi.fn(), renderGraphOverview: vi.fn(),
+    graphProject: "", graphSim: {}, graphReloadTimer: null, setRouteEntity: vi.fn(), renderGraphOverview: vi.fn(),
     api: vi.fn(), mergeGraphRows: vi.fn(),
     renderGraphDetail: vi.fn(), renderGraphView: vi.fn(), selectGraphNode: vi.fn(),
     shapeSvg: () => "<svg></svg>", skeleton: () => "<div>Loading</div>",

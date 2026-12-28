@@ -118,6 +118,19 @@ function truncateText(value, max) {
 	return cut(stripPrivateData(value), max);
 }
 //#endregion
+//#region src/utils/utf16.ts
+const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+function hasLoneSurrogate(text) {
+	return HAS_LONE_SURROGATE_RE.test(text);
+}
+function safeAgentId(agentId) {
+	if (!hasLoneSurrogate(agentId)) return agentId;
+	return `agent_utf16_${createHash("sha256").update(JSON.stringify(agentId)).digest("hex").slice(0, 16)}`;
+}
+function capAgentId(raw) {
+	return safeAgentId(raw.trim().slice(0, 128));
+}
+//#endregion
 //#region src/capture/event-id.ts
 const BACKFILL_PROMPT_LIMIT = 8e3;
 const PROMPT_ID_FIELDS = ["prompt_id", "promptId"];
@@ -324,19 +337,6 @@ function isCaptureDeniedHere(data, fallback) {
 	const patterns = process.env[name] ?? readEnvFileValue(name);
 	if (!patterns?.trim()) return false;
 	return isPathDenied(sessionStartDir() ?? hookCwd(data) ?? (fallback || process.cwd()), patterns);
-}
-//#endregion
-//#region src/utils/utf16.ts
-const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-function hasLoneSurrogate(text) {
-	return HAS_LONE_SURROGATE_RE.test(text);
-}
-function safeAgentId(agentId) {
-	if (!hasLoneSurrogate(agentId)) return agentId;
-	return `agent_utf16_${createHash("sha256").update(JSON.stringify(agentId)).digest("hex").slice(0, 16)}`;
-}
-function capAgentId(raw) {
-	return safeAgentId(raw.trim().slice(0, 128));
 }
 //#endregion
 //#region src/hooks/_endpoint.ts
