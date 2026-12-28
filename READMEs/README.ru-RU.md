@@ -1199,6 +1199,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Запуск сессии + получение контекста |
 | `POST` | `/agentmemory/session/end` | Завершение сессии |
 | `POST` | `/agentmemory/observe` | Захват наблюдения (см. доставку захвата ниже) |
+| `POST` | `/agentmemory/codex/observe` | Сообщения пользователя в ходах Codex. При обновлении настройте прокси на пересылку запросов и по этому маршруту, иначе у сообщений в очереди может истечь срок хранения. |
 | `GET` | `/agentmemory/capture` | Инбокс захвата, dead letters и offline-spool |
 | `POST` | `/agentmemory/capture/retry` | Повторить захваты из dead letter |
 | `POST` | `/agentmemory/capture/drain` | Немедленно отправить локальный offline-spool |
@@ -1219,7 +1220,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**Доставка захвата.** Хуки отправляют каждое наблюдение один раз в `POST /agentmemory/observe` с `eventId`. Это собственный id вызова от хоста, если он есть в payload'е (например, `tool_use_id` у Claude Code), иначе — хеш сессии, типа хука, имени инструмента, входа, выхода и timestamp'а хоста. Сервер записывает событие в инбокс захвата в state store, сохраняет наблюдение, затем удаляет запись из инбокса. Код статуса говорит о том, что произошло:
+**Доставка захвата.** Хуки отправляют наблюдения на `POST /agentmemory/observe`. При `AGENTMEMORY_CODEX_TURNS=true` сообщения пользователя в ходах Codex отправляются на `POST /agentmemory/codex/observe`. Каждый запрос содержит `eventId`. Это собственный id вызова от хоста, если он есть в payload'е (например, `tool_use_id` у Claude Code), иначе — хеш сессии, типа хука, имени инструмента, входа, выхода и timestamp'а хоста. Сервер записывает событие в инбокс захвата в state store, сохраняет наблюдение, затем удаляет запись из инбокса. Код статуса говорит о том, что произошло:
 
 | Статус | поле `status` | Значение |
 |---|---|---|

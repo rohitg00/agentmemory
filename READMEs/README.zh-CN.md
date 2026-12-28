@@ -1210,6 +1210,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | 开始会话 + 获取上下文 |
 | `POST` | `/agentmemory/session/end` | 结束会话 |
 | `POST` | `/agentmemory/observe` | 捕获观测(见下方的捕获投递) |
+| `POST` | `/agentmemory/codex/observe` | Codex 轮次中的用户消息。升级时请配置代理，同时转发该路径的请求，以免队列中的消息过期。 |
 | `GET` | `/agentmemory/capture` | 捕获收件箱、死信和离线队列 |
 | `POST` | `/agentmemory/capture/retry` | 重试死信捕获 |
 | `POST` | `/agentmemory/capture/drain` | 立即发送本地离线队列 |
@@ -1230,7 +1231,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**捕获投递。** Hooks 会把每条观测连同一个 `eventId` 发送一次到 `POST /agentmemory/observe`。当负载中自带一个 id 时(例如 Claude Code 的 `tool_use_id`),就用宿主自己的这个 id;否则就用会话、hook 类型、工具名、输入、输出和宿主时间戳计算出的一个哈希值。服务器会把这个事件写入状态存储中的一个捕获收件箱,存储这条观测,然后移除收件箱条目。状态码说明了发生了什么:
+**捕获投递。** 钩子将观测发送到 `POST /agentmemory/observe`。启用 `AGENTMEMORY_CODEX_TURNS=true` 后，Codex 轮次中的用户消息会发送到 `POST /agentmemory/codex/observe`。每个请求都包含一个 `eventId`。当负载中自带一个 id 时(例如 Claude Code 的 `tool_use_id`),就用宿主自己的这个 id;否则就用会话、hook 类型、工具名、输入、输出和宿主时间戳计算出的一个哈希值。服务器会把这个事件写入状态存储中的一个捕获收件箱,存储这条观测,然后移除收件箱条目。状态码说明了发生了什么:
 
 | 状态码 | `status` 字段 | 含义 |
 |---|---|---|

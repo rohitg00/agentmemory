@@ -125,9 +125,16 @@ export function promptSlot(eventId: unknown, body: Record<string, unknown>) {
   return turn ? legacyTurnPromptId(project, sessionId, turn) : undefined;
 }
 
-export function contentPrompt(eventId: unknown, body: Record<string, unknown>): boolean {
+// A v1 HTTP receiver trims a padded address before looking for deletion
+// markers. Keep both kinds of prompt away from v1 transports and drainers.
+export function versionedPrompt(eventId: unknown, body: Record<string, unknown>) {
   const prior = promptSlot(eventId, body);
-  return !!prior && eventId !== prior;
+  if (!prior) return;
+  if (eventId !== prior) return "content";
+  const { project, sessionId } = body;
+  if ((typeof project === "string" && project !== project.trim()) ||
+      (typeof sessionId === "string" && sessionId !== sessionId.trim())) return "padded";
+  return;
 }
 
 // Only collapse exact resends of old, turn-wide spool records. The daemon

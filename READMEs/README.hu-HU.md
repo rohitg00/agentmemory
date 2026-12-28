@@ -1197,6 +1197,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Session indítása + kontextus lekérése |
 | `POST` | `/agentmemory/session/end` | Session lezárása |
 | `POST` | `/agentmemory/observe` | Megfigyelés rögzítése (lásd a rögzítés-kiszolgálást alább) |
+| `POST` | `/agentmemory/codex/observe` | Felhasználói üzenetek a Codex fordulóiban. Frissítéskor állítsd be a proxyt úgy, hogy erre az útvonalra is továbbítsa a kéréseket, különben a várakozó üzenetek lejárhatnak. |
 | `GET` | `/agentmemory/capture` | A rögzítési inbox, a dead letterek és az offline spool |
 | `POST` | `/agentmemory/capture/retry` | Dead-letter rögzítések újrapróbálása |
 | `POST` | `/agentmemory/capture/drain` | A lokális offline spool elküldése most |
@@ -1217,7 +1218,7 @@ Teljes végpontlista: [Generált REST-referencia](../plugin/skills/agentmemory-r
 
 </details>
 
-**Rögzítés-kiszolgálás.** A hookok minden megfigyelést egyszer küldenek el a `POST /agentmemory/observe`-nak, egy `eventId`-vel. Ez a hoszt saját id-je a híváshoz, ha a payloadnak van ilyene (például a Claude Code `tool_use_id`-je), egyébként a session, a hook-típus, a tool neve, a bemenet, a kimenet és a hoszt időbélyegének hash-e. A szerver beírja az eseményt egy rögzítési inboxba az állapottárban, elmenti a megfigyelést, majd eltávolítja az inbox-bejegyzést. A státuszkód megmondja, mi történt:
+**Rögzítés-kiszolgálás.** A hookok a megfigyeléseket a `POST /agentmemory/observe` végpontra küldik. A `AGENTMEMORY_CODEX_TURNS=true` beállítással a Codex fordulóinak felhasználói üzenetei a `POST /agentmemory/codex/observe` végpontra kerülnek. Minden kérésben szerepel egy `eventId`. Ez a hoszt saját id-je a híváshoz, ha a payloadnak van ilyene (például a Claude Code `tool_use_id`-je), egyébként a session, a hook-típus, a tool neve, a bemenet, a kimenet és a hoszt időbélyegének hash-e. A szerver beírja az eseményt egy rögzítési inboxba az állapottárban, elmenti a megfigyelést, majd eltávolítja az inbox-bejegyzést. A státuszkód megmondja, mi történt:
 
 | Státusz | `status` mező | Jelentés |
 |---|---|---|

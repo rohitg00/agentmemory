@@ -1198,6 +1198,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Oturumu başlat + bağlamı al |
 | `POST` | `/agentmemory/session/end` | Oturumu sonlandır |
 | `POST` | `/agentmemory/observe` | Gözlemi yakala (aşağıdaki yakalama teslimatına bakın) |
+| `POST` | `/agentmemory/codex/observe` | Codex turlarındaki kullanıcı iletileri. Yükseltme sırasında proxy'yi bu yola gelen istekleri de iletecek şekilde ayarlayın, aksi takdirde kuyruktaki iletilerin süresi dolabilir. |
 | `GET` | `/agentmemory/capture` | Yakalama inbox'ı, dead letter'lar ve offline spool |
 | `POST` | `/agentmemory/capture/retry` | Dead-letter yakalamalarını yeniden dene |
 | `POST` | `/agentmemory/capture/drain` | Yerel offline spool'u şimdi gönder |
@@ -1218,7 +1219,7 @@ Tam endpoint listesi: [Üretilen REST referansı](../plugin/skills/agentmemory-r
 
 </details>
 
-**Yakalama teslimatı.** Hook'lar, her gözlemi bir `eventId` ile `POST /agentmemory/observe`'a bir kez gönderir. Bu, payload'un bir id'si olduğunda (örneğin Claude Code'un `tool_use_id`'si) çağrı için host'un kendi id'sidir, aksi halde oturumun, hook türünün, tool adının, girdinin, çıktının ve host timestamp'inin bir hash'idir. Sunucu, olayı state store'daki bir yakalama inbox'ına yazar, gözlemi saklar, ardından inbox girdisini kaldırır. Durum kodu ne olduğunu söyler:
+**Yakalama teslimatı.** Hook'lar gözlemleri `POST /agentmemory/observe` adresine gönderir. `AGENTMEMORY_CODEX_TURNS=true` ayarlandığında Codex turlarındaki kullanıcı iletilerini `POST /agentmemory/codex/observe` adresine gönderir. Her istekte bir `eventId` bulunur. Bu, payload'un bir id'si olduğunda (örneğin Claude Code'un `tool_use_id`'si) çağrı için host'un kendi id'sidir, aksi halde oturumun, hook türünün, tool adının, girdinin, çıktının ve host timestamp'inin bir hash'idir. Sunucu, olayı state store'daki bir yakalama inbox'ına yazar, gözlemi saklar, ardından inbox girdisini kaldırır. Durum kodu ne olduğunu söyler:
 
 | Durum | `status` field'ı | Anlamı |
 |---|---|---|

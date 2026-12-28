@@ -1214,6 +1214,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Mulai sesi + dapatkan konteks |
 | `POST` | `/agentmemory/session/end` | Akhiri sesi |
 | `POST` | `/agentmemory/observe` | Menangkap observasi (lihat capture delivery di bawah) |
+| `POST` | `/agentmemory/codex/observe` | Pesan pengguna dalam giliran Codex. Saat memperbarui, atur proksi agar juga meneruskan rute ini supaya pesan dalam antrean tidak kedaluwarsa. |
 | `GET` | `/agentmemory/capture` | Inbox capture, dead letter, dan spool offline |
 | `POST` | `/agentmemory/capture/retry` | Retry capture dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Kirim spool offline lokal sekarang |
@@ -1234,7 +1235,7 @@ Daftar endpoint lengkap: [REST API](../plugin/skills/agentmemory-rest-api/REFERE
 
 </details>
 
-**Pengiriman capture.** Hook mengirim setiap observasi sekali ke `POST /agentmemory/observe` dengan sebuah `eventId`. Ini adalah id milik host sendiri untuk panggilan itu saat payload-nya punya satu (misalnya `tool_use_id` milik Claude Code), atau hash dari sesi, tipe hook, nama tool, input, output, dan timestamp host jika tidak. Server menulis event itu ke inbox capture di state store, menyimpan observasinya, lalu menghapus entri inbox-nya. Status code-nya memberitahu apa yang terjadi:
+**Pengiriman capture.** Hook mengirim observasi ke `POST /agentmemory/observe`. Jika `AGENTMEMORY_CODEX_TURNS=true`, hook mengirim pesan pengguna dalam giliran Codex ke `POST /agentmemory/codex/observe`. Setiap permintaan menyertakan `eventId`. Ini adalah id milik host sendiri untuk panggilan itu saat payload-nya punya satu (misalnya `tool_use_id` milik Claude Code), atau hash dari sesi, tipe hook, nama tool, input, output, dan timestamp host jika tidak. Server menulis event itu ke inbox capture di state store, menyimpan observasinya, lalu menghapus entri inbox-nya. Status code-nya memberitahu apa yang terjadi:
 
 | Status | Field `status` | Makna |
 |---|---|---|

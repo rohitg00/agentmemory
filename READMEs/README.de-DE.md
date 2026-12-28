@@ -1205,6 +1205,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Session starten + Kontext holen |
 | `POST` | `/agentmemory/session/end` | Session beenden |
 | `POST` | `/agentmemory/observe` | Beobachtung erfassen (siehe Capture-Delivery unten) |
+| `POST` | `/agentmemory/codex/observe` | Benutzereingaben in Codex-Turns. Leite beim Upgrade auch diese Route über den Proxy weiter, damit wartende Eingaben nicht verfallen. |
 | `GET` | `/agentmemory/capture` | Capture-Inbox, Dead Letters und Offline-Spool |
 | `POST` | `/agentmemory/capture/retry` | Dead-Letter-Captures erneut versuchen |
 | `POST` | `/agentmemory/capture/drain` | Den lokalen Offline-Spool jetzt senden |
@@ -1225,7 +1226,7 @@ Volle Endpunktliste: [REST API](../plugin/skills/agentmemory-rest-api/REFERENCE.
 
 </details>
 
-**Capture-Delivery.** Hooks senden jede Beobachtung einmal an `POST /agentmemory/observe` mit einer `eventId`. Das ist die eigene ID des Hosts für den Aufruf, wenn die Payload eine hat (zum Beispiel Claude Codes `tool_use_id`), sonst ein Hash aus Session, Hook-Typ, Tool-Name, Eingabe, Ausgabe und Host-Zeitstempel. Der Server schreibt das Event in eine Capture-Inbox im State-Store, speichert die Beobachtung und entfernt dann den Inbox-Eintrag. Der Statuscode sagt, was passiert ist:
+**Capture-Delivery.** Hooks senden Beobachtungen an `POST /agentmemory/observe`. Bei `AGENTMEMORY_CODEX_TURNS=true` gehen Benutzereingaben in Codex-Turns an `POST /agentmemory/codex/observe`. Jede Anfrage enthält eine `eventId`. Das ist die eigene ID des Hosts für den Aufruf, wenn die Payload eine hat (zum Beispiel Claude Codes `tool_use_id`), sonst ein Hash aus Session, Hook-Typ, Tool-Name, Eingabe, Ausgabe und Host-Zeitstempel. Der Server schreibt das Event in eine Capture-Inbox im State-Store, speichert die Beobachtung und entfernt dann den Inbox-Eintrag. Der Statuscode sagt, was passiert ist:
 
 | Status | `status`-Feld | Bedeutung |
 |---|---|---|

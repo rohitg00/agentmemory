@@ -1205,6 +1205,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Inicia sessão + obtém contexto |
 | `POST` | `/agentmemory/session/end` | Finaliza sessão |
 | `POST` | `/agentmemory/observe` | Captura observação (veja a entrega de captura abaixo) |
+| `POST` | `/agentmemory/codex/observe` | Mensagens do usuário nos turnos do Codex. Ao atualizar, configure o proxy para encaminhar também as solicitações desta rota para que as mensagens na fila não expirem. |
 | `GET` | `/agentmemory/capture` | Inbox de captura, dead letters e spool offline |
 | `POST` | `/agentmemory/capture/retry` | Tenta de novo as capturas em dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Envia agora o spool offline local |
@@ -1225,7 +1226,7 @@ Lista completa de endpoints: [REST API](../plugin/skills/agentmemory-rest-api/RE
 
 </details>
 
-**Entrega de captura.** Os hooks enviam cada observação uma única vez para `POST /agentmemory/observe` com um `eventId`. Esse id é o próprio id do host para a chamada, quando o payload tem um (por exemplo, o `tool_use_id` do Claude Code), ou então um hash da sessão, tipo de hook, nome da tool, entrada, saída e timestamp do host. O servidor grava o evento em um inbox de captura no state store, armazena a observação e então remove a entrada do inbox. O status code diz o que aconteceu:
+**Entrega de captura.** Os hooks enviam as observações para `POST /agentmemory/observe`. Com `AGENTMEMORY_CODEX_TURNS=true`, enviam as mensagens do usuário nos turnos do Codex para `POST /agentmemory/codex/observe`. Cada solicitação inclui um `eventId`. Esse id é o próprio id do host para a chamada, quando o payload tem um (por exemplo, o `tool_use_id` do Claude Code), ou então um hash da sessão, tipo de hook, nome da tool, entrada, saída e timestamp do host. O servidor grava o evento em um inbox de captura no state store, armazena a observação e então remove a entrada do inbox. O status code diz o que aconteceu:
 
 | Status | Campo `status` | Significado |
 |---|---|---|

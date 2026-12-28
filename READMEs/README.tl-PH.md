@@ -1209,6 +1209,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Simulan ang session + kunin ang context |
 | `POST` | `/agentmemory/session/end` | Tapusin ang session |
 | `POST` | `/agentmemory/observe` | Kunin ang obserbasyon (tingnan ang capture delivery sa ibaba) |
+| `POST` | `/agentmemory/codex/observe` | Mga mensahe ng user sa bawat turn ng Codex. Sa pag-upgrade, i-configure ang proxy na ipasa rin ang mga request sa rutang ito para hindi mag-expire ang mga mensaheng nakapila. |
 | `GET` | `/agentmemory/capture` | Capture inbox, dead letter, at offline spool |
 | `POST` | `/agentmemory/capture/retry` | Ulitin ang mga dead-letter capture |
 | `POST` | `/agentmemory/capture/drain` | Ipadala na ang local offline spool |
@@ -1229,7 +1230,7 @@ Kumpletong listahan ng endpoint: [REST API](../plugin/skills/agentmemory-rest-ap
 
 </details>
 
-**Capture Delivery.** Ipinapadala ng hooks ang bawat obserbasyon isang beses sa `POST /agentmemory/observe` na may `eventId`. Ito ang sariling id ng host para sa call kapag may isa ang payload (halimbawa ang `tool_use_id` ng Claude Code), kung hindi ay isang hash ng session, hook type, tool name, input, output, at host timestamp. Isusulat ng server ang event sa isang capture inbox sa state store, itinatago ang obserbasyon, pagkatapos tanggalin ang inbox entry. Sinasabi ng status code kung ano ang nangyari:
+**Capture Delivery.** Ipinapadala ng mga hook ang mga obserbasyon sa `POST /agentmemory/observe`. Kapag naka-enable ang `AGENTMEMORY_CODEX_TURNS=true`, ipinapadala nila ang mga mensahe ng user sa bawat turn ng Codex sa `POST /agentmemory/codex/observe`. May `eventId` ang bawat request. Ito ang sariling id ng host para sa call kapag may isa ang payload (halimbawa ang `tool_use_id` ng Claude Code), kung hindi ay isang hash ng session, hook type, tool name, input, output, at host timestamp. Isusulat ng server ang event sa isang capture inbox sa state store, itinatago ang obserbasyon, pagkatapos tanggalin ang inbox entry. Sinasabi ng status code kung ano ang nangyari:
 
 | Status | `status` field | Kahulugan |
 |---|---|---|

@@ -248,7 +248,7 @@ export async function drainDeletedTurnPages(kv: StateKV, sessionId?: string, rep
 }
 
 export const inboxScopes = [KV.captureInbox, KV.captureCodexInbox, KV.captureRecoveryInbox] as const;
-type QueuedCapture = {
+type QueuedCapture = Pick<CompletedEvent, "project" | "eventId" | "attempts"> & {
   payload?: Pick<HookPayload, "captureOrigin">;
   key: string; sessionId: string; observationId: string; acceptedAt: string; eventSource: "client" | "server";
 };
@@ -271,10 +271,30 @@ export function originReceipt(origin: Pick<HookPayload, "project" | "sessionId">
   return captureKey(origin.project, origin.sessionId, "replay/" + key);
 }
 
+// Older workers skip recovery records, but retain a Forget fence only
+// for the session named in the header. Keep a body-free header for the
+// source until the canonical record is settled. A v1 Forget can remove
+// either header. Reusing a key cannot authorize a different transfer.
+export const originPinKey = (key: string) => "origin:" + key;
+export const isOriginPin = (key: string) => key.startsWith("origin:") && isCaptureKey(key.slice(7));
+
+export async function hasOriginPin(kv: StateKV, origin: HookPayload["captureOrigin"], key: string) {
+  if (!origin?.pin) return true;
+  const pin = await kv.get<{ nonce: string; sessionId: string }>(KV.captureRecoveryInbox, originPinKey(key));
+  return pin?.nonce === origin.pin && pin.sessionId === origin.sessionId;
+}
+
+export async function removeQueuedCapture(kv: StateKV, scope: string, rec: QueuedCapture) {
+  // Never retire the origin before the payload. Prune reclaims a header
+  // left by an interrupted write, deletion, or downgrade.
+  await kv.delete(scope, rec.key);
+  if (rec.payload?.captureOrigin?.pin) await kv.delete(KV.captureRecoveryInbox, originPinKey(rec.key));
+}
+
 export async function originDeleted(kv: StateKV, origin: HookPayload["captureOrigin"], key: string) {
   if (!origin) return false;
   const receipt = originReceipt(origin, key);
-  return (await wasForgotten(kv, origin.sessionId, origin.queuedAt) ||
+  return (!await hasOriginPin(kv, origin, key) || await wasForgotten(kv, origin.sessionId, origin.queuedAt) ||
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(receipt), receipt)) ||
     turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(origin.prior), origin.prior)));
 }
@@ -301,6 +321,15 @@ export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () 
       await markCaptureEventDeleted(kv, {
         id: "", sessionId: origin.sessionId, captureKey: originReceipt(origin, rec.key),
       });
+    } else if (origin && rec.eventSource === "client") {
+      // A crash between the observation and its receipt must not turn
+      // a retry into a fresh admission with a new durability window.
+      const scope = captureEventScope(rec.key);
+      if (!await kv.get(scope, rec.key) && !await wasForgotten(kv, rec.sessionId, rec.acceptedAt)) {
+        const { key, eventId, sessionId, project, observationId, acceptedAt, attempts } = rec;
+        await kv.set(scope, key, { key, eventId, sessionId, project, observationId,
+          acceptedAt, attempts, completedAt: new Date().toISOString() } satisfies CompletedEvent);
+      }
     } else if (!originOnly && rec.eventSource === "client") {
       await markCaptureEventDeleted(kv, { id: rec.observationId, sessionId: rec.sessionId, captureKey: rec.key });
     }
@@ -319,11 +348,11 @@ export async function cancelForgottenCaptures(kv: StateKV, sessionId: string, th
   };
   for (const scope of inboxScopes) {
     for (const key of await kv.listKeys(scope)) {
-      if (!matches(await kv.get<QueuedCapture>(scope, key))) continue;
+      if (isOriginPin(key) || !matches(await kv.get<QueuedCapture>(scope, key))) continue;
       await withKeyedLock(`capture:${key}`, async () => {
         const rec = await kv.get<QueuedCapture>(scope, key);
-        if (rec && matches(rec)) {
-          await cancelCapture(kv, rec, async () => { await kv.delete(scope, key); }, rec.sessionId !== sessionId);
+        if (rec?.key === key && matches(rec)) {
+          await cancelCapture(kv, rec, () => removeQueuedCapture(kv, scope, rec), rec.sessionId !== sessionId);
         }
       });
     }

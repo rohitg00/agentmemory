@@ -1197,6 +1197,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Rozpoczyna sesję + pobiera kontekst |
 | `POST` | `/agentmemory/session/end` | Kończy sesję |
 | `POST` | `/agentmemory/observe` | Przechwytuje obserwację (zobacz dostawę przechwytywania poniżej) |
+| `POST` | `/agentmemory/codex/observe` | Wiadomości użytkownika w turach Codex. Przy aktualizacji skonfiguruj proxy tak, aby przekazywało też żądania do tej ścieżki, inaczej wiadomości w kolejce mogą wygasnąć. |
 | `GET` | `/agentmemory/capture` | Skrzynka przechwytywania, dead lettery i spool offline |
 | `POST` | `/agentmemory/capture/retry` | Ponawia przechwycenia dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Wysyła teraz lokalny spool offline |
@@ -1217,7 +1218,7 @@ Pełna lista endpointów: [Generowana dokumentacja REST](../plugin/skills/agentm
 
 </details>
 
-**Dostawa przechwytywania.** Hooki wysyłają każdą obserwację raz do `POST /agentmemory/observe` z `eventId`. Jest to własny id hosta dla tego wywołania, gdy payload go ma (na przykład `tool_use_id` Claude Code), albo w innym wypadku hash sesji, typu hooka, nazwy narzędzia, wejścia, wyjścia i znacznika czasu hosta. Serwer zapisuje zdarzenie do skrzynki przechwytywania w magazynie stanu, zapisuje obserwację, a następnie usuwa wpis ze skrzynki. Kod statusu mówi, co się stało:
+**Dostawa przechwytywania.** Hooki wysyłają obserwacje do `POST /agentmemory/observe`. Przy ustawieniu `AGENTMEMORY_CODEX_TURNS=true` wysyłają wiadomości użytkownika w turach Codex do `POST /agentmemory/codex/observe`. Każde żądanie zawiera `eventId`. Jest to własny id hosta dla tego wywołania, gdy payload go ma (na przykład `tool_use_id` Claude Code), albo w innym wypadku hash sesji, typu hooka, nazwy narzędzia, wejścia, wyjścia i znacznika czasu hosta. Serwer zapisuje zdarzenie do skrzynki przechwytywania w magazynie stanu, zapisuje obserwację, a następnie usuwa wpis ze skrzynki. Kod statusu mówi, co się stało:
 
 | Status | Pole `status` | Znaczenie |
 |---|---|---|

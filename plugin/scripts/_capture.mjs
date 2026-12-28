@@ -372,6 +372,15 @@ const URL_CREDENTIALS_RE = /(?<=\b[a-z][a-z0-9+.-]*:\/\/)[^\s/?#@:"'<>]*:[^\s/?#
 function stripPrivateData(input) {
 	return stripSecrets(redactPrivateBlocks(input));
 }
+function stripImportData(input) {
+	return redactSecrets(redactPrivateBlocks(input), true);
+}
+function normalizeImportText(text) {
+	return redactPrivateBlocks(text).replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC");
+}
+function scrubImportText(text) {
+	return stripImportData(normalizeImportText(text));
+}
 function stripSecrets(input) {
 	return redactSecrets(input, false);
 }
@@ -506,6 +515,9 @@ function deriveEventId(hookType, sessionId, host, content) {
 		stableStringify(content)
 	])}`;
 }
+function internalCodexHost(host) {
+	return Boolean(host.entrypoint === "sdk-ts" || host.internal || host.is_internal || host.subagent || host.is_subagent || host.parent_thread_id || host.parentThreadId || host.source === "subagent" || typeof host.source === "object" && host.source && "subagent" in host.source);
+}
 function legacyTurnPromptId(project, sessionId, turnId) {
 	return "evc_" + digest([JSON.stringify([
 		project,
@@ -521,15 +533,49 @@ function promptSlot(eventId, body) {
 	const turn = hostScalar(data, ["turn_id", "turnId"]);
 	return turn ? legacyTurnPromptId(project, sessionId, turn) : void 0;
 }
-function contentPrompt(eventId, body) {
+function versionedPrompt(eventId, body) {
 	const prior = promptSlot(eventId, body);
-	return !!prior && eventId !== prior;
+	if (!prior) return;
+	if (eventId !== prior) return "content";
+	const { project, sessionId } = body;
+	if (typeof project === "string" && project !== project.trim() || typeof sessionId === "string" && sessionId !== sessionId.trim()) return "padded";
 }
 function spoolDeliveryKey(eventId, body) {
 	if (eventId !== promptSlot(eventId, body)) return eventId;
 	const data = body.data;
 	const prompt = data.prompt ?? data.userPrompt;
 	return typeof prompt === "string" ? eventId + "\0" + digest([prompt]) : eventId;
+}
+/** Multiple user messages can share a turn. The final answer still has a single address. */
+function codexEvent(project, sessionId, event, host) {
+	const turnId = hostScalar(host, ["turn_id", "turnId"]);
+	if (!turnId || !project || !sessionId || sessionId === "unknown" || internalCodexHost(host) || host.cancelled || host.canceled || host.aborted || host.interrupted || host.status && ![
+		"completed",
+		"final",
+		"success"
+	].includes(String(host.status)) || host.phase && !["final_answer", "final"].includes(String(host.phase))) return;
+	if (event !== "prompt_submit" && event !== "stop") return;
+	const content = event === "stop" ? host.last_assistant_message : host.prompt ?? host.userPrompt;
+	if (typeof content !== "string" || !content.trim()) return;
+	const role = event === "stop" ? "assistant" : "user";
+	const identity = [
+		project,
+		sessionId,
+		turnId,
+		role,
+		event
+	];
+	const legacyEventId = role === "user" ? legacyTurnPromptId(project, sessionId, turnId) : void 0;
+	if (role === "user") identity.push(digest([scrubImportText(content).trim()]));
+	return {
+		eventId: "evc_" + digest([JSON.stringify(identity)]),
+		legacyEventId,
+		turn: {
+			turnId,
+			role,
+			event
+		}
+	};
 }
 //#endregion
 //#region src/capture/spool.ts
@@ -547,14 +593,16 @@ function rejectionBody(body) {
 	return record.code === "ambiguous_prompt" || record.code === "prompt_identity" ? "retry-record" : false;
 }
 function observePath(body) {
-	return contentPrompt(body.eventId, body) ? "/codex/observe" : "/observe";
+	return versionedPrompt(body.eventId, body) ? "/codex/observe" : "/observe";
 }
 function sendOutcome(status, body, request) {
-	const prompt = request && contentPrompt(request.eventId, request);
+	const prompt = request && versionedPrompt(request.eventId, request);
 	if (prompt && (status === 404 || status === 405)) return "retry-record";
 	if (status >= 200 && status < 300) {
 		if (prompt) try {
-			if ((typeof body === "string" ? JSON.parse(body) : body)?.eventId !== request.eventId) return "retry-record";
+			const reply = typeof body === "string" ? JSON.parse(body) : body;
+			const expected = prompt === "padded" ? codexEvent(String(request.project).trim(), String(request.sessionId).trim(), "prompt_submit", request.data)?.eventId : request.eventId;
+			if (!expected || reply?.eventId !== expected) return "retry-record";
 		} catch {
 			return "retry-record";
 		}
@@ -680,7 +728,7 @@ function queues(paths) {
 	return [paths, promptPaths(paths)];
 }
 function queueFor(paths, rec) {
-	return contentPrompt(rec.eventId, rec.body) ? promptPaths(paths) : paths;
+	return versionedPrompt(rec.eventId, rec.body) ? promptPaths(paths) : paths;
 }
 function ensureDir(dir) {
 	mkdirSync(dir, {

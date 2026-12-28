@@ -1207,6 +1207,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Avvia sessione + ottieni contesto |
 | `POST` | `/agentmemory/session/end` | Termina sessione |
 | `POST` | `/agentmemory/observe` | Cattura osservazione (vedi la consegna della cattura sotto) |
+| `POST` | `/agentmemory/codex/observe` | Messaggi dell’utente nei turni di Codex. Durante l’aggiornamento configura il proxy perché inoltri anche le richieste a questo percorso, altrimenti i messaggi in coda possono scadere. |
 | `GET` | `/agentmemory/capture` | Inbox di cattura, dead letter e spool offline |
 | `POST` | `/agentmemory/capture/retry` | Riprova le catture dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Invia ora lo spool offline locale |
@@ -1227,7 +1228,7 @@ Elenco completo degli endpoint: [REST API](../plugin/skills/agentmemory-rest-api
 
 </details>
 
-**Consegna della cattura.** Gli hook inviano ogni osservazione una volta a `POST /agentmemory/observe` con un `eventId`. È l'id proprio dell'host per la chiamata quando il payload ne ha uno (per esempio il `tool_use_id` di Claude Code), altrimenti un hash della sessione, del tipo di hook, del nome dello strumento, dell'input, dell'output e del timestamp dell'host. Il server scrive l'evento in un inbox di cattura nello state store, memorizza l'osservazione, poi rimuove la voce dall'inbox. Il codice di stato dice cosa è successo:
+**Consegna della cattura.** Gli hook inviano le osservazioni a `POST /agentmemory/observe`. Con `AGENTMEMORY_CODEX_TURNS=true` inviano i messaggi dell’utente nei turni di Codex a `POST /agentmemory/codex/observe`. Ogni richiesta include un `eventId`. È l'id proprio dell'host per la chiamata quando il payload ne ha uno (per esempio il `tool_use_id` di Claude Code), altrimenti un hash della sessione, del tipo di hook, del nome dello strumento, dell'input, dell'output e del timestamp dell'host. Il server scrive l'evento in un inbox di cattura nello state store, memorizza l'osservazione, poi rimuove la voce dall'inbox. Il codice di stato dice cosa è successo:
 
 | Stato | Campo `status` | Significato |
 |---|---|---|

@@ -6,6 +6,7 @@ import { codexEvent, deriveEventId, legacyTurnPromptId } from "../src/capture/ev
 import {
   appendSpool,
   drainSpool,
+  observePath,
   parseSentMark,
   sendOutcome,
   reconcileSent,
@@ -196,6 +197,32 @@ describe("capture spool", () => {
     expect(delivered).toEqual([eventId]);
     expect(spoolSummary(URL, { dir, policy })).toMatchObject({ records: 0, retained: 0, bytes: 0 });
   });
+
+  it.each([[" proj ", "ses_spool"], ["proj", " ses_spool "], [" proj ", " ses_spool "]])(
+    "isolates raw prompt addresses on enqueue and boot replay (%j, %j)", async (project, sessionId) => {
+      const data = { turn_id: "t", prompt: "hello" };
+      const eventId = legacyTurnPromptId(project, sessionId, data.turn_id);
+      const current = codexEvent("proj", "ses_spool", "prompt_submit", data)!.eventId;
+      const payload = { ...body("queued"), project, sessionId, eventId, hookType: "prompt_submit", data };
+      const { file, name } = spoolPaths(URL, dir);
+      expect(appendSpool(URL, eventId, payload, "offline", { dir, policy }).spooled).toBe(true);
+      expect.soft(existsSync(file)).toBe(false);
+      const mark = { bootId: "workerAAA", durableAfterMs: 10_000 };
+      expect(await drainSpool(URL, async () => ({ outcome: "delivered", mark }), { dir, policy }))
+        .toMatchObject({ delivered: 1, remaining: 0 });
+      expect.soft(readdirSync(dir).some(path => path.startsWith(name + ".sent-"))).toBe(false);
+      expect(reconcileSent(URL, "workerBBB", { dir, policy }).requeued).toBe(1);
+      const replay = vi.fn(async (rec: SpoolRecord) => sendOutcome(404, null, rec.body));
+      expect(await drainSpool(URL, replay, { dir, policy })).toMatchObject({ remaining: 1, rejected: 0 });
+      const [record] = replay.mock.calls[0];
+      expect(record.body).toMatchObject({ project, sessionId, eventId });
+      expect(observePath(record.body)).toBe("/codex/observe");
+      for (const status of [404, 405]) expect(sendOutcome(status, null, payload)).toBe("retry-record");
+      expect(sendOutcome(200, { eventId }, payload)).toBe("retry-record");
+      expect(sendOutcome(200, { eventId: current }, payload)).toBe("duplicate");
+      expect(sendOutcome(202, JSON.stringify({ eventId: current }), payload)).toBe("delivered");
+    },
+  );
 
   it("deduplicates old spooled Codex prompts by content even when their turn address is shared", async () => {
     const key = legacyTurnPromptId("proj", "ses_spool", "old");

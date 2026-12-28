@@ -1207,6 +1207,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Starta session + hämta kontext |
 | `POST` | `/agentmemory/session/end` | Avsluta session |
 | `POST` | `/agentmemory/observe` | Fånga in observation (se infångningsleverans nedan) |
+| `POST` | `/agentmemory/codex/observe` | Användarmeddelanden i Codex. Ställ vid uppgraderingen in proxyn så att den även vidarebefordrar anrop till den här sökvägen, så att meddelandena i kön inte hinner löpa ut. |
 | `GET` | `/agentmemory/capture` | Infångningsinkorg, dödbrev och offline-spool |
 | `POST` | `/agentmemory/capture/retry` | Försök igen med dödbrevsinfångningar |
 | `POST` | `/agentmemory/capture/drain` | Skicka den lokala offline-spoolen nu |
@@ -1227,7 +1228,7 @@ Fullständig endpoint-lista: [REST API](../plugin/skills/agentmemory-rest-api/RE
 
 </details>
 
-**Infångningsleverans.** Hooks skickar varje observation en gång till `POST /agentmemory/observe` med ett `eventId`. Det är värdens eget id för anropet när nyttolasten har ett (till exempel Claude Codes `tool_use_id`), annars en hash av sessionen, hook-typen, verktygsnamnet, indata, utdata och värdens tidsstämpel. Servern skriver händelsen till en infångningsinkorg i state-lagret, lagrar observationen, och tar sedan bort inkorgsposten. Statuskoden säger vad som hände:
+**Infångningsleverans.** Hooks skickar observationer till `POST /agentmemory/observe`. Med `AGENTMEMORY_CODEX_TURNS=true` skickas användarmeddelanden i Codex till `POST /agentmemory/codex/observe`. Varje begäran innehåller ett `eventId`. Det är värdens eget id för anropet när nyttolasten har ett (till exempel Claude Codes `tool_use_id`), annars en hash av sessionen, hook-typen, verktygsnamnet, indata, utdata och värdens tidsstämpel. Servern skriver händelsen till en infångningsinkorg i state-lagret, lagrar observationen, och tar sedan bort inkorgsposten. Statuskoden säger vad som hände:
 
 | Status | `status`-fält | Betydelse |
 |---|---|---|

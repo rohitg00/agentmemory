@@ -1213,6 +1213,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | সেশন শুরু + কনটেক্সট পান |
 | `POST` | `/agentmemory/session/end` | সেশন শেষ করুন |
 | `POST` | `/agentmemory/observe` | অবজারভেশন ক্যাপচার করুন (নিচে capture delivery দেখুন) |
+| `POST` | `/agentmemory/codex/observe` | Codex টার্নে ব্যবহারকারীর বার্তা। আপগ্রেডের সময় প্রক্সিতে এই রুটটিও ফরওয়ার্ড করুন, নইলে অপেক্ষমাণ বার্তার মেয়াদ শেষ হতে পারে। |
 | `GET` | `/agentmemory/capture` | ক্যাপচার ইনবক্স, ডেড লেটার, এবং অফলাইন স্পুল |
 | `POST` | `/agentmemory/capture/retry` | ডেড-লেটার ক্যাপচার রিট্রাই করুন |
 | `POST` | `/agentmemory/capture/drain` | লোকাল অফলাইন স্পুল এখনই পাঠান |
@@ -1233,7 +1234,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**ক্যাপচার ডেলিভারি।** হুকগুলো প্রতিটি অবজারভেশন একবার `eventId` সহ `POST /agentmemory/observe`-এ পাঠায়। পেলোডের নিজের একটা id থাকলে (যেমন Claude Code-র `tool_use_id`) এটা সেই কলের হোস্টের নিজের id, না থাকলে সেশন, হুক টাইপ, টুলের নাম, ইনপুট, আউটপুট, এবং হোস্ট টাইমস্ট্যাম্পের একটা হ্যাশ। সার্ভার ইভেন্টটিকে state store-এ একটি ক্যাপচার ইনবক্সে লেখে, অবজারভেশনটি জমা রাখে, তারপর ইনবক্স এন্ট্রি সরিয়ে দেয়। স্ট্যাটাস কোড বলে দেয় কী ঘটেছে:
+**ক্যাপচার ডেলিভারি।** হুকগুলো সাধারণ পর্যবেক্ষণ `POST /agentmemory/observe`-এ পাঠায়। `AGENTMEMORY_CODEX_TURNS=true` চালু থাকলে Codex টার্নে ব্যবহারকারীর বার্তা `POST /agentmemory/codex/observe`-এ পাঠায়। প্রতিটি অনুরোধে একটি `eventId` থাকে। পেলোডের নিজের একটা id থাকলে (যেমন Claude Code-র `tool_use_id`) এটা সেই কলের হোস্টের নিজের id, না থাকলে সেশন, হুক টাইপ, টুলের নাম, ইনপুট, আউটপুট, এবং হোস্ট টাইমস্ট্যাম্পের একটা হ্যাশ। সার্ভার ইভেন্টটিকে state store-এ একটি ক্যাপচার ইনবক্সে লেখে, অবজারভেশনটি জমা রাখে, তারপর ইনবক্স এন্ট্রি সরিয়ে দেয়। স্ট্যাটাস কোড বলে দেয় কী ঘটেছে:
 
 | Status | `status` ফিল্ড | অর্থ |
 |---|---|---|

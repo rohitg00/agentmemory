@@ -183,6 +183,7 @@ it("does not admit a padded legacy prompt if Forget wins after the lookup", asyn
   expect(result).toMatchObject({ status_code: 422 });
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
 });
 
 it("cancels a padded legacy prompt when its original session is forgotten during a retry", async () => {
@@ -192,6 +193,7 @@ it("cancels a padded legacy prompt when its original session is forgotten during
   expect(await replay()).toMatchObject({ body: { state: "retrying" } });
   await sdk.trigger("mem::forget", { sessionId });
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
   await sdk.trigger("mem::capture-retry", { all: true });
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
 });
@@ -208,6 +210,7 @@ it.each(["forget", "retry"])("does not block a valid canonical prompt after a pa
   }
   expect(await replay()).toMatchObject({ status_code: 422 });
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
   const eventId = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
   const key = captureKey("p", "s", eventId);
   expect(await kv.get(captureEventScope(key), key)).toBeNull();
@@ -229,6 +232,7 @@ it("does not acknowledge a valid canonical prompt against a cancellable padded c
   await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
   expect(await post(current)).toMatchObject({ status_code: 201 });
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
 });
 
@@ -260,8 +264,8 @@ it("does not prune a dead record retried while checking deleted legacy slots", a
   sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ error: "failed" })
     .mockResolvedValueOnce({ code: "session_capacity" }));
   await replay();
-  const [key] = await kv.listKeys(KV.captureCodexInbox);
-  expect(await kv.get(KV.captureCodexInbox, key)).toMatchObject({ status: "dead" });
+  const key = (await kv.listKeys(KV.captureRecoveryInbox)).find(k => k.startsWith("cap_"))!;
+  expect(await kv.get(KV.captureRecoveryInbox, key)).toMatchObject({ status: "dead" });
   vi.setSystemTime(Date.now() + 10 * 24 * 3600_000);
   const list = kv.list;
   let raced = false;
@@ -274,7 +278,7 @@ it("does not prune a dead record retried while checking deleted legacy slots", a
   };
   await controller.prune();
   expect(raced).toBe(true);
-  expect(await kv.get(KV.captureCodexInbox, key)).toMatchObject({ status: "retrying", capacityBlocked: true });
+  expect(await kv.get(KV.captureRecoveryInbox, key)).toMatchObject({ status: "retrying", capacityBlocked: true });
   await sdk.trigger("mem::capture-retry", { key });
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
 });
@@ -364,6 +368,65 @@ it("keeps the old deletion cutoff while a padded legacy prompt is queued past sp
   await sdk.trigger("mem::capture-retry", { all: true });
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+});
+
+it.each(["resume", "forgotten", "replaced", "interrupted", "canonical"])(
+  "guards both sessions across a daemon rollback (%s)", async path => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { kv, sdk, replay, sessionId, payload, post } = oldPaddedTurn();
+    const observe = sdk.fns.get("mem::observe")!;
+    sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ code: "session_capacity" }));
+    expect(await replay()).toMatchObject({ body: { state: "retrying" } });
+    const key = captureKey("p", "s", codexEvent("p", "s", payload.hookType, payload.data)!.eventId);
+    // Older workers skip recovery rows, even for an explicit retry. They
+    // retain a session's deletion fence only while an inbox header names it.
+    const scope = KV.captureRecoveryInbox;
+    expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+    const records = await kv.list<InboxRecord>(scope);
+    expect(records).toHaveLength(2);
+    expect(records.every(row => row.recovery)).toBe(true);
+    const pin = records.find(row => row.sessionId === sessionId)!;
+    expect(pin).toBeDefined();
+    expect(pin).not.toHaveProperty("payload");
+    expect(await kv.get(scope, key)).toMatchObject({ sessionId: "s", recovery: true });
+    expect(await sdk.trigger("mem::capture-list", {})).toMatchObject({ total: 1, items: [{ key }] });
+    expect(await sdk.trigger("mem::capture-retry", { key: pin.key })).toMatchObject({ matched: 0 });
+    vi.setSystemTime(Date.now() + 1000);
+    if (path === "forgotten") await kv.delete(scope, pin.key); // v1 forget, then its tombstone expires
+    if (path === "replaced") await kv.set(scope, pin.key, { ...pin, nonce: "different admission" });
+    if (path === "interrupted") {
+      await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+    }
+    if (path === "canonical") await kv.delete(scope, key);
+    vi.setSystemTime(Date.now() + 10 * 24 * 3600_000);
+    const up = registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+    await up.prune();
+    await up.sweep();
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(path === "resume" ? 1 : 0);
+    expect(await kv.listKeys(scope)).toEqual([]);
+    if (path === "forgotten" || path === "replaced") {
+      expect(await replay()).toMatchObject({ status_code: 422 });
+      const current = codexEvent("p", "s", payload.hookType, payload.data)!.eventId;
+      expect(await post({ ...payload, sessionId: "s", project: "p", eventId: current })).toMatchObject({ status_code: 201 });
+    }
+  },
+);
+
+it("cleans an interrupted origin reservation without delivering a phantom prompt", async () => {
+  const { kv, controller, replay } = oldPaddedTurn();
+  const set = kv.set;
+  kv.set = async (scope, key, row) => {
+    if (scope === KV.captureRecoveryInbox && key.startsWith("cap_")) throw new Error("no space");
+    return set(scope, key, row);
+  };
+  await replay().catch(() => {});
+  kv.set = set;
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  await controller.prune();
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+  expect(await replay()).toMatchObject({ status_code: 201 });
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
 });
 
 it("rechecks a padded legacy prompt's source after admission and before committing", async () => {
@@ -376,6 +439,7 @@ it("rechecks a padded legacy prompt's source after admission and before committi
   expect(await replay()).toMatchObject({ status_code: 422 });
   expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
 });
 
 it("acknowledges a padded legacy prompt already committed before its original session was forgotten", async () => {
@@ -389,6 +453,7 @@ it("acknowledges a padded legacy prompt already committed before its original se
   expect(await replay()).toMatchObject({ status_code: 201 });
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
 });
 
 it("locks both sessions until a padded legacy prompt has been stored", async () => {
@@ -410,13 +475,13 @@ it.each(["forget", "retry"])("keeps the committed padded legacy prompt receipt w
   const { replay, post, kv, sdk, sessionId, payload, eventId } = oldPaddedTurn();
   const remove = kv.delete;
   kv.delete = async (scope, id) => {
-    if (scope === KV.captureCodexInbox) throw new Error("cleanup interrupted");
+    if (scope === KV.captureRecoveryInbox) throw new Error("cleanup interrupted");
     return remove(scope, id);
   };
   await replay().catch(() => {});
   kv.delete = remove;
   const key = captureKey("p", "s", codexEvent("p", "s", payload.hookType, payload.data)!.eventId);
-  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([key]);
+  expect((await kv.listKeys(KV.captureRecoveryInbox)).sort()).toEqual([key, "origin:" + key]);
   const receipt = await kv.get(captureEventScope(key), key);
   expect(receipt).toMatchObject({ key, sessionId: "s", observationId: "obs_turn_" + key.slice(4) });
   vi.setSystemTime(Date.now() + 1000);
@@ -426,6 +491,7 @@ it.each(["forget", "retry"])("keeps the committed padded legacy prompt receipt w
     await sdk.trigger("mem::capture-retry", { all: true });
   }
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
   expect(await kv.get(captureEventScope(key), key)).toEqual(receipt);
   vi.setSystemTime(Date.now() + 1000);
   expect(await replay()).toMatchObject({ status_code: 422 });
@@ -442,6 +508,7 @@ it.each(["missing", "later"])("uses the padded replay's own clock after a commit
   const { replay, post, kv, sdk, sessionId, payload, eventId } = oldPaddedTurn();
   expect(await replay()).toMatchObject({ status_code: 201 });
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
   vi.setSystemTime(Date.now() + 1000);
   await sdk.trigger("mem::forget", { sessionId });
   vi.setSystemTime(Date.now() + 1000);
@@ -468,11 +535,40 @@ async function interruptCompletionReceipt() {
   await replay().catch(() => {});
   kv.set = write;
   expect(await kv.get(captureEventScope(key), key)).toBeNull();
-  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([key]);
+  expect((await kv.listKeys(KV.captureRecoveryInbox)).sort()).toEqual([key, "origin:" + key]);
   expect(await kv.get(KV.observations("s"), id)).toMatchObject({ id, captureKey: key, sessionId: "s" });
   vi.setSystemTime(Date.now() + 1000);
   return { ...turn, id };
 }
+
+it.each(["retry", "sweep", "forget", "canonical"])(
+  "does not renew an unverified committed handoff after losing the origin pin (%s)", async path => {
+    const { kv, sdk, controller, sessionId, post, payload, eventId, id } = await interruptCompletionReceipt();
+    const key = captureKey("p", "s", codexEvent("p", "s", payload.hookType, payload.data)!.eventId);
+    const pages = KV.turnText("s", id);
+    const [page] = await kv.listKeys(pages);
+    const saved = await kv.get(pages, page);
+    expect(saved).toBeTruthy();
+    await kv.delete(pages, page);
+    if (path === "forget") await sdk.trigger("mem::forget", { sessionId });
+    else await kv.delete(KV.captureRecoveryInbox, "origin:" + key);
+    if (path === "sweep") await controller.sweep();
+    vi.setSystemTime(Date.now() + 1000);
+    const target = path === "canonical" ? { ...payload, sessionId: "s", project: "p",
+      eventId: codexEvent("p", "s", payload.hookType, payload.data)!.eventId } : { ...payload, eventId };
+    const replay = () => post({ ...target, spooledAt: new Date().toISOString() });
+    const result = await replay();
+    expect(result).toMatchObject({ status_code: 503, body: { retryable: true, code: "prompt_identity" } });
+    expect(parseSentMark(result.body)).toBeNull();
+    expect(await kv.get(captureEventScope(key), key)).toMatchObject({ key, sessionId: "s", observationId: id });
+    expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
+    await kv.set(pages, page, saved);
+    const repaired = await replay();
+    expect(repaired).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId: id } });
+    expect(parseSentMark(repaired.body)).not.toBeNull();
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([id]);
+  },
+);
 
 it.each(["matching", "unrelated"])("checks the committed handoff before a completion receipt exists (%s row)", async identity => {
   const { post, kv, sdk, sessionId, payload, eventId, id } = await interruptCompletionReceipt();
@@ -483,6 +579,7 @@ it.each(["matching", "unrelated"])("checks the committed handoff before a comple
   if (identity === "matching") expect(parseSentMark(result.body)).not.toBeNull();
   else expect(result).toMatchObject({ status_code: 422 });
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
   expect(await kv.listKeys(KV.observations("s"))).toEqual([id]);
 });
 
@@ -506,7 +603,7 @@ it.each(["missing", "later", "damaged"])("verifies a committed handoff between t
     expect(parseSentMark(result.body)).not.toBeNull();
   }
   expect(await kv.listKeys(KV.observations("s"))).toEqual([id]);
-  expect(await kv.listKeys(KV.captureCodexInbox)).toHaveLength(1);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toHaveLength(2);
 });
 
 it.each(["missing", "later", "damaged", "different"])("verifies a committed handoff in a queued turn-wide slot (%s)", async mode => {
@@ -565,6 +662,7 @@ it.each(["same", "other"])("rechecks a padded legacy prompt's isolated owner aft
   expect(result).toMatchObject(agentId === "same" ? { status_code: 503, body: { retryable: true } } :
     { status_code: 422, body: { code: "session_conflict" } });
   expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.captureRecoveryInbox)).toEqual([]);
   expect(await kv.listKeys(KV.observations(sessionId))).toEqual([]);
 });
 
@@ -603,7 +701,7 @@ it("keeps a mismatched content address out of both the HTTP and local worker que
   expect(sendOutcome(result.status_code, result.body)).toBe("retry-record");
   expect(await sdk.trigger("mem::capture", { payload, eventId, spooledAt: payload.timestamp }))
     .toMatchObject({ status: "rejected", retryable: true, code: "prompt_identity" });
-  for (const scope of [KV.captureInbox, KV.captureCodexInbox, KV.observations("s")]) expect(await kv.listKeys(scope)).toEqual([]);
+  for (const scope of [KV.captureInbox, KV.captureCodexInbox, KV.captureRecoveryInbox, KV.observations("s")]) expect(await kv.listKeys(scope)).toEqual([]);
 });
 
 for (const path of ["queued", "completed", "legacy", "offline", "legacy-offline"] as const) {

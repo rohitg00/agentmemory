@@ -1202,6 +1202,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | 開始會話 + 取得上下文 |
 | `POST` | `/agentmemory/session/end` | 結束會話 |
 | `POST` | `/agentmemory/observe` | 捕捉觀測(見下方的捕捉傳遞) |
+| `POST` | `/agentmemory/codex/observe` | Codex 回合中的使用者訊息。升級時請設定代理伺服器一併轉送此路徑的請求，以免佇列中的訊息過期。 |
 | `GET` | `/agentmemory/capture` | 捕捉收件匣、dead letters 和離線暫存 |
 | `POST` | `/agentmemory/capture/retry` | 重試 dead-letter 捕捉 |
 | `POST` | `/agentmemory/capture/drain` | 立即送出本機離線暫存 |
@@ -1222,7 +1223,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**捕捉傳遞。** Hooks 會把每筆觀測連同一個 `eventId` 傳送一次到 `POST /agentmemory/observe`。當負載本身帶有 id 時(例如 Claude Code 的 `tool_use_id`),就使用宿主自己的呼叫 id;否則就用會話、hook 類型、工具名稱、輸入、輸出和宿主時間戳記的雜湊值。伺服器會把事件寫進狀態儲存中的捕捉收件匣,儲存該觀測,然後移除收件匣條目。狀態碼說明了發生了什麼:
+**捕捉傳遞。** 掛鉤會將觀測傳送至 `POST /agentmemory/observe`。啟用 `AGENTMEMORY_CODEX_TURNS=true` 後，Codex 回合中的使用者訊息會傳送至 `POST /agentmemory/codex/observe`。每個請求都包含一個 `eventId`。當負載本身帶有 id 時(例如 Claude Code 的 `tool_use_id`),就使用宿主自己的呼叫 id;否則就用會話、hook 類型、工具名稱、輸入、輸出和宿主時間戳記的雜湊值。伺服器會把事件寫進狀態儲存中的捕捉收件匣,儲存該觀測,然後移除收件匣條目。狀態碼說明了發生了什麼:
 
 | 狀態 | `status` 欄位 | 意義 |
 |---|---|---|

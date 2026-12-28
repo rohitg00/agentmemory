@@ -1201,6 +1201,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Iniciar sessão + obter contexto |
 | `POST` | `/agentmemory/session/end` | Terminar sessão |
 | `POST` | `/agentmemory/observe` | Capturar observação (ver a entrega de captura abaixo) |
+| `POST` | `/agentmemory/codex/observe` | Mensagens do utilizador nos turnos do Codex. Ao atualizar, configure o proxy para encaminhar também os pedidos desta rota para evitar que as mensagens em fila expirem. |
 | `GET` | `/agentmemory/capture` | Caixa de entrada de captura, dead letters e spool offline |
 | `POST` | `/agentmemory/capture/retry` | Repetir capturas em dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Enviar agora o spool offline local |
@@ -1221,7 +1222,7 @@ Lista completa de endpoints: [REST API](../plugin/skills/agentmemory-rest-api/RE
 
 </details>
 
-**Entrega de captura.** Os hooks enviam cada observação uma vez para `POST /agentmemory/observe`, com um `eventId`. Este é o próprio id do anfitrião para a chamada, quando o payload tem um (por exemplo, o `tool_use_id` do Claude Code), caso contrário é um hash da sessão, do tipo de hook, do nome da ferramenta, da entrada, da saída e do timestamp do anfitrião. O servidor escreve o evento numa caixa de entrada de captura no state store, guarda a observação, e depois remove a entrada da caixa de entrada. O código de estado diz o que aconteceu:
+**Entrega de captura.** Os hooks enviam as observações para `POST /agentmemory/observe`. Com `AGENTMEMORY_CODEX_TURNS=true`, enviam as mensagens do utilizador nos turnos do Codex para `POST /agentmemory/codex/observe`. Cada pedido inclui um `eventId`. Este é o próprio id do anfitrião para a chamada, quando o payload tem um (por exemplo, o `tool_use_id` do Claude Code), caso contrário é um hash da sessão, do tipo de hook, do nome da ferramenta, da entrada, da saída e do timestamp do anfitrião. O servidor escreve o evento numa caixa de entrada de captura no state store, guarda a observação, e depois remove a entrada da caixa de entrada. O código de estado diz o que aconteceu:
 
 | Estado | Campo `status` | Significado |
 |---|---|---|

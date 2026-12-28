@@ -1200,6 +1200,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | เริ่มเซสชัน + รับ context |
 | `POST` | `/agentmemory/session/end` | จบเซสชัน |
 | `POST` | `/agentmemory/observe` | บันทึก observation (ดู capture delivery ด้านล่าง) |
+| `POST` | `/agentmemory/codex/observe` | ข้อความของผู้ใช้ในแต่ละเทิร์นของ Codex เมื่ออัปเกรด ให้ตั้งค่าพร็อกซีให้ส่งต่อคำขอมายังเส้นทางนี้ด้วย เพื่อไม่ให้ข้อความในคิวหมดอายุ |
 | `GET` | `/agentmemory/capture` | Capture inbox, dead letter และ offline spool |
 | `POST` | `/agentmemory/capture/retry` | Retry dead-letter capture |
 | `POST` | `/agentmemory/capture/drain` | ส่ง offline spool ในเครื่องทันที |
@@ -1220,7 +1221,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**Capture delivery** hook จะส่งแต่ละ observation ไปที่ `POST /agentmemory/observe` ครั้งเดียว พร้อม `eventId` มันคือ id ของ host เองสำหรับคำขอนั้นเมื่อ payload มี id อยู่แล้ว (เช่น `tool_use_id` ของ Claude Code) ไม่อย่างนั้นก็เป็น hash ของ session, hook type, tool name, input, output และ host timestamp server จะเขียน event เข้า capture inbox ใน state store, เก็บ observation, แล้วลบรายการ inbox ออก status code จะบอกว่าเกิดอะไรขึ้น:
+**Capture delivery** โดยทั่วไป hook จะส่งข้อมูลการสังเกตไปที่ `POST /agentmemory/observe` เมื่อเปิดใช้ `AGENTMEMORY_CODEX_TURNS=true` ระบบจะส่งข้อความของผู้ใช้ในแต่ละเทิร์นของ Codex ไปที่ `POST /agentmemory/codex/observe` โดยคำขอทั้งสองแบบจะมี `eventId` มันคือ id ของ host เองสำหรับคำขอนั้นเมื่อ payload มี id อยู่แล้ว (เช่น `tool_use_id` ของ Claude Code) ไม่อย่างนั้นก็เป็น hash ของ session, hook type, tool name, input, output และ host timestamp server จะเขียน event เข้า capture inbox ใน state store, เก็บ observation, แล้วลบรายการ inbox ออก status code จะบอกว่าเกิดอะไรขึ้น:
 
 | Status | `status` field | Meaning |
 |---|---|---|

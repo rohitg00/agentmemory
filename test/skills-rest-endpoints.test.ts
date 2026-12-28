@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { collectRestEndpoints, collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
@@ -27,6 +27,18 @@ describe("generated REST endpoint methods", () => {
       { path: "/agentmemory/compression", method: "GET" },
       { path: "/agentmemory/compression/retry", method: "POST" },
     ]));
+  });
+
+  it("documents both POST routes in translated capture delivery instructions", () => {
+    const folder = new URL("../READMEs/", import.meta.url);
+    const translations = readdirSync(folder).filter(name => /^README\..+\.md$/.test(name));
+    expect(translations.length).toBeGreaterThan(0);
+    const missing = translations.filter(name => {
+      const text = readFileSync(new URL(name, folder), "utf8");
+      return !text.includes("`POST /agentmemory/observe`") || !text.includes("`POST /agentmemory/codex/observe`")
+        || !text.includes("| `POST` | `/agentmemory/codex/observe` |");
+    });
+    expect(missing).toEqual([]);
   });
 
   it("handles either property order and ignores neighboring methods, comments and strings", () => {

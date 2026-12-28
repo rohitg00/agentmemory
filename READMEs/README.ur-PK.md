@@ -1204,6 +1204,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | سیشن شروع کریں + context حاصل کریں |
 | `POST` | `/agentmemory/session/end` | سیشن ختم کریں |
 | `POST` | `/agentmemory/observe` | observation کیپچر کریں (نیچے capture delivery دیکھیں) |
+| `POST` | `/agentmemory/codex/observe` | Codex کی باری میں صارف کے پیغامات۔ اپ گریڈ کرتے وقت پراکسی کو اس راستے کی درخواستیں بھی آگے بھیجنے کے لیے ترتیب دیں تاکہ قطار میں موجود پیغامات کی میعاد ختم نہ ہو۔ |
 | `GET` | `/agentmemory/capture` | Capture inbox، dead letters اور offline spool |
 | `POST` | `/agentmemory/capture/retry` | Dead-letter کیپچرز دوبارہ کریں |
 | `POST` | `/agentmemory/capture/drain` | مقامی offline spool ابھی بھیجیں |
@@ -1224,7 +1225,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**کیپچر ڈیلیوری۔** Hooks ہر observation کو ایک بار `eventId` کے ساتھ `POST /agentmemory/observe` پر بھیجتے ہیں۔ جب payload میں ایک موجود ہو (مثلاً Claude Code کا `tool_use_id`) تو یہ کال کے لیے host کا اپنا id ہوتا ہے، ورنہ سیشن، hook type، tool نام، input، output اور host timestamp کا ایک hash۔ سرور event کو state store میں ایک capture inbox میں لکھتا ہے، observation محفوظ کرتا ہے، پھر inbox entry ہٹا دیتا ہے۔ status code بتاتا ہے کیا ہوا:
+**کیپچر ڈیلیوری۔** ہکس مشاہدات `POST /agentmemory/observe` پر بھیجتے ہیں۔ `AGENTMEMORY_CODEX_TURNS=true` فعال ہونے پر وہ Codex کی باری میں صارف کے پیغامات `POST /agentmemory/codex/observe` پر بھیجتے ہیں۔ ہر درخواست میں ایک `eventId` ہوتا ہے۔ جب payload میں ایک موجود ہو (مثلاً Claude Code کا `tool_use_id`) تو یہ کال کے لیے host کا اپنا id ہوتا ہے، ورنہ سیشن، hook type، tool نام، input، output اور host timestamp کا ایک hash۔ سرور event کو state store میں ایک capture inbox میں لکھتا ہے، observation محفوظ کرتا ہے، پھر inbox entry ہٹا دیتا ہے۔ status code بتاتا ہے کیا ہوا:
 
 | Status | `status` field | معنی |
 |---|---|---|

@@ -1200,6 +1200,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | התחלת session + קבלת הקשר |
 | `POST` | `/agentmemory/session/end` | סיום session |
 | `POST` | `/agentmemory/observe` | לכידת תצפית (ראו capture delivery מתחת) |
+| `POST` | `/agentmemory/codex/observe` | הודעות משתמש בתורי Codex. בעת השדרוג יש להגדיר את שרת ה־proxy כך שיעביר גם בקשות לנתיב הזה כדי שההודעות בתור לא יפוגו. |
 | `GET` | `/agentmemory/capture` | inbox לכידה, dead letters, ו-spool offline |
 | `POST` | `/agentmemory/capture/retry` | ניסיון חוזר ללכידות dead-letter |
 | `POST` | `/agentmemory/capture/drain` | שליחת ה-spool המקומי offline עכשיו |
@@ -1220,7 +1221,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**מסירת לכידה (capture delivery).** hooks שולחים כל תצפית פעם אחת ל-`POST /agentmemory/observe` עם `eventId`. זה המזהה של ה-host עצמו לקריאה כשה-payload כולל אחד (למשל `tool_use_id` של Claude Code), אחרת hash של ה-session, סוג ה-hook, שם ה-tool, קלט, פלט, וחותמת הזמן של ה-host. השרת כותב את האירוע ל-inbox לכידה ב-state store, שומר את התצפית, ואז מסיר את רשומת ה-inbox. קוד הסטטוס אומר מה קרה:
+**מסירת לכידה (capture delivery).** ה־hooks שולחים תצפיות אל `POST /agentmemory/observe`. כאשר `AGENTMEMORY_CODEX_TURNS=true`, הם שולחים הודעות משתמש בתורי Codex אל `POST /agentmemory/codex/observe`. כל בקשה כוללת `eventId`. זה המזהה של ה-host עצמו לקריאה כשה-payload כולל אחד (למשל `tool_use_id` של Claude Code), אחרת hash של ה-session, סוג ה-hook, שם ה-tool, קלט, פלט, וחותמת הזמן של ה-host. השרת כותב את האירוע ל-inbox לכידה ב-state store, שומר את התצפית, ואז מסיר את רשומת ה-inbox. קוד הסטטוס אומר מה קרה:
 
 | Status | שדה `status` | משמעות |
 |---|---|---|

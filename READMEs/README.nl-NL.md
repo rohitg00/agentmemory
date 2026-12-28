@@ -1201,6 +1201,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Start sessie + haal context op |
 | `POST` | `/agentmemory/session/end` | Beëindig sessie |
 | `POST` | `/agentmemory/observe` | Leg observatie vast (zie capture-levering hieronder) |
+| `POST` | `/agentmemory/codex/observe` | Gebruikersberichten in Codex-beurten. Stel de proxy bij de upgrade zo in dat deze ook verzoeken voor deze route doorstuurt, zodat berichten in de wachtrij niet verlopen. |
 | `GET` | `/agentmemory/capture` | Capture-inbox, dead letters en offline spool |
 | `POST` | `/agentmemory/capture/retry` | Probeer dead-letter-captures opnieuw |
 | `POST` | `/agentmemory/capture/drain` | Stuur de lokale offline spool nu |
@@ -1221,7 +1222,7 @@ Volledige endpointlijst: [REST API](../plugin/skills/agentmemory-rest-api/REFERE
 
 </details>
 
-**Capture-levering.** Hooks sturen elke observatie één keer naar `POST /agentmemory/observe` met een `eventId`. Dit is de eigen id van de host voor de aanroep wanneer de payload er één heeft (bijvoorbeeld de `tool_use_id` van Claude Code), anders een hash van de sessie, hooktype, toolnaam, input, output en host-timestamp. De server schrijft het event naar een capture-inbox in de state store, slaat de observatie op, en verwijdert dan de inbox-entry. De statuscode zegt wat er gebeurd is:
+**Capture-levering.** Hooks sturen observaties naar `POST /agentmemory/observe`. Met `AGENTMEMORY_CODEX_TURNS=true` sturen ze gebruikersberichten in Codex-beurten naar `POST /agentmemory/codex/observe`. Elk verzoek bevat een `eventId`. Dit is de eigen id van de host voor de aanroep wanneer de payload er één heeft (bijvoorbeeld de `tool_use_id` van Claude Code), anders een hash van de sessie, hooktype, toolnaam, input, output en host-timestamp. De server schrijft het event naar een capture-inbox in de state store, slaat de observatie op, en verwijdert dan de inbox-entry. De statuscode zegt wat er gebeurd is:
 
 | Status | `status`-veld | Betekenis |
 |---|---|---|

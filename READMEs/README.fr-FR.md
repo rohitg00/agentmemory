@@ -1208,6 +1208,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Démarrer une session + obtenir le contexte |
 | `POST` | `/agentmemory/session/end` | Terminer une session |
 | `POST` | `/agentmemory/observe` | Capturer une observation (voir la livraison de capture ci-dessous) |
+| `POST` | `/agentmemory/codex/observe` | Messages de l’utilisateur pendant un tour Codex. Lors de la mise à niveau, configurez le proxy pour transmettre aussi les requêtes vers cette route afin que les messages en attente n’expirent pas. |
 | `GET` | `/agentmemory/capture` | Boîte de réception de capture, dead letters et spool hors ligne |
 | `POST` | `/agentmemory/capture/retry` | Réessayer les captures en dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Envoyer le spool hors ligne local maintenant |
@@ -1228,7 +1229,7 @@ Liste complète des endpoints : [REST API](../plugin/skills/agentmemory-rest-api
 
 </details>
 
-**Livraison de capture.** Les hooks envoient chaque observation une fois à `POST /agentmemory/observe` avec un `eventId`. C'est l'id propre de l'hôte pour l'appel quand le payload en a un (par exemple le `tool_use_id` de Claude Code), sinon un hash de la session, du type de hook, du nom d'outil, de l'entrée, de la sortie et du timestamp de l'hôte. Le serveur écrit l'événement dans une boîte de réception de capture du state store, stocke l'observation, puis retire l'entrée de la boîte de réception. Le code de statut indique ce qui s'est passé :
+**Livraison de capture.** Les hooks envoient les observations à `POST /agentmemory/observe`. Avec `AGENTMEMORY_CODEX_TURNS=true`, ils envoient les messages de l’utilisateur pendant un tour Codex à `POST /agentmemory/codex/observe`. Chaque requête contient un `eventId`. C'est l'id propre de l'hôte pour l'appel quand le payload en a un (par exemple le `tool_use_id` de Claude Code), sinon un hash de la session, du type de hook, du nom d'outil, de l'entrée, de la sortie et du timestamp de l'hôte. Le serveur écrit l'événement dans une boîte de réception de capture du state store, stocke l'observation, puis retire l'entrée de la boîte de réception. Le code de statut indique ce qui s'est passé :
 
 | Statut | Champ `status` | Signification |
 |---|---|---|

@@ -1199,6 +1199,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Εκκίνηση συνεδρίας + λήψη context |
 | `POST` | `/agentmemory/session/end` | Τέλος συνεδρίας |
 | `POST` | `/agentmemory/observe` | Καταγραφή παρατήρησης (δείτε την παράδοση καταγραφής παρακάτω) |
+| `POST` | `/agentmemory/codex/observe` | Μηνύματα χρήστη σε γύρους του Codex. Κατά την αναβάθμιση ρυθμίστε τον διακομιστή μεσολάβησης να προωθεί και αυτή τη διαδρομή, ώστε να μη λήγουν τα μηνύματα στην ουρά. |
 | `GET` | `/agentmemory/capture` | Inbox καταγραφής, dead letters, και offline spool |
 | `POST` | `/agentmemory/capture/retry` | Επανάληψη καταγραφών dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Αποστολή του τοπικού offline spool τώρα |
@@ -1219,7 +1220,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**Παράδοση καταγραφής.** Τα hooks στέλνουν κάθε παρατήρηση μία φορά στο `POST /agentmemory/observe` με ένα `eventId`. Αυτό είναι το δικό του id του host για την κλήση όταν το payload έχει ένα (για παράδειγμα το `tool_use_id` του Claude Code), διαφορετικά ένα hash της συνεδρίας, του τύπου hook, του ονόματος εργαλείου, της εισόδου, της εξόδου, και του timestamp του host. Ο διακομιστής γράφει το event σε ένα inbox καταγραφής στο state store, αποθηκεύει την παρατήρηση, και μετά αφαιρεί την καταχώρηση του inbox. Ο κωδικός κατάστασης λέει τι συνέβη:
+**Παράδοση καταγραφής.** Τα hooks στέλνουν τις παρατηρήσεις στο `POST /agentmemory/observe`. Με τη ρύθμιση `AGENTMEMORY_CODEX_TURNS=true` στέλνουν τα μηνύματα χρήστη στους γύρους του Codex στο `POST /agentmemory/codex/observe`. Κάθε αίτημα περιέχει ένα `eventId`. Αυτό είναι το δικό του id του host για την κλήση όταν το payload έχει ένα (για παράδειγμα το `tool_use_id` του Claude Code), διαφορετικά ένα hash της συνεδρίας, του τύπου hook, του ονόματος εργαλείου, της εισόδου, της εξόδου, και του timestamp του host. Ο διακομιστής γράφει το event σε ένα inbox καταγραφής στο state store, αποθηκεύει την παρατήρηση, και μετά αφαιρεί την καταχώρηση του inbox. Ο κωδικός κατάστασης λέει τι συνέβη:
 
 | Κατάσταση | πεδίο `status` | Σημασία |
 |---|---|---|

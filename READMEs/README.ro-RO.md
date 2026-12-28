@@ -1193,6 +1193,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Pornește sesiunea + obține context |
 | `POST` | `/agentmemory/session/end` | Termină sesiunea |
 | `POST` | `/agentmemory/observe` | Captează o observație (vezi livrarea capturii mai jos) |
+| `POST` | `/agentmemory/codex/observe` | Mesajele utilizatorului din turele Codex. La actualizare, configurează proxy-ul să redirecționeze și cererile de pe această rută, astfel încât mesajele din coadă să nu expire. |
 | `GET` | `/agentmemory/capture` | Inbox-ul de captare, dead letters și coada offline (spool) |
 | `POST` | `/agentmemory/capture/retry` | Reîncearcă captările dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Trimite acum coada offline locală |
@@ -1213,7 +1214,7 @@ Lista completă a endpoint-urilor: [Referința REST generată](../plugin/skills/
 
 </details>
 
-**Livrarea capturii.** Hook-urile trimit fiecare observație o singură dată către `POST /agentmemory/observe`, cu un `eventId`. Acesta este propriul id al host-ului pentru apel, atunci când payload-ul are unul (de exemplu `tool_use_id` al lui Claude Code), altfel un hash al sesiunii, tipului de hook, numelui instrumentului, input-ului, output-ului și timestamp-ului host-ului. Serverul scrie evenimentul într-un inbox de captare din state store, stochează observația, apoi elimină intrarea din inbox. Codul de stare spune ce s-a întâmplat:
+**Livrarea capturii.** Hook-urile trimit observațiile la `POST /agentmemory/observe`. Cu `AGENTMEMORY_CODEX_TURNS=true`, trimit mesajele utilizatorului din turele Codex la `POST /agentmemory/codex/observe`. Fiecare cerere include un `eventId`. Acesta este propriul id al host-ului pentru apel, atunci când payload-ul are unul (de exemplu `tool_use_id` al lui Claude Code), altfel un hash al sesiunii, tipului de hook, numelui instrumentului, input-ului, output-ului și timestamp-ului host-ului. Serverul scrie evenimentul într-un inbox de captare din state store, stochează observația, apoi elimină intrarea din inbox. Codul de stare spune ce s-a întâmplat:
 
 | Status | Câmpul `status` | Semnificație |
 |---|---|---|

@@ -45,12 +45,15 @@ describe("OMP capture recovery", () => {
     const eventId = codexEvent(body.project, body.sessionId, "prompt_submit", data)!.eventId;
     const prompt = { ...body, eventId, hookType: "prompt_submit", data };
     expect(appendSpool(url, prompt.eventId, prompt, "offline").spooled).toBe(true);
+    const sessionId = " " + body.sessionId;
+    const raw = codexEvent(body.project, sessionId, "prompt_submit", data)!.legacyEventId!;
+    expect(appendSpool(url, raw, { ...prompt, sessionId, eventId: raw }, "offline").spooled).toBe(true);
     expect(appendSpool(url, body.eventId, body, "offline").spooled).toBe(true);
     const send = vi.fn(async (_record: Record<string, unknown>) => ({ status: 201, body: {} }));
     const capture = createCapture(url, send);
     await capture.flush(); capture.stop();
     expect(send.mock.calls.map(([record]) => record.eventId)).toEqual([body.eventId]);
-    expect(capture.status().records).toBe(1);
+    expect(capture.status().records).toBe(2);
   });
   it("bounds replay of slow successful requests and leaves the remaining events queued", async () => {
     for (let i = 0; i < 10; i++) appendSpool(url, `event-${i}`, { ...body, eventId: `event-${i}` }, "offline");

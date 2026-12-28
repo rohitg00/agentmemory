@@ -1212,6 +1212,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | 세션 시작 + 컨텍스트 받기 |
 | `POST` | `/agentmemory/session/end` | 세션 종료 |
 | `POST` | `/agentmemory/observe` | 관측 캡처 (아래의 캡처 전달 참고) |
+| `POST` | `/agentmemory/codex/observe` | Codex 턴의 사용자 메시지. 업그레이드할 때 프록시가 이 경로도 전달하도록 설정하세요. 경로가 누락되면 대기 중인 메시지가 만료될 수 있습니다. |
 | `GET` | `/agentmemory/capture` | 캡처 인박스, dead letter, 오프라인 spool |
 | `POST` | `/agentmemory/capture/retry` | dead-letter 캡처 재시도 |
 | `POST` | `/agentmemory/capture/drain` | 로컬 오프라인 spool을 지금 전송 |
@@ -1232,7 +1233,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**캡처 전달.** hook은 각 관측을 `eventId`와 함께 `POST /agentmemory/observe`로 한 번 전송합니다. payload에 자체 id가 있으면(예: Claude Code의 `tool_use_id`) 그 호출의 호스트 고유 id를 사용하고, 없으면 세션, hook 유형, 도구 이름, 입력, 출력, 호스트 타임스탬프의 해시를 사용합니다. 서버는 이벤트를 state 저장소의 캡처 인박스에 기록하고, 관측을 저장한 다음, 인박스 항목을 제거합니다. 상태 코드는 무슨 일이 있었는지를 알려줍니다:
+**캡처 전달.** 훅은 관측을 `POST /agentmemory/observe`로 전송합니다. `AGENTMEMORY_CODEX_TURNS=true`이면 Codex 턴의 사용자 메시지는 `POST /agentmemory/codex/observe`로 전송합니다. 두 요청 모두 `eventId`를 포함합니다. payload에 자체 id가 있으면(예: Claude Code의 `tool_use_id`) 그 호출의 호스트 고유 id를 사용하고, 없으면 세션, hook 유형, 도구 이름, 입력, 출력, 호스트 타임스탬프의 해시를 사용합니다. 서버는 이벤트를 state 저장소의 캡처 인박스에 기록하고, 관측을 저장한 다음, 인박스 항목을 제거합니다. 상태 코드는 무슨 일이 있었는지를 알려줍니다:
 
 | 상태 코드 | `status` 필드 | 의미 |
 |---|---|---|

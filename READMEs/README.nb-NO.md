@@ -1205,6 +1205,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Start sesjon + hent kontekst |
 | `POST` | `/agentmemory/session/end` | Avslutt sesjon |
 | `POST` | `/agentmemory/observe` | Fang observasjon (se fangstlevering under) |
+| `POST` | `/agentmemory/codex/observe` | Brukermeldinger i Codex. Ved oppgradering må du sette opp proxyen til å videresende denne ruten også, slik at meldinger i køen ikke utløper. |
 | `GET` | `/agentmemory/capture` | Fangst-innboks, dead letters, og offline-kø |
 | `POST` | `/agentmemory/capture/retry` | Prøv dead-letter-fangster på nytt |
 | `POST` | `/agentmemory/capture/drain` | Send den lokale offline-køen nå |
@@ -1225,7 +1226,7 @@ Full endepunktliste: [REST API](../plugin/skills/agentmemory-rest-api/REFERENCE.
 
 </details>
 
-**Fangstlevering.** Hooks sender hver observasjon én gang til `POST /agentmemory/observe` med en `eventId`. Dette er vertens egen id for kallet når nyttelasten har en (for eksempel Claude Codes `tool_use_id`), ellers en hash av sesjonen, hook-typen, verktøynavnet, inndata, utdata, og vert-tidsstempelet. Serveren skriver hendelsen til en fangst-innboks i state-lageret, lagrer observasjonen, og fjerner deretter innboks-oppføringen. Statuskoden sier hva som skjedde:
+**Fangstlevering.** Hooks sender observasjoner til `POST /agentmemory/observe`. Med `AGENTMEMORY_CODEX_TURNS=true` sendes brukermeldinger i Codex til `POST /agentmemory/codex/observe`. Hver forespørsel har en `eventId`. Dette er vertens egen id for kallet når nyttelasten har en (for eksempel Claude Codes `tool_use_id`), ellers en hash av sesjonen, hook-typen, verktøynavnet, inndata, utdata, og vert-tidsstempelet. Serveren skriver hendelsen til en fangst-innboks i state-lageret, lagrer observasjonen, og fjerner deretter innboks-oppføringen. Statuskoden sier hva som skjedde:
 
 | Status | `status`-felt | Betydning |
 |---|---|---|

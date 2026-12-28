@@ -1199,6 +1199,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | spustí session + vrátí kontext |
 | `POST` | `/agentmemory/session/end` | ukončí session |
 | `POST` | `/agentmemory/observe` | zachytí pozorování (viz doručení zachycení níže) |
+| `POST` | `/agentmemory/codex/observe` | Uživatelské zprávy v tazích Codexu. Při aktualizaci nastavte proxy tak, aby předávala i tuto cestu, jinak může zprávám ve frontě vypršet platnost. |
 | `GET` | `/agentmemory/capture` | inbox zachycení, dead letters a offline spool |
 | `POST` | `/agentmemory/capture/retry` | zopakuje zachycení v dead letters |
 | `POST` | `/agentmemory/capture/drain` | hned odešle lokální offline spool |
@@ -1219,7 +1220,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**Doručení zachycení.** Hooks poslají každé pozorování jednou na `POST /agentmemory/observe` s `eventId`. Je to vlastní id hostitele pro to volání, pokud ho payload má (například `tool_use_id` z Claude Code), jinak hash session, typu hooku, názvu nástroje, vstupu, výstupu a timestampu hostitele. Server zapíše událost do inboxu zachycení ve state store, uloží pozorování, pak odstraní položku z inboxu. Status kód říká, co se stalo:
+**Doručení zachycení.** Hooky odesílají pozorování na `POST /agentmemory/observe`. Při nastavení `AGENTMEMORY_CODEX_TURNS=true` odesílají uživatelské zprávy v tazích Codexu na `POST /agentmemory/codex/observe`. Každý požadavek obsahuje `eventId`. Je to vlastní id hostitele pro to volání, pokud ho payload má (například `tool_use_id` z Claude Code), jinak hash session, typu hooku, názvu nástroje, vstupu, výstupu a timestampu hostitele. Server zapíše událost do inboxu zachycení ve state store, uloží pozorování, pak odstraní položku z inboxu. Status kód říká, co se stalo:
 
 | Status | pole `status` | Význam |
 |---|---|---|

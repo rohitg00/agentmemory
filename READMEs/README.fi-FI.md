@@ -1199,6 +1199,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Aloita istunto + hae konteksti |
 | `POST` | `/agentmemory/session/end` | Päätä istunto |
 | `POST` | `/agentmemory/observe` | Tallenna havainto (katso tallennuksen toimitus alla) |
+| `POST` | `/agentmemory/codex/observe` | Codex-vuorojen käyttäjäviestit. Määritä päivityksen yhteydessä välityspalvelin välittämään myös tämän reitin pyynnöt, jotta jonossa olevat viestit eivät vanhene. |
 | `GET` | `/agentmemory/capture` | Tallennuksen saapuvat, dead letterit ja offline-spool |
 | `POST` | `/agentmemory/capture/retry` | Yritä dead-letter-tallennuksia uudelleen |
 | `POST` | `/agentmemory/capture/drain` | Lähetä paikallinen offline-spool nyt |
@@ -1219,7 +1220,7 @@ Täysi endpoint-lista: [Generoitu REST-viite](../plugin/skills/agentmemory-rest-
 
 </details>
 
-**Tallennuksen toimitus.** Hookit lähettävät joka havainnon kerran osoitteeseen `POST /agentmemory/observe` `eventId`:n kanssa. Se on isännän oma ID kutsulle, kun hyötykuormalla on sellainen (esimerkiksi Claude Coden `tool_use_id`), muuten tiiviste istunnosta, hook-tyypistä, työkalun nimestä, syötteestä, tulosteesta ja isännän aikaleimasta. Palvelin kirjoittaa tapahtuman tallennuksen saapuviin tilavarastossa, tallentaa havainnon, ja poistaa sitten saapuva-merkinnän. Tilakoodi kertoo, mitä tapahtui:
+**Tallennuksen toimitus.** Hookit lähettävät havainnot osoitteeseen `POST /agentmemory/observe`. Asetuksella `AGENTMEMORY_CODEX_TURNS=true` ne lähettävät Codex-vuorojen käyttäjäviestit osoitteeseen `POST /agentmemory/codex/observe`. Jokainen pyyntö sisältää tunnisteen `eventId`. Se on isännän oma ID kutsulle, kun hyötykuormalla on sellainen (esimerkiksi Claude Coden `tool_use_id`), muuten tiiviste istunnosta, hook-tyypistä, työkalun nimestä, syötteestä, tulosteesta ja isännän aikaleimasta. Palvelin kirjoittaa tapahtuman tallennuksen saapuviin tilavarastossa, tallentaa havainnon, ja poistaa sitten saapuva-merkinnän. Tilakoodi kertoo, mitä tapahtui:
 
 | Tila | `status`-kenttä | Merkitys |
 |---|---|---|

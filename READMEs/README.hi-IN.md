@@ -1214,6 +1214,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Session शुरू करें + context प्राप्त करें |
 | `POST` | `/agentmemory/session/end` | Session समाप्त करें |
 | `POST` | `/agentmemory/observe` | Observation capture करें (नीचे capture delivery देखें) |
+| `POST` | `/agentmemory/codex/observe` | Codex टर्न में उपयोगकर्ता के संदेश। अपग्रेड के समय प्रॉक्सी को इस रूट के अनुरोध भी फ़ॉरवर्ड करने के लिए सेट करें, ताकि कतार में मौजूद संदेशों की समय सीमा न बीते। |
 | `GET` | `/agentmemory/capture` | Capture inbox, dead letters, और offline spool |
 | `POST` | `/agentmemory/capture/retry` | Dead-letter captures को retry करें |
 | `POST` | `/agentmemory/capture/drain` | Local offline spool अभी भेजें |
@@ -1234,7 +1235,7 @@ Full endpoint list: [REST API](../plugin/skills/agentmemory-rest-api/REFERENCE.m
 
 </details>
 
-**Capture delivery।** Hooks हर observation को एक `eventId` के साथ `POST /agentmemory/observe` पर एक बार भेजते हैं। जब payload के पास अपना एक id होता है (उदाहरण के लिए Claude Code का `tool_use_id`) तो यह call के लिए host की अपनी id होती है, अन्यथा session, hook type, tool name, input, output, और host timestamp का एक hash। Server event को state store में एक capture inbox में लिखता है, observation को store करता है, फिर inbox entry को हटा देता है। Status code बताता है कि क्या हुआ:
+**Capture delivery।** Hooks सामान्य observations को `POST /agentmemory/observe` पर भेजते हैं। `AGENTMEMORY_CODEX_TURNS=true` सेट होने पर वे Codex टर्न के उपयोगकर्ता संदेश `POST /agentmemory/codex/observe` पर भेजते हैं। हर अनुरोध में एक `eventId` होता है। जब payload के पास अपना एक id होता है (उदाहरण के लिए Claude Code का `tool_use_id`) तो यह call के लिए host की अपनी id होती है, अन्यथा session, hook type, tool name, input, output, और host timestamp का एक hash। Server event को state store में एक capture inbox में लिखता है, observation को store करता है, फिर inbox entry को हटा देता है। Status code बताता है कि क्या हुआ:
 
 | Status | `status` field | अर्थ |
 |---|---|---|

@@ -10,9 +10,10 @@ import type { StateKV } from "../state/kv.js";
 import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, getEnvVar, getStateBackend } from "../config.js";
 import { logger } from "../logger.js";
-import { captureKey, codexHost, codexEvent, contentPrompt, isValidEventId, legacyPromptEventId, promptSlot } from "../capture/event-id.js";
+import { captureKey, codexHost, codexEvent, isValidEventId, legacyPromptEventId, promptSlot, versionedPrompt } from "../capture/event-id.js";
 import {
   turnSlotDeleted, legacyPromptKey, originDeleted, originReceipt, matchesCapture,
+  hasOriginPin, isOriginPin, originPinKey, removeQueuedCapture,
   guardedRecovery, cancelCapture, clearDeletedTurnPages, drainDeletedTurnPages, inboxScopes, isCaptureKey, wasForgotten, type ForgetFence,
   EVENT_SHARD_CHARS,
   EVENT_SHARDS,
@@ -268,6 +269,7 @@ export function registerCaptureFunctions(
   const inboxScope = (rec: InboxKey) => rec.recovery ? KV.captureRecoveryInbox
     : rec.codexTurn ? KV.captureCodexInbox : KV.captureInbox;
   async function queuedRecord(key: string) {
+    if (isOriginPin(key)) return null;
     const record = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key) ??
       await kv.get<InboxRecord>(KV.captureCodexInbox, key) ??
       await kv.get<InboxRecord>(KV.captureInbox, key);
@@ -287,10 +289,14 @@ export function registerCaptureFunctions(
   }
 
   // Each transport response carries at most one capture. Never accumulate bodies in a sweep.
-  async function inboxHeaders(previews = false, pending?: { sessions: Set<string>; receipts: Set<string> }) {
-    const headers: Array<Omit<InboxRecord, "payload"> & { preview?: string }> = [];
+  async function inboxHeaders(previews = false, pending?: { sessions: Set<string>; receipts: Set<string>; pins: string[] }) {
+    const headers: Array<Omit<InboxRecord, "payload"> & { preview?: string; handoff?: true }> = [];
     for (const scope of inboxScopes) {
       for (const key of await kv.listKeys(scope)) {
+        if (isOriginPin(key)) {
+          pending?.pins.push(key.slice(7));
+          continue;
+        }
         const record = await kv.get<InboxRecord>(scope, key);
         if (!record) continue;
         const { payload, sessionFingerprint: _sessionFingerprint, ...header } = record;
@@ -306,7 +312,7 @@ export function registerCaptureFunctions(
           }
         }
         if (previews) headers.push({ ...header, preview: previewPayload(payload) });
-        else headers.push(header);
+        else headers.push(payload?.captureOrigin?.pin ? { ...header, handoff: true } : header);
       }
     }
     // The state worker can restore a checkpoint without advancing our local revision.
@@ -347,10 +353,10 @@ export function registerCaptureFunctions(
       blocked.filter(row => row.sessionId === sessionId).length >= policy.inboxMax;
   }
 
-  async function removeInbox(rec: InboxKey): Promise<void> {
+  async function removeInbox(rec: InboxRecord): Promise<void> {
     const scope = inboxScope(rec);
     const before = kv.captureInboxRevision;
-    await kv.delete(scope, rec.key);
+    await removeQueuedCapture(kv, scope, rec);
     noteMutation(before);
     inboxByteSizes.delete(scope + ":" + rec.key);
   }
@@ -611,7 +617,10 @@ export function registerCaptureFunctions(
         }
         // A prompt can still be queued after its observation commits.
         // Recheck under the session locks before renewing the recovery copy.
-        const checkHandoff = !!storedKey && (!!raw || (!!prior && state !== "completed"));
+        // A transcript can bind a completed v1 observation to a different
+        // spelling between the optimistic lookup and this lock.
+        const legacyMatch = !!prior && storedKey === prior;
+        const checkHandoff = legacyMatch || (!!storedKey && (!!raw || (!!prior && state !== "completed")));
         const live = checkHandoff
           ? await kv.get<CompressedObservation>(KV.observations(payload.sessionId), observationId)
           : null;
@@ -625,7 +634,7 @@ export function registerCaptureFunctions(
           return { status: "rejected", eventId, error: "Cannot verify Codex observation", code: "prompt_identity", retryable: true };
         }
         try {
-          if (live && prior && storedKey === prior && state !== "completed") {
+          if (live && legacyMatch) {
             // The old address can name a different message in this turn.
             const match = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key,
               fields?.prompt ?? fields?.userPrompt, { maskKinds: fields?.maskKinds, legacyDelivery });
@@ -683,7 +692,7 @@ export function registerCaptureFunctions(
       let storedObservationId: string | undefined;
       // An old masked spelling may equal a literal prompt's current key.
       // Its ordinary receipt, deletion and pending record prove nothing here.
-      if (clientEventId && !maskedLegacy) {
+      async function completed(): Promise<CaptureResult | undefined> {
         const done = await kv.get<CompletedEvent>(eventScope(key), key);
         if (done?.state === "deleted") return duplicate("completed", done.observationId);
         if (done) {
@@ -708,18 +717,23 @@ export function registerCaptureFunctions(
           });
         }
       }
+      if (clientEventId && !maskedLegacy) {
+        const receipt = await completed();
+        if (receipt) return receipt;
+      }
       const queued = maskedLegacy || knownEmpty() ? null : await queuedRecord(key);
       if (queued) {
         const origin = queued.payload?.captureOrigin;
-        if (!origin || origin.prior === raw?.prior) {
+        if (!origin || (origin.prior === raw?.prior && await hasOriginPin(kv, origin, key))) {
           return queuedDuplicate(queued);
         }
-        // A different address can still cancel this pending copy. Don't
-        // acknowledge a new sender until its own observation is durable.
+        // A rolled-back worker can remove the source pin and age out its
+        // fence. Cancellation also recovers a committed handoff's receipt.
         if (!await cancelIfForgotten(queued)) {
           return { status: "rejected", eventId, error: "Legacy prompt still pending", code: "prompt_identity", retryable: true };
         }
-        if (await eventDeleted(key)) return duplicate("completed", queued.observationId);
+        const receipt = await completed();
+        if (receipt) return receipt;
       }
       if (prior) {
         // A pre-follow-up deletion covered the whole prompt slot.
@@ -771,10 +785,13 @@ export function registerCaptureFunctions(
       if (raw) {
         const queuedAt = typeof input.spooledAt === "string" && Date.parse(input.spooledAt) < acceptedAt
           ? input.spooledAt : new Date(acceptedAt).toISOString();
-        cleanPayload.captureOrigin = { sessionId: raw.sessionId, project: raw.project, prior: raw.prior, queuedAt };
+        cleanPayload.captureOrigin = { sessionId: raw.sessionId, project: raw.project, prior: raw.prior,
+          queuedAt, pin: randomBytes(16).toString("hex") };
       }
       const rec: InboxRecord = {
-        ...(input.recovery ? { recovery: true } : {}),
+        // Old sweepers and manual retries must wait for a worker that
+        // understands the original address and can lock both sessions.
+        ...(input.recovery || raw ? { recovery: true } : {}),
         ...(turn ? { codexTurn: true, sessionFingerprint: await sessionFingerprint(payload.sessionId) } : {}),
         key,
         eventId,
@@ -791,7 +808,15 @@ export function registerCaptureFunctions(
       };
       rec.payloadBytes = payloadSize(rec);
       const admit = () => withKeyedLock("capture:admission", async () => {
-        if (await inboxFull(rec.sessionId, rec.payloadBytes!)) return false;
+        const origin = rec.payload.captureOrigin;
+        const pin = origin && {
+          key: originPinKey(key), nonce: origin.pin, sessionId: origin.sessionId, acceptedAt: origin.queuedAt,
+          updatedAt: rec.updatedAt, recovery: true, eventSource: "server", status: "pending",
+          observationId: originPinKey(key), payloadBytes: 0,
+        };
+        if (pin) pin.payloadBytes = Buffer.byteLength(JSON.stringify(pin));
+        if (await inboxFull(rec.sessionId, rec.payloadBytes! + (pin?.payloadBytes ?? 0))) return false;
+        if (pin) await kv.set(KV.captureRecoveryInbox, pin.key, pin);
         await saveInbox(rec);
         return true;
       });
@@ -820,7 +845,8 @@ export function registerCaptureFunctions(
     return withKeyedLock(`capture:${key}`, async () => {
       const rec = await queuedRecord(key);
       if (!rec || await cancelIfForgotten(rec)) return "gone";
-      if (rec.recovery && guardedRecovery.getStore() !== key && !queuedPriorPrompt(rec, guardedRecovery.getStore())) return "waiting";
+      if (rec.recovery && !rec.payload?.captureOrigin?.pin &&
+          guardedRecovery.getStore() !== key && !queuedPriorPrompt(rec, guardedRecovery.getStore())) return "waiting";
       if (rec.payload?.codexTurn && !codexTurnsEnabled()) return "waiting";
       if (rec.status === "dead" && !force) return "waiting";
       if (!force && rec.status === "retrying" && rec.nextAttemptAt && Date.parse(rec.nextAttemptAt) > Date.now()) return "waiting";
@@ -844,7 +870,7 @@ export function registerCaptureFunctions(
     let deadLettered = 0;
     const now = Date.now();
     const due = records
-      .filter((r) => r && !r.recovery && r.status !== "dead")
+      .filter((r) => r && (!r.recovery || r.handoff) && r.status !== "dead")
       .filter((r) => r.status === "pending" || !r.nextAttemptAt || Date.parse(r.nextAttemptAt) <= now)
       .sort((a, b) => a.acceptedAt.localeCompare(b.acceptedAt));
     for (const rec of due) {
@@ -874,8 +900,16 @@ export function registerCaptureFunctions(
     const retainedAt = (ev: CompletedEvent) => ev.deletedAt ?? ev.completedAt;
     // A whole turn can be deleted while a follow-up waits for capacity.
     // The worker may be offline longer than the ordinary receipt lifetime.
-    const pending = { sessions: new Set<string>(), receipts: new Set<string>() };
+    const pending = { sessions: new Set<string>(), receipts: new Set<string>(), pins: [] as string[] };
     const inbox = await inboxHeaders(false, pending);
+    const transfers = new Set(inbox.filter(r => r.handoff).map(r => r.key));
+    for (const key of pending.pins) {
+      if (transfers.has(key)) continue;
+      await withKeyedLock(`capture:${key}`, async () => {
+        const current = await kv.get<InboxRecord>(KV.captureRecoveryInbox, key);
+        if (!current?.payload?.captureOrigin?.pin) await kv.delete(KV.captureRecoveryInbox, originPinKey(key));
+      });
+    }
     let removed = 0;
     for (let i = 0; i < EVENT_SHARDS; i++) {
       const scope = KV.captureEvents(i.toString(16).padStart(EVENT_SHARD_CHARS, "0"));
@@ -931,7 +965,7 @@ export function registerCaptureFunctions(
           const current = await kv.get<InboxRecord>(inboxScope(rec), rec.key);
           if (current?.status !== "dead" || current.deadAt !== rec.deadAt ||
               current.updatedAt !== rec.updatedAt || current.acceptedAt !== rec.acceptedAt) return;
-          await removeInbox(rec);
+          await removeInbox(current);
           removed++;
         }).catch(() => {});
       }
@@ -946,7 +980,7 @@ export function registerCaptureFunctions(
     const payload = spoolPayload(record.body);
     if (!payload) return "rejected";
     // Use the same address as an HTTP submission of this prompt.
-    if (contentPrompt(record.eventId, record.body)) {
+    if (versionedPrompt(record.eventId, record.body) === "content") {
       payload.sessionId = payload.sessionId.trim();
       payload.project = payload.project.trim();
     }
@@ -1073,7 +1107,8 @@ export function registerCaptureFunctions(
         return withKeyedLocks(keys.map(id => `capture:${id}`), async () => {
           for (const id of keys) {
             const rec = await kv.get<InboxRecord>(KV.captureRecoveryInbox, id);
-            if (rec?.recovery && rec.key === id && (id === key || queuedPriorPrompt(rec, key))) await removeInbox(rec);
+            if (rec?.recovery && !rec.payload?.captureOrigin && rec.key === id &&
+                (id === key || queuedPriorPrompt(rec, key))) await removeInbox(rec);
           }
           return { discarded: true };
         });

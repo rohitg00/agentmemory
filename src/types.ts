@@ -260,7 +260,7 @@ export interface HookPayload {
   captureKey?: string;
   captureAcceptedAt?: string;
   // Internal replay guard while a pre-upgrade hook's prompt is pending.
-  captureOrigin?: { sessionId: string; project: string; prior: string; queuedAt: string };
+  captureOrigin?: { sessionId: string; project: string; prior: string; queuedAt: string; pin?: string };
   codexTurn?: { turnId: string; role: string; event: string };
 }
 

@@ -1201,6 +1201,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Arranca sesión + obtiene contexto |
 | `POST` | `/agentmemory/session/end` | Termina sesión |
 | `POST` | `/agentmemory/observe` | Captura observación (ver entrega de captura más abajo) |
+| `POST` | `/agentmemory/codex/observe` | Mensajes del usuario en turnos de Codex. Al actualizar, configura el proxy para que también reenvíe esta ruta y los mensajes en cola no caduquen. |
 | `GET` | `/agentmemory/capture` | Inbox de captura, dead letters y spool offline |
 | `POST` | `/agentmemory/capture/retry` | Reintenta capturas dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Envía ahora el spool offline local |
@@ -1221,7 +1222,7 @@ Lista completa de endpoints: [REST API](../plugin/skills/agentmemory-rest-api/RE
 
 </details>
 
-**Entrega de captura.** Los hooks envían cada observación una vez a `POST /agentmemory/observe` con un `eventId`. Es el id propio del host para la llamada cuando el payload tiene uno (por ejemplo el `tool_use_id` de Claude Code), o si no, un hash de la sesión, el tipo de hook, el nombre de la tool, la entrada, la salida y el timestamp del host. El servidor escribe el evento en un inbox de captura en el state store, almacena la observación, y luego elimina la entrada del inbox. El código de estado indica qué pasó:
+**Entrega de captura.** Los hooks envían las observaciones a `POST /agentmemory/observe`. Con `AGENTMEMORY_CODEX_TURNS=true`, envían los mensajes del usuario en turnos de Codex a `POST /agentmemory/codex/observe`. Cada solicitud incluye un `eventId`. Es el id propio del host para la llamada cuando el payload tiene uno (por ejemplo el `tool_use_id` de Claude Code), o si no, un hash de la sesión, el tipo de hook, el nombre de la tool, la entrada, la salida y el timestamp del host. El servidor escribe el evento en un inbox de captura en el state store, almacena la observación, y luego elimina la entrada del inbox. El código de estado indica qué pasó:
 
 | Status | campo `status` | Significado |
 |---|---|---|

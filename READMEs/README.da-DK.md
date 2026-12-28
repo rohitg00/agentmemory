@@ -1207,6 +1207,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Start session + få kontekst |
 | `POST` | `/agentmemory/session/end` | Afslut session |
 | `POST` | `/agentmemory/observe` | Indsaml observation (se capture-levering nedenfor) |
+| `POST` | `/agentmemory/codex/observe` | Brugerbeskeder i Codex. Indstil ved opgradering proxyen til også at videresende denne rute, så beskeder i køen ikke udløber. |
 | `GET` | `/agentmemory/capture` | Capture-inbox, dead letters og offline-spool |
 | `POST` | `/agentmemory/capture/retry` | Gentag dead-letter-captures |
 | `POST` | `/agentmemory/capture/drain` | Send den lokale offline-spool nu |
@@ -1227,7 +1228,7 @@ Fuld endpoint-liste: [REST API](../plugin/skills/agentmemory-rest-api/REFERENCE.
 
 </details>
 
-**Capture-levering.** Hooks sender hver observation én gang til `POST /agentmemory/observe` med et `eventId`. Det er hostens eget id for kaldet, når payloaden har et (for eksempel Claude Codes `tool_use_id`), ellers en hash af sessionen, hook-typen, tool-navnet, input, output og host-timestamp. Serveren skriver eventet til en capture-inbox i state-store'en, lagrer observationen, og fjerner derefter inbox-indgangen. Statuskoden siger, hvad der skete:
+**Capture-levering.** Hooks sender observationer til `POST /agentmemory/observe`. Med `AGENTMEMORY_CODEX_TURNS=true` sendes brugerbeskeder i Codex i stedet til `POST /agentmemory/codex/observe`. Hver anmodning har et `eventId`. Det er hostens eget id for kaldet, når payloaden har et (for eksempel Claude Codes `tool_use_id`), ellers en hash af sessionen, hook-typen, tool-navnet, input, output og host-timestamp. Serveren skriver eventet til en capture-inbox i state-store'en, lagrer observationen, og fjerner derefter inbox-indgangen. Statuskoden siger, hvad der skete:
 
 | Status | `status` field | Meaning |
 |---|---|---|

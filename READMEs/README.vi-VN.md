@@ -1209,6 +1209,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | Bắt đầu session + lấy context |
 | `POST` | `/agentmemory/session/end` | Kết thúc session |
 | `POST` | `/agentmemory/observe` | Capture observation (xem phần capture delivery dưới đây) |
+| `POST` | `/agentmemory/codex/observe` | Tin nhắn của người dùng trong mỗi lượt Codex. Khi nâng cấp, hãy cấu hình proxy để chuyển tiếp cả yêu cầu trên tuyến này, tránh để tin nhắn trong hàng đợi hết hạn. |
 | `GET` | `/agentmemory/capture` | Capture inbox, dead letter và offline spool |
 | `POST` | `/agentmemory/capture/retry` | Retry các capture dead-letter |
 | `POST` | `/agentmemory/capture/drain` | Gửi offline spool cục bộ ngay |
@@ -1229,7 +1230,7 @@ Danh sách endpoint đầy đủ: [REST API](../plugin/skills/agentmemory-rest-a
 
 </details>
 
-**Capture delivery.** Hook gửi mỗi observation một lần tới `POST /agentmemory/observe` kèm một `eventId`. Đó là id riêng của host cho lệnh gọi này khi payload có sẵn một id (ví dụ `tool_use_id` của Claude Code), nếu không thì là một hash của session, loại hook, tên tool, input, output và timestamp của host. Server viết event vào một capture inbox trong state store, lưu observation, rồi xóa entry trong inbox. Status code nói lên điều gì đã xảy ra:
+**Capture delivery.** Các hook gửi dữ liệu quan sát đến `POST /agentmemory/observe`. Khi bật `AGENTMEMORY_CODEX_TURNS=true`, các hook gửi tin nhắn của người dùng trong lượt Codex đến `POST /agentmemory/codex/observe`. Mỗi yêu cầu đều có một `eventId`. Đó là id riêng của host cho lệnh gọi này khi payload có sẵn một id (ví dụ `tool_use_id` của Claude Code), nếu không thì là một hash của session, loại hook, tên tool, input, output và timestamp của host. Server viết event vào một capture inbox trong state store, lưu observation, rồi xóa entry trong inbox. Status code nói lên điều gì đã xảy ra:
 
 | Status | Field `status` | Ý nghĩa |
 |---|---|---|

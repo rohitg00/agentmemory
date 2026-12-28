@@ -514,6 +514,45 @@ it.each(["sk-" + "x".repeat(20), "password=canary"])("keeps a stable prompt iden
   expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
 });
 
+it.each([[false, false], [true, false], [false, true], [true, true]])(
+  "rechecks a legacy match after transcript confirmation (retained=%s, expired=%s)", async (retained, expired) => {
+    const original = "inspect APP_TOKEN=" + "x".repeat(32) + " next";
+    const literal = stripPrivateData(original);
+    const { sdk, kv, publish, rec, send, observationId } = legacyPrompt(literal, retained);
+    await publish();
+    if (expired) await kv.delete(captureEventScope(rec.key), rec.key);
+    const { prompt, maskKinds } = scrubHookPrompt(original);
+    const id = (text: string) => codexEvent("p", "s", "prompt_submit", { turn_id: "a", prompt: text })!.eventId;
+    const key = captureKey("p", "s", id(prompt));
+    const read = kv.get;
+    let confirmed = false;
+    kv.get = async <T>(scope: string, k: string) => {
+      const row = await read<T>(scope, k);
+      if (!confirmed && scope === KV.observations("s") && k === observationId) {
+        confirmed = true;
+        // The guarded transcript writer commits between lookup and acknowledgment.
+        await guardedRecovery.run(key, () => sdk.trigger("mem::capture-drain", {
+          key, priorPrompt: { project: "p", sessionId: "s", key: rec.key, prompt },
+        }), undefined, undefined, () => id(literal));
+      }
+      return row;
+    };
+    const first = await send(literal, "?");
+    kv.get = read;
+    expect(confirmed).toBe(true);
+    expect(await kv.get(KV.observations("s"), observationId)).toMatchObject({
+      codexTurn: { verifiedPromptEventId: id(prompt) },
+    });
+    expect(first).toMatchObject({ status: "rejected", code: "ambiguous_prompt", retryable: true });
+    expect(await send(prompt, maskKinds)).toMatchObject({ status: "duplicate", observationId });
+    const fresh = await send(literal, "?");
+    expect(fresh.status).toBe("accepted");
+    expect(fresh.observationId).not.toBe(observationId);
+    expect(await send(literal, "?")).toMatchObject({ status: "duplicate", observationId: fresh.observationId });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  },
+);
+
 it.each(["legacy", "retained", "current", "marked"])("does not revive a forgotten %s observation while waiting to repair its index", async path => {
   const { kv, publish, send, rec } = legacyPrompt("racing deletion", path === "retained");
   if (path !== "current") await publish();

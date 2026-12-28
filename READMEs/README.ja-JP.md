@@ -1213,6 +1213,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 | `POST` | `/agentmemory/session/start` | セッション開始 + コンテキスト取得 |
 | `POST` | `/agentmemory/session/end` | セッション終了 |
 | `POST` | `/agentmemory/observe` | 観測のキャプチャ(配送の詳細は下記のキャプチャ配送を参照) |
+| `POST` | `/agentmemory/codex/observe` | Codex ターンのユーザーメッセージ。アップグレード時は、キュー内のメッセージが期限切れにならないよう、プロキシでこの経路も転送してください。 |
 | `GET` | `/agentmemory/capture` | キャプチャの受信箱、デッドレター、オフラインスプール |
 | `POST` | `/agentmemory/capture/retry` | デッドレターになったキャプチャを再試行 |
 | `POST` | `/agentmemory/capture/drain` | ローカルのオフラインスプールを今すぐ送信 |
@@ -1233,7 +1234,7 @@ curl -fsS -H "Authorization: Bearer ${AGENTMEMORY_SECRET:?missing server secret}
 
 </details>
 
-**キャプチャの配送。** hooks は各観測を `eventId` 付きで 1 回だけ `POST /agentmemory/observe` に送信します。これは、ペイロードに id がある場合(例えば Claude Code の `tool_use_id`)はその呼び出しに対するホスト自身の id であり、そうでない場合はセッション、hook のタイプ、ツール名、入力、出力、ホストのタイムスタンプのハッシュです。サーバーはそのイベントをステートストア内のキャプチャ受信箱に書き込み、観測を保存し、その後受信箱のエントリを削除します。ステータスコードは何が起きたかを表します:
+**キャプチャの配送。** フックは観測を `POST /agentmemory/observe` に送信します。`AGENTMEMORY_CODEX_TURNS=true` の場合、Codex ターンのユーザーメッセージは `POST /agentmemory/codex/observe` に送信します。どちらのリクエストにも `eventId` が含まれます。これは、ペイロードに id がある場合(例えば Claude Code の `tool_use_id`)はその呼び出しに対するホスト自身の id であり、そうでない場合はセッション、hook のタイプ、ツール名、入力、出力、ホストのタイムスタンプのハッシュです。サーバーはそのイベントをステートストア内のキャプチャ受信箱に書き込み、観測を保存し、その後受信箱のエントリを削除します。ステータスコードは何が起きたかを表します:
 
 | ステータス | `status` フィールド | 意味 |
 |---|---|---|
