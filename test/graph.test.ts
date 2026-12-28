@@ -8,6 +8,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { persistGraphDelta, registerGraphFunction } from "../src/functions/graph.js";
+import { queryAudit } from "../src/functions/audit.js";
 import { pinGraphState } from "../src/state/graph-generation.js";
 import type {
   CompressedObservation,
@@ -496,6 +497,81 @@ ${keep ? "" : '<relationship type="uses" source="main" target="other.ts" source_
     const edges = await kv.list<GraphEdge>("mem:graph:edges");
     expect(edges).toHaveLength(1);
     expect(edges[0].type).toBe("uses");
+  });
+
+  it("graph-extract drops identifier-shaped LLM entities and their relationships", async () => {
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="file" name="src/index.ts"/>
+<entity type="concept" name="t_544d1c28"/>
+<entity type="concept" name="[SILENT]"/>
+</entities>
+<relationships>
+<relationship type="related_to" source="t_544d1c28" target="src/index.ts" weight="0.9"/>
+</relationships>`);
+
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [testObs],
+    })) as {
+      success: boolean;
+      nodesAdded: number;
+      edgesAdded: number;
+      nodesRejected: Record<string, number>;
+    };
+
+    expect(result.success).toBe(true);
+    expect(result.nodesAdded).toBe(1);
+    expect(result.edgesAdded).toBe(0);
+    expect(result.nodesRejected).toEqual({ identifier: 1, sentinel: 1 });
+
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    expect(nodes.map((n) => n.name)).toEqual(["src/index.ts"]);
+    expect(await kv.list<GraphEdge>("mem:graph:edges")).toHaveLength(0);
+  });
+
+  it("graph-extract audits a batch whose entities were all rejected", async () => {
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="concept" name="t_544d1c28"/>
+</entities>`);
+
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [{ ...testObs, files: [], concepts: ["mem_mu1x3tmb"] }],
+    })) as { success: boolean; nodesAdded: number; nodesRejected: Record<string, number> };
+
+    expect(result).toMatchObject({ success: true, nodesAdded: 0 });
+    expect(result.nodesRejected).toEqual({ identifier: 2 });
+    expect(await kv.list<GraphNode>("mem:graph:nodes")).toHaveLength(0);
+    const { entries } = await queryAudit(kv as never, { operation: "observe" });
+    expect(entries.map((e) => e.details)).toContainEqual({
+      nodesExtracted: 0,
+      edgesExtracted: 0,
+      nodesRejected: { identifier: 2 },
+    });
+  });
+
+  it("graph-extract takes a cut-off answer whose whole entities were all rejected as an answer", async () => {
+    // The block ends without </entities>, but it already holds a whole entity, left out for its name.
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="concept" name="t_544d1c28"/>
+`);
+
+    const result = (await sdk.trigger("mem::graph-extract", {
+      observations: [{ ...testObs, files: [], concepts: [] }],
+    })) as { success: boolean; failedBatches: number; nodesRejected: Record<string, number> };
+
+    expect(result).toMatchObject({ success: true, failedBatches: 0 });
+    expect(result.nodesRejected).toEqual({ identifier: 1 });
+
+    // A mid-entity cut-off still records the rejected whole entity while flagging the malformed tail for retry.
+    mockProvider.compress.mockResolvedValueOnce(`<entities>
+<entity type="concept" name="t_544d1c28"/>
+<entity type="concept" name="cut`);
+
+    const partial = (await sdk.trigger("mem::graph-extract", {
+      observations: [{ ...testObs, files: [], concepts: [] }],
+    })) as { success: boolean; failedBatches: number; nodesRejected: Record<string, number> };
+
+    expect(partial).toMatchObject({ success: false, failedBatches: 1 });
+    expect(partial.nodesRejected).toEqual({ identifier: 1 });
   });
 
   it("graph-extract tolerates reordered attributes", async () => {

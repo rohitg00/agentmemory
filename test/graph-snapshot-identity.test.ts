@@ -128,11 +128,17 @@ it("keeps canonical counts and degrees accurate when earlier IDs are reimported 
     stats: { totalNodes: 3, totalEdges: 1 }, topDegrees: { a: 1, z: 1, old: 0 },
   });
   expect(await rebuild()).toMatchObject({ totalNodes: 3, totalEdges: 1 });
+  // An older edge backup preserves newer edge metadata (R6-1); retiring the
+  // edge explicitly drops its canonical count, degrees, and index entry.
   await persistGraphRecords(kv, [node("old", earlier)], [link("edge", earlier)]);
+  expect(await snapshot()).toMatchObject({
+    stats: { totalNodes: 2, totalEdges: 1 }, topDegrees: { a: 1, z: 1 },
+  });
+  expect(await kv.get(KV.graphNameIndex, "concept|old")).toBeNull();
+  await persistGraphRecords(kv, [], [{ ...link("edge"), stale: true }]);
   expect(await snapshot()).toMatchObject({
     stats: { totalNodes: 2, totalEdges: 0 }, topDegrees: { a: 0, z: 0 }, topEdges: [],
   });
-  expect(await kv.get(KV.graphNameIndex, "concept|old")).toBeNull();
   expect(await kv.get(KV.graphEdgeKey, "a|z|uses")).toBeNull();
 });
 

@@ -198,7 +198,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
           isLatest: true,
         };
 
-        await writeSuccessor(kv, evolved, existing, now);
+        const expectedRevision = await writeSuccessor(kv, evolved, existing, now);
         try {
           getSearchIndex().remove(existing.id);
         } catch {}
@@ -258,7 +258,7 @@ export function registerRelationsFunction(sdk: IIIClient, kv: StateKV): void {
         await sdk
           .trigger({
             function_id: "mem::cascade-update",
-            payload: { supersededMemoryId: existing.id },
+            payload: { supersededMemoryId: existing.id, expectedRevision },
             action: TriggerAction.Void(),
           })
           .catch(() => {});

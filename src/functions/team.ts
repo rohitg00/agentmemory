@@ -7,6 +7,7 @@ import type {
   CompressedObservation,
 } from "../types.js";
 import { KV, generateId } from "../state/schema.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import type { StateKV } from "../state/kv.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
@@ -125,7 +126,7 @@ export function registerTeamFunction(
           }
         }
         if (item.type === "pattern" && mem?.content) {
-          patterns.push(mem.content.slice(0, 100));
+          patterns.push(sliceUtf16Safe(mem.content, 100));
         }
       }
     }

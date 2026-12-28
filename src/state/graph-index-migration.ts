@@ -8,7 +8,8 @@ import { safeAudit, stateScopeFilePath } from "../functions/audit.js";
 import { replayDeferredCascades } from "../functions/cascade.js";
 import type { StateKV } from "./kv.js";
 import { KV } from "./schema.js";
-import { getGraphGeneration, pinGraphState } from "./graph-generation.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
+import { generationMatches, getGraphGeneration, pinGraphState } from "./graph-generation.js";
 import { withKeyedLock } from "./keyed-mutex.js";
 import { withoutGraphRecovery } from "./graph-consistency.js";
 import {
@@ -188,7 +189,7 @@ function errorMessage(error: unknown): string {
   const detail = typeof record?.code === "string"
     ? `${record.code}: ${typeof record.message === "string" ? record.message : String(error)}`
     : typeof record?.message === "string" ? record.message : String(error);
-  return `${base} (${detail.slice(0, 300)})`;
+  return `${base} (${sliceUtf16Safe(detail, 300)})`;
 }
 
 async function singleScopeFileBytes(generation: string | null): Promise<number | null> {
@@ -206,7 +207,7 @@ export async function getGraphIndexMigrationStatus(kv: StateKV): Promise<GraphIn
       getGraphIndexReadStatus(state), state.get<unknown>(KV.graphIndexMigration, GRAPH_INDEX_MIGRATION_KEY),
     ]);
     const job = readJob(stored);
-    if ((await kv.get(KV.graphControl, "generation") ?? null) !== generation) {
+    if (!generationMatches(generation, await kv.get<string>(KV.graphControl, "generation") ?? null)) {
       return { state: "unavailable", ready: false, coverage: "unknown", action: "Graph generation changed. Read status again." };
     }
     const matching = job?.generation === generation && job?.buildId === control?.buildId ? job : null;

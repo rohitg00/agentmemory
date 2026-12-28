@@ -562,6 +562,63 @@ describe("mem::graph::import-graphify limits, paths and index visibility", () =>
     expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 0 });
   });
 
+  it("keeps sampleIncomplete when replacing a stale owner under incomplete index coverage", async () => {
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({
+      nodes: numberedNodes(2), links: [],
+    }));
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 2 });
+    const old = await kv.get<string>(KV.graphNameIndex, "file|0.ts");
+    await kv.update(KV.graphNodes, old!, [{ type: "set", path: "stale", value: true }]);
+    const control = (await kv.get<Record<string, unknown>>(KV.graphRetrievalControl, "current"))!;
+    await kv.set(KV.graphRetrievalControl, "current", { ...control, incompleteRecords: 1, snapshotStale: true });
+
+    expect(await runImport(kv, { cwd: tmp })).toMatchObject({ success: true, newNodes: 1 });
+    const snapshot = await kv.get<GraphSnapshot>(KV.graphSnapshot, "current");
+    expect(snapshot?.sampleIncomplete).toBe(true);
+    expect(snapshot?.topNodes.map(n => n.id)).not.toContain(old);
+  });
+
+  it("commits an oversized prefix instead of stalling when the deadline expires mid-chunk", async () => {
+    const pad = "x".repeat(3800);
+    const nodes = Array.from({ length: 512 }, (_, i) => ({
+      id: i,
+      label: `file-${i}-${pad}.ts`,
+      file_type: "file",
+      source_file: `src/${i}/${pad}.ts`,
+    }));
+    writeFileSync(join(tmp, "graphify-out", "graph.json"), JSON.stringify({ nodes, links: [] }));
+    const kv = mockKV();
+    const get = kv.get;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let lookupsInCall = 0;
+    kv.get = async <T>(scope: string, key: string) => {
+      if (scope === KV.graphNameIndex && ++lookupsInCall === 450) {
+        now += 90_000;
+      }
+      return get<T>(scope, key);
+    };
+    let imported = 0;
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        lookupsInCall = 0;
+        const result = await runImport(kv, { cwd: tmp });
+        expect(result.nodesImported!).toBeGreaterThan(imported);
+        imported = result.nodesImported!;
+        if (result.success) break;
+        expect(result.paused).toBe(true);
+      }
+    } finally {
+      clock.mockRestore();
+      kv.get = get;
+    }
+    expect(imported).toBe(nodes.length);
+    expect(await kv.list(KV.graphNodes)).toHaveLength(nodes.length);
+    expect(await kv.list(KV.graphControl)).toEqual([]);
+  }, 15_000);
+
   it("drops retired edge counts when a new delta follows a direct update", async () => {
     const { kv } = createGraphIndexState();
     await initializeGraphIndex(kv, { status: "ready" });
