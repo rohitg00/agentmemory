@@ -115,6 +115,7 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
             return { success: true, checkpoint, unblockedCount };
           }
           if (checkpoint.status !== "pending") {
+            if (checkpoint.status === "expired") await auditCheckpointExpiration(kv, checkpoint);
             return {
               success: false,
               error: `checkpoint already ${checkpoint.status}`,
@@ -174,12 +175,17 @@ export function registerCheckpointsFunction(sdk: IIIClient, kv: StateKV): void {
       let expired = 0;
 
       for (const cp of checkpoints) {
-        if (cp.status === "pending" && isCheckpointDue(cp, now)) {
+        if (
+          (cp.status === "pending" && isCheckpointDue(cp, now)) ||
+          (cp.status === "expired" && cp.expirationAuditPending)
+        ) {
           const didExpire = await withKeyedLock(
             `mem:checkpoint:${cp.id}`,
             async () => {
               const fresh = await kv.get<Checkpoint>(KV.checkpoints, cp.id);
-              if (!fresh || fresh.status !== "pending" || !isCheckpointDue(fresh, now)) return false;
+              if (!fresh) return false;
+              if (fresh.status === "expired") await auditCheckpointExpiration(kv, fresh);
+              if (fresh.status !== "pending" || !isCheckpointDue(fresh, now)) return false;
               await expireCheckpoint(kv, fresh, new Date(), "mem::checkpoint-expire");
               return true;
             },
@@ -197,15 +203,32 @@ function isCheckpointDue(checkpoint: Checkpoint, now: number): boolean {
   return !!checkpoint.expiresAt && new Date(checkpoint.expiresAt).getTime() <= now;
 }
 
-async function expireCheckpoint(kv: StateKV, checkpoint: Checkpoint, now: Date, functionId: string): Promise<void> {
-  checkpoint.status = "expired";
-  checkpoint.resolvedAt = now.toISOString();
-  await kv.set(KV.checkpoints, checkpoint.id, checkpoint);
-  await recordAudit(kv, "checkpoint_resolve", functionId, [checkpoint.id], {
+async function expireCheckpoint(
+  kv: StateKV,
+  checkpoint: Checkpoint,
+  now: Date,
+  functionId: NonNullable<Checkpoint["expirationAuditPending"]>,
+): Promise<void> {
+  const expired: Checkpoint = {
+    ...checkpoint,
+    status: "expired",
+    resolvedAt: now.toISOString(),
+    expirationAuditPending: functionId,
+  };
+  await kv.set(KV.checkpoints, expired.id, expired);
+  await auditCheckpointExpiration(kv, expired);
+}
+
+async function auditCheckpointExpiration(kv: StateKV, checkpoint: Checkpoint): Promise<void> {
+  const { expirationAuditPending, ...audited } = checkpoint;
+  const { id, resolvedAt } = audited;
+  if (!expirationAuditPending || !resolvedAt) return;
+  await recordAudit(kv, "checkpoint_resolve", expirationAuditPending, [id], {
     action: "expire",
     previousStatus: "pending",
     newStatus: "expired",
-  });
+  }, undefined, undefined, { id: `aud_expire_${id}`, timestamp: resolvedAt });
+  await kv.set(KV.checkpoints, id, audited);
 }
 
 async function auditCheckpointResolution(kv: StateKV, checkpoint: Checkpoint): Promise<void> {

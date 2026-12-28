@@ -1037,6 +1037,7 @@ export interface Checkpoint {
   linkedActionIds: string[];
   unblockingPending?: true;
   resolutionAuditPending?: true;
+  expirationAuditPending?: "mem::checkpoint-resolve" | "mem::checkpoint-expire";
 }
 
 export interface Sketch {
