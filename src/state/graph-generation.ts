@@ -9,7 +9,7 @@ const CONTROL_SCOPE = KV.graphControl;
 const CONTROL_KEY = "generation";
 const GRAPH_SCOPES = new Set<string>([
   KV.graphNodes, KV.graphEdges, KV.graphEdgeHistory, KV.graphSnapshot,
-  KV.graphNameIndex, KV.graphEdgeKey, KV.graphNodeDegree, KV.graphMembership,
+  KV.graphNameIndex, KV.graphEdgeKey, KV.graphNodeDegree, KV.graphMembership, KV.graphCoverage,
   KV.graphRetrievalControl, KV.graphRetrievalData, KV.graphIndexMigration, KV.graphIndexManifest,
 ]);
 const DATA_SHARD_SUFFIX = /^:shard:[0-9a-f]{2}$/;

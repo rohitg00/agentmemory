@@ -1,6 +1,6 @@
 {
   "name": "agentmemory",
-  "version": "0.9.39",
+  "version": "0.9.40",
   "description": "Recall project decisions and resume work across sessions with a local AgentMemory server. Includes 12 hooks and 18 skills. Model-based summaries and context injection are optional.",
   "author": {
     "name": "Rohit Ghumare",

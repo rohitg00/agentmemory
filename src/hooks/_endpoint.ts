@@ -28,6 +28,16 @@ export function hookSetting(
   return filled(env[name]);
 }
 
+// The machine the agent runs on knows its identity. A shared daemon only knows
+// its own.
+export function hookAgentId(): string | undefined {
+  return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
+
+export function codexHookEnabled(name: "AGENTMEMORY_CODEX_TURNS" | "AGENTMEMORY_RETAIN_TURN_TEXT"): boolean {
+  return (process.env[name] ?? readEnvFileValue(name)) === "true";
+}
+
 export function contextInjectionEnabled(): boolean {
   const name = "AGENTMEMORY_INJECT_CONTEXT";
   return (process.env[name] ?? readEnvFileValue(name)) === "true";
@@ -74,6 +84,16 @@ export function reportBlockedTransport(endpoint: HookEndpoint): boolean {
     );
   }
   return true;
+}
+
+let rejectedLoginNoticeShown = false;
+
+export function reportRejectedLogin(status: number): void {
+  if (rejectedLoginNoticeShown || (status !== 401 && status !== 403)) return;
+  rejectedLoginNoticeShown = true;
+  process.stderr.write(
+    `[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`,
+  );
 }
 
 export function hookAuthHeaders(endpoint: HookEndpoint): Record<string, string> {

@@ -69,6 +69,8 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     vi.stubEnv("APPDATA", join(home, "AppData", "Roaming"));
     vi.stubEnv("CLAUDE_CONFIG_DIR", "");
     vi.stubEnv("COPILOT_HOME", "");
+    // Muse Code's settings follow this variable, and Linux runners set it to the real config directory.
+    vi.stubEnv("XDG_CONFIG_HOME", "");
     Object.defineProperty(process, "platform", { value: "win32" });
     pluginRootOverride.value = null;
     for (const fn of Object.values(log)) fn.mockClear();
@@ -109,6 +111,94 @@ describe("connect on Windows with a home directory that contains spaces", () => 
     expect((await adapter.install({ dryRun: false, force: false })).kind).toBe("installed");
     const cfg = JSON.parse(readFileSync(join(home, ".kiro", "settings", "mcp.json"), "utf-8"));
     expect(cfg.mcpServers.agentmemory).toMatchObject(WINDOWS_MCP);
+  });
+
+  // Lumo Code and Muse Code keep a server the user set up themselves. A bare npx entry is not one.
+  it("replaces a bare npx entry in Lumo Code", async () => {
+    const path = join(home, ".lumo", "mcp.json");
+    mkdirSync(join(home, ".lumo"), { recursive: true });
+    writeFileSync(path, JSON.stringify({ mcpServers: { agentmemory: { command: "npx", args: ["-y", "@agentmemory/mcp"] } } }));
+    const { adapter } = await import("../src/cli/connect/lumo.js");
+    expect((await adapter.install({ dryRun: false, force: false })).kind).toBe("installed");
+    expect(JSON.parse(readFileSync(path, "utf-8")).mcpServers.agentmemory).toMatchObject(WINDOWS_MCP);
+  });
+
+  it("starts a bare npx entry in Muse Code through cmd and keeps the rest of it", async () => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const args = ["-y", "--registry=https://npm.example.com", "@agentmemory/mcp"];
+    const legacy = { transport: "stdio", command: "npx", args, env: { AGENTMEMORY_TOOLS: "core" } };
+    writeFileSync(path, JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: legacy } }));
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+    expect((await adapter.install({ dryRun: false, force: false })).kind).toBe("installed");
+    expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+      ...legacy, command: "cmd", args: ["/c", "npx", ...args], mode: "optional",
+    });
+  });
+
+  // cmd fills in %NAME% pairs. One percent sign alone, as in a URL escape, stays as written.
+  it.each([
+    ["moves", "--registry=https://npm.example.com/team%20registry/", "installed"],
+    ["leaves", "--cache=%APPDATA%\\npm-cache", "stub"],
+  ])("%s a bare npx entry in Muse Code with the argument %s", async (_verb, option, kind) => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const args = ["-y", option, "@agentmemory/mcp"];
+    const text = JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: { transport: "stdio", command: "npx", args } } });
+    writeFileSync(path, text);
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+
+    expect((await adapter.install({ dryRun: false, force: false })).kind).toBe(kind);
+    if (kind === "stub") expect(readFileSync(path, "utf-8")).toBe(text);
+    else {
+      expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+        transport: "stdio", command: "cmd", args: ["/c", "npx", ...args], mode: "optional",
+      });
+    }
+  });
+
+  // cmd reads `&` in an argument as the end of the command, so the entry cannot be moved behind it.
+  it("leaves a bare npx entry in Muse Code whose arguments cmd would split, unless --force is passed", async () => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const args = ["-y", "--cache=C:\\Research&Development\\npm-cache", "@agentmemory/mcp"];
+    const text = JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: { transport: "stdio", command: "npx", args } } });
+    writeFileSync(path, text);
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+
+    const kept = await adapter.install({ dryRun: false, force: false });
+    expect(kept).toMatchObject({ kind: "stub", reason: expect.stringContaining("--force") });
+    expect(readFileSync(path, "utf-8")).toBe(text);
+
+    expect((await adapter.install({ dryRun: false, force: true })).kind).toBe("installed");
+    expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+      transport: "stdio", ...WINDOWS_MCP, mode: "optional",
+    });
+  });
+
+  // The hint to switch an entry on comes only with an entry that can start and is optional.
+  it.each([
+    ["moves behind cmd", ["-y", "@agentmemory/mcp"], "installed"],
+    ["leaves unchanged", ["-y", "--cache=C:\\Research&Development\\npm-cache", "@agentmemory/mcp"], "stub"],
+  ])("%s a switched-off bare npx entry in Muse Code with the arguments %j", async (_verb, args, kind) => {
+    const path = join(home, ".config", "muse", "settings.json");
+    mkdirSync(join(home, ".config", "muse"), { recursive: true });
+    const legacy = { transport: "stdio", command: "npx", args, enabled: false };
+    const text = JSON.stringify({ schema_version: 1, mcp_servers: { agentmemory: legacy } });
+    writeFileSync(path, text);
+    const { adapter } = await import("../src/cli/connect/muse-code.js");
+
+    const result = await adapter.install({ dryRun: false, force: false });
+    expect(result.kind).toBe(kind);
+    if (kind === "stub") {
+      expect(result).not.toHaveProperty("next");
+      expect(readFileSync(path, "utf-8")).toBe(text);
+    } else {
+      expect(result).toMatchObject({ next: expect.stringContaining('"enabled": true') });
+      expect(JSON.parse(readFileSync(path, "utf-8")).mcp_servers.agentmemory).toEqual({
+        ...legacy, ...WINDOWS_MCP, mode: "optional",
+      });
+    }
   });
 
   it("claude-code writes a cmd-wrapped MCP server and quoted absolute hook commands", async () => {

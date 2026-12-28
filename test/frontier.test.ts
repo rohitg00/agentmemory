@@ -82,6 +82,64 @@ describe("Frontier Functions", () => {
   });
 
   describe("mem::frontier", () => {
+    it("preserves readiness, conflict direction, scores, and tie order in a mixed edge graph", async () => {
+      const createdAt = "2000-01-01T00:00:00.000Z";
+      const [first, second, active, done, waiting, missing, incoming, outgoing] = [
+        makeAction({ id: "z-first", title: "First", createdAt }),
+        makeAction({ id: "a-second", createdAt }),
+        makeAction({ id: "active", status: "active", createdAt }),
+        makeAction({ id: "done", status: "done", createdAt }),
+        makeAction({ id: "waiting", priority: 10, createdAt }),
+        makeAction({ id: "missing", priority: 10, createdAt }),
+        makeAction({ id: "incoming-conflict", priority: 10, createdAt }),
+        makeAction({ id: "outgoing-conflict", priority: 10, createdAt }),
+      ];
+      for (const action of [first, second, active, done, waiting, missing, incoming, outgoing]) {
+        await kv.set("mem:actions", action.id, action);
+      }
+
+      await kv.set("mem:checkpoints", "ci", { id: "ci", status: "passed" });
+      const edges: [ActionEdge["type"], string, string][] = [
+        ["requires", first.id, done.id],
+        ["requires", waiting.id, second.id],
+        ["gated_by", first.id, "ci"],
+        ["gated_by", missing.id, "absent"],
+        ["conflicts_with", active.id, incoming.id],
+        ["conflicts_with", outgoing.id, active.id],
+        ["conflicts_with", first.id, second.id],
+        ["conflicts_with", second.id, "absent"],
+        ["unlocks", first.id, active.id],
+        ["unlocks", first.id, active.id],
+        ["unlocks", first.id, "absent"],
+        ["unlocks", second.id, active.id],
+        ["unlocks", second.id, done.id],
+        ["unlocks", second.id, first.id],
+        ["spawned_by", first.id, done.id],
+        ["spawned_by", first.id, active.id],
+        ["spawned_by", second.id, active.id],
+      ];
+      for (const [i, [type, sourceActionId, targetActionId]] of edges.entries()) {
+        const id = `edge-${i}`;
+        await kv.set<ActionEdge>("mem:action-edges", id, { id, type, sourceActionId, targetActionId, createdAt });
+      }
+
+      const frontier = [
+        { action: first, score: 88, blockers: [], leased: false },
+        { action: second, score: 88, blockers: [], leased: false },
+        { action: active, score: 85, blockers: [], leased: false },
+      ];
+      const result = { success: true, frontier, totalActions: 8, totalUnblocked: 3 };
+      expect(await sdk.trigger("mem::frontier", {})).toEqual(result);
+      expect(await sdk.trigger("mem::frontier", { limit: 1 })).toEqual({ ...result, frontier: [frontier[0]] });
+      expect(await sdk.trigger("mem::next", {})).toEqual({
+        success: true,
+        suggestion: { actionId: first.id, title: first.title, description: "", priority: 5, score: 88, tags: [] },
+        message: "Suggested: First (priority 5, score 88.00)",
+        totalActions: 8,
+        totalUnblocked: 3,
+      });
+    });
+
     it("returns empty frontier when no actions exist", async () => {
       const result = (await sdk.trigger("mem::frontier", {})) as {
         success: boolean;
@@ -352,6 +410,35 @@ describe("Frontier Functions", () => {
   });
 
   describe("mem::next", () => {
+    it.each(["sentinel", "action"])("skips a higher-priority action with an unmet %s gate", async (kind) => {
+      const gated = makeAction({ id: "gated", priority: 10, project: "test" });
+      const available = makeAction({ id: "available", priority: 5, project: "test" });
+      const gateId = "gate";
+      await kv.set("mem:actions", gated.id, gated);
+      await kv.set("mem:actions", available.id, available);
+      if (kind === "sentinel") {
+        await kv.set("mem:sentinels", gateId, { id: gateId, status: "watching" });
+      } else {
+        await kv.set("mem:actions", gateId, makeAction({ id: gateId, status: "active", project: "other" }));
+      }
+      await kv.set("mem:action-edges", "edge", {
+        type: "gated_by", sourceActionId: gated.id, targetActionId: gateId,
+      });
+      expect(await sdk.trigger("mem::next", { project: "test" })).toMatchObject({
+        success: true,
+        suggestion: { actionId: available.id },
+      });
+      if (kind === "sentinel") {
+        await kv.set("mem:sentinels", gateId, { id: gateId, status: "triggered" });
+      } else {
+        await kv.set("mem:actions", gateId, makeAction({ id: gateId, status: "done", project: "other" }));
+      }
+      expect(await sdk.trigger("mem::next", { project: "test" })).toMatchObject({
+        success: true,
+        suggestion: { actionId: gated.id },
+      });
+    });
+
     it("returns top suggestion when actions exist", async () => {
       const action = makeAction({
         id: "act_1",

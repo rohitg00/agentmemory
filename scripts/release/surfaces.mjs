@@ -2,6 +2,7 @@
 export const OWN_VERSION = new Set([
   "integrations/hermes/plugin.yaml", // The Hermes catalog reviews each provider version.
   "integrations/orca/orca-plugin.json", // Orca never replaces a version it has listed.
+  "integrations/convex/package.json", // A client library: it changes with the workspace API, not with each server release.
 ]);
 
 const MANIFEST = /^(?:(?:plugin|packages|integrations|\.[\w-]+-plugin)\/(?:[^/]+\/)*)?(?:package|plugin|[\w-]+[.-]plugin|[\w-]+-extension)\.(?:json|ya?ml)$/;
@@ -22,7 +23,7 @@ export const NPM_PACKAGES = [
 // Catalogs that install a fixed commit or package version of ours. An older one keeps working,
 // so move it when the files changed. Until `pr` merges, the entry exists only on its branch.
 export const PINS = [
-  { name: "ClawHub source", url: "https://clawhub.ai/api/v1/packages/%40rohitg00%2Fagentmemory", folders: ["integrations/openclaw", "plugin/skills"] },
+  { name: "ClawHub source", url: "https://clawhub.ai/api/v1/packages/%40agentmemory%2Fagentmemory", folders: ["integrations/openclaw", "plugin/skills"] },
   { name: "Hermes catalog", repo: "NousResearch/hermes-agent", file: "plugin-catalog/agentmemory.yaml", folders: ["integrations/hermes"] },
   { name: "Claude Code Templates MCP", repo: "davila7/claude-code-templates", file: "cli-tool/components/mcps/devtools/agentmemory.json", folders: ["packages/mcp", "src/mcp"], pr: 1417 },
   { name: "Claude Code Templates skills", repo: "davila7/claude-code-templates", file: "cli-tool/components/skills/productivity/recall/source.json", folders: ["plugin/skills"] },

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir, platform } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 //#region src/cli-data-dir.ts
 function argValue(args, name) {
 	const equals = `${name}=`;
@@ -266,6 +266,9 @@ function hookSetting(name, env = process.env) {
 	if (name === "AGENTMEMORY_SECRET" && optionKey in env) return void 0;
 	return filled(env[name]);
 }
+function hookAgentId() {
+	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+}
 function endpointSettings(env = process.env) {
 	const hostUrl = hookSetting("AGENTMEMORY_URL", env);
 	const file = env.AGENTMEMORY_CREDENTIAL_MODE === "explicit" ? void 0 : readClientFileSettings(env.AGENTMEMORY_ENV_FILE);
@@ -305,6 +308,12 @@ function reportBlockedTransport(endpoint) {
 		process.stderr.write("[agentmemory] AGENTMEMORY_URL must use HTTPS unless it is a loopback address. Nothing was sent.\n");
 	}
 	return true;
+}
+let rejectedLoginNoticeShown = false;
+function reportRejectedLogin(status) {
+	if (rejectedLoginNoticeShown || status !== 401 && status !== 403) return;
+	rejectedLoginNoticeShown = true;
+	process.stderr.write(`[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`);
 }
 function hookAuthHeaders(endpoint) {
 	const h = { "Content-Type": "application/json" };
@@ -445,13 +454,14 @@ function positiveInt(raw, fallback) {
 	return n > 0 ? n : fallback;
 }
 function spoolPolicy(env = process.env) {
-	const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], DEFAULT_MAX_BYTES));
+	const retained = (env.AGENTMEMORY_RETAIN_TURN_TEXT ?? (env === process.env ? readEnvFileValue("AGENTMEMORY_RETAIN_TURN_TEXT") : "")) === "true";
+	const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], retained ? 100 * 1024 * 1024 : DEFAULT_MAX_BYTES));
 	const maxAgeHours = positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS"], DEFAULT_MAX_AGE_HOURS);
 	return {
 		enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
 		maxBytes,
 		maxAgeMs: maxAgeHours * 36e5,
-		maxRecordBytes: Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
+		maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4))
 	};
 }
 function spoolDir(env = process.env) {
@@ -462,6 +472,18 @@ function spoolDir(env = process.env) {
 		env,
 		adoptLegacy: false
 	}).dataDir, "capture-spool");
+}
+function withQueueAgent(record, dir) {
+	if (!/^endpoint-[0-9a-f]{64}$/.test(basename(dir))) return record;
+	const { agentId } = record.body;
+	if (typeof agentId === "string" && agentId.trim()) return record;
+	return {
+		...record,
+		body: {
+			...record.body,
+			agentId: "dsh"
+		}
+	};
 }
 function spoolReadDirs(env = process.env) {
 	const current = spoolDir(env);
@@ -823,9 +845,10 @@ function saveRecoveryCopy(paths, copy, mark, policy, now, replacement) {
 		}) + "\n";
 		return withLock(paths.lock, (locked) => {
 			if (!locked || replacement && !replacement.valid()) return "failed";
-			const available = Math.min(policy.maxRecordBytes, policy.maxBytes - heldBytes(paths));
-			const limit = Math.max(available, replacement?.bytes ?? 0);
-			const line = Buffer.byteLength(full) <= available ? full : copy.compact;
+			const available = policy.maxBytes - heldBytes(paths);
+			const credit = replacement?.bytes ?? 0;
+			const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
+			const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
 			if (Buffer.byteLength(line) > limit) return "failed";
 			const fd = openSync(file, "a", 384);
 			try {
@@ -1036,11 +1059,15 @@ async function drainSpool(url, send, options = {}) {
 				leftover.push(rec);
 				continue;
 			}
+			if (options.eligible && (!await options.eligible(rec).catch(() => false) || Date.now() >= deadline)) {
+				leftover.push(rec);
+				continue;
+			}
 			if (!ownsDrain() || !valid()) return changedClaim();
 			let outcome;
 			try {
 				const replacement = {
-					bytes: sameFile ? Math.min(bytes, MAX_RECORD_BYTES) : 0,
+					bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
 					valid: () => ownsDrain() && valid()
 				};
 				let limit = policy.maxRecordBytes;
@@ -1052,7 +1079,15 @@ async function drainSpool(url, send, options = {}) {
 				if (policy.enabled && !copy) outcome = "deferred";
 				else {
 					processed++;
-					const sent = await send(rec);
+					const queued = withQueueAgent(rec, paths.dir);
+					const data = queued.body["data"];
+					const sent = await send(data && typeof data === "object" && ("turn_id" in data || "turnId" in data) ? {
+						...queued,
+						body: {
+							...queued.body,
+							spooledAt: rec.spooledAt ?? null
+						}
+					} : queued);
 					outcome = typeof sent === "string" ? sent : sent.outcome;
 					if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
 						const writePolicy = sameFile && migrating ? {
@@ -1212,16 +1247,20 @@ function withEventId(body, host, content, options = {}) {
 		eventId: deriveEventId(body.hookType, body.sessionId, source, content ?? body.data)
 	};
 }
-async function post(body, timeoutMs) {
+function largeTurn(body, encoded) {
+	return Boolean(body.data?.turn_id) && Buffer.byteLength(encoded) > 256 * 1024;
+}
+async function post(body, timeoutMs, encoded = JSON.stringify(body)) {
 	if (transportBlocked()) throw new Error("insecure transport");
 	const res = await fetch(`${REST_URL}/agentmemory/observe`, {
 		redirect: "error",
 		method: "POST",
 		headers: authHeaders(),
-		body: JSON.stringify(body),
-		signal: AbortSignal.timeout(timeoutMs)
+		body: encoded,
+		signal: AbortSignal.timeout(isDrainChild() && largeTurn(body, encoded) ? 25e3 : timeoutMs)
 	});
 	const text = await res.text().catch(() => "");
+	if ((res.status === 413 || text.includes("turn_text_too_large")) && String(body.eventId).startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn omitted: input exceeds the capture limit.\n");
 	const outcome = sendOutcome(res.status, text);
 	let mark = null;
 	if (outcome === "delivered" || outcome === "duplicate") try {
@@ -1267,20 +1306,34 @@ function startDrainChild() {
 async function captureObservation(body, timeoutMs) {
 	if (transportBlocked()) return "dropped";
 	const eventId = body.eventId ?? deriveEventId(body.hookType, body.sessionId, null, body.data);
+	const agentId = hookAgentId();
 	const payload = {
 		...body,
-		eventId
+		eventId,
+		...agentId ? { agentId } : {}
 	};
-	const queue = (reason) => appendSpool(REST_URL, eventId, payload, reason).spooled ? "spooled" : "dropped";
+	const queue = (reason) => {
+		if (appendSpool(REST_URL, eventId, payload, reason).spooled) return "spooled";
+		if (eventId.startsWith("evc_")) process.stderr.write("[agentmemory] Codex turn was not delivered or spooled.\n");
+		return "dropped";
+	};
+	const encoded = JSON.stringify(payload);
+	if (largeTurn(payload, encoded) && spoolPolicy().enabled) {
+		if (appendSpool(REST_URL, eventId, payload, "large-turn").spooled) {
+			startDrainChild();
+			return "spooled";
+		}
+	}
 	const deadline = Date.now() + timeoutMs;
 	let result;
 	try {
-		result = await post(payload, timeoutMs);
+		result = await post(payload, timeoutMs, encoded);
 	} catch (err) {
 		const name = err instanceof Error ? err.name : "";
 		return queue(name === "TimeoutError" || name === "AbortError" ? "timeout" : "unreachable");
 	}
 	const { outcome, mark, status } = result;
+	reportRejectedLogin(status);
 	if (outcome === "retry") return queue(status >= 500 ? "server-error" : `http-${status}`);
 	if ((mark ? keepUntilDurable(eventId, payload, mark, deadline) : 0) > 0 || spoolReadDirs().some((dir) => spoolHasRecords(REST_URL, dir))) startDrainChild();
 	return outcome;

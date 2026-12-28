@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "agentmemory REST API",
-    "version": "0.9.39",
+    "version": "0.9.40",
     "summary": "Local REST API of the agentmemory server.",
     "description": "agentmemory is self-hosted. This API is served by the agentmemory server you run on your own machine (`npx -y @agentmemory/agentmemory@latest`), on 127.0.0.1:3111 by default. agent-memory.dev does not host it. Change the port with `--port` or `III_REST_PORT`. Writes that carry a body must send `Content-Type: application/json`. This document is generated from the route registrations in the agentmemory source; field lists come from what each handler reads, and the server validates every request.",
     "license": {
@@ -2920,6 +2920,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "enrichTimeoutMs": {},
                   "files": {
                     "type": "array",
                     "items": {}
@@ -3224,6 +3225,26 @@
             }
           },
           {
+            "name": "observationLimit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          {
+            "name": "observationOffset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          {
             "name": "offset",
             "in": "query",
             "required": false,
@@ -3239,6 +3260,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -3787,7 +3818,7 @@
       "post": {
         "operationId": "postForget",
         "summary": "Delete observations",
-        "description": "Delete observations. Handled by the iii function `api::forget`, which calls `mem::forget`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "Delete observations. Handled by the iii function `api::forget`, which calls `mem::forget`. Requires the bearer secret.",
         "tags": [
           "forget"
         ],
@@ -4085,7 +4116,7 @@
       "delete": {
         "operationId": "deleteGovernanceMemories",
         "summary": "DELETE /agentmemory/governance/memories",
-        "description": "DELETE /agentmemory/governance/memories. Handled by the iii function `api::governance-delete`, which calls `mem::governance-delete`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "DELETE /agentmemory/governance/memories. Handled by the iii function `api::governance-delete`, which calls `mem::governance-delete`. Requires the bearer secret.",
         "tags": [
           "governance"
         ],
@@ -4168,7 +4199,7 @@
       "post": {
         "operationId": "postGraphBuild",
         "summary": "POST /agentmemory/graph/build",
-        "description": "POST /agentmemory/graph/build. Handled by the iii function `api::graph-build`, which calls `mem::graph-extract`. Requires the bearer secret.",
+        "description": "POST /agentmemory/graph/build. Handled by the iii function `api::graph-build`, which calls `mem::graph-build`. Requires the bearer secret.",
         "tags": [
           "graph"
         ],
@@ -4180,6 +4211,12 @@
                 "type": "object",
                 "properties": {
                   "batchSize": {
+                    "type": "number"
+                  },
+                  "cursor": {
+                    "type": "string"
+                  },
+                  "timeBudgetMs": {
                     "type": "number"
                   }
                 },
@@ -4195,6 +4232,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -4219,8 +4266,28 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -4257,6 +4324,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "dryRun": {},
                   "limit": {},
                   "offset": {},
                   "scope": {}
@@ -4307,6 +4375,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "415": {
             "description": "Content-Type must be application/json",
             "content": {
@@ -4344,7 +4422,7 @@
       "post": {
         "operationId": "postGraphExtract",
         "summary": "POST /agentmemory/graph/extract",
-        "description": "POST /agentmemory/graph/extract. Handled by the iii function `api::graph-extract`, which calls `mem::graph-extract`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/graph/extract. Handled by the iii function `api::graph-extract`, which calls `mem::graph-extract`. Requires the bearer secret.",
         "tags": [
           "graph"
         ],
@@ -4411,6 +4489,16 @@
           },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -4550,6 +4638,96 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable or feature disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agentmemory/graph/index/incomplete": {
+      "get": {
+        "operationId": "getGraphIndexIncomplete",
+        "summary": "GET /agentmemory/graph/index/incomplete",
+        "description": "GET /agentmemory/graph/index/incomplete. Handled by the iii function `api::graph-index-incomplete`, which calls `mem::graph-index-incomplete`. Requires the bearer secret.",
+        "tags": [
+          "graph"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -5577,7 +5755,7 @@
       "post": {
         "operationId": "postLeasesRelease",
         "summary": "POST /agentmemory/leases/release",
-        "description": "POST /agentmemory/leases/release. Handled by the iii function `api::lease-release`, which calls `mem::lease-release`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/leases/release. Handled by the iii function `api::lease-release`, which calls `mem::lease-release`. Requires the bearer secret.",
         "tags": [
           "leases"
         ],
@@ -5590,7 +5768,13 @@
                 "properties": {
                   "actionId": {},
                   "agentId": {},
-                  "result": {}
+                  "leaseId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "result": {
+                    "type": "string"
+                  }
                 },
                 "required": [
                   "actionId",
@@ -6621,6 +6805,9 @@
                     "type": "string"
                   },
                   "agentScope": {},
+                  "appFileHistory": {
+                    "type": "boolean"
+                  },
                   "arguments": {},
                   "name": {
                     "type": "string"
@@ -8118,6 +8305,9 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
                   "cwd": {
                     "type": "string"
                   },
@@ -8132,6 +8322,9 @@
                     "type": "string"
                   },
                   "sessionId": {
+                    "type": "string"
+                  },
+                  "spooledAt": {
                     "type": "string"
                   },
                   "timestamp": {
@@ -8203,6 +8396,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
             "content": {
               "application/json": {
                 "schema": {
@@ -8908,8 +9111,17 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
                   "maxFiles": {},
                   "path": {
+                    "type": "string"
+                  },
+                  "rebindProfile": {
+                    "type": "boolean"
+                  },
+                  "rebindSessionId": {
                     "type": "string"
                   }
                 },
@@ -8961,6 +9173,58 @@
           },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/agentmemory/replay/import-source": {
+      "get": {
+        "operationId": "getReplayImportSource",
+        "summary": "GET /agentmemory/replay/import-source",
+        "description": "GET /agentmemory/replay/import-source. Handled by the iii function `api::replay::import-source`. Requires the bearer secret.",
+        "tags": [
+          "replay"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Unavailable or feature disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -9391,8 +9655,19 @@
                   "callerAgentId": {
                     "type": "string"
                   },
+                  "createdBefore": {
+                    "type": "string",
+                    "description": "Exclusive ISO 8601 upper bound (matches records created strictly before this instant). Accepts YYYY-MM-DD or date and HH:MM[:SS[.fraction]] separated by T, t, or space, with optional timezone Z, z, ±HH:MM, ±HHMM, or space-separated HH:MM/HHMM (interpreted as +); leading/trailing whitespace is trimmed, invalid calendar dates are rejected, and zone-less values default to UTC."
+                  },
                   "cwd": {
                     "type": "string"
+                  },
+                  "excludeObservationIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
                   },
                   "format": {
                     "type": "string"
@@ -10115,8 +10390,14 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "agentId": {
+                    "type": "string"
+                  },
                   "final": {
                     "type": "boolean"
+                  },
+                  "project": {
+                    "type": "string"
                   },
                   "sessionId": {
                     "type": "string"
@@ -10163,6 +10444,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -10259,6 +10550,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -11730,6 +12031,7 @@
                   "callerAgentId": {
                     "type": "string"
                   },
+                  "contextScope": {},
                   "expandIds": {
                     "type": "array",
                     "items": {}
@@ -11891,7 +12193,7 @@
       "post": {
         "operationId": "postSnapshotRestore",
         "summary": "POST /agentmemory/snapshot/restore",
-        "description": "POST /agentmemory/snapshot/restore. Handled by the iii function `api::snapshot-restore`, which calls `mem::snapshot-restore`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/snapshot/restore. Handled by the iii function `api::snapshot-restore`, which calls `mem::snapshot-restore`. Requires the bearer secret.",
         "tags": [
           "snapshot"
         ],
@@ -11903,6 +12205,12 @@
                 "type": "object",
                 "properties": {
                   "commitHash": {
+                    "type": "string"
+                  },
+                  "force": {
+                    "type": "boolean"
+                  },
+                  "mode": {
                     "type": "string"
                   }
                 },
@@ -11967,6 +12275,16 @@
           },
           "415": {
             "description": "Content-Type must be application/json",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal error",
             "content": {
               "application/json": {
                 "schema": {
@@ -12791,6 +13109,7 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "limit": {},
                   "queryImageBase64": {
                     "type": "string"
                   },

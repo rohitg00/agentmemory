@@ -1,8 +1,24 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { text } from "node:stream/consumers";
+import { existsSync, opendirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execSync } from "node:child_process";
+//#region src/hooks/_input.ts
+async function readHookInput(stream = process.stdin) {
+	const input = await text(stream);
+	try {
+		const data = JSON.parse(input);
+		if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+		return {
+			input,
+			data
+		};
+	} catch {
+		return null;
+	}
+}
+//#endregion
 //#region src/hooks/_capture-filter.ts
 function preCompactBudget() {
 	const raw = process.env["AGENTMEMORY_PRE_COMPACT_BUDGET"];
@@ -20,7 +36,7 @@ function argValue(args, name) {
 	const idx = args.indexOf(name);
 	if (idx !== -1) return args[idx + 1];
 }
-function expandHome(pathValue, home) {
+function expandHome$1(pathValue, home) {
 	if (pathValue === "~") return home;
 	if (pathValue.startsWith("~/") || pathValue.startsWith("~\\")) return join(home, pathValue.slice(2));
 	return pathValue;
@@ -29,7 +45,7 @@ function isFullyQualifiedWindowsPath(pathValue) {
 	return /^[A-Za-z]:[\\/]/.test(pathValue) || /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(pathValue);
 }
 function absoluteDataDir(pathValue, cwd, home) {
-	const expanded = expandHome(pathValue, home);
+	const expanded = expandHome$1(pathValue, home);
 	if (platform() === "win32") return resolve(cwd, expanded);
 	return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
@@ -319,6 +335,12 @@ function reportBlockedTransport(endpoint) {
 	}
 	return true;
 }
+let rejectedLoginNoticeShown = false;
+function reportRejectedLogin(status) {
+	if (rejectedLoginNoticeShown || status !== 401 && status !== 403) return;
+	rejectedLoginNoticeShown = true;
+	process.stderr.write(`[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`);
+}
 function hookAuthHeaders(endpoint) {
 	const h = { "Content-Type": "application/json" };
 	if (endpoint.secret) h["Authorization"] = `Bearer ${endpoint.secret}`;
@@ -368,6 +390,110 @@ function hookCwd(data) {
 	return sessionStartDir();
 }
 //#endregion
+//#region src/hooks/_capture-paths.ts
+const SEPARATORS = process.platform === "win32" ? /[\\/]+/ : /\/+/;
+const LAST_COMPONENT = process.platform === "win32" ? /[^\\/]*$/ : /[^/]*$/;
+const IGNORES_CASE = process.platform === "win32" || process.platform === "darwin";
+function normalizePath(path) {
+	const trimmed = (process.platform === "win32" ? path.replace(/\\/g, "/") : path).replace(/\/+$/, "");
+	return IGNORES_CASE ? trimmed.toLowerCase() : trimmed;
+}
+function missingPath(error) {
+	const code = error.code;
+	return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+function physicalPath(path, strict = false) {
+	if (!isAbsolute(path)) return path;
+	try {
+		return realpathSync.native(path);
+	} catch (error) {
+		if (strict && !missingPath(error)) throw error;
+		const parent = dirname(path);
+		return parent === path ? path : join(physicalPath(parent, strict), basename(path));
+	}
+}
+function expandHome(pattern) {
+	return /^~(?=$|[\\/])/.test(pattern) ? homedir() + pattern.slice(1) : pattern;
+}
+const LITERAL_STAR = "\0";
+const hideStars = (path) => path.replaceAll("*", LITERAL_STAR);
+function patternForms(pattern, sessionDir) {
+	const named = expandHome(pattern);
+	const expanded = isAbsolute(named) || named.startsWith("**") ? named : resolve(hideStars(sessionDir), named);
+	const star = expanded.indexOf("*");
+	const fixed = star === -1 ? expanded : expanded.slice(0, star).replace(LAST_COMPONENT, "");
+	if (!fixed) return [expanded];
+	const rest = expanded.slice(fixed.length);
+	const physical = hideStars(physicalPath(fixed.replaceAll(LITERAL_STAR, "*"), true));
+	return [expanded, rest ? `${physical.replace(/[\\/]+$/, "")}/${rest}` : physical];
+}
+function folderRegExp(pattern) {
+	const source = normalizePath(pattern).replace(/(\/\*\*)+$/, "").replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*+/g, (glob) => glob === "**/" ? "(?:.*/)?" : glob === "*" ? "[^/]*" : ".*").replaceAll(LITERAL_STAR, "\\*");
+	return new RegExp(`^${source}(?:/.*)?$`, "s");
+}
+function matchesAlias(patterns, matches) {
+	let directories = 128;
+	let entries = 4096;
+	for (const pattern of patterns) {
+		const star = pattern.indexOf("*");
+		if (star === -1 || !isAbsolute(pattern)) continue;
+		const fixed = pattern.slice(0, star).replace(LAST_COMPONENT, "");
+		const [component, ...rest] = pattern.slice(fixed.length).split(SEPARATORS);
+		if (component.includes("**")) continue;
+		const accepts = folderRegExp(component);
+		const parent = fixed.replaceAll(LITERAL_STAR, "*");
+		if (--directories < 0) return true;
+		let dir;
+		try {
+			dir = opendirSync(parent);
+			for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+				if (--entries < 0) return true;
+				if (!entry.isSymbolicLink() && !entry.isDirectory()) continue;
+				if (!accepts.test(normalizePath(entry.name))) continue;
+				if (!rest.length && !entry.isSymbolicLink()) continue;
+				const [, physical] = patternForms(join(hideStars(parent), hideStars(entry.name), ...rest), parent);
+				if (matches(physical)) return true;
+				if (physical.includes("*")) patterns.add(physical);
+			}
+		} catch (error) {
+			if (!missingPath(error)) return true;
+		} finally {
+			dir?.closeSync();
+		}
+	}
+	return false;
+}
+function isPathDenied(path, patterns) {
+	const list = (patterns ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+	if (list.length === 0) return false;
+	try {
+		return matchesDeniedPath(path, list);
+	} catch {
+		return true;
+	}
+}
+function matchesDeniedPath(path, list) {
+	const folders = [...new Set([path, physicalPath(path, true)])];
+	const forms = folders.map(normalizePath);
+	const matches = (pattern) => {
+		const re = folderRegExp(pattern);
+		return forms.some((form) => re.test(form));
+	};
+	const aliases = /* @__PURE__ */ new Set();
+	for (const pattern of list) for (const folder of folders) {
+		const [named, physical] = patternForms(pattern, folder);
+		if (matches(named) || physical && matches(physical)) return true;
+		if (physical?.includes("*")) aliases.add(physical);
+	}
+	return matchesAlias(aliases, matches);
+}
+function isCaptureDeniedHere(data, fallback) {
+	const name = "AGENTMEMORY_CAPTURE_DENY_PATHS";
+	const patterns = process.env[name] ?? readEnvFileValue(name);
+	if (!patterns?.trim()) return false;
+	return isPathDenied(sessionStartDir() ?? hookCwd(data) ?? (fallback || process.cwd()), patterns);
+}
+//#endregion
 //#region src/hooks/pre-compact.ts
 function isSdkChildContext(payload) {
 	if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -380,27 +506,21 @@ function authHeaders() {
 	return hookAuthHeaders(ENDPOINT);
 }
 async function main() {
-	let input = "";
-	for await (const chunk of process.stdin) input += chunk;
-	let data;
-	try {
-		data = JSON.parse(input);
-	} catch {
-		return;
-	}
-	if (!data || typeof data !== "object") return;
-	if (isSdkChildContext(data)) return;
+	const payload = await readHookInput();
+	if (!payload) return;
+	const { data } = payload;
+	if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
 	if (reportBlockedTransport(ENDPOINT)) return;
 	const sessionId = data.session_id || data.sessionId || data.conversation_id || "unknown";
 	const project = resolveProject(hookCwd(data));
 	if (process.env["CLAUDE_MEMORY_BRIDGE"] === "true") try {
-		await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
+		reportRejectedLogin((await fetch(`${REST_URL}/agentmemory/claude-bridge/sync`, {
 			redirect: "error",
 			method: "POST",
 			headers: authHeaders(),
 			body: JSON.stringify({}),
 			signal: AbortSignal.timeout(5e3)
-		});
+		})).status);
 	} catch {}
 	if (!contextInjectionEnabled()) return;
 	const budget = preCompactBudget();
@@ -417,6 +537,7 @@ async function main() {
 			}),
 			signal: AbortSignal.timeout(5e3)
 		});
+		reportRejectedLogin(res.status);
 		if (res.ok) {
 			const result = await res.json();
 			if (result.context) process.stdout.write(result.context);

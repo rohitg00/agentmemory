@@ -16,7 +16,7 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tools.svg"><img src="../assets/tags/stat-tools.svg" alt="54 MCP-værktøjer" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-hooks.svg"><img src="../assets/tags/stat-hooks.svg" alt="12 automatiske hooks" height="38" /></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-deps.svg"><img src="../assets/tags/stat-deps.svg" alt="0 eksterne databaser" height="38" /></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="7,100+ beståede tests" height="38" /></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/stat-tests.svg"><img src="../assets/tags/stat-tests.svg" alt="9,100+ beståede tests" height="38" /></picture>
 </p>
 
 <p align="center">
@@ -451,7 +451,7 @@ Kommandoen opdaterer den lokale runtime og kan opdatere JavaScript-afhængighede
 ### Claude Code (én blok, indsæt den)
 
 ```text
-Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
+Install agentmemory: run `npx -y @agentmemory/agentmemory@latest` in a separate terminal to start the memory server. Then run `/plugin marketplace add rohitg00/agentmemory` and `/plugin install agentmemory@agentmemory`. The plugin registers 12 hooks, 18 skills and its bundled stdio MCP bridge through `.mcp.json`. It lists the running daemon's enabled tools. Verify the daemon with `curl -fsS http://localhost:3111/agentmemory/livez`. The real-time viewer is at http://localhost:3113. Set `EMBEDDING_PROVIDER=local` in `~/.agentmemory/.env` and restart to opt into on-device semantic recall.
 ```
 
 #### Claude Code uden plugin-installation (MCP-standalone-vej)
@@ -1173,7 +1173,7 @@ Den fulde reference er [`.env.example`](../.env.example) med legitimationsoplysn
 
 <h2 id="api"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/tags/light/section-api.svg"><img src="../assets/tags/section-api.svg" alt="API" height="32" /></picture></h2>
 
-149 endpoints på port `3111`. REST API'et binder til `127.0.0.1` som standard. Beskyttede endpoints kræver `Authorization: Bearer <secret>`, og mesh-sync-endpoints kræver en eksplicit sat `AGENTMEMORY_SECRET` på begge peers.
+151 endpoints på port `3111`. REST API'et binder til `127.0.0.1` som standard. Beskyttede endpoints kræver `Authorization: Bearer <secret>`, og mesh-sync-endpoints kræver en eksplicit sat `AGENTMEMORY_SECRET` på begge peers.
 
 **Autentificering er slået til som standard.** Hvis `AGENTMEMORY_SECRET` hverken er sat i shellen eller i `~/.agentmemory/.env`, opretter CLI’en en tilfældig hemmelighed ved første start i `~/.agentmemory/secret` og en kopi med navnet `secret` i den valgte datamappe, med filtilstanden `0600`. Ved lokale forbindelser kan blandt andet følgende klienter læse hemmeligheden fra filen: CLI’en, viewer, hooks under `plugin/scripts`, MCP-serveren og `@agentmemory/mcp`-shimmen, konfigurationerne skrevet af `agentmemory connect`, og de medfølgende OpenCode-, Pi-, OpenClaw- og filesystem-watcher-integrationer. Den lagrede secret sendes kun til loopback-URL’er (`localhost`, `127.0.0.0/8`, `::1`). En eksplicit `AGENTMEMORY_SECRET` vinder altid, og eksterne klienter skal have den i deres miljø. Docker-self-hosting fra repositoryet og `deploy/`-entrypoints genererer og eksporterer deres egen secret.
 
@@ -1235,11 +1235,11 @@ Fuld endpoint-liste: [REST API](../plugin/skills/agentmemory-rest-api/REFERENCE.
 | `202` | `accepted` (`state: "retrying"`) | Accepteret, men lagring fejlede. Serveren gentager den, også efter en genstart. |
 | `200` | `duplicate` | Dette `eventId` var allerede accepteret. `observationId` er den eksisterende observation; intet nyt lagres. |
 | `400` / `422` | `rejected` | Ugyldig payload, eller lagring fejlede permanent (eventet bevares som en dead letter). |
-| `503` | `rejected` (`retryable: true`) | Inbox'en er fuld (`AGENTMEMORY_CAPTURE_INBOX_MAX`). Hooks spooler eventet og sender det senere. |
+| `503` | `rejected` (`retryable: true`) | Inbox'en er fuld (`AGENTMEMORY_CAPTURE_INBOX_MAX`, `AGENTMEMORY_CAPTURE_INBOX_MAX_BYTES` (256 MiB)). Hooks spooler eventet og sender det senere. |
 
 Mislykkede events gentages hvert `AGENTMEMORY_CAPTURE_RETRY_INTERVAL_MS` (10 sek.) med fordoblende backoff, op til `AGENTMEMORY_CAPTURE_MAX_ATTEMPTS` (5). Events, der stadig fejler, forbliver i inbox'en som dead letters, listes på `/agentmemory/status` og viewerens Health-side, og kan gentages med `POST /agentmemory/capture/retry` (`{"eventId": "..."}` eller `{"all": true}`). Accepterede event-id'er huskes i `AGENTMEMORY_CAPTURE_DEDUP_HOURS` (168 timer, højst `AGENTMEMORY_CAPTURE_EVENTS_MAX` id'er), så en hook, der afspilles igen efter en timeout eller en genstart, lagres én gang, mens to separate tool-kald med deres egne host-id'er lagres to gange, selv når deres indhold er identisk. Når en observation slettes (forget, sessionssletning, eviction, auto-forget eller en import, der udskifter lageret), markeres dens event som slettet, før observationen fjernes, så en afspilning af det event inden for samme vindue besvares som en duplikat og lagrer intet. State-store'en skriver til disk hvert 2. sekund, så et besvaret event stadig kan være kun i hukommelsen et øjeblik. For at dække det bærer hvert `2xx`-svar også serverens `bootId` (ny ved hver opstart), `acceptedAt` og `durableAfterMs` (save-intervallet plus 1.5 s på fillagret, 1.5 s på redis, hvor persistens er operatørens indstilling). Hooks holder eventet i den lokale spool, indtil dette vindue er gået, og sletter det ved et senere kald uden endnu en forespørgsel. Hvis `bootId` er ændret til da, genstartede serveren, så hooken sender eventet igen med samme `eventId`; et event, der nåede disken, lagres ikke to gange. Serveren sender også selv sådanne events ved opstart og ved hvert retry-interval, så en genstart taber intet, selv når ingen hook kører bagefter. Ældre hooks ignorerer de ekstra felter, og nye hooks mod en ældre server kasserer eventet ved `2xx` som før.
 
-Når serveren er nede, ikke svarer i tide, eller returnerer en 5xx, tilføjer hooken observationen til en lokal spool-fil, `<data dir>/capture-spool/<host>-<port>.jsonl` (overskriv mappen med `AGENTMEMORY_CAPTURE_SPOOL_DIR`). Filen er privat for din bruger (rettighed 600), secrets redigeres (redacted) på samme måde som serveren redigerer dem, den holder højst `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (5 MiB) og smider indgange ud, der er ældre end `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168). Når den er fuld, smides nye indgange ud og tælles, og `/agentmemory/status` rapporterer det. Hooken afslutter stadig med 0 inden for sin tidsgrænse og tilføjer ingen forespørgsel, når serveren er sund. Spool'en sendes ved næste opstart og af den første hook, der når serveren igen, i en baggrundsproces, så agenten ikke venter. Event-id'er gør dette sikkert: en observation, der nåede frem før en timeout, lagres ikke to gange. `npx -y @agentmemory/agentmemory@latest capture` viser spool'en og server-inbox'en, `--drain` sender spool'en nu, og `GET /agentmemory/capture` returnerer det samme som JSON. Sæt `AGENTMEMORY_CAPTURE_SPOOL=false` for at slå spool'en fra.
+Når serveren er nede, ikke svarer i tide, eller returnerer en 5xx, tilføjer hooken observationen til en lokal spool-fil, `<data dir>/capture-spool/<host>-<port>.jsonl` (overskriv mappen med `AGENTMEMORY_CAPTURE_SPOOL_DIR`). Filen er privat for din bruger (rettighed 600), secrets redigeres (redacted) på samme måde som serveren redigerer dem, den holder højst `AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES` (standard 5 MiB, `AGENTMEMORY_RETAIN_TURN_TEXT=true` → 100 MiB) og smider indgange ud, der er ældre end `AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS` (168). Når den er fuld, smides nye indgange ud og tælles, og `/agentmemory/status` rapporterer det. Hooken afslutter stadig med 0 inden for sin tidsgrænse og tilføjer ingen forespørgsel, når serveren er sund. Spool'en sendes ved næste opstart og af den første hook, der når serveren igen, i en baggrundsproces, så agenten ikke venter. Event-id'er gør dette sikkert: en observation, der nåede frem før en timeout, lagres ikke to gange. `npx -y @agentmemory/agentmemory@latest capture` viser spool'en og server-inbox'en, `--drain` sender spool'en nu, og `GET /agentmemory/capture` returnerer det samme som JSON. Sæt `AGENTMEMORY_CAPTURE_SPOOL=false` for at slå spool'en fra.
 
 **Komprimering af graf-herkomst.** Komprimering af ældre herkomstdata udskydes ved opstart, fordi den læser hele de ældre scopes. `/agentmemory/status` viser `deferred`, eller `off` med `AGENTMEMORY_GRAPH_COMPACT_ON_BOOT=false`. Kør den manuelle komprimering nedenfor under vedligeholdelse. Migrering af søgeindekset er separat: brug `agentmemory graph-index migrate --allow-legacy-scan` som beskrevet i [vedligeholdelsesvejledningen](../docs/reliability/graph-index-migration.md).
 
@@ -1263,7 +1263,7 @@ curl -fsS -X POST http://localhost:3111/agentmemory/graph/compact -H "Authorizat
 ```bash
 npm run dev               # Hot reload
 npm run build             # Production build
-npm test                  # 7,100+ tests
+npm test                  # 9,100+ tests
 npm run test:integration  # API tests (requires running services)
 ```
 

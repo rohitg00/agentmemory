@@ -39,6 +39,14 @@ describe("website OpenAPI description", () => {
     expect(readFileSync(join(root, "website/public/openapi.json"), "utf8")).toBe(rendered);
   });
 
+  it("documents safe integer bounds for export observation paging", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    const params = spec.paths["/agentmemory/export"].get.parameters!;
+    for (const [name, minimum] of [["observationLimit", 1], ["observationOffset", 0]] as const) {
+      expect(params.find(p => p.name === name)?.schema).toEqual({ type: "integer", minimum, maximum: Number.MAX_SAFE_INTEGER });
+    }
+  });
+
   it("has one operation for every registered HTTP route", () => {
     const spec = JSON.parse(rendered) as Spec;
     const routes = ["triggers", "mcp"].flatMap((dir) => collectRestEndpointsInDirectory(join(root, "src", dir)));
@@ -48,6 +56,14 @@ describe("website OpenAPI description", () => {
     expect(new Set(operations(spec).map(([, , op]) => op.operationId)).size).toBe(documented.length);
     expect(spec.openapi).toBe("3.1.0");
     expect(spec.servers).toEqual([expect.objectContaining({ url: "http://localhost:3111" })]);
+  });
+
+  it("documents the optional lease ID and string result for a release", () => {
+    const spec = JSON.parse(rendered) as Spec;
+    const schema = spec.paths["/agentmemory/leases/release"].post.requestBody!.content["application/json"].schema;
+    expect(schema.required).toEqual(["actionId", "agentId"]);
+    expect(schema.properties.leaseId).toEqual({ type: "string", minLength: 1 });
+    expect(schema.properties.result).toEqual({ type: "string" });
   });
 
   it("documents fields, statuses and auth from the handler source", () => {
@@ -65,6 +81,14 @@ describe("website OpenAPI description", () => {
       ttlDays: { type: ["number", "string"] },
     });
     expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.required).toEqual(["query"]);
+    expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.properties.excludeObservationIds).toEqual({
+      type: "array",
+      items: { type: "string", pattern: "\\S" },
+    });
+    expect(spec.paths["/agentmemory/search"].post.requestBody?.content["application/json"].schema.properties.createdBefore).toEqual({
+      type: "string",
+      description: expect.stringMatching(/(?=.*ISO 8601)(?=.*strictly before)(?=.*UTC)/is),
+    });
     expect(spec.paths["/agentmemory/routines"].post.requestBody).toMatchObject({
       required: true,
       content: { "application/json": { schema: {

@@ -7,6 +7,33 @@ import { pathToFileURL } from "node:url";
 import { releaseAnchor } from "../website/scripts/source-meta.mjs";
 import { EVALUATION, evaluationProse } from "../website/lib/bench.js";
 import { releasesFrom } from "../website/lib/releases.js";
+import { blockIds, postToc } from "../website/lib/research-headings.js";
+
+describe("research article anchors", () => {
+  it("keeps repeated and reserved headings distinct in the document and its table of contents", () => {
+    const post = {
+      body: [
+        { kind: "h2", text: "Setup" },
+        { kind: "h3", text: "Limits" },
+        { kind: "p", text: "This paragraph has no anchor." },
+        { kind: "h3", text: "Limits!" },
+        { kind: "h2", text: "References" },
+        { kind: "h3", text: "Limits" },
+        { kind: "h2", text: "结论" },
+        { kind: "h2", text: "結論" },
+      ],
+      references: [{ label: "Source", href: "/research" }],
+    } satisfies Parameters<typeof postToc>[0];
+
+    const ids = blockIds(post);
+    const anchors = [...ids.values()];
+    expect([...ids.keys()]).toEqual([0, 1, 3, 4, 5, 6, 7]);
+    expect(anchors).not.toContain("");
+    const links = postToc(post).flatMap(({ id, children }) => [id, ...children.map(child => child.id)]);
+    expect(links).toEqual([...anchors, "references", "cite-this-article"]);
+    expect(new Set(links).size).toBe(links.length);
+  });
+});
 
 describe("website metadata", () => {
   it("holds back a changelog entry until npm serves that version", () => {

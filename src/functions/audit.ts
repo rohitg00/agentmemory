@@ -200,10 +200,11 @@ export async function recordAudit(
   details: Record<string, unknown> = {},
   qualityScore?: number,
   userId?: string,
+  identity?: Pick<AuditEntry, "id" | "timestamp">,
 ): Promise<AuditEntry> {
   const entry: AuditEntry = {
-    id: generateId("aud"),
-    timestamp: new Date().toISOString(),
+    id: identity?.id ?? generateId("aud"),
+    timestamp: identity?.timestamp ?? new Date().toISOString(),
     operation,
     userId,
     functionId,
@@ -213,8 +214,8 @@ export async function recordAudit(
   };
   Object.freeze(entry);
   const month = auditMonthOf(entry.timestamp);
-  await kv.set(KV.auditMonth(month), entry.id, entry);
   await markAuditMonth(kv, month);
+  await kv.set(KV.auditMonth(month), entry.id, entry);
   const listeners = auditRecordedListener ? [auditRecordedListener, ...auditListeners] : [...auditListeners];
   for (const listener of listeners) {
     try {

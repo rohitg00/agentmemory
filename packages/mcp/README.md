@@ -38,6 +38,44 @@ npx -y @agentmemory/agentmemory@latest mcp
 
 Both commands do the same thing.
 
+## Explore results in the conversation
+
+AgentMemory works with [60+ agents and clients](https://www.agent-memory.dev/agents).
+When your client and connection support [MCP Apps](https://apps.extensions.modelcontextprotocol.io/api/),
+you can explore the views below directly in your conversation. Otherwise,
+your client shows the results as text. Available views depend on the enabled tools.
+
+| Try asking | In the result |
+| --- | --- |
+| Compare the pagination options we discussed. | Pick two sources, swap sides or filter by a file. |
+| What changed in the last few sessions? | Browse the timeline, commits and file history. |
+| What depends on the order service? | Follow incoming and outgoing edges on the graph page. Related memories show distance and confidence separately. |
+| What patterns and lessons keep coming up? | Filter project frequencies, insights, lessons and facets by category. |
+| What work is blocked? | Inspect ranked actions, priorities, dependencies, signals and checkpoints. |
+| Check the health of my memory store. | Filter diagnostics by status, inspect audit history or check slot capacity. |
+| Which checks are left on the workspace job? | Inspect the current revision, lease deadline and checkpoint progress. |
+
+- Switch between the original order, a timeline and a two-source comparison.
+  Filtering works on the returned page. Clients advertising the UI extension
+  can also pass `view: "list"`, `"timeline"` or `"compare"` on recall and
+  smart search without changing retrieval.
+- **Read full text** expands a compact result through `memory_smart_search`
+  when the host can call tools and the search scope can be preserved.
+- **Use next turn** sends selected personal source IDs to a host that supports structured
+  model context. It does not send the note bodies, start a turn or write a memory.
+
+Operations that change state show their reported outcome. A receipt never
+repeats the operation. Exports show inventory counts, not a second copy of
+the records. Workspace views use a separate resource namespace and have no
+personal memory actions. They do not display lease receipts or job instructions.
+These display rules do not change the underlying tool response.
+
+The app is bundled locally with no external requests. Personal stdio clients
+discover the views through tool metadata. Workspace stdio clients must opt in
+to `io.modelcontextprotocol/ui`. Streamable HTTP clients must advertise the
+same capability on each `2026-07-28` request. Older HTTP clients, the plugin
+REST bridge and text-only clients keep their existing text results.
+
 ## Skills over MCP
 
 Clients supporting the [MCP Skills extension](https://modelcontextprotocol.io/extensions/skills/overview)

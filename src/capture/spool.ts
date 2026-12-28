@@ -16,7 +16,8 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { readEnvFileValue } from "../secret-store.js";
 import { resolveDataDir } from "../cli-data-dir.js";
 import { scrubRecord } from "../functions/privacy.js";
 
@@ -154,13 +155,17 @@ function positiveInt(raw: string | undefined, fallback: number): number {
 }
 
 export function spoolPolicy(env: NodeJS.ProcessEnv = process.env): SpoolPolicy {
-  const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"], DEFAULT_MAX_BYTES));
+  const retained = (env.AGENTMEMORY_RETAIN_TURN_TEXT ??
+    (env === process.env ? readEnvFileValue("AGENTMEMORY_RETAIN_TURN_TEXT") : "")) === "true";
+  // A 24 MiB encoded request also needs the spool envelope and a retained delivery copy.
+  const maxBytes = Math.max(MIN_MAX_BYTES, positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES"],
+    retained ? 100 * 1024 * 1024 : DEFAULT_MAX_BYTES));
   const maxAgeHours = positiveInt(env["AGENTMEMORY_CAPTURE_SPOOL_MAX_AGE_HOURS"], DEFAULT_MAX_AGE_HOURS);
   return {
     enabled: env["AGENTMEMORY_CAPTURE_SPOOL"] !== "false",
     maxBytes,
     maxAgeMs: maxAgeHours * 3600_000,
-    maxRecordBytes: Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4)),
+    maxRecordBytes: retained ? Math.min(25 * 1024 * 1024, maxBytes) : Math.min(MAX_RECORD_BYTES, Math.floor(maxBytes / 4)),
   };
 }
 
@@ -175,6 +180,14 @@ export function spoolDir(env: NodeJS.ProcessEnv = process.env): string {
 export function endpointSpoolDir(url: string, root = spoolDir()): string {
   const endpoint = new URL(url).href.replace(/\/+$/, "");
   return join(root, "endpoint-" + createHash("sha256").update(endpoint).digest("hex"));
+}
+
+// Only Harness writes endpoint folders. Its older captures have no agentId.
+function withQueueAgent(record: SpoolRecord, dir: string): SpoolRecord {
+  if (!/^endpoint-[0-9a-f]{64}$/.test(basename(dir))) return record;
+  const { agentId } = record.body;
+  if (typeof agentId === "string" && agentId.trim()) return record;
+  return { ...record, body: { ...record.body, agentId: "dsh" } };
 }
 
 export function spoolReadDirs(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -561,10 +574,11 @@ function saveRecoveryCopy(
     return withLock(paths.lock, (locked) => {
       if (!locked || (replacement && !replacement.valid())) return "failed";
       // A replay may replace its own admitted line. Fresh writes count every claim.
-      const available = Math.min(policy.maxRecordBytes, policy.maxBytes - heldBytes(paths));
-      const limit = Math.max(available, replacement?.bytes ?? 0);
+      const available = policy.maxBytes - heldBytes(paths);
+      const credit = replacement?.bytes ?? 0;
+      const limit = Math.max(credit, Math.min(policy.maxRecordBytes, available + credit));
       // The segment name carries the boot ID even when the line cannot fit it.
-      const line = Buffer.byteLength(full) <= available ? full : copy.compact;
+      const line = Buffer.byteLength(full) <= Math.min(policy.maxRecordBytes, limit) ? full : copy.compact;
       if (Buffer.byteLength(line) > limit) return "failed";
       const fd = openSync(file, "a", 0o600);
       try {
@@ -723,6 +737,8 @@ export async function drainSpool(
     recovery?: { url: string; dir?: string };
     readCaptureStatus?: () => Promise<unknown>;
     releaseOnlyThrough?: number;
+    /** Ineligible records stay queued without using the maxRecords budget. */
+    eligible?: (record: SpoolRecord) => Promise<boolean>;
   } = {},
 ): Promise<DrainResult> {
   const policy = options.policy ?? spoolPolicy();
@@ -788,10 +804,18 @@ export async function drainSpool(
         leftover.push(rec);
         continue;
       }
+      if (options.eligible && (!(await options.eligible(rec).catch(() => false)) || Date.now() >= deadline)) {
+        leftover.push(rec);
+        continue;
+      }
       if (!ownsDrain() || !valid()) return changedClaim();
       let outcome: DrainOutcome;
       try {
-        const replacement = { bytes: sameFile ? Math.min(bytes, MAX_RECORD_BYTES) : 0, valid: () => ownsDrain() && valid() };
+        // A smaller current budget must still allow replay of an older admitted line.
+        const replacement = {
+          bytes: sameFile ? Math.min(bytes, Math.max(MAX_RECORD_BYTES, policy.maxRecordBytes)) : 0,
+          valid: () => ownsDrain() && valid(),
+        };
         let limit = policy.maxRecordBytes;
         if (!sameFile) limit = Math.min(limit, policy.maxBytes - heldBytes(target));
         else if (migrating) limit = Math.min(limit, replacement.bytes);
@@ -802,7 +826,12 @@ export async function drainSpool(
           outcome = "deferred";
         } else {
           processed++;
-          const sent = await send(rec);
+          const queued = withQueueAgent(rec, paths.dir);
+          const data = queued.body["data"];
+          const isTurn = data && typeof data === "object" && ("turn_id" in data || "turnId" in data);
+          const sent = await send(isTurn
+            ? { ...queued, body: { ...queued.body, spooledAt: rec.spooledAt ?? null } }
+            : queued);
           outcome = typeof sent === "string" ? sent : sent.outcome;
           if (copy && typeof sent !== "string" && sent.mark && (outcome === "delivered" || outcome === "duplicate")) {
             const writePolicy = sameFile && migrating ? { ...policy, maxRecordBytes: limit } : policy;

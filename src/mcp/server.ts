@@ -5,6 +5,7 @@ import { collectAll } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { oversizedPayloadError, payloadByteLength, SAFE_PAYLOAD_BYTES } from "../state/frame-guard.js";
 import type { SessionSummary, Memory, Session } from "../types.js";
+import { publicSession } from "../types.js";
 import { getAllTools, getVisibleTools } from "./tools-registry.js";
 import { parseSearchExpansionIds } from "./search-arguments.js";
 import { EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
@@ -117,6 +118,7 @@ export function registerMcpEndpoints(
         arguments: Record<string, unknown>;
         agentId?: string;
         agentScope?: string;
+        appFileHistory?: boolean;
       }>,
     ): Promise<McpResponse> => {
       const authErr = checkAuth(req, secret);
@@ -278,20 +280,25 @@ export function registerMcpEndpoints(
             const result = await sdk.trigger({
               function_id: "mem::file-context",
               payload,
-            });
-            return {
-              status_code: 200,
-              body: {
-                content: [
-                  {
-                    type: "text",
-                    text:
-                      (result as { context: string }).context ||
-                      "No history found.",
-                  },
-                ],
-              },
-            };
+            }) as { context: string; files?: unknown };
+            const content = [{ type: "text", text: result.context || "No history found." }];
+            const plain = { status_code: 200, body: { content } };
+            if (req.body.appFileHistory !== true || !Array.isArray(result.files)) return plain;
+
+            const files = [];
+            for (const entry of result.files) {
+              if (typeof entry?.file !== "string" || !Array.isArray(entry.observations)) return plain;
+              const observations = [];
+              for (const obs of entry.observations) {
+                if (typeof obs?.type !== "string" || typeof obs.title !== "string" || typeof obs.narrative !== "string") {
+                  return plain;
+                }
+                observations.push({ type: obs.type, title: obs.title, narrative: obs.narrative });
+              }
+              files.push({ file: entry.file, observations });
+            }
+            const response = { status_code: 200, body: { content, structuredContent: { files } } };
+            return payloadByteLength(response) <= SAFE_PAYLOAD_BYTES ? response : plain;
           }
 
           case "memory_patterns": {
@@ -385,7 +392,7 @@ export function registerMcpEndpoints(
                 body: { error: "queryText, queryImageRef, or queryImageBase64 required" },
               };
             }
-            const topK = Math.max(1, Math.min(50, asNumber(args.topK, 10) ?? 10));
+            const topK = Math.max(1, Math.min(50, asNumber(args.topK ?? args.limit, 10) ?? 10));
             const sessionId = typeof args.sessionId === "string" ? args.sessionId : undefined;
             const result = await sdk.trigger({
               function_id: "mem::vision-search",
@@ -411,8 +418,8 @@ export function registerMcpEndpoints(
             const result = await sdk.trigger({ function_id: "mem::timeline", payload: {
               anchor: args.anchor,
               project: (args.project as string) || undefined,
-              before: (args.before as number) || 5,
-              after: (args.after as number) || 5,
+              before: (args.before as number) ?? 5,
+              after: (args.after as number) ?? 5,
             } });
             return {
               status_code: 200,
@@ -887,6 +894,7 @@ export function registerMcpEndpoints(
                 actionId: args.actionId,
                 agentId: args.agentId,
                 result: args.result,
+                leaseId: args.leaseId,
               } });
             } else if (op === "renew") {
               leaseResult = await sdk.trigger({ function_id: "mem::lease-renew", payload: {
@@ -1363,9 +1371,9 @@ export function registerMcpEndpoints(
             }
             const linkRecord = link as { sessionIds?: string[] };
             const fetched = await Promise.all(
-              (linkRecord.sessionIds ?? []).map((sid) => kv.get(KV.sessions, sid)),
+              (linkRecord.sessionIds ?? []).map((sid) => kv.get<Session>(KV.sessions, sid)),
             );
-            const sessions = fetched.filter((s) => s !== null);
+            const sessions = fetched.filter((s) => s !== null).map(publicSession);
             return {
               status_code: 200,
               body: { content: [{ type: "text", text: JSON.stringify({ commit: link, sessions }, null, 2) }] },
@@ -1478,7 +1486,7 @@ export function registerMcpEndpoints(
           const countScope = async (scope: string): Promise<number> =>
             typeof kv.count === "function"
               ? kv.count(scope)
-              : (await kv.list(scope)).length;
+              : (await collectAll(kv, scope)).length;
           const sessionCount = await countScope(KV.sessions);
           const memoryCount = await countScope(KV.memories);
           const healthCount = await countScope(KV.health).catch(() => 0);
@@ -1835,7 +1843,7 @@ export function registerMcpEndpoints(
                     role: "user",
                     content: {
                       type: "text",
-                      text: `## Session Handoff\n\n### Session\n${JSON.stringify(session, null, 2)}\n\n### Summary\n${JSON.stringify(summary || "No summary available", null, 2)}`,
+                      text: `## Session Handoff\n\n### Session\n${JSON.stringify(session && publicSession(session), null, 2)}\n\n### Summary\n${JSON.stringify(summary || "No summary available", null, 2)}`,
                     },
                   },
                 ],

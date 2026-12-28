@@ -93,6 +93,21 @@ export function resolveT3Home(home: string = homedir()): string {
   return resolveHomeOverride(process.env["T3CODE_HOME"]?.trim(), join(home, ".t3"), home);
 }
 
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+// A server someone set up: a remote one has a `url`, a local one a `command`. Any other value
+// under a server's name starts nothing.
+export function isServerEntry(entry: unknown): entry is Record<string, unknown> {
+  return isRecord(entry) && (typeof entry["url"] === "string" || typeof entry["command"] === "string");
+}
+
+// The value under a chain of keys, or undefined as soon as one step is not an object.
+export function valueAt(root: unknown, keys: readonly string[]): unknown {
+  return keys.reduce<unknown>((value, key) => (isRecord(value) ? value[key] : undefined), root);
+}
+
 export function backupsDir(): string {
   return join(homedir(), ".agentmemory", "backups");
 }
@@ -194,6 +209,12 @@ export function parseJsonLenient<T = unknown>(text: string): T {
   }
 }
 
+// The text of a file, or null when it is not there. A connector reads it twice to see whether
+// the host saved the file while the command ran.
+export function readText(path: string): string | null {
+  return existsSync(path) ? readFileSync(path, "utf-8") : null;
+}
+
 export function readJsonSafe<T = unknown>(path: string): T | null {
   if (!existsSync(path)) return null;
   try {
@@ -203,10 +224,11 @@ export function readJsonSafe<T = unknown>(path: string): T | null {
   }
 }
 
-export function readJsonForUpdate<T = unknown>(path: string): T | null {
-  if (!existsSync(path)) return null;
-  const text = readFileSync(path, "utf-8");
-  if (!text.trim()) return null;
+// A connector that compares the file again before it writes gives the text of its first read
+// here, so that the update is built from the text the comparison checks. A second read can
+// land in the middle of the host's own save and see an empty file.
+export function parseJsonForUpdate<T = unknown>(path: string, text: string | null): T | null {
+  if (!text?.trim()) return null;
   try {
     return parseJsonLenient<T>(text);
   } catch {
@@ -214,6 +236,10 @@ export function readJsonForUpdate<T = unknown>(path: string): T | null {
       `${path} is not valid JSON, so it was left unchanged. Fix the file, then run the command again.`,
     );
   }
+}
+
+export function readJsonForUpdate<T = unknown>(path: string): T | null {
+  return parseJsonForUpdate<T>(path, readText(path));
 }
 
 export function tryReadJsonForUpdate<T = unknown>(
