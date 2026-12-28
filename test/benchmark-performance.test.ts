@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { runPerformance, type PerformanceSample } from "../scripts/benchmark-performance.js";
+import { runBenchmarkChecks, runPerformance, type PerformanceSample } from "../scripts/benchmark-performance.js";
 
 const worker = vi.hoisted(() => vi.fn());
 vi.mock("node:child_process", () => ({ execFileSync: worker }));
@@ -15,6 +15,32 @@ function compare(candidate: unknown, baseline: unknown = sample) {
 }
 
 describe("retrieval performance gate", () => {
+  it("keeps retrieval evidence and fails the job when either worker fails", async () => {
+    for (const side of [resolve("base"), process.cwd()]) {
+      worker.mockReset().mockImplementation((_: string, args: string[]) => {
+        if (args.at(-1) !== side) return JSON.stringify(sample);
+        if (side === resolve("base")) throw new Error("Worker timed out");
+        return JSON.stringify({ keyword: metrics });
+      });
+      const retrieval = vi.fn(async () => {});
+      await expect(runBenchmarkChecks("base", retrieval)).rejects.toThrow("Search performance measurement failed");
+      expect(retrieval).toHaveBeenCalledExactlyOnceWith(undefined);
+    }
+  });
+
+  it("reports both errors and never retries a failing retrieval check", async () => {
+    const timeout = new Error("Worker timed out");
+    const scope = new Error("Scope check failed");
+    worker.mockReset().mockImplementationOnce(() => { throw timeout; }).mockReturnValue(JSON.stringify(sample));
+    const retrieval = vi.fn(async () => { throw scope; });
+    await expect(runBenchmarkChecks("base", retrieval)).rejects.toMatchObject({
+      errors: [expect.objectContaining({ cause: timeout }), scope],
+    });
+    await expect(runBenchmarkChecks("base", retrieval)).rejects.toBe(scope);
+    expect(retrieval).toHaveBeenCalledTimes(2);
+    expect(retrieval).toHaveBeenLastCalledWith(expect.objectContaining({ regressions: [] }));
+  });
+
   it("launches isolated runs in alternating order and keeps the raw measurements", () => {
     const report = compare(sample);
     expect(report.rounds).toBe(6);

@@ -58,6 +58,8 @@ The judged summary includes accuracy by question type, provider token usage and 
 
 `performance.svg` and the Actions summary compare the same seeded workloads in six pairs of fresh Node processes. The order reverses each round. Each number is the median of six measurements. Download `performance.json` for individual samples, runner details and limits.
 
+If a timing worker fails or returns an invalid sample, the workflow still runs the isolation and retrieval checks. The summary marks the measurement as failed. The job keeps the retrieval evidence, exits unsuccessfully and omits the performance files and website snapshot.
+
 * Keyword search returns five hits from 10,000 observations for short queries and natural-language questions.
 * Exact vector search returns 20 hits from 2,048 vectors of 3,072 dimensions. Both workloads exclude network, model and daemon time.
 * Each process times 448 keyword searches and 200 vector searches after warmup. The worker records the sample size and CI rejects fewer than 200 timings per workload, so at least ten samples lie above the nearest-rank p95 position.

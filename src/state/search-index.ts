@@ -147,7 +147,7 @@ function focusQuestion(query: string, keywords: string[]): string[] {
     const word = term.toLowerCase();
     if (i === 0 && asksLabel) return false;
     if (passed >= 0 && (i === passed || i === passed + 1)) return false;
-    if (hypothetical && word === "likely") return false;
+    if (hypothetical && term === "likely") return false;
     return !QUESTION_FILLERS.has(word);
   });
   return focused.length >= 2 ? focused : keywords;

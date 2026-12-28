@@ -79,6 +79,10 @@ describe("question focus in keyword search", () => {
       "What would change the likely branch hint?",
       "Which likely flag would likely fail validation?",
       "What would LIKELY permit a lighthouse?",
+      "How would I deploy Likely on staging?",
+      "Which lighthouse permit would be likely?",
+      "What would the staging URL for Likely be?",
+      "What would Likely deploy on staging?",
     ]) {
       expect(index.search(query).map(row => row.obsId), query).toContain("framing");
     }

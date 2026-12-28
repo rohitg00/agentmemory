@@ -19,7 +19,7 @@ import { SearchIndex } from "../src/state/search-index.js";
 import { hotpotSample, replayPassages, savedMemory } from "./benchmark-hotpot.js";
 import { replayTurns, studyTokenizer, tokenizerRevision } from "./benchmark-passages.js";
 import { archivedPanels, compactPanels, matchedPanels, measuredPanel, previousTag, render, renderPerformance, type Panel } from "./benchmark-charts.js";
-import { runPerformance } from "./benchmark-performance.js";
+import { runBenchmarkChecks, type PerformanceReport } from "./benchmark-performance.js";
 
 function lexical(name: string, Index: typeof SearchIndex): Adapter<SearchIndex> {
   let last: { sessions: Session[]; index: SearchIndex } | undefined;
@@ -89,19 +89,22 @@ function prepareComparison() {
   return { tag, baseline, candidate, dirty };
 }
 
-async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
+async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof search,
   Previous: typeof import("../src/functions/evidence.js").EvidenceIndex,
-  { tag, baseline, candidate, dirty }: ReturnType<typeof prepareComparison>) {
-  if (process.env.RERANK_ENABLED === "true") throw new Error("Unset RERANK_ENABLED for deterministic retrieval");
+  { tag, baseline, candidate, dirty }: ReturnType<typeof prepareComparison>, performance: PerformanceReport | undefined) {
   const lexicalAdapters = [lexical("previous", Index), lexical("candidate", SearchIndex), sqlite];
   const panels: Panel[] = [];
   const losses: string[] = [];
   const coverage: { label: string; scored: number; baseline: number; candidate: number }[] = [];
-  const performance = runPerformance(source);
-  const costs = renderPerformance(performance,
-    candidate.slice(0, 8) + (dirty ? " + local changes" : "") + " vs " + baseline.slice(0, 8));
-  writeFileSync(join(output, "performance.json"), JSON.stringify({ baseline, candidate, dirty, ...performance }, null, 2));
-  writeFileSync(join(output, "performance.svg"), costs.svg);
+  let costSummary = "## Search performance\n\nMeasurement failed. See the worker error in the job log.\n";
+  if (performance) {
+    const costs = renderPerformance(performance,
+      candidate.slice(0, 8) + (dirty ? " + local changes" : "") + " vs " + baseline.slice(0, 8));
+    writeFileSync(join(output, "performance.json"), JSON.stringify({ baseline, candidate, dirty, ...performance }, null, 2));
+    writeFileSync(join(output, "performance.svg"), costs.svg);
+    costSummary = costs.summary;
+  }
+  appendFileSync(join(output, "summary.md"), "\n" + costSummary);
   await runHandlerSmoke();
 
   function addPanel(label: string, pair: ReturnType<typeof compareRuns>["totals"], control: typeof pair) {
@@ -198,7 +201,7 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
     ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
-  const report = [summary, costs.summary, longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
+  const report = [summary, costSummary, longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
   writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
@@ -206,15 +209,15 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
     const { regressions } = compactPanels(packing);
     if (regressions.length) throw new Error("Lost complete turn coverage for " + regressions.join(", "));
   }
-  if (values.base !== undefined && (losses.length || passageLosses.length || performance.regressions.length)) {
+  if (values.base !== undefined && (losses.length || passageLosses.length || performance?.regressions.length)) {
     throw new Error(
       "Questions with lost gold sources: " + losses.length +
       ". Questions losing passage or citation coverage: " + passageLosses.length +
-      ". Performance regressions: " + performance.regressions.length +
-      ". See paired.json, passages.json and performance.json.",
+      ". Performance regressions: " + (performance?.regressions.length ?? "unavailable") +
+      ". See the benchmark artifacts.",
     );
   }
-  if (values.full && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
+  if (performance && values.full && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
     const { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType } = paired;
     const { fixtures, rounds, platform, node, rows, regressions } = performance;
     writeFileSync(join(output, "retrieval-report.json"), JSON.stringify({
@@ -234,7 +237,9 @@ try {
   const release = await import(pathToFileURL(join(source, "src/state/search-index.ts")).href);
   const priorSearch = await import(pathToFileURL(join(source, "src/functions/search.ts")).href);
   const priorEvidence = await import(pathToFileURL(join(source, "src/functions/evidence.ts")).href);
-  await benchmark(release.SearchIndex, priorSearch, priorEvidence.EvidenceIndex, comparison);
+  if (process.env.RERANK_ENABLED === "true") throw new Error("Unset RERANK_ENABLED for deterministic retrieval");
+  await runBenchmarkChecks(source, performance =>
+    benchmarkRetrieval(release.SearchIndex, priorSearch, priorEvidence.EvidenceIndex, comparison, performance));
 } finally {
   if (output !== destination) {
     for (const file of readdirSync(output)) {

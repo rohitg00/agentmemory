@@ -89,3 +89,23 @@ export function runPerformance(baselineRoot: string, candidateRoot = process.cwd
   }
   return { node: process.version, platform: process.platform + "-" + process.arch, rounds, fixtures, rows, regressions, samples };
 }
+
+// Keep timing serial, but collect retrieval evidence even when a worker fails.
+export async function runBenchmarkChecks(
+  baselineRoot: string,
+  retrieval: (performance: PerformanceReport | undefined) => Promise<void>,
+) {
+  let performance: PerformanceReport;
+  try {
+    performance = runPerformance(baselineRoot);
+  } catch (cause) {
+    const failure = new Error("Search performance measurement failed", { cause });
+    try {
+      await retrieval(undefined);
+    } catch (error) {
+      throw new AggregateError([failure, error], "Search performance and retrieval checks both failed");
+    }
+    throw failure;
+  }
+  await retrieval(performance);
+}
