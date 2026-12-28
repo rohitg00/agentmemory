@@ -1,4 +1,5 @@
 import type { IIIClient } from "iii-sdk";
+import { readTurnText } from "./observation-source.js";
 import { readFileSync } from "node:fs";
 import { isManagedImagePath } from "../utils/image-store.js";
 import type { RawObservation, CompressedObservation, MemoryProvider, ObservationCompression, Session } from "../types.js";
@@ -63,8 +64,9 @@ export function compressionInFlight(kv: StateKV, sessionId: string, observationI
   return activeByStore.get(kv)?.has(JSON.stringify([sessionId, observationId])) ?? false;
 }
 
-function indexObservation(observation: CompressedObservation): void {
-  getSearchIndex().add(observation);
+function publishObservation(observation: CompressedObservation, text?: string) {
+  if (text) getSearchIndex().add(observation, "observation", undefined, text);
+  else getSearchIndex().add(observation);
   scheduleIndexSave();
 }
 
@@ -110,6 +112,19 @@ export function registerCompressFunction(
         buildSyntheticCompression(scrubRecord(stored)),
         await kv.list<CompressedObservation>(KV.observations(sessionId)),
       );
+      let retained: string | undefined;
+      if ("title" in stored && stored.turnText) {
+        try {
+          retained = await readTurnText(kv, stored);
+        } catch {
+          const compression: ObservationCompression = {
+            ...pendingCompression((stored.compression?.attempts ?? 0) + 1),
+            lastAttemptAt: new Date().toISOString(), status: "failed", error: "source_unavailable",
+          };
+          await kv.set(KV.observations(sessionId), observationId, { ...stored, compression });
+          return { unavailable: true as const };
+        }
+      }
       const raw = compressionRaw(fallback);
       if (!raw && !("title" in stored)) return { unavailable: true as const };
       const compression: ObservationCompression = {
@@ -120,7 +135,7 @@ export function registerCompressFunction(
       await kv.set(KV.observations(sessionId), observationId, claimed);
       attempt.revisions.add(observationRevision(stored));
       attempt.revisions.add(observationRevision(claimed));
-      if ("title" in claimed) indexObservation(claimed);
+      if ("title" in claimed) publishObservation(claimed, retained);
       return { raw, claimed, fallback, revision: observationRevision(claimed) };
     });
     if (!prepared) return { success: false, error: "observation_not_found", skipped: true, retryable: false };
@@ -209,10 +224,11 @@ export function registerCompressFunction(
         if (!current || observationRevision(current) !== revision || !await matchesScope(data, current)) return null;
         const rows = await kv.list<CompressedObservation>(KV.observations(sessionId));
         const bounded = budgetLiveObservationSource(candidate, rows);
+        const retained = bounded.turnText ? await readTurnText(kv, bounded) : undefined;
         await kv.set(KV.observations(sessionId), observationId, bounded);
         attempt.resultRevision = observationRevision(bounded);
         attempt.revisions.add(attempt.resultRevision);
-        indexObservation(bounded);
+        publishObservation(bounded, retained);
         return bounded;
       });
       if (!compressed) return { success: false, error: "observation_changed", skipped: true, retryable: false };

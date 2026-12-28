@@ -1,4 +1,4 @@
-import { watch, promises as fsp, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, watch, promises as fsp, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, relative, join, extname, sep, basename, dirname } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -306,7 +306,11 @@ export class FilesystemWatcher {
       const st = statSync(absPath);
       if (!st.isFile()) return;
       size = st.size;
-    } catch {
+    } catch (err) {
+      if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") {
+        this.logger.warn?.(`[fs-watcher] skipping change after stat failed (${err?.code ?? "unknown"})`);
+        return;
+      }
       exists = false;
     }
     const changeKind = exists ? "file_change" : "file_delete";
@@ -365,11 +369,19 @@ export class FilesystemWatcher {
         if (!st.isDirectory()) {
           throw new Error("not a directory");
         }
+        let receiving = false;
         const handle = watch(
           root,
           { recursive: true, persistent: true },
-          (_eventType, filename) => {
+          (eventType, filename) => {
             if (!filename) return;
+            // FSEvents can report the root itself as a change to its basename.
+            // A rename can be a real deletion, even when no child remains.
+            if (eventType === "change" && filename === basename(root) && !existsSync(join(root, filename))) return;
+            if (!receiving) {
+              receiving = true;
+              this.logger.info?.(`[fs-watcher] receiving events for ${root}`);
+            }
             const rel = filename.split(sep).join("/");
             if (this.isIgnored(rel)) return;
             this.schedule(root, rel);

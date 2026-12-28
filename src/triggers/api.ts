@@ -4,6 +4,7 @@ import type { CreateRoutineInput } from "../functions/routines.js";
 import { DEDUP_WINDOW_MS, getDedupSkippedCount } from "../functions/dedup.js";
 import type { HttpRequest } from "@iii-dev/helpers/http";
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import type { Session, CompressedObservation, HookPayload, CommitLink, SessionSummary, HealthSnapshot, AuditQueryResult, AuditMigrationState, Lesson } from "../types.js";
 import { publicSession } from "../types.js";
 import { AUDIT_MIGRATION_STATE_KEY, recordAudit } from "../functions/audit.js";
@@ -36,6 +37,8 @@ import {
   getVectorIndex,
   isBm25RebuildIncomplete,
   getKeywordRetryStatus,
+  parseCreatedBefore,
+  parseExcludeObservationIds,
   rankMemoryIds,
 } from "../functions/search.js";
 import {
@@ -55,6 +58,7 @@ import { isSlotsEnabled, isReflectEnabled } from "../functions/slots.js";
 import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
+import { isRebindSessionId } from "../replay/profile.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -69,15 +73,17 @@ import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/le
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
 import { isValidEventId } from "../capture/event-id.js";
-import { getCaptureController, type CaptureResult } from "../functions/capture.js";
+import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
-import { SESSION_OWNER_ERROR, sessionOwnerConflict } from "../functions/session-owner.js";
+import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "../functions/session-owner.js";
 import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
+  claudeConfigDir,
   getFinalizeIdleMs,
+  isGraphAutoExtractEnabled,
   isGraphExtractionEnabled,
   isConsolidationEnabled,
   getConsolidationIntervalMs,
@@ -235,6 +241,7 @@ function reflectDisabledResponse(): Response {
 export function captureStatusCode(result: CaptureResult): number {
   if (result.status === "duplicate") return 200;
   if (result.status === "accepted") return result.state === "completed" ? 201 : 202;
+  if (result.error === "turn_text_too_large") return 413;
   return result.retryable ? 503 : 422;
 }
 
@@ -275,8 +282,19 @@ function parseOptionalPositiveInt(value: unknown): number | undefined | null {
 export function buildConfigFlags() {
   return [
     {
+      key: "AGENTMEMORY_GRAPH_AUTO_EXTRACT",
+      label: "Automatic graph extraction",
+      enabled: isGraphAutoExtractEnabled(),
+      default: true,
+      affects: ["Graph"],
+      needsLlm: false,
+      description: "Update the graph at session end. Manual extraction and graph builds remain available when off.",
+      enableHow: "Set AGENTMEMORY_GRAPH_AUTO_EXTRACT=true and restart.",
+      docsHref: "https://github.com/rohitg00/agentmemory#knowledge-graph",
+    },
+    {
       key: "GRAPH_EXTRACTION_ENABLED",
-      label: "Knowledge graph extraction",
+      label: "Model-based graph extraction",
       enabled: isGraphExtractionEnabled(),
       default: false,
       affects: ["Graph", "Dashboard"],
@@ -515,6 +533,7 @@ export function createStatusReporter(sdk: IIIClient, kv: StateKV, deps: StatusRe
       graph,
       graphIndex,
       graphCompaction: getGraphCompactBootStatus(),
+      graphAutoExtractEnabled: isGraphAutoExtractEnabled(),
       graphExtractionEnabled: isGraphExtractionEnabled(),
       auditLegacy: auditMigrationState
         ? { status: auditMigrationState.status, sizeBytes: auditMigrationState.legacySizeBytes }
@@ -648,6 +667,7 @@ export function registerApiTriggers(
 ): void {
   registerGraphIndexApi(sdk, secret, checkAuth);
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-status", config: { api_path: "/agentmemory/graph/index", http_method: "GET" } });
+  sdk.registerTrigger({ type: "http", function_id: "api::graph-index-incomplete", config: { api_path: "/agentmemory/graph/index/incomplete", http_method: "GET" } });
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-migrate", config: { api_path: "/agentmemory/graph/index/migrate", http_method: "POST" } });
   sdk.registerTrigger({ type: "http", function_id: "api::graph-index-resume", config: { api_path: "/agentmemory/graph/index/resume", http_method: "POST" } });
   sdk.registerFunction(
@@ -836,7 +856,7 @@ export function registerApiTriggers(
   });
 
   sdk.registerFunction("api::observe",
-    async (req: HttpRequest<Partial<HookPayload>>): Promise<Response> => {
+    async (req: HttpRequest<Partial<HookPayload> & { spooledAt?: string }>): Promise<Response> => {
       const body = req.body ?? {};
       const hookType = asNonEmptyString(body.hookType);
       const sessionId = asNonEmptyString(body.sessionId);
@@ -864,6 +884,12 @@ export function registerApiTriggers(
           },
         };
       }
+      if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
+        return {
+          status_code: 422,
+          body: { status: "rejected", error: "Invalid spool timestamp", retryable: false },
+        };
+      }
       const payload: HookPayload = {
         hookType: hookType as HookPayload["hookType"],
         sessionId,
@@ -875,7 +901,7 @@ export function registerApiTriggers(
       };
       const result = await sdk.trigger<unknown, CaptureResult>({
         function_id: "mem::capture",
-        payload: { payload, eventId },
+        payload: { payload, eventId, ...(body.spooledAt !== undefined ? { spooledAt: body.spooledAt } : {}) },
       });
       return {
         status_code: captureStatusCode(result),
@@ -1030,6 +1056,8 @@ export function registerApiTriggers(
         token_budget?: number;
         targetLayer?: SearchLayer;
         agentId?: string;
+        excludeObservationIds?: string[];
+        createdBefore?: string;
       }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1079,6 +1107,20 @@ export function registerApiTriggers(
           invalidEvidenceBudget(body.token_budget as number | undefined)) {
         return { status_code: 400, body: { error: EVIDENCE_BUDGET_ERROR } };
       }
+      if (body.excludeObservationIds !== undefined && !Array.isArray(body.excludeObservationIds)) {
+        return { status_code: 400, body: { error: "excludeObservationIds must be an array of non-empty strings" } };
+      }
+      const parsedExclude = parseExcludeObservationIds(body.excludeObservationIds);
+      if ("error" in parsedExclude) {
+        return { status_code: 400, body: { error: parsedExclude.error } };
+      }
+      if (body.createdBefore !== undefined && typeof body.createdBefore !== "string") {
+        return { status_code: 400, body: { error: "createdBefore must be an ISO 8601 timestamp" } };
+      }
+      const parsedCutoff = parseCreatedBefore(body.createdBefore);
+      if ("error" in parsedCutoff) {
+        return { status_code: 400, body: { error: parsedCutoff.error } };
+      }
       const bodyAgentId =
         typeof body.agentId === "string" && body.agentId.trim().length > 0
           ? (body.agentId as string).trim()
@@ -1096,6 +1138,8 @@ export function registerApiTriggers(
         agentId: bodyAgentId ?? queryAgentId,
         callerAgentId: typeof body.callerAgentId === "string" ? body.callerAgentId : undefined,
         targetLayer: body.targetLayer ?? "all",
+        ...(parsedExclude.ids !== undefined && { excludeObservationIds: parsedExclude.ids }),
+        ...(parsedCutoff.iso !== undefined && { createdBefore: parsedCutoff.iso }),
       };
       const result = await sdk.trigger({ function_id: "mem::search", payload: payload });
       return { status_code: 200, body: result };
@@ -1192,14 +1236,41 @@ export function registerApiTriggers(
     config: { api_path: "/agentmemory/replay/sessions", http_method: "GET" },
   });
 
+  sdk.registerFunction("api::replay::import-source", async (req: HttpRequest): Promise<Response> => {
+    const authErr = checkAuth(req, secret) ?? requireConfiguredSecret(secret, "Replay source lookup");
+    if (authErr) return authErr;
+    // The viewer adds its own bearer to loopback requests but does not forward this header.
+    const source = req.headers?.["x-agentmemory-source"] ?? req.headers?.["X-Agentmemory-Source"];
+    if (source !== "cli") return { status_code: 403, body: { error: "Use a direct CLI request for replay source lookup" } };
+    return {
+      status_code: 200,
+      headers: { "Cache-Control": "no-store" },
+      body: { path: resolve(claudeConfigDir(), "projects"), supportsProfileRebind: true },
+    };
+  });
+  sdk.registerTrigger({
+    type: "http",
+    function_id: "api::replay::import-source",
+    config: { api_path: "/agentmemory/replay/import-source", http_method: "GET" },
+  });
+
+  type ReplayImportRequest = { path?: string; maxFiles?: number; rebindProfile?: boolean; rebindSessionId?: string; agentId?: string };
   sdk.registerFunction("api::replay::import",
     async (
-      req: HttpRequest<{ path?: string; maxFiles?: number }>,
+      req: HttpRequest<ReplayImportRequest>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const payload: { path?: string; maxFiles?: number } = {};
+      const payload: ReplayImportRequest = {};
+      if (body.agentId !== undefined) {
+        const agentId = asNonEmptyString(body.agentId);
+        if (!agentId || agentId.length > 128) {
+          return { status_code: 400, body: { error: "agentId must be a non-empty string of at most 128 characters" } };
+        }
+        // Without a configured bearer, only the daemon can supply the agent identity.
+        if (secret) payload.agentId = agentId;
+      }
       if (body.path !== undefined) {
         if (typeof body.path !== "string" || body.path.trim().length === 0) {
           return {
@@ -1208,6 +1279,21 @@ export function registerApiTriggers(
           };
         }
         payload.path = body.path.trim();
+      }
+      if (body.rebindProfile !== undefined && typeof body.rebindProfile !== "boolean") {
+        return { status_code: 400, body: { error: "rebindProfile must be a boolean" } };
+      }
+      if (body.rebindProfile === true) {
+        if (!payload.path) {
+          return { status_code: 400, body: { error: "rebindProfile requires an explicit file path" } };
+        }
+        payload.rebindProfile = true;
+      }
+      if (body.rebindSessionId !== undefined) {
+        if (!payload.rebindProfile || !isRebindSessionId(body.rebindSessionId)) {
+          return { status_code: 400, body: { error: "rebindSessionId requires rebindProfile=true and a sess_ ID with 16 lowercase hexadecimal digits" } };
+        }
+        payload.rebindSessionId = body.rebindSessionId;
       }
       if (body.maxFiles !== undefined) {
         const n = body.maxFiles as number;
@@ -1277,11 +1363,16 @@ export function registerApiTriggers(
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         if (sessionOwnerConflict(existing, project, agentId)) return null;
         const resumed = existing?.id === sessionId && existing.project === project && existing.agentId === agentId;
+        const preserveCaptureFingerprint = existing?.id === sessionId && existing.agentId === agentId &&
+          (existing.project !== project || existing.captureSessionFingerprint !== undefined);
         const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
           ...(resumed && firstCwd !== cwd ? { firstCwd } : {}),
+          ...(preserveCaptureFingerprint ? { captureSessionFingerprint: captureSessionFingerprint(existing) } : {}),
+          ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
+          ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
           titleAt: title ? undefined : existing?.titleAt,
@@ -1785,6 +1876,7 @@ export function registerApiTriggers(
         terms?: string[];
         toolName?: string;
         project?: string;
+        enrichTimeoutMs?: number;
       }>,
     ): Promise<Response> => {
       const authErr = checkAuth(req, secret);
@@ -1822,6 +1914,10 @@ export function registerApiTriggers(
           body: { error: "project must be a non-empty string" },
         };
       }
+      if (req.body.enrichTimeoutMs !== undefined &&
+        (!Number.isSafeInteger(req.body.enrichTimeoutMs) || req.body.enrichTimeoutMs < 1 || req.body.enrichTimeoutMs > 2_147_483_647)) {
+        return { status_code: 400, body: { error: "enrichTimeoutMs must be a positive integer" } };
+      }
       const result = await sdk.trigger({
         function_id: "mem::enrich",
         payload: {
@@ -1830,6 +1926,7 @@ export function registerApiTriggers(
           ...(req.body.terms !== undefined && { terms: req.body.terms }),
           ...(req.body.toolName !== undefined && { toolName: req.body.toolName }),
           ...(req.body.project !== undefined && { project: req.body.project }),
+          ...(req.body.enrichTimeoutMs !== undefined && { enrichTimeoutMs: req.body.enrichTimeoutMs }),
         },
       });
       return { status_code: 200, body: result };
@@ -2215,6 +2312,8 @@ export function registerApiTriggers(
         offset?: number;
         collectionLimit?: number;
         collectionOffset?: number;
+        observationLimit?: number;
+        observationOffset?: number;
         collections?: string;
       } = {};
       const rawMax = req.query_params?.["maxSessions"];
@@ -2222,6 +2321,18 @@ export function registerApiTriggers(
       const rawCollectionLimit = req.query_params?.["collectionLimit"];
       const rawCollectionOffset = req.query_params?.["collectionOffset"];
       const rawCollections = req.query_params?.["collections"];
+      const rawObservationLimit = req.query_params?.["observationLimit"];
+      const rawObservationOffset = req.query_params?.["observationOffset"];
+      if (rawObservationLimit !== undefined) {
+        const n = Number(rawObservationLimit);
+        if (!Number.isSafeInteger(n) || n <= 0) return { status_code: 400, body: { error: "Invalid observationLimit" } };
+        payload.observationLimit = n;
+      }
+      if (rawObservationOffset !== undefined) {
+        const n = Number(rawObservationOffset);
+        if (!Number.isSafeInteger(n) || n < 0) return { status_code: 400, body: { error: "Invalid observationOffset" } };
+        payload.observationOffset = n;
+      }
       if (typeof rawMax === "string") {
         const n = Number(rawMax);
         if (Number.isInteger(n) && n > 0) payload.maxSessions = n;
@@ -2536,8 +2647,17 @@ export function registerApiTriggers(
     async (req: HttpRequest): Promise<Response> => {
       const authErr = checkAuth(req, secret);
       if (authErr) return authErr;
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const { scope, offset, limit } = body;
+      // The HTTP adapter represents both an empty POST and invalid JSON as null.
+      const length = req.headers?.["content-length"] ?? req.headers?.["Content-Length"];
+      const transfer = req.headers?.["transfer-encoding"] ?? req.headers?.["Transfer-Encoding"];
+      const omitted = !transfer && (length === "0" || (req.body === undefined && length === undefined));
+      const body = (omitted ? req.body ?? {} : req.body) as Record<string, unknown>;
+      if (!body || typeof body !== "object" || Array.isArray(body) ||
+          Object.keys(req.query_params ?? {}).length > 0 ||
+          Object.keys(body).some((key) => !["scope", "offset", "limit", "dryRun"].includes(key))) {
+        return { status_code: 400, body: { error: "Use a JSON body with only scope, offset, limit and dryRun" } };
+      }
+      const { scope, offset, limit, dryRun } = body;
       if (scope !== undefined && !COMPACT_SCOPES.includes(scope as GraphCompactScope)) {
         return { status_code: 400, body: { error: "scope must be nodes, edges, history or snapshot" } };
       }
@@ -2547,12 +2667,21 @@ export function registerApiTriggers(
       if (limit !== undefined && !(Number.isInteger(limit) && (limit as number) >= 1)) {
         return { status_code: 400, body: { error: "limit must be a positive integer" } };
       }
+      if (dryRun !== undefined && typeof dryRun !== "boolean") {
+        return { status_code: 400, body: { error: "dryRun must be a boolean" } };
+      }
       try {
-        const result = await sdk.trigger({
+        const result = await sdk.trigger<unknown, { success?: boolean; code?: string }>({
           function_id: "mem::graph-compact",
-          payload: { scope, offset, limit },
+          payload: { scope, offset, limit, dryRun },
         });
-        if ((result as { success?: boolean } | null)?.success === false) {
+        if (result?.success === false) {
+          if (dryRun && result.code === "pending-import") {
+            return { status_code: 409, body: { error: "Graph import pending. Complete recovery before previewing compaction." } };
+          }
+          if (dryRun && result.code === "graph-changed") {
+            return { status_code: 409, body: { error: "Graph changed during preview. Retry compaction preview." } };
+          }
           return { status_code: 500, body: { error: "Graph compaction failed" } };
         }
         return { status_code: 200, body: result };

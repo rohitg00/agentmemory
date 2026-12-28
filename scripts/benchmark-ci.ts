@@ -11,7 +11,7 @@ import { isolateQuestion, loadLongMemEval } from "../eval/runner/load.js";
 import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "../eval/runner/qa/datasets.js";
 import { loadLocomo } from "../eval/runner/qa/locomo.js";
 import { runHandlerSmoke } from "../eval/runner/handler-smoke.js";
-import { longMemEvalSmoke, longMemEvalTable } from "../eval/runner/retrieval-guard.js";
+import { longMemEvalSmoke, longMemEvalTable, lostPassageEvidence } from "../eval/runner/retrieval-guard.js";
 import { runEvaluation } from "../eval/runner/run.js";
 import type { Adapter, Question, Session } from "../eval/runner/types.js";
 import * as search from "../src/functions/search.js";
@@ -61,12 +61,6 @@ const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" 
 const { values } = parseArgs({ options: {
   base: { type: "string" }, full: { type: "boolean" }, out: { type: "string", default: "eval/reports/ci" },
 } });
-if (values.base !== undefined && !values.base.trim()) throw new Error("Missing base revision");
-const tag = values.base !== undefined ? "PR base" :
-  previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
-const baseline = git("rev-parse", "--verify", "--end-of-options", (values.base ?? tag) + "^{commit}");
-const candidate = git("rev-parse", "HEAD");
-const dirty = Boolean(git("status", "--porcelain"));
 const output = resolve(values.out);
 mkdirSync(resolve("eval/reports"), { recursive: true });
 mkdirSync(output);
@@ -76,6 +70,12 @@ writeFileSync(join(output, "summary.md"), [
   "See the failed step for the error. The artifact includes any evidence collected before the run stopped.",
   "",
 ].join("\n"));
+if (values.base !== undefined && !values.base.trim()) throw new Error("Missing base revision");
+const tag = values.base !== undefined ? "PR base" :
+  previousTag(git("tag", "--merged", "HEAD^1", "--sort=-version:refname").split("\n"));
+const baseline = git("rev-parse", "--verify", "--end-of-options", (values.base ?? tag) + "^{commit}");
+const candidate = git("rev-parse", "HEAD");
+const dirty = Boolean(git("status", "--porcelain"));
 const source = mkdtempSync(resolve("eval/reports/release-"));
 
 async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
@@ -148,19 +148,29 @@ async function benchmark(Index: typeof SearchIndex, priorSearch: typeof search,
   writeFileSync(join(output, "history.svg"), render(panels, history, tag, baseline, candidate, dirty).svg);
   const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched);
   writeFileSync(join(output, "benchmarks.svg"), svg);
+  const passageLosses = [
+    ...lostPassageEvidence("hotpot", articles.results, cited),
+    ...lostPassageEvidence("locomo", turns.results),
+  ];
   const guard = values.base === undefined ? "" : [
     "## Retrieval guard",
     "Smart search, scoped context and skill matching passed.",
     "Questions missing a previously retrieved gold source in the top five: " + losses.length,
     ...losses.slice(0, 20).map(id => "- `" + id + "`"),
+    "Questions losing passage coverage or cited evidence: " + passageLosses.length,
+    ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
   const report = [summary, breakdown, guard].filter(Boolean).join("\n");
   writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
-  if (values.base !== undefined && losses.length) {
-    throw new Error("Questions with lost gold sources: " + losses.length + ". See lostSources in paired.json.");
+  if (values.base !== undefined && (losses.length || passageLosses.length)) {
+    throw new Error(
+      "Questions with lost gold sources: " + losses.length +
+      ". Questions losing passage or citation coverage: " + passageLosses.length +
+      ". See paired.json and passages.json.",
+    );
   }
 }
 

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 
 const root = join(import.meta.dirname, "..");
 const compose = readFileSync(join(root, "docker-compose.yml"), "utf8");
@@ -76,6 +77,10 @@ describe("Docker Worker Compose runtime", () => {
 
   it("passes the evidence tokenizer directory through both deployment paths to the worker", () => {
     const coolify = readFileSync(join(root, "deploy/coolify/docker-compose.yml"), "utf8");
+    expect(parse(coolify).services.agentmemory.environment).toMatchObject({
+      AGENTMEMORY_DATA_DIR: "/data",
+      HOME: "/data/home",
+    });
     for (const manifest of [compose, coolify, workerCompose]) {
       expect(manifest).toContain('AGENTMEMORY_EVIDENCE_TOKENIZER_DIR: "${AGENTMEMORY_EVIDENCE_TOKENIZER_DIR:-}"');
     }

@@ -4,6 +4,7 @@ import { KV } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { recordAudit } from "./audit.js";
+import { shouldExpireSentinel } from "./sentinels.js";
 import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
 import { collectAll } from "../state/kv.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
@@ -68,6 +69,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         : ALL_CATEGORIES;
 
       const checks: DiagnosticCheck[] = [];
+      let hasStoreData = false;
       const now = Date.now();
 
       if (categories.includes("actions")) {
@@ -202,11 +204,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         let sentinelIssues = 0;
 
         for (const sentinel of sentinels) {
-          if (
-            sentinel.status === "watching" &&
-            sentinel.expiresAt &&
-            new Date(sentinel.expiresAt).getTime() <= now
-          ) {
+          if (shouldExpireSentinel(sentinel, now)) {
             checks.push({
               name: `expired-sentinel:${sentinel.id}`,
               category: "sentinels",
@@ -306,6 +304,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("sessions")) {
         const sessions = await kv.list<Session>(KV.sessions);
+        hasStoreData ||= sessions.length > 0;
         let sessionIssues = 0;
 
         for (const session of sessions) {
@@ -337,6 +336,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("memories")) {
         const memories = await collectAll<Memory>(kv, KV.memories);
+        hasStoreData ||= memories.length > 0;
         const memoryIds = new Set(memories.map((m) => m.id));
         const supersededBy = new Map<string, string>();
         let memoryIssues = 0;
@@ -392,7 +392,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             category: "memories",
             status: "warn",
             message: `${unscopedCount} of ${latestMemories.length} latest memories have no project scope — run POST /agentmemory/migrate {"step":"infer-memory-projects"} to backfill`,
-            fixable: true,
+            fixable: false,
           });
         } else {
           checks.push({
@@ -400,7 +400,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
             category: "memories",
             status: "fail",
             message: `${unscopedCount} of ${latestMemories.length} latest memories have no project scope — run POST /agentmemory/migrate {"step":"infer-memory-projects"} to backfill`,
-            fixable: true,
+            fixable: false,
           });
         }
 
@@ -467,6 +467,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
       if (categories.includes("summaries")) {
         const summaries = await kv.list<SessionSummary>(KV.summaries);
+        hasStoreData ||= summaries.length > 0;
         let summaryIssues = 0;
         for (const s of summaries) {
           // typeof guard before .trim() — a corrupted row with title=null
@@ -667,6 +668,16 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                 fixable: false,
               },
         );
+      }
+
+      if (categories === ALL_CATEGORIES && !hasStoreData) {
+        checks.push({
+          name: "store-empty",
+          category: "store",
+          status: "warn",
+          message: "No memories, sessions, or summaries were found. These checks cannot verify persisted data.",
+          fixable: false,
+        });
       }
 
       const summary = {
@@ -908,11 +919,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         const sentinels = await kv.list<Sentinel>(KV.sentinels);
 
         for (const sentinel of sentinels) {
-          if (
-            sentinel.status === "watching" &&
-            sentinel.expiresAt &&
-            new Date(sentinel.expiresAt).getTime() <= now
-          ) {
+          if (shouldExpireSentinel(sentinel, now)) {
             if (dryRun) {
               details.push(
                 `[dry-run] Would expire sentinel "${sentinel.name}" (${sentinel.id})`,
@@ -927,13 +934,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                   KV.sentinels,
                   sentinel.id,
                 );
-                if (!fresh || fresh.status !== "watching") return false;
-                if (
-                  !fresh.expiresAt ||
-                  new Date(fresh.expiresAt).getTime() > Date.now()
-                ) {
-                  return false;
-                }
+                if (!fresh || !shouldExpireSentinel(fresh, Date.now())) return false;
                 fresh.status = "expired";
                 await kv.set(KV.sentinels, fresh.id, fresh);
                 await recordAudit(kv, "heal", "mem::heal", [fresh.id], {

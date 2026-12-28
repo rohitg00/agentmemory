@@ -1,0 +1,151 @@
+// The VS Code extension of Claude Code puts the open file, the selected text and its browser instructions in front of a prompt.
+const EDITOR_TAG = /^<(ide_[a-z_]+|browser_instruction)>/;
+// People also type opening tags. Without a closing tag only an editor heading
+// identifies a note, even after an attachment or in a folded excerpt.
+const HEADING = /^\s*(?:# (?:Browser tools|Claude in Chrome browser automation)\b|Browser tools are available\.(?=\r?\n|$)|The user (?:opened (?:the )?file|selected (?:the )?lines?)\b)/;
+// An excerpt has a space for a line break. Behind the tag of a note that is cut off it would look like the person's own words.
+export const NOTE_START = /(<(?:ide_[a-z_]+|browser_instruction)>)\s+/g;
+// "#\d" and not "#\d+", because the rest can be digits too, and a long number would then be tried at each of them.
+export const ATTACHMENT = /\[(?:Image|Pasted text|File)(?: #\d|: source:)[^\][]*\]/gi;
+export const WRAPPER = /<\/?(?:user_query|USER_REQUEST)>/g;
+// What tools put in front of those notes.
+const BEFORE_NOTES = new RegExp(`^(?:\\s|${WRAPPER.source}|${ATTACHMENT.source})*`, "i");
+
+const REGEXP_LITERAL = /^\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[\r\n])+\/[dgimsuvy]*/;
+const STRING_LITERAL = /^(["'\x60])(?:\\.|(?!\1)[^\\])*(?:\1|$)/u;
+const COMMENT = /^(?:\/\*.*?(?:\*\/|$)|\/\/[^\r\n]*)/s;
+const LINK = /^https?:\/\/\S+/i;
+const TOKEN = /^(?:\s+|[$\p{ID_Continue}]+|=>|\+\+|--|\.\.\.|.)/u;
+const PREFIX_WORD = /^(?:return|throw|case|yield|typeof|void|await|delete|new|in|instanceof|else|do)$/;
+const PREFIX_OPERATOR = /^(?:=>|\.\.\.|[=(:,!&|?;{\[+\-*/%^~<>])$/;
+const CONTROL = /^(?:if|while|for|with|switch|catch)$/;
+const BLOCK = /^(?:else|do|try|finally|catch|;)$/;
+const TYPE_PARAMETERS = /(?:\s*<[^;()]+>)?\s*/;
+const DECLARATION = new RegExp(/(?:^|[;{}])\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*[$\p{ID_Continue}]*/u.source + TYPE_PARAMETERS.source + "$", "u");
+// A binding or a parameter list can introduce a type, e.g. "field: keyof
+// Config" or "(value): value is Field". Neither colon is a prose label.
+const BINDING = /\b(?:const|let|var)\s+(?:[$\p{ID_Continue}]+(?:\s*!)?|\[[^;[\]]*\]|\{[^;{}]*\})/u;
+const TYPED_BINDING = new RegExp(BINDING.source + /\s*$/.source, "u");
+const SELECTED_BINDING = new RegExp(/^\s*(?:export\s+)?/.source + BINDING.source + /\s*[:=]/.source, "u");
+const PARAMETER_START = new RegExp(/(?:\bfunction\s*[$\p{ID_Continue}]*|=(?:\s*async)?)/u.source + TYPE_PARAMETERS.source + "$", "u");
+const SELECTED_FUNCTION = new RegExp(/^\s*(?:export\s+)?function\s+[$\p{ID_Continue}]+/u.source + TYPE_PARAMETERS.source + "\\(", "u");
+// Declaration heads can also put words next to each other.
+const DECLARATION_WORD = /^(?:const|let|var|function|class|async|export|import|default|extends|implements|type|interface|enum|declare|as|satisfies|of)$/;
+const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}.]+/u;
+const BRANCHES = /\?(?=\s*[^;?:\s][^;?:]*:\s*[^;\s}])/;
+const CONDITIONAL = new RegExp(/(^|[=(:,;{}!?&|)\[])\s*/.source + CONDITION.source + BRANCHES.source, "gu");
+
+// Only used on legacy excerpts (at most 200 characters). Track the last
+// significant token without consuming it as part of a pattern. In particular,
+// a question mark before a path is still visible and obj.await is an operand.
+function selectionProse(body: string): string {
+  let prose = "";
+  let expressionStart = true;
+  let operand = false;
+  let parameters = false;
+  let previous = "";
+  let words = 0;
+  // Closing a control condition or a statement block permits a new
+  // statement. Closing a call or an object leaves a value to divide.
+  const statements: boolean[] = [];
+  while (body) {
+    // Outside code groups, two ordinary words in sequence introduce an
+    // explanation. Its globs and quoted questions aren't comments or strings.
+    if (words >= 2 && !statements.length && /^[\s./*'"\x60]/.test(body)) break;
+    const comment = COMMENT.exec(body)?.[0];
+    // In prose an apostrophe can end a word or join two parts of one.
+    // After an operator, even return'with no space' starts a string.
+    const apostrophe: boolean = body.startsWith("'") && !expressionStart && /\p{L}$/u.test(prose);
+    const literal: string | undefined = apostrophe ? undefined :
+      STRING_LITERAL.exec(body)?.[0] ?? LINK.exec(body)?.[0] ?? (expressionStart ? REGEXP_LITERAL.exec(body)?.[0] : undefined);
+    const token: string = comment ?? literal ?? TOKEN.exec(body)![0];
+    body = body.slice(token.length);
+    if (token === "(") {
+      if (!statements.length) parameters = PARAMETER_START.test(prose);
+      statements.push(CONTROL.test(previous) || DECLARATION.test(prose));
+    }
+    if (token === "{") statements.push(previous === ")" ? expressionStart : BLOCK.test(previous));
+    // Outside a group, a prose label must not start a conditional. Inside
+    // a group keep object properties and case labels as code boundaries.
+    const label = token === ":" && !statements.length && !TYPED_BINDING.test(prose) &&
+      !(previous === ")" && parameters) && !/\?[^;{}]*$/.test(prose);
+    prose += comment || label ? " " : literal ? "x" : token;
+    if (comment || !token.trim()) continue;
+    const word: string = previous === "." ? "" : token;
+    // The value in "= index in'...'" is an operand, even if the closing
+    // quote was cut off. Only a prose word can introduce "The return's".
+    const possessive: boolean = words === 1 && /^['’]s?(?=\s|$)/u.test(body);
+    // A type can follow a value, but "Display as dialog title" starts with
+    // prose. Only a declaration colon, never a prose label, expects a type.
+    const cast = !words && !expressionStart && (word === "as" || word === "satisfies");
+    const typeOperator: boolean = operand && /^(?:as|satisfies|:)$/.test(previous) && /^(?:keyof|readonly|unique|infer)$/.test(word);
+    const predicate = word === "is" && /\)\s*:\s*[$\p{ID_Continue}]+\s+is$/u.test(prose);
+    const namespace = word === "namespace" && /^\s+[$\p{ID_Continue}.]+\s*\{/u.test(body);
+    const keyword = predicate || namespace || DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
+    words = !operand && /^\p{L}+$/u.test(word) && (possessive || !keyword) ? words + 1 : 0;
+    expressionStart = token === ")" || token === "}" ? statements.pop() === true :
+      PREFIX_OPERATOR.test(token) || PREFIX_WORD.test(word);
+    operand = cast || typeOperator || (expressionStart && !label && !BLOCK.test(word) && word !== "}");
+    previous = word;
+  }
+  // Only mask a conditional at an expression boundary with both branches
+  // visible. "How do I return this? Example: ..." is still a question.
+  const explanation = body.replace(/[^\s?]*\/\*[^\s?]*/g, "path");
+  return (prose.replace(CONDITIONAL, "$1 ") + explanation).replace(/["'“”‘’\x60]/g, "")
+    .replace(/\s+\([^()]*\)(?=\?)/g, "").replace(/(\p{L})\.(?=\p{L})/gu, "$1");
+}
+
+// A stored first prompt may be a literal quotation. Require a recognizable
+// fragment of the corresponding editor output before dismissing an open tag.
+function editorFragment(tag: string, body: string): boolean {
+  // Only an actual line break ends a line comment. In old folded copies a
+  // comment and a separate question can be identical. Prefer the code in
+  // that case. Newly captured literal questions keep their typed attribution.
+  const prose = tag === "ide_selection" ? selectionProse(body) : body;
+  if (/(?:\p{L}['’]?\s+[\p{L}'’-]+\?|\p{L}？)(?=\s|$)/u.test(prose)) return false;
+  if (/^\s*# Notes\b/.test(body)) return true;
+  if (tag === "ide_selection") {
+    // Use the same comment-free declaration prefix as the annotation check.
+    return SELECTED_BINDING.test(prose) || SELECTED_FUNCTION.test(body) || /^\s*return\s+[\w$]+[.(]/.test(body);
+  }
+  if (tag === "ide_opened_file") return /^\s*(?:[\w.-]+[/\\])+[\w.-]+\.\w+\b/.test(body);
+  return tag === "browser_instruction" &&
+    /^\s*(?:Open the following browser tabs\.|Browser tools are available\. Open a tab\b)/.test(body);
+}
+
+type NoteContext = { truncated?: boolean; legacyExcerpt?: boolean };
+
+function splitNotes(prompt: string, { truncated, legacyExcerpt }: NoteContext = {}): { before: string; notes: string; own: string } {
+  let before = "";
+  const notes: string[] = [];
+  let offset = 0;
+  while (offset < prompt.length) {
+    const marks = BEFORE_NOTES.exec(prompt.slice(offset))?.[0] ?? "";
+    const opening = offset + marks.length;
+    const tag = EDITOR_TAG.exec(prompt.slice(opening));
+    if (!tag) break;
+    const start = opening + tag[0].length;
+    const close = `</${tag[1]}>`;
+    const end = prompt.indexOf(close, start);
+    const body = prompt.slice(start);
+    const block = end === start || (legacyExcerpt && end < 0 && editorFragment(tag[1], body)) ||
+      (truncated && /^\s+# /.test(body)) || ((end >= 0 || truncated) &&
+      /^(?:[\r\n#\p{L}\p{N}_]|\s+(?:Browser tools\b|The user (?:opened|selected)\b))/u.test(body));
+    if (!block && body && !HEADING.test(body)) break;
+    before += notes.length ? marks.trimStart() : marks;
+    offset = end < 0 ? prompt.length : end + close.length;
+    notes.push(prompt.slice(opening, offset));
+  }
+  return { before, notes: notes.join("\n"), own: prompt.slice(offset) };
+}
+
+export function withoutEditorNotes(prompt: string, context?: NoteContext): string {
+  const { before, notes, own } = splitNotes(prompt, context);
+  return notes ? `${before} ${own}` : prompt;
+}
+
+// A prompt for a place that keeps only its start. One note can be longer than what is kept, so the notes go behind the prompt.
+export function ownWordsFirst(prompt: string): string {
+  const { before, notes, own } = splitNotes(prompt);
+  return notes && own.trim() ? `${before}${own.trim()}\n${notes.trim()}` : prompt;
+}

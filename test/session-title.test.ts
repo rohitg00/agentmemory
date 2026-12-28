@@ -1,7 +1,8 @@
+import { ownWordsFirst } from "../src/capture/editor-notes.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
-import { givenTitle, nameOlderSessions, nameSession, nextFirstPrompt, promptPreview, promptTitle as title, sessionTitle, takeFromPrompt, titleFromPrompt } from "../src/functions/session-title.js";
+import { givenTitle, isTypedPromptOf, nameOlderSessions, nameSession, nextFirstPrompt, promptPreview, promptTitle as title, sessionTitle, takeFromPrompt, titleFromPrompt } from "../src/functions/session-title.js";
 import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
 import type { StateKV } from "../src/state/kv.js";
@@ -40,6 +41,338 @@ describe("a title from a prompt", () => {
       expect(promptPreview(note), note).toBe("");
     }
     expect(title(selection.slice(0, 90))).toBeUndefined();
+  });
+
+  it("skips the browser instructions that an editor puts in front", () => {
+    const browser = "<browser_instruction>Browser tools are available.\n\nOpen a tab before you read a page.</browser_instruction>";
+    const file = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
+    const folded = "<browser_instruction> Browser tools are available. Open a tab</browser_instruction>";
+    for (const note of [browser, folded, `${browser}\n${file}`, `${file}\n${browser}`]) {
+      expect(title(`${note}\nfix the login redirect`), note).toBe("fix the login redirect");
+      expect(nextFirstPrompt({}, `${note}\nfix the login redirect`, "2026-12-19T10:00:00.000Z")?.firstPrompt, note).toBe("fix the login redirect");
+      expect(promptPreview(note), note).toBe("");
+    }
+    for (const prompt of [
+      `[Image #1] ${browser}\n${file}\nfix the login redirect`,
+      `<user_query>\n${browser}\nfix the login redirect\n</user_query>`,
+      `${browser}\n[Image #1] ${file}\nfix the login redirect`,
+      `${file}\n<user_query>\n${browser}\nfix the login redirect\n</user_query>`,
+    ]) {
+      expect(title(prompt), prompt).toBe("fix the login redirect");
+      expect(nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z")?.firstPrompt, prompt).toBe("fix the login redirect");
+    }
+    expect(title(browser.slice(0, 60))).toBeUndefined();
+    const mention = "why is browser_instruction part of my prompt?";
+    expect(title(mention)).toBe(mention);
+    expect(promptPreview(mention)).toBe(mention);
+  });
+
+  it("keeps a question that starts like an editor note, even behind an attachment", () => {
+    const note = `<ide_selection>${"selected line ".repeat(310)}</ide_selection>`;
+    for (const question of [
+      "<browser_instruction> Browser tools keep opening tabs unexpectedly. How do I disable this?",
+      "<browser_instruction>Browser tools are available. Why does this line appear?",
+      "<browser_instruction>Why did this appear in my prompt?",
+      "<ide_selection>Что означает эта метка?",
+      "<ide_selection> The user selected something, why is the selection missing?",
+    ]) {
+      for (const prefix of ["", "[Image #1] ", `${note}\n`, `[Image #1] ${note}\n`]) {
+        const prompt = prefix + question;
+        const saved = takeFromPrompt({}, prompt, "2026-12-19T10:00:00Z");
+        expect(saved.firstPrompt, question).toBe(question);
+        expect(saved.title, question).toBeTruthy();
+        expect(promptPreview(prompt), question).toBe(question);
+        expect(ownWordsFirst(prompt).slice(0, 2000)).toContain(question);
+        expect(nextFirstPrompt(saved, "fix the login redirect", "2026-12-19T11:00:00Z")).toBeNull();
+      }
+    }
+    const mixed = `${note}\n[Image #1] ${note}\nfix the login redirect`;
+    expect(ownWordsFirst(mixed)).toBe(`[Image #1] fix the login redirect\n${note}\n${note}`);
+  });
+
+  it("keeps the words of a prompt that is about the tags of an editor", () => {
+    for (const tag of ["browser_instruction", "ide_selection"]) {
+      const question = `What does <${tag}> do in Claude Code?`;
+      const note = `<${tag}>A note of the editor.</${tag}>`;
+      const log = `<pasted_content id="a1">\nline 1: <${tag}>\n</pasted_content id="a1">`;
+      const opening = `<${tag}> shows up in my requests, why?`;
+      const pair = `<${tag}> is paired with </${tag}> why?`;
+      const comma = `<${tag}>, then </${tag}> in what order?`;
+      const heading = `<${tag}> # Checkout validation rules </${tag}> Why?`;
+      for (const eol of ["\n", "\r\n"]) {
+        const quoted = `<${tag}>${eol}Why does this appear in my prompt?`;
+        const preview = quoted.replace(eol, " ");
+        for (const sent of [quoted, `${note}\n${quoted}`]) {
+          expect(promptPreview(sent), sent).toBe(preview);
+          expect(title(sent), sent).toContain("Why does this appear");
+          const kept = nextFirstPrompt({}, sent, "2026-12-19T10:00:00Z");
+          expect(kept?.firstPrompt).toBe(preview);
+          expect(nextFirstPrompt(kept ?? {}, "later prompt", "2026-12-19T11:00:00Z")).toBeNull();
+        }
+      }
+      expect(ownWordsFirst(pair)).toBe(pair);
+      expect(ownWordsFirst(`${note}\n${pair}`)).toBe(`${pair}\n${note}`);
+      for (const [prompt, own] of [
+        [pair, pair], [comma, comma], [heading, heading], [`${note}\n${heading}`, heading],
+        [`[Image #1] ${note}\n${pair}`, pair], [`${note}\n${comma}`, comma],
+        [question, question], [`${note}\n${question}`, question], [`${log}\nExplain this log entry`, "Explain this log entry"],
+        [opening, opening], [`${note}\n${opening}`, opening], [`${log}\n${opening}`, opening],
+      ]) {
+        expect(title(prompt), prompt).toBe(own);
+        expect(promptPreview(prompt), prompt).toBe(own);
+        const kept = nextFirstPrompt({}, prompt, "2026-12-19T10:00:00.000Z");
+        expect(kept?.firstPrompt, prompt).toBe(own);
+        // A later prompt does not take its place.
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), prompt).toBeNull();
+      }
+    }
+  });
+
+  it.each([
+    "<ide_selection>const line = 42; ",
+    "<ide_selection>const line = ready? 42 : 43; ",
+    "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
+    "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
+    "<ide_selection>function label() { return active? 'open' : 'closed'; } ",
+    "<ide_selection>const handle = () => { if (ready) { prepare(); } /Are you sure? Continue/.test(message); }; ",
+    "<ide_selection>const handle = () => { if (ready) /Are you sure? Continue/.test(message); }; ",
+    "<ide_selection>const handle = () => { if (ready) go(); else /Are you sure? Continue/.test(message); }; ",
+    "<ide_selection>const role = 'Are you sure? Continue'; ",
+    "<ide_selection>function label() { return'Are you sure? Continue'; } ",
+    "<ide_selection>function pick() { switch (id) { case 1: return ready? /a/ : /b/; } } ",
+    "<ide_selection>const ok = { result: value instanceof URL? /yes/ : /no/ }; ",
+    "<ide_selection>function match() { return 'OK'; } /Are you sure? Continue/.test(message); ",
+    "<ide_selection>const role: string = 'Are you sure? Continue'; ",
+    '<ide_selection>const field: keyof Config = "port"; // Is this still needed? ',
+    '<ide_selection>const field: keyof Settings = "theme"; // Why is this optional? ',
+    '<ide_selection>export let field /* name */ : keyof typeof settings = "theme"; /* Is this right? */ ',
+    "<ide_selection>const field = key as keyof Settings // Why is this optional? ",
+    "<ide_selection>const field = key satisfies keyof Settings /* Why is this optional? */ ",
+    '<ide_selection>const field = (key: string): key is Field => key in settings; // Why is this optional? ',
+    '<ide_selection>const validate = function<T>(value: T): asserts value { throw new Error("Are you sure? Please try again."); } ',
+    '<ide_selection>const validate = <T,>(arg: T): asserts arg => { throw new Error("Is it valid? Try again."); } ',
+    '<ide_selection>const enabled = true; namespace Checkout { export const message = "Are you sure? Try again."; } ',
+    '<ide_selection>const config = input as Config console.log("Are you sure? Try again.") ',
+    '<ide_selection>const field = input as keyof Config console.log("Are you sure? Try again.") ',
+    '<ide_selection>const config = load() satisfies Config\nconsole.log("Are you sure? Try again.") ',
+    '<ide_selection>const choices: readonly Field[] = []; // Which fields are allowed? ',
+    '<ide_selection>const ready = 1; const [field]: readonly Field[] = []; // Which fields are allowed? ',
+    '<ide_selection>const ready = 1; const {field}: keyof Config = input; // Is that valid? ',
+    "<ide_selection>const ready = prepare(); 'Are you sure? Continue'.trim(); ",
+    '<ide_selection>const Dialog = class { constructor() {} get message() { return "Are you sure? Continue"; } }; ',
+    "<ide_selection>const Dialog = class { close() {} get message() { return'Are you sure? Continue'; } }; ",
+    '<ide_selection>const Dialog = class { ready = true; public message = "Are you sure? Continue"; }; ',
+    '<ide_selection>const ok = true; type Choice = "Are you sure? Continue" | "Stop"; ',
+    "<ide_selection>const ok = true; interface Form { message: 'Are you sure? Continue' } ",
+    "<ide_selection>const ok=true;if(ok)verify();else throw'Are you sure? Continue'; ",
+    "<ide_selection>const ok=true;if(ok)verify();else throw's old value. Is that correct?'; ",
+    "<ide_selection>const item = getItem(); if(item)show();else return'What is this?'; ",
+    "<ide_selection>const match = key in's a question? Continue'.split(' '); ",
+    "<ide_selection>const present = index in' Is this order ready? More selected text ",
+    "<ide_selection>const present = index instanceof's type. Is this order ready? ",
+    "<ide_selection>const result = value throw' Are you sure? Continue'; ",
+    "<ide_selection>const result = ok ? value : fallback throw's old value. Is that correct? ",
+    "<ide_selection>const ok = true; function pick() { if (ok) return 1; else return'What is this?'; } ",
+    "<ide_selection>const count = total/* Is this necessary? */ / size; ",
+    "<ide_selection>const ready = true; export type Message = 'Are you sure? Continue'; ",
+    "<ide_selection>const list = items; for (const item of list) /Are you sure? Continue/.test(item); ",
+    "<ide_selection>const ratio = total / count; // Is this needed? ",
+    "<ide_selection>const ratio = total /* tax */ / count; // Is this needed? ",
+    "<ide_selection>const ratio = timings.await / count; // Is this needed? ",
+    '<ide_selection>const pattern = await /* read */ /"/; // Is this needed? ',
+    "<ide_selection>const ratio = (total + tax) / count; // Is this needed? ",
+    "<ide_selection>const cents = 42; // Round down. Is this still needed? ",
+    "<ide_selection>export const submit = true; // Is this needed? ",
+    "<ide_selection>let submit = true; /* Is this needed? */ ",
+    '<ide_selection>const copy = "Is this needed? Please confirm."; ',
+    '<ide_selection>const pattern = /"/; // Is this needed? ',
+    '<ide_selection>const pattern = /* match quotes */ /"/; // Is this needed? ',
+    "<ide_selection>const pattern = /abc/; // TODO: Is this needed? ",
+    "<ide_selection>const pattern = /abc/; // Should I change this? ",
+    "[Image #1] <ide_selection>export function total() {} ",
+    "<ide_opened_file>src/checkout.ts ",
+    "[Image #1] [Image #2] <ide_opened_file> # Notes ",
+    "<browser_instruction>Open the following browser tabs. ",
+    "<browser_instruction>Browser tools are available. Open a tab before you read a page. ",
+    "<browser_instruction> Browser tools are available. Open a tab before you read a page. ",
+    "<user_query><ide_selection>return cart.total ",
+  ])("lets the first request replace an old clipped note starting with %s", (start) => {
+    const firstPrompt = (start + "more selected code ".repeat(20)).slice(0, 200);
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBeUndefined();
+    const request = "Fix the checkout total";
+    expect(takeFromPrompt(old, request, "2026-12-19T11:00:00Z")).toMatchObject({ title: request, firstPrompt: request });
+  });
+
+  it.each([
+    "<ide_selection>const total = price * quantity;",
+    '<ide_selection>const pattern = /"/;',
+    '<ide_selection>const pattern = /* match double quotes */ /"/;',
+    '<ide_selection>const pattern = /* a */ /* b */ /"/;',
+    '<ide_selection>const pattern = await /* a */ /"/;',
+    '<ide_selection>const pattern = selected ? /"/ : /a/;',
+    '<ide_selection>const value = read(); if (debug) { log(value); } /"/.test(value);',
+    '<ide_selection>const value = read(); if (debug) /"/.test(value);',
+    '<ide_selection>const pattern = // match quotes\n/"/;',
+    "<ide_selection>const pattern = /* match */ /'/;",
+    "<ide_selection>const pattern = /['\"]/g;",
+    "<ide_selection>const pattern = /a\\/b/; // Match a path.\n",
+    "<ide_selection>const total = 42; // keep the last value\n",
+    "<ide_selection> export function total() {}",
+    "<ide_selection>return cart.total",
+    "<ide_opened_file>src/checkout.ts",
+    "<ide_opened_file> # Notes",
+    "<browser_instruction>Open the following browser tabs.",
+    "<browser_instruction>Browser tools are available. Open a tab before you read a page.",
+    "<browser_instruction>Browser tools are available.",
+  ])("keeps a typed quotation that resembles a clipped note: %s", (start) => {
+    const sent = start + " Why is this expression selected? " + "More context. ".repeat(20);
+    const contraction = sent.replace("Why is", "Why isn't");
+    expect(nextFirstPrompt({ firstPrompt: contraction.slice(0, 200) }, "Check the rounding logic", "2026-12-19T11:00:00Z")).toBeNull();
+    const legacy = session({ firstPrompt: sent.slice(0, 200), firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(nextFirstPrompt(legacy, "Check the rounding logic", "2026-12-19T11:00:00Z")).toBeNull();
+    expect(sessionTitle(legacy)).toBeDefined();
+    const saved = takeFromPrompt({}, sent, "2026-12-19T10:00:00Z");
+    expect(saved.firstPrompt).toContain("Why is this expression selected?");
+    expect(nextFirstPrompt(saved, "Check the rounding logic", "2026-12-19T11:00:00Z")).toBeNull();
+    expect(sessionTitle(session({ firstPrompt: saved.firstPrompt }))).toBeDefined();
+    expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!)).toBe(true);
+    expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!.slice(0, 150))).toBe(false);
+  });
+
+  it.each(["", " /* tax */", " /* a */ /* b */"])("keeps a legacy question between two division operators with comment '%s'", (comment) => {
+    const sent = "<ide_selection>const ratio = total" + comment + " / count; Why does this round down? Compare total / 100. " + "More context. ".repeat(20);
+    const firstPrompt = sent.slice(0, 200);
+    expect(sessionTitle(session({ firstPrompt }))).toContain("Why does this");
+    expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
+  });
+
+  it("preserves questions with possessives, paths and division in quoted selections", () => {
+    for (const code of [
+      "const total = cart.total; Why does James' order fail?",
+      'const role = "admin"; The users\' roles change during sign-in. Why does this default to admin?',
+      "const total = cart.total; What is the users' total?",
+      "const total = cart.total; What is the users’ total?",
+      "const ratio = obj.if() / count; Why does this round down? Compare total / 100.",
+      "const result = ready; What does this return? Example: /src/index.ts",
+      "const result = ready; How do I return this? Example: myFile.ts",
+      'const status = getStatus(); Why is "disabled" selected?',
+      'const role = "admin"; Why does `role` change?',
+      'const role = "admin"; Question: delete this? Example: on sign-out.',
+      "const value = compute(); Why is the return's type wrong?",
+      "const item = getItem(); The return's type looks wrong. Can you fix it?",
+      "const item = source The return's type looks wrong. Can you fix it?",
+      "const item = getItem(); Each await's result looks wrong. What is happening?",
+      "const item = getItem(); That throw's message changed. Why did it change?",
+      "const value = compute() Why is the return's type wrong?",
+      'const role = "admin" Question: delete this? Example: on sign-out.',
+      'const count = 1 Why is "admin" selected?',
+      'const count = 1; What is "admin"?',
+      'const Dialog = class { close() {} get message() { return "Ready"; } }; Why is "Ready" selected?',
+      "const value = compute(); See https://example.net/read. Why is the order wrong?",
+      "const value = compute(); How does “item” work?",
+      "const value = compute(); Why did this fail (again)?",
+      "const value = compute(); Could this have to do with item.foo?",
+      "const files = list(); Why does the src/* glob skip some files?",
+      "const files = list(); Why does src/**/*.ts skip some files?",
+      'const dialog = create(); Explain why the dialog says "Are you sure?"',
+      'const dialog = create(); Why do you see "Are you sure?"',
+      'const status = getStatus(); Question: Why show "Are you sure?"',
+      'const field: keyof Config = "port"; Вопрос: Почему здесь "Вы уверены?"',
+      'const field: keyof Settings = "theme"; Why show "Are you sure?"',
+      'const status = getStatus(); Question (UI): Why show "Are you sure?"',
+      'const status = (getStatus()) Question (UI): Why show "Are you sure?"',
+      'const status = getStatus(); Question [UI]: Why is "Are you sure?"',
+      'const value = load(); Why use { message: "Are you sure?" }?',
+      'const opts = load(); Why does { message: "Are you sure?" } fail?',
+      'const value = load(); Why use = "Are you sure?"',
+      'const title = read(); Display as dialog title "Are you sure?"',
+      'const settings = load(); Question: readonly field "What does this mean?"',
+      'const settings = load(); Question: unique field "What does this mean?"',
+      'const settings = load(); Question: namespace option "What does this mean?"',
+      'const title = read(); Which satisfies this requirement "Are you sure?"',
+      "const value = load(); Question: The return's type is wrong. Can you fix it?",
+      "const files = list(); Problem: Why does src/* skip files?",
+      "const dialog = create(); Explain why the dialog says 'Are you sure?'",
+      'const d = class { get message() { return "Hello"; } }; Why does it say "Are you sure?"',
+      "const total = findTotal(cart); Expected behavior: return null? Current behavior: throws.",
+      "const ratio = function () { return 12; } / count; Why does this round down? Compare total / 100.",
+      "const ratio = function size(x) { return x; } / count; Why is this allowed? Compare size / 2.",
+      "const ratio = { valueOf() { return 12; } } / count; Why does this round down? Compare total / 100.",
+      "const path = configPath; Where is this used? /src/config.ts is another example.",
+      "const a = path; Where is this used? /* compare */ /src/cart.ts",
+      ...["timings.await", "timings?.return", "metrics. /* t */ await", "obj.throw", "values.$await", "obj.case", "obj['yield']"]
+        .map((operand) => "const mean = " + operand + " / count; Why does this round down? Compare total / 100."),
+    ]) {
+      const firstPrompt = ("<ide_selection>" + code + " More context.".repeat(20)).slice(0, 200);
+      const savedTitle = sessionTitle(session({ firstPrompt }));
+      expect(savedTitle, code).toBeDefined();
+      expect(savedTitle, code).toBe(title(firstPrompt));
+      expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z"), code).toBeNull();
+    }
+  });
+
+  it("uses a real line break to separate a question from a selection comment", () => {
+    const sent = "<ide_selection>const cents = 42; // Round down.\nIs this still needed? " + "More context. ".repeat(20);
+    const captured = takeFromPrompt({}, sent, "2026-12-19T10:00:00Z");
+    const next = (firstPrompt: string) => nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z");
+    expect(next(captured.firstPrompt!)).toBeNull();
+    expect(next(sent.slice(0, 200))).toBeNull();
+    // An old folded preview has lost the only evidence of the line break.
+    expect(next(sent.replace("\n", " ").slice(0, 200))?.firstPrompt).toBe("Fix the checkout total");
+  });
+
+  it.each(["<ide_selection>", "<browser_instruction>"])("keeps a long typed question starting with %s", (tag) => {
+    const sent = tag + "Why does this tag appear? " + "Here is more context. ".repeat(20);
+    const legacy = session({ firstPrompt: sent.slice(0, 200) });
+    expect(sessionTitle(legacy)).toContain("Why does this tag appear?");
+    expect(nextFirstPrompt(legacy, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
+    const saved = takeFromPrompt({}, sent, "2026-12-19T10:00:00Z");
+    expect(saved.firstPrompt).toBe(legacy.firstPrompt);
+    expect(isTypedPromptOf([prompt(sent, saved.firstPromptAt!)], saved.firstPrompt!)).toBe(true);
+    expect(nextFirstPrompt(saved, "Fix the checkout total", "2026-12-19T11:00:00Z")).toBeNull();
+  });
+
+  it("keeps a paste behind a long note of an editor as the first prompt", () => {
+    // Older excerpts collapsed the line break after a tag to a space.
+    for (const firstPrompt of [
+      "<ide_selection> The user selected lines 3 to 5 from /src/cart.ts. </ide_selection>",
+      "<ide_opened_file> The user opened the file /src/cart.ts in the IDE.</ide_opened_file>",
+      "<browser_instruction> # Browser tools Open a tab",
+      "<browser_instruction># Claude in Chrome browser automation You can use the browser",
+    ]) {
+      const old = { firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" };
+      expect(nextFirstPrompt(old, "fix the login redirect", "2026-12-19T11:00:00Z")?.firstPrompt).toBe("fix the login redirect");
+    }
+    const paste = '<pasted_content id="a1">\nstack trace line\n</pasted_content id="a1">';
+    for (const tag of ["browser_instruction", "ide_selection"]) {
+      const note = `<${tag}>${"Browser tools are available. ".repeat(160)}</${tag}>`;
+      const kept = nextFirstPrompt({}, `${note}\n${paste}`, "2026-12-19T10:00:00.000Z");
+      expect(kept?.firstPrompt, tag).toBe('<pasted_content id="a1"> stack trace line </pasted_content id="a1">');
+      // A later prompt does not take its place.
+      expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z"), tag).toBeNull();
+      // A note with nothing behind it stays until there is a prompt.
+      expect(nextFirstPrompt({}, note, "2026-12-19T10:00:00.000Z")?.firstPrompt, tag).toMatch(new RegExp(`^<${tag}>`));
+      for (const eol of ["\n", "\r\n"]) {
+        const cut = `<${tag}>${eol}# Browser tools${eol}Open a tab`;
+        expect(promptPreview(cut)).toBe("");
+        expect(title(cut)).toBeUndefined();
+        const kept = nextFirstPrompt({}, cut, "2026-12-19T10:00:00.000Z");
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt).toBe("fix the login redirect");
+      }
+      for (const lines of [1, 30]) {
+        const kept = nextFirstPrompt({}, `<${tag}>\n${"A note on its own line.\n".repeat(lines)}</${tag}>`, "2026-12-19T10:00:00.000Z");
+        expect(nextFirstPrompt(kept ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
+      }
+      // Also when what is kept of it ends right behind the tag of a second one.
+      const first = "<ide_opened_file></ide_opened_file> ";
+      const filled = first.replace("><", `>${"x".repeat(200 - first.length - `<${tag}>`.length)}<`);
+      const cut = nextFirstPrompt({}, `${filled}<${tag}>one more note</${tag}>`, "2026-12-19T10:00:00.000Z");
+      expect(cut?.firstPrompt.endsWith(`<${tag}>`), tag).toBe(true);
+      expect(nextFirstPrompt(cut ?? {}, "fix the login redirect", "2026-12-19T11:00:00.000Z")?.firstPrompt, tag).toBe("fix the login redirect");
+      const partial = nextFirstPrompt({}, `${filled.replace("</", "xx</")}<${tag}>one more note</${tag}>`, "2026-12-19T10:00:00Z");
+      expect(nextFirstPrompt(partial ?? {}, "fix the login redirect", "2026-12-19T11:00:00Z")?.firstPrompt, tag).toBe("fix the login redirect");
+    }
   });
 
   it("is never made from text nobody typed", () => {
@@ -244,7 +577,7 @@ describe("a title from a prompt", () => {
   });
 
   it("takes no time to speak of, whatever is pasted", async () => {
-    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
+    const openers = ["", "[Image #", "[Image: source: ", "<pasted_content ", "<pasted_content>", "<ide_", "<ide_a>", "<browser_instruction>", "<t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions>", "<t3_code_instructions>a</t3_code_instructions><user_request>", "<user_query>", "```", "https://", "https://a/", "/a", "a:\\",
       "<command-message>", "<command-message>a</command-message><command-name>/a</command-name><command-args>", "Another Claude session sent a message:", "[A"];
     const bodies = ["a", "A", "1", "a1", "a1B", " ", "\n", "/", "\\", ".", "-", "a.", "/a", "/a@", "a\\", "1 ", "A - ", ").", "\u4fee", "\u2026"];
     const fill = (text: string): string => text.repeat(Math.ceil(50_000 / text.length));
@@ -639,7 +972,7 @@ describe("a session after one of its observations is forgotten", () => {
           const kv = await store({ s1: [row, prompt("add a cart page", at(2))] }, { startedAt: "2026-12-19T09:59:59.000Z", firstPrompt: sent.slice(0, 200) });
           if (isNamed) await nameSession(kv, "s1");
           expect(await forget(kv, at(0))).toMatchObject({ success: true, deleted: 1 });
-          expect(JSON.stringify(await read(kv))).not.toMatch(/Ada|abcdefghij/);
+          expect(JSON.stringify(await read(kv)), sent).not.toMatch(/Ada|abcdefghij/);
           expect((await read(kv))?.firstPrompt).toBe("add a cart page");
         }
       }
@@ -648,9 +981,161 @@ describe("a session after one of its observations is forgotten", () => {
 
   it("shows nothing of a first prompt that was kept with other tags than its observation", async () => {
     const note = "<ide_opened_file>The user opened the file /src/cart.ts in the IDE.</ide_opened_file>";
-    const kv = await store({ s1: [prompt(`[Image #1] ${note}\ncall Ada on 555-0100`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${note} call Ada on 555-0100` });
+    for (const text of ["call Ada on 555-0100", '<pasted_content id="a1">call Ada on 555-0100</pasted_content id="a1">']) {
+      const kv = await store({ s1: [prompt(`[Image #1] ${note}\n${text}`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${note} ${text}` });
+      await forget(kv, at(0));
+      expect(JSON.stringify(await read(kv)), text).not.toContain("Ada");
+    }
+    // What is left of the prompt behind the note can be too short to tell on its own.
+    for (const tag of ["ide_selection", "browser_instruction"]) {
+      const long = `<${tag}>${"Browser tools are available. ".repeat(4)}</${tag}>`;
+      const text = `call Ada on 555-0100 ${"and check the cart ".repeat(8)}`;
+      const kv = await store({ s1: [prompt(`[Image #1] ${long}\n${text}`, at(0)), prompt("add a cart page", at(2))] }, { firstPrompt: `${long} ${text}`.slice(0, 200) });
+      await forget(kv, at(0));
+      expect(JSON.stringify(await read(kv)), tag).not.toContain("Ada");
+      // The same note in front does not make another prompt the first one.
+      const other = await store({ s1: [prompt(`[Image #1] ${long}\nadd a cart page`, at(2))] }, { firstPrompt: `${long} ${text}`.slice(0, 200) });
+      await forget(other, at(2));
+      expect((await read(other))?.firstPrompt, tag).toContain("call Ada");
+    }
+  });
+
+  it("does not mistake the same words at another time or in another event for their source", async () => {
+    const text = "call Ada about her salary";
+    const earlier = { title: text, titleAt: at(0), firstPrompt: text, firstPromptAt: at(0) };
+    for (const row of [prompt(`<browser_instruction>Browser tools</browser_instruction> ${text}`, at(2)), renamed(text, at(0))]) {
+      const kv = await store({ s1: [row] }, earlier);
+      expect(await forget(kv, row.id)).toMatchObject({ deleted: 1 });
+      expect(await read(kv)).toMatchObject(earlier);
+    }
+    const kv = await store({ s1: [prompt(text, at(2))] }, { ...earlier, titleAt: at(2) });
+    await forget(kv, at(2));
+    expect(await read(kv)).toMatchObject(earlier);
+  });
+
+  it("keeps the name supplied at the start when only the cleaned prompt matches it", async () => {
+    const text = "add a cart page";
+    const fresh = { title: text, summary: text, firstPrompt: text };
+    const later = prompt(`<browser_instruction>Browser tools</browser_instruction> ${text}`, at(2));
+    const started = await store({ s1: [later] }, fresh);
+    expect(await forget(started, at(2))).toMatchObject({ deleted: 1 });
+    expect(await read(started)).toMatchObject(fresh);
+
+    const label = "<pasted_content>call Ada about her salary</pasted_content>";
+    const start = { title: label, summary: label };
+    const kv = await store({ s1: [prompt(`[Image #1] ${label}`, at(2))] }, { ...start, firstPrompt: label, firstPromptAt: at(2) });
+    expect(await forget(kv, at(2))).toMatchObject({ deleted: 1 });
+    expect(await read(kv)).toMatchObject(start);
+    expect((await read(kv))?.firstPrompt).toBeUndefined();
+  });
+
+  it("requires more than a shortened quotation to identify a forgotten prompt", async () => {
+    const sent = "<ide_selection>const total = 42; Explain this tag in my prompt. " + "More context. ".repeat(20);
+    const firstPrompt = takeFromPrompt({}, sent, at(0)).firstPrompt!;
+    expect(firstPrompt.length).toBeLessThan(200);
+    expect(nextFirstPrompt({ firstPrompt }, "Check the total", at(2))).toBeNull();
+    expect(isTypedPromptOf([prompt(sent, at(0))], firstPrompt)).toBe(true);
+    const other = await store({ s1: [prompt(sent.replace("42", "43"), at(2))] }, { firstPrompt });
+    await forget(other, at(2));
+    expect((await read(other))?.firstPrompt).toBe(firstPrompt);
+    const sameStart = sent.slice(0, 199) + "Z rather than the original ending";
+    expect(takeFromPrompt({}, sameStart, at(2)).firstPrompt).toBe(firstPrompt);
+    const later = await store({ s1: [prompt(sameStart, at(2))] }, { firstPrompt });
+    await forget(later, at(2));
+    expect((await read(later))?.firstPrompt).toBe(firstPrompt);
+    const exact = await store({ s1: [prompt(firstPrompt, at(0))] }, { firstPrompt });
+    await forget(exact, at(0));
+    expect((await read(exact))?.firstPrompt).toBeUndefined();
+    const own = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt, firstPromptAt: at(0) });
+    await forget(own, at(0));
+    expect((await read(own))?.firstPrompt).toBeUndefined();
+  });
+
+  it("does not identify an untimed first prompt by a shared editor note alone", async () => {
+    for (const size of [4, 10]) {
+      const note = `<browser_instruction>${"Browser tools are available. ".repeat(size)}</browser_instruction>`;
+      const firstPrompt = `${note} call Ada about salary`.slice(0, 200);
+      const kv = await store({ s1: [prompt(`${note}\nadd a cart page`, at(2))] }, { firstPrompt });
+      expect(await forget(kv, at(2))).toMatchObject({ deleted: 1 });
+      expect((await read(kv))?.firstPrompt).toBe(firstPrompt);
+    }
+    const shared = `<ide_selection>${"x".repeat(130)}</ide_selection>`;
+    const preview = `[Image #1] ${shared} call Ada about her salary and her hours`.slice(0, 200);
+    const later = await store({ s1: [prompt(`${shared} call Ada about her salary and her phone`, at(2))] }, { firstPrompt: preview });
+    await forget(later, at(2));
+    expect((await read(later))?.firstPrompt).toBe(preview);
+    const note = `<ide_selection>${"x".repeat(150)}</ide_selection>`;
+    for (const body of ["call Ada about her salary", "<pasted_content>call Ada</pasted_content>"]) {
+      const firstPrompt = `[Image #1] ${note} ${body}`.slice(0, 200);
+      const row = prompt(`${note} call Ada about a cart page`, at(2));
+      const kv = await store({ s1: [row] }, { firstPrompt });
+      await forget(kv, row.id);
+      expect((await read(kv))?.firstPrompt).toBe(firstPrompt);
+    }
+  });
+
+  it("recognizes first prompts stored before embedded editor notes were preserved", async () => {
+    const note = "<ide_selection>The user selected text</ide_selection>";
+    const firstPrompt = "call Ada about salary";
+    for (const sent of [`${note} [Image #1] ${note} ${firstPrompt}`, `call Ada ${note} about salary`]) {
+      const kv = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt });
+      expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
+      expect((await read(kv))?.firstPrompt).toBeUndefined();
+    }
+    const long = `<ide_selection>${"x".repeat(155)}</ide_selection>`;
+    const sent = `[Image #1] ${long} <pasted_content>Ada earns 5</pasted_content> call Ada`;
+    const stored = `${long} Ada earns 5 call Ada`.slice(0, 200);
+    const kv = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt: stored });
     await forget(kv, at(0));
+    expect((await read(kv))?.firstPrompt).toBeUndefined();
+  });
+
+  it.each(["[Image #1]", "[File #2]", "[Pasted text #3]", "[Image #1] [File #2]", "<user_query>"])("forgets a clipped first prompt when only the preview has %s", async (mark) => {
+    const text = "Call Ada about her salary. " + "Check the payroll report. ".repeat(10);
+    const firstPrompt = `${mark} ${text}`.slice(0, 200);
+    const kv = await store({ s1: [prompt(text, at(0))] }, { firstPrompt });
+    await nameSession(kv, "s1");
+    expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
     expect(JSON.stringify(await read(kv))).not.toContain("Ada");
+  });
+
+  it.each(["staging", "production", "1234", "api_key", "keyring"])("does not match the ordinary token %s to a masked credential", async (word) => {
+    const firstPrompt = `Use ${word} for the checkout integration`;
+    const kv = await store({ s1: [prompt("Use [REDACTED_SECRET] for the checkout integration", at(0))] }, { firstPrompt });
+    await forget(kv, at(0));
+    expect((await read(kv))?.firstPrompt).toBe(firstPrompt);
+  });
+
+  it("recognizes a legacy attachment marker kept only in the first prompt", async () => {
+    const text = "call Ada about salary";
+    const kv = await store({ s1: [prompt(text, at(0))] }, { firstPrompt: `[Image #1] ${text}` });
+    expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
+    expect((await read(kv))?.firstPrompt).toBeUndefined();
+  });
+
+  it("matches the visible request around a redacted credential even when the excerpt cuts through it", async () => {
+    const note = `<ide_selection>${"The user selected text. ".repeat(5)}</ide_selection>`;
+    const key = "abcdefghij0123456789".repeat(4);
+    const prefix = `${note} call Ada about salary with `;
+    for (const value of [key, `"${key}"`, "short"]) {
+      const firstPrompt = `${prefix}api_key=${value} today`.slice(0, 200);
+      const sent = `[Image #1] ${prefix}[REDACTED_SECRET] today`;
+      const kv = await store({ s1: [prompt(sent, at(0))] }, { firstPrompt });
+      expect(await forget(kv, at(0))).toMatchObject({ deleted: 1 });
+      expect((await read(kv))?.firstPrompt, value).toBeUndefined();
+    }
+    for (const start of ["call Ada " + "x".repeat(171), "call Ada " + "x".repeat(175), "call Ada " + "x".repeat(185), "call Ada " + "x".repeat(186)]) {
+      for (const token of ["sk-" + "a".repeat(40), "ghp_" + "a".repeat(36), "AKIA" + "A".repeat(16), "AIza" + "b".repeat(35), `api_key=${key}`]) {
+        const firstPrompt = `${start} ${token} today`.slice(0, 200);
+        const kv = await store({ s1: [prompt(`${start} [REDACTED_SECRET] today`, at(0))] }, { firstPrompt });
+        await forget(kv, at(0));
+        expect((await read(kv))?.firstPrompt, firstPrompt).toBeUndefined();
+      }
+    }
+    const firstPrompt = `${prefix}api_key=short tomorrow`;
+    const other = await store({ s1: [prompt(`${prefix}[REDACTED_SECRET] today`, at(0))] }, { firstPrompt });
+    await forget(other, at(0));
+    expect((await read(other))?.firstPrompt).toBe(firstPrompt);
   });
 
   it("loses a title that an earlier version made from the forgotten first prompt in another way", async () => {
