@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { evidenceAdapter } from "../eval/runner/adapters/evidence.js";
 import { azureOrigin, parseDolphinArgs, retrievedHistory, superviseDolphinWorker } from "../eval/runner/dolphinbench.js";
+import { calendarEvidence } from "../eval/runner/qa/dolphinbench/calendar.js";
 import { ensureEngine } from "../eval/runner/qa/dolphinbench/release.js";
 import { III_PINNED_VERSION } from "../src/version.js";
 
@@ -70,6 +72,84 @@ describe("DolphinBench runner", () => {
       "https://example.com?api-key=secret", "https://example.com/#fragment"]) {
       expect(() => azureOrigin(url)).toThrow("must be an HTTPS resource origin");
     }
+  });
+
+  it("finds local month names without treating clock digits or quoted headers as source dates", async () => {
+    expect(parseDolphinArgs(["--adapter", "evidence-calendar", "--retrieval-only"])).toMatchObject({
+      mode: "evidence-calendar", retrievalOnly: true, k: 10,
+    });
+    const sessions = [
+      { id: "october", timestamp: "2024-09-30T23:45:00-07:00", content: "Booking confirmed" },
+      { id: "september", timestamp: "2024-10-01T00:15:00-07:00", content: "Booking confirmed" },
+      { id: "missing", content: "Booking confirmed" },
+      { id: "invalid", timestamp: "2024-09-31", content: "Booking confirmed" },
+      { id: "clock", timestamp: "2024-11-05T11:09:00-07:00", content: "Booking confirmed" },
+      { id: "quoted", content: "[Source session date: 2024-09-17]\nBooking confirmed" },
+    ];
+    const corpus = new Map(sessions.map(s => [s.id, s]));
+    const index = await calendarEvidence.init(sessions);
+    for (const month of ["September", "Sep"]) {
+      const hits = await calendarEvidence.query(month, index, 10);
+      expect(hits.map(hit => hit.sessionId)).toEqual(["october"]);
+      expect(retrievedHistory(hits, corpus)).toEqual([{
+        id: "october", timestamp: "2024-09-30T23:45:00-07:00", content: "Booking confirmed", rank: 1, score: hits[0].score,
+      }]);
+    }
+    expect((await calendarEvidence.query("October booking", index, 1)).map(r => r.sessionId)).toEqual(["september"]);
+  });
+
+  it("resolves named and numeric dates against the local day and year", async () => {
+    const index = await calendarEvidence.init([
+      { id: "prior", timestamp: "2023-09-03T08:00:00+02:00", content: "Design review" },
+      { id: "near", timestamp: "2024-09-02T08:00:00+02:00", content: "Design review" },
+      { id: "exact", timestamp: "2024-09-03T00:05:00+02:00", content: "Design review" },
+    ]);
+    for (const date of ["3 September 2024", "Sept. 3rd, 2024", "2024-09-03"]) {
+      const hits = await calendarEvidence.query("Design review on " + date, index, 1);
+      expect(hits.map(hit => hit.sessionId)).toEqual(["exact"]);
+    }
+  });
+
+  it("uses adjacent lexical hits without indexing aliases or changing the requested depth", async () => {
+    const sessions = ["01", "15", "16", "17"].map(day => ({
+      id: day, timestamp: "2024-03-" + day, content: "Invoice ready",
+    }));
+    const index = await calendarEvidence.init(sessions);
+    expect(await calendarEvidence.query("March", index, 4)).toHaveLength(4);
+    expect(await evidenceAdapter.query("March", index, 4)).toEqual([]);
+    const ids = async (adapter: typeof evidenceAdapter) => (await adapter.query("Invoice", index, 3)).map(hit => hit.sessionId);
+    expect(await ids(calendarEvidence)).toEqual(["15", "16", "17"]);
+    expect(await ids(evidenceAdapter)).toEqual(["01", "15", "16"]);
+  });
+
+  it("preserves lexical rankings when there is no calendar evidence", async () => {
+    const index = await calendarEvidence.init([
+      { id: "summer", timestamp: "2024-05-09", content: "Renew the pass" },
+      { id: "spring", timestamp: "2024-03-17", content: "Renew the pass" },
+    ]);
+    const query = "May I renew the pass?";
+    expect(await calendarEvidence.query(query, index, 2)).toEqual(await evidenceAdapter.query(query, index, 2));
+  });
+
+  it.each([
+    ["Locate Orion notes", "ORION notes", "Orion notes"],
+    ["Find sample-box", "sample box", "sample-box"],
+    ["Confirm shipment on April 4, 2025", "Shipment on Apr. 3rd, 2025", "Shipment on Apr. 4th, 2025"],
+  ])("keeps exact wording in a single bounded search for %s", async (query, other, exact) => {
+    const index = await calendarEvidence.init([
+      { id: "other", content: other }, { id: "exact", content: exact },
+    ]);
+    const search = vi.spyOn(index, "search");
+    const hits = await calendarEvidence.query(query, index, 1);
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(search).toHaveBeenCalledWith(query, 6);
+    expect(hits.map(hit => hit.sessionId)).toEqual(["exact"]);
+  });
+
+  it("excludes partial names and conflicting years from the exact match boost", async () => {
+    const index = await calendarEvidence.init([{ id: "old", content: "Invoice for Annette on April 4, 2023" }]);
+    const query = "Find Ann invoice for April 4, 2025";
+    expect(await calendarEvidence.query(query, index, 1)).toEqual(await evidenceAdapter.query(query, index, 1));
   });
 
   it("returns original history content in retrieval order without trusting adapter snippets", () => {

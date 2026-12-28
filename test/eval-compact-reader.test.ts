@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as model from "../eval/runner/adapters/evidence-model.js";
+import { semanticAdapter } from "../eval/runner/qa/compact-vectors.js";
 import { loadLongMemEval } from "../eval/runner/load.js";
 import { runQaCommand } from "../eval/runner/qa/command.js";
-import { compactLongMemEval } from "../eval/runner/qa/compact-reader.js";
+import { compactLongMemEval, timelineAdapter } from "../eval/runner/qa/compact-reader.js";
 import { summarizePacking } from "../eval/runner/qa/compact-report.js";
 import type { QaItem } from "../eval/runner/qa/pipeline.js";
 import { compactPanels, prepareCompactReport } from "../scripts/benchmark-charts.js";
@@ -139,12 +141,92 @@ describe("LongMemEval compact reader", () => {
     expect(readFileSync(join(out, "receipts.ndjson"), "utf8")).not.toMatch(/secret answer|correct/);
   });
 
+  it("adds independent semantic matches without duplicating primary hits or crossing histories", async () => {
+    const vector = (a: number, b: number) => Float32Array.of(a, b);
+    const vectors = new Map([
+      ["bike", vector(1, 0)], ["my bike", vector(0.8, 0.6)], ["bicycle", vector(1, 0)],
+      ["books", vector(0, 1)], ["library", vector(0, 1)],
+    ]);
+    const adapter = semanticAdapter(vectors);
+    const state = await adapter.init(["my bike", "bicycle", "books"].map(content => ({
+      id: content, content, turns: [{ role: "user", content }],
+    })));
+    expect((await adapter.query("bike", state, 3)).map(r => r.sessionId)).toEqual(["my bike", "bicycle"]);
+    expect((await adapter.query("library", state, 1)).map(r => r.sessionId)).toEqual(["books"]);
+    expect((await adapter.query("books", state, 6)).map(r => r.sessionId)).toEqual(["books"]);
+    const empty = await adapter.init([]);
+    expect(await adapter.query("bike", empty, 6)).toEqual([]);
+    await expect(adapter.query("missing", state, 3)).rejects.toThrow(/question embedding/);
+    vectors.delete("books");
+    await expect(adapter.query("bike", state, 3)).rejects.toThrow(/turn embedding/);
+  });
+
+  it("encodes only questions and user statements in an offline LongMemEval semantic run", async () => {
+    const { args, read } = fixture();
+    const prepare = vi.spyOn(model, "prepareEvidenceModel").mockResolvedValue("");
+    const encode = vi.spyOn(model, "encodeEvidence").mockImplementation(async texts =>
+      texts.map(() => new Float32Array(384).fill(0.05)));
+    const network = vi.spyOn(globalThis, "fetch");
+    const result = await runQaCommand("longmemeval-s", [...args, "--prepare-only", "--longmemeval-reader", "compact-bge"]);
+    expect(prepare).toHaveBeenCalledWith(false);
+    expect(encode.mock.calls.flatMap(([texts]) => texts).sort()).toEqual([
+      "How much rent do I pay?", "I pay $900 in rent.", "My rent went up to $950.",
+    ]);
+    expect(network).not.toHaveBeenCalled();
+    expect(read("manifest")).toMatchObject({ adapter: { name: "agentmemory-bm25-bge" },
+      reader: { mode: "compact-bge-v1" }, config: { embeddingPreparation: { texts: 3 } } });
+    expect(result.every(r => r.status === "ok" && !r.reader && !r.judge)).toBe(true);
+    expect(read("summary")).toMatchObject({ prepared: 2, accuracy: null });
+  });
+
+  it("keeps timeline backfill distinct from keyword hits and respects the session limit", async () => {
+    const sessions = [
+      { id: "a", content: "The lease begins Monday." },
+      { id: "b", content: "My rent is 950." },
+      { id: "c", content: "Heating is included." },
+    ];
+    const state = await timelineAdapter.init(sessions);
+    const rows = await timelineAdapter.query("rent", state, 2);
+    expect(rows.map(r => r.sessionId)).toEqual(["b", "a"]);
+    expect(rows[0].score).toBeGreaterThan(0);
+    expect(rows[1].score).toBe(0);
+    expect((await timelineAdapter.query("unrelated", state, 5)).map(r => r.sessionId)).toEqual(["a", "b", "c"]);
+    const { args, read } = fixture();
+    await runQaCommand("longmemeval-s", [...args, "--longmemeval-reader", "timeline", "--prepare-only"]);
+    expect(read("manifest")).toMatchObject({
+      adapter: { name: "agentmemory-bm25-timeline" }, reader: { mode: "timeline-v1" }, judge: null,
+    });
+    expect(read("summary")).toMatchObject({ prepared: 2, failed: 0, accuracy: null });
+    await expect(runQaCommand("locomo", ["--longmemeval-reader", "timeline"])).rejects.toThrow(/LongMemEval/);
+    await expect(runQaCommand("longmemeval-s", ["--longmemeval-reader", "timeline", "--context-tokens", "20000"]))
+      .rejects.toThrow(/--adapter bm25/);
+  });
+
+  it("packs whole reports ahead of secondary replies, filling spare space without exposing labels", () => {
+    const first = { ...rent, turns: [...rent.turns, { role: "assistant", content: "Confirmed." }] };
+    const second = { ...rent, sessionId: "second", turns: [
+      { role: "user", content: "I moved." }, { role: "assistant", content: "A long reply. ".repeat(100) },
+    ] };
+    const last = { ...rent, sessionId: "last", turns: [{ role: "user", content: "My old price was 900." }] };
+    const item = { ...rentQuestion, answer: "secret answer", goldSessionIds: ["last"] };
+    const small = compactLongMemEval(360, "timeline").reader(item, [first, second, last]);
+    expect(small.packing!.compact.wholeTurns).toEqual(["new:0", "new:1", "second:0", "last:0"]);
+    expect(small.text).not.toMatch(/secret answer|long reply|last:0/);
+    expect(small.packing!.compact.tokens).toBe(countTokens(small.text));
+    const large = compactLongMemEval(20000, "timeline").reader(item, [first, second, last]);
+    expect(large.packing!.compact.wholeTurns).toContain("second:1");
+    expect(large.text).toContain(second.turns[1].content.trim());
+    expect(large.text.indexOf("A long reply")).toBeLessThan(large.text.indexOf("My old price"));
+    expect(() => compactLongMemEval(5012, "timeline").reader(item, [{ ...rent, turns: [] }])).toThrow(/structured/);
+  });
+
   it("uses the compact prompt for the reader and the official per-question judge for scoring", async () => {
     const { args, read } = fixture();
     const receipts = await runQaCommand("longmemeval-s", [...args, "--mock", "--reader-model", "claude-sonnet-5-5"]);
-    expect(receipts.every(r => r.reader?.promptId === "longmemeval-compact-v2")).toBe(true);
+    expect(receipts.every(r => r.reader?.promptId === "longmemeval-compact-v3")).toBe(true);
     expect(receipts.find(r => r.questionId === "q_abs")?.judge?.promptId).toBe("longmemeval-judge-abstention");
-    expect(read("manifest").reader.request).toEqual({ max_tokens: 4596 });
+    expect(read("manifest").reader).toMatchObject({ temperature: null, request: { max_tokens: 4596 } });
+    expect(receipts.every(r => r.reader?.temperature === null)).toBe(true);
     expect(read("summary")).toMatchObject({ completed: 2, failed: 0, comparable: false,
       packing: { readerMs: { n: 2 }, judgeMs: { n: 2 } } });
   });
@@ -227,12 +309,19 @@ describe("LongMemEval compact reader", () => {
       JSON.stringify({ prepared: 500, failed: 0, accuracy: null, packing }));
     expect(prepare(summary).report?.regressions).toEqual([]);
     expect(prepare({ ...summary, compact: { ...summary.compact, latencyMs: null } }).error).toBeDefined();
-    summary.compact.coverage.complete = 439;
-    summary.sessionOrder.coverage.complete = 438;
-    expect(prepare(summary).report?.regressions).toContain("All answerable questions");
-    summary.sessionOrder.byType["multi-session"].complete = 100;
-    summary.compact.byType["multi-session"].complete = 101;
-    expect(prepare(summary).report?.regressions).toContain("multi-session");
+    for (const run of [summary.compact, summary.sessionOrder]) {
+      run.coverage.complete = 459;
+      run.byType["multi-session"].complete = 114;
+      run.byType["temporal-reasoning"].complete = 125;
+      run.byType["single-session-preference"].complete = 28;
+    }
+    expect(prepare(summary).report?.regressions).toEqual([]);
+    summary.compact.coverage.complete--;
+    expect(prepare(summary).error?.cause).toMatchObject({ message: expect.stringContaining("category totals") });
+    summary.compact.byType["multi-session"].complete--;
+    summary.sessionOrder.byType["multi-session"].complete -= 2;
+    summary.sessionOrder.coverage.complete -= 2;
+    expect(prepare(summary).report?.regressions).toEqual(["All answerable questions", "multi-session"]);
     delete summary.compact.byType["multi-session"];
     expect(prepare(summary).error?.cause).toMatchObject({ message: expect.stringContaining("multi-session") });
     for (const max of [5013, NaN, 0]) {

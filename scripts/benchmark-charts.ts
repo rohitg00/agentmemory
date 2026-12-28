@@ -164,18 +164,40 @@ ${body.join("\n")}
 
 type PackingSummary = ReturnType<typeof summarizePacking>;
 
-export function compactPanels(packing: PackingSummary) {
+export const promptChecks = {
+  longmemeval: {
+    name: "LongMemEval-S", expected: 500, cap: 5012, marked: 886,
+    overall: "All answerable questions", excluded: "30 unanswerable questions",
+    // Each row specifies the number of questions and the minimum complete prompts.
+    categories: [
+      ["multi-session", 121, 114], ["temporal-reasoning", 127, 125], ["knowledge-update", 72, 72],
+      ["single-session-assistant", 56, 56], ["single-session-user", 64, 64], ["single-session-preference", 30, 28],
+    ],
+  },
+  locomo: {
+    name: "LoCoMo", expected: 1540, cap: 4760, marked: 2342,
+    overall: "All scorable questions", excluded: "9 questions with missing or unresolved turn references",
+    categories: [["multi-hop", 279, 177], ["temporal", 320, 304], ["open-domain", 92, 52], ["single-hop", 840, 828]],
+  },
+} as const;
+type PromptSuite = keyof typeof promptChecks;
+
+export function compactPanels(packing: PackingSummary, suite: PromptSuite = "longmemeval") {
+  const check = promptChecks[suite];
+  const { name, expected, cap, categories } = check;
+  const questions = categories.reduce((sum, [, n]) => sum + n, 0);
+  const floor = categories.reduce((sum, [, , minimum]) => sum + minimum, 0);
   const { compact, sessionOrder, readerMs, judgeMs, processPeakRssMiB } = packing;
   for (const run of [compact, sessionOrder]) {
-    if (run.inputTokens?.n !== 500 || !Number.isSafeInteger(run.inputTokens.max) || run.inputTokens.max < 1 ||
-        run.inputTokens.max > 5012 || run.coverage.questions !== 470 ||
-        run.coverage.marked !== 886 || readerMs !== null || judgeMs !== null) {
-      throw new Error("Expected 500 unjudged LongMemEval-S prompts within the 5,012 token cap and all pinned labels");
+    if (run.inputTokens?.n !== expected || !Number.isSafeInteger(run.inputTokens.max) || run.inputTokens.max < 1 ||
+        run.inputTokens.max > cap || run.coverage.questions !== questions ||
+        run.coverage.marked !== check.marked || readerMs !== null || judgeMs !== null) {
+      throw new Error("Expected " + expected + " unjudged " + name + " prompts within the token cap and all pinned labels");
     }
     if (!Number.isFinite(run.inputTokens.mean) || run.inputTokens.mean < 1 || run.inputTokens.mean > run.inputTokens.max ||
-        run.latencyMs?.n !== 500 || run.cpuMs?.n !== 500 ||
+        run.latencyMs?.n !== expected || run.cpuMs?.n !== expected ||
         ![run.latencyMs.p50, run.latencyMs.p95, run.cpuMs.p50, processPeakRssMiB].every(n => Number.isFinite(n) && n >= 0)) {
-      throw new Error("Incomplete LongMemEval-S prompt measurements");
+      throw new Error("Incomplete " + name + " prompt measurements");
     }
   }
   const regressions: string[] = [];
@@ -190,33 +212,36 @@ export function compactPanels(packing: PackingSummary) {
       { label: "Compact", hits: candidate.complete }, { label: "Session order", hits: control.complete },
     ] });
   }
-  add("All answerable questions", compact.coverage, sessionOrder.coverage, 470, 440);
-  for (const [type, n, floor] of [
-    ["multi-session", 121, 102], ["temporal-reasoning", 127, 119], ["knowledge-update", 72, 72],
-    ["single-session-assistant", 56, 56], ["single-session-user", 64, 64], ["single-session-preference", 30, 27],
-  ] as const) add(type, compact.byType[type], sessionOrder.byType[type], n, floor);
-  return { packing, panels, regressions };
+  add(check.overall, compact.coverage, sessionOrder.coverage, questions, floor);
+  for (const [type, n, minimum] of categories) add(type, compact.byType[type], sessionOrder.byType[type], n, minimum);
+  for (const run of [compact, sessionOrder]) {
+    if (categories.reduce((sum, [type]) => sum + run.byType[type].complete, 0) !== run.coverage.complete) {
+      throw new Error("Inconsistent " + name + " category totals");
+    }
+  }
+  return { packing, panels, regressions, suite };
 }
 
-export function prepareCompactReport(prepare: (timeoutMs: number) => string, deadlineMs = Infinity) {
+export function prepareCompactReport(prepare: (timeoutMs: number) => string, deadlineMs = Infinity, suite: PromptSuite = "longmemeval") {
+  const { name, expected } = promptChecks[suite];
   try {
     const timeoutMs = Math.min(10 * 60_000, deadlineMs - Date.now());
     // A zero child-process timeout disables the limit.
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) throw new Error("Prompt preparation deadline unavailable or expired");
     const summary = JSON.parse(prepare(timeoutMs));
-    if (summary.prepared !== 500 || summary.failed !== 0 || summary.accuracy !== null || !summary.packing) {
-      throw new Error("Incomplete LongMemEval-S prompt preparation");
+    if (summary.prepared !== expected || summary.failed !== 0 || summary.accuracy !== null || !summary.packing) {
+      throw new Error("Incomplete " + name + " prompt preparation");
     }
-    return { report: compactPanels(summary.packing) };
+    return { report: compactPanels(summary.packing, suite) };
   } catch (cause) {
-    return { error: new Error("LongMemEval-S prompt preparation failed", { cause }) };
+    return { error: new Error(name + " prompt preparation failed", { cause }) };
   }
 }
 
 export function render(
   live: Panel[], history: ReturnType<typeof archivedPanels>, tag: string, baseline: string, candidate: string,
   dirty = false, matched?: Panel[], longMemEval?: { panels: Panel[]; unscorable: number },
-  promptReport?: ReturnType<typeof compactPanels>,
+  promptReports: ReturnType<typeof compactPanels>[] = [],
 ) {
   const body: string[] = [];
   const md: string[] = [];
@@ -261,14 +286,14 @@ export function render(
       `All required sessions in the top five · ${longMemEval.unscorable} questions excluded because they lack reference sessions`,
       longMemEval.panels);
   }
-  if (promptReport) {
-    const { packing, panels } = promptReport;
+  for (const { packing, panels, suite } of promptReports) {
+    const { name, expected, cap, excluded } = promptChecks[suite];
     const { compact, sessionOrder } = packing;
-    section("LongMemEval-S · complete marked turns in the prompt",
-      "Same top 30 sessions · 5,012 input tokens maximum · All marked turns must fit · No model calls", panels);
-    md.push("The 500 prompts averaged " + compact.inputTokens!.mean.toFixed(0) + " tokens with compact selection and " +
+    section(name + " · complete marked turns in the prompt",
+      "Same top 30 sessions · " + cap.toLocaleString("en-US") + " input tokens maximum · All marked turns must fit · No model calls", panels);
+    md.push("The " + expected + " prompts averaged " + compact.inputTokens!.mean.toFixed(0) + " tokens with compact selection and " +
       sessionOrder.inputTokens!.mean.toFixed(0) + " in session order (o200k_base). " +
-      "Coverage excludes 30 unanswerable questions. It measures the evidence shown to a reader, not answer accuracy.", "",
+      "Coverage excludes " + excluded + ". Answer accuracy requires a separate judged run.", "",
       "Compact selection took " + compact.latencyMs!.p50.toFixed(2) + " ms at p50 and " + compact.latencyMs!.p95.toFixed(2) +
       " ms at p95. Median packing CPU was " + compact.cpuMs!.p50.toFixed(2) + " ms. Peak RSS for the evaluation process, " +
       "including dataset loading and indexing, was " + packing.processPeakRssMiB.toFixed(0) + " MiB.", "");

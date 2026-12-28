@@ -78,7 +78,7 @@ export interface ModelCall {
   usage: ChatResult["usage"];
   latencyMs: number;
   attempts: number;
-  temperature: number;
+  temperature: number | null;
   maxTokens: number;
   topP?: number;
   seed?: number;
@@ -137,6 +137,11 @@ function distinctTopK(ranked: RankedDoc[], sessions: Map<string, Session>, k: nu
   return ranked.filter((r) => !seen.has(r.sessionId) && seen.add(r.sessionId)).slice(0, k);
 }
 
+function generationSettings(model: string, maxTokens: number) {
+  const request = requestSettings(model, 0, maxTokens);
+  return { temperature: request.temperature ?? null, maxTokens, request };
+}
+
 async function call(client: ChatClient, model: string, prompt: BuiltPrompt,
   maxTokens: number): Promise<ModelCall> {
   const temperature = prompt.temperature ?? 0;
@@ -146,7 +151,8 @@ async function call(client: ChatClient, model: string, prompt: BuiltPrompt,
   const input = prompt.system === undefined ? prompt.text : JSON.stringify([prompt.system, prompt.text]);
   return { promptId: prompt.id, promptSha256: sha256(input), model, responseModel: result.responseModel,
     requestId: result.requestId, usage: result.usage, latencyMs: result.latencyMs, attempts: result.attempts,
-    temperature, maxTokens, topP: prompt.topP, seed: prompt.seed, output: result.text,
+    temperature: requestSettings(model, temperature, maxTokens).temperature ?? null,
+    maxTokens, topP: prompt.topP, seed: prompt.seed, output: result.text,
     ...(result.truncated ? { truncated: true } : {}) };
 }
 
@@ -329,8 +335,9 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
 async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
   const { benchmark, adapter, k, items } = options;
   if (!items.length) throw new Error("A run needs questions");
-  if (options.prepareOnly && (!options.markedTurns || benchmark.name !== "longmemeval-s" || benchmark.note)) {
-    throw new Error("Preparation requires compact LongMemEval without notes");
+  if (options.prepareOnly && (!options.markedTurns || benchmark.note ||
+      !["longmemeval-s", "locomo", "beam"].includes(benchmark.name))) {
+    throw new Error("Preparation requires a compact reader without notes");
   }
   if (options.noteModel && !benchmark.note) throw new Error("A note model needs a benchmark that writes reading notes");
   const noteModel = options.noteModel ?? options.readerModel;
@@ -346,9 +353,9 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
   const localScoring = benchmark.name === "personamem";
   const mainClientUsed = !(localScoring && options.readerClient);
   const scored = "assess" in benchmark ? benchmark : null;
+  const judgeModel = options.judgeModel ?? (localScoring ? undefined : benchmark.defaultJudgeModel);
   const judge = localScoring ? null : {
-    ...(scored ? {} : { model: options.judgeModel ?? benchmark.defaultJudgeModel, temperature: 0, maxTokens: benchmark.judgeMaxTokens,
-      request: requestSettings(options.judgeModel ?? benchmark.defaultJudgeModel, 0, benchmark.judgeMaxTokens) }),
+    ...(scored || !judgeModel ? {} : { model: judgeModel, ...generationSettings(judgeModel, benchmark.judgeMaxTokens) }),
     promptSource: benchmark.judgePromptSource, comparableModels: benchmark.comparableJudgeModels,
   };
   const manifest = {
@@ -369,8 +376,7 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
       contextSource: scored?.contextSource ?? benchmark.contextSource ?? (benchmark.name === "beam" ? "retrieved role/content chunks in conversation order" :
         localScoring ? "retrieved conversation chunks in source order" :
         "full transcripts of the retrieved sessions, ordered by session date") },
-    reader: { model: options.prepareOnly ? null : options.readerModel, ...(scored || options.prepareOnly ? {} : { temperature: 0, maxTokens: benchmark.readerMaxTokens,
-      request: requestSettings(options.readerModel, 0, benchmark.readerMaxTokens) }),
+    reader: { model: options.prepareOnly ? null : options.readerModel, ...(scored || options.prepareOnly ? {} : generationSettings(options.readerModel, benchmark.readerMaxTokens)),
       promptSource: benchmark.readerPromptSource, ...(options.readerClient?.batchMode ? { batch: options.readerClient.batchMode } : {}),
       ...(benchmark.readerMode ? { mode: benchmark.readerMode } : {}),
       ...(benchmark.noteMaxTokens ? { notes: { model: noteModel, maxTokens: benchmark.noteMaxTokens,
@@ -440,7 +446,9 @@ async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
       }
       results.forEach(record);
     };
-    if (!options.readerClient?.batchMode && (!options.markedTurns || options.prepareOnly)) return finish();
+    // Only single-question histories need inter-group overlap. Larger groups
+    // already use the full concurrency allowance inside the answer pool.
+    if (!options.readerClient?.batchMode && (!options.markedTurns || options.prepareOnly || benchmark.name !== "longmemeval-s")) return finish();
     if (completionErrors.length) return;
     const pending: Promise<void> = finish()
       .catch((error: unknown) => { completionErrors.push(error); })

@@ -20,7 +20,7 @@ describe("compact reader context", () => {
     expect(result.text).toBe([
       "[S2 2024/01/01, 2024/02/02] user: My rent is $800.",
       "[S1 2024/06/10] user: My new rent is $900.",
-      "[S1 2024/06/10] user: Correction, rent is now $950.",
+      "user: Correction, rent is now $950.",
     ].join("\n\n"));
     expect(result.tokens).toBe(count(result.text));
     result.passages.forEach(({ sessionId, turnIndex, role, text }) => {
@@ -90,6 +90,16 @@ describe("compact reader context", () => {
     }));
     const { passages } = compactContext("How many workshops did I attend?", sessions, count, 120, 2);
     expect(passages.map(p => p.sessionId)).toEqual(["0", "1"]);
+  });
+
+  it("brings a separate age into elapsed-time prompts while preserving the direct answer", () => {
+    const turns = [
+      user("My cousin will get married next spring."), assistant("Wonderful!"),
+      user("I can hardly wait."), assistant("Nice."), user("I’m 32."),
+    ];
+    const pack = (q: string) => compactContext(q, [{ sessionId: "a", content: "", turns }], count, 300, 2);
+    expect(pack("How old will I be when my cousin gets married?").passages.map(p => p.turnIndex)).toEqual([0, 4]);
+    expect(pack("Where will my cousin get married?").passages.map(p => p.turnIndex)).toEqual([0, 2]);
   });
 
   it("counts dates, role labels and separators, including non-additive tokenizer costs", () => {

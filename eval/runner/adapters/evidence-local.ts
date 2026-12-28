@@ -18,7 +18,7 @@ function passages(session: Session): string[] {
   return lines.length > 1 && !speakers.has(undefined) && speakers.size <= 3 ? lines : [session.content];
 }
 
-async function checked(encode: Encoder, texts: string[]) {
+export async function checkedEmbeddings(encode: Encoder, texts: string[]) {
   const vectors = await encode(texts);
   if (vectors.length !== texts.length || vectors.some(v => v.length !== 384 || !v.every(Number.isFinite))) {
     throw new Error("Invalid evidence embeddings");
@@ -48,7 +48,7 @@ export function createEvidenceLocal(encode: Encoder = encodeEvidence): Adapter<S
       queue.sort((a, b) => a.text.length - b.text.length);
       for (let i = 0; i < queue.length; i += 32) {
         const batch = queue.slice(i, i + 32);
-        const rows = await checked(encode, batch.map(entry => entry.text));
+        const rows = await checkedEmbeddings(encode, batch.map(entry => entry.text));
         batch.forEach(({ doc, index }, j) => { doc.vectors[index] = rows[j]; });
       }
       return { lexical, documents };
@@ -56,7 +56,7 @@ export function createEvidenceLocal(encode: Encoder = encodeEvidence): Adapter<S
     async query(query, { lexical, documents }, k) {
       if (!Number.isSafeInteger(k) || k < 1) throw new Error("Invalid evidence limit");
       if (!documents.length || !query.trim()) return [];
-      const [vector] = await checked(encode, [query]);
+      const [vector] = await checkedEmbeddings(encode, [query]);
       const sparse = new Map(lexical.search(query, documents.length).map(row => [row.id, row.score]));
       const words = scale(documents.map(({ session }) => sparse.get(session.id) ?? 0));
       const meaning = scale(documents.map(({ vectors }) =>

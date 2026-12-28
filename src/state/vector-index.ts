@@ -10,16 +10,25 @@ export function float32ToBase64(arr: Float32Array): string {
 
 export function base64ToFloat32(b64: string): Float32Array {
   const buf = Buffer.from(b64, "base64");
-  return new Float32Array(
+  const values = new Float32Array(
     buf.buffer,
     buf.byteOffset,
     buf.byteLength / Float32Array.BYTES_PER_ELEMENT,
   );
+  // A surviving row must not pin the whole Buffer pool after neighboring rows are removed.
+  return values.byteLength === values.buffer.byteLength ? values : values.slice();
 }
 
 function vectorNorm(values: Float32Array): number {
   let sum = 0;
-  for (let i = 0; i < values.length; i++) sum += values[i] * values[i];
+  let i = 0;
+  for (; i <= values.length - 4; i += 4) {
+    sum += values[i] * values[i];
+    sum += values[i + 1] * values[i + 1];
+    sum += values[i + 2] * values[i + 2];
+    sum += values[i + 3] * values[i + 3];
+  }
+  for (; i < values.length; i++) sum += values[i] * values[i];
   return Math.sqrt(sum);
 }
 
@@ -65,29 +74,6 @@ function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector 
 
 function snapshot({ embedding, sessionId }: VectorEntry): VectorEntry {
   return { embedding: new Float32Array(embedding), sessionId };
-}
-
-function cosineSimilarity(query: Float32Array, queryNorm: number, entry: IndexedVector): number {
-  const values = entry.embedding;
-  const n = query.length;
-  if (n !== values.length) return 0;
-  const denom = queryNorm * entry.norm;
-  if (denom === 0) return 0;
-  let dot = 0;
-  // Use one accumulator so ties and near-ties retain their original scores.
-  let i = 0;
-  for (; i <= n - 8; i += 8) {
-    dot += query[i] * values[i];
-    dot += query[i + 1] * values[i + 1];
-    dot += query[i + 2] * values[i + 2];
-    dot += query[i + 3] * values[i + 3];
-    dot += query[i + 4] * values[i + 4];
-    dot += query[i + 5] * values[i + 5];
-    dot += query[i + 6] * values[i + 6];
-    dot += query[i + 7] * values[i + 7];
-  }
-  for (; i < n; i++) dot += query[i] * values[i];
-  return dot / denom;
 }
 
 export type VectorEntry = { embedding: Float32Array; sessionId: string };
@@ -219,10 +205,7 @@ export class VectorIndex {
     if (accepts || resolveLayer) query = new Float32Array(query);
     const queryNorm = vectorNorm(query);
 
-    for (const [obsId, entry] of this.vectors) {
-      if (accepts && !accepts(obsId)) continue;
-      if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, resolveLayer?.(obsId, entry.sessionId))) continue;
-      const score = cosineSimilarity(query, queryNorm, entry);
+    const consider = (obsId: string, entry: IndexedVector, score: number) => {
       if (heap.length < maxResults) {
         heap.push({ obsId, sessionId: entry.sessionId, score, rank: heap.length });
         if (heap.length === maxResults) {
@@ -241,7 +224,52 @@ export class VectorIndex {
         siftDown(heap, 0, heap.length);
         minScore = heap[0].score;
       }
+    };
+
+    const ids: string[] = [];
+    const rows: IndexedVector[] = [];
+    let count = 0;
+    const flush = () => {
+      for (let j = 0; j < count; j++) {
+        const row = rows[j];
+        let dot = 0;
+        for (let i = 0; i < query.length; i++) dot += query[i] * row.embedding[i];
+        consider(ids[j], row, dot / (queryNorm * row.norm));
+      }
+      count = 0;
+    };
+
+    for (const [obsId, entry] of this.vectors) {
+      if (accepts && !accepts(obsId)) continue;
+      if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, resolveLayer?.(obsId, entry.sessionId))) continue;
+      if (entry.embedding.length !== query.length || queryNorm * entry.norm === 0) {
+        flush();
+        consider(obsId, entry, 0);
+        continue;
+      }
+
+      ids[count] = obsId;
+      rows[count++] = entry;
+      if (count < 4) continue;
+      // Interleave independent rows without changing addition order within
+      // any dot product or the order in which tied scores reach the heap.
+      const a = rows[0].embedding, b = rows[1].embedding;
+      const c = rows[2].embedding, d = rows[3].embedding;
+      let dotA = 0, dotB = 0, dotC = 0, dotD = 0;
+      for (let i = 0; i < query.length; i++) {
+        const q = query[i];
+        dotA += q * a[i];
+        dotB += q * b[i];
+        dotC += q * c[i];
+        dotD += q * d[i];
+      }
+      consider(ids[0], rows[0], dotA / (queryNorm * rows[0].norm));
+      consider(ids[1], rows[1], dotB / (queryNorm * rows[1].norm));
+      consider(ids[2], rows[2], dotC / (queryNorm * rows[2].norm));
+      consider(ids[3], rows[3], dotD / (queryNorm * rows[3].norm));
+      count = 0;
     }
+    flush();
 
     heap.sort((a, b) => {
       if (a.score === b.score) return a.rank - b.rank;

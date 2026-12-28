@@ -1,7 +1,6 @@
 import { queryKeywords } from "../../../src/state/search-index.js";
-import { sliceUtf16Safe } from "../../../src/utils/utf16.js";
+import { matchScore, matchTerms, splitExcerpts } from "./compact-text.js";
 import type { RetrievedContext } from "./pipeline.js";
-import { porterStem } from "./porter.js";
 
 interface Passage {
   sessionId: string;
@@ -11,69 +10,37 @@ interface Passage {
   parts: number;
 }
 
-interface Candidate {
+interface LocatedPassage {
   passage: Passage;
   rank: number;
   offset: number;
+}
+
+interface Candidate extends LocatedPassage {
   score: number;
+  meaning?: number;
   hits: Set<string>;
 }
 
-function excerpts(content: string) {
-  const parts = [];
-  let rest = content.trim();
-  while (rest) {
-    const head = sliceUtf16Safe(rest, 500);
-    let end = head.length;
-    if (head.length < rest.length) {
-      const boundary = Math.max(head.lastIndexOf(". "), head.lastIndexOf("\n"), head.lastIndexOf("? "));
-      end = boundary >= 250 ? boundary + 1 : Math.max(0, head.lastIndexOf(" ")) || end;
-    }
-    parts.push(rest.slice(0, end).trimEnd());
-    rest = rest.slice(end).trimStart();
-  }
-  return parts;
-}
-
-function matcher(question: string) {
-  const terms = queryKeywords(question.replace(/[^\p{L}\p{M}\p{N}]+/gu, " "), 1)
-    .filter(term => !/^(?:many|much|with|about|there|here|some|any)$/i.test(term)).map(porterStem);
-  // Porter preserves the first letter, but can change the second (dying -> die).
-  const initials = new Set(terms.map(term => term[0]));
-  const unique = new Set(terms);
-  const cache = new Map<string, string | null>();
-  return (text: string) => {
-    const hits = new Set<string>();
-    for (const word of text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []) {
-      if (!initials.has(word[0])) continue;
-      let hit = cache.get(word);
-      if (hit === undefined) {
-        const stem = porterStem(word);
-        hit = unique.has(stem) ? stem : null;
-        cache.set(word, hit);
-      }
-      if (hit !== null) hits.add(hit);
-    }
-    return hits;
-  };
-}
-
-function rankPassages(question: string, contexts: readonly RetrievedContext[], inRankOrder: boolean) {
+function rankPassages(question: string, contexts: readonly RetrievedContext[], inRankOrder: boolean,
+  similarity?: (text: string) => number) {
   // Follow-ups need the original exchange, including replies without literal query terms.
   const followUp = /\b(?:(?:did|have|had) you\b|you (?:recommended|suggested|gave|told|said|made)|your (?:recommendation|suggestion|answer)|(?:earlier|previous) (?:conversation|chat|reply|answer)|remind me|trying to recall)\b/i.test(question);
-  const match = matcher(question);
+  const match = matchTerms(queryKeywords(question.replace(/[^\p{L}\p{M}\p{N}]+/gu, " "), 1)
+    .filter(term => !/^(?:many|much|with|about|there|here|some|any)$/i.test(term)));
   const frequency = new Map<string, number>();
   const sessions = contexts.map(({ sessionId, content, turns }, rank) => {
     const candidates: Candidate[] = [];
     const found = new Set<string>();
     const messages = turns?.length ? turns : [{ role: "excerpt", content }];
     messages.forEach((turn, turnIndex) => {
-      const parts = excerpts(turn.content);
+      const parts = splitExcerpts(turn.content);
+      const meaning = turn.role === "user" && !followUp ? similarity?.(turn.content) : undefined;
       for (const text of parts) {
         const hits = inRankOrder || followUp ? new Set<string>() : match(text);
         for (const term of hits) found.add(term);
         const passage = { sessionId, turnIndex, role: turn.role, text, parts: parts.length };
-        candidates.push({ passage, rank, offset: candidates.length, hits, score: 0 });
+        candidates.push({ passage, rank, offset: candidates.length, hits, meaning, score: 0 });
       }
     });
     for (const term of found) frequency.set(term, (frequency.get(term) ?? 0) + 1);
@@ -81,12 +48,8 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
   });
 
   if (inRankOrder || followUp) return sessions.flat();
-  return sessions.flatMap((candidates, rank) => {
-    const scores = candidates.map(({ hits }) => {
-      let score = 0;
-      for (const term of hits) score += 1 + Math.log((1 + sessions.length) / (1 + frequency.get(term)!));
-      return score;
-    });
+  const ranked = sessions.flatMap((candidates, rank) => {
+    const scores = candidates.map(({ hits }) => matchScore(hits, frequency, sessions.length));
     // The user can supply the subject and the reply the answer, or vice versa.
     for (const candidate of candidates) {
       const { offset, passage } = candidate;
@@ -107,6 +70,53 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
     });
     return candidates;
   }).sort((a, b) => b.score - a.score);
+
+  // Elapsed time often needs a second fact stated outside the subject discussion.
+  const duration = /\b(?:how (?:long|old)|age|years?|months?|weeks?|days?|duration)\b/i.test(question);
+  const span = /\b\d+[\s-]+(?:months?|years?|days?|weeks?)\b|\b(?:i['’]?m|i am|i was|i turned|turning|aged?)\s+(?:about |almost |now |just )?\d{1,3}\b/i;
+  // Keep a lexical core even when semantic retrieval returns extra sessions.
+  const firstPass = 30;
+  const direct = similarity ? Math.min(firstPass, contexts.length) : contexts.length;
+  const priority = new Set(ranked.slice(0, direct));
+  if (similarity) {
+    const reports = ranked.filter(c => c.meaning !== undefined);
+    if (duration) {
+      for (const candidate of reports) if (span.test(candidate.passage.text)) priority.add(candidate);
+    }
+    reports.sort((a, b) => b.meaning! - a.meaning!);
+    for (const candidate of reports.slice(0, firstPass)) priority.add(candidate);
+  }
+  // The opening message can identify the subject of a later reply.
+  for (const candidates of sessions) {
+    const first = candidates.find(c => c.offset === 0);
+    if (first?.passage.role === "user" && first.passage.parts === 1) priority.add(first);
+  }
+  const rest = ranked.filter(c => !priority.has(c));
+  for (const candidate of rest) {
+    if (candidate.passage.role !== "user") continue;
+    candidate.score *= 2;
+    if (duration && span.test(candidate.passage.text)) candidate.score += 2;
+  }
+  rest.sort((a, b) => b.score - a.score);
+  return [...priority, ...rest];
+}
+
+export type PassageOrder = "relevance" | "session" | "timeline" | "whole-session";
+
+// Keep the best conversation intact for follow-up questions. In the rest of
+// the history, prefer direct reports to longer assistant replies.
+function wholeTurns(contexts: readonly RetrievedContext[], includeAll: boolean): LocatedPassage[] {
+  const result: LocatedPassage[] = [];
+  const replies: LocatedPassage[] = [];
+  contexts.forEach(({ sessionId, turns }, rank) => {
+    if (!turns?.length) throw new Error("Timeline needs structured turns");
+    turns.forEach(({ role, content }, turnIndex) => {
+      const group = !includeAll && rank > 0 && role !== "user" ? replies : result;
+      const text = content.trim();
+      if (text) group.push({ passage: { sessionId, turnIndex, role, text, parts: 1 }, rank, offset: turnIndex });
+    });
+  });
+  return result.concat(replies);
 }
 
 export function compactContext(
@@ -115,8 +125,9 @@ export function compactContext(
   count: (text: string) => number,
   budget = 4400,
   maxPassages = 30,
-  order: "relevance" | "session" = "relevance",
+  order: PassageOrder = "relevance",
   renderPrompt: (history: string) => string = history => history,
+  similarity?: (text: string) => number,
 ) {
   if (!Number.isSafeInteger(budget) || budget < 0 || !Number.isSafeInteger(maxPassages) || maxPassages < 0) {
     throw new Error("Invalid compact context limits");
@@ -138,13 +149,18 @@ export function compactContext(
     const dates = [timestamp, ...(additionalTimestamps ?? [])].filter(Boolean);
     return "[S" + (rank + 1) + (dates.length ? " " + dates.join(", ") : "") + "]";
   });
-  const render = ({ passage, rank }: Candidate) => labels[rank] + " " + passage.role + ": " + passage.text;
-  const selected: Candidate[] = [];
+  const render = ({ passage, rank }: LocatedPassage, first: boolean) =>
+    (first ? labels[rank] + " " : "") + passage.role + ": " + passage.text;
+  const seen = new Set<number>();
+  const selected: LocatedPassage[] = [];
   let misses = 0;
   // Bound tokenizer work even when a few tokens remain and most passages cannot fit.
-  for (const candidate of rankPassages(question, contexts, order === "session").slice(0, maxPassages * 3)) {
+  const ranked = order === "timeline" || order === "whole-session"
+    ? wholeTurns(contexts, order === "whole-session")
+    : rankPassages(question, contexts, order === "session", similarity);
+  for (const candidate of ranked.slice(0, maxPassages * 3)) {
     if (!remaining || selected.length >= maxPassages) break;
-    const cost = measured((selected.length ? "\n\n" : "") + render(candidate));
+    const cost = measured((selected.length ? "\n\n" : "") + render(candidate, !seen.has(candidate.rank)));
     if (cost > remaining) {
       if (selected.length && ++misses >= 8) break;
       continue;
@@ -152,6 +168,7 @@ export function compactContext(
     misses = 0;
     remaining -= cost;
     selected.push(candidate);
+    seen.add(candidate.rank);
   }
 
   // Token costs across joined passages can differ from their sum. Recount the actual
@@ -162,7 +179,7 @@ export function compactContext(
       const later = contexts[b.rank].timestamp ?? "";
       return earlier < later ? -1 : earlier > later ? 1 : a.rank - b.rank || a.offset - b.offset;
     });
-    const text = renderPrompt(ordered.map(render).join("\n\n"));
+    const text = renderPrompt(ordered.map((c, i) => render(c, c.rank !== ordered[i - 1]?.rank)).join("\n\n"));
     const tokens = measured(text);
     if (tokens <= budget) return { text, tokens, passages: ordered.map(item => item.passage) };
     selected.pop();

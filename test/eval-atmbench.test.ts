@@ -1,10 +1,88 @@
 import { spawnSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { localHybridAdapter } from "../eval/runner/adapters/local-hybrid.js";
+import { runAtmAnswers } from "../eval/runner/qa/atmbench/answers.js";
+import { createAtmPacker } from "../eval/runner/qa/atmbench/compact.js";
 import { atmFixture, loadAtmBench } from "../eval/runner/qa/atmbench/data.js";
-import { retrieveAtmBench, scoreAtmRetrieval, type RetrievalDetail } from "../eval/runner/qa/atmbench/retrieval.js";
+import { atmCalendarAdapter } from "../eval/runner/qa/atmbench/ranking.js";
+import { atmScorer, retrieveAtmBench, scoreAtmRetrieval, type RetrievalDetail } from "../eval/runner/qa/atmbench/retrieval.js";
+import { prepareScorer, type Response as AtmResponse } from "../eval/runner/qa/atmbench/scorer.js";
+import { createChatClient } from "../eval/runner/qa/llm.js";
 
 const hasPython = spawnSync("python3", ["-c", "import sys; sys.exit(sys.version_info < (3, 8))"]).status === 0;
+
+describe("ATM-Bench calendar retrieval", () => {
+  const photo = (id: string, date: string, caption = "orchid") => ({
+    id, content: "ID: " + id + "\nType: image\nTimestamp: " + date + "\nCaption: " + caption,
+  });
+
+  it("keeps IDs out of lexical scores and tie breaks but returns original records", async () => {
+    const rows = [photo("aaa", "", "orchid museum"), photo("zzz", "", "orchid garden")];
+    const index = await atmCalendarAdapter.init(rows);
+    expect(await atmCalendarAdapter.query("aaa", index, 10)).toEqual([]);
+    const hits = await atmCalendarAdapter.query("orchid", index, 10);
+    expect(hits[0]).toMatchObject({ sessionId: "zzz", content: rows[1].content });
+    expect(hits[1].score).toBe(hits[0].score);
+    await expect(atmCalendarAdapter.query("orchid", index, 0)).rejects.toThrow(/limit/);
+  });
+
+  it("uses explicit calendar dates without dropping records with missing timestamps", async () => {
+    const index = await atmCalendarAdapter.init([
+      photo("early", "2024-01-12"), photo("target", "2024-08-14"), photo("unknown", ""),
+    ]);
+    for (const date of ["August 14th, 2024", "Aug 14, 2024", "2024-08-14"]) {
+      const hits = await atmCalendarAdapter.query("Which orchid did I see on " + date + "?", index, 10);
+      expect(hits[0].sessionId).toBe("target");
+      expect(hits).toHaveLength(3);
+      expect(hits.every(hit => Number.isFinite(hit.score))).toBe(true);
+    }
+  });
+
+  it("ignores invalid month names, overflowing dates and zero-score anchors", async () => {
+    const index = await atmCalendarAdapter.init([photo("march", "2024-03-02"), photo("invalid", "2024-02-31")]);
+    const hit = { id: "0", content: "orchid", score: 1 };
+    const search = vi.spyOn(index.index, "search").mockReturnValue([hit, { ...hit, id: "1" }]);
+    for (const date of ["Marvellous 13, 2024", "Market 5, 2024", "Mar 32, 2024", "2024-02-31", "February 29, 2023"]) {
+      const rows = await atmCalendarAdapter.query("orchid " + date, index, 10);
+      expect(rows.map(row => row.score)).toEqual([1, 1]);
+    }
+    const leap = await atmCalendarAdapter.query("orchid February 29, 2024", index, 10);
+    expect(leap[0].score).toBeCloseTo(1 + Math.exp(-2 / 5));
+    expect(leap[1].score).toBe(1);
+    const september = await atmCalendarAdapter.init([photo("autumn", "2024-09-01")]);
+    const [sept] = await atmCalendarAdapter.query("orchid Sept 1st, 2024", september, 10);
+    const [full] = await atmCalendarAdapter.query("orchid September 1st, 2024", september, 10);
+    expect(sept.score).toBe(full.score);
+    search.mockReturnValue([{ ...hit, score: 0 }]);
+    expect(await atmCalendarAdapter.query("orchid", index, 10)).toEqual([]);
+  });
+
+  it("uses other close dates as support and keeps the same order across cutoffs", async () => {
+    const index = await atmCalendarAdapter.init([
+      photo("first", "2024-01-01"), photo("second", "2024-12-15"), photo("third", "2024-12-16"),
+    ]);
+    const hits = await atmCalendarAdapter.query("orchid", index, 30);
+    expect(hits.map(hit => hit.sessionId)).toEqual(["second", "third", "first"]);
+    expect(await atmCalendarAdapter.query("orchid", index, 1)).toEqual(hits.slice(0, 1));
+  });
+
+  it("treats a requested source as a preference and ignores type labels in email bodies", async () => {
+    const index = await atmCalendarAdapter.init([
+      { id: "mail", content: "ID: mail\nTimestamp: \nSummary: orchid\nType: video" },
+      { id: "clip", content: "ID: clip\nType: video\nTimestamp: \nCaption: orchid flower" },
+      photo("photo", ""),
+    ]);
+    const hits = await atmCalendarAdapter.query("Find footage of my orchid", index, 10);
+    expect(hits[0].sessionId).toBe("clip");
+    expect(hits).toHaveLength(3);
+    expect((await atmCalendarAdapter.query("Find a photograph of my orchid", index, 1))[0].sessionId).toBe("photo");
+  });
+});
 
 describe("ATM-Bench retrieval", () => {
   it("retrieves semantic evidence without a BM25 overlap using local hybrid ranking", async () => {
@@ -79,4 +157,181 @@ describe("ATM-Bench retrieval", () => {
     };
     expect(scoreAtmRetrieval([row]).overall.official.metrics["recall@10"]).toBe(0.5);
   });
+});
+
+const directories: string[] = [];
+function directory() {
+  const out = mkdtempSync(join(tmpdir(), "atm-qa-"));
+  directories.push(out);
+  return out;
+}
+afterEach(() => directories.splice(0).forEach(path => rmSync(path, { force: true, recursive: true })));
+
+function fixture() {
+  const { sessions, questions } = atmFixture();
+  const answers = new Map([["q1", "private reference"], ["q2", "email1, video"], ["q3", "42"]]);
+  const adapter = {
+    name: "fixture", init: vi.fn(async () => null),
+    query: vi.fn(async () => [{ sessionId: "email1", score: 1, content: "not in corpus" }]),
+  };
+  const evaluate = vi.fn(([open, list, number]: AtmResponse[]) => [
+    [open.question, open.answer, open.prediction].join("|"),
+    list.prediction === "email1" ? 0.5 : 0, Number(number.prediction === number.answer),
+  ]);
+  return { sessions, questions, answers, adapter, evaluate, out: directory(), concurrency: 2 };
+}
+
+function transport(judgement = '{"accuracy":true}') {
+  const prompts: string[] = [];
+  const hashes: string[] = [];
+  const client = createChatClient({
+    baseUrl: "http://127.0.0.1:8888/v1", apiKey: "mock",
+    fetchImpl: async (_input, init) => {
+      hashes.push(createHash("sha256").update(String(init?.body)).digest("hex"));
+      const { messages, model } = JSON.parse(String(init?.body));
+      const prompt = messages[0].content;
+      prompts.push(prompt);
+      const text = model === "gpt-5-mini" ? judgement : prompt.endsWith("kayaking") ? "email1" : "42";
+      return Response.json({ model, choices: [{ message: { content: text }, finish_reason: "stop" }] });
+    },
+  });
+  return { prompts, hashes, mode: { kind: "live" as const, clients: { reader: client, judge: client } } };
+}
+
+describe("ATM-Bench mixed answers", () => {
+  it("keeps the leading record intact while reserving excerpts for later matches", () => {
+    const lead = "ID: lead\nTimestamp: 2024-06-03\nSummary: Parade\nDetail: " + "parade ".repeat(50) + "vendor bill £24";
+    const corpus = new Map([["lead", lead]]);
+    for (let i = 0; i < 7; i++) {
+      corpus.set("x" + i, "ID: x" + i + "\nTimestamp: 2024-06-02\nSummary: garden\nDetail: " + "garden ".repeat(70));
+    }
+    const pack = createAtmPacker(corpus, text => text.length);
+    const question = "Where was the parade?";
+    const budget = pack(question, []).tokens + 1440;
+    const ids = [...corpus.keys()];
+    const result = pack(question, ids, budget);
+    expect(result.tokens).toBeLessThanOrEqual(budget);
+    expect(result.packing).toEqual({ budget, packedIds: ids, fullIds: ["lead"], excerptedIds: ids.slice(1), droppedIds: [] });
+    expect(result.prompt).toContain(lead);
+    expect(result.prompt).toContain("ID: x6\nTimestamp: 2024-06-02\nSummary: garden");
+  });
+
+  it("retains a media location and matching OCR when a repetitive caption fills the budget", () => {
+    const location = "Location: 16 Grove Road, across from the Garden Centre, Elm Bay";
+    const picture = "ID: picture\nType: image\nTimestamp: 2024-05-17\n" + location +
+      "\nShort Caption: Waterfront display\nCaption: " + "train station ".repeat(60) + "\nOCR: train station platform 10";
+    const pack = createAtmPacker(new Map([["picture", picture]]));
+    const question = "When did I visit the train station?";
+    const budget = pack(question, []).tokens + 85;
+    const result = pack(question, ["picture"], budget);
+    expect(result.tokens).toBeLessThanOrEqual(budget);
+    expect(result.packing.excerptedIds).toEqual(["picture"]);
+    expect(result.prompt).toContain("Timestamp: 2024-05-17\n" + location);
+    expect(result.prompt).toContain("OCR: train station platform 10");
+  });
+
+  it("keeps short records verbatim and excerpts long OCR and email fields without losing IDs and dates", () => {
+    const long = "unrelated ".repeat(6000);
+    const small = "ID: note\nTimestamp: 2024-05-10\nSummary: Pickup\nDetail: Upstairs";
+    const pack = createAtmPacker(new Map([
+      ["mail", "ID: mail\nTimestamp: 2024-05-11\nSummary: Train\nDetail: " + long + "station deposit £32"],
+      ["image", "ID: image\nType: image\nTimestamp: 2024-05-12\nCaption: " + long + "\nOCR: station sign platform B"],
+      ["note", small],
+    ]));
+    const ids = ["mail", "image", "note"];
+    const result = pack("Where was the station deposit?", ids);
+    expect(result.tokens).toBe(countTokens(result.prompt));
+    expect(result.tokens).toBeLessThanOrEqual(5267);
+    expect(result.packing).toEqual({ budget: 5267, packedIds: ids, fullIds: ["note"], excerptedIds: ["mail", "image"], droppedIds: [] });
+    expect(result.prompt).toContain("ID: mail\nTimestamp: 2024-05-11");
+    expect(result.prompt).toContain("station deposit £32");
+    expect(result.prompt).toContain("ID: image\nType: image\nTimestamp: 2024-05-12");
+    expect(result.prompt).toContain("OCR: station sign platform B");
+    expect(result.prompt).toContain(small);
+    expect(pack("Where was the station deposit?", ids)).toEqual(result);
+    expect(() => pack(long, ids)).toThrow("exceed the prompt budget");
+  });
+
+  it("recounts the joined prompt and reports records removed by a non-additive boundary", () => {
+    const corpus = new Map([["a", "ID: a\nSummary: alpha"], ["b", "ID: b\nSummary: beta"]]);
+    const budget = createAtmPacker(corpus, text => text.length)("Q", ["a", "b"]).tokens;
+    const count = (text: string) => text.length + (text.includes("alpha\n\nID: b") ? 3 : 0);
+    const result = createAtmPacker(corpus, count)("Q", ["a", "b"], budget);
+    expect(result.tokens).toBe(count(result.prompt));
+    expect(result.tokens).toBeLessThanOrEqual(budget);
+    expect(result.packing).toMatchObject({ packedIds: ["a"], fullIds: ["a"], droppedIds: ["b"] });
+  });
+
+  it("prepares one prompt per unchanged question without grading or exposing labels to the reader", async () => {
+    const input = fixture();
+    const summary = await runAtmAnswers({ ...input, mode: { kind: "prepare" } });
+    expect(input.adapter.init).toHaveBeenCalledWith(input.sessions);
+    expect(input.adapter.query.mock.calls).toEqual(input.questions.map(item => [item.question, null, 30]));
+    expect(input.evaluate).not.toHaveBeenCalled();
+    expect(summary.score).toBeNull();
+    expect(summary.recallAt30).toBeCloseTo(0.5);
+    expect(summary.packedSourceRecall).toBe(summary.recallAt30);
+    expect(summary.fullRecordRecall).toBe(summary.recallAt30);
+    expect(summary.records).toEqual({ retrieved: 3, full: 3, excerpted: 0, dropped: 0 });
+    const lines = readFileSync(join(input.out, "prompts.ndjson"), "utf8").trim().split("\n");
+    expect(lines).toHaveLength(3);
+    for (const line of lines) {
+      expect(line).not.toMatch(/private reference|list_recall|open_end|evidenceIds|not in corpus/);
+      expect(JSON.parse(line).prompt).toContain("Detail: river");
+    }
+  });
+
+  it("judges open answers only and recomputes every grade from receipts without retrieval or model calls", async () => {
+    const input = fixture();
+    const { prompts, mode, hashes } = transport();
+    const result = await runAtmAnswers({ ...input, mode });
+    expect(result.score).toBeCloseTo(2.5 / 3);
+    expect(result.standardModels).toBe(false);
+    expect(prompts).toHaveLength(4);
+    expect(prompts.slice(0, 3).join("")).not.toMatch(/private reference|list_recall|open_end|evidenceIds/);
+    expect(prompts[3]).toBe("orchid|private reference|42");
+    const path = join(input.out, "receipts.ndjson");
+    const rows = readFileSync(path, "utf8").trim().split("\n").map(line => ({ ...JSON.parse(line), score: 0 }));
+    expect(rows.map(row => row.readerRequestSha256).sort()).toEqual(hashes.slice(0, 3).sort());
+    const save = () => writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n"));
+    save();
+    const replay = () => runAtmAnswers({ ...input, out: directory(), mode: { kind: "replay", path } });
+    expect(await replay()).toMatchObject({
+      score: result.score, readerRequestsSha256: result.readerRequestsSha256, sourcesSha256: result.sourcesSha256,
+    });
+    expect(input.adapter.init).toHaveBeenCalledTimes(1);
+    expect(prompts).toHaveLength(4);
+    rows[0].packing.budget++;
+    save();
+    await expect(replay()).rejects.toThrow("Mismatched ATM-Bench reader context");
+    rows[0].packing.budget--;
+    const original = rows[0].readerRequestSha256;
+    rows[0].readerRequestSha256 = "untrusted";
+    save();
+    await expect(replay()).rejects.toThrow("Mismatched ATM-Bench reader context");
+    rows[0].readerRequestSha256 = original;
+    rows.find(row => row.questionId === "q1").reader.text = "modified";
+    save();
+    await expect(replay()).rejects.toThrow("mismatched");
+    rows.pop();
+    save();
+    await expect(replay()).rejects.toThrow("one ATM-Bench receipt");
+  });
+
+  it("fails closed on malformed or missing judge decisions", async () => {
+    await expect(runAtmAnswers({ ...fixture(), mode: transport('{"accuracy":"probably"}').mode })).rejects.toThrow("judge accuracy");
+  });
+
+  it.skipIf(!hasPython || !existsSync("eval/data/atmbench/scorer/" + atmScorer.revision + "/evaluate_qa.py"))(
+    "uses pinned numeric normalization, ID Jaccard and the upstream judge prompt", async () => {
+      const scorer = await prepareScorer(true);
+      const results = scorer.evaluate([
+        { type: "number", question: "How much?", answer: "£799.74", prediction: "799.74 GBP" },
+        { type: "number", question: "How much?", answer: "£799.74", prediction: "£799.73" },
+        { type: "list_recall", question: "Which photos?", answer: "20231217_142922, 20231217_142934.", prediction: "20231217_142922" },
+        { type: "list_recall", question: "Which photos?", answer: "20231217_142922 20231217_142934", prediction: "20231217_142922 20231217_142934" },
+        { type: "open_end", question: "What?", answer: "Plum", prediction: "Pear" },
+      ]);
+      expect(results).toEqual([1, 0, 0.5, 0, expect.stringContaining("Question: What?  Ground truth: Plum  Prediction: Pear")]);
+    });
 });

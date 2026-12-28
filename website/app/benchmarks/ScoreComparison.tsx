@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { answerAnchor, answerReport, benchmarks, displayScore, longMemEval, type Benchmark, type Result } from "@/lib/benchmark-scores";
+import { answerAnchor, answerReport, beamTiers, benchmarks, displayScore, longMemEval, type Benchmark, type Result } from "@/lib/benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import { REPO_URL } from "@/lib/site";
 import runs from "@/public/benchmark-runs.json";
@@ -16,6 +16,8 @@ function visibleRows(b: Benchmark, peers: boolean) {
   if (peers) return b.results;
   return b.results.some(own) ? b.results.filter(r => own(r) || r.baseline) : [];
 }
+const defaultBeam = beamTiers[beamTiers.length - 1];
+const families = benchmarks.filter(b => !beamTiers.includes(b) || b === defaultBeam);
 const views = ["Scores", "Score vs. context", "All benchmarks"] as const;
 type View = typeof views[number];
 const answerChart: { suite: Benchmark; view: View } = { suite: longMemEval, view: "Scores" };
@@ -141,6 +143,7 @@ export function ScoreComparison() {
   const all = view === "All benchmarks";
   const rows = visibleRows(suite, peers);
   const hasOwn = suite.results.some(own);
+  const isBeam = beamTiers.includes(suite);
   const hasContext = (b: Benchmark) => visibleRows(b, peers).filter(r => r.tokens).length >= 2;
   useEffect(() => {
     function sync() {
@@ -180,8 +183,11 @@ export function ScoreComparison() {
       <div className={s.panel}>
         <div className={s.controls}>
           <div role="group" aria-label="Published benchmark" className={s.tabs}>
-            {benchmarks.map(b => <button type="button" key={b.name} aria-pressed={!all && b === suite}
-              onClick={() => select(b)}>{b.name}</button>)}
+            {families.map(b => <button type="button" key={b.name}
+              aria-pressed={!all && (b === defaultBeam ? isBeam : b === suite)}
+              onClick={() => select(b === defaultBeam && isBeam ? suite : b)}>
+              {b === defaultBeam ? "BEAM" : b.name}
+            </button>)}
           </div>
           <select aria-label="Published benchmark" className={s.picker} value={all ? "" : suite.name}
             onChange={event => select(benchmarks.find(b => b.name === event.currentTarget.value)!)}>
@@ -193,10 +199,17 @@ export function ScoreComparison() {
             if (!checked && !hasOwn && view === "Score vs. context") changeView("Scores");
           }} />
         </div>
+        {!all && isBeam && (
+          <div className={s.tabs} role="group" aria-label="BEAM history size">
+            <span>History size</span>
+            {beamTiers.map(b => <button key={b.name} type="button" aria-pressed={b === suite}
+              onClick={() => select(b)}>{b.name.replace("BEAM ", "")}</button>)}
+          </div>
+        )}
         <div id="published-results" aria-live="polite">
           {all ? <>
             <Overview peers={peers} choose={select} />
-            <p className={s.note}>Compare bars within each chart. BEAM and ATM-Bench use a 0 to 1 scale. Local retrieval results measure evidence found before an answer is written.</p>
+            <p className={s.note}>Compare bars within each chart. BEAM and ATM-Bench use a 0 to 1 scale. Scores come from separate studies. Local retrieval results measure evidence found before an answer is written.</p>
           </> : <>
             {hasOwn ? <div className={s.answer}>
               <a href={answerReport}><b>AgentMemory</b> <strong>{displayScore(suite, answers.accuracy)}</strong></a>
@@ -226,7 +239,7 @@ export function ScoreComparison() {
           <summary>Methods and sources</summary>
           <p>The <a href={REPO_URL + "/tree/" + answers.revision + "/eval/runner/qa"}>AgentMemory run</a> used the cleaned LongMemEval-S split with a custom reader. It selected excerpts from the top {answers.k} sessions for every question, including abstentions. GPT-4o graded all {answers.questions} answers.</p>
           <p>We capped the user message at {integer(answers.prompt.cap)} tokens. Using o200k_base, it averaged {integer(answers.prompt.mean)} tokens. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Search time excludes packing, generation and judging.</p>
-          <p>Peer scores and context estimates come from <a href="https://supermemory.ai/research/">Supermemory’s research</a> and the studies linked from each score. We use <a href="https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning">Mem0’s May update</a> for answer accuracy. Token counts can cover different parts of a prompt. We omit points without a reported or estimated context size.</p>
+          <p>Peer scores and context estimates come from <a href="https://supermemory.ai/research/">Supermemory’s research</a> and the studies linked from each score. For Mem0, we use <a href="https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning">the updated answer scores</a>. The shmem run used the dataset’s question categories to select answer prompts. MeMoon reports tuning on these public suites. Token counts can cover different parts of a prompt. We omit points without a reported or estimated context size.</p>
           <p><a href="#retrieval">Local evidence coverage</a> and <a href="#suites">the eight local suites</a> measure different tasks and are kept separate.</p>
         </details>
       </div>

@@ -7,8 +7,10 @@ import { localHybridAdapter, localHybridProvenance } from "./adapters/local-hybr
 import { WorkspaceAdapter, workspaceMode, workspaceReceipt } from "./adapters/workspace.js";
 import { fingerprint } from "./fingerprint.js";
 import { atmFixture, prepareAtmBench } from "./qa/atmbench/data.js";
+import { atmCalendarAdapter } from "./qa/atmbench/ranking.js";
 import { atmScorer, retrieveAtmBench, scoreAtmRetrieval, TOP_K } from "./qa/atmbench/retrieval.js";
 import { commandText } from "./qa/command.js";
+import { chatClientFromEnv, readerClientFromEnv, redact } from "./qa/llm.js";
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -17,6 +19,10 @@ async function main() {
     split: { type: "string" },
     offline: { type: "boolean" },
     "local-hybrid": { type: "boolean" },
+    "prepare-only": { type: "boolean" },
+    answers: { type: "boolean" },
+    score: { type: "string" },
+    concurrency: { type: "string" },
     smoke: { type: "boolean", default: process.env.npm_lifecycle_event === "eval:atmbench:smoke" },
     out: { type: "string" },
   } });
@@ -25,13 +31,67 @@ async function main() {
   if (values.smoke && values.split !== undefined) throw new Error("--smoke uses its own fixture; omit --split");
   if (values.smoke && values["local-hybrid"]) throw new Error("--smoke uses keyless BM25; omit --local-hybrid");
   if (values.adapter !== undefined && values["local-hybrid"]) throw new Error("Choose --adapter or --local-hybrid");
-  const evidence = evidenceMode(values.adapter);
+  const qa = [values["prepare-only"], values.answers, values.score !== undefined].filter(Boolean).length;
+  if (qa > 1) throw new Error("Choose one of --prepare-only, --answers or --score FILE");
+  if (qa && values.smoke) throw new Error("The ATM-Bench smoke fixture is retrieval-only");
+  if (values.answers && values.offline) throw new Error("--answers calls live models. Use --prepare-only or --score FILE offline");
+  if (!values.answers && values.concurrency !== undefined) throw new Error("--concurrency applies to --answers only");
+  if (values.score !== undefined && (!values.score || values.adapter || values["local-hybrid"])) {
+    throw new Error("--score requires a receipts file and reuses its original retrieval");
+  }
+  const evidence = values.adapter === "atm-calendar" ? atmCalendarAdapter : evidenceMode(values.adapter);
   const mode = evidence ? undefined : workspaceMode(values.adapter, "bm25");
   const adapter = evidence ?? (mode ? new WorkspaceAdapter(mode)
     : values["local-hybrid"] ? localHybridAdapter(!!values.offline) : bm25Adapter);
-  const loaded = values.smoke
-    ? { ...atmFixture(), dataset: null }
-    : await prepareAtmBench(split, !!values.offline);
+  const out = resolve(values.out ?? "eval/reports/atmbench-" + new Date().toISOString().replace(/[:.]/g, "-"));
+  const write = (name: string, value: unknown) => writeFileSync(join(out, name), JSON.stringify(value, null, 2) + "\n");
+  const retrieval = { adapter: adapter.name, ...workspaceReceipt(adapter),
+    ...(values["local-hybrid"] ? localHybridProvenance : {}), ...evidenceReceipt(adapter),
+    ...(evidence === atmCalendarAdapter && {
+      lexical: "Evidence index without ID headers. Rerank up to 300 records by requested medium, explicit date and proximity to the three strongest matches.",
+    }) };
+  if (qa) {
+    const { answerProtocol, runAtmAnswers } = await import("./qa/atmbench/answers.js");
+    const { prepareScorer } = await import("./qa/atmbench/scorer.js");
+    const reader = values.answers && readerClientFromEnv();
+    if (values.answers && !reader) throw new Error("--answers needs READER_BASE_URL and READER_API_KEY for the reader");
+    const action = reader ? { kind: "live" as const, clients: { reader, judge: chatClientFromEnv() } }
+      : values.score ? { kind: "replay" as const, path: values.score } : { kind: "prepare" as const };
+    const [loaded, scorer] = await Promise.all([prepareAtmBench(split, !!values.offline), prepareScorer(!!values.offline)]);
+    scorer.evaluate([]);
+    const source = fingerprint(!!mode);
+    const concurrency = Number(values.concurrency ?? 4);
+    mkdirSync(dirname(out), { recursive: true });
+    mkdirSync(out);
+    const manifest = {
+      benchmark: "ATM-Bench", command: commandText(argv), source, split, dataset: loaded.dataset, scorer: scorer.sources,
+      protocol: answerProtocol, scope: action.kind, corpusSize: loaded.sessions.length, planned: loaded.questions.length,
+      ...(action.kind === "replay" ? {} : retrieval),
+      ...(action.kind === "live" ? { concurrency, readerEndpoint: action.clients.reader.endpoint, judgeEndpoint: action.clients.judge.endpoint } : {}),
+    };
+    write("manifest.json", manifest);
+    const result = await runAtmAnswers({ ...loaded, adapter, out, evaluate: scorer.evaluate, concurrency, mode: action });
+    write("manifest.json", {
+      ...manifest, readerRequestsSha256: result.readerRequestsSha256,
+      context: {
+        file: action.kind === "prepare" ? "prompts.ndjson" : "receipts.ndjson",
+        sourcesSha256: result.sourcesSha256, records: result.records,
+        recallAt30: result.recallAt30, packedSourceRecall: result.packedSourceRecall, fullRecordRecall: result.fullRecordRecall,
+      },
+    });
+    const comparableBlockers = [
+      "custom reader with ranked record excerpts and a " + answerProtocol.promptTokenLimit + " token cap",
+      action.kind !== "live" && "no live answer and judge run",
+      !result.standardModels && "standard reader and judge not verified",
+      split !== "full" && "subset of questions",
+      (!source.revision || source.dirty) && "no clean source revision",
+      !(values["local-hybrid"] || evidence === evidenceLocalAdapter || mode?.includes("hybrid")) && "non-hybrid retrieval",
+    ].filter(Boolean);
+    write("summary.json", { ...result, scope: action.kind, comparable: !comparableBlockers.length, comparableBlockers });
+    console.log("ATM-Bench " + action.kind + ": " + loaded.questions.length + " questions. Report: " + out);
+    return;
+  }
+  const loaded = values.smoke ? { ...atmFixture(), dataset: null } : await prepareAtmBench(split, !!values.offline);
   const details = await retrieveAtmBench(loaded.sessions, loaded.questions, adapter);
   const metrics = scoreAtmRetrieval(details);
   const recall = metrics.overall.official.metrics["recall@10"];
@@ -44,10 +104,8 @@ async function main() {
   if (values.smoke && !dense && (recall !== 0.5 || hitRate !== 2 / 3)) {
     throw new Error(`ATM-Bench smoke fixture failed: recall@10=${recall}, any-evidence-hit@10=${hitRate}`);
   }
-  const out = resolve(values.out ?? "eval/reports/atmbench-" + new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(dirname(out), { recursive: true });
   mkdirSync(out);
-  const write = (name: string, value: unknown) => writeFileSync(join(out, name), JSON.stringify(value, null, 2) + "\n");
   write("retrieval_recall_details.json", details);
   write("summary.json", {
     command: commandText(argv),
@@ -57,9 +115,7 @@ async function main() {
     smoke: !!values.smoke,
     dataset: loaded.dataset,
     scorer: { repository: "https://github.com/JingbiaoMei/ATM-Bench", ...atmScorer },
-    adapter: adapter.name, ...workspaceReceipt(adapter),
-    ...(values["local-hybrid"] ? localHybridProvenance : {}),
-    ...evidenceReceipt(adapter),
+    ...retrieval,
     corpusSize: loaded.sessions.length,
     questionCount: details.length,
     k: TOP_K,
@@ -70,4 +126,4 @@ async function main() {
   console.log("ATM-Bench report: " + out);
 }
 
-main().catch((error) => { console.error(error); process.exitCode = 1; });
+main().catch((error) => { console.error(redact(error instanceof Error ? error.message : String(error))); process.exitCode = 1; });

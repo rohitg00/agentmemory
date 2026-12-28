@@ -8,7 +8,7 @@ On pull requests the baseline is the exact base commit. Release and manual compa
 
 ## Release decision
 
-Keep the release on hold until the candidate ranks first in **all eight** results in the [published comparison](https://supermemory.ai/research/). Check each row against the strongest documented peer result, including newer reports such as [Mem0's updated evaluation](https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning). A tie, missing score or incompatible evaluation leaves that row open.
+Keep the release on hold until the candidate ranks first in **all eight** results in the [published comparison](https://supermemory.ai/research/). Check each row against the strongest documented peer result, including [shmem](https://github.com/second-moment-ai/shmem/blob/main/docs/site/content/benchmarks.md), [MeMoon](https://harnessrouter.ai/blog/memoon-under-the-hood) and [Mem0](https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning). A tie, missing score or incompatible evaluation leaves that row open. Record any use of question labels at inference. For example, shmem selects a LongMemEval prompt by question type and reports roughly 55,000 input tokens per question. Our compact reader does not receive that label.
 
 | Benchmark | Evidence needed for first place |
 | --- | --- |
@@ -43,26 +43,72 @@ The LongMemEval-S table reports sample sizes and exact two-sided McNemar tests f
 
 A separate in-memory fixture exercises smart search, project and agent isolation, context injection and skill ranking after a procedural consolidation pass with a fixed provider response.
 
-## LongMemEval-S reader inputs
+## Reader inputs
 
-Full runs also prepare 500 prompts locally. Each question gets one BM25 search over its own history, up to 30 distinct sessions and a maximum of 5,012 `o200k_base` tokens for the complete user message, including the instructions, dates and question. The two selectors use the same tokenizer, source texts, excerpt boundaries, labels and 60-excerpt limit.
+Full comparisons prepare two sets of prompts on the runner, with both model clients disabled. Each question gets one BM25 search and at most 30 distinct sessions. The token limit covers the complete user message, including instructions, dates, roles and question. Both selectors count `o200k_base` tokens and recheck the final text.
 
-* **Session order** fills the budget from the highest-ranked sessions first.
-* **Compact** scores excerpts by query terms, speaker, adjacent evidence and session rank. It discounts repeated matches within a session. Version 2 gives an opening user message 20% more weight if it fits in one excerpt. For follow-ups about a previous reply, it keeps the original exchange in session order. Both selectors present the selected excerpts chronologically.
+| Suite | Prompts | Questions with usable turn labels | Marked turns | Input limit | Artifact |
+| --- | ---: | ---: | ---: | ---: | --- |
+| LongMemEval-S | 500 | 470 | 886 | 5,012 | `compact/` |
+| LoCoMo | 1,540 | 1,531 | 2,342 | 4,760 | `locomo-compact/` |
 
-The [published answer run](../../website/public/longmemeval-answers.json) used `compact-v1`. Report coverage for `compact-v2` separately until a new reader and judge run measures answer accuracy.
+**Complete** means the prompt contains every part of every marked turn. The loaders keep turn labels out of the search index and reader. LongMemEval-S has 30 abstention questions and some reference sessions without turn labels. LoCoMo keeps all four non-adversarial categories, including nine questions with missing or ambiguous references. Those nine still get prompts. The CI denominator excludes them from turn coverage.
 
-The [loader](../../eval/runner/load.ts) keeps `has_answer` labels separate from the indexed sessions. **Complete** means the prompt contains every part of every marked turn for a question. The pinned data has 886 marked turns across 470 answerable questions. Some reference sessions lack turn labels. A reader can still answer incorrectly or lack a required fact. The other 30 questions test abstention in a judged run.
+* **Session order** takes text from the highest-ranked sessions first. It uses the same retrieved sessions and budget as the compact selector.
+* **LongMemEval-S compact-v3** keeps direct matches and short opening statements, then favors independent user reports, replies near matches and time spans for elapsed-time questions. Follow-ups about an earlier assistant response keep the original exchange in session order. Both selectors allow up to 90 excerpts and show selected text in chronological order. The [previous judged result](../../website/public/longmemeval-answers.json) used `compact-v1`. A new judged run is required to measure v3 answer accuracy.
+* **LoCoMo compact** keeps whole speaker turns, dates and image captions in the v2 reader format. It weights first-hand reports by the person named in the question and retains context from nearby turns. The optional `compact-bge` mode adds a pinned local BGE model for reranking within the retrieved set. It reports model setup cost separately and uses additional CPU and memory. CI uses the lexical mode.
 
-CI rejects over-budget or missing prompts, missing categories and losses against the [per-category coverage floors](../../scripts/benchmark-charts.ts) or the session-order control. These public questions informed the selector. Treat the results as regression checks. The `compact/` artifact includes the manifest, per-question receipts and distributions for prompt size, retrieval and packing times, process CPU and peak RSS. Peak RSS includes the whole evaluation process and dataset. The tokenizer and prompt selector run only in evaluation.
+The [checks](../../scripts/benchmark-charts.ts) reject missing or over-budget prompts and inconsistent measurements. Each category and the overall count must meet the pinned floor and match or beat session order. These public questions informed development. Treat the counts as regression checks. Read the manifests and per-question receipts for prompt size, retrieval and packing time, process CPU and peak RSS. Peak RSS includes the dataset and the whole evaluation process.
 
-The comparison saves source, passage, citation and isolation results before it starts prompt preparation. The worker has up to 10 minutes. In CI it must also finish by minute 35 of the 40-minute job so the runner has time to upload the results. If the deadline has passed, preparation fails without starting a worker. A failed or timed-out preparation leaves the retrieval report available and prevents a website snapshot.
+Source, passage, citation and isolation reports are saved before prompt preparation. Each worker has up to ten minutes, subject to a shared cutoff at minute 35 of the 40-minute CI job. The second suite is still attempted if the first fails and time remains. A failure preserves the completed reports, fails the job and prevents a website snapshot.
 
-Run preparation alone without API credentials.
+Run the same preparation without model credentials. Choose unused output directories. Public data is downloaded and verified on first use. Add `--offline` for a populated cache.
 
 ```sh
 npm run eval:longmemeval:qa -- --adapter bm25 --k 30 --context-tokens 5012 --prepare-only --out eval/reports/prepare
+npm run eval:locomo -- --adapter bm25 --k 30 --locomo-reader compact --context-tokens 4760 --prepare-only --out eval/reports/prepare-locomo
 ```
+
+## Optional local diagnostics
+
+These commands stay outside the PR job. Use `--prepare-only` or DolphinBench's `--retrieval-only` to disable paid requests. `--offline` generally controls downloads. The output can contain benchmark text, so keep it under the ignored reports directory.
+
+```sh
+npm run eval:longmemeval:qa -- --adapter bm25 --k 45 --longmemeval-reader compact-bge --context-tokens 5012 --prepare-only --out eval/reports/longmemeval-bge
+npm run eval:longmemeval:qa -- --adapter bm25 --k 64 --longmemeval-reader timeline --context-tokens 20000 --prepare-only --out eval/reports/timeline
+npm run eval:locomo -- --adapter bm25 --k 30 --locomo-reader compact-bge --context-tokens 4760 --prepare-only --out eval/reports/locomo-bge
+npm run eval:atmbench -- --adapter atm-calendar --out eval/reports/atm-sources
+npm run eval:atmbench -- --adapter atm-calendar --prepare-only --out eval/reports/atm-prompts
+npm run eval:dolphinbench -- --adapter evidence-calendar --retrieval-only --k 10 --out eval/reports/dolphin-sources
+npm run eval:beam -- --tier 100K --adapter bm25 --k 30 --context-tokens 6095 --prepare-only --out eval/reports/beam-100K
+```
+
+The optional **LongMemEval-S compact-bge** mode searches up to 30 lexical matches and considers up to 15 semantic matches at `k=45`. It keeps overlapping sessions once. For a short list of keyword hits, it considers at most as many semantic results. If there are no keyword hits, semantic search can use the full limit. The prompt prioritizes direct matches, relevant time spans and user statements close to the question in the embedding space. The two compact-bge modes use the same pinned local encoder and report model preparation outside query timings. On LongMemEval-S this can take tens of minutes. Neither mode is enabled in the product or the PR job.
+
+The optional **LongMemEval-S timeline** keeps whole messages. It prioritizes the best conversation, then other user statements, and fills remaining space with replies. BM25 matches come first. Unused slots up to `k` use the remaining sessions in input order with a recorded score of zero. The session-order control uses the same pool and budget. At 64 sessions this can include the entire search corpus, so evaluate the marked turns in the final prompt. Session retrieval rates do not establish quality in this setting. The larger prompt increases reader cost and does not change the default search or the 5,012-token check.
+
+**ATM-Bench** measures source recall at 10 by default. `atm-calendar` reranks evidence by requested medium, explicit dates and proximity to strong matches. Preparation uses the top 30 and caps each message at 5,267 tokens. It favors complete high-ranked records and keeps location and matching fields in excerpts. Check `fullRecordRecall` separately from `packedSourceRecall`, which credits a source even if only part was shown. The combined answer score needs numeric exact match, list Jaccard and open-answer judgments. The runner verifies the pinned Python scorer sources. Use `--score <receipts.ndjson>` without an adapter to replay saved answers and judgments locally. This verifies prompt hashes and recomputes the scores. Only `--answers` requests new model calls.
+
+**DolphinBench** uses the pinned upstream checkout and Python worker. The optional calendar adapter reranks messages using local dates and concrete identifiers. Check how many of the 600 tasks have all required facts at the same retrieval depth. Task success requires the action agent and judge.
+
+**BEAM** uses one run per tier. Set the tier, retrieval depth, cap and output directory for each run.
+
+| Tier | Questions | Chunks | Input limit |
+| --- | ---: | ---: | ---: |
+| 100K | 400 | 30 | 6,095 |
+| 500K | 700 | 30 | 6,096 |
+| 1M | 700 | 30 | 6,090 |
+| 10M | 200 | 60 | 13,868 |
+
+To inspect exclusions from the [Supermemory BEAM audit](https://supermemory.ai/blog/beam-benchmark-bugs/), save its [CSV](https://supermemory.ai/_astro/beam-bugs-confirmed.D2o4VYyG.csv) as `eval/reports/exclusions.csv`. Use the directory containing the pinned tier files for `--data`. The offline audit requires Python 3 and checks the CSV digest and exact conversation, ability and question matches.
+
+```sh
+npm run --silent eval:beam:audit -- --run eval/reports/beam-100K --data eval/data/beam --exclusions eval/reports/exclusions.csv
+```
+
+Prepared runs show question counts and exclusions only. For a full judged run the audit checks saved model calls and recomputes the original scores on all questions. A separate view applies exclusions and uses event coverage in place of the event ordering coefficient. It preserves the original results. Differences in aggregation and model settings can still prevent a direct comparison.
+
+## Judged LongMemEval-S run
 
 For a **paid** run, set `READER_API_KEY` for Anthropic and `OPENAI_API_KEY` for the judge in the environment. This one-question check verifies provider access. It cannot establish how many concurrent requests the providers can sustain. The `--offline` option only disables dataset downloads.
 

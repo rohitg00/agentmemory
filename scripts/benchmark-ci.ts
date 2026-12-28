@@ -18,7 +18,7 @@ import * as search from "../src/functions/search.js";
 import { SearchIndex } from "../src/state/search-index.js";
 import { hotpotSample, replayPassages, savedMemory } from "./benchmark-hotpot.js";
 import { replayTurns, studyTokenizer, tokenizerRevision } from "./benchmark-passages.js";
-import { archivedPanels, matchedPanels, measuredPanel, prepareCompactReport, previousTag, render, renderPerformance, type Panel } from "./benchmark-charts.js";
+import { archivedPanels, matchedPanels, measuredPanel, prepareCompactReport, previousTag, promptChecks, render, renderPerformance, type Panel } from "./benchmark-charts.js";
 import { runBenchmarkChecks, type PerformanceReport } from "./benchmark-performance.js";
 
 function lexical(name: string, Index: typeof SearchIndex): Adapter<SearchIndex> {
@@ -195,7 +195,8 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
     ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
-  function saveReport(status: string, prompts?: ReturnType<typeof prepareCompactReport>["report"]) {
+  const prompts: NonNullable<ReturnType<typeof prepareCompactReport>["report"]>[] = [];
+  function saveReport(status: string) {
     const { svg, summary } = render(panels, history, tag, baseline, candidate, dirty, matched, longMemEval, prompts);
     const report = [status, summary, costSummary, paired && longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
     writeFileSync(join(output, "benchmarks.svg"), svg);
@@ -203,26 +204,36 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
     return report;
   }
 
-  let prompts: ReturnType<typeof prepareCompactReport> | undefined;
+  const failures: Error[] = [];
   if (values.full && dataPath) {
-    saveReport("## LongMemEval-S prompt preparation incomplete\n");
     const deadline = process.env.COMPACT_DEADLINE_MS;
-    prompts = prepareCompactReport(timeout => {
-      const dir = join(output, "compact");
-      // A separate process measures peak RSS independently of the retrieval suites.
-      execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
-        "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", dataPath, "--out", dir], {
-        stdio: "inherit", timeout, killSignal: "SIGKILL",
-      });
-      return readFileSync(join(dir, "summary.json"), "utf8");
-    }, deadline === undefined ? undefined : Number(deadline));
+    const suites = [
+      { key: "longmemeval", cli: "longmemeval-qa", data: dataPath, dir: "compact", args: [] },
+      { key: "locomo", cli: "locomo", data: locomo.path, dir: "locomo-compact", args: ["--locomo-reader", "compact"] },
+    ] as const;
+    for (const { key, cli, data, dir, args } of suites) {
+      const { name, cap } = promptChecks[key];
+      saveReport("## " + name + " prompt preparation incomplete\n");
+      const result = prepareCompactReport(timeout => {
+        const out = join(output, dir);
+        // Measure each worker's peak RSS independently and keep the other reports on failure.
+        execFileSync(process.execPath, ["--import", "tsx", "eval/runner/" + cli + ".ts", "--prepare-only", "--offline",
+          "--adapter", "bm25", "--k", "30", "--context-tokens", String(cap), "--data", data, "--out", out, ...args], {
+          stdio: "inherit", timeout, killSignal: "SIGKILL",
+        });
+        return readFileSync(join(out, "summary.json"), "utf8");
+      }, deadline === undefined ? undefined : Number(deadline), key);
+      if (result.error) failures.push(result.error);
+      else {
+        prompts.push(result.report);
+        if (result.report.regressions.length) {
+          failures.push(new Error(name + " lost complete turn coverage for " + result.report.regressions.join(", ")));
+        }
+      }
+    }
   }
-  const failure = prompts?.error ? "## " + prompts.error.message + "\n\nSee the worker error in the job log.\n" : "";
-  console.log(saveReport(failure, prompts?.report));
-  if (prompts?.error) throw prompts.error;
-  if (prompts?.report.regressions.length) {
-    throw new Error("Lost complete turn coverage for " + prompts.report.regressions.join(", "));
-  }
+  console.log(saveReport(failures.map(error => "## " + error.message + "\n").join("\n")));
+  if (failures.length) throw new AggregateError(failures, "Prompt checks failed. See the benchmark artifacts.");
   if (values.base !== undefined && (losses.length || passageLosses.length || performance?.regressions.length)) {
     throw new Error(
       "Questions with lost gold sources: " + losses.length +
@@ -231,11 +242,14 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
       ". See the benchmark artifacts.",
     );
   }
-  if (performance && paired && prompts?.report && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
+  const longPrompts = prompts.find(report => report.suite === "longmemeval");
+  const locomoPrompts = prompts.find(report => report.suite === "locomo");
+  if (performance && paired && longPrompts && locomoPrompts && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
     const { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType } = paired;
     const { fixtures, rounds, platform, node, rows, regressions } = performance;
     writeFileSync(join(output, "retrieval-report.json"), JSON.stringify({
-      baseline, candidate, date: new Date().toISOString().slice(0, 10), coverage, packing: prompts.report.packing,
+      baseline, candidate, date: new Date().toISOString().slice(0, 10), coverage,
+      packing: longPrompts.packing, locomoPacking: locomoPrompts.packing,
       longmemeval: { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType },
       performance: { fixtures, rounds, platform, node, rows, regressions },
     }, null, 2) + "\n");

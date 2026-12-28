@@ -24,13 +24,28 @@ describe("exact vector search", () => {
   it.each([1, 7, 8, 9, 14, 385, 1537, 3072])("preserves scores and top-k order in %i dimensions", dim => {
     const index = new VectorIndex();
     const query = vector(dim, 0.42);
-    const expected = Array.from({ length: 32 }, (_, i) => {
+    const expected = Array.from({ length: 31 }, (_, i) => {
       const embedding = vector(dim, i + 1);
       const obsId = `obs_${i}`;
       index.add(obsId, "session", embedding);
       return { obsId, sessionId: "session", score: cosine(query, embedding) };
     }).sort((a, b) => b.score - a.score);
     expect(index.search(query, 8)).toEqual(expected.slice(0, 8));
+    expect(index.search(query, expected.length)).toEqual(expected);
+  });
+
+  it("keeps zero-score ties in scan order across mixed dimensions and non-finite entries", () => {
+    const index = new VectorIndex();
+    const query = Float32Array.of(1, 0, 0);
+    const rows = [
+      [0, 1, 0], [1], [0, 0, 1], [0, 0, 0], [0, 1, 1],
+      [Infinity, 1, 0], [0, 1, 2], [0, 3, 4], [0, 4, 3],
+    ];
+    rows.forEach((row, i) => index.add(String(i), "s", Float32Array.from(row)));
+    expect(index.search(query, 3).map(hit => hit.obsId)).toEqual(["0", "1", "2"]);
+    const results = index.search(query);
+    expect(results.map(hit => hit.obsId)).toEqual(["0", "1", "2", "3", "4", "6", "7", "8", "5"]);
+    expect(Number.isNaN(results.at(-1)?.score)).toBe(true);
   });
 
   it("retains zero scores and tie order for mismatched and zero vectors", () => {
@@ -101,6 +116,26 @@ describe("exact vector search", () => {
     })[0].score).toBe(1);
   });
 
+  it("keeps accepted snapshots when callbacks replace earlier and later entries during a scan", () => {
+    const index = new VectorIndex();
+    const query = Float32Array.of(1, 0);
+    for (const id of ["a", "hidden", "b", "other", "c", "d", "e"]) index.add(id, "old", query);
+    const resolved: string[] = [];
+    const hits = index.search(query, 10, "memory", id => {
+      resolved.push(id);
+      if (id === "b") {
+        query.fill(0);
+        index.add("a", "new", Float32Array.of(0, 1));
+        index.add("c", "new", Float32Array.of(0, 1));
+      }
+      return id === "other" ? "observation" : "memory";
+    }, id => id !== "hidden");
+    expect(resolved).toEqual(["a", "b", "other", "c", "d", "e"]);
+    expect(hits.map(hit => [hit.obsId, hit.sessionId, hit.score])).toEqual([
+      ["a", "old", 1], ["b", "old", 1], ["d", "old", 1], ["e", "old", 1], ["c", "new", 0],
+    ]);
+  });
+
   it("loads the saved bytes without sharing mutations or changing the recorded norm", () => {
     const source = new VectorIndex();
     source.add("a", "s", Float32Array.of(3, 4));
@@ -130,6 +165,26 @@ describe("exact vector search", () => {
     expect(source.has("b")).toBe(true);
     expect(restored.takeChanges()).toEqual(new Map([["a", true], ["b", false]]));
     expect(source.takeChanges()).toEqual(new Map([["a", true], ["b", true]]));
+  });
+
+  it("releases pooled storage when restored local embeddings are removed or replaced", () => {
+    const index = new VectorIndex();
+    const values = new Float32Array(384);
+    values.set([-0, 2 ** -149, -(2 ** -149), 3, 4]);
+    const encoded = Buffer.from(values.buffer).toString("base64");
+    for (let i = 0; i < 100; i++) index.loadPersisted(String(i), "s", encoded);
+    expect(index.pendingChanges).toBe(0);
+    for (let i = 0; i < 100; i++) {
+      if (i % 5 === 0) continue;
+      if (i % 2) index.remove(String(i));
+      else index.add(String(i), "new", new Float32Array(384));
+    }
+    // Public accessors return copies, so inspect only the live backing stores.
+    const buffers = new Set(Array.from(index["vectors"].values(), row => row.embedding.buffer));
+    const retained = Array.from(buffers).reduce((total, buffer) => total + buffer.byteLength, 0);
+    expect(retained).toBe(index.size * values.byteLength);
+    expect(index.encodedEntry("0")?.embedding).toBe(encoded);
+    expect(index.search(values, 1)).toEqual([{ obsId: "0", sessionId: "s", score: 1 }]);
   });
 
   it("uses the replacement embedding after updates and persistence round trips", () => {

@@ -78,9 +78,51 @@ function coalesceRepeatedSources(sessions: Session[]): Session[] {
   }));
 }
 
+// Split only at top-level commas to avoid a decoded copy of the full dataset.
+// UTF-8 multibyte sequences cannot contain an ASCII delimiter.
+function readRows(path: string): unknown {
+  const bytes = readFileSync(path);
+  const at = (i: number) => String.fromCharCode(bytes[i]);
+  const whole = () => JSON.parse(bytes.toString("utf8"));
+  let first = 0, last = bytes.length - 1;
+  while (/[ \r\n\t]/.test(at(first))) first++;
+  while (/[ \r\n\t]/.test(at(last))) last--;
+  if (at(first) !== "[" || at(last) !== "]") return whole();
+
+  const rows: unknown[] = [];
+  let start = first + 1, depth = 0;
+  try {
+    for (let i = start; i < last; i++) {
+      const char = at(i);
+      if (char === '"') {
+        // A quote closes the string after an even run of backslashes.
+        while (i < last) {
+          i = bytes.indexOf('"', i + 1);
+          if (i < 0) return whole();
+          let begin = i;
+          while (at(begin - 1) === "\\") begin--;
+          if ((i - begin) % 2 === 0) break;
+        }
+      } else if (char === "[" || char === "{") depth++;
+      else if (char === "]" || char === "}") depth--;
+      else if (char === "," && depth === 0) {
+        rows.push(JSON.parse(bytes.toString("utf8", start, i)));
+        start = i + 1;
+      }
+    }
+    if (!rows.length) return whole();
+    rows.push(JSON.parse(bytes.toString("utf8", start, last)));
+    return rows;
+  } catch (error) {
+    // Keep the original file offsets for syntax errors.
+    if (error instanceof SyntaxError) return whole();
+    throw error;
+  }
+}
+
 export function loadLongMemEval(path: string, limit?: number, markedTurns?: Map<string, Set<string>>): Question[] {
   if (limit !== undefined && (!Number.isInteger(limit) || limit <= 0)) throw new Error("limit must be positive");
-  const raw = z.array(markedTurns ? labeledRow : rawRow).parse(JSON.parse(readFileSync(path, "utf8")));
+  const raw = z.array(markedTurns ? labeledRow : rawRow).parse(readRows(path));
   const seen = new Set<string>();
   const questions = raw.map((r): Question => {
     if (seen.has(r.question_id)) throw new Error("Duplicate question ID: " + r.question_id);

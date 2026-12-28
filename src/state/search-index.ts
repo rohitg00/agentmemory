@@ -329,10 +329,19 @@ class PrefixVocabulary {
   }
 }
 
+// Keep one copy of each term even when thousands of documents contain it.
+class Postings extends Map<string, number> {
+  constructor(readonly term: string, counts?: Map<string, number>) {
+    super(counts);
+  }
+}
+
 export class SearchIndex {
   private entries: Map<string, IndexEntry> = new Map();
-  private invertedIndex: Map<string, Set<string>> = new Map();
-  private docTermCounts: Map<string, Map<string, number>> = new Map();
+  // Score directly from term postings. Only removal and snapshots need the
+  // reverse list, which keeps each distinct term once in first-seen order.
+  private invertedIndex = new Map<string, Postings>();
+  private docTerms = new Map<string, string[]>();
   private totalDocLength = 0;
   private vocabulary?: PrefixVocabulary;
   private readonly pathsByName = new Map<string, string | Set<string>>();
@@ -351,15 +360,24 @@ export class SearchIndex {
     // Join verified pages before tokenizing to preserve terms across page boundaries.
     // A turn contributes one BM25 document, independent of its page count.
     const terms = this.extractTerms(obs, turnText);
-    const termFreq = new Map<string, number>();
     let termCount = 0;
-
+    // Compact the owned token array in place. Only previously read slots are reused.
+    let unique = 0;
     for (const term of terms) {
-      termFreq.set(term, (termFreq.get(term) || 0) + 1);
+      let postings = this.invertedIndex.get(term);
+      if (!postings) {
+        postings = new Postings(term);
+        this.invertedIndex.set(term, postings);
+        this.vocabulary?.add(term);
+        this.addPath(term);
+      }
+      const prior = postings.get(obs.id);
+      if (prior === undefined) terms[unique++] = postings.term;
+      postings.set(obs.id, (prior ?? 0) + 1);
       if (!term.startsWith(COMPONENT)) termCount++;
     }
-
-    if (!termCount && termFreq.size) termCount = termFreq.size;
+    terms.length = unique;
+    if (!termCount) termCount = unique;
     this.entries.set(obs.id, {
       obsId: obs.id,
       sessionId: obs.sessionId,
@@ -369,17 +387,8 @@ export class SearchIndex {
       agentId: obs.agentId ?? null,
       project,
     });
-    this.docTermCounts.set(obs.id, termFreq);
+    this.docTerms.set(obs.id, terms);
     this.totalDocLength += termCount;
-
-    for (const term of termFreq.keys()) {
-      if (!this.invertedIndex.has(term)) {
-        this.invertedIndex.set(term, new Set());
-        this.vocabulary?.add(term);
-        this.addPath(term);
-      }
-      this.invertedIndex.get(term)!.add(obs.id);
-    }
   }
 
   watchRevision(id: string): SearchIndexRevision {
@@ -487,9 +496,9 @@ export class SearchIndex {
     const entry = this.entries.get(id);
     if (!entry) return;
 
-    const termFreq = this.docTermCounts.get(id);
-    if (termFreq) {
-      for (const term of termFreq.keys()) {
+    const terms = this.docTerms.get(id);
+    if (terms) {
+      for (const term of terms) {
         const postingList = this.invertedIndex.get(term);
         if (postingList) {
           postingList.delete(id);
@@ -504,7 +513,7 @@ export class SearchIndex {
           }
         }
       }
-      this.docTermCounts.delete(id);
+      this.docTerms.delete(id);
     }
 
     this.totalDocLength = Math.max(0, this.totalDocLength - entry.termCount);
@@ -595,9 +604,7 @@ export class SearchIndex {
       const matchingDocs = this.invertedIndex.get(term);
       if (matchingDocs) {
         const termWeight = idf(matchingDocs.size) * weight;
-        for (const obsId of matchingDocs) {
-          scoreMatch(obsId, this.docTermCounts.get(obsId)?.get(term) ?? 0, termWeight, bareFile || slashPhrase);
-        }
+        matchingDocs.forEach((tf, obsId) => scoreMatch(obsId, tf, termWeight, bareFile || slashPhrase));
       }
 
       const partialFrequencies = new Map<string, number>();
@@ -610,11 +617,10 @@ export class SearchIndex {
       for (const indexTerm of this.relatedTerms(term, slashPhrase)) {
         const basename = bareFile && fileName(this.pathKey(indexTerm)) === term;
         const obsIds = this.invertedIndex.get(indexTerm)!;
-        for (const obsId of obsIds) {
+        for (const [obsId, tf] of obsIds) {
           if (matchingDocs?.has(obsId)) continue;
           if (basename) basenameHits!.add(obsId);
           else if (basenameHits?.has(obsId)) continue;
-          const tf = this.docTermCounts.get(obsId)?.get(indexTerm) ?? 0;
           partialFrequencies.set(obsId, Math.max(partialFrequencies.get(obsId) ?? 0, tf));
         }
       }
@@ -622,16 +628,14 @@ export class SearchIndex {
       if (!partialFrequencies.size) continue;
       const partialDf = (matchingDocs?.size ?? 0) + partialFrequencies.size;
       const partialWeight = idf(partialDf) * 0.5 * weight;
-      for (const [obsId, tf] of partialFrequencies) {
-        scoreMatch(obsId, tf, partialWeight, basenameHits?.has(obsId));
-      }
+      partialFrequencies.forEach((tf, obsId) => scoreMatch(obsId, tf, partialWeight, basenameHits?.has(obsId)));
     }
 
     if (files) {
       // One file can tokenize into many words. Bound the whole query by
       // the largest possible IDF per term, including synonyms.
       const weight = idf(1) * Math.max(1, queryTerms.size);
-      for (const id of files) scoreMatch(id, 1, weight, true);
+      for (const id of files.keys()) scoreMatch(id, 1, weight, true);
     }
 
     const flag = likely === "flag" ? this.invertedIndex.get(FLAG_LIKELY) : undefined;
@@ -639,7 +643,7 @@ export class SearchIndex {
       // A plain question scores each term at most once. One common offset
       // above the BM25 bound preserves the ranking between flag policies.
       const bonus = idf(1) * queryTerms.size * (this.k1 + 1);
-      for (const id of flag) {
+      for (const id of flag.keys()) {
         const entry = this.entries.get(id)!;
         if (matchesSearchLayer(id, entry.sessionId, targetLayer, entry.layer)) {
           scores.set(id, (scores.get(id) ?? 0) + bonus);
@@ -686,7 +690,7 @@ export class SearchIndex {
     this.invertedIndex.clear();
     this.pathsByName.clear();
     this.legacyFileStems = false;
-    this.docTermCounts.clear();
+    this.docTerms.clear();
     this.totalDocLength = 0;
     this.vocabulary = undefined;
   }
@@ -697,18 +701,8 @@ export class SearchIndex {
     this.entries = new Map(
       Array.from(other.entries.entries()).map(([k, v]) => [k, { ...v }]),
     );
-    this.invertedIndex = new Map(
-      Array.from(other.invertedIndex.entries()).map(([k, v]) => [
-        k,
-        new Set(v),
-      ]),
-    );
-    this.docTermCounts = new Map(
-      Array.from(other.docTermCounts.entries()).map(([k, v]) => [
-        k,
-        new Map(v),
-      ]),
-    );
+    this.invertedIndex = new Map(Array.from(other.invertedIndex, ([term, ids]) => [term, new Postings(term, ids)]));
+    this.docTerms = new Map(Array.from(other.docTerms, ([id, terms]) => [id, terms.slice()]));
     this.totalDocLength = other.totalDocLength;
     this.legacyFileStems = other.legacyFileStems;
     this.pathsByName.clear();
@@ -718,13 +712,10 @@ export class SearchIndex {
 
   serialize(): string {
     const entries = Array.from(this.entries.entries());
-    const inverted = Array.from(this.invertedIndex.entries()).map(
-      ([term, ids]) => [term, Array.from(ids)] as [string, string[]],
-    );
-    const docTerms = Array.from(this.docTermCounts.entries()).map(
-      ([id, counts]) =>
-        [id, Array.from(counts.entries())] as [string, [string, number][]],
-    );
+    const inverted = Array.from(this.invertedIndex, ([term, ids]) => [term, Array.from(ids.keys())]);
+    const docTerms = Array.from(this.docTerms, ([id, terms]) => [
+      id, terms.map(term => [term, this.invertedIndex.get(term)!.get(id)!]),
+    ]);
     return JSON.stringify({
       v: this.legacyFileStems ? 3 : 5,
       entries,
@@ -749,27 +740,47 @@ export class SearchIndex {
           layer: isSearchResultLayer(val.layer) ? val.layer : getSearchResultLayer(key, val.sessionId),
         });
       }
+      // The inverted lists determine tie order. Fill frequencies from the
+      // reverse lists without changing that order, rejecting incomplete pairs.
+      let missing = 0;
       for (const [term, ids] of data.inverted) {
-        if (!Array.isArray(ids) || ids.some(id => !idx.entries.get(id)?.termCount)) return new SearchIndex();
-        idx.invertedIndex.set(term, new Set(ids));
+        if (!Array.isArray(ids) || idx.invertedIndex.has(term)) return new SearchIndex();
+        const postings = new Postings(term);
+        for (const id of ids) {
+          if (!idx.entries.get(id)?.termCount || postings.has(id)) return new SearchIndex();
+          postings.set(id, 0);
+          missing++;
+        }
+        idx.invertedIndex.set(term, postings);
         idx.addPath(term);
       }
       for (const [id, counts] of data.docTerms) {
-        if (!idx.entries.has(id) || !Array.isArray(counts) ||
-            counts.some(([, n]) => !Number.isSafeInteger(n) || n <= 0)) return new SearchIndex();
-        const terms = new Map<string, number>(counts);
-        idx.docTermCounts.set(id, terms);
+        if (!idx.entries.has(id) || idx.docTerms.has(id) || !Array.isArray(counts)) return new SearchIndex();
+        const terms: string[] = [];
+        for (const [term, count] of counts) {
+          const postings = idx.invertedIndex.get(term);
+          if (postings?.get(id) !== 0 || !Number.isSafeInteger(count) || count <= 0) return new SearchIndex();
+          postings.set(id, count);
+          terms.push(postings.term);
+          missing--;
+        }
+        idx.docTerms.set(id, terms);
         if (data.v !== 4) continue;
         // v4 stemmed the entire slash token. Keep that lookup confined to
         // old postings, even when new files are added after restore.
         for (const [term, count] of counts) {
           if (!/[/\\]/.test(term) || FILE_TERM.test(term)) continue;
           const key = SLASH_VERSION.test(term) ? slashKey(term) : V4_STEM + normalizePath(term);
-          terms.set(key, count);
-          if (!idx.invertedIndex.has(key)) idx.invertedIndex.set(key, new Set());
-          idx.invertedIndex.get(key)!.add(id);
+          let aliases = idx.invertedIndex.get(key);
+          if (!aliases) {
+            aliases = new Postings(key);
+            idx.invertedIndex.set(key, aliases);
+          }
+          if (!aliases.has(id)) terms.push(aliases.term);
+          aliases.set(id, count);
         }
       }
+      if (missing || idx.docTerms.size !== idx.entries.size) return new SearchIndex();
       return idx;
     } catch {
       return new SearchIndex();
@@ -870,14 +881,14 @@ export class SearchIndex {
     if (parts.some(part => part.length < 2)) return;
     const words = new Set(this.tokenize(parts.join(" ")));
     if (words.size < 2) return;
-    const postings: Set<string>[] = [];
+    const postings: Map<string, number>[] = [];
     for (const word of words) {
       const ids = this.invertedIndex.get(word);
       if (!ids) return;
       postings.push(ids);
     }
     const smallest = postings.reduce((a, b) => a.size <= b.size ? a : b);
-    for (const id of smallest) {
+    for (const id of smallest.keys()) {
       if (postings.every(ids => ids.has(id))) yield id;
     }
   }

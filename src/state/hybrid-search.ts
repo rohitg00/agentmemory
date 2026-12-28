@@ -185,7 +185,9 @@ export class HybridSearch {
           queryEmbedding = await this.embeddingProvider.embed(query);
         }
         vectorResults = this.vector.search(
-          queryEmbedding, poolLimit, targetLayer, (id) => this.bm25.layerOf(id), request?.accepts,
+          queryEmbedding, poolLimit, targetLayer,
+          targetLayer === "all" ? undefined : (id) => this.bm25.layerOf(id),
+          request?.accepts,
         );
       } catch {
         // fall through to BM25-only

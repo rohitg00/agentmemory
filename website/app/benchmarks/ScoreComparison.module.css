@@ -40,6 +40,8 @@
 }
 .switch button:disabled { opacity: .6; cursor: default; }
 .tabs { gap: 3px; flex-wrap: wrap; }
+.controls + .tabs { padding-top: 12px; }
+.controls + .tabs > span { margin-right: 9px; color: var(--quiet); }
 .picker, .switch button [aria-hidden] { display: none; }
 .tabs button[aria-pressed=true] { color: var(--warm); background: var(--accent-soft); }
 .toggle {
@@ -227,7 +229,7 @@
   .grids figcaption span, .margin { font-size: .75rem; }
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1280px) {
   .answer { gap: 8px 16px; }
   .answer > span::before { display: none; }
   .answer > a { flex-basis: 100%; }

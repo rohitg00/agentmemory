@@ -112,6 +112,21 @@ describe("HybridSearch", () => {
     expect(results.map((r) => r.observation.id)).toEqual(["obs_valid"]);
   });
 
+  it("resolves vector layers only for restricted searches and honors the indexed layer", async () => {
+    const obs = makeObs({ id: "mem_custom" });
+    bm25.add(obs, "observation");
+    await kv.set(KV.observations(obs.sessionId), obs.id, obs);
+    const vector = new VectorIndex();
+    vector.add(obs.id, obs.sessionId, Float32Array.of(1, 0));
+    const provider = { name: "test", dimensions: 2, embed: async () => Float32Array.of(1, 0), embedBatch: vi.fn() };
+    const hybrid = new HybridSearch(bm25, vector, provider, kv as never, 0.4, 0.6, 0, false);
+    const layerOf = vi.spyOn(bm25, "layerOf");
+    expect(await hybrid.search("nebula", 1, "all")).toHaveLength(1);
+    expect(layerOf).not.toHaveBeenCalled();
+    expect(await hybrid.search("nebula", 1, "memory")).toEqual([]);
+    expect(await hybrid.search("nebula", 1, "observation")).toHaveLength(1);
+  });
+
   it("reuses query embeddings only within a recall request", async () => {
     const obs = makeObs();
     bm25.add(obs);
