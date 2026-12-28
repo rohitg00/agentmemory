@@ -20,6 +20,8 @@ Keep the release on hold until the candidate ranks first in **all eight** result
 
 For each result, record the candidate commit, dataset revision, evaluation settings, reader, judge, context budget, per-question receipts and dated competitor source. Verify the scoring rules and compared question IDs before assigning a rank. For example, a [run flagged as non-comparable](../../website/public/longmemeval-answers.json) needs a matched evaluation before it can establish a win.
 
+The [Learner-1 study](https://supermemory.ai/learner-1/) also describes a private 262-question test with Claude Sonnet 5.6. Keep its 94.3% result separate from the public LongMemEval-S run with Claude Sonnet 5.5. The cost of writing memories belongs in the comparison whenever a system uses a separate model for that step.
+
 This is a manual release decision. Passing the retrieval and performance checks below, leading a local passage comparison or running a simulated reader cannot establish an end-to-end ranking. Keep the latency, CPU and memory checks in place when improving scores.
 
 ## What the bars mean
@@ -75,7 +77,7 @@ These commands stay outside the PR job. Use `--prepare-only` or DolphinBench's `
 
 ```sh
 npm run eval:longmemeval:qa -- --adapter bm25 --k 45 --longmemeval-reader compact-bge --context-tokens 5012 --prepare-only --out eval/reports/longmemeval-bge
-npm run eval:longmemeval:qa -- --adapter bm25 --k 64 --longmemeval-reader timeline --context-tokens 20000 --prepare-only --out eval/reports/timeline
+npm run eval:longmemeval:qa -- --adapter bm25 --k 64 --longmemeval-reader timeline --context-tokens 16000 --prepare-only --out eval/reports/timeline
 npm run eval:locomo -- --adapter bm25 --k 30 --locomo-reader compact-bge --context-tokens 4760 --prepare-only --out eval/reports/locomo-bge
 npm run eval:atmbench -- --adapter atm-calendar --out eval/reports/atm-sources
 npm run eval:atmbench -- --adapter atm-calendar --prepare-only --out eval/reports/atm-prompts
@@ -172,4 +174,4 @@ Use `--base origin/main` without `--full` for a 50-question LongMemEval-S smoke 
 
 Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow.
 
-To refresh the website, run the full comparison from a clean checkout and copy the resulting `retrieval-report.json` into `website/public/`. Review the measured revisions and results before committing. The page is a dated snapshot. The workflow never publishes it automatically.
+To refresh the website, run the full comparison from a clean checkout and copy the resulting `retrieval-report.json` into `website/public/`. Refresh the depth table and reader variants in `website/public/benchmark-runs.json` from the same revision. Use the distinct ranked session IDs for each search depth, the `packing` summaries for whole turns and the manifests for token caps. Run `npm --prefix website test` after the website build to check that the reports agree. The page is a dated snapshot. The workflow never publishes it automatically.

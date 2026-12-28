@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-12",
-  "scope": "Local development builds of AgentMemory. Mean values are fractions. Counts are successes out of n. Check values are execution counts only.",
+  "date": "2026-12-28",
+  "scope": "Local AgentMemory builds through 2026-12-28. Revisions vary by row. Mean values are fractions. Counts are successes out of n. Pipeline and prompt checks measure execution only.",
   "suites": [
     {
       "id": "atmbench",
@@ -8,8 +8,16 @@
       "kind": "Retrieval",
       "mode": "mean",
       "question": "Can an agent find the right emails, photos and videos in an archive of 11,034 items?",
-      "method": "Recall@10 averages the fraction of required sources found in the first ten results for each question. Each search uses the same email text and media descriptions. Local hybrid combines BM25 keyword search with MiniLM embeddings. Workspace ranks whole sessions over HTTP. The hard set is a separate run.",
+      "method": "Recall@10 averages the share of each question’s sources found in the top ten. Calendar reranks Evidence results by medium, dates and nearby matches. Local hybrid uses BM25 and MiniLM. Workspace ranks whole sessions over HTTP. Every run searches the same email text and media descriptions. The hard set is a separate run.",
       "rows": [
+        {
+          "label": "Calendar",
+          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+        },
+        {
+          "label": "Evidence",
+          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+        },
         {
           "label": "Local hybrid",
           "revision": "b478ecfb16b1e51949fb44867e03e95151cec803"
@@ -23,7 +31,7 @@
           "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
         },
         {
-          "label": "Main",
+          "label": "Dec. baseline",
           "revision": "d23b2d1a771bccb23cd86aca5d182ffdfaf61482"
         }
       ],
@@ -34,8 +42,8 @@
           "metric": "Recall@10",
           "n": 1013,
           "unit": "questions",
-          "values": [0.7094638743947728,0.6939465519672826,0.6883197010294739,0.6380905373008036],
-          "insight": "Hybrid search found more evidence on list questions than scoped BM25, but less on open-ended questions."
+          "values": [0.7710454566821795,0.7457986649743806,0.7094638743947728,0.6939465519672826,0.6883197010294739,0.6380905373008036],
+          "insight": "Calendar found the largest share of sources across all three question types."
         },
         {
           "id": "list",
@@ -43,8 +51,8 @@
           "metric": "Recall@10",
           "n": 139,
           "unit": "questions",
-          "values": [0.5699640287769783,0.44682254196642684,0.4522182254196642,0.3336930455635492],
-          "insight": "Asking for a set of related items produced the largest gain over scoped BM25. Hybrid search still missed about 43% of the requested evidence."
+          "values": [0.6582733812949639,0.5898681055155873,0.5699640287769783,0.44682254196642684,0.4522182254196642,0.3336930455635492],
+          "insight": "The biggest gain over Evidence was on lists. A single question can ask for several photos or messages."
         },
         {
           "id": "number",
@@ -52,8 +60,8 @@
           "metric": "Recall@10",
           "n": 360,
           "unit": "questions",
-          "values": [0.7537037037037038,0.7400462962962961,0.7372685185185184,0.7002314814814816],
-          "insight": "A question about total spending can require several receipts. Each missing receipt reduces the score, even when the first result is relevant."
+          "values": [0.7868055555555555,0.7770833333333333,0.7537037037037038,0.7400462962962961,0.7372685185185184,0.7002314814814816],
+          "insight": "A spending total can require several receipts. Each missing receipt reduces the score, even with a relevant first result."
         },
         {
           "id": "open",
@@ -61,8 +69,8 @@
           "metric": "Recall@10",
           "n": 514,
           "unit": "questions",
-          "values": [0.7162034463590883,0.7284880489160644,0.7178849360755976,0.6768853066518437],
-          "insight": "Scoped BM25 found slightly more evidence than hybrid search on this group, which accounts for over half of the full set."
+          "values": [0.7905039836946453,0.7660552158606633,0.7162034463590883,0.7284880489160644,0.7178849360755976,0.6768853066518437],
+          "insight": "Open-ended questions account for 514 of the 1,013 searches. Calendar recovered about four in five of their sources."
         },
         {
           "id": "hard",
@@ -70,8 +78,8 @@
           "metric": "Recall@10",
           "n": 31,
           "unit": "questions",
-          "values": [0.3263395680852987,0.18697583251662947,0.20873421328829297,0.1143093465674111],
-          "insight": "Even the strongest of these four searches recovered less than a third of the evidence. With only 31 questions, a few results can move the average."
+          "values": [0.3429384657088642,0.28306660133035844,0.3263395680852987,0.18697583251662947,0.20873421328829297,0.1143093465674111],
+          "insight": "Calendar recovered about a third of the evidence. With only 31 questions, a few results can move the average."
         }
       ]
     },
@@ -83,6 +91,10 @@
       "question": "When an answer spans several conversations, can the agent bring back every session it needs?",
       "method": "The first five distinct sessions are scored against the same 470 answerable questions. All 500 ran. The other 30 lack a reference session and are excluded from both scores. Workspace groups results by session on the local server. BM25 runs in process.",
       "rows": [
+        {
+          "label": "BM25 95918c3",
+          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+        },
         {
           "label": "Workspace",
           "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
@@ -99,8 +111,8 @@
           "metric": "All@5",
           "n": 470,
           "unit": "questions",
-          "values": [408,404],
-          "insight": "Grouping by session recovered every source on seven more questions and lost full coverage on three, a net gain of four."
+          "values": [411,408,404],
+          "insight": "The latest BM25 search found every required session for 411 of 470 questions."
         },
         {
           "id": "hit",
@@ -108,8 +120,8 @@
           "metric": "Hit@5",
           "n": 470,
           "unit": "questions",
-          "values": [460,457],
-          "insight": "Workspace found a relevant session for 460 questions. For 52 of those, at least one necessary session was still missing."
+          "values": [459,460,457],
+          "insight": "Of the 459 questions with a match in the latest BM25 run, 48 were missing at least one other required session."
         }
       ]
     },
@@ -121,6 +133,10 @@
       "question": "Can an agent trace a detail back to earlier conversations between the same two people?",
       "method": "We ran 1,540 non-adversarial questions and excluded six without labeled sources. Each method returns up to ten sessions. Session ranking groups hits on the server. Passage ranking takes the first match per source. Hybrid adds local embeddings to keyword search.",
       "rows": [
+        {
+          "label": "BM25 95918c3",
+          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+        },
         {
           "label": "BM25",
           "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
@@ -149,8 +165,8 @@
           "metric": "All@10",
           "n": 1534,
           "unit": "questions",
-          "values": [1343,1341,1321,1311,1324],
-          "insight": "BM25 led on complete coverage. Workspace session ranking gained 16 questions and lost 18 compared with BM25."
+          "values": [1357,1343,1341,1321,1311,1324],
+          "insight": "The latest BM25 search found every required session for 1,357 of 1,534 questions."
         },
         {
           "id": "hit",
@@ -158,8 +174,8 @@
           "metric": "Hit@10",
           "n": 1534,
           "unit": "questions",
-          "values": [1480,1477,1474,1452,1461],
-          "insight": "BM25 returned at least one useful session on 1,480 questions. For 137 of those, it missed part of the evidence."
+          "values": [1483,1480,1477,1474,1452,1461],
+          "insight": "Of the 1,483 questions with a match in the latest BM25 run, 126 were missing at least one other required session."
         }
       ]
     },
@@ -169,8 +185,16 @@
       "kind": "Retrieval",
       "mode": "count",
       "question": "Before taking an action, can an agent recover the facts it needs about a person?",
-      "method": "For each task, workspace search retrieves ten sources. We check those IDs against the annotated sources for each required fact. This local diagnostic covers three personas and stops before the agent chooses an action.",
+      "method": "Each search returns up to ten sources for a task. Calendar reranks Evidence results using local dates, nearby messages and literal names or identifiers. Workspace uses session search. We check source IDs against the required facts for three people before the agent takes any action.",
       "rows": [
+        {
+          "label": "Calendar",
+          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+        },
+        {
+          "label": "Evidence",
+          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+        },
         {
           "label": "Workspace",
           "revision": "65c5019864257333d6b471bc85a0b9a81f1a019a"
@@ -183,7 +207,7 @@
           "metric": "Fact coverage",
           "n": 1247,
           "unit": "fact references",
-          "values": [778],
+          "values": [887,792,778],
           "insight": "A fact counts when at least one of its supporting sources appears in the first ten results."
         },
         {
@@ -192,8 +216,8 @@
           "metric": "Full coverage",
           "n": 600,
           "unit": "tasks",
-          "values": [334],
-          "insight": "For 266 tasks, at least one required fact had no supporting source in the results. Action quality remains untested."
+          "values": [391,340,334],
+          "insight": "Calendar covered all facts for 51 more tasks than Evidence. The task pass rate still needs an agent and a judge."
         }
       ]
     },
@@ -339,5 +363,131 @@
         }
       ]
     }
-  ]
+  ],
+  "beamPreparation": {
+    "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54",
+    "scope": "BM25 and compact prompts before generation. Exclusions apply only to the audited question set. No answers or judgments.",
+    "tiers": [
+      {
+        "tier": "100K",
+        "prepared": 400,
+        "excluded": 9,
+        "k": 30,
+        "cap": 6095,
+        "mean": 6033.9325,
+        "max": 6079
+      },
+      {
+        "tier": "500K",
+        "prepared": 700,
+        "excluded": 20,
+        "k": 30,
+        "cap": 6096,
+        "mean": 6036.272857142857,
+        "max": 6086
+      },
+      {
+        "tier": "1M",
+        "prepared": 700,
+        "excluded": 22,
+        "k": 30,
+        "cap": 6090,
+        "mean": 6030.07,
+        "max": 6074
+      },
+      {
+        "tier": "10M",
+        "prepared": 200,
+        "excluded": 7,
+        "k": 60,
+        "cap": 13868,
+        "mean": 13756.45,
+        "max": 13821
+      }
+    ]
+  },
+  "readerEvidence": {
+    "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54",
+    "scope": "Only annotated questions enter coverage. Search depth counts distinct sessions. Prepared prompts have no answer score.",
+    "longMemEvalDepth": [
+      {
+        "k": 1,
+        "any": 410,
+        "all": 145
+      },
+      {
+        "k": 5,
+        "any": 459,
+        "all": 411
+      },
+      {
+        "k": 10,
+        "any": 464,
+        "all": 436
+      },
+      {
+        "k": 15,
+        "any": 467,
+        "all": 448
+      },
+      {
+        "k": 20,
+        "any": 467,
+        "all": 453
+      },
+      {
+        "k": 30,
+        "any": 470,
+        "all": 462
+      }
+    ],
+    "variants": [
+      {
+        "bench": "LongMemEval-S",
+        "reader": "timeline-v1",
+        "k": 64,
+        "cap": 16000,
+        "prepared": 500,
+        "inputTokens": {
+          "n": 500,
+          "mean": 15736.616,
+          "p50": 15765,
+          "p95": 15824,
+          "max": 15916
+        },
+        "scorable": 470,
+        "complete": 470,
+        "sessionOrder": 428
+      },
+      {
+        "bench": "LoCoMo",
+        "reader": "locomo-compact-bge-v1",
+        "k": 30,
+        "cap": 4760,
+        "prepared": 1540,
+        "inputTokens": {
+          "n": 1540,
+          "mean": 4755.354545454546,
+          "p50": 4758,
+          "p95": 4760,
+          "max": 4760
+        },
+        "scorable": 1531,
+        "complete": 1418,
+        "sessionOrder": 1260,
+        "embeddingPreparation": {
+          "model": {
+            "name": "BAAI/bge-small-en-v1.5",
+            "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+            "dtype": "fp32",
+            "pooling": "cls",
+            "maxTokens": 256
+          },
+          "texts": 7409,
+          "latencyMs": 45127.643958,
+          "cpuMs": 178476.111
+        }
+      }
+    ]
+  }
 }

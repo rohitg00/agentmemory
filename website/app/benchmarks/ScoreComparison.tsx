@@ -86,6 +86,13 @@ function Context({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
 }
 
 function LocalResult({ suite }: { suite: Benchmark }) {
+  const beam = runs.beamPreparation.tiers.find(t => "BEAM " + t.tier === suite.name);
+  if (beam) return (
+    <a className={s.localResult} href="#beam">
+      <strong>AgentMemory · Prompts only</strong>
+      <span>{integer(beam.prepared)} prepared · {integer(beam.mean)} tokens on average <span aria-hidden="true">↓</span></span>
+    </a>
+  );
   const run = runs.suites.find(item => "#" + item.id === suite.local);
   if (!run) return <a className={s.localResult} href={suite.local}>AgentMemory · No comparable score</a>;
   const view = run.views[0];
@@ -239,8 +246,8 @@ export function ScoreComparison() {
           <summary>Methods and sources</summary>
           <p>The <a href={REPO_URL + "/tree/" + answers.revision + "/eval/runner/qa"}>AgentMemory run</a> used the cleaned LongMemEval-S split with a custom reader. It selected excerpts from the top {answers.k} sessions for every question, including abstentions. GPT-4o graded all {answers.questions} answers.</p>
           <p>We capped the user message at {integer(answers.prompt.cap)} tokens. Using o200k_base, it averaged {integer(answers.prompt.mean)} tokens. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Search time excludes packing, generation and judging.</p>
-          <p>Peer scores and context estimates come from <a href="https://supermemory.ai/research/">Supermemory’s research</a> and the studies linked from each score. For Mem0, we use <a href="https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning">the updated answer scores</a>. The shmem run used the dataset’s question categories to select answer prompts. MeMoon reports tuning on these public suites. Token counts can cover different parts of a prompt. We omit points without a reported or estimated context size.</p>
-          <p><a href="#retrieval">Local evidence coverage</a> and <a href="#suites">the eight local suites</a> measure different tasks and are kept separate.</p>
+          <p>Peer scores and context estimates come from <a href="https://supermemory.ai/research/">Supermemory’s research</a> and the studies linked from each score. For Mem0, we use <a href="https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning">the updated answer scores</a>. The <a href="https://supermemory.ai/learner-1/">Learner-1 study</a> reports a separate private benchmark. Only its public results appear here. The shmem run used the dataset’s question categories to select answer prompts. MeMoon reports tuning on these public suites. Token counts can cover different parts of a prompt. We omit points without a reported or estimated context size.</p>
+          <p><a href="#retrieval">Local evidence coverage</a>, <a href="#reader-evidence">reader inputs</a> and <a href="#suites">the eight local suites</a> measure different stages.</p>
         </details>
       </div>
     </section>

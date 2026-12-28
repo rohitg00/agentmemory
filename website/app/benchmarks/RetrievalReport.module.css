@@ -26,6 +26,9 @@
   gap: clamp(28px, 5vw, 80px);
   margin-top: 24px;
 }
+.columns + .columns { margin-top: 36px; padding-top: 28px; border-top: 1px solid var(--line-2); }
+.report th small { display: block; font-size: var(--t-12); color: var(--quiet); font-weight: 400; }
+.report .note a { padding: 0; text-decoration: underline; text-underline-offset: 3px; }
 .report h2 { font-size: var(--t-25); letter-spacing: var(--track-head); margin-bottom: 12px; }
 .report p { text-wrap: pretty; }
 .score { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; margin: 16px 0; }

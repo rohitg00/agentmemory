@@ -36,7 +36,7 @@ function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }
   const ratios = view.values.map((value) => suite.mode === "mean" ? value : value / view.n);
   const best = Math.max(...ratios);
   const bestIndex = ratios.indexOf(best);
-  const baseline = suite.rows.findIndex((row) => row.label === "Main");
+  const baseline = suite.rows.findIndex((row) => row.label === "Evidence");
   const delta = baseline >= 0 ? (best - ratios[baseline]) * 100 : 0;
   return (
     <div aria-live="polite" aria-atomic="true">
@@ -50,7 +50,7 @@ function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }
             </span>
         </div>
         {delta > 0 && (
-          <span className={s.delta}>+{delta.toFixed(2)} pts <span>vs main</span></span>
+          <span className={s.delta}>+{delta.toFixed(2)} pts <span>vs Evidence</span></span>
         )}
       </div>
       <figure className={s.chart} aria-label={suite.name + " " + view.metric}>
@@ -125,6 +125,13 @@ export function Explorer() {
           </nav>
         )}
         <Results suite={suite} view={view} />
+        {suite.id === "beam" && (
+          <p className={s.insight}>
+            A <a href={REPO_URL + "/blob/" + runs.beamPreparation.revision + "/docs/benchmarks/ci.md"}>separate prompt check</a> prepared
+            all {count(runs.beamPreparation.tiers.reduce((n, t) => n + t.prepared, 0))} questions across the four sizes.
+            The audit flags {runs.beamPreparation.tiers.reduce((n, t) => n + t.excluded, 0)} questions for exclusion before grading.
+          </p>
+        )}
         <details className={s.method} key={suite.id}>
           <summary>Method and source code</summary>
           <p>{suite.method}</p>

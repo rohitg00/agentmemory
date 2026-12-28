@@ -1,4 +1,5 @@
 import { REPO_URL } from "@/lib/site";
+import runs from "@/public/benchmark-runs.json";
 import report from "@/public/retrieval-report.json";
 import s from "./RetrievalReport.module.css";
 
@@ -109,6 +110,74 @@ function LongMemEval() {
   );
 }
 
+function ReaderEvidence() {
+  const { longMemEvalDepth, variants } = runs.readerEvidence;
+  const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
+  const embedding = variants.find(v => v.embeddingPreparation)?.embeddingPreparation;
+  const rows = [
+    { bench: "LongMemEval-S", packing: report.packing },
+    { bench: "LoCoMo", packing: report.locomoPacking },
+  ].flatMap(({ bench, packing }) => {
+    const { compact, sessionOrder } = packing;
+    const standard = {
+      bench, name: "Compact", inputTokens: compact.inputTokens, scorable: compact.coverage.questions,
+      complete: compact.coverage.complete, sessionOrder: sessionOrder.coverage.complete,
+    };
+    const extra = variants.find(v => v.bench === bench);
+    if (!extra) return [standard];
+    return [standard, { ...extra, name: extra.embeddingPreparation ? "Compact + BGE" : "Timeline" }];
+  });
+
+  return (
+    <div className={s.columns} id="reader-evidence">
+      <div>
+        <h2>How many sessions does it take?</h2>
+        <p>Of {totals.scored} LongMemEval-S questions with sources, how many have a match? Some answers need facts from several conversations.</p>
+        <table aria-label="LongMemEval-S questions with any or all required sessions">
+          <thead><tr>
+            <th scope="col">Results</th>
+            <th scope="col">Any source</th>
+            <th scope="col">All sources</th>
+          </tr></thead>
+          <tbody>
+            {longMemEvalDepth.map(({ k, any, all }) => (
+              <tr key={k}>
+                <th scope="row">Top {k}</th>
+                <Bar value={any} max={totals.scored} label={fmt(any)} />
+                <Bar value={all} max={totals.scored} label={fmt(all)} />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className={s.note}>We counted distinct sessions in the same ranking at each depth. A session can contain hundreds of lines. The reader may only see a few.</p>
+      </div>
+      <div>
+        <h2>What fits in the prompt?</h2>
+        <p>A question counts when every marked turn fits in full. Both columns use the same sessions and token limit within each row.</p>
+        <table aria-label="Questions with every marked turn in the reader prompt">
+          <thead><tr>
+            <th scope="col">Reader input</th>
+            <th scope="col">Session order</th>
+            <th scope="col">Selected</th>
+          </tr></thead>
+          <tbody>
+            {rows.map(({ bench, name, inputTokens, scorable, complete, sessionOrder }) => (
+              <tr key={bench + name}>
+                <th scope="row">{bench}<small>{name} · {fmt(inputTokens.mean)} tokens</small></th>
+                <Bar value={sessionOrder} max={scorable} label={fmt(sessionOrder) + "/" + fmt(scorable)} />
+                <Bar value={complete} max={scorable} label={fmt(complete) + "/" + fmt(scorable)} />
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className={s.note}>Token counts average the full user message. Timeline can use all sessions.
+          {embedding && <> BGE took {(embedding.latencyMs / 1000).toFixed(1)} seconds to embed {fmt(embedding.texts)} texts locally.</>}{" "}
+          These <a href="/benchmark-runs.json">input checks</a> stop before <a href="#longmemeval-answers">answer grading</a>.</p>
+      </div>
+    </div>
+  );
+}
+
 function Workload({ workload }: { workload: "keyword" | "vector" }) {
   const { records, k } = performance.fixtures[workload];
   const count = records.toLocaleString("en-US");
@@ -160,6 +229,7 @@ export function RetrievalReport() {
           </p>
         </div>
       </div>
+      <ReaderEvidence />
     </section>
   );
 }

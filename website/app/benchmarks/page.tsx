@@ -29,6 +29,9 @@ export const metadata: Metadata = pageMetadata({
 
 const guide = REPO_URL + "/blob/b1bf403b4a255fe4e617e3639e28fa17106edd61/eval/README.md";
 
+const atm = runs.suites.find(suite => suite.id === "atmbench")!;
+const calendar = atm.rows.find(row => row.label === "Calendar")!;
+
 export default function BenchmarksPage() {
   return (
     <>
@@ -51,6 +54,7 @@ export default function BenchmarksPage() {
           <a href="#retrieval"><span aria-hidden="true">↓</span>Local tools</a>
           <a href="#retrieval-report"><span aria-hidden="true">↓</span>Compare builds</a>
           <a href="#longmemeval-s"><span aria-hidden="true">↓</span>LongMemEval-S</a>
+          <a href="#reader-evidence"><span aria-hidden="true">↓</span>Reader inputs</a>
           <a href="#search-performance"><span aria-hidden="true">↓</span>Search performance</a>
           <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
           <a href="#suites"><span aria-hidden="true">↓</span>Eight suites</a>
@@ -62,7 +66,7 @@ export default function BenchmarksPage() {
         <RetrievalReport />
         <MultiHop />
         <div id="suites" className={s.toolbar}>
-          <span>Archived local builds <span>·</span> <time dateTime={runs.date}>
+          <span>Local runs <span>·</span> <time dateTime={runs.date}>
             {new Date(runs.date).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" })}
           </time></span>
           <a href="/vs">Compare tools <span aria-hidden="true">→</span></a>
@@ -85,9 +89,9 @@ export default function BenchmarksPage() {
             <summary>How to read and reproduce these results</summary>
             <Prose>
               <p>Four suites measure retrieval. PersonaMem scores answers from a local model. Three pipeline checks use simulated outputs to test execution. Compare methods within the same dataset and question group. These local runs cannot establish a ranking of hosted products.</p>
-              <p>The download contains aggregate results with the source revision for each run. Open the method under a chart to inspect the runner at that revision. The <a href={guide}>evaluation guide</a> covers data downloads, local models, setup and commands for all eight suites.</p>
-              <p>Start in a clean clone with Node.js and Python 3.8+ installed. These commands run hybrid retrieval on ATM-Bench. The first run downloads the pinned dataset and model weights.</p>
-              <Command text={"git fetch origin " + runs.suites[0].rows[0].revision + "\ngit switch --detach FETCH_HEAD" + "\nnpm install\nnpm run build\nnpm run eval:atmbench -- --local-hybrid"} />
+              <p>The download contains aggregate results with the source revision for each run. Open the method under a chart to inspect the runner at that revision. The <a href={guide}>evaluation guide</a> covers the original eight suites. See the <a href={REPO_URL + "/blob/" + runs.readerEvidence.revision + "/docs/benchmarks/ci.md"}>retrieval checks</a> for Calendar and prompt preparation.</p>
+              <p>Start in a clean clone with Node.js and Python 3.8+ installed. These commands run Calendar retrieval on ATM-Bench. The first run downloads the pinned dataset.</p>
+              <Command text={"git fetch origin " + calendar.revision + "\ngit switch --detach FETCH_HEAD" + "\nnpm install\nnpm run build\nnpm run eval:atmbench -- --adapter atm-calendar"} />
               <p>Each question contributes equally. Finding two out of three sources gives that question 66.67% recall. Finding the only required source gives it 100%.</p>
             </Prose>
           </details>

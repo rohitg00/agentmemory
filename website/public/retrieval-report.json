@@ -1,6 +1,6 @@
 {
-  "baseline": "7c76ac38033b57ec40b4635c972cf49b8636ddca",
-  "candidate": "e10074304f2bd2f1b1441c82556ed0537372d642",
+  "baseline": "449461b6885b3d20455db1f0d8651935e8ace3a4",
+  "candidate": "95918c3c0827aa2e288415bfef0b3c9b38c43b54",
   "date": "2026-12-28",
   "coverage": [
     {
@@ -34,6 +34,340 @@
       "candidate": 411
     }
   ],
+  "packing": {
+    "unit": "Any/all count questions with excerpts from marked turns. Complete requires every part of every marked turn.",
+    "tokenizer": "o200k_base, complete user message",
+    "sessionOrder": {
+      "inputTokens": {
+        "n": 500,
+        "mean": 4936.416,
+        "p50": 4944,
+        "p95": 4959,
+        "max": 4969
+      },
+      "latencyMs": {
+        "n": 500,
+        "mean": 2.10496418000018,
+        "p50": 1.838207999997394,
+        "p95": 3.352208000000246,
+        "max": 5.598375000001397
+      },
+      "cpuMs": {
+        "n": 500,
+        "mean": 2.233712000000002,
+        "p50": 1.868,
+        "p95": 3.642,
+        "max": 8.766
+      },
+      "coverage": {
+        "questions": 470,
+        "any": 428,
+        "all": 316,
+        "complete": 315,
+        "touched": 644,
+        "marked": 886
+      },
+      "byType": {
+        "knowledge-update": {
+          "questions": 72,
+          "any": 72,
+          "all": 58,
+          "complete": 57,
+          "touched": 130,
+          "marked": 144
+        },
+        "multi-session": {
+          "questions": 121,
+          "any": 114,
+          "all": 49,
+          "complete": 49,
+          "touched": 196,
+          "marked": 323
+        },
+        "single-session-assistant": {
+          "questions": 56,
+          "any": 56,
+          "all": 56,
+          "complete": 56,
+          "touched": 56,
+          "marked": 56
+        },
+        "single-session-preference": {
+          "questions": 30,
+          "any": 19,
+          "all": 19,
+          "complete": 19,
+          "touched": 27,
+          "marked": 44
+        },
+        "single-session-user": {
+          "questions": 64,
+          "any": 61,
+          "all": 61,
+          "complete": 61,
+          "touched": 63,
+          "marked": 66
+        },
+        "temporal-reasoning": {
+          "questions": 127,
+          "any": 106,
+          "all": 73,
+          "complete": 73,
+          "touched": 172,
+          "marked": 253
+        }
+      }
+    },
+    "compact": {
+      "inputTokens": {
+        "n": 500,
+        "mean": 4924.294,
+        "p50": 4930,
+        "p95": 4949,
+        "max": 4961
+      },
+      "latencyMs": {
+        "n": 500,
+        "mean": 9.911910667999935,
+        "p50": 10.418958000000202,
+        "p95": 14.116958000000523,
+        "max": 38.89420800000153
+      },
+      "cpuMs": {
+        "n": 500,
+        "mean": 10.56319600000001,
+        "p50": 10.876,
+        "p95": 16.376,
+        "max": 37.859
+      },
+      "coverage": {
+        "questions": 470,
+        "any": 468,
+        "all": 460,
+        "complete": 459,
+        "touched": 873,
+        "marked": 886
+      },
+      "byType": {
+        "knowledge-update": {
+          "questions": 72,
+          "any": 72,
+          "all": 72,
+          "complete": 72,
+          "touched": 144,
+          "marked": 144
+        },
+        "multi-session": {
+          "questions": 121,
+          "any": 121,
+          "all": 115,
+          "complete": 114,
+          "touched": 315,
+          "marked": 323
+        },
+        "single-session-assistant": {
+          "questions": 56,
+          "any": 56,
+          "all": 56,
+          "complete": 56,
+          "touched": 56,
+          "marked": 56
+        },
+        "single-session-preference": {
+          "questions": 30,
+          "any": 29,
+          "all": 28,
+          "complete": 28,
+          "touched": 42,
+          "marked": 44
+        },
+        "single-session-user": {
+          "questions": 64,
+          "any": 64,
+          "all": 64,
+          "complete": 64,
+          "touched": 66,
+          "marked": 66
+        },
+        "temporal-reasoning": {
+          "questions": 127,
+          "any": 126,
+          "all": 125,
+          "complete": 125,
+          "touched": 250,
+          "marked": 253
+        }
+      }
+    },
+    "retrievalMs": {
+      "n": 500,
+      "mean": 1.4886483539999118,
+      "p50": 1.4761250000010477,
+      "p95": 1.781749999994645,
+      "max": 3.5768329999991693
+    },
+    "retrievalCpuMs": {
+      "n": 500,
+      "mean": 1.4994520000000011,
+      "p50": 1.474,
+      "p95": 1.811,
+      "max": 4.753
+    },
+    "readerMs": null,
+    "judgeMs": null,
+    "processPeakRssMiB": 1752.984375
+  },
+  "locomoPacking": {
+    "unit": "Any/all count questions with excerpts from marked turns. Complete requires every part of every marked turn.",
+    "tokenizer": "o200k_base, complete user message",
+    "sessionOrder": {
+      "inputTokens": {
+        "n": 1540,
+        "mean": 4752.16038961039,
+        "p50": 4756,
+        "p95": 4760,
+        "max": 4760
+      },
+      "latencyMs": {
+        "n": 1540,
+        "mean": 1.3377417655844162,
+        "p50": 1.5059579999997368,
+        "p95": 1.781500000000051,
+        "max": 6.948124999999891
+      },
+      "cpuMs": {
+        "n": 1540,
+        "mean": 1.417662337662337,
+        "p50": 1.508,
+        "p95": 1.859,
+        "max": 13.714
+      },
+      "coverage": {
+        "questions": 1531,
+        "any": 1434,
+        "all": 1260,
+        "complete": 1260,
+        "touched": 1862,
+        "marked": 2342
+      },
+      "byType": {
+        "multi-hop": {
+          "questions": 279,
+          "any": 251,
+          "all": 110,
+          "complete": 110,
+          "touched": 539,
+          "marked": 867
+        },
+        "open-domain": {
+          "questions": 92,
+          "any": 70,
+          "all": 48,
+          "complete": 48,
+          "touched": 118,
+          "marked": 208
+        },
+        "single-hop": {
+          "questions": 840,
+          "any": 814,
+          "all": 814,
+          "complete": 814,
+          "touched": 866,
+          "marked": 893
+        },
+        "temporal": {
+          "questions": 320,
+          "any": 299,
+          "all": 288,
+          "complete": 288,
+          "touched": 339,
+          "marked": 374
+        }
+      }
+    },
+    "compact": {
+      "inputTokens": {
+        "n": 1540,
+        "mean": 4755.335064935065,
+        "p50": 4758,
+        "p95": 4760,
+        "max": 4760
+      },
+      "latencyMs": {
+        "n": 1540,
+        "mean": 1.7705940701298761,
+        "p50": 1.7865419999998267,
+        "p95": 2.1452089999993404,
+        "max": 39.32166600000005
+      },
+      "cpuMs": {
+        "n": 1540,
+        "mean": 1.9215779220779197,
+        "p50": 1.791,
+        "p95": 2.598,
+        "max": 53.762
+      },
+      "coverage": {
+        "questions": 1531,
+        "any": 1483,
+        "all": 1361,
+        "complete": 1361,
+        "touched": 2066,
+        "marked": 2342
+      },
+      "byType": {
+        "multi-hop": {
+          "questions": 279,
+          "any": 268,
+          "all": 177,
+          "complete": 177,
+          "touched": 698,
+          "marked": 867
+        },
+        "open-domain": {
+          "questions": 92,
+          "any": 77,
+          "all": 52,
+          "complete": 52,
+          "touched": 132,
+          "marked": 208
+        },
+        "single-hop": {
+          "questions": 840,
+          "any": 828,
+          "all": 828,
+          "complete": 828,
+          "touched": 880,
+          "marked": 893
+        },
+        "temporal": {
+          "questions": 320,
+          "any": 310,
+          "all": 304,
+          "complete": 304,
+          "touched": 356,
+          "marked": 374
+        }
+      }
+    },
+    "retrievalMs": {
+      "n": 1540,
+      "mean": 0.24981918376624632,
+      "p50": 0.23133299999972223,
+      "p95": 0.38441699999975754,
+      "max": 3.5532080000000406
+    },
+    "retrievalCpuMs": {
+      "n": 1540,
+      "mean": 0.32893766233766236,
+      "p50": 0.244,
+      "p95": 0.733,
+      "max": 10.019
+    },
+    "readerMs": null,
+    "judgeMs": null,
+    "processPeakRssMiB": 483.5625
+  },
   "longmemeval": {
     "benchmark": "longmemeval",
     "datasetSha256": "f92fce317e7a00945830a5043fe8e877a599d0726c76e00796a1bac75902f6bd",
@@ -117,6 +451,7 @@
   },
   "performance": {
     "fixtures": {
+      "timedPasses": 4,
       "keyword": {
         "records": 10000,
         "k": 5
@@ -124,7 +459,8 @@
       "vector": {
         "records": 2048,
         "k": 20,
-        "dimensions": 3072
+        "dimensions": 3072,
+        "queriesPerPass": 50
       }
     },
     "rounds": 6,
@@ -134,81 +470,81 @@
       {
         "workload": "keyword",
         "metric": "p50Ms",
-        "baseline": 0.41314599999998336,
-        "candidate": 0.4015205000000037,
-        "limit": 0.5331459999999834,
+        "baseline": 0.4319795000000113,
+        "candidate": 0.19308299999997303,
+        "limit": 0.5519795000000113,
         "failed": false
       },
       {
         "workload": "keyword",
         "metric": "p95Ms",
-        "baseline": 1.2559160000000134,
-        "candidate": 1.2776875000000132,
-        "limit": 1.695486600000018,
+        "baseline": 1.2322085000000698,
+        "candidate": 0.59212500000001,
+        "limit": 1.6634814750000941,
         "failed": false
       },
       {
         "workload": "keyword",
         "metric": "cpuMsPerQuery",
-        "baseline": 0.5559754464285714,
-        "candidate": 0.554359375,
-        "limit": 0.6759754464285714,
+        "baseline": 0.5471551339285714,
+        "candidate": 0.28350000000000003,
+        "limit": 0.6671551339285714,
         "failed": false
       },
       {
         "workload": "keyword",
         "metric": "retainedMiB",
-        "baseline": 14.999046325683594,
-        "candidate": 14.994586944580078,
-        "limit": 16.19897003173828,
+        "baseline": 14.979480743408203,
+        "candidate": 10.831832885742188,
+        "limit": 16.17783920288086,
         "failed": false
       },
       {
         "workload": "keyword",
         "metric": "writeCpuMsPer1k",
-        "baseline": 32.355000000000004,
-        "candidate": 32.34895,
-        "limit": 40.44375000000001,
+        "baseline": 31.90055,
+        "candidate": 15.21035,
+        "limit": 39.8756875,
         "failed": false
       },
       {
         "workload": "vector",
         "metric": "p50Ms",
-        "baseline": 6.269916500000022,
-        "candidate": 6.2940205000001015,
-        "limit": 7.523899800000026,
+        "baseline": 6.19206250000002,
+        "candidate": 2.7845835000000534,
+        "limit": 7.430475000000024,
         "failed": false
       },
       {
         "workload": "vector",
         "metric": "p95Ms",
-        "baseline": 6.508395499999892,
-        "candidate": 6.51368750000006,
-        "limit": 8.786333924999855,
+        "baseline": 6.37410449999993,
+        "candidate": 2.963145999999938,
+        "limit": 8.605041074999907,
         "failed": false
       },
       {
         "workload": "vector",
         "metric": "cpuMsPerQuery",
-        "baseline": 6.544895833333333,
-        "candidate": 6.5449270833333335,
-        "limit": 7.853875,
+        "baseline": 6.264665,
+        "candidate": 2.9228175,
+        "limit": 7.517598,
         "failed": false
       },
       {
         "workload": "vector",
         "metric": "retainedMiB",
-        "baseline": 24.690338134765625,
-        "candidate": 24.690338134765625,
-        "limit": 26.665565185546875,
+        "baseline": 24.70526885986328,
+        "candidate": 24.698402404785156,
+        "limit": 26.681690368652344,
         "failed": false
       },
       {
         "workload": "vector",
         "metric": "writeCpuMsPer1k",
-        "baseline": 15.80322265625,
-        "candidate": 15.851318359375,
-        "limit": 19.7540283203125,
+        "baseline": 15.85205078125,
+        "candidate": 4.562744140625,
+        "limit": 19.8150634765625,
         "failed": false
       }
     ],
