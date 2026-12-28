@@ -1,5 +1,5 @@
 import { TriggerAction, type IIIClient } from "iii-sdk";
-import { markCaptureEventDeleted } from "../capture/event-record.js";
+import { cancelForgottenCaptures, clearDeletedTurnPages, drainDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
 import type { Memory, Session } from "../types.js";
 import { KV, generateId, jaccardSimilarity } from "../state/schema.js";
 import { StateKV, collectAll } from "../state/kv.js";
@@ -262,7 +262,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       observationIds?: string[];
       memoryId?: string;
     }) => {
-      type ObservationRef = { id?: string; imageData?: string; imageRef?: string; captureKey?: string };
+      type ObservationRef = { turnText?: unknown; id?: string; imageData?: string; imageRef?: string; captureKey?: string };
       let deleted = 0;
       const deletedMemoryIds: string[] = [];
       const deletedObservationIds: string[] = [];
@@ -311,7 +311,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         const obs =
           known ??
           (await kv.get<ObservationRef>(KV.observations(sessionId), obsId));
-        if (!obs) return false;
+        if (!obs) {
+          await cleanup(obsId, () => clearDeletedTurnPages(kv, sessionId, obsId, undefined, { rethrow: true }));
+          return false;
+        }
         // First, because nothing links the session's text to this observation once it is gone. A whole session goes anyway.
         const sessionText = known ? undefined : await forgetInSession(kv, sessionId, obsId);
         try {
@@ -324,6 +327,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           if (row) await sessionText?.putBack().catch(() => {});
           if (row !== null) throw err;
         }
+        await cleanup(obsId, () => clearDeletedTurnPages(kv, sessionId, obsId, obs.turnText, { rethrow: true }));
         deletedObservationIds.push(obsId);
         getSearchIndex().remove(obsId);
         vectorIndexRemove(obsId);
@@ -382,7 +386,15 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         !data.memoryId
       ) {
         const sessionId = data.sessionId;
-        await withKeyedLock(`obs:${sessionId}`, async () => {
+        const through = await withKeyedLock(`obs:${sessionId}`, async () => {
+          const previous = await kv.get<{ forgottenAtMs: number }>(KV.captureSessionForgotten, sessionId);
+          const forgottenAtMs = Math.max(Date.now(), (previous?.forgottenAtMs ?? 0) + 1);
+          await kv.set(KV.captureSessionForgotten, sessionId, {
+            sessionId, forgottenAtMs, forgottenAt: new Date(forgottenAtMs).toISOString(),
+          });
+          for (const entry of await drainDeletedTurnPages(kv, sessionId)) {
+            await cleanup(entry.obsId, () => Promise.reject(entry.error));
+          }
           const observations = await kv.list<ObservationRef & { id: string }>(
             KV.observations(sessionId),
           );
@@ -414,7 +426,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           } catch (err) {
             recordFailure(`summary:${sessionId}`, err);
           }
+          return forgottenAtMs;
         });
+        await cleanup(sessionId, () => cancelForgottenCaptures(kv, sessionId, through));
       }
 
       // The records are gone by now, so a failure here must not hide what was deleted.

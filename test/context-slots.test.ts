@@ -95,6 +95,17 @@ describe("mem::context — pinned slot injection", () => {
       expect(result.blocks).toBeGreaterThan(0);
     });
 
+    it("uses the remaining context budget when a larger pinned block will not fit", async () => {
+      await seedPinnedSlot(kv, "tool_guidelines", "long rule ".repeat(170));
+      await kv.set(KV.lessons, "small", {
+        id: "small", content: "verify the path", confidence: 1, updatedAt: "2026-01-01T00:00:00Z",
+      });
+      const result = await handler({ sessionId: "s", project: "/tmp/proj", budget: 100 });
+      expect(result.context).toContain("verify the path");
+      expect(result.context).not.toContain("long rule");
+      expect(result.tokens).toBeLessThanOrEqual(100);
+    });
+
     it("renders multiple pinned slots, sorted by label", async () => {
       await seedPinnedSlot(kv, "user_preferences", "pref-alpha", "global");
       await seedPinnedSlot(kv, "tool_guidelines", "rule-alpha", "global");

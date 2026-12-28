@@ -321,6 +321,15 @@ describe("handleToolCall", () => {
     expect((await kv.get<{ type: string }>("mem:memories", id))?.type).toBe(type);
   });
 
+  it("finds all query terms across a phrase in local fallback search", async () => {
+    const kv = new InMemoryKV();
+    for (const content of ["blue and green", "blue only", "green only"]) {
+      await handleToolCall("memory_save", { content }, kv);
+    }
+    const result = await handleToolCall("memory_smart_search", { query: "GREEN   blue" }, kv);
+    expect(JSON.parse(result.content[0].text).results).toMatchObject([{ content: "blue and green" }]);
+  });
+
   it("memory_smart_search rejects empty query to prevent match-all in forget flow", async () => {
     const kv = new InMemoryKV();
     await handleToolCall("memory_save", { content: "anything" }, kv);

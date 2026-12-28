@@ -4,6 +4,8 @@ import { dirname, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import { setTimeout as delay } from "node:timers/promises";
+import { parseRetryAfter } from "../../../src/providers/_fetch.js";
 import { repositoryRoot } from "../fingerprint.js";
 
 export interface DatasetSpec {
@@ -67,6 +69,19 @@ export interface EnsureOptions {
   fetchImpl?: typeof fetch;
 }
 
+async function fetchDataset(spec: DatasetSpec, request: typeof fetch) {
+  for (let attempt = 1; ; attempt++) {
+    const response = await request(spec.url);
+    if (response.ok && response.body) return response.body;
+    await response.body?.cancel().catch(() => {});
+    const wait = parseRetryAfter(response.headers.get("retry-after")) ?? 1000 * 2 ** (attempt - 1);
+    if (attempt >= 3 || wait > 60_000 || ![408, 429, 500, 502, 503, 504].includes(response.status)) {
+      throw new Error("Download of " + spec.name + " failed with HTTP " + response.status);
+    }
+    await delay(wait);
+  }
+}
+
 export async function ensureDataset(spec: DatasetSpec, path: string, options: EnsureOptions): Promise<DatasetReceipt & { path: string }> {
   const target = resolve(path);
   let downloaded = false;
@@ -75,9 +90,8 @@ export async function ensureDataset(spec: DatasetSpec, path: string, options: En
     mkdirSync(dirname(target), { recursive: true });
     const partial = target + "." + process.pid + "-" + randomUUID() + ".partial";
     try {
-      const response = await (options.fetchImpl ?? fetch)(spec.url);
-      if (!response.ok || !response.body) throw new Error("Download of " + spec.name + " failed with HTTP " + response.status);
-      await pipeline(Readable.fromWeb(response.body as unknown as WebReadableStream), createWriteStream(partial));
+      const body = await fetchDataset(spec, options.fetchImpl ?? fetch);
+      await pipeline(Readable.fromWeb(body as unknown as WebReadableStream), createWriteStream(partial));
       const digest = await streamDigest(partial);
       if (digest !== spec.sha256 && !options.allowUnpinned) {
         throw new Error(spec.name + " download has SHA256 " + digest + ", expected " + spec.sha256);

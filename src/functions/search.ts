@@ -1,14 +1,18 @@
+import { stableStringify } from "../capture/event-id.js";
 import type { IIIClient } from 'iii-sdk'
+import { readTurnText } from "./observation-source.js";
 import type { GraphObservationAuthorization } from "./graph-retrieval.js";
 import type { HybridSearchRequest } from "../state/hybrid-search.js";
 import type { IndexPersistenceStatus } from "../state/index-persistence.js";
 import type { CompressedObservation, Memory, SearchResult, Session } from '../types.js'
 import { KV } from '../state/schema.js'
+import { indexObservationSession } from '../state/obs-index.js'
 import { StateKV, collectAll } from '../state/kv.js'
 import { getSearchResultLayer, isSearchLayer, matchesSearchLayer, type SearchLayer, type SearchResultLayer } from "../state/search-layer.js";
 import { SearchIndex, type SearchIndexRevision } from '../state/search-index.js'
 import { VectorIndex } from '../state/vector-index.js'
 import type { EmbeddingProvider } from '../types.js'
+import { embedIndexBatch } from '../providers/embedding/index.js'
 import { memoryToObservation, observationEmbedText, supersededAt, supersededButLatest } from '../state/memory-utils.js'
 import { LINK_WINDOW, memoryQuestion, rankLinkedMemories } from "./linked-memories.js";
 import { buildRecallResponse, MAX_RECALL_LIMIT, type RecallFormat } from "./recall-response.js";
@@ -16,7 +20,7 @@ import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } f
 import { recordAccessBatch } from './access-tracker.js'
 import { logger } from "../logger.js";
 import { withoutObservationSource } from "./observation-source.js";
-import { withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLocks, withReentrantKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import {
   getAgentId,
@@ -285,9 +289,9 @@ export async function vectorIndexAddGuarded(
   if (!vi || !ep) return false
   const keyword = getSearchIndex()
   const revision = keyword.watchRevision(id)
-  const previous = vi.get(id)
+  const vectorIsCurrent = vi.watchEntry(id)
   const isCurrent = () => vectorIndex === vi && currentEmbeddingProvider === ep &&
-    revision.isCurrent() && vi.get(id) === previous
+    revision.isCurrent() && vectorIsCurrent()
   try {
     let embedding: Float32Array
     try {
@@ -352,9 +356,11 @@ export async function vectorIndexAddBatchGuarded(
   const ep = currentEmbeddingProvider
   if (!vi || !ep || items.length === 0) return { ok: 0, fail: 0, skipped: 0 }
   const keyword = getSearchIndex()
-  const guarded = items.map((item) => ({ item, revision: item.revision ?? keyword.watchRevision(item.id), previous: vi.get(item.id) }))
+  const guarded = items.map((item) => ({
+    item, revision: item.revision ?? keyword.watchRevision(item.id), vectorIsCurrent: vi.watchEntry(item.id),
+  }))
   const isCurrent = (job: typeof guarded[number]) => vectorIndex === vi && currentEmbeddingProvider === ep &&
-    job.revision.isCurrent() && vi.get(job.item.id) === job.previous
+    job.revision.isCurrent() && job.vectorIsCurrent()
   try {
     const active = guarded.filter(isCurrent)
     let skipped = items.length - active.length
@@ -364,9 +370,9 @@ export async function vectorIndexAddBatchGuarded(
       return { ok: 0, fail, skipped: items.length - fail }
     }
 
-    let embeddings: Float32Array[]
+    let batch
     try {
-      embeddings = await ep.embedBatch(active.map(({ item }) => clipEmbedInput(item.text)))
+      batch = await embedIndexBatch(vi, ep, active.map(({ item }) => clipEmbedInput(item.text)))
     } catch (err) {
       logger.warn("vector-index add batch: embed failed — skipping batch", {
         batchSize: active.length,
@@ -375,6 +381,7 @@ export async function vectorIndexAddBatchGuarded(
       })
       return failedBatch()
     }
+    const { embeddings, add } = batch
     if (embeddings.length !== active.length) {
       logger.warn("vector-index add batch: provider returned wrong length — skipping batch", {
         batchSize: active.length, returned: embeddings.length, provider: ep.name,
@@ -398,7 +405,7 @@ export async function vectorIndexAddBatchGuarded(
         continue
       }
       try {
-        vi.add(item.id, item.sessionId, embedding)
+        add(item.id, item.sessionId, embedding)
         ok++
       } catch (err) {
         logger.warn("vector-index add batch: index write failed — skipping item", {
@@ -430,6 +437,44 @@ function getRebuildEmbedBatchSize(): number {
   return Number.isFinite(n) && n > 0 ? n : DEFAULT_REBUILD_EMBED_BATCH
 }
 
+// Called only for a live generation whose publication could not be verified.
+export async function repairRetainedIndex(kv: StateKV, obs: CompressedObservation, lock = `obs:${obs.sessionId}`) {
+  const idx = getSearchIndex()
+  idx.remove(obs.id)
+  vectorIndexRemove(obs.id)
+  await indexObservationSession(kv, obs.id, obs.sessionId)
+  if (!await indexRetained(idx, kv, obs)) throw new Error("Retained turn changed during recovery")
+  scheduleIndexSave()
+
+  if (!vectorIndex || !currentEmbeddingProvider) return
+  const revision = idx.watchRevision(obs.id)
+  const embed = async () => {
+    try {
+      if (!revision.isCurrent()) return
+      await vectorIndexAddGuarded(obs.id, obs.sessionId, observationEmbedText(obs), { kind: "observation", logId: obs.id })
+    } finally {
+      revision.release()
+    }
+  }
+  if (!afterKeyedLock(lock, embed)) await embed()
+}
+
+async function indexRetained(idx: SearchIndex, kv: StateKV, obs: CompressedObservation) {
+  // Check storage after the page reads. Deletion can precede both the
+  // revision lease and removal from the in-memory index.
+  const lease = idx.watchRevision(obs.id)
+  try {
+    const result = await readTurnText(kv, obs).then(text => ({ text }), error => ({ error }))
+    const live = await kv.get<CompressedObservation>(KV.observations(obs.sessionId), obs.id)
+    if (!lease.isCurrent() || !live?.turnText || stableStringify(live) !== stableStringify(obs)) return false
+    if ("error" in result) throw result.error
+    idx.add(obs, "observation", undefined, result.text)
+    return true
+  } finally {
+    lease.release()
+  }
+}
+
 // Shared BM25 + batched-vector indexing for a set of records. The full
 // rebuild and every import path (export-import, jsonl replay) funnel
 // through this so they index identically and none can silently skip the
@@ -440,12 +485,14 @@ function getRebuildEmbedBatchSize(): number {
 export async function indexRecords(
   observations: CompressedObservation[],
   memories: Memory[],
+  kv?: StateKV,
 ): Promise<number> {
   const idx = getSearchIndex()
   const vectorEnabled = Boolean(vectorIndex && currentEmbeddingProvider)
   const batchSize = getRebuildEmbedBatchSize()
   const revisions = new Map<Memory | CompressedObservation, SearchIndexRevision>()
   let count = 0
+  let retainedFailure: { error: unknown } | undefined
   for (const memory of memories) {
     if (memory.isLatest === false || !memory.title || !memory.content) continue
     idx.add(memoryToObservation(memory), "memory", memory.project)
@@ -454,7 +501,16 @@ export async function indexRecords(
   }
   for (const obs of observations) {
     if (!obs.title || !obs.narrative) continue
-    idx.add(obs)
+    if (obs.turnText && !kv) continue
+    if (obs.turnText && kv) {
+      try {
+        if (!await indexRetained(idx, kv, obs)) continue
+      } catch (error) {
+        // Finish healthy rows and their vectors before reporting a broken page.
+        retainedFailure ??= { error }
+        continue
+      }
+    } else idx.add(obs)
     if (vectorEnabled) revisions.set(obs, idx.watchRevision(obs.id))
     count++
   }
@@ -494,6 +550,7 @@ export async function indexRecords(
   } finally {
     for (const revision of revisions.values()) revision.release()
   }
+  if (retainedFailure) throw retainedFailure.error
   return count
 }
 
@@ -521,7 +578,7 @@ export async function reconcileIndex(kv: StateKV): Promise<number> {
   const { missing } = await findUnindexedObservations(kv)
   const stillMissing = missing.filter((obs) => !idx.has(obs.id))
   if (stillMissing.length === 0) return 0
-  return indexRecords(stillMissing, [])
+  return indexRecords(stillMissing, [], kv)
 }
 
 export async function rebuildIndex(kv: StateKV): Promise<number> {
@@ -551,7 +608,7 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
   }
 
   const sessions = await kv.list<Session>(KV.sessions)
-  const failedSessions: string[] = []
+  const failedSessions = new Set<string>()
   // Index each session chunk as it loads instead of accumulating every
   // observation first, so peak memory stays bounded to one chunk.
   let indexed = 0
@@ -562,18 +619,18 @@ export async function rebuildIndex(kv: StateKV): Promise<number> {
         try {
           return await kv.list<CompressedObservation>(KV.observations(s.id))
         } catch {
-          failedSessions.push(s.id)
+          failedSessions.add(s.id)
           return [] as CompressedObservation[]
         }
       })
     )
     const chunkObs = results.flat()
     if (chunkObs.length > 0) {
-      indexed += await indexRecords(chunkObs, [])
+      indexed += await indexRecords(chunkObs, [], kv)
     }
   }
-  if (failedSessions.length > 0) {
-    logger.warn('rebuildIndex: failed to load observations for sessions', { failedSessions })
+  if (failedSessions.size > 0) {
+    logger.warn('rebuildIndex: failed to load observations for sessions', { failedSessions: [...failedSessions] })
   }
 
   indexed += await indexRecords([], memories)
@@ -738,7 +795,7 @@ async function runKeywordRebuild(
     scheduleKeywordRetry(kv)
     return { documents, vectorJobs, fullBackfillPending, historicalVectorGaps }
   }
-  const failedSessions: string[] = []
+  const failedSessions = new Set<string>()
   for (let batch = 0; batch < sessions.length; batch += 10) {
     const chunk = sessions.slice(batch, batch + 10)
     const results = await Promise.all(
@@ -746,23 +803,32 @@ async function runKeywordRebuild(
         try {
           return await kv.list<CompressedObservation>(KV.observations(s.id))
         } catch {
-          failedSessions.push(s.id)
+          failedSessions.add(s.id)
           return [] as CompressedObservation[]
         }
       })
     )
     for (const obs of results.flat()) {
-      if (!obs.title || !obs.narrative) continue
-      idx.add(obs)
+      if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
+      if (obs.turnText) {
+        try {
+          if (!await indexRetained(idx, kv, obs)) continue
+        } catch {
+          failedSessions.add(obs.sessionId)
+          continue
+        }
+      } else {
+        idx.add(obs)
+      }
       if (backfillEligible && vi?.captureVectors?.restore(vi, obs, currentEmbeddingProvider)) scheduleIndexSave()
       consider(obs.id, obs.sessionId, observationEmbedText(obs), obs.timestamp, "observation")
       documents++
     }
   }
-  if (failedSessions.length > 0) {
+  if (failedSessions.size > 0) {
     bm25RebuildIncomplete = true
     for (const id of failedSessions) keywordRetry.sessions.add(id)
-    logger.warn('rebuildKeywordIndex: failed to load observations for sessions', { failedSessions })
+    logger.warn('rebuildKeywordIndex: failed to load observations for sessions', { failedSessions: [...failedSessions] })
   }
   if (memoriesLoaded) memoryIndexReady = true
   scheduleKeywordRetry(kv)
@@ -863,7 +929,7 @@ function scheduleKeywordRetry(kv: StateKV): void {
   keywordRetry.timer.unref?.()
 }
 
-async function listSessionObservations(kv: StateKV, scope: string, pageSize: number): Promise<CompressedObservation[]> {
+async function listSessionObservations(kv: StateKV, scope: ReturnType<typeof KV.observations>, pageSize: number): Promise<CompressedObservation[]> {
   if (typeof kv.iterate !== 'function') return kv.list<CompressedObservation>(scope)
   const out: CompressedObservation[] = []
   for await (const page of kv.iterate<CompressedObservation>(scope, { pageSize })) out.push(...page)
@@ -910,12 +976,24 @@ async function retryKeywordRebuild(kv: StateKV, generation: number): Promise<voi
       for (let i = 0; i < chunk.length; i++) {
         const observations = results[i]
         if (!observations) continue
+        let failed = false
         for (const obs of observations) {
           if (!obs.title || !obs.narrative || idx.has(obs.id)) continue
-          idx.add(obs)
+          if (obs.turnText) {
+            try {
+              const indexed = await indexRetained(idx, kv, obs)
+              if (!current()) return
+              if (!indexed) continue
+            } catch {
+              if (!current()) return
+              failed = true
+              continue
+            }
+          } else idx.add(obs)
           added++
         }
-        keywordRetry.sessions.delete(chunk[i])
+        if (!current()) return
+        if (!failed) keywordRetry.sessions.delete(chunk[i])
       }
     }
   } catch (err) {
@@ -1044,6 +1122,9 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       targetLayer?: SearchLayer
       agentId?: string
       callerAgentId?: string
+      rerankDeadline?: number
+      rerankDeadlineIsHard?: boolean
+      suppressAccessTracking?: boolean
     }) => {
       const idx = getSearchIndex()
 
@@ -1181,7 +1262,13 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
         observation: CompressedObservation
         layer: SearchResultLayer
       } | null>>()
-      const hybridRequest: HybridSearchRequest = { accepts, ...(projectFilter ? { project: projectFilter } : {}) }
+      const hybridRequest: HybridSearchRequest = {
+        accepts,
+        ...(projectFilter ? { project: projectFilter } : {}),
+        ...(typeof data.rerankDeadline === "number" && Number.isFinite(data.rerankDeadline)
+          ? { rerankDeadline: data.rerankDeadline, rerankDeadlineIsHard: data.rerankDeadlineIsHard === true }
+          : {}),
+      }
       if (window > hybridLimit) hybridRequest.candidateWindow = window
       let enriched: SearchResult[] = []
       let useHybridRanker = hybridRanker !== null
@@ -1291,11 +1378,11 @@ export function registerSearchFunction(sdk: IIIClient, kv: StateKV): void {
       if (question) enriched = rankLinkedMemories(question, enriched).slice(0, effectiveLimit)
       if (format === "evidence") {
         const packet = await buildEvidenceResponse(enriched, query, tokenBudget, hybridRequest.graphSkipped, undefined, data.limit)
-        void recordAccessBatch(kv, packet.evidence.map(([source]) => typeof source === "string" ? source : source.obsId))
+        if (!data.suppressAccessTracking) void recordAccessBatch(kv, packet.evidence.map(([source]) => typeof source === "string" ? source : source.obsId))
         return packet
       }
       const response = buildRecallResponse(enriched, format as RecallFormat, tokenBudget, query, data.limit)
-      void recordAccessBatch(
+      if (!data.suppressAccessTracking) void recordAccessBatch(
         kv,
         enriched.slice(0, response.results.length).map((result) => result.observation.id),
       )

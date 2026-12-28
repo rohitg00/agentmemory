@@ -18,7 +18,8 @@ import {
   type GraphObservationAuthorization,
 } from "../functions/graph-retrieval.js";
 import { extractEntitiesFromQuery } from "../functions/query-expansion.js";
-import { rerank } from "./reranker.js";
+import { rerank, rerankSearchBudgetMs, withinExternalRerankDeadline } from "./reranker.js";
+import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
 
 const RRF_K = 60;
@@ -42,11 +43,29 @@ export interface HybridSearchRequest {
   candidateWindow?: number;
   graphSkipped?: boolean;
   graphSpentMs?: number;
+  rerankDeadline?: number;
+  rerankDeadlineIsHard?: boolean;
+  authorizeExternalRerank?: (result: HybridSearchResult) => Promise<boolean>;
 }
 
 export class HybridSearch {
   private graphRetrieval: GraphRetrieval;
   private lastGraphTimeoutWarningAt = -Infinity;
+  private readonly memorySnapshots = new WeakMap<HybridSearchResult, Memory>();
+
+  private async authorizeExternalSnapshot(
+    result: HybridSearchResult,
+    authorizeGraph: GraphObservationAuthorization,
+  ): Promise<boolean> {
+    try {
+      const record = result.layer === "memory" ? this.memorySnapshots.get(result) : result.observation;
+      if (!record || record.id !== result.observation.id || record.title !== result.observation.title ||
+          ("content" in record ? record.content : record.narrative) !== result.observation.narrative) return false;
+      return await authorizeGraph(record, result.sessionId, <T>(scope: string, id: string) => this.kv.get<T>(scope, id));
+    } catch {
+      return false;
+    }
+  }
 
   constructor(
     private bm25: SearchIndex,
@@ -62,7 +81,12 @@ export class HybridSearch {
   }
 
   async search(query: string, limit = 20, targetLayer: SearchLayer = "all", authorizeGraph?: GraphObservationAuthorization, request?: HybridSearchRequest): Promise<HybridSearchResult[]> {
-    return this.tripleStreamSearch(query, limit, targetLayer, this.graphRetrieval.createQuery(authorizeGraph, request?.project), undefined, true, request);
+    const rerankRequest = request ?? (this.rerankEnabled ? { rerankDeadline: Date.now() + rerankSearchBudgetMs() } : undefined);
+    if (rerankRequest && this.rerankEnabled) rerankRequest.rerankDeadline ??= Date.now() + rerankSearchBudgetMs();
+    if (rerankRequest && authorizeGraph && getEnvVar("RERANK_BASE_URL")?.trim() && !rerankRequest.authorizeExternalRerank) {
+      rerankRequest.authorizeExternalRerank = (result) => this.authorizeExternalSnapshot(result, authorizeGraph);
+    }
+    return this.tripleStreamSearch(query, limit, targetLayer, this.graphRetrieval.createQuery(authorizeGraph, request?.project), undefined, true, rerankRequest);
   }
 
   async searchWithExpansion(
@@ -71,6 +95,7 @@ export class HybridSearch {
     expansion: QueryExpansion,
     targetLayer: SearchLayer = "all",
     authorizeGraph?: GraphObservationAuthorization,
+    request?: HybridSearchRequest,
   ): Promise<HybridSearchResult[]> {
     const allQueries = [
       query,
@@ -85,8 +110,14 @@ export class HybridSearch {
 
     const graphQuery = this.graphRetrieval.createQuery(authorizeGraph);
     const retrievalLimit = this.rerankEnabled ? Math.max(limit, 20) : limit;
+    const rerankRequest = request ?? (this.rerankEnabled
+      ? { rerankDeadline: Date.now() + rerankSearchBudgetMs() }
+      : {});
+    if (authorizeGraph && getEnvVar("RERANK_BASE_URL")?.trim() && !rerankRequest.authorizeExternalRerank) {
+      rerankRequest.authorizeExternalRerank = (result) => this.authorizeExternalSnapshot(result, authorizeGraph);
+    }
     const resultSets = await Promise.all(
-      allQueries.map((q) => this.tripleStreamSearch(q, retrievalLimit, targetLayer, graphQuery, allEntities, false)),
+      allQueries.map((q) => this.tripleStreamSearch(q, retrievalLimit, targetLayer, graphQuery, allEntities, false, rerankRequest)),
     );
 
     const merged = new Map<string, HybridSearchResult>();
@@ -105,7 +136,7 @@ export class HybridSearch {
           b.combinedScore - a.combinedScore ||
           (a.observation.id < b.observation.id ? -1 : a.observation.id > b.observation.id ? 1 : 0),
       );
-    return this.rerankResults(query, combined, limit);
+    return this.rerankResults(query, combined, limit, rerankRequest);
   }
 
   private async tripleStreamSearch(
@@ -287,7 +318,7 @@ export class HybridSearch {
 
     // Linked recall can inspect the already enriched tail without widening graph search or fusion.
     const outputLimit = Math.max(limit, request?.candidateWindow ?? 0);
-    return applyReranking ? this.rerankResults(query, enriched, outputLimit) : enriched.slice(0, limit);
+    return applyReranking ? this.rerankResults(query, enriched, outputLimit, request) : enriched.slice(0, limit);
   }
 
   private async graphResults(
@@ -338,10 +369,42 @@ export class HybridSearch {
     }
   }
 
-  private async rerankResults(query: string, results: HybridSearchResult[], limit: number): Promise<HybridSearchResult[]> {
+  private async rerankResults(
+    query: string,
+    results: HybridSearchResult[],
+    limit: number,
+    request?: HybridSearchRequest,
+  ): Promise<HybridSearchResult[]> {
     if (this.rerankEnabled && results.length > 1) {
       try {
-        return (await rerank(query, results, 20)).slice(0, limit);
+        if (request && this.rerankEnabled) request.rerankDeadline ??= Date.now() + rerankSearchBudgetMs();
+        const authorize = getEnvVar("RERANK_BASE_URL")?.trim() && request?.authorizeExternalRerank ? request.authorizeExternalRerank : undefined;
+        let externalAllowed = results;
+        if (authorize) {
+          const candidates = results.slice(0, 20);
+          const decisions = await withinExternalRerankDeadline(
+            () => Promise.all(candidates.map(async (result) => {
+              try {
+                return await authorize(result);
+              } catch {
+                return false;
+              }
+            })),
+            request?.rerankDeadline,
+            request?.rerankDeadlineIsHard === true,
+          );
+          externalAllowed = decisions ? candidates.filter((_, index) => decisions[index]) : [];
+        }
+        const ranked = await rerank(
+          query,
+          results,
+          20,
+          request?.rerankDeadline,
+          this.rerankEnabled,
+          externalAllowed,
+          request?.rerankDeadlineIsHard === true,
+        );
+        return ranked.slice(0, limit);
       } catch {
         return results.slice(0, limit);
       }
@@ -429,7 +492,7 @@ export class HybridSearch {
         const obs = await this.kv
           .get<CompressedObservation>(KV.observations(r.sessionId), r.obsId)
           .catch(() => null);
-        if (obs) return { observation: obs, layer: "observation" as const };
+        if (obs) return { observation: obs, layer: "observation" as const, memory: undefined };
         // Fallback: indexed entry may originate from mem::remember, which
         // writes to KV.memories with a synthetic sessionId ("memory" or the
         // memory's first associated session). Coerce the Memory record into
@@ -437,14 +500,16 @@ export class HybridSearch {
         const mem = await this.kv
           .get<Memory>(KV.memories, r.obsId)
           .catch(() => null);
-        return mem && mem.isLatest !== false ? { observation: memoryToObservation(mem), layer: "memory" as const } : null;
+        if (!mem || mem.isLatest === false) return null;
+        const memory = { ...mem };
+        return { observation: memoryToObservation(memory), layer: "memory" as const, memory };
       }),
     );
     const enriched: HybridSearchResult[] = [];
     for (let i = 0; i < sliced.length; i++) {
       const resolved = observations[i];
       if (resolved) {
-        enriched.push({
+        const result: HybridSearchResult = {
           observation: resolved.observation,
           layer: resolved.layer,
           bm25Score: sliced[i].bm25Score,
@@ -453,7 +518,9 @@ export class HybridSearch {
           combinedScore: sliced[i].combinedScore,
           sessionId: sliced[i].sessionId,
           graphContext: sliced[i].graphContext,
-        });
+        };
+        if (resolved.memory) this.memorySnapshots.set(result, resolved.memory);
+        enriched.push(result);
       }
     }
     return enriched;

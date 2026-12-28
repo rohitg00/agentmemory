@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
-import type { CompressedObservation } from "../src/types.js";
+import type { CompressedObservation, Session } from "../src/types.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -80,6 +80,7 @@ async function setup() {
   const second = await instance();
   const observations = (sid = SID) => [...(kv.store.get(KV.observations(sid))?.values() ?? [])] as CompressedObservation[];
   return { first, second, observations, requests, instance,
+    session: () => kv.get<Session>(KV.sessions, SID),
     restartCapture: () => {
       capture.stop();
       dedup.stop();
@@ -245,6 +246,7 @@ describe("OpenCode prompt delivery", () => {
     const h = await setup();
     const event = { sessionID: SID, messageID: "message_1", prompt: { text: "read the file" }, delivery: "steer" };
     await Promise.all([h.first.prompt(event), h.second.prompt(event)]);
+    expect((await h.session())?.firstPrompt).toBe(event.prompt.text);
     expect(h.observations()).toHaveLength(1);
   });
 

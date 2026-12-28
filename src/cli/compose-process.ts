@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
@@ -69,6 +69,31 @@ export function classifyComposeProcess(
   if (!ownedCommand) return "foreign";
   if (inspected.executable && sameResolvedExecutable(inspected.executable, expected.binPath, windows)) return "match";
   return "unknown";
+}
+
+export function inspectWindowsProcess(
+  pid: number,
+  run: (file: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) => string = execFileSync,
+): { command: string; executable: string } | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    // Search only Windows' own modules: a short-lived PowerShell otherwise reads
+    // every installed one each time, over 20 s with Az or AWS Tools present.
+    const script = [
+      "$env:PSModulePath = $PSHOME + '\\Modules'",
+      `$process = CimCmdlets\\Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop`,
+      "if ($process) { @{ command = $process.CommandLine; executable = $process.ExecutablePath } | Microsoft.PowerShell.Utility\\ConvertTo-Json -Compress }",
+    ].join("; ");
+    // Cold Windows runners can take over 30 s. Leave time for compose::status within the 60 s start gate.
+    const result = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 45_000,
+    });
+    const { command, executable } = JSON.parse(result.trim());
+    if (typeof command !== "string" || typeof executable !== "string") return null;
+    return { command, executable };
+  } catch {
+    return null;
+  }
 }
 
 export function readUnixProcessExecutable(pid: number, os: "darwin" | "linux"): string {
