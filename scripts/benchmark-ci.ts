@@ -144,27 +144,32 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
     savedMemory("previous", priorSearch), savedMemory("candidate", search), sqlite,
   ]);
 
-  const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
-  // The separate process measures peak RSS for QA preparation independently of the other suites.
-  const prompts = values.full ? prepareCompactReport(() => {
-    const dir = join(output, "compact");
-    execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
-      "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", long.path, "--out", dir], { stdio: "inherit" });
-    return readFileSync(join(dir, "summary.json"), "utf8");
-  }) : undefined;
-  const promptFailure = prompts?.error ? "## " + prompts.error.message + "\n\nSee the worker error in the job log.\n" : "";
-  if (prompts?.error) {
-    console.error(prompts.error);
-    appendFileSync(join(output, "summary.md"), "\n" + promptFailure);
+  async function evaluateLongMemEval() {
+    if (!values.full && values.base === undefined) return {};
+    const long = await ensureDataset(LONGMEMEVAL_S, LONGMEMEVAL_S.defaultPath, pin);
+    // The separate process measures peak RSS for QA preparation independently of the other suites.
+    const prompts = values.full ? prepareCompactReport(() => {
+      const dir = join(output, "compact");
+      execFileSync(process.execPath, ["--import", "tsx", "eval/runner/longmemeval-qa.ts", "--prepare-only", "--offline",
+        "--adapter", "bm25", "--k", "30", "--context-tokens", "5012", "--data", long.path, "--out", dir], { stdio: "inherit" });
+      return readFileSync(join(dir, "summary.json"), "utf8");
+    }) : undefined;
+    const promptFailure = prompts?.error ? "## " + prompts.error.message + "\n\nSee the worker error in the job log.\n" : "";
+    if (prompts?.error) {
+      console.error(prompts.error);
+      appendFileSync(join(output, "summary.md"), "\n" + promptFailure);
+    }
+    const questions = loadLongMemEval(long.path);
+    const { paired, control } = await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
+      values.full ? questions : longMemEvalSmoke(questions), [long.path]);
+    const longMemEval = {
+      unscorable: paired.totals.unscorable,
+      panels: Object.entries(paired.byType).filter(([, row]) => row.scored)
+        .map(([type, row]) => measuredPanel(type, tag, row, control.byType[type])),
+    };
+    return { paired, longMemEval, prompts, promptFailure };
   }
-  const questions = loadLongMemEval(long.path);
-  const { paired, control } = await run("longmemeval", values.full ? "LongMemEval-S" : "LongMemEval-S smoke",
-    values.full ? questions : longMemEvalSmoke(questions), [long.path]);
-  const longMemEval = {
-    unscorable: paired.totals.unscorable,
-    panels: Object.entries(paired.byType).filter(([, row]) => row.scored)
-      .map(([type, row]) => measuredPanel(type, tag, row, control.byType[type])),
-  };
+  const { paired, longMemEval, prompts, promptFailure } = await evaluateLongMemEval();
 
   const archive = readFileSync("website/public/comparison-runs.json", "utf8");
   const published = JSON.parse(archive);
@@ -201,7 +206,7 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
     ...passageLosses.slice(0, 20).map(id => "- `" + id + "`"),
     "",
   ].join("\n");
-  const report = [promptFailure, summary, costSummary, longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
+  const report = [promptFailure, summary, costSummary, paired && longMemEvalTable(paired.byType), guard].filter(Boolean).join("\n");
   writeFileSync(join(output, "summary.md"), report);
   writeFileSync(join(output, "comparison-runs.json"), archive);
   console.log(report);
@@ -217,7 +222,7 @@ async function benchmarkRetrieval(Index: typeof SearchIndex, priorSearch: typeof
       ". See the benchmark artifacts.",
     );
   }
-  if (performance && prompts?.report && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
+  if (performance && paired && prompts?.report && !dirty && !hasLocalChanges() && git("rev-parse", "HEAD") === candidate) {
     const { benchmark, datasetSha256, k, metric, baselineAdapter, candidateAdapter, maxPossible, totals, byType } = paired;
     const { fixtures, rounds, platform, node, rows, regressions } = performance;
     writeFileSync(join(output, "retrieval-report.json"), JSON.stringify({

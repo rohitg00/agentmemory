@@ -82,6 +82,34 @@ describe("question focus in keyword search", () => {
     }
   });
 
+  it("ranks a detailed expiry date above a short approval prediction", () => {
+    const index = indexNotes({
+      approval: "Lighthouse permit: approval likely in June",
+      expiry: "The lighthouse permit expires on May 20. A renewal requires a signed inspection report, confirmation of insurance, a current site plan and an application fee.",
+    });
+    const query = "When would the lighthouse permit likely expire?";
+    expect(index.search(query, 1)[0]?.obsId).toBe("expiry");
+    expect(index.search(query)).toEqual(index.search("When would the lighthouse permit expire?"));
+  });
+
+  it("keeps rare hints behind subject matches and available within the requested scope", () => {
+    const index = indexNotes({
+      flag: "likely is enabled in production",
+      schedule: "The rollout starts on Friday",
+      other: "The rollout ends on Monday",
+    });
+    const query = "When would the rollout likely happen?";
+    expect(index.search(query, 1)[0]?.obsId).toBe("schedule");
+    expect(index.search(query).map(row => row.obsId)).toEqual(["schedule", "other", "flag"]);
+    expect(index.search(query, 1, "all", id => id === "flag")[0]?.obsId).toBe("flag");
+    expect(index.search(query, 1, "memory")).toEqual([]);
+  });
+
+  it("distinguishes Mark as a name from the verb in a flag assignment", () => {
+    const index = indexNotes({ person: "Mark arrives tomorrow", guess: "The train will likely arrive late" });
+    expect(index.search("When would Mark likely arrive?")).toEqual(index.search("When would Mark arrive?"));
+  });
+
   it("prioritizes the subject when likely follows a pronoun directly", () => {
     const index = indexNotes({
       delays: "Likely airport delays due to fog",
@@ -109,6 +137,17 @@ describe("question focus in keyword search", () => {
     }
     expect(index.search("When would we set likely false?").map(row => row.obsId)).toEqual(["flag"]);
     expect(index.search("When would the rollout set likely true?")).toEqual(index.search("rollout set likely true"));
+  });
+
+  it.each([
+    "When would we mark likely active?",
+    "When would we set likely active?",
+  ])("ranks the named flag above its state for %s", query => {
+    const index = indexNotes({
+      state: "The rollout is active while production metrics are collected",
+      flag: "The rollout policy enables likely after canary checks pass",
+    });
+    expect(index.search(query, 1)[0]?.obsId).toBe("flag");
   });
 
   it("keeps the full weight of other words with the same stem as likely", () => {

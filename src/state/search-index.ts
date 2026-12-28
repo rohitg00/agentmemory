@@ -138,8 +138,8 @@ function likelyRole(query: string): "filler" | "hint" | undefined {
   if (!ending) return;
   const before = ending[1].toLowerCase();
   if (QUERY_STOP_WORDS.has(before) || QUESTION_FILLERS.has(before) || /^(?:true|false)$/i.test(ending[2])) return;
-  // "permit likely expire" and "mark likely active" have the same shape.
-  // Keep an ambiguous match available even when other keywords also match.
+  // A state-setting verb takes the flag name as its object. Keep names like "Mark" distinct.
+  if (/^(?:mark|set|toggle|switch|turn|make|keep|label)$/.test(ending[1])) return;
   return /^be$/i.test(ending[2]) ? "filler" : "hint";
 }
 
@@ -508,10 +508,11 @@ export class SearchIndex {
     }
 
     if (hint) {
-      // A separate explicit term such as "liked" can have the same stem as "likely".
+      // Keep hint-only postings eligible after scope filtering, without letting a rare
+      // adverb boost a document. An explicit term like "liked" still owns its stem.
       const key = stem(hint);
       const entry = queryTerms.get(key);
-      if (entry && rawTerms.indexOf(key) === rawTerms.lastIndexOf(key)) entry.weight *= 0.5;
+      if (entry && rawTerms.indexOf(key) === rawTerms.lastIndexOf(key)) entry.weight = 0;
     }
 
     const scores = new Map<string, number>();

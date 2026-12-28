@@ -99,6 +99,8 @@ node --import tsx scripts/benchmark-ci.ts --base origin/main --full --out eval/r
 node --import tsx scripts/benchmark-ci.ts --full --out eval/reports/release-check
 ```
 
-Omit `--full` for a local 50-question LongMemEval-S smoke sample. Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow.
+Use `--base origin/main` without `--full` for a 50-question LongMemEval-S smoke sample. Omit both flags to skip LongMemEval-S and its dataset download.
+
+Inspect `paired.json` under each workload for gains, regressions and misses. Invalid receipts or incomplete runs fail the workflow.
 
 To refresh the website, run the full comparison from a clean checkout and copy the resulting `retrieval-report.json` into `website/public/`. Review the measured revisions and results before committing. The page is a dated snapshot. The workflow never publishes it automatically.
