@@ -7,6 +7,7 @@ import { KV } from "../state/schema.js";
 import type { CompressedObservation, ObservationSource, Origin, Session, SessionSummary } from "../types.js";
 import type { StoredObservation } from "./compression-state.js";
 import { stripImportData } from "./privacy.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 const MAX_TITLE = 80;
 const MAX_PREVIEW = 200;
@@ -171,8 +172,7 @@ function shorten(text: string): string {
 
 // The first line that says something, joined with the next ones while it doesn't, up to the end of its first sentence.
 function firstStatement(text: string): string {
-  const readable = text
-    .slice(0, MAX_READ)
+  const readable = sliceUtf16Safe(text, MAX_READ)
     .replace(CODE_BLOCK, "\n")
     .replace(LINK, shortLink)
     .replace(UNIX_PATH, (path) => path.split("/").filter(Boolean).at(-1) ?? "")
@@ -193,7 +193,7 @@ export function promptTitle(prompt: string | undefined): string | undefined {
 }
 
 function excerpt(text: string): string {
-  return text.replace(/\s+/g, " ").trim().slice(0, MAX_PREVIEW);
+  return sliceUtf16Safe(text.replace(/\s+/g, " ").trim(), MAX_PREVIEW);
 }
 
 // The start of a prompt without the tags around pasted text. Empty when nobody typed it.
@@ -253,7 +253,10 @@ export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: 
 
 export function givenTitle(title: unknown): string | undefined {
   if (typeof title !== "string" || PLACEHOLDER.test(title.trim())) return undefined;
-  const text = withoutOpaque(title.slice(0, MAX_READ)).replace(/\s+/g, " ").trim().slice(0, MAX_PREVIEW);
+  const text = sliceUtf16Safe(
+    withoutOpaque(sliceUtf16Safe(title, MAX_READ)).replace(/\s+/g, " ").trim(),
+    MAX_PREVIEW,
+  );
   return /[^\s…]/.test(text) ? text : undefined;
 }
 

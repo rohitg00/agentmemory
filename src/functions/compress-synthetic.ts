@@ -6,6 +6,7 @@ import type {
 import { stableStringify } from "../capture/event-id.js";
 import { createObservationSource, normalizeFileCwd } from "./observation-source.js";
 import { stripPrivateData } from "./privacy.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 
 function inferType(
   toolName: string | undefined,
@@ -125,8 +126,8 @@ function stringifyForNarrative(v: unknown): string {
 
 function truncate(s: string, n: number): string {
   if (s.length <= n) return s;
-  const end = /[\uD800-\uDBFF]/.test(s[n - 2]) ? n - 2 : n - 1;
-  return s.slice(0, end) + "\u2026";
+  if (n <= 1) return sliceUtf16Safe(s, n);
+  return sliceUtf16Safe(s, n - 1) + "\u2026";
 }
 
 function keepEnds(s: string, n: number): string {

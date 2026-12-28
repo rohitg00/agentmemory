@@ -18,6 +18,7 @@ import {
   lookupObservationSession,
 } from "../state/obs-index.js";
 import { recordAccessBatch } from "./access-tracker.js";
+import { normalizeAgentId } from "../utils/utf16.js";
 import {
   getAgentId,
   isAgentScopeIsolated,
@@ -112,10 +113,7 @@ export function registerSmartSearchFunction(
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
-      const callerAgentId =
-        !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
-          ? data.callerAgentId.trim().slice(0, 128)
-          : undefined;
+      const callerAgentId = !isolated ? normalizeAgentId(data.callerAgentId) : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
         : explicitAgentId ?? envAgentId ?? callerAgentId;
