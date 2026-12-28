@@ -585,6 +585,40 @@ describe("Sentinels Functions", () => {
       expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ status: "expired" });
     });
 
+    it.each([
+      { when: "at its deadline", elapsedMs: DAY_MS, expiresInMs: undefined },
+      { when: "after its deadline and later expiry", elapsedMs: 3 * DAY_MS, expiresInMs: 2 * DAY_MS },
+    ])("keeps timer_elapsed on a manual trigger $when after its callback was lost", async ({ elapsedMs, expiresInMs }) => {
+      const { action } = await sdk.trigger("mem::action-create", { title: "after timer" });
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "overdue", type: "timer", config: { durationMs: DAY_MS }, expiresInMs, linkedActionIds: [action.id],
+      });
+      await sdk.trigger("mem::action-update", { actionId: action.id, status: "blocked" });
+      vi.clearAllTimers();
+      await vi.advanceTimersByTimeAsync(elapsedMs);
+
+      expect(await sdk.trigger("mem::sentinel-trigger", { sentinelId: sentinel.id, result: "manual" }))
+        .toEqual({ success: false, error: "sentinel already triggered" });
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({
+        status: "triggered",
+        result: { reason: "timer_elapsed", durationMs: DAY_MS },
+      });
+      expect(await sdk.trigger("mem::action-get", { actionId: action.id })).toMatchObject({
+        action: { status: "pending" },
+      });
+    });
+
+    it("accepts a manual result before the timer deadline", async () => {
+      const { sentinel } = await sdk.trigger("mem::sentinel-create", {
+        name: "early", type: "timer", config: { durationMs: DAY_MS },
+      });
+      await vi.advanceTimersByTimeAsync(DAY_MS - 1);
+      expect(await sdk.trigger("mem::sentinel-trigger", { sentinelId: sentinel.id, result: "manual" }))
+        .toMatchObject({ success: true, sentinel: { status: "triggered", result: "manual" } });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await kv.get("mem:sentinels", sentinel.id)).toMatchObject({ result: "manual" });
+    });
+
     it.each([DAY_MS, 2 * DAY_MS])("lets healing expire timers when expiry comes first or ties (%i)", async durationMs => {
       const { registerDiagnosticsFunction } = await import("../src/functions/diagnostics.js");
       registerDiagnosticsFunction(sdk as never, kv as never);
