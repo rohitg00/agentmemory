@@ -25,6 +25,33 @@ function vectorNorm(values: Float32Array): number {
 
 type IndexedVector = Readonly<VectorEntry & { norm: number }>;
 
+type HeapEntry = {
+  obsId: string;
+  sessionId: string;
+  score: number;
+  rank: number;
+};
+
+function heapBefore(a: HeapEntry, b: HeapEntry): boolean {
+  return a.score < b.score || (a.score === b.score && a.rank < b.rank);
+}
+
+function siftDown(heap: HeapEntry[], index: number, size: number): void {
+  const entry = heap[index];
+  const half = size >>> 1;
+  while (index < half) {
+    let child = (index << 1) + 1;
+    const right = child + 1;
+    if (right < size && heapBefore(heap[right], heap[child])) {
+      child = right;
+    }
+    if (!heapBefore(heap[child], entry)) break;
+    heap[index] = heap[child];
+    index = child;
+  }
+  heap[index] = entry;
+}
+
 // Embeddings belong to the index. Updates replace the whole entry, including the norm.
 function vectorEntry(sessionId: string, embedding: Float32Array): IndexedVector {
   return { sessionId, embedding, norm: vectorNorm(embedding) };
@@ -176,12 +203,12 @@ export class VectorIndex {
     resolveLayer?: SearchLayerResolver,
     accepts?: (obsId: string) => boolean,
   ): Array<{ obsId: string; sessionId: string; score: number }> {
-    const results: Array<{
-      obsId: string;
-      sessionId: string;
-      score: number;
-    }> = [];
+    const maxResults = Math.floor(limit);
+    if (!(maxResults > 0)) return [];
+
+    const heap: HeapEntry[] = [];
     let minScore = -Infinity;
+    let replacementRank = 0;
     // A caller-provided predicate can mutate the query between candidates.
     if (accepts || resolveLayer) query = new Float32Array(query);
     const queryNorm = vectorNorm(query);
@@ -190,21 +217,28 @@ export class VectorIndex {
       if (accepts && !accepts(obsId)) continue;
       if (!matchesSearchLayer(obsId, entry.sessionId, targetLayer, resolveLayer?.(obsId, entry.sessionId))) continue;
       const score = cosineSimilarity(query, queryNorm, entry);
-      if (results.length < limit) {
-        results.push({ obsId, sessionId: entry.sessionId, score });
-        if (results.length === limit) {
-          results.sort((a, b) => a.score - b.score);
-          minScore = results[0].score;
+      if (heap.length < maxResults) {
+        heap.push({ obsId, sessionId: entry.sessionId, score, rank: heap.length });
+        if (heap.length === maxResults) {
+          const size = heap.length;
+          for (let i = (size >>> 1) - 1; i >= 0; i--) {
+            siftDown(heap, i, size);
+          }
+          minScore = heap[0].score;
         }
       } else if (score > minScore) {
-        results[0] = { obsId, sessionId: entry.sessionId, score };
-        results.sort((a, b) => a.score - b.score);
-        minScore = results[0].score;
+        const evicted = heap[0];
+        evicted.obsId = obsId;
+        evicted.sessionId = entry.sessionId;
+        evicted.score = score;
+        evicted.rank = --replacementRank;
+        siftDown(heap, 0, heap.length);
+        minScore = heap[0].score;
       }
     }
 
-    results.sort((a, b) => b.score - a.score);
-    return results;
+    heap.sort((a, b) => b.score - a.score || a.rank - b.rank);
+    return heap.map(({ obsId, sessionId, score }) => ({ obsId, sessionId, score }));
   }
 
   get size(): number {
