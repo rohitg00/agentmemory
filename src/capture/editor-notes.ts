@@ -31,10 +31,36 @@ const PARAMETER_START = new RegExp(/(?:\bfunction\s*[$\p{ID_Continue}]*|=(?:\s*a
 const SELECTED_FUNCTION = new RegExp(/^\s*(?:export\s+)?function\s+[$\p{ID_Continue}]+/u.source + TYPE_PARAMETERS.source + "\\(", "u");
 // Declaration heads can also put words next to each other.
 const DECLARATION_WORD = /^(?:const|let|var|function|class|async|export|import|default|extends|implements|type|interface|enum|declare|as|satisfies|of)$/;
-const CONDITION = /(?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*(?:[$\p{ID_Continue}.]+\s+(?:instanceof|in)\s+)?[$\p{ID_Continue}.]+/u;
-const BRANCHES = /\s*\?(?=\s*[^;?:\s][^;:]*:\s*[^;\s}]|\s*[$\p{ID_Continue}.]+\()/u;
-const CONDITIONAL = new RegExp(/(^|[=(:,;{}!?&|)\[])\s*/.source + CONDITION.source + BRANCHES.source, "gu");
-const QUESTION_LABEL = /^[;!)}]\s+[\p{L}\p{M}]+\s*\?\s+\p{Lu}\p{Ll}+:\s+\p{L}+(?:\s+\p{L}|[.!?](?=\s|$))/u;
+const CONDITION = /(?:^|[=(:,;{}!?&|)\[])\s*((?:(?:return|throw|case|yield|typeof|void|await|delete|new)\s+)*[$\p{ID_Continue}.]+)\s*$/u;
+const TYPE_TEST = /\b(?:extends|as|satisfies|instanceof|in)\s+(?:(?:infer|keyof|readonly|typeof|unique)\s+)*[$\p{ID_Continue}.]+\s*$/u;
+const BRANCHES = /^\s*[^;?:\s][^;:]*:\s*[^;\s}]/;
+const CALL_BRANCH = /^\s*[$\p{ID_Continue}.]+\(/u;
+const QUESTION_LABEL = /^\s+\p{Lu}\p{Ll}+:\s+\p{L}+(?:\s+\p{L}|[.!?](?=\s|$))/u;
+
+function conditional(before: string, after: string): boolean {
+  const condition = CONDITION.exec(before);
+  const typeTest = TYPE_TEST.test(before);
+  if (!condition && !typeTest) return false;
+  if ((typeTest || /^[;!)}]\s/.test(condition?.[0] ?? "")) && QUESTION_LABEL.test(after)) return false;
+  const call = CALL_BRANCH.exec(after);
+  if (!call) return BRANCHES.test(after);
+
+  // An argument can have its own colons. Look past the whole call before
+  // deciding whether it begins a sentence ("return null? total() throws").
+  let depth = 1;
+  for (let i = call[0].length; i < after.length; i++) {
+    if (after[i] === "(") depth++;
+    if (after[i] === ")") depth--;
+    if (depth) continue;
+    const rest = after.slice(i + 1);
+    if (/^\s*\p{Sentence_Terminal}(?=\s|$)/u.test(rest)) return false;
+    if (!/^\s+\p{L}/u.test(rest) || /^\s+(?:as|satisfies|instanceof|in)\b/.test(rest)) return true;
+    // A clipped "active? enable()" without a sentence ending is ambiguous.
+    return (typeTest || /^\p{Ll}[\p{ID_Continue}.]*$/u.test(condition?.[1] ?? "")) &&
+      !/\p{Sentence_Terminal}(?=\s|$)/u.test(rest);
+  }
+  return true;
+}
 
 // Only used on legacy excerpts (at most 200 characters). Track the last
 // significant token without consuming it as part of a pattern. In particular,
@@ -69,7 +95,10 @@ function selectionProse(body: string): string {
     // Outside a group, a prose label must not start a conditional. Inside
     // a group keep object properties and case labels as code boundaries.
     const label = token === ":" && !statements.length && !TYPED_BINDING.test(prose) &&
-      !(previous === ")" && parameters) && !/\?[^;{}]*$/.test(prose);
+      !(previous === ")" && parameters) && !/\?[^;]*$/.test(prose);
+    // A type annotation can follow an optional member or parameter. A
+    // colon in the user's next sentence (including a smiley) is unrelated.
+    if (token === ":" && statements.length) prose = prose.replace(/\?\s*$/, " ");
     prose += comment || label ? " " : literal ? "x" : token;
     if (comment || !token.trim()) continue;
     const word: string = previous === "." ? "" : token;
@@ -78,8 +107,9 @@ function selectionProse(body: string): string {
     const possessive: boolean = words === 1 && /^['’]s?(?=\s|$)/u.test(body);
     // A type can follow a value, but "Display as dialog title" starts with
     // prose. Only a declaration colon, never a prose label, expects a type.
-    const cast = !words && !expressionStart && (word === "as" || word === "satisfies");
-    const typeOperator: boolean = operand && /^(?:as|satisfies|:)$/.test(previous) && /^(?:keyof|readonly|unique|infer)$/.test(word);
+    const cast = !words && !expressionStart && (word === "as" || word === "satisfies" || word === "extends");
+    const typeOperator: boolean = (operand && previous === ":" || /^(?:as|satisfies|extends)$/.test(previous)) &&
+      /^(?:keyof|readonly|unique|infer)$/.test(word);
     const predicate = word === "is" && /\)\s*:\s*[$\p{ID_Continue}]+\s+is$/u.test(prose);
     const namespace = word === "namespace" && /^\s+[$\p{ID_Continue}.]+\s*\{/u.test(body);
     const keyword = predicate || namespace || DECLARATION_WORD.test(word) || PREFIX_WORD.test(word) || CONTROL.test(word);
@@ -89,10 +119,10 @@ function selectionProse(body: string): string {
     operand = cast || typeOperator || (expressionStart && !label && !BLOCK.test(word) && word !== "}");
     previous = word;
   }
-  // A call can start a conditional branch even when the colon was cut off.
-  // After a statement, "Why? Example: ..." introduces a label instead.
-  const visible = prose.replace(CONDITIONAL, (match, boundary, offset) =>
-    QUESTION_LABEL.test(prose.slice(offset)) ? match : boundary + " ");
+  // Mask only the operator. Removing its condition can expose an earlier
+  // optional chain as a question or hide the start of a nested condition.
+  const visible = prose.replace(/\?(?=\s|$)/g, (mark, i) =>
+    conditional(prose.slice(0, i), prose.slice(i + 1) + body) ? " " : mark);
   const explanation = body.replace(/[^\s?]*\/\*[^\s?]*/g, "path");
   return (visible + explanation).replace(/["'“”‘’\x60]/g, "")
     .replace(/\s+\([^()]*\)(?=\?)/g, "").replace(/(\p{L})\.(?=\p{L})/gu, "$1");
@@ -105,9 +135,8 @@ function editorFragment(tag: string, body: string): boolean {
   // comment and a separate question can be identical. Prefer the code in
   // that case. Newly captured literal questions keep their typed attribution.
   const prose = tag === "ide_selection" ? selectionProse(body) : body;
-  // A question can stand alone after a sentence or a declaration. Leave
-  // optional fields ("name? : string") and nullish coalescing as code.
-  const question = /(?:\p{L}['’]?|[\p{N}\p{Sentence_Terminal};:…—–)\]}])\s+[\p{L}\p{M}'’-]+[ \t]*[?؟]!*(?=\s|$)(?!\s*:)/u;
+  // A question can stand alone after a sentence or a declaration.
+  const question = /(?:\p{L}['’]?|[\p{N}\p{Sentence_Terminal};:…—–)\]}])\s+[\p{L}\p{M}'’-]+[ \t]*[?؟]!*(?=\s|$)/u;
   if (question.test(prose) || /\p{L}？(?=\s|$)/u.test(prose)) return false;
   if (/^\s*# Notes\b/.test(body)) return true;
   if (tag === "ide_selection") {
