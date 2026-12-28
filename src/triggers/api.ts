@@ -72,7 +72,7 @@ import { normalizeRememberFields, rememberFieldsError } from "../mcp/remember-ar
 import { LESSON_SOURCE_IDS_MAX, normalizeLessonSourceIds } from "../functions/lessons.js";
 import { logger } from "../logger.js";
 import { getLiveEventsStats } from "../viewer/live-events.js";
-import { isValidEventId } from "../capture/event-id.js";
+import { isValidEventId, promptSlot } from "../capture/event-id.js";
 import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../functions/capture.js";
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
@@ -884,6 +884,10 @@ export function registerApiTriggers(
           },
         };
       }
+      // V1 hooks hashed the raw folder and session. Let capture check the
+      // old address before it uses the trimmed HTTP identity.
+      const padded = eventId && body.project?.trim() === project && body.sessionId?.trim() === sessionId &&
+        (body.project !== project || body.sessionId !== sessionId) && eventId === promptSlot(eventId, body);
       if (body.spooledAt !== undefined && !isSpoolTimestamp(body.spooledAt)) {
         return {
           status_code: 422,
@@ -892,8 +896,8 @@ export function registerApiTriggers(
       }
       const payload: HookPayload = {
         hookType: hookType as HookPayload["hookType"],
-        sessionId,
-        project,
+        sessionId: padded ? body.sessionId! : sessionId,
+        project: padded ? body.project! : project,
         cwd,
         timestamp,
         data: body.data,

@@ -6,8 +6,10 @@ import { appendSpool, drainSpool, parseSentMark, sendOutcome, spoolSummary } fro
 import { registerCaptureFunctions, type InboxRecord } from "../src/functions/capture.js";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
-import { codexEvent } from "../src/capture/event-id.js";
+import { captureKey, codexEvent } from "../src/capture/event-id.js";
+import { captureEventScope } from "../src/capture/event-record.js";
 import { runCaptureCommand } from "../src/cli/capture.js";
+import { isKeyedLockHeld } from "../src/state/keyed-mutex.js";
 import { KV } from "../src/state/schema.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
@@ -42,6 +44,275 @@ it("keeps the Codex prompt route behind the observe authentication middleware", 
     type: "http", function_id: "api::observe",
     config: { api_path: "/agentmemory/codex/observe", http_method: "POST", middleware_function_ids: ["middleware::api-auth"] },
   });
+});
+
+it.each([[" p ", "s"], ["p", " s "], [" p ", " s "]])(
+  "replays a padded legacy prompt from project %j and session %j over HTTP", async (project, sessionId) => {
+    const { kv, post } = setup();
+    const data = { turn_id: "t", prompt: "first" };
+    const timestamp = new Date().toISOString();
+    const body = { project, sessionId, timestamp, spooledAt: timestamp, cwd: "/p", hookType: "prompt_submit" };
+    const eventId = codexEvent(project, sessionId, body.hookType, data)!.legacyEventId!;
+    const current = codexEvent("p", "s", body.hookType, data)!.eventId;
+    const result = await post({ ...body, data, eventId });
+    expect(result).toMatchObject({ status_code: 201, body: { eventId: current } });
+    expect(await post({ ...body, project: "p", sessionId: "s", data, eventId: current }))
+      .toMatchObject({ status_code: 200, body: { status: "duplicate", eventId: current } });
+    const next = { ...data, prompt: "second" };
+    expect(await post({ ...body, data: next, eventId })).toMatchObject({
+      status_code: 201, body: { eventId: codexEvent("p", "s", body.hookType, next)!.eventId },
+    });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+    expect(await kv.listKeys(KV.observations(" s "))).toEqual([]);
+  },
+);
+
+it("keeps padded legacy prompt masks guarded and rejects unrelated turn and content IDs", async () => {
+  const { kv, post } = setup();
+  const data = { turn_id: "t", prompt: "API_[REDACTED_SECRET] trailing" };
+  const body = { project: " p ", sessionId: "s", timestamp: new Date().toISOString(), cwd: "/p",
+    hookType: "prompt_submit", data };
+  const eventId = codexEvent(body.project, "s", body.hookType, data)!.legacyEventId!;
+  expect(await post({ ...body, eventId }))
+    .toMatchObject({ status_code: 503, body: { code: "ambiguous_prompt" } });
+  const unrelated = codexEvent("other", "s", body.hookType, data)!;
+  for (const wrong of [unrelated.legacyEventId, unrelated.eventId, codexEvent("p", "s", body.hookType,
+    { ...data, prompt: "other" })!.eventId]) {
+    expect(await post({ ...body, eventId: wrong }))
+      .toMatchObject({ status_code: 503, body: { code: "prompt_identity", retryable: true } });
+  }
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+});
+
+it("uses one identity for a padded legacy prompt across the local spool, HTTP and Forget", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "padded-prompt-"));
+  try {
+    const { sdk, kv, controller, post } = setup(dir);
+    const data = { turn_id: "t", prompt: "from the old hook" };
+    const body = { sessionId: " s ", project: " p ", cwd: "/p",
+      timestamp: new Date().toISOString(), hookType: "prompt_submit", data };
+    const eventId = codexEvent(body.project, body.sessionId, body.hookType, data)!.legacyEventId!;
+    const current = codexEvent("p", "s", body.hookType, data)!.eventId;
+    expect(appendSpool(url, eventId, body, "offline", { dir }).spooled).toBe(true);
+    expect((await controller.drainLocalSpool())[0]).toMatchObject({ delivered: 1, remaining: 0 });
+    expect(await post({ ...body, project: "p", sessionId: "s", eventId: current }))
+      .toMatchObject({ status_code: 200, body: { status: "duplicate", eventId: current } });
+    expect(await kv.listKeys(KV.observations(body.sessionId))).toEqual([]);
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+    await sdk.trigger("mem::forget", { sessionId: "s" });
+    expect(await post({ ...body, eventId, spooledAt: body.timestamp }))
+      .toMatchObject({ status_code: 422, body: { retryable: false } });
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function oldPaddedTurn() {
+  const { kv, post, sdk, controller } = setup();
+  const sessionId = " s ", project = " p ";
+  const data = { turn_id: "t", prompt: "old local worker" };
+  const time = new Date().toISOString();
+  const payload = { project, sessionId, timestamp: time, cwd: "/p", hookType: "prompt_submit", data };
+  const turn = codexEvent(project, sessionId, payload.hookType, data)!;
+  const eventId = turn.legacyEventId!;
+  const key = captureKey(project, sessionId, eventId);
+  const observationId = "obs_turn_" + key.slice(4);
+  const replay = () => post({ ...payload, eventId, spooledAt: time });
+  return { kv, sdk, controller, replay, eventId, key, sessionId, project, observationId, payload, codexTurn: turn.turn };
+}
+
+it.each(["slot", "session"])("checks a padded legacy prompt's original %s deletion before storing", async kind => {
+  const { kv, replay, key, sessionId, observationId, payload } = oldPaddedTurn();
+  if (kind === "slot") await kv.set(captureEventScope(key), key, { state: "deleted", observationId });
+  else await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.parse(payload.timestamp) });
+  expect(await replay()).toMatchObject({ status_code: 422, body: { retryable: false } });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+});
+
+it("respects a padded legacy prompt held in the original inbox and then stored without a receipt", async () => {
+  const { kv, replay, eventId, key, project, sessionId, observationId, payload, codexTurn } = oldPaddedTurn();
+  await kv.set(KV.captureCodexInbox, key, { key, project, sessionId, observationId, eventId,
+    payload: { ...payload, codexTurn }, status: "retrying", acceptedAt: payload.timestamp, codexTurn: true });
+  expect(await replay()).toMatchObject({ status_code: 503, body: { retryable: true } });
+  await kv.delete(KV.captureCodexInbox, key);
+  await kv.set(KV.observations(sessionId), observationId, { id: observationId, captureKey: key, sessionId,
+    codexTurn, source: { userPrompt: payload.data.prompt } });
+  expect(await replay()).toMatchObject({ status_code: 200, body: { status: "duplicate", observationId } });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+});
+
+it.each(["p", " p "])("holds each padded legacy prompt on a disabled worker (project=%j)", async project => {
+  const dir = mkdtempSync(join(tmpdir(), "disabled-legacy-"));
+  try {
+    const { kv, post, controller } = setup(dir);
+    vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "false");
+    for (const prompt of ["first", "second"]) {
+      const data = { turn_id: "t", prompt };
+      const eventId = codexEvent(project, "s", "prompt_submit", data)!.legacyEventId!;
+      const body = { project, sessionId: "s", cwd: "/p", hookType: "prompt_submit",
+        timestamp: new Date().toISOString(), data };
+      expect(await post({ ...body, eventId })).toMatchObject({
+        status_code: 503, body: { code: "prompt_identity", retryable: true },
+      });
+      expect(appendSpool(url, eventId, body, "offline", { dir }).spooled).toBe(true);
+    }
+    expect((await controller.drainLocalSpool())[0]).toMatchObject({ delivered: 0, remaining: 2 });
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+    vi.stubEnv("AGENTMEMORY_CODEX_TURNS", "true");
+    expect((await controller.drainLocalSpool())[0]).toMatchObject({ delivered: 2, remaining: 0 });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("does not admit a padded legacy prompt if Forget wins after the lookup", async () => {
+  const { replay, kv, sdk, sessionId } = oldPaddedTurn();
+  const read = kv.get;
+  let raced = false;
+  kv.get = async (scope, key) => {
+    if (!raced && scope === KV.sessions && key === "s") {
+      raced = true;
+      await sdk.trigger("mem::forget", { sessionId });
+    }
+    return read(scope, key);
+  };
+  const result = await replay();
+  expect(raced).toBe(true);
+  expect(result).toMatchObject({ status_code: 422 });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+});
+
+it("cancels a padded legacy prompt when its original session is forgotten during a retry", async () => {
+  const { replay, kv, sdk, sessionId } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ code: "session_capacity" }));
+  expect(await replay()).toMatchObject({ body: { state: "retrying" } });
+  await sdk.trigger("mem::forget", { sessionId });
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  await sdk.trigger("mem::capture-retry", { all: true });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+});
+
+it("keeps the old deletion cutoff while a padded legacy prompt is queued past spool expiry", async () => {
+  const { replay, kv, sdk, controller, sessionId } = oldPaddedTurn();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", vi.fn(observe).mockResolvedValueOnce({ code: "session_capacity" }));
+  expect(await replay()).toMatchObject({ body: { state: "retrying" } });
+  // Simulate an interruption between the fence write and inbox cancellation.
+  await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+  vi.setSystemTime(Date.now() + 10 * 24 * 3600_000);
+  await controller.prune();
+  await sdk.trigger("mem::capture-retry", { all: true });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+});
+
+it("rechecks a padded legacy prompt's source after admission and before committing", async () => {
+  const { replay, kv, sdk, sessionId } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", async request => {
+    await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+    return observe(request);
+  });
+  expect(await replay()).toMatchObject({ status_code: 422 });
+  expect(await kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+});
+
+it("acknowledges a padded legacy prompt already committed before its original session was forgotten", async () => {
+  const { replay, kv, sdk, sessionId } = oldPaddedTurn();
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", async request => {
+    const result = await observe(request);
+    await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+    return result;
+  });
+  expect(await replay()).toMatchObject({ status_code: 201 });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+});
+
+it("locks both sessions until a padded legacy prompt has been stored", async () => {
+  const { replay, kv, sessionId } = oldPaddedTurn();
+  const write = kv.set;
+  let protectedWrite = false;
+  kv.set = async (scope, key, row) => {
+    if (scope === KV.observations("s")) {
+      protectedWrite = isKeyedLockHeld(`obs:${sessionId}`) && isKeyedLockHeld("obs:s");
+    }
+    return write(scope, key, row);
+  };
+  expect(await replay()).toMatchObject({ status_code: 201 });
+  expect(protectedWrite).toBe(true);
+});
+
+it.each(["forget", "retry"])("keeps the committed padded legacy prompt receipt when inbox cleanup fails (%s)", async action => {
+  const { replay, kv, sdk, sessionId, payload } = oldPaddedTurn();
+  const remove = kv.delete;
+  kv.delete = async (scope, id) => {
+    if (scope === KV.captureCodexInbox) throw new Error("cleanup interrupted");
+    return remove(scope, id);
+  };
+  await replay().catch(() => {});
+  kv.delete = remove;
+  const key = captureKey("p", "s", codexEvent("p", "s", payload.hookType, payload.data)!.eventId);
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([key]);
+  const receipt = await kv.get(captureEventScope(key), key);
+  expect(receipt).toMatchObject({ key, sessionId: "s", observationId: "obs_turn_" + key.slice(4) });
+  if (action === "forget") await sdk.trigger("mem::forget", { sessionId });
+  else {
+    await kv.set(KV.captureSessionForgotten, sessionId, { sessionId, forgottenAtMs: Date.now() });
+    await sdk.trigger("mem::capture-retry", { all: true });
+  }
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.get(captureEventScope(key), key)).toEqual(receipt);
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+});
+
+it.each(["same", "other"])("rechecks a padded legacy prompt's isolated owner after admission (%s)", async agentId => {
+  const { post, kv, sdk } = setup();
+  vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+  const project = " p ", sessionId = "s", hookType = "prompt_submit";
+  const data = { turn_id: "t", prompt: "after admission" };
+  const eventId = codexEvent(project, sessionId, hookType, data)!.legacyEventId!;
+  const observe = sdk.fns.get("mem::observe")!;
+  sdk.fns.set("mem::observe", async request => {
+    await kv.set(KV.sessions, sessionId, { id: sessionId, project, agentId: "same" });
+    return observe(request);
+  });
+  const result = await post({ eventId, project, sessionId, hookType, agentId, cwd: "/p", data, timestamp: new Date().toISOString() });
+  expect(result).toMatchObject(agentId === "same" ? { status_code: 503, body: { retryable: true } } :
+    { status_code: 422, body: { code: "session_conflict" } });
+  expect(await kv.listKeys(KV.captureCodexInbox)).toEqual([]);
+  expect(await kv.listKeys(KV.observations(sessionId))).toEqual([]);
+});
+
+it("checks the canonical session owner before acknowledging a padded legacy prompt", async () => {
+  const { kv, replay, key, sessionId, project, observationId, payload, codexTurn } = oldPaddedTurn();
+  vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+  await kv.set(KV.sessions, sessionId, { id: sessionId, project });
+  await kv.set(KV.sessions, "s", { id: "s", project: "elsewhere" });
+  await kv.set(KV.observations(sessionId), observationId, { id: observationId, captureKey: key, sessionId,
+    codexTurn, source: { userPrompt: payload.data.prompt } });
+  expect(await replay()).toMatchObject({ status_code: 422, body: { code: "session_conflict" } });
+});
+
+it("holds a padded legacy prompt under its matching isolated owner without crossing projects", async () => {
+  const { kv, post } = setup();
+  vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+  const project = " p ", sessionId = "s", agentId = "same";
+  await kv.set(KV.sessions, sessionId, { id: sessionId, project, agentId });
+  const data = { turn_id: "next", prompt: "later" };
+  const eventId = codexEvent(project, sessionId, "prompt_submit", data)!.legacyEventId!;
+  const body = { eventId, project, sessionId, hookType: "prompt_submit", cwd: "/p", data, timestamp: new Date().toISOString() };
+  expect(await post({ ...body, agentId })).toMatchObject({ status_code: 503, body: { retryable: true } });
+  expect(await post({ ...body, agentId: "different" })).toMatchObject({ status_code: 422, body: { code: "session_conflict" } });
+  expect(await kv.listKeys(KV.observations(sessionId))).toEqual([]);
+  expect(await kv.get(KV.sessions, sessionId)).toMatchObject({ project, agentId });
 });
 
 it("keeps a mismatched content address out of both the HTTP and local worker queues", async () => {

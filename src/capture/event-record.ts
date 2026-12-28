@@ -3,7 +3,7 @@ import { captureKey, legacyTurnPromptId } from "./event-id.js";
 import { logger } from "../logger.js";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import type { CompressedObservation } from "../types.js";
+import type { CompressedObservation, HookPayload } from "../types.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 
 // Scope a historical write to its event inside the in-process exclusion guard.
@@ -249,6 +249,7 @@ export async function drainDeletedTurnPages(kv: StateKV, sessionId?: string, rep
 
 export const inboxScopes = [KV.captureInbox, KV.captureCodexInbox, KV.captureRecoveryInbox] as const;
 type QueuedCapture = {
+  payload?: Pick<HookPayload, "captureOrigin">;
   key: string; sessionId: string; observationId: string; acceptedAt: string; eventSource: "client" | "server";
 };
 export type ForgetFence = { sessionId: string; forgottenAtMs: number; forgottenAt: string };
@@ -258,27 +259,43 @@ export async function wasForgotten(kv: StateKV, sessionId: string, acceptedAt: s
   return !!fence && Date.parse(acceptedAt) <= fence.forgottenAtMs;
 }
 
+export async function originDeleted(kv: StateKV, origin: HookPayload["captureOrigin"]) {
+  return !!origin && (await wasForgotten(kv, origin.sessionId, origin.queuedAt) ||
+    turnSlotDeleted(await kv.get<CompletedEvent>(captureEventScope(origin.prior), origin.prior)));
+}
+
 // The capture lock must be taken first. Never enter this path under an observation lock.
-export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () => Promise<void>) {
+export async function cancelCapture(kv: StateKV, rec: QueuedCapture, remove: () => Promise<void>, originOnly = false) {
   await withKeyedLock(`obs:${rec.sessionId}`, async () => {
-    if (rec.eventSource === "client") {
+    const live = await kv.get<CompressedObservation>(KV.observations(rec.sessionId), rec.observationId);
+    // Cleanup may have failed after the new owner committed its row. A later
+    // deletion at just the old address must not tombstone the live receipt.
+    const transferred = originOnly && live?.id === rec.observationId &&
+      live.sessionId === rec.sessionId && live.captureKey === rec.key;
+    if (!transferred && rec.eventSource === "client") {
       await markCaptureEventDeleted(kv, { id: rec.observationId, sessionId: rec.sessionId, captureKey: rec.key });
     }
     await remove();
-    if (!await kv.get(KV.observations(rec.sessionId), rec.observationId)) {
+    if (!live) {
       await clearDeletedTurnPages(kv, rec.sessionId, rec.observationId);
     }
   });
 }
 
 export async function cancelForgottenCaptures(kv: StateKV, sessionId: string, through: number) {
-  const matches = (row: QueuedCapture | null) => row?.sessionId === sessionId && Date.parse(row.acceptedAt) <= through;
+  const matches = (row: QueuedCapture | null) => {
+    const origin = row?.payload?.captureOrigin;
+    return (row?.sessionId === sessionId && Date.parse(row.acceptedAt) <= through) ||
+      (origin?.sessionId === sessionId && Date.parse(origin.queuedAt) <= through);
+  };
   for (const scope of inboxScopes) {
     for (const key of await kv.listKeys(scope)) {
       if (!matches(await kv.get<QueuedCapture>(scope, key))) continue;
       await withKeyedLock(`capture:${key}`, async () => {
         const rec = await kv.get<QueuedCapture>(scope, key);
-        if (rec && matches(rec)) await cancelCapture(kv, rec, async () => { await kv.delete(scope, key); });
+        if (rec && matches(rec)) {
+          await cancelCapture(kv, rec, async () => { await kv.delete(scope, key); }, rec.sessionId !== sessionId);
+        }
       });
     }
   }

@@ -3,9 +3,41 @@ import { readTurnText, validTurnText } from "../functions/observation-source.js"
 import { scrubImportText, stripPrivateData } from "../functions/privacy.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
-import type { CompressedObservation } from "../types.js";
+import type { CompressedObservation, HookPayload, Session } from "../types.js";
+import { getEnvVar } from "../config.js";
+import { sessionOwnerConflict } from "../functions/session-owner.js";
 import { captureKey, codexEvent, isValidEventId } from "./event-id.js";
 import { captureEventScope, guardedRecovery, type CompletedEvent } from "./event-record.js";
+
+// V1 local drains addressed prompts by the original folder and session,
+// even when the HTTP receiver stripped their surrounding whitespace.
+export function paddedLegacyAddress(payload: HookPayload, slot: string) {
+  const { project, sessionId, hookType, data } = payload;
+  if (project === project.trim() && sessionId === sessionId.trim()) return;
+  const binding = codexEvent(project, sessionId, hookType, data as Record<string, unknown>);
+  if (binding?.legacyEventId !== slot) return;
+  return { project, sessionId, prior: captureKey(project, sessionId, slot),
+    key: captureKey(project, sessionId, binding.eventId) };
+}
+
+// Check both addresses under their observation locks. A matching agent
+// still using the exact old spelling needs to retry, not lose its prompt.
+export async function legacyOwnerIssue(
+  kv: StateKV, payload: HookPayload, origin: Pick<HookPayload, "project" | "sessionId">,
+) {
+  if (getEnvVar("AGENTMEMORY_AGENT_SCOPE") !== "isolated") return;
+  const owner = await kv.get<Session>(KV.sessions, payload.sessionId);
+  if (sessionOwnerConflict(owner, payload.project, payload.agentId)) {
+    if (origin.sessionId === payload.sessionId && !sessionOwnerConflict(owner, origin.project, payload.agentId)) {
+      return "prompt_identity";
+    }
+    return "session_conflict";
+  }
+  if (origin.sessionId !== payload.sessionId &&
+      sessionOwnerConflict(await kv.get<Session>(KV.sessions, origin.sessionId), origin.project, payload.agentId)) {
+    return "session_conflict";
+  }
+}
 
 // The old hook could leave a qualifier before a mask or the tail of a
 // partially matched credential after it. Neither is safe prompt content.
