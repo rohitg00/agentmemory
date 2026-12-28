@@ -167,6 +167,22 @@ describe("utf16 helpers", () => {
     expect(sanitized.self).toBe(cyclic);
   });
 
+  it("memoizes shared non-cyclic object and array references without leaving lone surrogates", () => {
+    const shared = { text: "bad \uD83E" };
+    const sanitizedList = sanitizeUtf16Deep([shared, shared]);
+    assertWellFormedDeep(sanitizedList);
+    expect(sanitizedList[0].text).toBe("bad \uFFFD");
+    expect(sanitizedList[1].text).toBe("bad \uFFFD");
+    expect(sanitizedList[0]).toBe(sanitizedList[1]);
+
+    const sharedArray = ["ok", "tail \uDD16"];
+    const sanitizedObj = sanitizeUtf16Deep({ first: sharedArray, second: sharedArray });
+    assertWellFormedDeep(sanitizedObj);
+    expect(sanitizedObj.first).toEqual(["ok", "tail \uFFFD"]);
+    expect(sanitizedObj.second).toEqual(["ok", "tail \uFFFD"]);
+    expect(sanitizedObj.first).toBe(sanitizedObj.second);
+  });
+
   it("clips embedding inputs and lesson titles without splitting boundary surrogate pairs", async () => {
     const { clipEmbedInput } = await vi.importActual<typeof import("../src/functions/search.js")>(
       "../src/functions/search.js",
@@ -265,6 +281,66 @@ describe("withWellFormedRpc transport guard", () => {
         (err as Error & { code?: string }).code === "E_ASYNC"
       );
     });
+  });
+
+  it("sanitizes materialized error stacks, frozen errors, and custom toString throws", () => {
+    const registered = new Map<string, (...args: unknown[]) => unknown>();
+    const rawSdk = {
+      trigger: vi.fn(),
+      registerFunction: (id: string, handler: (...args: unknown[]) => unknown) => {
+        registered.set(id, handler);
+      },
+    };
+    const sdk = withWellFormedRpc(rawSdk);
+
+    sdk.registerFunction("sync::stack", () => {
+      const err = new Error("stack \uD83E");
+      err.name = "Bad\uD800Error";
+      void err.stack;
+      throw err;
+    });
+    sdk.registerFunction("sync::frozen", () => {
+      const err = new Error("frozen \uDD16");
+      void err.stack;
+      throw Object.freeze(err);
+    });
+    sdk.registerFunction("sync::tostring", () => {
+      throw {
+        toString() {
+          return "custom \uD83E";
+        },
+      };
+    });
+
+    let stackErr: Error | undefined;
+    try {
+      registered.get("sync::stack")!();
+    } catch (err) {
+      stackErr = err as Error;
+    }
+    expect(stackErr).toBeInstanceOf(Error);
+    expect(stackErr?.name).toBe("Bad\uFFFDError");
+    expect(stackErr?.message).toBe("stack \uFFFD");
+    expect(hasLoneSurrogate(stackErr?.stack ?? "")).toBe(false);
+
+    let frozenErr: Error | undefined;
+    try {
+      registered.get("sync::frozen")!();
+    } catch (err) {
+      frozenErr = err as Error;
+    }
+    expect(frozenErr).toBeInstanceOf(Error);
+    expect(frozenErr?.message).toBe("frozen \uFFFD");
+    expect(hasLoneSurrogate(frozenErr?.stack ?? "")).toBe(false);
+
+    let customThrown: unknown;
+    try {
+      registered.get("sync::tostring")!();
+    } catch (err) {
+      customThrown = err;
+    }
+    expect(customThrown).toBe("custom \uFFFD");
+    expect(hasLoneSurrogate(String(customThrown))).toBe(false);
   });
 });
 

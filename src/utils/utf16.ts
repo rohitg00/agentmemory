@@ -28,52 +28,147 @@ export function safeSessionId(sessionId: string): string {
   return `sess_utf16_${hash.slice(0, 16)}`;
 }
 
-export function sanitizeUtf16Deep<T>(value: T, seen = new WeakSet<object>()): T {
-  if (typeof value === "string") return toWellFormedUtf16(value) as T;
-  if (Array.isArray(value)) {
-    if (seen.has(value)) return value;
-    seen.add(value);
-    let changed = false;
-    const copy = value.map((item) => {
-      const clean = sanitizeUtf16Deep(item, seen);
-      if (clean !== item) changed = true;
-      return clean;
-    });
-    return (changed ? copy : value) as T;
-  }
-  if (isPlainObject(value)) {
-    if (seen.has(value)) return value;
-    seen.add(value);
-    const rawEntries = Object.entries(value);
-    const hasDirtyKey = rawEntries.some(([k]) => hasLoneSurrogate(k));
-    if (!hasDirtyKey) {
-      let changed = false;
-      const entries = rawEntries.map(([k, v]) => {
-        const cv = sanitizeUtf16Deep(v, seen);
-        if (cv !== v) changed = true;
-        return [k, cv] as const;
-      });
-      return (changed ? Object.fromEntries(entries) : value) as T;
-    }
+const IN_PROGRESS = Symbol("utf16-in-progress");
 
-    const reserved = new Set(rawEntries.map(([k]) => k));
-    const used = new Set<string>();
-    const nextSuffix = new Map<string, number>();
-    const entries = rawEntries.map(([k, v]) => {
-      const base = toWellFormedUtf16(k);
-      let unique = base;
-      if ((base !== k && reserved.has(unique)) || used.has(unique)) {
-        let suffix = nextSuffix.get(base) ?? 2;
-        do {
-          unique = `${base}_${suffix++}`;
-        } while (reserved.has(unique) || used.has(unique));
-        nextSuffix.set(base, suffix);
-      }
-      used.add(unique);
-      return [unique, sanitizeUtf16Deep(v, seen)] as const;
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true,
     });
-    return Object.fromEntries(entries) as T;
+    return;
   }
+  target[key] = value;
+}
+
+function sanitizeArray(value: unknown[], seen?: WeakMap<object, unknown>): unknown[] {
+  if (seen) {
+    const cached = seen.get(value);
+    if (cached !== undefined) {
+      return (cached === IN_PROGRESS ? value : cached) as unknown[];
+    }
+    seen.set(value, IN_PROGRESS);
+  }
+  let copy: unknown[] | undefined;
+  for (let i = 0; i < value.length; i++) {
+    const item = value[i];
+    let clean: unknown = item;
+    if (typeof item === "string") {
+      clean = toWellFormedUtf16(item);
+    } else if (typeof item === "object" && item !== null) {
+      if (!seen) {
+        seen = new WeakMap<object, unknown>();
+        seen.set(value, IN_PROGRESS);
+      }
+      clean = sanitizeObject(item, seen);
+    }
+    if (copy !== undefined) {
+      copy.push(clean);
+    } else if (clean !== item) {
+      copy = value.slice(0, i);
+      copy.push(clean);
+    }
+  }
+  const out = copy ?? value;
+  if (seen) seen.set(value, out);
+  return out;
+}
+
+function sanitizePlainObject(
+  value: Record<string, unknown>,
+  seen?: WeakMap<object, unknown>,
+): Record<string, unknown> {
+  if (seen) {
+    const cached = seen.get(value);
+    if (cached !== undefined) {
+      return (cached === IN_PROGRESS ? value : cached) as Record<string, unknown>;
+    }
+    seen.set(value, IN_PROGRESS);
+  }
+
+  let copy: Record<string, unknown> | undefined;
+  let dirtyKey = false;
+  for (const k in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
+    if (hasLoneSurrogate(k)) {
+      dirtyKey = true;
+      break;
+    }
+    const v = value[k];
+    let cv: unknown = v;
+    if (typeof v === "string") {
+      cv = toWellFormedUtf16(v);
+    } else if (typeof v === "object" && v !== null) {
+      if (!seen) {
+        seen = new WeakMap<object, unknown>();
+        seen.set(value, IN_PROGRESS);
+      }
+      cv = sanitizeObject(v, seen);
+    }
+    if (copy !== undefined) {
+      setOwnProperty(copy, k, cv);
+    } else if (cv !== v) {
+      copy = {};
+      for (const prev in value) {
+        if (prev === k) break;
+        if (Object.prototype.hasOwnProperty.call(value, prev)) {
+          setOwnProperty(copy, prev, value[prev]);
+        }
+      }
+      setOwnProperty(copy, k, cv);
+    }
+  }
+
+  if (!dirtyKey) {
+    const out = copy ?? value;
+    if (seen) seen.set(value, out);
+    return out;
+  }
+
+  const rawEntries = Object.entries(value);
+  const reserved = new Set(rawEntries.map(([k]) => k));
+  const used = new Set<string>();
+  const nextSuffix = new Map<string, number>();
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of rawEntries) {
+    const base = toWellFormedUtf16(k);
+    let unique = base;
+    if ((base !== k && reserved.has(unique)) || used.has(unique)) {
+      let suffix = nextSuffix.get(base) ?? 2;
+      do {
+        unique = `${base}_${suffix++}`;
+      } while (reserved.has(unique) || used.has(unique));
+      nextSuffix.set(base, suffix);
+    }
+    used.add(unique);
+    let cv: unknown = v;
+    if (typeof v === "string") {
+      cv = toWellFormedUtf16(v);
+    } else if (typeof v === "object" && v !== null) {
+      if (!seen) {
+        seen = new WeakMap<object, unknown>();
+        seen.set(value, IN_PROGRESS);
+      }
+      cv = sanitizeObject(v, seen);
+    }
+    setOwnProperty(out, unique, cv);
+  }
+  if (seen) seen.set(value, out);
+  return out;
+}
+
+function sanitizeObject(value: object, seen: WeakMap<object, unknown>): unknown {
+  if (Array.isArray(value)) return sanitizeArray(value, seen);
+  if (isPlainObject(value)) return sanitizePlainObject(value, seen);
+  return value;
+}
+
+export function sanitizeUtf16Deep<T>(value: T): T {
+  if (typeof value === "string") return toWellFormedUtf16(value) as T;
+  if (Array.isArray(value)) return sanitizeArray(value) as T;
+  if (isPlainObject(value)) return sanitizePlainObject(value) as T;
   return value;
 }
 

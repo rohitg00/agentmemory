@@ -10,9 +10,40 @@ function sanitizeThrown(err: unknown): unknown {
         err.message = toWellFormedUtf16(err.message);
       } catch {}
     }
+    if (typeof err.name === "string" && hasLoneSurrogate(err.name)) {
+      try {
+        err.name = toWellFormedUtf16(err.name);
+      } catch {}
+    }
+    if (typeof err.stack === "string" && hasLoneSurrogate(err.stack)) {
+      try {
+        err.stack = toWellFormedUtf16(err.stack);
+      } catch {}
+    }
+    if (
+      hasLoneSurrogate(err.message) ||
+      (typeof err.name === "string" && hasLoneSurrogate(err.name)) ||
+      (typeof err.stack === "string" && hasLoneSurrogate(err.stack))
+    ) {
+      const replacement = new Error(toWellFormedUtf16(err.message));
+      if (typeof err.name === "string") {
+        replacement.name = toWellFormedUtf16(err.name);
+      }
+      if (typeof err.stack === "string") {
+        replacement.stack = toWellFormedUtf16(err.stack);
+      }
+      return replacement;
+    }
     return err;
   }
-  return sanitizeUtf16Deep(err);
+  const sanitized = sanitizeUtf16Deep(err);
+  if (typeof sanitized === "object" && sanitized !== null) {
+    try {
+      const text = String(sanitized);
+      if (hasLoneSurrogate(text)) return toWellFormedUtf16(text);
+    } catch {}
+  }
+  return sanitized;
 }
 
 export function withWellFormedRpc<T extends object>(sdk: T): T {
