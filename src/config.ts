@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import pc from "picocolors";
 import type {
@@ -508,6 +508,25 @@ export function detectEmbeddingProvider(
   return forced ? forced : null;
 }
 
+// Windows process.env lookups ignore case, but copies passed to Compose do not.
+export function claudeConfigDirValue(env: NodeJS.ProcessEnv, windows = process.platform === "win32"): string | undefined {
+  const value = env["CLAUDE_CONFIG_DIR"];
+  if (!windows || value !== undefined) return value;
+  return Object.entries(env).find(([key]) => key.toUpperCase() === "CLAUDE_CONFIG_DIR")?.[1];
+}
+
+// Claude Code moves its whole profile (settings, transcripts, project memory,
+// debug logs) to CLAUDE_CONFIG_DIR when that is set. It takes the value as
+// given, surrounding spaces included, so only a blank value counts as unset.
+export function customClaudeConfigDir(): string | undefined {
+  const configured = claudeConfigDirValue(process.env) ?? claudeConfigDirValue(loadEnvFile());
+  return configured?.trim() ? normalize(configured) : undefined;
+}
+
+export function claudeConfigDir(): string {
+  return customClaudeConfigDir() ?? join(homedir(), ".claude");
+}
+
 export function loadClaudeBridgeConfig(): ClaudeBridgeConfig {
   const env = getMergedEnv();
   const enabled = env["CLAUDE_MEMORY_BRIDGE"] === "true";
@@ -516,7 +535,7 @@ export function loadClaudeBridgeConfig(): ClaudeBridgeConfig {
   let memoryFilePath = "";
   if (enabled && projectPath) {
     // Claude Code stores project memory at
-    //   ~/.claude/projects/<slug>/memory/MEMORY.md
+    //   <config dir>/projects/<slug>/memory/MEMORY.md
     // where <slug> is the project path with `/` and `\` swapped for `-`.
     // The leading `-` from an absolute POSIX path is preserved (Claude
     // Code keeps it; stripping it produced a slug Claude never reads).
@@ -524,8 +543,7 @@ export function loadClaudeBridgeConfig(): ClaudeBridgeConfig {
     // per-topic `.md` file per memory (verified against Claude Code 2.x).
     const safePath = projectPath.replace(/[/\\]/g, "-");
     memoryFilePath = join(
-      homedir(),
-      ".claude",
+      claudeConfigDir(),
       "projects",
       safePath,
       "memory",
@@ -602,6 +620,12 @@ export function loadSnapshotConfig(): {
     interval,
     dir: env["SNAPSHOT_DIR"] || join(homedir(), ".agentmemory", "snapshots"),
   };
+}
+
+export function isGraphAutoExtractEnabled(): boolean {
+  // Compose passes an empty string when the host has no override.
+  const key = "AGENTMEMORY_GRAPH_AUTO_EXTRACT";
+  return (process.env[key]?.trim() || loadEnvFile()[key]) !== "false";
 }
 
 export function isGraphExtractionEnabled(): boolean {
@@ -806,4 +830,8 @@ export function loadFallbackConfig(): FallbackConfig {
       return true;
     });
   return { providers };
+}
+
+export function codexTurnsEnabled(): boolean {
+  return getEnvVar("AGENTMEMORY_CODEX_TURNS") === "true";
 }

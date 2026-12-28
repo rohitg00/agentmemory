@@ -9,7 +9,6 @@ const lockKey = (functionId: string) => `metrics:${functionId}`;
 
 export class MetricsStore {
   private cache = new Map<string, FunctionMetrics>();
-  private qualityCallCounts = new Map<string, number>();
 
   constructor(private kv: StateKV) {}
 
@@ -51,11 +50,12 @@ export class MetricsStore {
     m.recent = `${m.recent ?? ""}${success ? "1" : "0"}`.slice(-RECENT_WINDOW);
     m.lastCallAt = new Date().toISOString();
     if (qualityScore !== undefined) {
-      const prevQualityCalls = this.qualityCallCounts.get(functionId) || 0;
+      // Legacy rows lack a sample count. Unscored calls make totalCalls an invalid weight.
+      const prevQualityCalls = m.qualitySamples ?? 0;
       m.avgQualityScore =
         (m.avgQualityScore * prevQualityCalls + qualityScore) /
         (prevQualityCalls + 1);
-      this.qualityCallCounts.set(functionId, prevQualityCalls + 1);
+      m.qualitySamples = prevQualityCalls + 1;
     }
 
     this.cache.set(functionId, m);
@@ -71,7 +71,6 @@ export class MetricsStore {
         withKeyedLock(lockKey(id), async () => {
           await this.kv.delete(KV.metrics, id);
           this.cache.delete(id);
-          this.qualityCallCounts.delete(id);
         }),
       ),
     );

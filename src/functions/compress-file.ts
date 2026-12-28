@@ -1,10 +1,15 @@
+import { isUtf8 } from "node:buffer";
+import { constants, type BigIntStats } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { IIIClient } from "iii-sdk";
 import type { MemoryProvider } from "../types.js";
 import type { StateKV } from "../state/kv.js";
+import { isNoopProvider } from "../providers/noop.js";
 import { recordAudit } from "./audit.js";
 import { allowedFileRoots, confinePath, expandHome, writeConfinedFile } from "./path-guard.js";
+
+const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
 
 const SENSITIVE_PATH_TERMS = [
   "secret",
@@ -45,6 +50,8 @@ function extractCodeBlocks(text: string): string[] {
 }
 
 function validateCompression(original: string, compressed: string): string[] {
+  if (!compressed) return ["compressed output is empty"];
+
   const errors: string[] = [];
 
   const originalHeadings = extractHeadings(original);
@@ -110,6 +117,13 @@ export function registerCompressFileFunction(
       if (!data?.filePath || typeof data.filePath !== "string") {
         return { success: false, error: "filePath is required" };
       }
+      if (isNoopProvider(provider)) {
+        return {
+          success: false,
+          error: "no_provider",
+          reason: "Configure an LLM provider to compress files.",
+        };
+      }
 
       const requestedPath = resolve(expandHome(data.filePath));
       const lowerPath = requestedPath.toLowerCase();
@@ -120,11 +134,13 @@ export function registerCompressFileFunction(
         return { success: false, error: "refusing to process sensitive-looking path" };
       }
 
+      let source: BigIntStats;
       try {
-        const stat = await lstat(requestedPath);
-        if (stat.isSymbolicLink()) {
+        source = await lstat(requestedPath, { bigint: true });
+        if (source.isSymbolicLink()) {
           return { success: false, error: "symlinks are not supported" };
         }
+        if (!source.isFile()) return { success: false, error: "expected a regular file" };
       } catch {
         return { success: false, error: "file not found" };
       }
@@ -135,15 +151,31 @@ export function registerCompressFileFunction(
       }
       const absolutePath = confined.path;
 
-      let original: string;
+      let bytes: Buffer;
       try {
-        original = await readFile(absolutePath, "utf-8");
+        bytes = await readFile(absolutePath, { flag: READ_FLAGS });
       } catch {
         return { success: false, error: "failed to read file" };
       }
 
+      if (!isUtf8(bytes)) return { success: false, error: "expected a UTF-8 markdown file" };
+      const original = bytes.toString("utf8");
       if (!original.trim()) {
         return { success: true, skipped: true, reason: "file is empty" };
+      }
+
+      const roots = allowedFileRoots();
+      const backup = await confinePath(resolveBackupPath(absolutePath), roots);
+      if (!backup.ok) {
+        return { success: false, error: backup.error };
+      }
+      try {
+        await lstat(backup.path);
+        return { success: false, error: "backup file already exists" };
+      } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          return { success: false, error: writeFailure(err, "failed to check backup file") };
+        }
       }
 
       const response = await provider.summarize(
@@ -160,18 +192,33 @@ export function registerCompressFileFunction(
         };
       }
 
-      const roots = allowedFileRoots();
+      const checkSource = async () => {
+        const current = await confinePath(absolutePath, roots);
+        if (current.ok) {
+          const stat = await lstat(current.path, { bigint: true }).catch(() => null);
+          if (stat?.isFile() && stat.dev === source.dev && stat.ino === source.ino && stat.mode === source.mode) {
+            const contents = await readFile(current.path, { flag: READ_FLAGS }).catch(() => null);
+            if (contents?.equals(bytes)) return;
+          }
+        }
+        throw new Error("file changed during compression");
+      };
+
       let backupPath: string;
       try {
-        backupPath = await writeConfinedFile(resolveBackupPath(absolutePath), original, roots);
+        await checkSource();
+        backupPath = await writeConfinedFile(backup.path, original, roots, { overwrite: false });
       } catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+          return { success: false, error: "backup file already exists" };
+        }
         return { success: false, error: writeFailure(err, "failed to write backup file") };
       }
 
       try {
-        await writeConfinedFile(absolutePath, compressed, roots);
+        await writeConfinedFile(absolutePath, compressed, roots, { beforeReplace: checkSource });
       } catch (err: unknown) {
-        return { success: false, error: writeFailure(err, "failed to write compressed file") };
+        return { success: false, error: writeFailure(err, "failed to write compressed file"), backupPath };
       }
 
       try {

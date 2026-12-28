@@ -45,6 +45,22 @@ describe("linked saved memories", () => {
     }
   });
 
+  it("links equivalent spellings without changing the original titles", () => {
+    const partner = memory("mem_wide", "Ｒｉｖｅｒ Ｒｅｖｉｅｗ", "Dana approved it.");
+    expect(rankLinkedMemories(question, [root, other, partner])).toEqual([root, partner, other]);
+  });
+
+  it("keeps a trademark suffix separate from the linked title", () => {
+    const source = memory("mem_a", "Quartz rollout", "The Quartz rollout requires River Review™.");
+    expect(rankLinkedMemories(question, [source, other, answer])).toEqual([source, answer, other]);
+  });
+
+  it("matches optional Arabic vowels on both sides of a linked question", () => {
+    const plain = memoryQuestion("القرار المشروع?");
+    expect(plain?.terms).toHaveLength(2);
+    expect(memoryQuestion("القَرارُ المَشروع?")).toEqual(plain);
+  });
+
   it("pairs two subjects named by the question and preserves unrelated ties", () => {
     const before = memory("mem_d", "Cedar project", "The work ended in February.");
     const after = memory("mem_e", "Birch project", "The work ended in May.");
@@ -55,6 +71,19 @@ describe("linked saved memories", () => {
   it("prefers a new subject to another reference back to the question", () => {
     const backlink = memory("mem_repeat", "Planning", "The Quartz rollout was approved.");
     expect(rankLinkedMemories(question, [root, backlink, answer])).toEqual([root, answer, backlink]);
+  });
+
+  it("distinguishes a repeated backlink from one that adds a missing query term", () => {
+    const intent = memoryQuestion("Who approved the Quartz rollout for release?")!;
+    const status = memory("mem_status", "Status note", "Quartz rollout approved for release.");
+    const bridge = memory("mem_project", "Host migration", "Quartz approved using River review.");
+    const review = memory("mem_review", "River review", "Release rollout.");
+    const rank = (body: string) => {
+      const source = memory("mem_rollout", "Quartz rollout", body);
+      return rankLinkedMemories(intent, [source, status, bridge, review]).slice(1);
+    };
+    expect(rank("Approved for release.")).toEqual([bridge, review, status]);
+    expect(rank("Approved.")).toEqual([status, bridge, review]);
   });
 
   it("follows a distinctive shortened title but rejects ambiguous aliases and substrings", () => {
