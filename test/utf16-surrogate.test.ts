@@ -8,7 +8,8 @@ import { registerReplayFunctions } from "../src/functions/replay.js";
 import { projectTimeline } from "../src/replay/timeline.js";
 import { KV, fingerprintId } from "../src/state/schema.js";
 import { SearchIndex } from "../src/state/search-index.js";
-import { hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+import { capAgentId, hasLoneSurrogate, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe, toWellFormedUtf16 } from "../src/utils/utf16.js";
+import { registerSlotsFunctions } from "../src/functions/slots.js";
 import { withWellFormedRpc } from "../src/runtime/well-formed-rpc.js";
 import { lessonToObservation } from "../src/state/memory-utils.js";
 
@@ -136,6 +137,13 @@ describe("utf16 helpers", () => {
     expect(hasLoneSurrogate(idB)).toBe(false);
     expect(new Set([valid, idA, idB]).size).toBe(3);
     expect(safeSessionId(malformedA)).toBe(idA);
+  });
+
+  it("caps agent IDs on UTF-16 boundaries while preserving legacy trailing whitespace", () => {
+    expect(capAgentId("a".repeat(127) + " tail")).toBe("a".repeat(127) + " ");
+    expect(capAgentId("a".repeat(127) + "🤖")).toBe("a".repeat(127));
+    expect(capAgentId("agent-\uD800")).toBe("agent-\uFFFD");
+    expect(capAgentId("   \t  ")).toBe("");
   });
 
   it("retains next suffix per repaired base key across thousands of colliding entries", () => {
@@ -963,5 +971,139 @@ describe("replay, observe, and timeline surrogate safety", () => {
     assertWellFormedDeep(timeline.events[0].label);
     expect(timeline.events[0].label.endsWith("…")).toBe(true);
     expect(timeline.events[0].label.includes("\uFFFD")).toBe(false);
+  });
+
+  it("completes isolated sessions when AGENT_ID crosses the 128-unit limit on an emoji", async () => {
+    const rawAgentId = "a".repeat(127) + "🤖";
+    vi.stubEnv("AGENTMEMORY_AGENT_SCOPE", "isolated");
+    vi.stubEnv("AGENT_ID", rawAgentId);
+
+    const store = new Map<string, Map<string, unknown>>();
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      listKeys: async (bucket: string) => Array.from(store.get(bucket)?.keys() ?? []),
+      count: async (bucket: string) => store.get(bucket)?.size ?? 0,
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, sanitizeUtf16Deep(value));
+        return value;
+      },
+      update: async (
+        bucket: string,
+        key: string,
+        ops: Array<{ type: "set" | "remove"; path: string; value?: unknown }>,
+      ) => {
+        const values = store.get(bucket) ?? new Map<string, unknown>();
+        store.set(bucket, values);
+        const existing = values.get(key);
+        const next =
+          existing && typeof existing === "object"
+            ? { ...(existing as Record<string, unknown>) }
+            : {};
+        for (const op of ops) {
+          if (op.type === "remove") delete next[op.path];
+          else next[op.path] = sanitizeUtf16Deep(op.value);
+        }
+        values.set(key, next);
+        return next;
+      },
+      delete: vi.fn(),
+    };
+    const functions = new Map<string, Function>();
+    const sdk = {
+      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
+      registerTrigger: vi.fn(),
+      trigger: vi.fn(async () => ({})),
+    };
+    registerApiTriggers(sdk as never, kv as never);
+
+    const startRes = (await functions.get("api::session::start")!({
+      body: {
+        sessionId: "sess-agent-boundary",
+        project: "proj",
+        cwd: "/tmp/proj",
+        agentId: rawAgentId,
+      },
+    })) as { status_code: number };
+    expect(startRes.status_code).toBe(200);
+
+    const saved = store.get(KV.sessions)?.get("sess-agent-boundary") as Session;
+    expect(saved.agentId).toBe("a".repeat(127));
+
+    const endRes = (await functions.get("api::session::end")!({
+      body: {
+        sessionId: "sess-agent-boundary",
+        project: "proj",
+        agentId: rawAgentId,
+      },
+    })) as { status_code: number; body: Record<string, unknown> };
+    expect(endRes).toEqual({
+      status_code: 200,
+      body: { success: true, ended: true },
+    });
+  });
+
+  it("maps malformed session IDs in api::slot-reflect and mem::slot-reflect", async () => {
+    vi.stubEnv("AGENTMEMORY_SLOTS", "true");
+    vi.stubEnv("AGENTMEMORY_REFLECT", "true");
+
+    const rawSessionId = "run\uD800";
+    const expectedSessionId = safeSessionId(rawSessionId);
+    const store = new Map<string, Map<string, unknown>>();
+    store.set(
+      KV.observations(expectedSessionId),
+      new Map([
+        [
+          "obs_1",
+          {
+            id: "obs_1",
+            sessionId: expectedSessionId,
+            timestamp: "2026-12-28T00:00:00.000Z",
+            type: "note",
+            title: "TODO check",
+            narrative: "todo item",
+          },
+        ],
+      ]),
+    );
+    const kv = {
+      get: async (bucket: string, key: string) => store.get(bucket)?.get(key) ?? null,
+      list: async (bucket: string) => Array.from(store.get(bucket)?.values() ?? []),
+      set: async (bucket: string, key: string, value: unknown) => {
+        if (!store.has(bucket)) store.set(bucket, new Map());
+        store.get(bucket)!.set(key, value);
+        return value;
+      },
+    };
+    const functions = new Map<string, Function>();
+    const triggerCalls: Array<{ function_id: string; payload: unknown }> = [];
+    const sdk = {
+      registerFunction: (id: string, handler: Function) => functions.set(id, handler),
+      registerTrigger: vi.fn(),
+      trigger: vi.fn(async (req: { function_id: string; payload: unknown }) => {
+        triggerCalls.push(req);
+        if (req.function_id === "mem::slot-reflect") {
+          return functions.get("mem::slot-reflect")!(req.payload);
+        }
+        return {};
+      }),
+    };
+    registerSlotsFunctions(sdk as never, kv as never);
+    registerApiTriggers(sdk as never, kv as never);
+
+    const apiRes = (await functions.get("api::slot-reflect")!({
+      body: { sessionId: rawSessionId },
+    })) as { status_code: number; body: Record<string, unknown> };
+    expect(apiRes.status_code).toBe(200);
+    expect(triggerCalls.find((c) => c.function_id === "mem::slot-reflect")?.payload).toEqual({
+      sessionId: expectedSessionId,
+    });
+    expect(apiRes.body).toMatchObject({ success: true, observationsReviewed: 1 });
+
+    const directRes = (await functions.get("mem::slot-reflect")!({
+      sessionId: rawSessionId,
+    })) as Record<string, unknown>;
+    expect(directRes).toMatchObject({ success: true, observationsReviewed: 1 });
   });
 });

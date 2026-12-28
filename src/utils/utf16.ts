@@ -182,3 +182,7 @@ export function sliceUtf16Safe(text: string, maxUnits: number): string {
       : maxUnits;
   return text.slice(0, end);
 }
+
+export function capAgentId(raw: string): string {
+  return toWellFormedUtf16(sliceUtf16Safe(raw.trim(), 128));
+}

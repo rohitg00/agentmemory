@@ -27,7 +27,7 @@ import { compressionRaw, markCompressionDispatchFailed, pendingCompression } fro
 import { requestSummaryRefresh } from "./summary-state.js";
 import { scheduleSessionFinalize } from "./session-finalize.js";
 import { givenTitle, isRenamedSince, takeFromPrompt } from "./session-title.js";
-import { safeSessionId, sanitizeUtf16Deep } from "../utils/utf16.js";
+import { capAgentId, safeSessionId, sanitizeUtf16Deep } from "../utils/utf16.js";
 
 const DEFAULT_EVICTION_IMPORTANCE = 5;
 
@@ -209,7 +209,7 @@ export function registerObserveFunction(
         typeof payload.observationId === "string" && /^obs_[A-Za-z0-9_]{8,80}$/.test(payload.observationId);
       const obsId = durable ? payload.observationId! : generateId("obs");
       const requestAgentId = typeof payload.agentId === "string"
-        ? payload.agentId.trim().slice(0, 128)
+        ? capAgentId(payload.agentId)
         : "";
 
       const isolated = getEnvVar("AGENTMEMORY_AGENT_SCOPE") === "isolated";

@@ -28,7 +28,7 @@ import { extractLessonSentences } from "../replay/lesson-extract.js";
 import { projectTimeline, type Timeline } from "../replay/timeline.js";
 import { safeAudit } from "./audit.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
+import { capAgentId, safeSessionId, sanitizeUtf16Deep, sliceUtf16Safe } from "../utils/utf16.js";
 import { indexRecords } from "./search.js";
 import { logger } from "../logger.js";
 import { requestSummaryRefresh } from "./summary-state.js";
@@ -489,7 +489,7 @@ export function registerReplayFunctions(sdk: IIIClient, kv: StateKV): void {
       if (target !== undefined && (!rebind || !isRebindSessionId(target))) {
         return { success: false, error: "A saved path-based session ID requires explicit profile rebinding." };
       }
-      const requestAgentId = typeof data.agentId === "string" ? data.agentId.trim().slice(0, 128) || undefined : undefined;
+      const requestAgentId = typeof data.agentId === "string" ? capAgentId(data.agentId) || undefined : undefined;
       const defaultRoot = resolve(claudeConfigDir(), "projects");
       const transcriptRoots = new Set([defaultRoot, join(homedir(), ".claude", "projects")]);
       const rawPath = data.path || defaultRoot;

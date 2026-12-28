@@ -59,7 +59,7 @@ import { renderViewerDocument } from "../viewer/document.js";
 import { getBoundViewerPort, getViewerSkipped } from "../viewer/server.js";
 import { MAX_FILES_UPPER_BOUND } from "../functions/replay.js";
 import { isRebindSessionId } from "../replay/profile.js";
-import { safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
+import { capAgentId, safeSessionId, sanitizeUtf16Deep, toWellFormedUtf16 } from "../utils/utf16.js";
 import { describeGraphNode } from "../functions/graph-node.js";
 import type { IndexedGraphQuery } from "../functions/graph-index-query.js";
 import { GRAPH_BATCH_MAX_OBSERVATIONS } from "../functions/graph-extraction.js";
@@ -864,7 +864,8 @@ export function registerApiTriggers(
       const project = asNonEmptyString(body.project);
       const cwd = asNonEmptyString(body.cwd);
       const timestamp = asNonEmptyString(body.timestamp);
-      const agentId = asNonEmptyString(body.agentId)?.trim().slice(0, 128);
+      const rawAgentId = asNonEmptyString(body.agentId);
+      const agentId = rawAgentId ? capAgentId(rawAgentId) : undefined;
       if (!hookType || !rawSessionId || !project || !cwd || !timestamp) {
         return {
           status_code: 400,
@@ -1354,7 +1355,7 @@ export function registerApiTriggers(
       // process). Falls back to the AGENT_ID env on the server.
       const requestAgentId =
         typeof body.agentId === "string" && body.agentId.trim().length > 0
-          ? body.agentId.trim().slice(0, 128)
+          ? capAgentId(body.agentId)
           : undefined;
       const agentId = requestAgentId ?? getAgentId();
       const freshSession: Session = {
@@ -1686,14 +1687,14 @@ export function registerApiTriggers(
       );
       const normalizedAgentId =
         typeof req.query_params?.["agentId"] === "string"
-          ? req.query_params["agentId"].trim()
+          ? toWellFormedUtf16(req.query_params["agentId"].trim())
           : undefined;
       const wildcardAgent = normalizedAgentId === "*";
       const explicitAgentId =
         normalizedAgentId && !wildcardAgent ? normalizedAgentId : undefined;
       const callerAgentId =
         typeof req.query_params?.["callerAgentId"] === "string" && req.query_params["callerAgentId"].trim()
-          ? req.query_params["callerAgentId"].trim().slice(0, 128)
+          ? capAgentId(req.query_params["callerAgentId"])
           : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
@@ -3096,7 +3097,8 @@ export function registerApiTriggers(
       const listQuery = parseListQuery(req.query_params);
       if (listQuery.project) filtered = filtered.filter((m) => m.project === listQuery.project);
       if (listQuery.type) filtered = filtered.filter((m) => m.type === listQuery.type);
-      const fromSession = asNonEmptyString(req.query_params?.["sessionId"]);
+      const rawFromSession = asNonEmptyString(req.query_params?.["sessionId"]);
+      const fromSession = rawFromSession ? safeSessionId(rawFromSession) : null;
       if (fromSession) {
         const needsObservations = filtered.some(
           (m) => !(m.sessionIds ?? []).includes(fromSession) && (m.sourceObservationIds?.length ?? 0) > 0,
@@ -3519,8 +3521,9 @@ export function registerApiTriggers(
     if (!isSlotsEnabled()) return slotsDisabledResponse();
     if (!isReflectEnabled()) return reflectDisabledResponse();
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const sessionId = asNonEmptyString(body["sessionId"]);
-    if (!sessionId) return { status_code: 400, body: { error: "sessionId required" } };
+    const rawSessionId = asNonEmptyString(body["sessionId"]);
+    if (!rawSessionId) return { status_code: 400, body: { error: "sessionId required" } };
+    const sessionId = safeSessionId(rawSessionId);
     const maxObservations = parseOptionalPositiveInt(body["maxObservations"]);
     if (maxObservations === null) return { status_code: 400, body: { error: "maxObservations must be a positive integer" } };
     const payload: Record<string, unknown> = { sessionId };

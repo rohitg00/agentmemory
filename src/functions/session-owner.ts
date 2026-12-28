@@ -1,4 +1,5 @@
 import { getAgentId, getEnvVar } from "../config.js";
+import { capAgentId } from "../utils/utf16.js";
 import { fingerprintId } from "../state/schema.js";
 import type { Session } from "../types.js";
 
@@ -22,5 +23,5 @@ export function sessionOwnerConflict(
   // Older session/end clients send only a session ID.
   if (project !== undefined && session.project && session.project !== project) return true;
   if (!session.agentId) return false;
-  return session.agentId !== (agentId?.trim().slice(0, 128) || getAgentId());
+  return session.agentId !== ((agentId ? capAgentId(agentId) : "") || getAgentId());
 }

@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import type { IIIClient } from "iii-sdk";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
-import { sliceUtf16Safe } from "../utils/utf16.js";
 import type {
   Memory,
   Lesson,
@@ -27,7 +26,7 @@ async function resolveVaultDir(vaultDir?: string): Promise<string | null> {
 }
 
 function sanitize(name: string): string {
-  return sliceUtf16Safe(name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_"), 100);
+  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 100);
 }
 
 function hasExportId<T extends { id?: unknown }>(
@@ -116,7 +115,7 @@ function lessonToMd(l: Lesson): string {
   const tags = safeArray<string>(l.tags);
   const sourceIds = safeArray<string>(l.sourceIds);
   const content = safeString(l.content);
-  const headline = content ? sliceUtf16Safe(content, 80) : l.id;
+  const headline = content ? content.slice(0, 80) : l.id;
 
   const fm = toFrontmatter({
     id: l.id,
@@ -164,7 +163,7 @@ function crystalToMd(c: Crystal): string {
   const filesAffected = safeArray<string>(c.filesAffected);
   const sourceActionIds = safeArray<string>(c.sourceActionIds);
   const narrative = safeString(c.narrative);
-  const headline = narrative ? sliceUtf16Safe(narrative, 80) : c.id;
+  const headline = narrative ? narrative.slice(0, 80) : c.id;
 
   const fm = toFrontmatter({
     id: c.id,
@@ -323,7 +322,7 @@ export function registerObsidianExportFunction(
           try {
             await writeConfinedFile(filepath, lessonToMd(l), roots);
             stats.lessons++;
-            const headline = sliceUtf16Safe(safeString(l.content), 60) || l.id;
+            const headline = safeString(l.content).slice(0, 60) || l.id;
             lessonMoc.push(
               `- [[lessons/${sanitize(l.id)}|${headline}]] (confidence: ${l.confidence ?? 0})`,
             );
@@ -342,7 +341,7 @@ export function registerObsidianExportFunction(
           try {
             await writeConfinedFile(filepath, crystalToMd(c), roots);
             stats.crystals++;
-            const headline = sliceUtf16Safe(safeString(c.narrative), 60) || c.id;
+            const headline = safeString(c.narrative).slice(0, 60) || c.id;
             crystalMoc.push(`- [[crystals/${sanitize(c.id)}|${headline}]]`);
           } catch (err) {
             errors.push({

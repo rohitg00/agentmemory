@@ -14,7 +14,7 @@ import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
-import { safeSessionId } from "../utils/utf16.js";
+import { capAgentId, safeSessionId } from "../utils/utf16.js";
 import { MEMORY_TYPES, TTL_TOO_LARGE, ttlExpiry } from "../mcp/remember-arguments.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
@@ -75,9 +75,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
 
       const callAgentId =
         typeof data.agentId === "string" && data.agentId.trim().length > 0
-          ? data.agentId.trim().slice(0, 128)
+          ? capAgentId(data.agentId)
           : (!isAgentScopeIsolated() && typeof data.callerAgentId === "string" && data.callerAgentId.trim()
-              ? data.callerAgentId.trim().slice(0, 128)
+              ? capAgentId(data.callerAgentId)
               : undefined) ?? getAgentId();
 
       const { memory, supersededId, nearMatch } = await withKeyedLock("mem:remember", async () => {
