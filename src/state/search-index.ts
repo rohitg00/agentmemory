@@ -57,17 +57,40 @@ const V4_STEM = "#/";
 // shared stem of like, liked and likely without changing BM25 document length.
 const LITERAL_LIKELY = "#=likely";
 const FLAG_LIKELY = "#=flag:likely";
-const NAMED_LIKELY_FLAG = /\b(?:the|this|our|my|your|which|what)[ \t]+likely[ \t]+(?:flag|field|option|setting)\b/i;
+const FLAG_SETTER = /^(?:marks?|sets?|toggles?|switch(?:es)?|turns?|makes?|keeps?|labels?)$/i;
+const FLAG_TOGGLE = /^(?:enables?|disables?)$/i;
+const FLAG_STATE = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i;
+const SETTING_VALUE = /^(?:low|medium|high|critical|ready|pending|deprecated|experimental|stable)$/i;
+
+function likelyNameRole(text: string): "flag" | "hint" | undefined {
+  // A setting can just be probable. Require a flag label or an operation on it.
+  let property = false;
+  const names = /\b(?:([a-z]+)[ \t]+)?(?:a|the|this|our|my|your|which|what)[ \t]+likely[ \t]+(flag|field|option|setting)\b/gi;
+  for (const [, action, noun] of text.matchAll(names)) {
+    if (noun.toLowerCase() === "flag" || (action && (FLAG_SETTER.test(action) || FLAG_TOGGLE.test(action)))) return "flag";
+    property = true;
+  }
+  return property ? "hint" : undefined;
+}
 
 function mentionsLikelyFlag(text: string, raw: string): boolean {
   if (!text.includes("likely")) return false;
   // Qualified names are otherwise indexed as filenames. Keep their alias
   // private to flag questions so it cannot match a search for "liked".
-  if (/(?:^|[^\w./\\-])(?:--|(?:[a-z_$][\w$]*\.)+)likely\b(?![.-]\w)/.test(text)) return true;
+  if (/(?:^|[^\w./\\-])(?:--|(?:[a-z_$][\w$]*\.)+)likely\b(?![.-]\w|[/\\])/.test(text)) return true;
   // Keyword normalization strips the equals sign in assignments.
   if (/\blikely[ \t]*=/i.test(raw) || /["']likely["'][ \t]*:|(?:^|[{,])[ \t]*likely[ \t]*:[ \t]*(?:true|false)\b/m.test(text)) return true;
-  return NAMED_LIKELY_FLAG.test(text) ||
-    /\b(?:sets? likely(?: to)?|likely (?:is|was)) (?:enabled|disabled|on|off|true|false)\b/.test(text) ||
+  const assignments = /\b(?:([a-z]+)[ \t]+)?([a-z]+)[ \t]+likely[ \t]+(to[ \t]+)?([a-z]+)\b/g;
+  for (const [, previous, verb, to, value] of text.matchAll(assignments)) {
+    if (!FLAG_SETTER.test(verb)) continue;
+    if (FLAG_STATE.test(value)) return true;
+    if (!SETTING_VALUE.test(value)) continue;
+    if (!previous || to || verb.endsWith("s") || /^(?:i|we|you|they|to|will|can|must|should)$/.test(previous)) return true;
+    // "Set" also serves as the past tense in "Rosa set", unlike a noun such as "the training set".
+    if (verb === "set" && !/^(?:a|the|this|that|our|your|my|[a-z]+ing)$/.test(previous)) return true;
+  }
+  return likelyNameRole(text) === "flag" ||
+    /\blikely (?:is|was) (?:enabled|disabled|on|off|true|false)\b/.test(text) ||
     /\btreats? likely as\b/.test(text) ||
     /\b(?:raise|enable|disable|toggle)s? likely(?= (?:after|before|if|when|once|until|for|in)\b|[.,;!?]|$)/m.test(text);
 }
@@ -148,14 +171,15 @@ const QUESTION_FILLERS = new Set(
 type LikelyRole = "filler" | "hint" | "flag";
 
 function likelyRole(query: string): LikelyRole | undefined {
-  if (NAMED_LIKELY_FLAG.test(query)) return "flag";
+  const name = likelyNameRole(query);
+  if (name) return name;
   const would = query.search(/\bwould\b/i);
   if (would < 0 || query.match(/\blikely\b/gi)?.length !== 1) return;
   const clause = query.slice(would);
   if (/^(?:what|which|who)\s+would\s+likely\s/i.test(query) || /\bbe\s+likely\s+to\s/i.test(clause) ||
       /^would\s+(?:i|we|you|they|he|she|it)\s+likely\s/i.test(clause)) return "filler";
 
-  const ending = /\s(\p{L}+)\s+likely\s+(\p{L}+)[?？]$/iu.exec(clause);
+  const ending = /\s(\p{L}+)\s+likely\s+(?:to\s+)?(\p{L}+)[?？]$/iu.exec(clause);
   if (!ending) return;
   const before = ending[1].toLowerCase();
   if (QUERY_STOP_WORDS.has(before) || QUESTION_FILLERS.has(before)) return;
@@ -163,16 +187,13 @@ function likelyRole(query: string): LikelyRole | undefined {
   // is ambiguous because "training set" and "network switch" are nouns.
   const subject = clause.slice("would".length, ending.index).trim();
   if (/^be$/i.test(ending[2])) return "filler";
-  // In "Which build would we mark likely stable?" the build is already the object.
-  if (subject && /^(?:(?:what|which|whose|whom?)\b|how\s+(?:many|much)\b)/i.test(query)) return "hint";
-  const flagState = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i.test(ending[2]);
-  if (subject && (flagState || /^(?:enable|disable)$/.test(before))) return "flag";
+  // "Which build" supplies the object of the action. "What time" only asks when.
+  const asksWhen = /^(?:what|which)\s+(?:time(?:\s+of\s+day)?|date|day|hour|week|month|year)\s+would\b/i.test(query);
+  if (subject && !asksWhen && /^(?:(?:what|which|whose|whom?)\b|how\s+(?:many|much)\b)/i.test(query)) return "hint";
+  const flagState = FLAG_STATE.test(ending[2]);
+  if (subject && (flagState || FLAG_TOGGLE.test(before))) return "flag";
   const pronoun = /^(?:i|we|you|they|he|she|it)$/i.test(subject);
-  const setter = /^(?:mark|set|toggle|switch|turn|make|keep|label)$/.test(before);
-  if (subject && setter) {
-    const state = /^(?:low|medium|high|critical|ready|pending|deprecated|experimental|stable)$/i.test(ending[2]);
-    if (pronoun || state) return "flag";
-  }
+  if (subject && FLAG_SETTER.test(before) && (pronoun || SETTING_VALUE.test(ending[2]))) return "flag";
   // "We archive likely permanently" names an object. A trailing -ly alone
   // cannot identify one because it also occurs in verbs such as "apply".
   if (pronoun && /^(?:activate|deactivate|archive|suspend|remove|delete|restore|rename|retire)$/.test(before)) return "flag";

@@ -142,11 +142,47 @@ describe("question focus in keyword search", () => {
     expect(index.search("When would the release team mark likely stable?", 1)[0]?.obsId).toBe("flag");
   });
 
+  it("keeps a probable setting distinct from a named flag in both questions and notes", () => {
+    const index = indexNotes({
+      cli: "Pass --likely on the command line",
+      thermostat: "The thermostat is set to 68 degrees in winter",
+      forecast: "The likely setting for the thermostat is 68 degrees",
+    });
+    for (const question of [
+      "What is the likely setting for the thermostat?",
+      "What is the likely setting when the thermostat restarts?",
+      "What is a likely setting for the thermostat?",
+    ]) {
+      expect(index.search(question, 2)).toEqual(index.search("setting thermostat", 2));
+      expect(index.search(question, 1, "all", id => id !== "forecast")[0]?.obsId).toBe("thermostat");
+    }
+    expect(index.search("Which likely flag would fail validation?", 1)[0]?.obsId).toBe("cli");
+  });
+
+  it("distinguishes the time of an action from its object", () => {
+    const index = indexNotes({
+      monitoring: "Turn monitoring off at maintenance time",
+      policy: "Likely is disabled at 9 PM after the canary passes",
+    });
+    for (const prefix of ["What time", "Which day", "What date", "What time of day"]) {
+      expect(index.search(`${prefix} would we turn likely off?`, 1)[0]?.obsId, prefix).toBe("policy");
+    }
+    expect(index.search("Which monitoring service would we turn likely off?", 1)[0]?.obsId).toBe("monitoring");
+    addNote(index, "policy", "Turn the likely setting off after the canary passes");
+    expect(index.search("What time would we turn the likely setting off?", 1)[0]?.obsId).toBe("policy");
+  });
+
   it.each([
     "The release team sets the flags.likely field after canary checks pass",
     "settings.flags.likely",
     "Set likely=true after the canary passes",
     "Set likely true after the canary passes",
+    "Set likely to high after the canary passes",
+    "The operator sets likely high after the canary passes",
+    "The team set likely high after the canary passes",
+    "Rosa set likely high after the canary passes",
+    "We set likely high after the canary passes",
+    "The likely setting for the thermostat is 68. Enable the likely flag.",
     'The rollout config contains {"likely": true}',
     "Pass --likely on the command line",
     "Enable the likely flag after canary checks pass",
@@ -169,6 +205,10 @@ describe("question focus in keyword search", () => {
     "Rain is likely tomorrow.", "We will likely flag this issue", "This flag likely needs testing",
     "The monitor will flag likely spam", "Disable likely errors in the output", "Downtime likely: false alarm",
     "Check src/flags.likely.json and --likely-mode",
+    "See config.likely/README.md", "See config.likely\\README.md", "See config.likely/",
+    "The likely setting for the thermostat is 68 degrees",
+    "The training set likely stable after testing",
+    "The network switch likely stable after testing",
   ])("keeps normal BM25 ranking for %s", forecast => {
     const index = indexNotes({ forecast, team: "The release team set a true deadline" });
     expect(index.search("When would the release team set likely true?")).toEqual(index.search("release team set likely true"));
@@ -202,6 +242,12 @@ describe("question focus in keyword search", () => {
     const query = `When would ${actor} ${action} likely ${value}?`;
     expect(index.search(query, 1)[0]?.obsId).toBe("policy");
     expect(index.search(query, 1, "all", id => id !== "policy")[0]?.obsId).toBe("meeting");
+    addNote(index, "generic", "Pass --likely when running the diagnostic");
+    addNote(index, "policy", `${action} likely ${value} after canary checks pass`);
+    for (const current of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(current.search(query, 1)[0]?.obsId).toBe("policy");
+      expect(current.search(query, 1, "all", id => id !== "policy")[0]?.obsId).toBe("generic");
+    }
   });
 
   it.each([
