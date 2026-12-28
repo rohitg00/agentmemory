@@ -143,13 +143,18 @@ function likelyRole(query: string): LikelyRole | undefined {
   if (!ending) return;
   const before = ending[1].toLowerCase();
   if (QUERY_STOP_WORDS.has(before) || QUESTION_FILLERS.has(before)) return;
-  // "Switch" can be a subject or an action. In "we switch likely off"
-  // the preceding subject and final state identify the flag assignment.
+  // "The team set likely high" has a value after the flag. A verb alone
+  // is ambiguous because "training set" and "network switch" are nouns.
   const subject = clause.slice("would".length, ending.index).trim();
   const flagState = /^(?:on|off|active|inactive|enabled|disabled|true|false)$/i.test(ending[2]);
   if (subject && (flagState || /^(?:enable|disable)$/.test(before))) return "flag";
-  if (/^(?:i|we|you|they|he|she|it)$/i.test(subject)) {
-    if (/^(?:mark|set|toggle|switch|turn|make|keep|label)$/.test(before)) return "flag";
+  const pronoun = /^(?:i|we|you|they|he|she|it)$/i.test(subject);
+  const setter = /^(?:mark|set|toggle|switch|turn|make|keep|label)$/.test(before);
+  if (subject && setter) {
+    const state = /^(?:low|medium|high|critical|ready|pending|deprecated|experimental|stable)$/i.test(ending[2]);
+    if (pronoun || state) return "flag";
+  }
+  if (pronoun) {
     // "We archive likely permanently" has an object. In "we most likely apply"
     // the word before "likely" is itself a modifier.
     const modifier = /^(?:most|least|more|less|both|all|each|still|not|also|very|\p{L}+ly)$/u.test(before);
@@ -596,15 +601,13 @@ export class SearchIndex {
     }
 
     if (likely === "flag") {
-      // Rank the flag ahead of state-only matches, keeping BM25 order within
-      // each group. A short state match can otherwise dominate a longer policy.
+      // An actor or state can outscore the flag. Give literal matches a
+      // common offset after filtering so BM25 still orders policies by state.
       const flag = this.invertedIndex.get(LITERAL_LIKELY);
-      const state = this.invertedIndex.get(rawTerms[rawTerms.length - 1]);
       if (flag) {
-        const shared = this.invertedIndex.get(stem("likely"));
         let bestOther = 0;
         for (const [id, score] of scores) {
-          if (!flag.has(id) && (state?.has(id) || shared?.has(id))) bestOther = Math.max(bestOther, score);
+          if (!flag.has(id)) bestOther = Math.max(bestOther, score);
         }
         if (bestOther) {
           for (const [id, score] of scores) {

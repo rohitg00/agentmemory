@@ -110,6 +110,34 @@ describe("question focus in keyword search", () => {
     expect(index.search("When would Mark likely arrive?")).toEqual(index.search("When would Mark arrive?"));
   });
 
+  it.each([
+    ["the team", "set", "high"],
+    ["the release team", "mark", "ready"],
+    ["our operators", "switch", "low"],
+    ["Rosa", "set", "medium"],
+    ["the team", "mark", "deprecated"],
+    ["the maintainer", "set", "critical"],
+  ])("recognizes a flag assignment by %s using %s and %s", (actor, action, value) => {
+    const index = indexNotes({
+      policy: "Raise likely after canary checks pass",
+      meeting: `${actor} meets to review the quarterly release and update everyone on progress.`,
+    });
+    const query = `When would ${actor} ${action} likely ${value}?`;
+    expect(index.search(query, 1)[0]?.obsId).toBe("policy");
+    expect(index.search(query, 1, "all", id => id !== "policy")[0]?.obsId).toBe("meeting");
+  });
+
+  it.each([
+    ["the training set", "change"],
+    ["the network switch", "survive"],
+    ["our release label", "arrive"],
+  ])("keeps likely secondary when %s is the subject of %s", (subject, verb) => {
+    const index = indexNotes({ hint: "likely", subject: `${subject} will ${verb} after the release` });
+    const hits = index.search(`When would ${subject} likely ${verb}?`);
+    expect(hits[0]?.obsId).toBe("subject");
+    expect(hits.find(hit => hit.obsId === "hint")?.score).toBe(0);
+  });
+
   it.each(["switch", "network switch"])("treats likely as an adverb after the subject %s", subject => {
     const index = indexNotes({
       hint: "likely",
@@ -154,7 +182,15 @@ describe("question focus in keyword search", () => {
       expect(index.search(query, 1, "all", id => id === "schedule")[0]?.obsId, query).toBe("schedule");
     }
     expect(index.search("When would we set likely false?").map(row => row.obsId)).toEqual(["flag"]);
-    expect(index.search("When would the rollout set likely true?")).toEqual(index.search("rollout set likely true"));
+    expect(index.search("rollout set likely true").map(row => row.obsId)).toEqual(["schedule", "flag"]);
+    expect(index.search("When would the rollout set likely true?").map(row => row.obsId)).toEqual(["flag", "schedule"]);
+  });
+
+  it("prefers a literal flag to a tied stem match regardless of insertion order", () => {
+    for (const notes of [{ stem: "liked", flag: "likely" }, { flag: "likely", stem: "liked" }]) {
+      const index = indexNotes(notes);
+      expect(index.search("When would the team set likely high?", 1)[0]?.obsId).toBe("flag");
+    }
   });
 
   it.each([
