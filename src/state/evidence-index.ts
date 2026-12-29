@@ -35,7 +35,7 @@ function normalize(word: string): string {
 // Build one index per authorized corpus. User turns are a second field of the
 // same document, never additional results or inferred from inline role labels.
 export class EvidenceIndex {
-  private readonly postings = new Map<string, number[]>();
+  private readonly postings: Map<string, number[] | Uint32Array>;
   private readonly stride: 2 | 3;
   private readonly lengths: Uint32Array;
   private readonly meanLength: number;
@@ -48,6 +48,10 @@ export class EvidenceIndex {
     // Omit the user-count column for plain documents. Mixed corpora share one layout.
     const stride = sources.some(source => source.userTurns?.length) ? 3 : 2;
     this.stride = stride;
+    const postings = new Map<string, number[]>();
+    const compact = stride === 2 && sources.length >= 1024;
+    const blockSize = Math.max(8192, Math.ceil(sources.length / 8));
+    const packed = new Map<string, Uint32Array>();
     this.scores = new Float64Array(sources.length);
     this.touched = new Uint32Array(sources.length);
     const cache = new Map<string, number[]>();
@@ -64,8 +68,8 @@ export class EvidenceIndex {
           let rows = cache.get(token);
           if (!rows) {
             const term = normalize(token);
-            rows = this.postings.get(term);
-            if (!rows) this.postings.set(term, rows = []);
+            rows = postings.get(term);
+            if (!rows) postings.set(term, rows = []);
             if (cache.size < 65536) cache.set(token, rows);
           }
           if (!rows.length || rows[rows.length - stride] !== doc) {
@@ -78,7 +82,24 @@ export class EvidenceIndex {
       };
       this.lengths[doc] = add(source.content, "total");
       for (const turn of source.userTurns ?? []) add(turn, "user");
+      // Bound the temporary arrays for frequent terms without copying the entire
+      // index at once. Keep their identity because the token cache holds references.
+      const last = doc + 1 === sources.length;
+      if (compact && (last || (doc + 1) % blockSize === 0)) {
+        for (const [term, rows] of postings) {
+          if (!rows.length || (rows.length < 256 && !(last && packed.has(term)))) continue;
+          const prefix = packed.get(term);
+          const offset = prefix?.length ?? 0;
+          const block = new Uint32Array(offset + rows.length);
+          if (prefix) block.set(prefix);
+          block.set(rows, offset);
+          packed.set(term, block);
+          rows.length = 0;
+        }
+      }
     }
+    this.postings = postings;
+    for (const [term, block] of packed) this.postings.set(term, block);
     this.meanLength = this.lengths.reduce((a, b) => a + b, 0) / sources.length || 1;
     this.norms = Float64Array.from(this.lengths, length => 0.3 + 0.9 * length / this.meanLength);
   }
@@ -104,7 +125,7 @@ export class EvidenceIndex {
     const raw = words(query);
     const keys = raw.filter(w => !stop.has(w) && (w.length > 1 || /\d/.test(w) || hasCjk(w)));
     const { scores, stride, touched } = this;
-    let matched = 0;
+    let matched = 0, dense = false;
     const boost = /\b(you|your)\b/i.test(query) ? 1 : 3;
     for (const term of new Set((keys.length ? keys : raw).map(normalize))) {
       const rows = this.postings.get(term);
@@ -112,11 +133,29 @@ export class EvidenceIndex {
       let frequency = rows.length / stride;
       if (allowed) {
         frequency = 0;
-        for (let i = 0; i < rows.length; i += stride) frequency += allowed[rows[i]];
+        if (rows instanceof Uint32Array) {
+          for (let i = 0; i < rows.length; i += 2) frequency += allowed[rows[i]];
+        } else {
+          for (let i = 0; i < rows.length; i += stride) frequency += allowed[rows[i]];
+        }
         if (!frequency) continue;
       }
       const idf = Math.log((size + 1) / (frequency + 0.5));
       const weight = idf ** 1.25 * (modifiers.has(term) || /^\d{1,2}$/.test(term) ? 1 / 3 : 1);
+      if (rows instanceof Uint32Array) {
+        // With broad terms, a sequential scan costs less than recording every match.
+        // Equal plain-text hits have identical terms, so they already tie in corpus order.
+        if (frequency >= scores.length / 4 || matched >= scores.length / 3) dense = true;
+        const norms = this.norms;
+        for (let i = 0; i < rows.length; i += 2) {
+          const doc = rows[i], total = rows[i + 1];
+          if (allowed && !allowed[doc]) continue;
+          const norm = allowed ? 0.3 + 0.9 * this.lengths[doc] / mean : norms[doc];
+          if (!dense && scores[doc] === 0) touched[matched++] = doc;
+          scores[doc] += weight * (total / (total + norm));
+        }
+        continue;
+      }
       for (let i = 0; i < rows.length; i += stride) {
         const doc = rows[i], total = rows[i + 1], user = stride === 3 ? rows[i + 2] : 0;
         if (allowed && !allowed[doc]) continue;
@@ -135,8 +174,10 @@ export class EvidenceIndex {
     let cutoff = -Infinity;
     const best: number[] = [];
     const batch = Math.ceil(limit * 1.5);
+    if (dense) matched = scores.length;
     for (let i = 0; i < matched; i++) {
-      const doc = touched[i];
+      const doc = dense ? i : touched[i];
+      if (scores[doc] === 0) continue;
       if (scores[doc] < cutoff || (scores[doc] === cutoff && order(doc, best[limit - 1]) >= 0)) continue;
       best.push(doc);
       if (best.length === batch) {
@@ -148,7 +189,8 @@ export class EvidenceIndex {
     best.sort(order);
     if (best.length > limit) best.length = limit;
     const hits = best.map(i => ({ id: docs[i].id, content: docs[i].content, score: scores[i] }));
-    for (let i = 0; i < matched; i++) scores[touched[i]] = 0;
+    if (dense) scores.fill(0);
+    else for (let i = 0; i < matched; i++) scores[touched[i]] = 0;
     return hits;
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { retrieve, selectMode } from "../eval/runner/enterpriseragbench.js";
+import { rankWindows } from "../eval/runner/adapters/evidence-windows.js";
+import { EvidenceCorpus, retrieve, selectMode } from "../eval/runner/enterpriseragbench.js";
 import type { Sandbox } from "../eval/runner/sandbox.js";
 
 const first = "dsid_11111111111111111111111111111111";
@@ -23,6 +24,43 @@ describe("EnterpriseRAG-Bench runner", () => {
     expect(selectMode(["--allow-paid"], env)).toMatchObject({ mode: "full", key: env.OPENAI_API_KEY });
     expect(selectMode(["--allow-paid", "--reader-cache", "reader-responses.ndjson"], env))
       .toMatchObject({ readerCache: "reader-responses.ndjson" });
+  });
+
+  it("offers window scoring explicitly and never forwards credentials to it", () => {
+    const env = { OPENAI_API_KEY: "unused" };
+    const args = ["--adapter", "evidence-window"];
+    expect(selectMode([...args, "--retrieval-only"], env))
+      .toMatchObject({ mode: "retrieval", adapter: "evidence-window", key: undefined });
+    expect(() => selectMode([...args, "--allow-paid"], env)).toThrow("server adapter");
+  });
+
+  it("can promote a compact passage from outside the requested page without changing the default", async () => {
+    const filler = " neutral".repeat(32);
+    const sessions = Array.from({ length: 14 }, (_, i) => ({
+      id: String(i),
+      content: i === 13 ? "zebra habitat" + filler : "habitat" + filler + " zebra",
+    }));
+    const standard = new EvidenceCorpus();
+    const windows = new EvidenceCorpus(true);
+    for (const corpus of [standard, windows]) {
+      await corpus.add(sessions);
+      await corpus.verify(sessions.length);
+    }
+    const query = { action: "search" as const, question: "zebra habitat" };
+    expect(await retrieve(standard, query)).toEqual(sessions.slice(0, 12).map(s => s.id));
+    expect(await retrieve(windows, query)).toEqual(["13", ...sessions.slice(0, 11).map(s => s.id)]);
+    expect(await windows.query("zebra", 1)).toEqual(await standard.query("zebra", 1));
+    await Promise.all([standard.close(), windows.close()]);
+  });
+
+  it("counts whole words and distinct pairs, keeping stable ties without reusing evidence across hits", () => {
+    const rank = (question: string, text: string[]) => rankWindows(question, text.map((content, i) =>
+      ({ sessionId: String(i), score: 1, content }))).map(hit => hit.sessionId);
+    expect(rank("green comet", ["greené comet", "green cometary", "green_comet", "GREEN COMET green comet"]))
+      .toEqual(["2", "3", "0", "1"]);
+    expect(rank("café crème", ["crème café", "cafe\u0301 cre\u0300me"])).toEqual(["1", "0"]);
+    expect(rank("x".repeat(200) + " comet", ["x", "comet"])).toEqual(["0", "1"]);
+    expect(rank("green comet", ["green", "comet", "neutral", "comet green"])).toEqual(["3", "0", "1", "2"]);
   });
 
   it("bulk-imports distinct canonical IDs and keeps retrieval order when translating hits", async () => {

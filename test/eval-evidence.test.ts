@@ -47,6 +47,26 @@ describe("evidence retrieval", () => {
     expect(mixed.search("unlisted", 1)[0].id).toBe("d");
   });
 
+  it("keeps packed scores identical across block boundaries, filters and alternating broad and narrow queries", () => {
+    const docs = Array.from({ length: 8201 }, (_, i) => ({
+      id: String(i),
+      content: [
+        i % 2 ? "pear pear" : "plum", i < 8192 ? "orchard" : "harvest",
+        i % 127 === 0 ? "grape" : "", i === 8193 ? "unique" : "",
+      ].join(" "),
+    }));
+    const packed = new EvidenceIndex(docs);
+    // An excluded second field forces an independent, uncompressed scoring path.
+    const reference = new EvidenceIndex([...docs, { id: "other", content: "", userTurns: ["pear"] }]);
+    for (const include of [undefined, (i: number) => i % 5 !== 0, (i: number) => i % 127 === 0]) {
+      for (const query of ["unique pear", "orchard", "pear plum grape", "harvest", "missing", "unique", "grape pear"]) {
+        const expected = reference.search(query, 8, i => i < docs.length && (!include || include(i)));
+        expect(packed.search(query, 8, include)).toEqual(expected);
+      }
+    }
+    expect(packed.search("unique", 1)[0].id).toBe("8193");
+  });
+
   it("preserves content ties and first matches when selecting a small prefix", () => {
     const docs = [..."zzzyxwvutsrqponmlkjihgfedcbaaa"].map((letter, i) => ({
       id: String(i), content: "invoice " + letter,

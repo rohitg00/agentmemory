@@ -583,6 +583,28 @@ export class SearchIndex {
       }
     }
 
+    // Spelling alone breaks ties with "liked" without adding any score.
+    const exact = likely === "flag" ? this.invertedIndex.get(LITERAL_LIKELY) : undefined;
+    type Hit = [obsId: string, score: number];
+    const byScore = (a: Hit, b: Hit) => b[1] - a[1] || (exact ? Number(exact.has(b[0])) - Number(exact.has(a[0])) : 0);
+    const batch = Number.isSafeInteger(limit) && limit > 0 ? 2 * limit : Infinity;
+    const hits: Hit[] = [];
+    let cutoff = -Infinity;
+    const rank = (score: number, obsId: string) => {
+      if (accepts && !accepts(obsId)) return;
+      // Only flag questions can win a tie at the numeric cutoff.
+      if (score <= cutoff && (!exact || byScore([obsId, score], hits[limit - 1]) >= 0)) return;
+      hits.push([obsId, score]);
+      if (hits.length === batch) {
+        hits.sort(byScore);
+        hits.length = limit;
+        cutoff = hits[limit - 1][1];
+      }
+    };
+
+    // A single term produces disjoint exact and partial hits. Select the best
+    // as they arrive instead of accumulating a score for every match.
+    const single = queryTerms.size === 1 && !files && !accepts && !likely;
     const scores = new Map<string, number>();
 
     const idf = (df: number) => Math.log((N - df + 0.5) / (df + 0.5) + 1);
@@ -594,7 +616,8 @@ export class SearchIndex {
       // BM25's term frequency factor is bounded by k1 + 1. For a filename
       // lookup, one literal hit must beat even a much shorter completion.
       const relevance = literalFile ? this.k1 + 1 + normalized : normalized;
-      scores.set(obsId, (scores.get(obsId) ?? 0) + termWeight * relevance);
+      if (single) rank(termWeight * relevance, obsId);
+      else scores.set(obsId, (scores.get(obsId) ?? 0) + termWeight * relevance);
     };
 
     for (const [term, { weight, slashPhrase }] of queryTerms) {
@@ -651,29 +674,7 @@ export class SearchIndex {
       }
     }
 
-    if (accepts) {
-      for (const obsId of scores.keys()) {
-        if (!accepts(obsId)) scores.delete(obsId);
-      }
-    }
-
-    // Spelling alone breaks ties with "liked" without adding any score.
-    const exact = likely === "flag" ? this.invertedIndex.get(LITERAL_LIKELY) : undefined;
-    type Hit = [obsId: string, score: number];
-    const byScore = (a: Hit, b: Hit) => b[1] - a[1] || (exact ? Number(exact.has(b[0])) - Number(exact.has(a[0])) : 0);
-    const batch = Number.isSafeInteger(limit) && limit > 0 ? 2 * limit : Infinity;
-    const hits: Hit[] = [];
-    let cutoff = -Infinity;
-    for (const hit of scores) {
-      // Only flag questions can win a tie at the numeric cutoff.
-      if (hit[1] <= cutoff && (!exact || byScore(hit, hits[limit - 1]) >= 0)) continue;
-      hits.push(hit);
-      if (hits.length === batch) {
-        hits.sort(byScore);
-        hits.length = limit;
-        cutoff = hits[limit - 1][1];
-      }
-    }
+    scores.forEach(rank);
     return hits.sort(byScore).slice(0, limit).map(([obsId, score]) => ({
       obsId, sessionId: this.entries.get(obsId)!.sessionId, score,
     }));
