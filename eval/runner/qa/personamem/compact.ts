@@ -3,7 +3,7 @@ import { stem } from "../../../../src/state/stemmer.js";
 import { sliceUtf16Safe } from "../../../../src/utils/utf16.js";
 import type { Turn } from "../../types.js";
 import { countInput } from "../compact-text.js";
-import { options, preferenceIndex, terms } from "./evidence.js";
+import { choiceTexts, options, preferenceIndex, terms } from "./evidence.js";
 
 const generic = new Set((
   "like know tell would could about want mention share remember enjoy advice really think preference time previous " +
@@ -12,6 +12,19 @@ const generic = new Set((
 const ideas = /\b(?:new|fresh|creative|innovative|unique|inspiration|ideas?|suggest\w*|explor(?:e|ing)|looking (?:for|to)|more fulfilling|recommend\w*)\b/i;
 const changes = /\b(?:used to|evolv\w*|shift\w*|transition\w*|no longer|instead of|moved from|change\w*)\b/i;
 const avoid = /\b(?:avoid|dislike|never|not interested|stopped|don't|don’t|can't|can’t|tired of|except)\b/i;
+
+const possibilities = /\b(?:suggest\w*|explor\w*|ideas?|activities|strategies|options|ways|tips)\b/i;
+const variety = /\b(?:some|several|multiple|a few|variety|more|different|other|fresh|new|creative)\b/i;
+const historical = /\b(?:history|preference\w*|reason\w*|previous\w*|remember\w*|recall\w*|earlier|before|last time|why|mentioned|original\w*|what did|what was|what were|initial\w*|latest|(?:recent|current)(?:ly)?|now|lately)\b/i;
+
+function canResolveLocally(question: string, choices: string) {
+  if (changes.test(question) || avoid.test(question)) return false;
+  if (ideas.test(question) && !changes.test(choices)) return true;
+  // A single alternative can propose a change. Choosing between multiple
+  // transitions requires the reader to interpret the order of statements.
+  return possibilities.test(question) && variety.test(question) && !historical.test(question) &&
+    !avoid.test(choices) && choiceTexts(choices).filter(part => changes.test(part)).length < 2;
+}
 
 const isTopic = (word: string) => word.length > 1 && !generic.has(word);
 const topics = (text: string) => new Set([...terms(text)].filter(isTopic));
@@ -125,7 +138,7 @@ export function createChoiceReader(compact = true) {
 
   function read(question: string, choices: string) {
     if (!compact) return { local: lexical.read(question, choices) };
-    if (ideas.test(question) && !changes.test(question) && !changes.test(choices) && !avoid.test(question)) {
+    if (canResolveLocally(question, choices)) {
       const local = lexical.read(question, choices);
       if (local) return { local };
     }

@@ -35,6 +35,23 @@ describe("PersonaMem compact reader", () => {
     expect(() => plan("New suggestion", "(a) Aspen")).toThrow(/four labeled/);
   });
 
+  it("resolves a request for several options only with unambiguous supporting evidence", () => {
+    const plan = compactReader([earlier]);
+    const question = "What are some options for trees?";
+    const alternative = choices.replace("Aspen", "Switch to Aspen instead of pine");
+    const local = { local: "<final_answer>(b)" };
+    expect(plan(question, choices)).toEqual(local);
+    expect(plan(question, alternative)).toEqual(local);
+    const transitions = alternative.replace("Hemlock", "I used to like Hemlock");
+    expect(plan(question, transitions).prompt).toContain(transitions);
+    expect(plan(question, choices.replace("Aspen", "Avoid Aspen")).prompt).toContain("Avoid Aspen");
+    for (const q of ["What were some options for trees?", "What are some options to avoid?", "What are some options now?"]) {
+      expect(plan(q, choices).prompt).toContain(earlier.turns[0].content);
+    }
+    expect(plan(question, "(a) Larch, (b) Larch, (c) Juniper, (d) Aspen").prompt).toContain(question);
+    expect(() => plan(question, "(a) Aspen")).toThrow(/four labeled/);
+  });
+
   it("keeps prompts chronological, private to a cutoff and independent of question metadata", async () => {
     const assistant = { id: "bot", content: "ignored", turns: [{ role: "assistant", content: "Do not include this Larch hint" }] };
     const question = "Did I change my favorite tree?";

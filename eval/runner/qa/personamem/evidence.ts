@@ -7,12 +7,16 @@ export function terms(text: string) {
   return new Set(words.map(word => word.length > 64 ? word : stem(word)));
 }
 
-export function options(text: string, tokenize = terms) {
+export function choiceTexts(text: string) {
   const pieces = text.split(/\(([a-d])\)\s+/);
   if (pieces.length !== 9 || [1, 3, 5, 7].map(i => pieces[i]).join("") !== "abcd") {
     throw new Error("Expected four labeled PersonaMem options");
   }
-  return [2, 4, 6, 8].map(i => tokenize(pieces[i]));
+  return [2, 4, 6, 8].map(i => pieces[i]);
+}
+
+export function options(text: string, tokenize = terms) {
+  return choiceTexts(text).map(part => tokenize(part));
 }
 
 export function historyTurns(history: Session[]) {
