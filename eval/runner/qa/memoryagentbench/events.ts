@@ -25,23 +25,23 @@ type Anchor = { position: number; weight: number };
 
 // Keep several candidate locations for a recurring character or scene. Reward histories
 // which occur in order. Only the preceding events supplied in this question are visible.
-function locate(index: EvidenceIndex, events: string[], pages: number) {
+function locate(matches: (event: string) => Anchor[], events: string[], pages: number) {
   let anchors: Anchor[] = [];
   for (const event of events) {
-    const hits = index.search(event, 30);
+    const hits = matches(event);
     if (!hits.length) continue;
-    anchors = hits.map(({ id, score }) => {
-      const position = Number(id);
+    anchors = hits.map(({ position, weight }) => {
       let prior = 0;
       for (const older of anchors) {
         const distance = position - older.position;
         const continuity = (distance >= -1 ? 1 : 0.2) * Math.exp(-Math.abs(distance) * 16 / pages);
         prior = Math.max(prior, older.weight * continuity);
       }
-      return { position, weight: 0.85 * prior + score / hits[0].score };
+      return { position, weight: 0.85 * prior + weight };
     });
   }
-  return anchors.sort((a, b) => b.weight - a.weight).slice(0, 6);
+  anchors.sort((a, b) => b.weight - a.weight);
+  return anchors.slice(0, 6).map(({ position, weight }) => ({ position, weight: (weight / anchors[0].weight) ** 4 }));
 }
 
 export function eventReader(chunks: string[]) {
@@ -56,9 +56,22 @@ export function eventReader(chunks: string[]) {
   const count = frequencies(pages);
   const idf = (word: string) => Math.log((pages.length + 1) / (0.5 + (count.get(word) ?? 0)));
 
+  // Neighboring questions can repeat the same prior events. Reuse only the raw
+  // story matches. Each question still scores the sequence from scratch.
+  const recent = new Map<string, Anchor[]>();
+  function matches(event: string) {
+    const saved = recent.get(event);
+    if (saved) return saved;
+    const hits = index.search(event, 30);
+    const rows = hits.map(({ id, score }) => ({ position: Number(id), weight: score / hits[0].score }));
+    if (recent.size >= 16) recent.delete(recent.keys().next().value!);
+    recent.set(event, rows);
+    return rows;
+  }
+
   return ({ previous, choices }: EventQuestion) => {
     if (!previous.length || choices.length < 2) throw new Error("Incomplete event question");
-    const anchors = locate(index, previous, docs.length);
+    const anchors = locate(matches, previous, pages.length);
     const alternatives = choices.map(terms);
     const frequency = frequencies(alternatives);
     const shared = (term: string) => frequency.get(term)! >= choices.length * 0.7;
@@ -70,7 +83,7 @@ export function eventReader(chunks: string[]) {
         list.reduce((s, t) => s + (!page || page.has(t) ? idf(t) : 0), 0);
       const evidence = sum(distinct) || 1;
       const common = sum(names) || 1;
-      let scene = 0, coverage = 0, relevance = 0;
+      let scene = 0, coverage = 0, relevance = 0, continuity = 0;
       for (const hit of index.search(choices[i], 70)) {
         const position = Number(hit.id);
         const match = sum(distinct, pages[position]) / evidence;
@@ -79,15 +92,17 @@ export function eventReader(chunks: string[]) {
         for (const anchor of anchors) {
           const d = position - anchor.position;
           const near = (d >= -1 ? 1 : 0.12) * Math.exp(-Math.abs(d) * 48 / pages.length);
-          proximity = Math.max(proximity, near * (anchor.weight / anchors[0].weight) ** 4);
+          proximity = Math.max(proximity, near * anchor.weight);
         }
+        // A continuation can span several nearby passages. An isolated match elsewhere gets little weight.
+        continuity += proximity * match;
         const strength = match ** 0.72 * (0.42 + overlap * 0.6) * (1 + 0.08 * Math.log1p(distinct.length));
         scene = Math.max(scene, strength * (1 + proximity));
         coverage = Math.max(coverage, strength + 0.22 * proximity + 0.18 * overlap);
         relevance = Math.max(relevance, hit.score / (1 + tokens.length) ** 0.55 * (1 + 0.64 * proximity));
       }
       const support = distinct.filter(t => count.has(t)).length / Math.max(1, distinct.length);
-      return [scene, coverage, relevance, support];
+      return [scene, coverage, relevance, support, continuity];
     });
     const maxima = features[0].map((_, j) => Math.max(...features.map(f => f[j])) || 1);
     const scores = features.map(f => f.reduce((s, value, j) => s + value / maxima[j], 0));

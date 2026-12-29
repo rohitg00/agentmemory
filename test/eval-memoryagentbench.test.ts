@@ -7,6 +7,7 @@ import { createChatClient } from "../eval/runner/qa/llm.js";
 import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric, summarizeLocalGrades } from "../eval/runner/qa/memoryagentbench/benchmark.js";
 import { examplesFromHistory } from "../eval/runner/qa/memoryagentbench/classify.js";
 import { HF_REVISION, SHARDS, itemsFromGroups, withPunktData } from "../eval/runner/qa/memoryagentbench/data.js";
+import { EvidenceIndex } from "../src/state/evidence-index.js";
 import { eventReader } from "../eval/runner/qa/memoryagentbench/events.js";
 import { prepareMabEngine } from "../eval/runner/qa/memoryagentbench/engine.js";
 import { startMockServer } from "../eval/runner/qa/mock-server.js";
@@ -105,6 +106,40 @@ describe("MemoryAgentBench", () => {
       questions,
     }, questions.length);
     expect(rows).toEqual(["Blake", "New Bay", "Morgan", "Luma", "Luma", "Sol", "Dawn", "Sol", "Dawn", "Parker"]);
+  });
+
+  it("combines evidence across the next passages when a different option matches an isolated sentence", () => {
+    const before = "Mara checked the weather radio.";
+    const start = "Mara unlocked the lighthouse door.";
+    const after = "Mara repaired the brass lantern.";
+    const background = "The wind blew through the coastal trees. ";
+    const read = eventReader([
+      before, background.repeat(60), start,
+      "Mara inspected the lantern.", background.repeat(7),
+      "The brass casing needed a new hinge.", background.repeat(7),
+      "She repaired it before nightfall.", background.repeat(7),
+    ]);
+    for (const choices of [[before, after], [after, before]]) {
+      expect(read({ previous: [start], choices })).toBe(after);
+    }
+  });
+
+  it("reuses raw history matches without sharing answers or sequence weights", () => {
+    const search = vi.spyOn(EvidenceIndex.prototype, "search");
+    try {
+      const start = "Rina opened the observatory.";
+      const next = "Rina scanned the sky.";
+      const choices = ["Rina aimed the telescope.", "Rina watered the garden."];
+      const read = eventReader([start, next, choices[0]]);
+      read({ previous: [start, next], choices });
+      const question = { previous: [next, start], choices: [...choices].reverse() };
+      const result = read(question);
+      expect(search.mock.calls.filter(([text]) => text === next)).toHaveLength(1);
+      expect(result).toBe(eventReader([start, next, choices[0]])(question));
+      expect(eventReader([start, next, choices[1]])(question)).toBe(choices[1]);
+    } finally {
+      search.mockRestore();
+    }
   });
 
   it("follows the supplied event history when both endings appear in the story", () => {
