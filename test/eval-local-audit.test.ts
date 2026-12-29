@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { beamNuggetPrompt } from "../eval/runner/qa/beam.js";
 import { locomo, longMemEval } from "../eval/runner/qa/benchmarks.js";
 import { countInput } from "../eval/runner/qa/compact-text.js";
-import { auditLocal, beamControlPrompts } from "../eval/runner/qa/local-audit.js";
+import { auditLocal, auditPrompts, beamControlPrompts } from "../eval/runner/qa/local-audit.js";
 import type { QaItem } from "../eval/runner/qa/pipeline.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -37,11 +37,35 @@ function fixture() {
 }
 
 describe("replaying local benchmark outputs", () => {
+  it("validates a full prompt set before inference and identifies it in the scored replay", async () => {
+    const { items, inputs, run } = fixture();
+    const check = () => auditPrompts(items, inputs, 128, "beam").summary;
+    const summary = check();
+    expect(summary.questionCount).toBe(items.length);
+    expect(summary).not.toHaveProperty("overall");
+    expect(summary).not.toHaveProperty("requests");
+    inputs.reverse();
+    expect(check()).toEqual(summary);
+    expect(await run()).toMatchObject(summary);
+
+    const [saved] = inputs;
+    inputs[0] = { ...saved, promptSha256: hash("another question") };
+    expect(check).toThrow(/digest mismatch/);
+    inputs[0] = { ...saved, tokens: saved.tokens + 1 };
+    expect(check).toThrow(/token count/);
+    inputs[0] = { ...saved, id: inputs[1].id };
+    expect(check).toThrow(/Duplicate/);
+    inputs.pop();
+    inputs[0] = saved;
+    expect(check).toThrow(/Incomplete/);
+  });
+
   it("rejects a leaked annotation even when both model input hashes match", async () => {
-    const { inputs, rows, run } = fixture();
+    const { items, inputs, rows, run } = fixture();
     const prompt = inputs[0].prompt.replace("Records", "Records ->-> 4,(N/A, reference to earlier batch)");
     inputs[0] = { ...inputs[0], prompt, tokens: countInput(prompt), promptSha256: hash(prompt) };
     rows[0].reader.promptSha256 = hash(prompt);
+    expect(() => auditPrompts(items, inputs, 128, "beam")).toThrow("BEAM annotation");
     await expect(run()).rejects.toThrow("BEAM annotation");
   });
 

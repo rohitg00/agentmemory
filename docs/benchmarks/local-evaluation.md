@@ -19,6 +19,14 @@ ATM-Bench searches the full text and stores one vector per record. Email summari
 
 BEAM removes dataset annotations from both speakers before it splits messages into chunks. New manifests record `beamInput: conversation-v2`. The audit can reconstruct older runs with their original input. Regenerate any local prompts that still contain annotations before scoring.
 
+Check the complete prompt file before sending requests to a model. The check verifies question IDs, question text, token counts, digests and the absence of BEAM reference markers.
+
+```sh
+npm run eval:qa:audit-local -- --check-prompts --benchmark beam --tier 10M --prompts eval/reports/local-beam/prompts.ndjson --context-tokens 13868
+```
+
+Use the same dataset path as the preparation run if you set `--data`. For `longmemeval-s`, `locomo` or `atmbench`, omit `--tier` and set the corresponding input limit. Compare `promptSetSha256` with the later replay to confirm the same inputs were scored. This check produces no answer grade.
+
 Add `--beam-reader dated` to the BEAM hybrid command to try the dated reader. For time and sequence questions it includes the opening user messages of dated sessions in conversation order, using at most 40% of the same input budget. For time questions it also dates retrieved user messages. It uses only unambiguous chat timestamps. Missing or contradictory dates stay unknown. The reader distinguishes when a message was sent from the date of an event in it. The index and retrieval ranks are identical for the two readers on the same cleaned history.
 
 Keep `prompts.ndjson`, predictions and judge outputs private under `eval/reports/`. They can contain benchmark text. Pass only the prepared prompt to the reader. Freeze the answers before applying reference answers, judge prompts or exclusions.

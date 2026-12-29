@@ -79,6 +79,29 @@ function checkBeamJudge(rows: unknown[], judge: ReturnType<typeof identity>) {
 const average = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
 const range = (values: number[]) => ({ mean: average(values), max: Math.max(...values) });
 
+export function auditPrompts(items: QaItem[], inputs: unknown[], limit: number, kind: Plan["kind"]) {
+  assert(items.length > 0 && Number.isSafeInteger(limit) && limit > 0, "Invalid cohort or prompt limit");
+  index(items, items.length);
+  const messages = index(inputs.map(r => prompt.parse(r)), items.length);
+  const requests = items.map(item => {
+    const request = messages.get(item.id);
+    assert(request, "Unknown question ID");
+    const question = "Question: " + item.question;
+    assert(kind === "atmbench"
+      ? request.prompt.includes("\n\n" + question) : request.prompt.endsWith(question + "\nAnswer:"), "Question mismatch");
+    assert(request.tokens <= limit && countInput(request.prompt) === request.tokens, "Invalid reader token count");
+    if (kind === "beam") assert(beamConversationText(request.prompt) === request.prompt, "BEAM annotation in reader input");
+    assert(hash(request.prompt) === request.promptSha256, "Prompt digest mismatch");
+    return { item, request };
+  });
+  const summary = {
+    questionCount: items.length, tokenLimit: limit, tokenizer: "o200k_base",
+    input: range(requests.map(r => r.request.tokens)),
+    promptSetSha256: hash(JSON.stringify(requests.map(r => [r.item.id, r.request.promptSha256]))),
+  };
+  return { requests, summary };
+}
+
 // Replay recorded outputs against pinned references. The reader never receives the
 // evaluator's task type, answer, exclusion list or per-question grading criteria.
 export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: unknown[], limit: number,
@@ -86,20 +109,13 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
   if (readerMaxTokens !== undefined) {
     assert(Number.isSafeInteger(readerMaxTokens) && readerMaxTokens > 0, "Invalid reader output limit");
   }
-  assert(items.length > 0 && Number.isSafeInteger(limit) && limit > 0, "Invalid cohort or prompt limit");
-  index(items, items.length);
-  const messages = index(inputs.map(r => prompt.parse(r)), items.length);
+  const { requests, summary } = auditPrompts(items, inputs, limit, plan.kind);
   const calls = index(outputs.map(r => response.parse(r)), items.length);
   const reader = identity(), judge = identity(plan.kind === "beam");
   const calibration = plan.kind === "beam" ? checkBeamJudge(plan.controls, judge) : null;
-  const prepared = items.map(item => {
-    const row = calls.get(item.id), request = messages.get(item.id);
-    assert(row && request, "Unknown question ID");
-    const question = "Question: " + item.question;
-    assert(plan.kind === "atmbench"
-      ? request.prompt.includes("\n\n" + question) : request.prompt.endsWith(question + "\nAnswer:"), "Question mismatch");
-    assert(request.tokens <= limit && countInput(request.prompt) === request.tokens, "Invalid reader token count");
-    if (plan.kind === "beam") assert(beamConversationText(request.prompt) === request.prompt, "BEAM annotation in reader input");
+  const prepared = requests.map(({ item, request }) => {
+    const row = calls.get(item.id);
+    assert(row, "Unknown question ID");
     assert(request.promptSha256 === row.reader.promptSha256, "Reader request mismatch");
     const prediction = reader.check(row.reader, request.prompt);
     const truncated = row.reader.finish === "length";
@@ -175,11 +191,9 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
     ...(readerMaxTokens !== undefined && { readerMaxTokens, truncated: items.length - completed.length,
       retainedTruncated: retained.filter(r => r.truncated).length }),
     comparable: false, reader: reader.result(), judge: judgeCalls || calibration ? judge.result() : null,
-    questionCount: items.length,
-    retained: retained.length, judgeCalls, tokenLimit: limit, tokenizer: "o200k_base",
-    input: range(prepared.map(r => r.request.tokens)), nativeInput: range(prepared.map(r => r.row.reader.inputTokens)),
+    ...summary, retained: retained.length, judgeCalls,
+    nativeInput: range(prepared.map(r => r.row.reader.inputTokens)),
     output: range(prepared.map(r => r.row.reader.outputTokens)),
-    promptSetSha256: hash(JSON.stringify(prepared.map(r => [r.item.id, r.request.promptSha256]))),
     responsesSha256: hash(JSON.stringify(prepared.map(r => r.row))),
     allQuestions: summarize(results).overall, ...summarize(retained),
   };
