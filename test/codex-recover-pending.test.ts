@@ -233,6 +233,36 @@ it("does not alias a different follow-up through a saved v1 private spelling", a
   expect(JSON.stringify(await f.kv.list(KV.observations("s")))).not.toContain("queuedPrivateDigest");
 });
 
+it.each([
+  [false, "unrelated question "],
+  [true, "unrelated question "],
+  [false, "inspect [REDACTED] first "],
+] as const)("recovers a distinct private follow-up past an unrelated clipped v1 prompt (%#)", async (withId, prefix) => {
+  const f = fixture(codeSource);
+  const id = await publishV1(f, prefix.repeat(2000));
+  const scope = KV.observations("s");
+  const row = await f.kv.get<{ source: { truncated: boolean } }>(scope, id);
+  expect(row!.source.truncated).toBe(true);
+  if (!withId) await f.kv.set(scope, id, { ...row, codexTurn: { turnId: "t", role: "user", event: "prompt_submit" } });
+  f.enqueue({ data: { ...f.data, prompt: codeV1 } });
+  expect(await f.run(await f.preview()), f.output.join("\n")).toBe(0);
+  expect((await f.kv.listKeys(scope)).sort()).toEqual([id, "obs_turn_" + captureKey("p", "s", f.target).slice(4)].sort());
+  expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
+});
+
+it.each(["[REDA", "[REDACTED]"])("holds a clipped quoted code prefix ending in %s", async marker => {
+  const f = fixture(codeSource);
+  const id = await publishV1(f, codeV1);
+  const scope = KV.observations("s");
+  const row = await f.kv.get<{ source: { userPrompt: string } }>(scope, id);
+  const userPrompt = codeV1.replace("[REDACTED]", marker);
+  await f.kv.set(scope, id, { ...row, source: { ...row!.source, truncated: true, userPrompt } });
+  f.enqueue({ data: { ...f.data, prompt: codeV1 } });
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(await f.kv.listKeys(scope)).toEqual([id]);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
 it.each(["clipped", "deleted"])("holds a %s saved v1 private spelling", async kind => {
   const f = fixture(privateSource);
   const id = await publishV1(f, privateV1);

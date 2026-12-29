@@ -328,6 +328,13 @@ export function queuedPrivateDigest(eventId: string, spelling: string) {
   return createHash("sha256").update(eventId).update("\0").update(spelling).digest("hex");
 }
 
+// V1 may have masked a literal prefix or exposed an attribute tail.
+// Compare through the first mask, never infer a mismatch from its tail.
+function privatePrefix(text: string) {
+  const start = text.search(/<private(?=\s|>)|\[REDACTED\]/i);
+  return start < 0 ? text : text.slice(0, start) + "[REDACTED]";
+}
+
 // Before follow-ups, one key identified every user message in the turn.
 // An expired receipt must not cause a second observation on replay.
 export async function priorTurnPrompt(
@@ -405,8 +412,7 @@ export async function priorTurnPrompt(
   } else {
     if (preview && !source.truncated) return same(preview);
     if (recorded && known(recorded)) return matched(recorded);
-    if (matchesQueued) throw ambiguousPrompt;
-    if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
+    if (!matchesQueued && recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
   }
   // Pre-upgrade previews may rule out a match. Neither their byte count
   // nor a whitespace-folded ledger proves that the unseen suffix matches.
@@ -414,6 +420,7 @@ export async function priorTurnPrompt(
   // units. The split can drop a dangling surrogate at the join.
   const visible = row.turnText ? preview?.slice(0, 1999) : preview;
   if (visible && !guardedRecovery.matchesPreview(key, visible) &&
+      !(matchesQueued && matchesPreview(privatePrefix(input), privatePrefix(visible), maskKinds)) &&
       !matchesPreview(input, visible, guardedRecovery.maskPositions(key) ?? maskKinds)) {
     // A session budget can cut the source before a custom key's
     // separator. A longer matching excerpt can rule out a safe insert,
