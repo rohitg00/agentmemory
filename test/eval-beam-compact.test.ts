@@ -1,12 +1,25 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { describe, expect, it } from "vitest";
 import { beam } from "../eval/runner/qa/beam.js";
 import { compactBeam, packBeamPrompts } from "../eval/runner/qa/beam-compact.js";
-import { beamHaystack } from "../eval/runner/qa/beam-data.js";
+import { beamHaystack, interpretProbes } from "../eval/runner/qa/beam-data.js";
+import { beamHybrid, beamProfile } from "../eval/runner/qa/beam-hybrid.js";
 import { runQaCommand } from "../eval/runner/qa/command.js";
 import type { QaItem } from "../eval/runner/qa/pipeline.js";
+
+const hasPython = spawnSync("python3", ["--version"]).status === 0;
+
+it.runIf(hasPython)("parses BEAM probes larger than a pipe without losing order or non-ASCII text", async () => {
+  const value = "São Paulo 東京 ".repeat(512);
+  const rows = Array.from({ length: 48 }, (_, i) => ({
+    probing_questions: "{'index': " + i + ", 'text': '" + value + "', 'answer': None}",
+  }));
+  expect(await interpretProbes(rows)).toEqual(rows.map((_, index) => ({ index, text: value, answer: null })));
+});
 
 const question = "What was the order of changes to my orchard irrigation schedule?";
 const item: QaItem = {
@@ -38,6 +51,43 @@ describe("BEAM compact evidence", () => {
     expect(reader.protocolBlockers).toHaveLength(1);
   });
 
+  it("ranks user evidence once per chunk and strips trailing references without dropping the reply", async () => {
+    const embedded: string[] = [];
+    const adapter = beamHybrid(async texts => texts.map(text => {
+      embedded.push(text);
+      return new Float32Array(384).fill(1, /rain|irrigation/.test(text) ? 0 : 1, 2);
+    }));
+    const sessions = beamHaystack([
+      [{ role: "user", content: "A little rain ->-> 12, 13" }, { role: "user", content: "A little rain" }],
+      [{ role: "assistant", content: question }],
+      [{ role: "user", content: "My orchard irrigation is at noon. ->-> 29" }, { role: "assistant", content: "Confirmed" }],
+      [{ role: "user", content: "I drew an arrow ->-> here" }],
+    ], item.groupKey, "1M");
+    const state = await adapter.init(sessions);
+    const hits = await adapter.query(question, state, 2);
+    expect(embedded.filter(text => text === "A little rain")).toHaveLength(1);
+    expect(embedded).toContain("I drew an arrow ->-> here");
+    expect(embedded.filter(text => text === question)).toHaveLength(1);
+    expect(embedded.join(" ")).not.toMatch(/Confirmed|->-> \d/);
+    expect(hits.map(hit => hit.sessionId)).toEqual([sessions[2].id, sessions[0].id]);
+    const contexts = hits.map(hit => ({ ...sessions.find(s => s.id === hit.sessionId)!, sessionId: hit.sessionId }));
+    const { compact, sessionOrder } = packBeamPrompts(question, contexts, 256, "beam-hybrid-v1");
+    for (const { text, stats } of [compact, sessionOrder]) {
+      expect(text).toContain("U: A little rain\nU: A little rain\nU: My orchard irrigation is at noon.\nA: Confirmed");
+      expect(text).not.toMatch(/hidden|->->/);
+      expect(stats.tokens).toBe(count(text));
+      expect(stats.tokens).toBeLessThanOrEqual(256);
+      expect(stats.wholeTurns).toHaveLength(4);
+    }
+  });
+
+  it("rejects the hybrid adapter outside compact BEAM runs before any download", async () => {
+    const args = ["--offline", "--adapter", "beam-hybrid", "--prepare-only"];
+    await expect(runQaCommand("locomo", args)).rejects.toThrow("applies to BEAM only");
+    await expect(runQaCommand("beam", args)).rejects.toThrow("needs --context-tokens");
+    await expect(beamHybrid().init([{ id: "unstructured", content: question }])).rejects.toThrow("structured turns");
+  });
+
   it("reuses label space for more complete turns while retaining the original selection", () => {
     const contexts = Array.from({ length: 40 }, (_, i) => source(i + 1, "I water the orchard at dawn by the old pump."));
     const original = packBeamPrompts(question, contexts, 512, "beam-compact-v1");
@@ -63,11 +113,33 @@ describe("BEAM compact evidence", () => {
       ],
     };
     const budget = count(packBeamPrompts(question, [], 512).compact.text) + 35;
-    for (const mode of ["beam-compact-v1", "beam-compact-v2"] as const) {
+    for (const mode of ["beam-compact-v1", "beam-compact-v2", "beam-hybrid-v1"] as const) {
       const { compact, sessionOrder } = packBeamPrompts(question, [context], budget, mode);
       expect(compact.text).toContain("changes every month");
       expect(sessionOrder.text).toContain("ferry");
       expect(sessionOrder.text).not.toContain("changes every month");
+    }
+  });
+
+  it("bounds a static profile of user instructions to its conversation and charges both prompt orders", () => {
+    const rule = "Always include calendar dates when I ask for schedules.";
+    const profile = beamProfile([{ id: "one", content: "", turns: [
+      { role: "user", content: [rule + " ->-> 14, 5", rule, "What about always watering?", "Always on call."].join("\n") },
+      { role: "assistant", content: "Always mention bicycles when I ask for schedules." },
+    ] }], 2048);
+    expect(profile.split(rule)).toHaveLength(2);
+    expect(profile).not.toMatch(/bicycles|14|watering|on call/);
+    const profiles = new Map([[item.groupKey, profile], ["other", ""]]);
+    const reader = compactBeam(2048, "beam-hybrid-v1", profiles);
+    const prompt = reader.reader(item, [source(1, "My orchard is watered weekly.".repeat(300))]);
+    expect(prompt.text).toContain(rule);
+    expect(prompt.packing!.compact.tokens).toBe(count(prompt.text));
+    expect(prompt.packing!.sessionOrder.tokens).toBeLessThanOrEqual(2048);
+    expect(reader.reader({ ...item, groupKey: "other" }, []).text).not.toContain(rule);
+    expect(() => reader.reader({ ...item, groupKey: "unknown" }, [])).toThrow(/profile/);
+    const turns = Array.from({ length: 200 }, (_, i) => ({ role: "user", content: rule.replace("dates", "dates " + i) }));
+    for (const budget of [128, 2048, 14000]) {
+      expect(count(beamProfile([{ id: "many", content: "", turns }], budget))).toBeLessThanOrEqual(Math.min(1700, budget / 8));
     }
   });
 
@@ -111,6 +183,26 @@ describe("BEAM compact evidence", () => {
     expect(() => compactBeam(300).reader(item, [{ sessionId: "bad", content: "text" }])).toThrow(/chunk order/);
   });
 
+  it("only exports reader inputs on request, never references, rubrics or judge metadata", async () => {
+    await expect(runQaCommand("beam", ["--save-prompts"])).rejects.toThrow("--save-prompts requires --prepare-only");
+    mkdirSync("eval/reports", { recursive: true });
+    const dir = mkdtempSync("eval/reports/beam-prompts-test-");
+    try {
+      const rows = await runQaCommand("beam", ["--offline", "--smoke", "--adapter", "bm25",
+        "--context-tokens", "256", "--prepare-only", "--save-prompts", "--out", dir]);
+      const prompts = readFileSync(join(dir, "prompts.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+      expect(prompts).toHaveLength(2);
+      for (const p of prompts) {
+        const row = rows.find(r => r.questionId === p.id)!;
+        expect(p).toEqual({ id: row.questionId, prompt: expect.any(String), tokens: row.packing!.compact.tokens,
+          promptSha256: createHash("sha256").update(p.prompt).digest("hex") });
+        expect(countTokens(p.prompt)).toBe(p.tokens);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("prepares offline BM25 prompts without reader calls, judge calls or an accuracy claim", async () => {
     mkdirSync("eval/reports", { recursive: true });
     const dir = mkdtempSync("eval/reports/beam-compact-test-");
@@ -126,6 +218,7 @@ describe("BEAM compact evidence", () => {
       const summary = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
       expect(summary).toMatchObject({ planned: 2, prepared: 2, failed: 0, accuracy: null, comparable: false });
       expect(summary.beamScore).toBeUndefined();
+      expect(existsSync(join(dir, "prompts.ndjson"))).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -73,6 +73,8 @@ npm run eval:locomo -- --adapter bm25 --k 30 --locomo-reader compact --context-t
 
 ## Optional local diagnostics
 
+See [Replaying local evaluations](local-evaluation.md) for offline task readers, prompt exports and independent scoring of local model responses.
+
 These commands stay outside the PR job. Use `--prepare-only` or DolphinBench's `--retrieval-only` to disable paid requests. `--offline` generally controls downloads. The output can contain benchmark text, so keep it under the ignored reports directory.
 
 ```sh

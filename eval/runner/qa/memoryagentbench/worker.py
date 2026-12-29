@@ -14,6 +14,19 @@ MAX_TOKENS = {
 }
 
 
+def chunk_context(text):
+    from nltk import redos
+
+    # Punkt's lazy regex iterator is timed across the whole document, including
+    # the time spent classifying sentences. The pinned ReDial corpus is 5.7M characters.
+    default = redos.DEFAULT_TIMEOUT
+    try:
+        redos.DEFAULT_TIMEOUT = max(default, min(60.0, len(text) / 100_000))
+        return chunk_text_into_sentences(text)
+    finally:
+        redos.DEFAULT_TIMEOUT = default
+
+
 def prepare(split, rows, stratify, limit, fixture=False):
     counts = Counter()
     used = 0
@@ -43,7 +56,7 @@ def prepare(split, rows, stratify, limit, fixture=False):
             counts[source] += 1
             used += 1
         if selected:
-            chunks = [row["context"]] if fixture else chunk_text_into_sentences(row["context"])
+            chunks = [row["context"]] if fixture else chunk_context(row["context"])
             yield {"split": split, "source": source, "index": index,
                    "chunks": [chunk for chunk in chunks if chunk.strip()], "questions": selected}
 

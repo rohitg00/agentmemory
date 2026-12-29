@@ -1,12 +1,75 @@
+import base64
 import json
 import os
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from worker import evaluator, prepare
+import numpy as np
+
+from classify import classify, validation_fold
+from structured import events, fact_answer, fact_graph, statements
+from worker import chunk_context, evaluator, prepare
 
 
 class OfficialMemoryAgentBench(unittest.TestCase):
+    def test_numbered_facts_update_one_relation_across_chunk_boundaries(self):
+        chunks = [
+            "0. The author of Night Train is Mara. 1. Mara is married to Leo. 2. Leo is a citizen of Chile.",
+            "3. Mara is a citizen of Japan. 4. Leo is a citizen of", "Peru. 5. Leo is married to Mara.",
+        ]
+        graph = fact_graph(chunks)
+        self.assertEqual(fact_answer(graph, 'What is the country of citizenship of the spouse of the author of "Night Train"?'), "Peru")
+        self.assertEqual(fact_answer(graph, "Who is Mara's spouse?"), "Leo")
+        self.assertEqual(fact_answer(graph, "Which country is Mara a citizen of?"), "Japan")
+        self.assertEqual(fact_answer(graph, "Who is Dina's spouse?"), "Unknown")
+        self.assertEqual(list(statements(["0. Book 4. Part Two. 1. Second fact."])), ["Book 4. Part Two", "Second fact"])
+        with self.assertRaises(ValueError):
+            fact_graph(["Unnumbered."])
+
+    def test_event_choices_are_data_and_never_executed(self):
+        prefix = "1. Mina boards a train.\nBelow is a list of possible subsequent events:\n"
+        choices = "['She sat.', \"She didn't sit.\"] Your task is to choose one."
+        self.assertEqual(events(prefix + choices), {
+            "previous": ["Mina boards a train."], "choices": ["She sat.", "She didn't sit."],
+        })
+        for invalid in ("[]", "[1,2]", "['one']", "get_choices()"):
+            with self.assertRaises(ValueError):
+                events(prefix + invalid)
+
+    def test_classification_selects_from_history_without_query_labels(self):
+        texts = [f"request {i}" for i in range(70)]
+        vectors = np.zeros((len(texts) + 2, 384), dtype=np.float32)
+        for i, row in enumerate(vectors):
+            row[i % 2] = 1
+        data = {
+            "texts": [*texts, "new A", "new B"], "examples": [*range(70), 0],
+            "labels": [*["5", "92"] * 35, "5"], "queries": [71, 70],
+            "vectors": base64.b64encode(vectors.tobytes()).decode(),
+        }
+        result, = classify(data)
+        self.assertEqual(result["predictions"], ["92", "5"])
+        self.assertEqual(result["validation"], sum(validation_fold(texts[i]) for i in data["examples"]))
+        self.assertEqual(result["correct"], result["validation"])
+        with self.assertRaises(ValueError):
+            classify(dict(data, examples=[0, 0], labels=["5", "5"]))
+
+    def test_long_context_preserves_punkt_boundaries_and_restores_timeout(self):
+        from nltk import redos
+
+        default = redos.DEFAULT_TIMEOUT
+        text = "A. B. Carter played a film. " * 22000
+        with patch("worker.chunk_text_into_sentences", side_effect=lambda raw: (raw, redos.DEFAULT_TIMEOUT)):
+            raw, budget = chunk_context(text)
+            self.assertIs(raw, text)
+            self.assertGreater(budget, default)
+            self.assertLessEqual(budget, 60)
+        self.assertEqual(redos.DEFAULT_TIMEOUT, default)
+        with patch("worker.chunk_text_into_sentences", side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                chunk_context(text)
+        self.assertEqual(redos.DEFAULT_TIMEOUT, default)
+
     def test_strict_icl_and_answer_prefix(self):
         task = {"source": "icl_nlu_8296shot_balance", "answers": ["43"]}
         score = lambda text: evaluator({"action": "metrics", "task": task, "output": text})

@@ -6,6 +6,8 @@ import { repositoryRoot } from "../fingerprint.js";
 import { loadLongMemEval } from "../load.js";
 import { beam } from "./beam.js";
 import { BEAM_CHUNK_CHARS, BEAM_TIERS, loadBeam, type BeamTier } from "./beam-data.js";
+import { beamHybrid, beamHybridConfig, beamProfile } from "./beam-hybrid.js";
+import { prepareEvidenceModel } from "../adapters/evidence-model.js";
 import { prepareBeamEngine } from "./beam-engine.js";
 import { locomo, longMemEval, type HistoryFormat } from "./benchmarks.js";
 import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "./datasets.js";
@@ -40,6 +42,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     "include-adversarial": { type: "boolean", default: false }, concurrency: { type: "string" },
     categories: { type: "string" },
     "context-tokens": { type: "string" }, "prepare-only": { type: "boolean", default: false },
+    "save-prompts": { type: "boolean" },
     "locomo-reader": { type: "string" }, "longmemeval-reader": { type: "string" },
     offline: { type: "boolean", default: false }, "allow-unpinned": { type: "boolean", default: false },
     mock: { type: "boolean", default: false },
@@ -53,7 +56,9 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     if (!Number.isInteger(value) || value <= 0) throw new Error("--" + key + " must be a positive integer");
     return value;
   };
-  let adapter = adapters[values.adapter];
+  const hybrid = values.adapter === "beam-hybrid";
+  if (hybrid && name !== "beam") throw new Error("--adapter beam-hybrid applies to BEAM only");
+  let adapter = hybrid ? beamHybrid() : adapters[values.adapter];
   if (!adapter) throw new Error("Unknown adapter: " + values.adapter + " (choose " + Object.keys(adapters).join(", ") + ")");
   if (name !== "locomo" && values["include-adversarial"]) throw new Error("--include-adversarial applies to LoCoMo only");
   let categories: number[] | undefined;
@@ -65,11 +70,12 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     if (categories.includes(5) && !values["include-adversarial"]) throw new Error("LoCoMo category 5 requires --include-adversarial");
   }
   const locomoReader = values["locomo-reader"];
-  const compactLocomoReader = locomoReader === "compact" || locomoReader === "compact-bge";
+  const dated = locomoReader === "compact-bge-dated";
+  const compactLocomoReader = dated || locomoReader === "compact" || locomoReader === "compact-bge";
   if (locomoReader !== undefined) {
     if (name !== "locomo") throw new Error("--locomo-reader applies to LoCoMo only");
     if (locomoReader !== "v1" && locomoReader !== "v2" && !compactLocomoReader) {
-      throw new Error("--locomo-reader must be v1 or v2, or compact or compact-bge with --context-tokens");
+      throw new Error("--locomo-reader must be v1 or v2, or compact, compact-bge or compact-bge-dated with --context-tokens");
     }
   }
   if (name !== "longmemeval-s" && (values.cot || values.con || values["history-format"] !== undefined)) {
@@ -91,7 +97,9 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   const k = integer("k")!;
   if (k > 100) throw new Error("k must be between 1 and 100");
   const budget = integer("context-tokens");
+  if (hybrid && !budget) throw new Error("--adapter beam-hybrid needs --context-tokens");
   const prepareOnly = values["prepare-only"];
+  if (values["save-prompts"] && !prepareOnly) throw new Error("--save-prompts requires --prepare-only");
   const longReader = values["longmemeval-reader"];
   if (longReader !== undefined) {
     if (name !== "longmemeval-s" || !budget || (longReader !== "compact" && longReader !== "compact-bge" && longReader !== "timeline")) {
@@ -100,19 +108,20 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     if (longReader !== "compact" && values.adapter !== "bm25") throw new Error(longReader + " needs --adapter bm25");
   }
   if (name === "locomo" && Boolean(budget) !== compactLocomoReader) {
-    throw new Error("Outside LongMemEval and BEAM, use --context-tokens together with --locomo-reader compact or compact-bge");
+    throw new Error("Outside LongMemEval and BEAM, use --context-tokens together with --locomo-reader compact, compact-bge or compact-bge-dated");
   }
   if (budget && (values.cot || values.con || values["history-format"] !== undefined)) {
     throw new Error("--context-tokens conflicts with --cot, --con and --history-format");
   }
-  if (prepareOnly && (!budget || values.batch || values.mock || values.adapter !== "bm25")) {
-    throw new Error("--prepare-only requires --context-tokens and --adapter bm25 without --mock or --batch");
+  if (prepareOnly && (!budget || values.batch || values.mock || (!hybrid && values.adapter !== "bm25"))) {
+    throw new Error("--prepare-only requires --context-tokens and --adapter bm25 or beam-hybrid without --mock or --batch");
   }
   // Compact QA can overlap requests across independent histories. Make that opt-in for live calls.
   const concurrency = integer("concurrency") ?? (budget && !values.batch && !prepareOnly ? 1 : 4);
   const markedTurns = budget ? new Map<string, Set<string>>() : undefined;
+  const profiles = hybrid ? new Map<string, string>() : undefined;
   let benchmark = await (async () => {
-    if (name === "beam") return budget ? (await import("./beam-compact.js")).compactBeam(budget) : beam;
+    if (name === "beam") return budget ? (await import("./beam-compact.js")).compactBeam(budget, hybrid ? "beam-hybrid-v1" : undefined, profiles) : beam;
     if (name === "locomo") {
       return locomo(compactLocomoReader ? "v2" : locomoReader);
     }
@@ -162,27 +171,35 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     const out = values.out ?? "eval/reports/" + label + "-" + new Date().toISOString().replace(/[:.]/g, "-");
     if (name === "beam" && (values.adapter === "agentmemory" || adapter instanceof WorkspaceAdapter)) prepareBeamEngine(values.offline);
     if (name === "beam") console.log("BEAM receipts: " + resolve(out));
-    const semantic = locomoReader === "compact-bge" || longReader === "compact-bge";
+    if (hybrid) await prepareEvidenceModel(!values.offline);
+    const semantic = dated || locomoReader === "compact-bge" || longReader === "compact-bge";
     const local = semantic && name !== "beam" ? await prepareReaderVectors(items, !values.offline, name) : undefined;
     if (compactLocomoReader) {
-      benchmark = (await import("./locomo-compact.js")).compactLocomo(budget!, local?.vectors);
+      benchmark = (await import("./locomo-compact.js")).compactLocomo(budget!, local?.vectors, dated);
     } else if (name === "longmemeval-s" && budget) {
       const { compactLongMemEval, timelineAdapter } = await import("./compact-reader.js");
       if (local) adapter = semanticAdapter(local.vectors);
       else if (longReader === "timeline") adapter = timelineAdapter;
       benchmark = compactLongMemEval(budget, local?.vectors ?? (longReader === "timeline" ? "timeline" : "compact"));
     }
+    const load = loaded.loadHaystack;
+    const loadHaystack = profiles && load ? async (key: string) => {
+      const sessions = await load(key);
+      profiles.set(key, beamProfile(sessions, budget!));
+      return sessions;
+    } : load;
     return await runQa({
       benchmark, items, adapter, adapterKey: values.adapter, k, outDir: resolve(out),
-      loadHaystack: loaded.loadHaystack, dataset: loaded.dataset, readerModel: values["reader-model"] ?? benchmark.defaultReaderModel,
+      loadHaystack, dataset: loaded.dataset, readerModel: values["reader-model"] ?? benchmark.defaultReaderModel,
       ...(values["note-model"] ? { noteModel: values["note-model"] } : {}),
       judgeModel: values["judge-model"] ?? benchmark.defaultJudgeModel, client,
       ...(readerClient ? { readerClient } : {}), command: commandText(argv),
       selection: { limit, stratify, categories, ...(types ? { types } : {}),
         full: !limit && !stratify && !types && allDefaultCategories && !values["include-adversarial"] && !values.smoke },
-      mock: useMock, concurrency, prepareOnly, markedTurns,
+      mock: useMock, concurrency, prepareOnly, markedTurns, savePrompts: values["save-prompts"],
       config: {
         ...(name === "beam" && { tier, chunkChars: BEAM_CHUNK_CHARS }),
+        ...(hybrid && { beamHybrid: beamHybridConfig }),
         ...(name === "locomo" && { includeAdversarial: values["include-adversarial"] }),
         ...(name === "longmemeval-s" && !budget && { cot: values.cot, historyFormat, con: values.con }),
         ...(budget && { contextTokens: budget, prepareOnly }),

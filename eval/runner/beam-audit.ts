@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual as equal, parseArgs } from "node:util";
 import { beam, judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "./qa/beam.js";
+import { beamHybrid, beamHybridConfig, beamProfile } from "./qa/beam-hybrid.js";
 import { compactBeam } from "./qa/beam-compact.js";
 import { BEAM_TIERS, loadBeam, type BeamTier } from "./qa/beam-data.js";
 import type { BuiltPrompt } from "./qa/benchmarks.js";
@@ -15,7 +16,7 @@ import type { Session } from "./types.js";
 type Data = Awaited<ReturnType<typeof loadBeam>>;
 interface Manifest {
   schemaVersion: number; metricVersion: string; benchmark: string; mock: boolean;
-  config: { tier: BeamTier; prepareOnly?: boolean; contextTokens?: number };
+  config: { tier: BeamTier; prepareOnly?: boolean; contextTokens?: number; beamHybrid?: typeof beamHybridConfig };
   selection: { full: boolean; questions: number; selectedQuestionIds: string[] };
   reader: { model: string | null; mode?: string }; judge: { model: string } | null;
   adapter: { name: string; k: number }; dataset: Data["dataset"];
@@ -23,7 +24,7 @@ interface Manifest {
 
 const digest = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const csvSha256 = "73d53527d4f73235566ff908ba17df782189d9de3ee5e8efcb468c0ef52efebf";
-function exclusions(path: string, tier: BeamTier) {
+export function exclusions(path: string, tier: BeamTier) {
   const csv = readFileSync(path);
   assert(digest(csv) === csvSha256, "Unexpected BEAM exclusions CSV digest");
   const script = "import csv,io,json,sys\nrows=csv.DictReader(io.StringIO(sys.stdin.buffer.read().decode(),newline=''))\n" +
@@ -74,8 +75,12 @@ export async function auditRows(m: Manifest, data: Data, rows: QaReceipt[], excl
     "Invalid preparation manifest");
   const byId = new Map(rows.map(r => [r.questionId, r]));
   assert(rows.length === items.length && byId.size === rows.length, "Duplicate or missing BEAM receipts");
-  const legacy = m.reader.mode === "beam-compact-v1" ? m.reader.mode : undefined;
-  const benchmark = contextTokens === undefined ? beam : compactBeam(contextTokens, legacy);
+  const hybrid = m.reader.mode === "beam-hybrid-v1";
+  assert(hybrid === (m.adapter.name === beamHybrid().name) &&
+    equal(m.config.beamHybrid, hybrid ? beamHybridConfig : undefined), "Inconsistent BEAM hybrid configuration");
+  const mode = hybrid ? "beam-hybrid-v1" : m.reader.mode === "beam-compact-v1" ? "beam-compact-v1" : undefined;
+  const profiles = hybrid ? new Map<string, string>() : undefined;
+  const benchmark = contextTokens === undefined ? beam : compactBeam(contextTokens, mode, profiles);
   assert(m.reader.mode === benchmark.readerMode && Number.isSafeInteger(m.adapter.k) && m.adapter.k > 0, "Invalid BEAM reader or k");
   const unmatched = new Set(excluded);
   const excludedIds: string[] = [];
@@ -106,7 +111,9 @@ export async function auditRows(m: Manifest, data: Data, rows: QaReceipt[], excl
     }
     if (group !== item.groupKey) {
       group = item.groupKey;
-      sources = new Map((await data.loadHaystack(group)).map(s => [s.id, s]));
+      const history = await data.loadHaystack(group);
+      sources = new Map(history.map(s => [s.id, s]));
+      profiles?.set(group, beamProfile(history, contextTokens!));
     }
     const contexts = sessions.map(({ sessionId, contentSha256 }) => {
       const source = sources.get(sessionId);

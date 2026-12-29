@@ -1,7 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { asyncBufferFromFile, parquetMetadataAsync, parquetReadObjects } from "hyparquet";
+import { pythonRows } from "./python-json.js";
 import { repositoryRoot } from "../fingerprint.js";
 import type { Session, Turn } from "../types.js";
 import { ensureDataset, type DatasetBundleReceipt, type DatasetSpec } from "./datasets.js";
@@ -88,11 +88,11 @@ export function beamHaystack(chat: unknown, groupKey: string, tier: BeamTier): S
   return sessions;
 }
 
-function interpretProbes(rows: Record<string, unknown>[]): unknown[] {
+export async function interpretProbes(rows: Record<string, unknown>[]): Promise<unknown[]> {
   const literals = rows.map((row) => string(row.probing_questions, "probing_questions"));
-  return JSON.parse(execFileSync("python3", ["-c",
-    "import ast, json, sys; print(json.dumps([ast.literal_eval(s) for s in json.load(sys.stdin)]))"],
-  { input: JSON.stringify(literals), encoding: "utf8", maxBuffer: 32 * 1024 * 1024 }));
+  return pythonRows(["-c",
+    "import ast, json, sys; print(json.dumps([ast.literal_eval(s) for s in json.load(sys.stdin.buffer)]))",
+  ], literals, rows.length);
 }
 
 export function beamQuestions(groupKey: string, probes: unknown): QaItem[] {
@@ -116,8 +116,8 @@ export async function loadBeam(tier: BeamTier, options: { data?: string; downloa
   const items: QaItem[] = [];
   const loaders = new Map<string, () => Promise<Session[]>>();
   const files: DatasetBundleReceipt["files"] = [];
-  const register = (rows: Record<string, unknown>[], loadChat: (index: number) => Promise<unknown>) => {
-    const probes = options.smoke ? rows.map((row) => JSON.parse(string(row.probing_questions, "probing_questions"))) : interpretProbes(rows);
+  const register = async (rows: Record<string, unknown>[], loadChat: (index: number) => Promise<unknown>) => {
+    const probes = options.smoke ? rows.map((row) => JSON.parse(string(row.probing_questions, "probing_questions"))) : await interpretProbes(rows);
     for (const [index, row] of rows.entries()) {
       const id = string(row.conversation_id, "conversation_id");
       if (loaders.has(id)) throw new Error("Duplicate BEAM conversation " + id);
@@ -133,7 +133,7 @@ export async function loadBeam(tier: BeamTier, options: { data?: string; downloa
     SMOKE_FILE, { download: false, allowUnpinned: false });
     files.push(receipt);
     const rows = list(JSON.parse(readFileSync(path, "utf8")), "fixture").map((row) => object(row, "fixture conversation"));
-    register(rows, async (index) => rows[index].chat);
+    await register(rows, async (index) => rows[index].chat);
   } else {
     for (const spec of BEAM_TIERS[tier]) {
       const { path, ...receipt } = await ensureDataset(spec, options.data ? join(options.data, spec.file) : spec.defaultPath,
@@ -142,7 +142,7 @@ export async function loadBeam(tier: BeamTier, options: { data?: string; downloa
       const file = await asyncBufferFromFile(path);
       const metadata = await parquetMetadataAsync(file);
       const rows = await parquetReadObjects({ file, metadata, columns: ["conversation_id", "probing_questions"] });
-      register(rows, async (index) => (await parquetReadObjects({
+      await register(rows, async (index) => (await parquetReadObjects({
         file, metadata, columns: ["chat"], rowStart: index, rowEnd: index + 1,
       }))[0].chat);
     }

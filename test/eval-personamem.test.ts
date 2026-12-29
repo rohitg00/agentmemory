@@ -6,9 +6,48 @@ import { createChatClient } from "../eval/runner/qa/llm.js";
 import { startMockServer } from "../eval/runner/qa/mock-server.js";
 import { fixtureReply, personamem } from "../eval/runner/qa/personamem/benchmark.js";
 import { preparePersonaMem } from "../eval/runner/qa/personamem/data.js";
+import { preferenceReader } from "../eval/runner/qa/personamem/evidence.js";
 import { extractAnswer, UPSTREAM } from "../eval/runner/qa/personamem/scorer.js";
 import { runQa } from "../eval/runner/qa/pipeline.js";
 import type { Adapter, Session } from "../eval/runner/types.js";
+
+describe("PersonaMem local preference reader", () => {
+  const choices = "(a) Aspen, (b) Larch, (c) Juniper, (d) Hemlock";
+  const session = (values: string[], role = "user"): Session => ({
+    id: "one", content: values.join("\n"), turns: values.map(content => ({ role, content })),
+  });
+
+  it("uses just the permitted prefix for both positive and negative cutoffs", async () => {
+    const { items } = await preparePersonaMem("fixture", true);
+    for (const item of items) {
+      const pick = preferenceReader(item.haystack)(item.question, item.choices!);
+      expect(extractAnswer(pick ?? "", item.answer).correct).toBe(true);
+    }
+    const cache = new WeakMap();
+    const early = session(["We chose Larch"]);
+    const later = session(["Juniper was selected for the garden"]);
+    expect(preferenceReader([early, later], cache)("garden", choices)).toBe("<final_answer>(c)");
+    expect(preferenceReader([early], cache)("garden", choices)).toBe("<final_answer>(b)");
+  });
+
+  it("rejects broken choice sets and abstains when user evidence cannot distinguish answers", () => {
+    const read = preferenceReader([session(["Aspen"], "assistant"), session(["Larch"], "system")]);
+    expect(read("my tree", choices)).toBeNull();
+    expect(() => read("tree", choices.replace("(d)", "(c)"))).toThrow(/four labeled/);
+    expect(preferenceReader([session(["My trees are Aspen and Larch"])])("tree", choices)).toBeNull();
+    expect(preferenceReader([])("tree", choices)).toBeNull();
+  });
+
+  it("does not use the option position or repeated boilerplate as evidence", () => {
+    const read = preferenceReader([session(["I love hiking in the alpine forest"])]);
+    const opts = ["dancing", "hiking", "yoga", "jazz"];
+    for (let i = 0; i < 4; i++) {
+      const raw = opts.map((v, n) => "(" + "abcd"[n] + ") In the alpine forest try " + v).join(", ");
+      expect(read("what activities?", raw)).toBe("<final_answer>(" + "abcd"[opts.indexOf("hiking")] + ")");
+      opts.push(opts.shift()!);
+    }
+  });
+});
 
 describe("PersonaMem official option scorer", () => {
   it.each([

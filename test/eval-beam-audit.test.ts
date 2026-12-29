@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { auditRows } from "../eval/runner/beam-audit.js";
 import { beam, judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "../eval/runner/qa/beam.js";
 import { beamQuestions } from "../eval/runner/qa/beam-data.js";
+import { beamHybrid, beamHybridConfig, beamProfile } from "../eval/runner/qa/beam-hybrid.js";
 import { compactBeam } from "../eval/runner/qa/beam-compact.js";
 import type { BuiltPrompt } from "../eval/runner/qa/benchmarks.js";
 import type { ModelCall, QaReceipt } from "../eval/runner/qa/pipeline.js";
@@ -101,6 +102,29 @@ describe("offline BEAM audit", () => {
     expect((await auditRows(manifest, data, rows, excluded)).auditedRubricCoverage?.overall).toBe(0.75);
     rows[0].packing!.compact.turns = [];
     await expect(auditRows(manifest, data, rows, excluded)).rejects.toThrow(/packing/);
+  });
+
+  it("rebuilds the hybrid profile from the entire conversation and rejects mismatched metadata", async () => {
+    const { manifest, data, rows, excluded, history } = await fixture();
+    const note = "From now on, always give distances in miles.";
+    const instruction = { id: "chat/chunk-2", content: "user: " + note, turns: [{ role: "user", content: note }] };
+    data.loadHaystack = async () => [...history, instruction];
+    const profile = beamProfile(await data.loadHaystack(), 800);
+    expect(profile).toContain(note);
+    const reader = compactBeam(800, "beam-hybrid-v1", new Map([["chat", profile]]));
+    manifest.config = { tier: "100K", contextTokens: 800, prepareOnly: true, beamHybrid: beamHybridConfig };
+    manifest.adapter.name = beamHybrid().name;
+    manifest.reader = { model: null, mode: reader.readerMode };
+    manifest.judge = null;
+    const prepared = rows.map(({ questionId, questionType, status, retrieval }, i) => ({
+      questionId, questionType, status, retrieval: { ...retrieval, adapter: manifest.adapter.name },
+      packing: reader.reader(data.items[i], history).packing,
+    })) as QaReceipt[];
+    expect(await auditRows(manifest, data, prepared, excluded)).toMatchObject({ retained: 2, prepareOnly: true });
+    data.loadHaystack = async () => history;
+    await expect(auditRows(manifest, data, prepared, excluded)).rejects.toThrow(/packing/i);
+    delete manifest.config.beamHybrid;
+    await expect(auditRows(manifest, data, prepared, excluded)).rejects.toThrow(/configuration/);
   });
 
   it("refuses unmatched and ambiguous exclusions", async () => {

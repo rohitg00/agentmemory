@@ -4,6 +4,7 @@ import type { Turn } from "../types.js";
 import { dateSortKey, locomo, locomoHistory, type JudgedQaBenchmark } from "./benchmarks.js";
 import { cachedInputCounter, matchScore, words } from "./compact-text.js";
 import type { RetrievedContext } from "./pipeline.js";
+import { datedReader } from "./locomo-calendar.js";
 import { porterStem } from "./porter.js";
 
 const base = locomo("v2");
@@ -19,6 +20,7 @@ interface Candidate {
   index: number;
   role: string;
   line: Line;
+  annotated?: string;
   score: number;
 }
 
@@ -73,8 +75,39 @@ function prioritize(question: string, sessions: Candidate[][], vectors?: Vectors
   return sessions.flat().sort((a, b) => b.score - a.score);
 }
 
+function expand(selected: Candidate[], candidates: Candidate[], calendar: ReturnType<typeof datedReader>,
+  cache: ReaderCache, limit: number, relevance: boolean) {
+  const headers = calendar.headers.map(header => cache.tokens.count(header + "\n\n"));
+  let remaining = limit - cache.tokens.count(calendar.render(""));
+  if (remaining < 0) throw new Error("No room for history within --context-tokens");
+  const seen = new Set<number>();
+  const admit = (turn: Candidate, required: boolean) => {
+    const text = calendar.annotate(turn.rank, turn.line.text);
+    const line = text === turn.line.text ? turn.line.cost : cache.tokens.count(text + "\n");
+    const cost = line + (seen.has(turn.rank) ? 0 : headers[turn.rank]);
+    if (!required && cost > remaining) return;
+    seen.add(turn.rank);
+    remaining -= cost;
+    turn.annotated = text;
+    if (!required) selected.push(turn);
+  };
+  for (const turn of selected) admit(turn, true);
+  if (remaining < 5) return;
+  const existing = new Set(selected);
+  const rest = candidates.filter(t => !existing.has(t));
+  // Spend the savings on a second pass with a shallower session-rank penalty.
+  if (relevance) {
+    for (const t of rest) t.score *= Math.sqrt(1 + t.rank);
+    rest.sort((a, b) => b.score - a.score);
+  }
+  for (const turn of rest) {
+    if (remaining < 5) break;
+    admit(turn, false);
+  }
+}
+
 function pack(question: string, contexts: RetrievedContext[], limit: number, relevance: boolean,
-  render: (history: RetrievedContext[]) => string, cache: ReaderCache, vectors?: Vectors) {
+  render: (history: RetrievedContext[]) => string, cache: ReaderCache, vectors?: Vectors, calendar?: ReturnType<typeof datedReader>) {
   const start = performance.now();
   const cpu = process.cpuUsage();
   const sessions = contexts.map(({ turns }, rank) => {
@@ -101,15 +134,19 @@ function pack(question: string, contexts: RetrievedContext[], limit: number, rel
     remaining -= cost;
   }
 
+  if (calendar) expand(selected, candidates, calendar, cache, limit, relevance);
+
   // Token costs at joined lines can differ. Drop the weakest turn, never part of a caption.
   while (true) {
     const ordered = selected.slice().sort((a, b) => dates[a.rank].localeCompare(dates[b.rank]) || a.rank - b.rank || a.index - b.index);
     const grouped = new Map<number, string[]>();
-    for (const { rank, line } of ordered) {
+    for (const { rank, line, annotated } of ordered) {
       if (!grouped.has(rank)) grouped.set(rank, []);
-      grouped.get(rank)!.push(line.text);
+      grouped.get(rank)!.push(annotated ?? line.text);
     }
-    const text = render([...grouped].map(([rank, lines]) => ({ ...contexts[rank], content: lines.join("\n") })));
+    const text = calendar
+      ? calendar.render([...grouped].map(([rank, lines]) => calendar.headers[rank] + "\n" + lines.join("\n")).join("\n\n"))
+      : render([...grouped].map(([rank, lines]) => ({ ...contexts[rank], content: lines.join("\n") })));
     const tokens = cache.tokens.recount(text);
     if (tokens <= limit) {
       const turns = ordered.map(t => contexts[t.rank].sessionId + ":" + t.index);
@@ -121,14 +158,15 @@ function pack(question: string, contexts: RetrievedContext[], limit: number, rel
   }
 }
 
-export function compactLocomo(limit: number, vectors?: Vectors): JudgedQaBenchmark {
+export function compactLocomo(limit: number, vectors?: Vectors, dated = false): JudgedQaBenchmark {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
   let cache: ReaderCache | undefined;
-  const readerMode = vectors ? "locomo-compact-bge-v1" : "locomo-compact-v1";
+  if (dated && !vectors) throw new Error("Dated LoCoMo requires local embeddings");
+  const readerMode = dated ? "locomo-compact-bge-dated-v1" : vectors ? "locomo-compact-bge-v1" : "locomo-compact-v1";
   return {
     ...base,
     readerMode,
-    readerPromptSource: "agentmemory eval/runner/qa/locomo-compact.ts with the LoCoMo v2 reader",
+    readerPromptSource: dated ? "agentmemory eval/runner/qa/locomo-calendar.ts" : "agentmemory eval/runner/qa/locomo-compact.ts with the LoCoMo v2 reader",
     protocolBlockers: ["custom compact LoCoMo reader with a " + limit + " token input cap"],
     contextSource: "dated whole speaker turns from retrieved sessions, including image captions",
     reader(item, contexts) {
@@ -136,8 +174,9 @@ export function compactLocomo(limit: number, vectors?: Vectors): JudgedQaBenchma
         cache = { groupKey: item.groupKey, lines: new WeakMap(), tokens: cachedInputCounter() };
       }
       const render = (history: RetrievedContext[]) => base.reader(item, history).text;
-      const compact = pack(item.question, contexts, limit, true, render, cache, vectors);
-      const control = pack(item.question, contexts, limit, false, render, cache);
+      const calendar = dated ? datedReader(item.question, contexts) : undefined;
+      const compact = pack(item.question, contexts, limit, true, render, cache, vectors, calendar);
+      const control = pack(item.question, contexts, limit, false, render, cache, undefined, calendar);
       return { id: readerMode, text: compact.text, packing: { compact: compact.stats, sessionOrder: control.stats } };
     },
   };

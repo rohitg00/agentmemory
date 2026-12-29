@@ -128,12 +128,13 @@ function ensurePython(): string {
 export function selectMode(args: string[], env: NodeJS.ProcessEnv) {
   const { values } = parseArgs({ args, options: {
     adapter: { type: "string" },
-    smoke: { type: "boolean" }, estimate: { type: "boolean" },
+    smoke: { type: "boolean" }, estimate: { type: "boolean" }, "retrieval-only": { type: "boolean" },
     "allow-paid": { type: "boolean" }, out: { type: "string" }, "reader-cache": { type: "string" },
   } });
-  const offline = values.smoke || values.estimate;
-  if ((values.smoke && values.estimate) || (offline && values["allow-paid"])) {
-    throw new Error("Choose only one of --smoke, --estimate or --allow-paid");
+  const modes = (["smoke", "estimate", "retrieval-only"] as const).filter(name => values[name]);
+  const offline = modes.length > 0;
+  if (modes.length > 1 || (offline && values["allow-paid"])) {
+    throw new Error("Choose only one of --smoke, --estimate, --retrieval-only or --allow-paid");
   }
   if (offline && values["reader-cache"] !== undefined) {
     throw new Error("--reader-cache is only available for full runs");
@@ -142,10 +143,11 @@ export function selectMode(args: string[], env: NodeJS.ProcessEnv) {
   if (!offline && (!values["allow-paid"] || !key)) {
     throw new Error("Full runs require explicit budget approval: set OPENAI_API_KEY and pass --allow-paid");
   }
-  const mode = values.smoke ? "smoke" : values.estimate ? "estimate" : "full";
+  const selected = modes.at(0) ?? "full";
+  const mode = selected === "retrieval-only" ? "retrieval" : selected;
   const adapter = values.adapter === "evidence" ? "evidence" as const : workspaceMode(values.adapter);
   if (mode === "full" && adapter === "evidence") {
-    throw new Error("The in-process evidence index supports --smoke or --estimate only. Full runs need a server adapter.");
+    throw new Error("The in-process evidence index supports --smoke, --estimate or --retrieval-only. Full runs need a server adapter.");
   }
   return { mode, out: values.out, key, readerCache: values["reader-cache"], ...(adapter && { adapter }) } as const;
 }
@@ -165,7 +167,7 @@ async function run(args: string[]) {
   const python = ensurePython();
   const source = fingerprint(adapter !== "evidence");
   const invokedArgs = process.env.npm_lifecycle_event === "eval:enterpriseragbench:smoke" ? args.slice(1) : args;
-  const heapMiB = mode === "full" ? fullHeapMiB : undefined;
+  const heapMiB = (mode === "full" || mode === "retrieval") && adapter !== "evidence" ? fullHeapMiB : undefined;
   const controller = new AbortController();
   const start = () => startSandbox(controller.signal, heapMiB);
   const live = adapter && adapter !== "evidence" ? new WorkspaceAdapter(adapter, start) : undefined;

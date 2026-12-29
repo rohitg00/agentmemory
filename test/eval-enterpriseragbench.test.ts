@@ -10,6 +10,12 @@ describe("EnterpriseRAG-Bench runner", () => {
     const env = { OPENAI_API_KEY: "not-a-real-key" };
     expect(selectMode(["--smoke"], env)).toMatchObject({ mode: "smoke", key: undefined });
     expect(selectMode(["--estimate"], env)).toMatchObject({ mode: "estimate", key: undefined });
+    expect(selectMode(["--retrieval-only", "--adapter", "evidence"], env))
+      .toMatchObject({ mode: "retrieval", adapter: "evidence", key: undefined });
+    for (const other of ["--smoke", "--estimate", "--allow-paid"]) {
+      expect(() => selectMode(["--retrieval-only", other], env)).toThrow("Choose only one");
+    }
+    expect(() => selectMode(["--retrieval-only", "--reader-cache", "answers.ndjson"], env)).toThrow("only available for full");
     expect(() => selectMode([], env)).toThrow("budget approval");
     expect(() => selectMode(["--allow-paid"], {})).toThrow("budget approval");
     expect(() => selectMode(["--smoke", "--allow-paid"], env)).toThrow("Choose only one");

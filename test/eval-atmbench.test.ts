@@ -9,7 +9,7 @@ import { localHybridAdapter } from "../eval/runner/adapters/local-hybrid.js";
 import { runAtmAnswers } from "../eval/runner/qa/atmbench/answers.js";
 import { createAtmPacker } from "../eval/runner/qa/atmbench/compact.js";
 import { atmFixture, loadAtmBench } from "../eval/runner/qa/atmbench/data.js";
-import { atmCalendarAdapter } from "../eval/runner/qa/atmbench/ranking.js";
+import { atmCalendarAdapter, createAtmHybrid } from "../eval/runner/qa/atmbench/ranking.js";
 import { atmScorer, retrieveAtmBench, scoreAtmRetrieval, type RetrievalDetail } from "../eval/runner/qa/atmbench/retrieval.js";
 import { prepareScorer, type Response as AtmResponse } from "../eval/runner/qa/atmbench/scorer.js";
 import { createChatClient } from "../eval/runner/qa/llm.js";
@@ -81,6 +81,97 @@ describe("ATM-Bench calendar retrieval", () => {
     expect(hits[0].sessionId).toBe("clip");
     expect(hits).toHaveLength(3);
     expect((await atmCalendarAdapter.query("Find a photograph of my orchid", index, 1))[0].sessionId).toBe("photo");
+  });
+});
+
+describe("ATM-Bench hybrid retrieval", () => {
+  const image = (id: string, date: string, caption: string) => ({
+    id, content: "ID: " + id + "\nType: image\nTimestamp: " + date + "\nCaption: " + caption,
+  });
+  const unit = (index: number) => {
+    const vector = new Float32Array(384);
+    vector[index] = 1;
+    return vector;
+  };
+
+  it("recovers a paraphrase without lexical matches and keeps IDs out of both rankings", async () => {
+    const encode = vi.fn(async (texts: string[]) => texts.map(t => unit(/bicycle|two wheels/.test(t) ? 1 : 0)));
+    const adapter = createAtmHybrid(encode);
+    const rows = [image("bicycle", "", "garden"), image("zzz", "", "two wheels")];
+    const state = await adapter.init(rows);
+    expect(encode.mock.calls[0][0]).toEqual(["image\n\ngarden", "image\n\ntwo wheels"]);
+    const result = await adapter.query("bicycle", state, 2);
+    expect(result[0]).toMatchObject({ sessionId: "zzz", content: rows[1].content });
+    expect(new Set(result.map(r => r.sessionId)).size).toBe(2);
+    expect(encode).toHaveBeenCalledTimes(2);
+  });
+
+  it("reranks only the first ten records and returns the same first hit for every requested depth", async () => {
+    const rows = Array.from({ length: 13 }, (_, i) =>
+      image("source-" + i, "2025-04-03", "Sunset by ferry terminal " + i + "\nOCR: Harbor\nTags: water"));
+    const encode = async (texts: string[]) => texts.map(() => unit(0));
+    const pairs = vi.fn(async (query: string, passages: string[], limit: number) => {
+      expect(query).toBe("the ferry");
+      expect(limit).toBe(192);
+      expect(passages).toHaveLength(10);
+      for (const passage of passages) {
+        expect(passage).toContain("Harbor");
+        expect(passage).toContain("Sunset");
+        expect(passage).not.toContain("source-");
+      }
+      return passages.map((_, i) => i === 3 ? 10 : i);
+    });
+    const q = "Please find the ferry";
+    const plain = createAtmHybrid(encode);
+    const adapter = createAtmHybrid(encode, pairs);
+    const state = await adapter.init(rows);
+    const base = await plain.query(q, state, 13);
+    expect(pairs).not.toHaveBeenCalled();
+    const reranked = await adapter.query(q, state, 13);
+    const ids = reranked.map(r => r.sessionId);
+    expect(ids[0]).toEqual(base[3].sessionId);
+    expect(ids.slice(10)).toEqual(base.slice(10).map(r => r.sessionId));
+    expect(new Set(ids)).toEqual(new Set(rows.map(r => r.id)));
+    expect(reranked.every((row, i) => i === 0 || row.score <= reranked[i - 1].score)).toBe(true);
+    expect(await adapter.query(q, state, 1)).toEqual(reranked.slice(0, 1));
+    expect(await adapter.query(q, await adapter.init([rows[0]]), 10)).toHaveLength(1);
+    expect(pairs).toHaveBeenCalledTimes(2);
+    for (const invalid of [[], Array(10).fill(NaN)]) {
+      pairs.mockResolvedValueOnce(invalid);
+      await expect(adapter.query(q, state, 10)).rejects.toThrow(/pair scores/);
+    }
+  });
+
+  it("matches capitalized topics to lower-case evidence when merging competing ranks", async () => {
+    const encode = async (texts: string[]) => texts.map(() => unit(0));
+    const adapter = createAtmHybrid(encode, async (_, records) => records.map((_, i) => i));
+    const state = await adapter.init([image("a", "", "open garden"), image("b", "", "cycling route")]);
+    const lower = await adapter.query("cycling", state, 2);
+    expect(lower[0].sessionId).toBe("b");
+    expect(await adapter.query("Cycling", state, 2)).toEqual(lower);
+  });
+
+  it("uses dates to resolve semantic ties and returns each original record at most once", async () => {
+    const adapter = createAtmHybrid(async texts => texts.map(() => unit(0)));
+    const rows = [image("old", "2023-07-05", "otter"), image("recent", "2025-10-08", "otter")];
+    const state = await adapter.init(rows);
+    const matches = await adapter.query("otter on Oct 8, 2025", state, 10);
+    expect(matches.map(row => row.sessionId)).toEqual(["recent", "old"]);
+    expect(matches.every(row => Number.isFinite(row.score))).toBe(true);
+    expect((await adapter.query("swimming on 2023-07-05", state, 1))[0].sessionId).toBe("old");
+    expect((await adapter.query("swimming on 2025-10-08", state, 1))[0].sessionId).toBe("recent");
+  });
+
+  it("skips empty queries and archives, validates dimensions and rejects invalid limits before inference", async () => {
+    const encode = vi.fn(async (texts: string[]) => texts.map(() => unit(1)));
+    const adapter = createAtmHybrid(encode);
+    expect(await adapter.query("test", await adapter.init([]), 1)).toEqual([]);
+    const state = await adapter.init([image("x", "", "garden")]);
+    expect(await adapter.query(" ", state, 1)).toEqual([]);
+    await expect(adapter.query("test", state, 0)).rejects.toThrow(/limit/);
+    expect(encode).toHaveBeenCalledTimes(1);
+    encode.mockResolvedValueOnce([new Float32Array(2)]);
+    await expect(adapter.query("test", state, 1)).rejects.toThrow(/embeddings/);
   });
 });
 
@@ -188,7 +279,7 @@ function fixture() {
     name: "fixture", init: vi.fn(async () => null),
     query: vi.fn(async () => [{ sessionId: "email1", score: 1, content: "not in corpus" }]),
   };
-  const evaluate = vi.fn(([open, list, number]: AtmResponse[]) => [
+  const evaluate = vi.fn(async ([open, list, number]: AtmResponse[]) => [
     [open.question, open.answer, open.prediction].join("|"),
     list.prediction === "email1" ? 0.5 : 0, Number(number.prediction === number.answer),
   ]);
@@ -276,6 +367,23 @@ describe("ATM-Bench mixed answers", () => {
     expect(result.packing).toMatchObject({ packedIds: ["a"], fullIds: ["a"], droppedIds: ["b"] });
   });
 
+  it("counts the complete concise prompt, including the response instructions, before allocating evidence", () => {
+    const corpus = new Map([["guide", "ID: guide\nTimestamp: 2026-06-02\nDetail: Open at noon."]]);
+    const pack = createAtmPacker(corpus, text => text.length, true);
+    const q = "What time does the workshop open?";
+    const header = pack(q, []);
+    expect(header.prompt).toContain("Question: " + q);
+    expect(header.prompt).toContain("For a clock time");
+    expect(header.prompt).not.toBe(createAtmPacker(corpus)(q, []).prompt);
+    expect(() => pack(q, [], header.tokens - 1)).toThrow(/budget/);
+    const tight = pack(q, ["guide"], header.tokens);
+    expect(tight.tokens).toBe(header.tokens);
+    expect(tight.packing.droppedIds).toEqual(["guide"]);
+    const result = pack(q, ["guide"]);
+    expect(result.prompt).toContain("Open at noon.");
+    expect(result.tokens).toBe(result.prompt.length);
+  });
+
   it("prepares one prompt per unchanged question without grading or exposing labels to the reader", async () => {
     const input = fixture();
     const summary = await runAtmAnswers({ ...input, mode: { kind: "prepare" } });
@@ -305,6 +413,8 @@ describe("ATM-Bench mixed answers", () => {
     expect(prompts.slice(0, 3).join("")).not.toMatch(/private reference|list_recall|open_end|evidenceIds/);
     expect(prompts[3]).toBe("orchid|private reference|42");
     const path = join(input.out, "receipts.ndjson");
+    await expect(runAtmAnswers({ ...input, concise: true, mode: { kind: "replay", path } }))
+      .rejects.toThrow("Mismatched ATM-Bench reader context");
     const rows = readFileSync(path, "utf8").trim().split("\n").map(line => ({ ...JSON.parse(line), score: 0 }));
     expect(rows.map(row => row.readerRequestSha256).sort()).toEqual(hashes.slice(0, 3).sort());
     const save = () => writeFileSync(path, rows.map(row => JSON.stringify(row)).join("\n"));
@@ -339,7 +449,7 @@ describe("ATM-Bench mixed answers", () => {
   it.skipIf(!hasPython || !existsSync("eval/data/atmbench/scorer/" + atmScorer.revision + "/evaluate_qa.py"))(
     "uses pinned numeric normalization, ID Jaccard and the upstream judge prompt", async () => {
       const scorer = await prepareScorer(true);
-      const results = scorer.evaluate([
+      const results = await scorer.evaluate([
         { type: "number", question: "How much?", answer: "£799.74", prediction: "799.74 GBP" },
         { type: "number", question: "How much?", answer: "£799.74", prediction: "£799.73" },
         { type: "list_recall", question: "Which photos?", answer: "20231217_142922, 20231217_142934.", prediction: "20231217_142922" },

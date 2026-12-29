@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { judgeScore } from "./atmbench/answers.js";
+import type { Response } from "./atmbench/scorer.js";
+import { beamNuggetPrompt, summarizeBeam } from "./beam.js";
+import { locomo, longMemEval } from "./benchmarks.js";
+import { countInput } from "./compact-text.js";
+import type { QaItem } from "./pipeline.js";
+
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const tokens = z.number().int().positive();
+const text = z.string().refine(value => value.trim().length > 0);
+const call = z.object({
+  model: text, modelSha256: digest, promptSha256: digest, inputTokens: tokens, outputTokens: tokens,
+  finish: z.literal("stop"), output: text,
+});
+const response = z.object({ id: text, reader: call, judges: z.array(call) }).strict();
+const prompt = z.object({ id: text, prompt: text, promptSha256: digest, tokens });
+type Call = z.infer<typeof call>;
+type Plan = { kind: "beam"; excluded: Set<string> } | { kind: "locomo" | "longmemeval-s" }
+  | { kind: "atmbench"; evaluate: (rows: Response[]) => Promise<(number | string)[]> };
+
+function index<T extends { id: string }>(rows: T[], count: number) {
+  const map = new Map(rows.map(r => [r.id, r]));
+  assert(map.size === rows.length, "Duplicate question");
+  assert(map.size === count, "Incomplete cohort");
+  return map;
+}
+
+function identity() {
+  let model: { name: string; sha256: string } | undefined;
+  return {
+    check(c: Call, input: string) {
+      model ??= { name: c.model, sha256: c.modelSha256 };
+      assert(model.name === c.model && model.sha256 === c.modelSha256, "Mixed model snapshots");
+      assert(hash(input) === c.promptSha256, "Model input digest mismatch");
+      return c.output.trim();
+    },
+    result() {
+      assert(model, "Missing model calls");
+      return model;
+    },
+  };
+}
+
+const average = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
+const range = (values: number[]) => ({ mean: average(values), max: Math.max(...values) });
+
+// Replay recorded outputs against pinned references. The reader never receives the
+// evaluator's task type, answer, exclusion list or per-question grading criteria.
+export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: unknown[], limit: number, plan: Plan) {
+  assert(items.length > 0 && Number.isSafeInteger(limit) && limit > 0, "Invalid cohort or prompt limit");
+  index(items, items.length);
+  const messages = index(inputs.map(r => prompt.parse(r)), items.length);
+  const calls = index(outputs.map(r => response.parse(r)), items.length);
+  const reader = identity(), judge = identity();
+  const prepared = items.map(item => {
+    const row = calls.get(item.id), request = messages.get(item.id);
+    assert(row && request, "Unknown question ID");
+    const question = "Question: " + item.question;
+    assert(plan.kind === "atmbench"
+      ? request.prompt.includes("\n\n" + question) : request.prompt.endsWith(question + "\nAnswer:"), "Question mismatch");
+    assert(request.tokens <= limit && countInput(request.prompt) === request.tokens, "Invalid reader token count");
+    assert(request.promptSha256 === row.reader.promptSha256, "Reader request mismatch");
+    const prediction = reader.check(row.reader, request.prompt);
+    return { item, prediction, request, row };
+  });
+  const atm = plan.kind === "atmbench" ? await plan.evaluate(prepared.map(({ item, prediction }) =>
+    ({ type: item.type, question: item.question, answer: item.answer, prediction }))) : null;
+  if (atm) assert(atm.length === items.length, "Missing ATM-Bench scores");
+  const benchmark = plan.kind === "locomo" ? locomo() : longMemEval({ cot: false });
+  const exclusions = new Set(plan.kind === "beam" ? plan.excluded : []);
+  let judgeCalls = 0;
+  const results = prepared.map(({ item, prediction, row }, i) => {
+    let used = 0;
+    function grade(input: string) {
+      const c = row.judges[used++];
+      assert(c, "Missing judge call");
+      judgeCalls++;
+      return judge.check(c, input);
+    }
+    let score: number;
+    if (plan.kind === "beam") {
+      assert(item.rubric?.length, "Empty BEAM rubric");
+      score = average(item.rubric.map(criterion => {
+        const { score } = JSON.parse(grade(beamNuggetPrompt(criterion, prediction)));
+        assert(score === 0 || score === 0.5 || score === 1, "Invalid BEAM score");
+        return score;
+      }));
+    } else if (atm) {
+      const value = atm[i];
+      score = typeof value === "number" ? value : judgeScore(grade(value));
+    } else {
+      const label = grade(benchmark.judge(item, prediction).text);
+      if (plan.kind === "longmemeval-s") assert(/^(yes|no)\.?$/i.test(label), "Invalid answer label");
+      score = Number(benchmark.parseJudge(label));
+    }
+    assert(used === row.judges.length, "Unexpected judge calls");
+    assert(Number.isFinite(score) && score >= 0 && score <= 1, "Invalid score");
+    const excluded = exclusions.delete(JSON.stringify([item.groupKey, item.type, item.question]));
+    return { groupKey: item.groupKey, questionType: item.type, score, excluded };
+  });
+  assert(!exclusions.size, "Unmatched exclusion");
+  const retained = results.filter(r => !r.excluded);
+  assert(retained.length, "No retained questions");
+  function summarize(rows: typeof results) {
+    if (plan.kind === "beam") {
+      const summary = summarizeBeam(rows.map(r => ({ ...r, status: "ok", scores: { beam: r.score } })));
+      assert(summary.overall !== null);
+      return { overall: summary.overall, byType: summary.byType };
+    }
+    const groups = new Map<string, number[]>();
+    for (const row of rows) {
+      const scores = groups.get(row.questionType) ?? [];
+      scores.push(row.score);
+      groups.set(row.questionType, scores);
+    }
+    return { overall: average(rows.map(r => r.score)),
+      byType: Object.fromEntries([...groups].map(([type, values]) => [type, average(values)])) };
+  }
+  return {
+    comparable: false, reader: reader.result(), judge: judge.result(), questionCount: items.length,
+    retained: retained.length, judgeCalls, tokenLimit: limit, tokenizer: "o200k_base",
+    input: range(prepared.map(r => r.request.tokens)), nativeInput: range(prepared.map(r => r.row.reader.inputTokens)),
+    output: range(prepared.map(r => r.row.reader.outputTokens)),
+    promptSetSha256: hash(JSON.stringify(prepared.map(r => [r.item.id, r.request.promptSha256]))),
+    responsesSha256: hash(JSON.stringify(prepared.map(r => r.row))),
+    allQuestions: summarize(results).overall, ...summarize(retained),
+  };
+}

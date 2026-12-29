@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { repositoryRoot } from "../../fingerprint.js";
 import { ensureDataset } from "../datasets.js";
+import { pythonRows } from "../python-json.js";
 import { atmScorer } from "./retrieval.js";
 
 const pins = [
@@ -24,11 +24,14 @@ export async function prepareScorer(offline: boolean) {
   }));
   return {
     sources: files.map(({ path, ...file }) => file),
-    evaluate(rows: Response[]): (number | string)[] {
-      return JSON.parse(execFileSync("python3", ["-I", "-B", script], {
-        input: JSON.stringify({ files, rows }), encoding: "utf8", maxBuffer: 32 * 1024 * 1024,
-        env: { PATH: process.env.PATH },
-      }));
+    async evaluate(rows: Response[]): Promise<(number | string)[]> {
+      const values = await pythonRows([script], { files, rows }, rows.length);
+      return values.map((value, i) => {
+        if (rows[i].type === "open_end") {
+          if (typeof value === "string" && value.trim()) return value;
+        } else if (typeof value === "number" && value >= 0 && value <= 1) return value;
+        throw new Error("Invalid ATM score or judge prompt at row " + i);
+      });
     },
   };
 }

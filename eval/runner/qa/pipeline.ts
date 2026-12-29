@@ -62,6 +62,7 @@ export interface QaRunOptions {
   selection: { limit?: number; stratify?: number; categories?: number[]; types?: string[]; full: boolean };
   mock: boolean;
   prepareOnly?: boolean;
+  savePrompts?: boolean;
   markedTurns?: Map<string, Set<string>>;
   concurrency: number;
   config?: Record<string, unknown>;
@@ -230,6 +231,12 @@ async function answer(options: QaRunOptions, item: QaItem, receipt: QaReceipt, c
     if (prompt.packing) receipt.packing = prompt.packing;
     if (options.prepareOnly) {
       if (!prompt.packing) throw new Error("Expected a compact reader prompt");
+      if (options.savePrompts) {
+        if (prompt.system !== undefined) throw new Error("Expected a single reader message");
+        // Reader input only. Reference answers and grading rubrics stay in the evaluator.
+        const row = { id: item.id, prompt: prompt.text, promptSha256: sha256(prompt.text), tokens: prompt.packing.compact.tokens };
+        appendFileSync(join(options.outDir, "prompts.ndjson"), JSON.stringify(row) + "\n", { mode: 0o600 });
+      }
       return receipt;
     }
     receipt.reader = await call(readerClient, options.readerModel, prompt, benchmark.readerMaxTokens);
@@ -335,6 +342,7 @@ export async function runQa(options: QaRunOptions): Promise<QaReceipt[]> {
 async function evaluateGroups(options: QaRunOptions): Promise<QaReceipt[]> {
   const { benchmark, adapter, k, items } = options;
   if (!items.length) throw new Error("A run needs questions");
+  if (options.savePrompts && !options.prepareOnly) throw new Error("Saving prompts requires preparation mode");
   if (options.prepareOnly && (!options.markedTurns || benchmark.note ||
       !["longmemeval-s", "locomo", "beam"].includes(benchmark.name))) {
     throw new Error("Preparation requires a compact reader without notes");

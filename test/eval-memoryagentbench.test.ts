@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createChatClient } from "../eval/runner/qa/llm.js";
 import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric } from "../eval/runner/qa/memoryagentbench/benchmark.js";
+import { examplesFromHistory } from "../eval/runner/qa/memoryagentbench/classify.js";
 import { HF_REVISION, SHARDS, itemsFromGroups, withPunktData } from "../eval/runner/qa/memoryagentbench/data.js";
+import { eventReader } from "../eval/runner/qa/memoryagentbench/events.js";
 import { prepareMabEngine } from "../eval/runner/qa/memoryagentbench/engine.js";
 import { startMockServer } from "../eval/runner/qa/mock-server.js";
 import { runQa } from "../eval/runner/qa/pipeline.js";
@@ -26,6 +28,29 @@ const group = (source: string, split: string, index = 0) => ({
 });
 
 describe("MemoryAgentBench", () => {
+  it("follows the supplied event history when both endings appear in the story", () => {
+    const atSea = "Rowan climbed the lighthouse tower.";
+    const onLand = "Rowan saddled the pony.";
+    const light = "Rowan lit a brass lantern.";
+    const gate = "Rowan opened the orchard gate.";
+    const read = eventReader([atSea, light, "It rained in town. ".repeat(100), onLand, gate]);
+    for (const choices of [[light, gate], [gate, light]]) {
+      expect(read({ previous: [onLand], choices })).toBe(gate);
+      expect(read({ previous: [atSea], choices })).toBe(light);
+    }
+    expect(() => read({ previous: [], choices: [gate, light] })).toThrow(/Incomplete/);
+    expect(() => eventReader([" "])).toThrow(/Missing/);
+  });
+
+  it("reads numeric labels only from complete in-context examples across chunks", () => {
+    expect(examplesFromHistory(["Card limit 12\nlabel:", "2\n\nWhere is", "Santiago? LABEL: 35"])).toEqual([
+      { text: "Card limit 12", label: "2" }, { text: "Where is Santiago?", label: "35" },
+    ]);
+    expect(() => examplesFromHistory(["first label: 1\ntruncated"])).toThrow(/final example label/);
+    expect(() => examplesFromHistory(["first label: 1 label: 2"])).toThrow(/example text/);
+    expect(() => examplesFromHistory([])).toThrow(/No labeled/);
+  });
+
   it.skipIf(process.platform !== "linux" && process.platform !== "darwin")("installs and reuses the pinned engine without replacing a different local version", () => {
     const home = mkdtempSync(join(tmpdir(), "eval-mab-engine-"));
     const localDir = join(home, ".agentmemory", "bin");

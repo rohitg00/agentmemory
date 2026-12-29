@@ -32,6 +32,7 @@ type Options = {
   questions: AtmQuestion[];
   answers: Map<string, string>;
   adapter: Adapter;
+  concise?: boolean;
   out: string;
   evaluate: Awaited<ReturnType<typeof prepareScorer>>["evaluate"];
   concurrency: number;
@@ -54,7 +55,7 @@ async function complete(prompt: string, model: string, client: ChatClient | unde
   return call;
 }
 
-function judgeScore(text: string) {
+export function judgeScore(text: string) {
   const accuracy = JSON.parse(text).accuracy;
   if (accuracy === true || accuracy === "true") return 1;
   if (accuracy === false || accuracy === "false") return 0;
@@ -69,10 +70,10 @@ async function batch<T>(count: number, size: number, work: (i: number) => Promis
   return result;
 }
 
-export async function runAtmAnswers({ sessions, questions, answers, adapter, out, evaluate, concurrency, mode }: Options) {
+export async function runAtmAnswers({ sessions, questions, answers, adapter, concise, out, evaluate, concurrency, mode }: Options) {
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) throw new Error("--concurrency must be between 1 and 32");
   const corpus = new Map(sessions.map(s => [s.id, s.content]));
-  const pack = createAtmPacker(corpus);
+  const pack = createAtmPacker(corpus, undefined, concise);
   const clients = mode.kind === "live" ? mode.clients : undefined;
   const saved = mode.kind === "replay" ? replay(mode.path, questions.length) : undefined;
   const rankings = saved ? undefined : await retrieveAtmBench(sessions, questions, adapter, answerProtocol.k);
@@ -125,7 +126,7 @@ export async function runAtmAnswers({ sessions, questions, answers, adapter, out
     if (clients) append("readers.ndjson", row);
     return row;
   });
-  const grades = evaluate(questions.map(({ id, type, question }, i) => {
+  const grades = await evaluate(questions.map(({ id, type, question }, i) => {
     const answer = answers.get(id);
     if (!answer) throw new Error("Missing ATM-Bench answer key");
     return { type, question, answer, prediction: readers[i].reader.text.trim() };

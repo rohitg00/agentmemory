@@ -1,0 +1,44 @@
+# Replaying local evaluations
+
+Use these runs to diagnose missed evidence and wrong answers before paying for a matched benchmark. The adapters run inside the evaluation harness. None changes the production search path. The extra embeddings and pair scoring have their own cost.
+
+Use Node 24 and the pinned Python environments in the [evaluation guide](../../eval/README.md). Choose a new output directory for each run. The examples assume populated dataset and model caches. On a first run, omit `--offline` to download the pinned files. Keep the other switches. `--offline` controls downloads and does not disable paid inference by itself.
+
+## Preparing questions without model calls to a provider
+
+```sh
+npm run eval:longmemeval:qa -- --offline --adapter bm25 --k 45 --longmemeval-reader compact-bge --context-tokens 5012 --prepare-only --save-prompts --out eval/reports/local-long
+npm run eval:locomo -- --offline --adapter bm25 --k 30 --locomo-reader compact-bge-dated --context-tokens 4760 --prepare-only --save-prompts --out eval/reports/local-loco
+npm run eval:beam -- --offline --tier 10M --adapter beam-hybrid --k 60 --context-tokens 13868 --prepare-only --save-prompts --out eval/reports/local-beam
+npm run eval:atmbench -- --offline --adapter atm-hybrid-rerank --concise --prepare-only --out eval/reports/local-atm
+```
+
+Use the full split without a question limit. LoCoMo covers categories 1 through 4. The dated reader converts relative dates using the timestamp of the speaker's turn. BEAM combines lexical chunks with individual user messages and reserves up to an eighth of the input, capped at 1,700 tokens, for standing instructions. For the 100K, 500K and 1M tiers, use `--k 30` and caps of 6,095, 6,096 and 6,090 respectively. ATM-Bench rescores the first ten of thirty candidates with a local pair model. Its 5,267-token cap includes the question and instructions. All caps use o200k_base.
+
+Keep `prompts.ndjson`, predictions and judge outputs private under `eval/reports/`. They can contain benchmark text. Pass only the prepared prompt to the reader. Freeze the answers before applying reference answers, judge prompts or exclusions.
+
+## Checking recorded model calls
+
+```sh
+npm run eval:qa:audit-local -- --benchmark locomo --context-tokens 4760 --prompts eval/reports/local-loco/prompts.ndjson --responses eval/reports/local-loco/responses.ndjson
+```
+
+Supply one JSON line per question with `id`, `reader` and `judges`. The reader is a single call. Judges are an ordered array of calls, one per BEAM rubric criterion, one per binary answer, or empty for ATM-Bench questions graded by code. Each call contains `model`, `modelSha256`, `promptSha256` (the UTF-8 text before chat formatting), positive native `inputTokens` and `outputTokens`, `finish` equal to `stop`, and the original `output` string.
+
+Use `--benchmark longmemeval-s`, `locomo`, `beam` or `atmbench` with the matching token cap. BEAM also requires `--tier` and `--exclusions` pointing to the [pinned CSV](https://supermemory.ai/_astro/beam-bugs-confirmed.D2o4VYyG.csv) from the [BEAM audit](https://supermemory.ai/blog/beam-benchmark-bugs/). Grade every question first. The report includes both the full and retained scores. Event ordering here measures coverage of the requested events. It does not grade their order.
+
+The replay checks dataset pins, question IDs, prompt hashes, token budgets, model consistency and judge inputs. It recomputes the aggregate. It cannot authenticate the origin of submitted text, establish that a model ran, or verify a retrieval algorithm from prompts alone. Preserve the preparation manifest, retrieval receipts, raw inference records and model digests separately. Changing the reader, judge, prompt or scoring rule prevents a controlled comparison with another system.
+
+## Running local task readers
+
+```sh
+npm run eval:personamem:local -- --offline --split 32k
+npm run eval:memoryagentbench:local -- --offline --task classification
+npm run eval:memoryagentbench:local -- --offline --task events
+npm run eval:memoryagentbench:local -- --offline --task facts
+npm run eval:enterpriseragbench -- --retrieval-only --adapter evidence
+```
+
+PersonaMem also accepts `128k` and `1M`. The reader uses user statements available at the question cutoff. A tie without a unique supported choice earns zero. MemoryAgentBench evaluates the five in-context classification tasks, three event QA tasks and eight fact consolidation tasks separately. It fits the classifier from labeled examples in the supplied history, matches events to source passages and applies updates to structured statements. The pinned scorer evaluates the predictions. Do not extrapolate these task scores to other tasks.
+
+EnterpriseRAG-Bench reports mean recall at ten over questions with labeled documents. The report counts unlabeled questions separately and records the digest of the ranking. The full corpus is large. The retrieval run skips reader and judge execution and cannot produce an answer accuracy score.

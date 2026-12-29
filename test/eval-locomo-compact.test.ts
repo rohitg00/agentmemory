@@ -135,6 +135,45 @@ describe("compact LoCoMo context", () => {
     expect(() => compactLocomo(512, vectors).reader(q, [view])).toThrow(/embedding/);
   });
 
+  it("anchors relative days to the correct session across leap days and year boundaries", () => {
+    const dates = [
+      { ...session("jan", [["Rio", "Yesterday I brought my new watch."]]), timestamp: "12:03 am on 1 January, 2024" },
+      { ...session("feb", [["Uma", "Tomorrow we have rehearsal."]]), timestamp: "9:15 pm on 28 February, 2024" },
+      { ...session("bad", [["Uma", "Yesterday can't be resolved."]]), timestamp: "1:00 pm on 31 April, 2024" },
+    ];
+    const q = { ...item, question: "When was the rehearsal and what time was the conversation?" };
+    const vectors = new Map([q.question, ...dates.map(c => c.content)].map(text => [text, new Float32Array([1, 0])]));
+    const dated = compactLocomo(512, vectors, true);
+    const input = structuredClone(dates);
+    const result = dated.reader(q, [dates[2], dates[1], dates[0]]);
+    expect(result.id).toBe("locomo-compact-bge-dated-v1");
+    expect(result.text).toContain("[Mon 1 Jan 2024 00:03]\nRio: Yesterday [31 Dec 2023]");
+    expect(result.text).toContain("[Wed 28 Feb 2024 21:15]\nUma: Tomorrow [29 Feb 2024]");
+    expect(result.text).toContain("Yesterday can't be resolved.");
+    expect(result.text).not.toContain("hidden");
+    expect(result.packing!.compact.tokens).toBe(countTokens(result.text));
+    expect(result.packing!.compact.turns).toEqual(["jan:0", "feb:0", "bad:0"]);
+    expect(dates).toEqual(input);
+  });
+
+  it("refills the dated reader without silently removing previously retained source turns", () => {
+    const history = Array.from({ length: 20 }, (_, i) => session(String(i), [
+      ["Uma", "I went to the studio for rehearsal and brought pencils, brushes and a notebook."],
+      ["Rio", "I brought a sketchbook and a new set of paint too."],
+    ], i + 1));
+    const vectors = new Map([item.question, ...history[0].content.split("\n")].map(text => [text, new Float32Array([1, 0])]));
+    const old = compactLocomo(620, vectors).reader(item, history);
+    const updated = compactLocomo(620, vectors, true).reader(item, history);
+    for (const order of ["compact", "sessionOrder"] as const) {
+      const after = updated.packing![order];
+      expect(after.wholeTurns).toEqual(expect.arrayContaining(old.packing![order].wholeTurns));
+      expect(after.wholeTurns.length).toBeGreaterThan(old.packing![order].wholeTurns.length);
+      expect(after.tokens).toBeLessThanOrEqual(620);
+    }
+    expect(updated.packing!.compact.tokens).toBe(countTokens(updated.text));
+    expect(() => compactLocomo(64, undefined, true)).toThrow(/embeddings/);
+  });
+
   it("does not reuse stale text across questions when a caller edits a turn", () => {
     const benchmark = compactLocomo(4760);
     const talk = session("talk", [["Uma", "I brought a cello."]]);
