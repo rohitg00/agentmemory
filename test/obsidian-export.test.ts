@@ -282,6 +282,23 @@ describe("Obsidian Export", () => {
     expect(notes()).toEqual(firstExport);
   });
 
+  it("avoids suffixed filename collisions on case-insensitive, normalization-insensitive volumes", async () => {
+    const ids = ["J\u030c/", "J\u030c_", "\u01f0_-2"];
+    for (const id of ids) await kv.set("mem:sessions", id, makeSession(id));
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["sessions"] });
+
+    expect(result).toMatchObject({ success: true, exported: { sessions: ids.length } });
+    expect(result.errors).toBeUndefined();
+    const dir = join(result.vaultDir, "sessions");
+    const notes = [...writtenFiles.entries()].filter(([path]) => dirname(path) === dir);
+    const distinctPaths = new Set(notes.map(([path]) => basename(path).toLowerCase().normalize("NFC")));
+    expect(distinctPaths.size).toBe(ids.length);
+    expect(writtenFiles.get(join(dir, "\u01f0_-2.md"))).toContain('id: "\u01f0_-2"');
+    const moc = writtenFiles.get(join(result.vaultDir, "MOC.md"));
+    for (const [path] of notes) expect(moc).toContain(`[[sessions/${basename(path, ".md")}|`);
+  });
+
   it("does not split surrogate pairs when truncating base or suffixed stems", async () => {
     const prefix = "x".repeat(97);
     const longPrefix = "y".repeat(99);
@@ -389,6 +406,49 @@ describe("Obsidian Export", () => {
 
     expect(result.exported.lessons).toBe(1);
     expect(result.exported.memories).toBe(0);
+  });
+
+  it("links to allocated source notes on lessons-only exports without rewriting them", async () => {
+    for (const id of ["session/source", "session_source"]) {
+      await kv.set("mem:sessions", id, makeSession(id));
+    }
+    for (const id of ["crystal/source", "crystal_source"]) {
+      await kv.set("mem:crystals", id, makeCrystal(id));
+    }
+    for (const id of ["memory/source", "memory_source"]) {
+      await kv.set("mem:memories", id, makeMemory(id));
+    }
+    await kv.set("mem:lessons", "manual", {
+      ...makeLesson("manual"),
+      sourceIds: ["session/source", "crystal/source", "memory/source", "unexported"],
+    });
+
+    await sdk.trigger("mem::obsidian-export", {});
+    const vault = join(exportRoot, "vault");
+    const lessonPath = join(vault, "lessons", "manual.md");
+    const fullLesson = writtenFiles.get(lessonPath);
+    expect(fullLesson).toContain([
+      "## Sources",
+      "- [[sessions/session_source-2]]",
+      "- [[crystals/crystal_source-2]]",
+      "- [[memories/memory_source-2]]",
+      "- [[unexported]]",
+    ].join("\n"));
+    const fs = await import("node:fs/promises");
+    vi.mocked(fs.rename).mockClear();
+
+    const result = await sdk.trigger("mem::obsidian-export", { types: ["lessons"] });
+
+    expect(result).toMatchObject({
+      success: true,
+      exported: { memories: 0, lessons: 1, crystals: 0, sessions: 0 },
+    });
+    expect(result.errors).toBeUndefined();
+    expect(vi.mocked(fs.rename).mock.calls.map(([, path]) => path)).toEqual([
+      lessonPath,
+      join(vault, "MOC.md"),
+    ]);
+    expect(writtenFiles.get(lessonPath)).toBe(fullLesson);
   });
 
   it("respects custom vaultDir", async () => {

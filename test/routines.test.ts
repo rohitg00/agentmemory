@@ -66,6 +66,31 @@ describe("Routines Functions", () => {
       method: "POST", headers: { "content-type": "application/json" }, body,
     });
 
+    it.each([
+      { tags: 5 }, { tags: ["ci", 5] }, { tags: "" },
+    ])("rejects invalid template tags %j at creation", async ({ tags }) => {
+      const result = await create({
+        name: "Build",
+        steps: [{ title: "Compile" }, { title: "Test", actionTemplate: { tags } }],
+      });
+      expect(result).toMatchObject({ status_code: 400, body: { error: expect.any(String) } });
+      expect(await sdk.trigger("mem::routine-list", {})).toMatchObject({ routines: [] });
+    });
+
+    it("creates and runs a routine with null template tags", async () => {
+      const result = await create({
+        name: "Build",
+        steps: [{ title: "Compile", actionTemplate: { tags: null } }],
+      });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true } });
+      const routineId = result.body.routine.id;
+      const run = await sdk.trigger("mem::routine-run", { routineId });
+      expect(run).toMatchObject({ success: true, actionsCreated: 1 });
+      expect(await kv.get("mem:actions", run.run.actionIds[0])).toMatchObject({
+        tags: [`routine:${routineId}`],
+      });
+    });
+
     it("accepts a minimal step and preserves an explicit false frozen flag", async () => {
       const result = await create({ name: "Build", steps: [{ title: "Test" }], frozen: false });
       expect(result).toMatchObject({
@@ -101,7 +126,7 @@ describe("Routines Functions", () => {
       const result = await sdk.trigger("mem::routine-create", {
         name: "Build",
         steps: [
-          { order: 1, title: "Compile" },
+          { order: 1, title: "Compile", actionTemplate: { description: "Build", priority: 3, tags: ["build"] } },
           { order: 2, title: "Test", dependsOn: [1], actionTemplate: { tags: ["ci"] } },
         ],
       });
@@ -142,6 +167,23 @@ describe("Routines Functions", () => {
       expect(await kv.list("mem:routine-runs")).toHaveLength(0);
     });
 
+    it("runs a stored routine with legacy empty-string template tags", async () => {
+      const routine = (await kv.get<Routine>("mem:routines", routineId))!;
+      await kv.set("mem:routines", routineId, {
+        ...routine,
+        steps: routine.steps.map((step) =>
+          step.order === 2 ? { ...step, actionTemplate: { tags: "" } } : step),
+      });
+
+      const result = await run({ routineId, overrides: { 1: { title: "Compile release" } } });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
+      const [compileId, testId] = result.body.run.actionIds;
+      expect(await kv.get("mem:actions", compileId)).toMatchObject({ title: "Compile release" });
+      expect(await kv.get("mem:actions", testId)).toMatchObject({
+        title: "Test", priority: 5, tags: [`routine:${routineId}`],
+      });
+    });
+
     it("treats null overrides like omitted overrides", async () => {
       const result = await run({ routineId, overrides: null });
       expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
@@ -153,7 +195,9 @@ describe("Routines Functions", () => {
       });
     });
 
-    it.each([{}, null])("applies supported overrides and preserves defaults for %j", async (defaults) => {
+    it.each([
+      {}, null, { title: null }, { description: null }, { priority: null }, { tags: null },
+    ])("applies supported overrides and preserves defaults for %j", async (defaults) => {
       const result = await run({
         routineId,
         overrides: {
@@ -164,13 +208,44 @@ describe("Routines Functions", () => {
       });
       expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
       const [compileId, testId] = result.body.run.actionIds;
-      expect(await kv.get("mem:actions", compileId)).toMatchObject({ title: "Compile", priority: 5 });
+      expect(await kv.get("mem:actions", compileId)).toMatchObject({
+        title: "Compile", description: "Build", priority: 3, tags: ["build", `routine:${routineId}`],
+      });
       expect(await kv.get("mem:actions", testId)).toMatchObject({
         title: "Integration tests",
         description: "Run in CI",
         priority: 0,
         tags: ["ci", "integration", `routine:${routineId}`],
       });
+    });
+
+    it.each([
+      { tags: 5 }, { tags: ["ci", 5] }, { tags: "ci" },
+    ])("rejects stored invalid template tags %j before writes", async ({ tags }) => {
+      const routine = (await kv.get<Routine>("mem:routines", routineId))!;
+      await kv.set("mem:routines", routineId, {
+        ...routine,
+        steps: routine.steps.map((step) =>
+          step.order === 2 ? { ...step, actionTemplate: { tags } } : step),
+      });
+      const result = await run({ routineId }).catch((error: unknown) => error);
+      expect(await kv.list("mem:actions")).toHaveLength(0);
+      expect(await kv.list("mem:action-edges")).toHaveLength(0);
+      expect(await kv.list("mem:routine-runs")).toHaveLength(0);
+      expect(result).toMatchObject({ status_code: 400, body: { error: expect.any(String) } });
+    });
+
+    it("runs a stored routine with null template tags", async () => {
+      const routine = (await kv.get<Routine>("mem:routines", routineId))!;
+      await kv.set("mem:routines", routineId, {
+        ...routine,
+        steps: routine.steps.map((step) =>
+          step.order === 2 ? { ...step, actionTemplate: { tags: null } } : step),
+      });
+      const result = await run({ routineId });
+      expect(result).toMatchObject({ status_code: 201, body: { success: true, actionsCreated: 2 } });
+      const [, testId] = result.body.run.actionIds;
+      expect(await kv.get("mem:actions", testId)).toMatchObject({ tags: [`routine:${routineId}`] });
     });
   });
 

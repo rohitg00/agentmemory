@@ -310,6 +310,13 @@ describe("Snapshot Functions", () => {
     expect(result.error).toContain("commitHash");
   });
 
+  it.each(["a".repeat(6), "a".repeat(65), "abc123g"])("snapshot-restore rejects invalid commitHash %s", async (commitHash) => {
+    expect(await sdk.trigger("mem::snapshot-restore", { commitHash })).toEqual({
+      success: false, error: "Invalid commitHash format",
+    });
+    expect(gitCalls).not.toHaveBeenCalled();
+  });
+
   it("snapshot-restore loads state from commit", async () => {
     const result = (await sdk.trigger("mem::snapshot-restore", {
       commitHash: "abc1234",
