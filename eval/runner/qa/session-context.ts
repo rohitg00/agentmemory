@@ -21,11 +21,15 @@ interface Match {
 
 // Reward follow-ups that resemble the leaders more than the surrounding conversations.
 // Exclude self-matches and keep the first result as the anchor for the second pass.
-function rerank(matches: Match[]) {
+function rerank(matches: Match[], sessions: Map<string, Session>, target?: number) {
   const pool = matches.slice(0, 20);
   const leaders = 5;
   if (pool.length <= leaders || pool[leaders - 1].score === pool[leaders].score ||
       pool.at(-1)?.score === matches[pool.length]?.score) return;
+  if (target !== undefined) {
+    if (!pool.every(m => m.opener)) return;
+    promoteRelated(pool, sessions, target);
+  }
   const vectors: Float32Array[] = [];
   for (const match of pool) {
     if (!match.opener) return;
@@ -39,9 +43,14 @@ function rerank(matches: Match[]) {
     if (i === leaders - 1) top.set(all);
   }
   const support = standardize(vectors.map((v, i) => {
-    const self = dot(v, v);
-    const near = i < leaders ? (dot(v, top) - self) / (leaders - 1) : dot(v, top) / leaders;
-    return near - (dot(v, all) - self) / (pool.length - 1);
+    let self = 0, leadersSum = 0, allSum = 0;
+    for (let j = 0; j < v.length; j++) {
+      self += v[j] * v[j];
+      leadersSum += v[j] * top[j];
+      allSum += v[j] * all[j];
+    }
+    const near = i < leaders ? (leadersSum - self) / (leaders - 1) : leadersSum / leaders;
+    return near - (allSum - self) / (pool.length - 1);
   }));
   for (let i = 1; i < pool.length; i++) pool[i].score += support[i];
   pool[0].score = Math.max(...pool.map(m => m.score));
@@ -57,6 +66,58 @@ function calendarDate(timestamp?: string) {
   const date = new Date(Date.UTC(+match[1], +match[3] - 1, +match[4]));
   if (date.getUTCFullYear() === +match[1] && date.getUTCMonth() === +match[3] - 1 &&
       date.getUTCDate() === +match[4]) return date;
+}
+
+const dayMs = 86_400_000;
+const smallNumbers = "zero one two three four five six seven eight nine ten eleven twelve".split(" ");
+
+function relativeDay(question: string, timestamp?: string) {
+  if (!timestamp || !/\b(?:ago|yesterday)\b/i.test(question)) return;
+  const date = calendarDate(timestamp);
+  if (!date || question.match(/\b(?:ago|yesterday|today|tomorrow)\b/gi)?.length !== 1) return;
+  if (/\byesterday\b/i.test(question)) {
+    return /\b(?:before|after)\s+yesterday\b/i.test(question) ? undefined : date.getTime() - dayMs;
+  }
+  const offset = /(?:^|\s)([a-z]+|\d+)\s+(day|week)s?\s+ago\b/i.exec(question);
+  if (!offset) return;
+  // Exclude ranges and compound numbers such as "twenty one days ago".
+  const prefix = question.slice(0, offset.index).trim().toLowerCase().split(/\s+/);
+  const last = prefix.at(-1) ?? "";
+  if (/^(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)$/.test(last)) return;
+  const prev = prefix.at(-2) ?? "";
+  if (/^(?:or|and|to)$/.test(last) && (smallNumbers.includes(prev) || /^\d+$/.test(prev))) return;
+  const word = offset[1].toLowerCase();
+  const amount = word === "a" ? 1 : Number(word) || smallNumbers.indexOf(word);
+  if (!Number.isSafeInteger(amount) || amount <= 0) return;
+  return date.getTime() - amount * (/week/i.test(offset[2]) ? 7 : 1) * dayMs;
+}
+
+// The question can name a day when a related event was discussed. Compare
+// openers across days, so a busy date alone cannot promote unrelated sessions.
+function promoteRelated(pool: Match[], sessions: Map<string, Session>, target: number) {
+  const days = pool.map(m => calendarDate(sessions.get(m.sessionId)?.timestamp)?.getTime());
+  const pairs: [number, number][] = [];
+  const scores: number[] = [];
+  for (const [i, a] of pool.entries()) {
+    if (days[i] !== target || !a.opener) continue;
+    for (const [j, b] of pool.entries()) {
+      if (!b.opener || days[j] === undefined || days[j] === target) continue;
+      pairs.push([i, j]);
+      scores.push(dot(a.opener, b.opener));
+    }
+  }
+  // Require a spread of alternatives and a match at least two standard
+  // deviations above the mean. Repeated matches do not stack.
+  if (pairs.length < 8) return;
+  const support = standardize(scores);
+  const boost = new Float64Array(pool.length);
+  for (const [p, [i, j]] of pairs.entries()) {
+    if (support[p] < 2 || scores[p] <= 0) continue;
+    boost[i] = Math.max(boost[i], support[p]);
+    boost[j] = Math.max(boost[j], support[p]);
+  }
+  for (let i = 1; i < pool.length; i++) pool[i].score = Math.min(pool[0].score, pool[i].score + boost[i]);
+  pool.sort((a, b) => b.score - a.score);
 }
 
 function rankTimeline(question: string, hits: Match[], sessions: Map<string, Session>) {
@@ -103,7 +164,7 @@ export function contextAdapter(vectors: Vectors): typeof bm25Adapter {
     init(sessions) {
       return bm25Adapter.init(sessions.map(searchable));
     },
-    async query(question, state, k) {
+    async query(question, state, k, timestamp) {
       if (!state.sessions.size || k <= 0) return [];
       const lexical = state.index.search(question, state.sessions.size);
       const words = new Map(lexical.map(r => [r.sessionId, r.score]));
@@ -130,8 +191,15 @@ export function contextAdapter(vectors: Vectors): typeof bm25Adapter {
       const keyword = leader === undefined ? undefined : rows.find(r => r.id === leader)?.opener;
       const signals = rows.map(r => {
         if (!r.opener) return -Infinity;
-        const semantic = topic ? dot(r.opener, topic) : 0;
-        return keyword && keyword !== topic ? semantic + dot(r.opener, keyword) : semantic;
+        if (!topic) return keyword ? dot(r.opener, keyword) : 0;
+        if (!keyword || keyword === topic) return dot(r.opener, topic);
+        // Read each opener once, keeping both dot products in their original summation order.
+        let semantic = 0, keywordScore = 0;
+        for (let i = 0; i < r.opener.length; i++) {
+          semantic += r.opener[i] * topic[i];
+          keywordScore += r.opener[i] * keyword[i];
+        }
+        return semantic + keywordScore;
       });
       const support = standardize(signals);
       const sparse = standardize(rows.map(r => r.weight));
@@ -139,7 +207,7 @@ export function contextAdapter(vectors: Vectors): typeof bm25Adapter {
       const hits = rows.map((r, i) => ({
         sessionId: r.id, score: sparse[i] + dense[i] + support[i], opener: r.opener,
       })).sort((a, b) => b.score - a.score);
-      rerank(hits);
+      rerank(hits, state.sessions, relativeDay(question, timestamp));
       rankTimeline(question, hits, state.sessions);
       return hits.slice(0, k).map(({ sessionId, score }) => ({ sessionId, score }));
     },

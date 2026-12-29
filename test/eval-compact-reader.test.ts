@@ -243,6 +243,48 @@ describe("LongMemEval compact reader", () => {
     }
   });
 
+  it("links related sessions across days only when the question supplies one clear date", async () => {
+    const vectors = new Map<string, Float32Array>();
+    const sessions = Array.from({ length: 12 }, (_, i) => {
+      const content = "topic" + i;
+      const reply = "detail" + i;
+      const relevance = 1 - i / 14;
+      vectors.set(content, i < 5 ? Float32Array.of(0, 1, 0, 0)
+        : i < 7 ? Float32Array.of(0, 0, 1, 0) : Float32Array.of(0, 0, 0, 1));
+      vectors.set(reply, Float32Array.of(relevance, 0, 0, Math.sqrt(1 - relevance ** 2)));
+      const timestamp = i === 5 ? "2024/02/29 16:00" : "2024-02-27";
+      return { id: content, content, timestamp,
+        turns: [content, reply].map(text => ({ role: "user", content: text })) };
+    });
+    const adapter = contextAdapter(vectors);
+    const state = await adapter.init(sessions);
+    async function ranked(question: string, asOf?: string) {
+      vectors.set(question, Float32Array.of(1, 0, 0, 0));
+      const rows = await adapter.query(question, state, sessions.length, asOf);
+      expect(rows.every((r, i) => !i || rows[i - 1].score >= r.score)).toBe(true);
+      expect(await adapter.query(question, state, 5, asOf)).toEqual(rows.slice(0, 5));
+      return rows.slice(0, 5).map(r => r.sessionId);
+    }
+    const question = "Which occasion was a week ago?";
+    const original = await ranked(question);
+    expect(original).toEqual(["topic0", "topic1", "topic2", "topic3", "topic4"]);
+    const related = await ranked(question, "2024-03-07T23:30-05:00");
+    expect(related[0]).toBe(original[0]);
+    expect(related).toEqual(expect.arrayContaining(["topic5", "topic6"]));
+    expect(await ranked("Which occasion was yesterday?", "2024/03/01")).toEqual(related);
+    expect(await ranked("What did I agree to a week ago?", "2024-03-07")).toEqual(related);
+    expect(await ranked("Which occasion was 7 days ago?", "2024/03/07")).toEqual(related);
+    expect(await ranked("Which occasion was two weeks ago?", "2024/03/14")).toEqual(related);
+    for (const date of ["2024-02-30", "2024-03-09", "invalid"]) {
+      expect(await ranked(question, date)).toEqual(original);
+    }
+    expect(await ranked("Which occasion was one or two weeks ago?", "2024-03-14")).toEqual(original);
+    expect(await ranked("What happened the day before yesterday?", "2024-03-01")).toEqual(original);
+    for (const when of ["how many days ago", "1.5 weeks ago", "a week ago or yesterday", "twenty one weeks ago"]) {
+      expect(await ranked("Which occasion was " + when + "?", "2024-03-07")).toEqual(original);
+    }
+  });
+
   it("keeps ties stable and falls back to keyword search for assistant-only histories", async () => {
     const texts = ["rent", "valley", "canal"];
     const adapter = contextAdapter(new Map(texts.map(s => [s, Float32Array.of(1, 0)])));
