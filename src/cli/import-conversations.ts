@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { codexTurnsEnabled } from "../config.js";
 import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
-import { legacyTurnAddress, uncertainLegacyMask } from "../capture/legacy-turn.js";
+import { legacyTurnAddress, queuedPrivateDigest, uncertainLegacyMask } from "../capture/legacy-turn.js";
 import { legacyPrivateSpelling, scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent, internalCodexHost, legacyTurnPromptId, legacyTurnSlot, spoolDeliveryKey } from "../capture/event-id.js";
 import { isSpoolTimestamp } from "../functions/capture.js";
@@ -493,7 +493,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
     });
     // Include literal copies in the ambiguity check even when they are
     // not eligible for recovery themselves.
-    const keys = [{ key: key(current), eligible: masked, needsHint: true }];
+    const keys = [{ key: key(current), eligible: masked, needsHint: true, oldPrivate: "" }];
     if (legacy !== current && legacy.includes("[REDACTED]")) {
       // Only v1 may have mistaken a quoted code prefix for a tag. Never
       // accept a literal mask in the transcript as evidence of redaction.
@@ -501,6 +501,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
         key: key(legacy),
         eligible: !message.includes("[REDACTED]"),
         needsHint: current.includes("[REDACTED_SECRET]"),
+        oldPrivate: legacy,
       });
     }
     return keys;
@@ -530,13 +531,16 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
       const verified = !message.includes("[REDACTED_SECRET]") &&
         (!data.maskKinds || (!data.maskKinds.includes("?") && data.maskKinds.length < 4095)) &&
         codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId === eventId;
-      for (const { key, needsHint } of candidates) {
+      for (const { key, needsHint, oldPrivate } of candidates) {
         // V1 could mask the entire suffix, including trailing whitespace.
         // Every original for this key must belong to this verified event.
         const sources = spellings.get(key);
         const safe = verified && sources?.has(message) && [...sources].every(source => messages.has(source)) &&
           (!!data.maskKinds || (!needsHint && !data.prompt.includes("[REDACTED_SECRET]")));
-        matches.set(key, safe ? { eventId, sessionId: payload.sessionId, data, at } : null);
+        matches.set(key, safe ? {
+          eventId, sessionId: payload.sessionId, at,
+          data: oldPrivate ? { ...data, queuedPrivateDigest: queuedPrivateDigest(eventId, oldPrivate) } : data,
+        } : null);
       }
     }
     // A duplicate can have been committed at either v1 address.

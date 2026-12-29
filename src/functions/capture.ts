@@ -23,7 +23,7 @@ import {
 } from "../capture/event-record.js";
 import {
   ambiguousPrompt, legacyOwner, legacyTurnAddress, originalTurnAddress, rememberTurnAddress,
-  priorFinalAnswer, priorTurnPrompt, queuedPriorTurn, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
+  priorFinalAnswer, priorTurnPrompt, queuedPriorTurn, queuedPrivateDigest, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
 } from "../capture/legacy-turn.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
@@ -633,6 +633,11 @@ export function registerCaptureFunctions(
     const raw = input.recovery ? guardedRecovery.origin(key) : deliveredOrigin;
     const prior = turn?.legacyEventId && captureKey(payload.project, payload.sessionId, turn.legacyEventId);
     const fields = payload.data as Record<string, unknown> | undefined;
+    const digest = fields?.queuedPrivateDigest;
+    const matchesQueued = prior && !legacyDelivery && !input.recovery && input.eventId === eventId &&
+      input.spooledAt !== undefined && typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)
+      ? (text: string) => text.includes("[REDACTED]") && queuedPrivateDigest(eventId, text) === digest
+      : undefined;
     const maskedLegacy = !!prior && legacyDelivery &&
       uncertainLegacyMask(fields?.prompt ?? fields?.userPrompt);
     // Check under the observation lock before returning a durable ACK.
@@ -715,7 +720,7 @@ export function registerCaptureFunctions(
           if (live && legacyMatch) {
             // The old address can name a different message in this turn.
             const match = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key,
-              fields?.prompt ?? fields?.userPrompt, { maskKinds: fields?.maskKinds, legacyDelivery, confirm: input.recovery });
+              fields?.prompt ?? fields?.userPrompt, { maskKinds: fields?.maskKinds, matchesQueued, legacyDelivery, confirm: input.recovery });
             if (!match) return deferMask();
             if (input.recovery && !await retireCopy(key, await queuedRecord(key))) return deferMask();
           } else if (live?.turnText) {
@@ -796,7 +801,7 @@ export function registerCaptureFunctions(
               }
             } else if (!waiting) {
               stored = await priorTurnPrompt(kv, original.project, original.sessionId, original.prior, original.key,
-                fields?.prompt ?? fields?.userPrompt, { pending, maskKinds: fields?.maskKinds, legacyDelivery, confirm: input.recovery });
+                fields?.prompt ?? fields?.userPrompt, { pending, maskKinds: fields?.maskKinds, matchesQueued, legacyDelivery, confirm: input.recovery });
             }
           } catch (cause) { return verificationFailure(cause); }
           if (conflict && !stored) return conflict;
@@ -887,7 +892,7 @@ export function registerCaptureFunctions(
         let stored;
         try {
           stored = await priorTurnPrompt(kv, payload.project, payload.sessionId, prior, key, prompt, {
-            maskKinds: data.maskKinds, pending, legacyDelivery,
+            maskKinds: data.maskKinds, pending, matchesQueued, legacyDelivery,
           });
         } catch (cause) { return verificationFailure(cause); }
         if (stored) return duplicate("completed", stored.id, {
@@ -913,7 +918,7 @@ export function registerCaptureFunctions(
       const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
       if (prior) {
-        const { maskKinds: _previewHint, ...data } = payload.data as Record<string, unknown>;
+        const { maskKinds: _previewHint, queuedPrivateDigest: _queueHint, ...data } = payload.data as Record<string, unknown>;
         // A direct submission or an older hook can still contain a short
         // credential. Apply import redaction before writing the inbox.
         for (const field of ["prompt", "userPrompt"]) {

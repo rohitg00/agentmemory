@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { InboxRecord } from "../functions/capture.js";
 import { readTurnText, TurnTextIntegrityError, validTurnText } from "../functions/observation-source.js";
 import { scrubImportText, stripPrivateData } from "../functions/privacy.js";
@@ -321,17 +322,27 @@ function matchesPreview(input: string, preview: string, maskKinds: unknown) {
   return false;
 }
 
+// A v1 private mask can retain part of the original value. Compare that
+// exact spelling without putting it on the wire or in a new replay copy.
+export function queuedPrivateDigest(eventId: string, spelling: string) {
+  return createHash("sha256").update(eventId).update("\0").update(spelling).digest("hex");
+}
+
 // Before follow-ups, one key identified every user message in the turn.
 // An expired receipt must not cause a second observation on replay.
 export async function priorTurnPrompt(
   kv: StateKV, project: string, sessionId: string, prior: string, key: string, input: unknown,
-  options: { maskKinds?: unknown; pending?: InboxRecord | null; legacyDelivery?: boolean; confirm?: boolean; recheck?: boolean } = {},
+  options: {
+    maskKinds?: unknown; pending?: InboxRecord | null; legacyDelivery?: boolean; confirm?: boolean; recheck?: boolean;
+    matchesQueued?: (text: string) => boolean;
+  } = {},
 ) {
   if (typeof input !== "string") return;
-  const { maskKinds, pending, legacyDelivery, confirm } = options;
+  const { maskKinds, pending, legacyDelivery, confirm, matchesQueued } = options;
   const data = pending?.payload?.data as Record<string, unknown> | undefined;
   const queued = data?.prompt ?? data?.userPrompt;
-  if (typeof queued === "string" && !guardedRecovery.legacyId(key) && ambiguousMask(queued, input, maskKinds)) {
+  if (typeof queued === "string" && !guardedRecovery.legacyId(key) &&
+      (matchesQueued?.(queued) || ambiguousMask(queued, input, maskKinds))) {
     throw ambiguousPrompt;
   }
   const id = "obs_turn_" + prior.slice(4);
@@ -367,6 +378,9 @@ export async function priorTurnPrompt(
   const same = (text: string) => {
     const actual = bind(text)?.eventId;
     if (actual && known(actual)) return matched(actual);
+    // A pending replay may acknowledge this complete v1 row only. It
+    // cannot establish a permanent alias for other deliveries.
+    if (actual && matchesQueued?.(text)) return row;
     if (!legacyId && ambiguousMask(text, input, maskKinds)) throw ambiguousPrompt;
   };
   const source = row.source;
@@ -380,7 +394,7 @@ export async function priorTurnPrompt(
       if (!(error instanceof TurnTextIntegrityError)) throw error;
       // The page checksum covers raw bytes. Equivalent CRLF/NFC replays
       // still require repair before the original can be acknowledged.
-      if (validTurnText(row, stripPrivateData(input)) || known(recorded)) throw error;
+      if (matchesQueued || validTurnText(row, stripPrivateData(input)) || known(recorded)) throw error;
       if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
       if (preview && validTurnText(row, preview)) {
         if (known(bind(preview)?.eventId)) throw error;
@@ -391,6 +405,7 @@ export async function priorTurnPrompt(
   } else {
     if (preview && !source.truncated) return same(preview);
     if (recorded && known(recorded)) return matched(recorded);
+    if (matchesQueued) throw ambiguousPrompt;
     if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
   }
   // Pre-upgrade previews may rule out a match. Neither their byte count

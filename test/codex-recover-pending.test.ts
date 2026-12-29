@@ -183,6 +183,72 @@ it("keeps two follow-ups quoting a private prefix distinct within one turn", asy
 
 const privateSource = 'a <private note="a>b</private>SECRET-TAIL">x</private> z';
 const privateV1 = 'a [REDACTED]SECRET-TAIL">x</private> z';
+const codeSource = original + ' compare "<private " when a > b';
+const codeV1 = 'inspect APP_[REDACTED_SECRET] next compare "[REDACTED]';
+
+async function publishV1(f: ReturnType<typeof fixture>, prompt: string) {
+  const { project, sessionId } = f.body;
+  const key = captureKey(project, sessionId, f.eventId);
+  const observationId = "obs_turn_" + key.slice(4);
+  const data = { ...f.data, prompt };
+  const codexTurn = codexEvent(project, sessionId, "prompt_submit", data)!.turn;
+  await f.sdk.trigger("mem::observe", { ...f.body, data, codexTurn, captureKey: key, observationId });
+  expect(await f.kv.listKeys(KV.observations(sessionId))).toEqual([observationId]);
+  return observationId;
+}
+
+it.each([
+  [codeSource, codeV1, false, "p", "s"],
+  [codeSource, codeV1, true, " p ", " s "],
+  [privateSource, privateV1, true, "p", "s"],
+  [privateSource, privateV1, false, " p ", " s "],
+] as const)("confirms a saved v1 private spelling on recovery and replay (%#)", async (message, prompt, retain, p, s) => {
+  vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", String(retain));
+  const f = fixture(message, p, s);
+  const id = await publishV1(f, prompt);
+  f.enqueue({ data: { ...f.data, prompt } });
+  expect(await f.run(await f.preview()), f.output.join("\n")).toBe(0);
+  expect(JSON.parse(f.output.at(-1)!)).toMatchObject({ matched: 1, confirmed: 1 });
+  const sent = JSON.parse(String(f.request.mock.calls[0]![1]?.body));
+  expect(sent.data.prompt).toBe(scrubHookPrompt(message).prompt);
+  expect((await f.post(sent)).body).toMatchObject({ status: "duplicate", observationId: id, eventId: f.target });
+  expect(await f.kv.listKeys(KV.observations(s))).toEqual([id]);
+  if (s !== "s") expect(await f.kv.listKeys(KV.observations("s"))).toEqual([]);
+  expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
+  const copies = readdirSync(dir).filter(name => name.includes(".sent-")).map(name => readFileSync(join(dir, name), "utf8"));
+  expect(JSON.stringify([f.request.mock.calls, f.output, copies])).not.toMatch(/SECRET-TAIL|x{32}/);
+});
+
+it("does not alias a different follow-up through a saved v1 private spelling", async () => {
+  const f = fixture(privateSource);
+  await publishV1(f, privateV1);
+  f.enqueue({ data: { ...f.data, prompt: privateV1 } });
+  expect(await f.run(await f.preview())).toBe(0);
+  const sent = JSON.parse(String(f.request.mock.calls[0]![1]?.body));
+  const data = { ...sent.data, prompt: "a [REDACTED] different" };
+  const eventId = codexEvent("p", "s", "prompt_submit", data)!.eventId;
+  const followUp = await f.post({ ...sent, eventId, data });
+  expect(followUp.body).toMatchObject({ observationId: "obs_turn_" + captureKey("p", "s", eventId).slice(4) });
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  expect(JSON.stringify(await f.kv.list(KV.observations("s")))).not.toContain("queuedPrivateDigest");
+});
+
+it.each(["clipped", "deleted"])("holds a %s saved v1 private spelling", async kind => {
+  const f = fixture(privateSource);
+  const id = await publishV1(f, privateV1);
+  const scope = KV.observations("s");
+  if (kind === "clipped") {
+    const row = await f.kv.get<{ source: { userPrompt: string } }>(scope, id);
+    await f.kv.set(scope, id, { ...row, source: { ...row!.source, truncated: true, userPrompt: "a [REDACTED]SEC" } });
+  } else {
+    const key = captureKey("p", "s", f.eventId);
+    await f.kv.set(captureEventScope(key), key, { key, state: "deleted", observationId: id });
+  }
+  f.enqueue({ data: { ...f.data, prompt: privateV1 } });
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(await f.kv.listKeys(scope)).toEqual([id]);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
 
 it.each(['"', "'"])("recovers the v1 mask before a quoted code prefix (%s)", async quote => {
   const snippet = ' compare ' + quote + '<private ' + quote + ' when a > b';
@@ -234,7 +300,9 @@ it("recovers a secret mask now entirely inside a private attribute", async () =>
   const f = fixture(privateSource.replace("SECRET-TAIL", "sk-" + "x".repeat(32)));
   f.enqueue({ data: { ...f.data, prompt: privateV1.replace("SECRET-TAIL", "[REDACTED_SECRET]") } });
   expect(await f.run(await f.preview())).toBe(0);
-  expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).data).toEqual({ turn_id: "t", prompt: "a [REDACTED] z" });
+  expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).data).toEqual({
+    turn_id: "t", prompt: "a [REDACTED] z", queuedPrivateDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
   expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
 });
 
