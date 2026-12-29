@@ -230,7 +230,7 @@ it("does not alias a different follow-up through a saved v1 private spelling", a
   const followUp = await f.post({ ...sent, eventId, data });
   expect(followUp.body).toMatchObject({ observationId: "obs_turn_" + captureKey("p", "s", eventId).slice(4) });
   expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(2);
-  expect(JSON.stringify(await f.kv.list(KV.observations("s")))).not.toContain("queuedPrivateDigest");
+  expect(JSON.stringify(await f.kv.list(KV.observations("s")))).not.toContain("queuedPrivateHint");
 });
 
 it.each([
@@ -248,6 +248,51 @@ it.each([
   expect(await f.run(await f.preview()), f.output.join("\n")).toBe(0);
   expect((await f.kv.listKeys(scope)).sort()).toEqual([id, "obs_turn_" + captureKey("p", "s", f.target).slice(4)].sort());
   expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
+});
+
+const urlSource = 'connect https://reader:<private note="a>b</private>SECRET-TAIL">x</private>@example.test/path';
+const urlV1 = 'connect https://reader:[REDACTED]SECRET-TAIL">x</private>@example.test/path';
+
+it.each(["user", "marker", "tail", "long"])("holds a v1 URL credential clipped at the %s", async cut => {
+  const suffix = cut === "long" ? " details".repeat(3000) : "";
+  const f = fixture(urlSource + suffix);
+  const id = await publishV1(f, urlV1 + suffix);
+  const scope = KV.observations("s");
+  const row = await f.kv.get<{ source: { truncated: boolean; userPrompt: string } }>(scope, id);
+  if (cut === "long") {
+    expect(row!.source.truncated).toBe(true);
+  } else {
+    const stop = cut === "user" ? "der:" : cut === "marker" ? "CTED]" : "-TAIL";
+    const userPrompt = urlV1.slice(0, urlV1.indexOf(stop));
+    await f.kv.set(scope, id, { ...row, source: { ...row!.source, truncated: true, userPrompt } });
+  }
+  f.enqueue({ data: { ...f.data, prompt: urlV1 + suffix } });
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(await f.kv.listKeys(scope)).toEqual([id]);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+  expect(f.request).toHaveBeenCalledOnce();
+  expect(JSON.stringify([f.output, f.request.mock.calls])).not.toMatch(/reader|SECRET-TAIL/);
+});
+
+it.each(["saved", "distinct"])("recovers a %s v1 URL without exposing its credentials", async kind => {
+  const f = fixture(urlSource);
+  const id = await publishV1(f, kind === "saved" ? urlV1 : urlV1.replace("reader", "writer") + " more".repeat(4000));
+  f.enqueue({ data: { ...f.data, prompt: urlV1 } });
+  expect(await f.run(await f.preview())).toBe(0);
+  const ids = await f.kv.listKeys(KV.observations("s"));
+  const target = kind === "saved" ? id : "obs_turn_" + captureKey("p", "s", f.target).slice(4);
+  expect(ids).toHaveLength(kind === "saved" ? 1 : 2);
+  expect(ids).toContain(target);
+  reconcileSent(base, "anotherBoot");
+  const retries: string[] = [];
+  await drainSpool(base, async record => {
+    retries.push(JSON.stringify(record.body));
+    expect((await f.post(record.body)).body).toMatchObject({ status: "duplicate", observationId: target });
+    return "retry-record";
+  });
+  expect(retries).toHaveLength(1);
+  expect(retries[0]).toContain("connect https://[REDACTED_SECRET]@example.test/path");
+  expect(JSON.stringify([retries, f.output, f.request.mock.calls])).not.toMatch(/reader|writer|SECRET-TAIL/);
 });
 
 it.each(["[REDA", "[REDACTED]"])("holds a clipped quoted code prefix ending in %s", async marker => {
@@ -331,7 +376,8 @@ it("recovers a secret mask now entirely inside a private attribute", async () =>
   f.enqueue({ data: { ...f.data, prompt: privateV1.replace("SECRET-TAIL", "[REDACTED_SECRET]") } });
   expect(await f.run(await f.preview())).toBe(0);
   expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).data).toEqual({
-    turn_id: "t", prompt: "a [REDACTED] z", queuedPrivateDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    turn_id: "t", prompt: "a [REDACTED] z",
+    queuedPrivateHint: { shared: 12, end: 12, digest: expect.stringMatching(/^[a-f0-9]{64}$/), prefix: expect.stringMatching(/^[a-f0-9]{64}$/) },
   });
   expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
 });

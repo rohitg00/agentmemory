@@ -324,15 +324,37 @@ function matchesPreview(input: string, preview: string, maskKinds: unknown) {
 
 // A v1 private mask can retain part of the original value. Compare that
 // exact spelling without putting it on the wire or in a new replay copy.
-export function queuedPrivateDigest(eventId: string, spelling: string) {
+function queuedPrivateDigest(eventId: string, spelling: string) {
   return createHash("sha256").update(eventId).update("\0").update(spelling).digest("hex");
 }
 
-// V1 may have masked a literal prefix or exposed an attribute tail.
-// Compare through the first mask, never infer a mismatch from its tail.
-function privatePrefix(text: string) {
-  const start = text.search(/<private(?=\s|>)|\[REDACTED\]/i);
-  return start < 0 ? text : text.slice(0, start) + "[REDACTED]";
+const privateMask = "[REDACTED]";
+
+export function queuedPrivateHint(eventId: string, spelling: string, clean: string) {
+  // The new scrubber can hide an entire credential containing the old
+  // mask. Only the CLI knows where the two spellings actually diverge.
+  let shared = 0;
+  while (shared < spelling.length && spelling[shared] === clean[shared]) shared++;
+  const end = spelling.indexOf(privateMask) + privateMask.length;
+  return { digest: queuedPrivateDigest(eventId, spelling), shared, end,
+    prefix: queuedPrivateDigest(eventId, spelling.slice(0, end)) };
+}
+
+export function queuedPrivateMatcher(eventId: string, clean: unknown, hint: unknown) {
+  if (!hint || typeof hint !== "object" || typeof clean !== "string") return;
+  const { digest, shared, end, prefix } = hint as Record<string, unknown>;
+  if (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest) ||
+      typeof prefix !== "string" || !/^[a-f0-9]{64}$/.test(prefix) ||
+      typeof shared !== "number" || !Number.isSafeInteger(shared) || shared < 0 || shared > clean.length ||
+      typeof end !== "number" || !Number.isSafeInteger(end) || end < privateMask.length) return;
+  return (text: string, clipped = false) => {
+    if (!clipped) return text.includes(privateMask) && queuedPrivateDigest(eventId, text) === digest;
+    // A preview can only disprove a replay. Beyond the shared text,
+    // compare the original prefix only when its first mask is visible.
+    if (!text.startsWith(clean.slice(0, Math.min(shared, text.length)))) return false;
+    if (text.length < end) return !text.includes(privateMask);
+    return queuedPrivateDigest(eventId, text.slice(0, end)) === prefix;
+  };
 }
 
 // Before follow-ups, one key identified every user message in the turn.
@@ -341,7 +363,7 @@ export async function priorTurnPrompt(
   kv: StateKV, project: string, sessionId: string, prior: string, key: string, input: unknown,
   options: {
     maskKinds?: unknown; pending?: InboxRecord | null; legacyDelivery?: boolean; confirm?: boolean; recheck?: boolean;
-    matchesQueued?: (text: string) => boolean;
+    matchesQueued?: (text: string, clipped?: boolean) => boolean;
   } = {},
 ) {
   if (typeof input !== "string") return;
@@ -420,7 +442,7 @@ export async function priorTurnPrompt(
   // units. The split can drop a dangling surrogate at the join.
   const visible = row.turnText ? preview?.slice(0, 1999) : preview;
   if (visible && !guardedRecovery.matchesPreview(key, visible) &&
-      !(matchesQueued && matchesPreview(privatePrefix(input), privatePrefix(visible), maskKinds)) &&
+      !matchesQueued?.(visible, true) &&
       !matchesPreview(input, visible, guardedRecovery.maskPositions(key) ?? maskKinds)) {
     // A session budget can cut the source before a custom key's
     // separator. A longer matching excerpt can rule out a safe insert,

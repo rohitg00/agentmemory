@@ -23,7 +23,7 @@ import {
 } from "../capture/event-record.js";
 import {
   ambiguousPrompt, legacyOwner, legacyTurnAddress, originalTurnAddress, rememberTurnAddress,
-  priorFinalAnswer, priorTurnPrompt, queuedPriorTurn, queuedPrivateDigest, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
+  priorFinalAnswer, priorTurnPrompt, queuedPriorTurn, queuedPrivateMatcher, recordMaskReceipt, resolveMaskReceipt, uncertainLegacyMask,
 } from "../capture/legacy-turn.js";
 import { CaptureVectors } from "../capture/vector-receipts.js";
 import { getEmbeddingProvider, getVectorIndex, repairRetainedIndex } from "./search.js";
@@ -633,10 +633,9 @@ export function registerCaptureFunctions(
     const raw = input.recovery ? guardedRecovery.origin(key) : deliveredOrigin;
     const prior = turn?.legacyEventId && captureKey(payload.project, payload.sessionId, turn.legacyEventId);
     const fields = payload.data as Record<string, unknown> | undefined;
-    const digest = fields?.queuedPrivateDigest;
     const matchesQueued = prior && !legacyDelivery && !input.recovery && input.eventId === eventId &&
-      input.spooledAt !== undefined && typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)
-      ? (text: string) => text.includes("[REDACTED]") && queuedPrivateDigest(eventId, text) === digest
+      input.spooledAt !== undefined
+      ? queuedPrivateMatcher(eventId, fields?.prompt ?? fields?.userPrompt, fields?.queuedPrivateHint)
       : undefined;
     const maskedLegacy = !!prior && legacyDelivery &&
       uncertainLegacyMask(fields?.prompt ?? fields?.userPrompt);
@@ -918,7 +917,7 @@ export function registerCaptureFunctions(
       const acceptedAt = Math.max(Date.now(), (fence?.forgottenAtMs ?? 0) + 1);
       const { eventId: _ignoredEventId, observationId: _ignoredObservationId, captureKey: _ignoredCaptureKey, ...cleanPayload } = payload;
       if (prior) {
-        const { maskKinds: _previewHint, queuedPrivateDigest: _queueHint, ...data } = payload.data as Record<string, unknown>;
+        const { maskKinds: _previewHint, queuedPrivateHint: _queueHint, ...data } = payload.data as Record<string, unknown>;
         // A direct submission or an older hook can still contain a short
         // credential. Apply import redaction before writing the inbox.
         for (const field of ["prompt", "userPrompt"]) {

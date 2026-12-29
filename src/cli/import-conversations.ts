@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { codexTurnsEnabled } from "../config.js";
 import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
-import { legacyTurnAddress, queuedPrivateDigest, uncertainLegacyMask } from "../capture/legacy-turn.js";
+import { legacyTurnAddress, queuedPrivateHint, uncertainLegacyMask } from "../capture/legacy-turn.js";
 import { legacyPrivateSpelling, scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent, internalCodexHost, legacyTurnPromptId, legacyTurnSlot, spoolDeliveryKey } from "../capture/event-id.js";
 import { isSpoolTimestamp } from "../functions/capture.js";
@@ -539,7 +539,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
           (!!data.maskKinds || (!needsHint && !data.prompt.includes("[REDACTED_SECRET]")));
         matches.set(key, safe ? {
           eventId, sessionId: payload.sessionId, at,
-          data: oldPrivate ? { ...data, queuedPrivateDigest: queuedPrivateDigest(eventId, oldPrivate) } : data,
+          data: oldPrivate ? { ...data, queuedPrivateHint: queuedPrivateHint(eventId, oldPrivate, data.prompt) } : data,
         } : null);
       }
     }
