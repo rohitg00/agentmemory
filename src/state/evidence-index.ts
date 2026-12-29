@@ -35,11 +35,44 @@ function normalize(word: string): string {
   return word.length <= 64 && /^[a-z]+$/.test(word) ? stem(word) : word;
 }
 
+type Block = { data: Uint32Array; width: 1 | 2 };
+
+// One word holds a 24-bit position and an 8-bit count. Widen just this
+// term when either value no longer fits, including across batch boundaries.
+function appendBlock(rows: number[], prefix?: Block): Block {
+  let width: 1 | 2 = prefix?.width ?? 1;
+  if (width === 1) {
+    for (let i = 0; i < rows.length; i += 2) {
+      if (rows[i] >= 2 ** 24 || rows[i + 1] > 255) {
+        width = 2;
+        break;
+      }
+    }
+  }
+  const previous = prefix ? prefix.data.length / prefix.width : 0;
+  const data = new Uint32Array(width * (previous + rows.length / 2));
+  if (prefix?.width === width) data.set(prefix.data);
+  else if (prefix) {
+    for (let i = 0; i < previous; i++) {
+      data[2 * i] = prefix.data[i] >>> 8;
+      data[2 * i + 1] = prefix.data[i] & 255;
+    }
+  }
+  if (width === 2) data.set(rows, 2 * previous);
+  else {
+    for (let i = 0; i < rows.length; i += 2) {
+      data[previous + i / 2] = (rows[i] << 8) | rows[i + 1];
+    }
+  }
+  return { data, width };
+}
+
 // Build one index per authorized corpus. User turns are a second field of the
 // same document, never additional results or inferred from inline role labels.
 export class EvidenceIndex {
-  private readonly postings: Map<string, number[] | Uint32Array>;
+  private readonly postings: Map<string, number[] | Block>;
   private readonly stride: 2 | 3;
+  private readonly canScan: boolean;
   private readonly lengths: Uint32Array;
   private readonly meanLength: number;
   private readonly norms: Float64Array;
@@ -51,10 +84,11 @@ export class EvidenceIndex {
     // Omit the user-count column for plain documents. Mixed corpora share one layout.
     const stride = sources.some(source => source.userTurns?.length) ? 3 : 2;
     this.stride = stride;
+    this.canScan = !indexText;
     const postings = new Map<string, number[]>();
     const compact = stride === 2 && sources.length >= 1024;
-    const blockSize = Math.max(8192, Math.ceil(sources.length / 8));
-    const packed = new Map<string, Uint32Array>();
+    const blockSize = Math.max(8192, Math.ceil(sources.length / 14));
+    const packed = new Map<string, Block>();
     this.scores = new Float64Array(sources.length);
     this.touched = new Uint32Array(sources.length);
     const cache = new Map<string, number[]>();
@@ -91,12 +125,7 @@ export class EvidenceIndex {
       if (compact && (last || (doc + 1) % blockSize === 0)) {
         for (const [term, rows] of postings) {
           if (!rows.length || (rows.length < 256 && !(last && packed.has(term)))) continue;
-          const prefix = packed.get(term);
-          const offset = prefix?.length ?? 0;
-          const block = new Uint32Array(offset + rows.length);
-          if (prefix) block.set(prefix);
-          block.set(rows, offset);
-          packed.set(term, block);
+          packed.set(term, appendBlock(rows, packed.get(term)));
           rows.length = 0;
         }
       }
@@ -131,13 +160,15 @@ export class EvidenceIndex {
     let matched = 0, dense = false;
     const boost = /\b(you|your)\b/i.test(query) ? 1 : 3;
     for (const term of new Set((keys.length ? keys : raw).map(normalize))) {
-      const rows = this.postings.get(term);
-      if (!rows) continue;
-      let frequency = rows.length / stride;
+      const entry = this.postings.get(term);
+      if (!entry) continue;
+      const rows = Array.isArray(entry) ? entry : entry.data;
+      const packed = !Array.isArray(entry) && entry.width === 1;
+      let frequency = packed ? rows.length : rows.length / stride;
       if (allowed) {
         frequency = 0;
-        if (rows instanceof Uint32Array) {
-          for (let i = 0; i < rows.length; i += 2) frequency += allowed[rows[i]];
+        if (packed) {
+          for (let i = 0; i < rows.length; i++) frequency += allowed[rows[i] >>> 8];
         } else {
           for (let i = 0; i < rows.length; i += stride) frequency += allowed[rows[i]];
         }
@@ -145,13 +176,20 @@ export class EvidenceIndex {
       }
       const idf = Math.log((size + 1) / (frequency + 0.5));
       const weight = idf ** 1.25 * (modifiers.has(term) || /^\d{1,2}$/.test(term) ? 1 / 3 : 1);
-      if (rows instanceof Uint32Array) {
+      if (packed) {
         // With broad terms, a sequential scan costs less than recording every match.
-        // Equal plain-text hits have identical terms, so they already tie in corpus order.
-        if (frequency >= scores.length / 4 || matched >= scores.length / 3) dense = true;
+        // An indexText projection can give identical source strings different first matches.
+        if (this.canScan && (frequency >= scores.length / 10 || matched >= scores.length / 6)) dense = true;
         const norms = this.norms;
-        for (let i = 0; i < rows.length; i += 2) {
-          const doc = rows[i], total = rows[i + 1];
+        if (dense && !allowed) {
+          for (let i = 0; i < rows.length; i++) {
+            const word = rows[i], doc = word >>> 8, total = word & 255;
+            scores[doc] += weight * (total / (total + norms[doc]));
+          }
+          continue;
+        }
+        for (let i = 0; i < rows.length; i++) {
+          const word = rows[i], doc = word >>> 8, total = word & 255;
           if (allowed && !allowed[doc]) continue;
           const norm = allowed ? 0.3 + 0.9 * this.lengths[doc] / mean : norms[doc];
           if (!dense && scores[doc] === 0) touched[matched++] = doc;
