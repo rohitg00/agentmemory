@@ -49,11 +49,10 @@ function Bar({ value, max, label }: { value: number; max: number; label: string 
 function Coverage() {
   return (
     <>
-      <h2>Complete evidence in the top {k}</h2>
+      <h2>All sources in the top {k}</h2>
       <p>
-        A question counts when the first {k} results include every required source. HotpotQA searches saved articles.
-        The other tests search whole sessions. LoCoMo includes the multi-hop subset.
-        Net shows how many more or fewer questions the candidate covered.
+        A hit requires all supporting articles for HotpotQA and all supporting sessions for the other tests.
+        LoCoMo includes its multi-hop subset. Net shows the change in questions covered.
       </p>
       <table className={s.coverage} aria-label="Questions with complete evidence and net change in questions">
         <Columns label="Dataset" net />
@@ -79,12 +78,12 @@ function Coverage() {
 function LongMemEval() {
   return (
     <div>
-      <h2 id="longmemeval-s">LongMemEval-S</h2>
+      <h2 id="longmemeval-s">LongMemEval-S retrieval</h2>
       <div className={s.score}>
         <strong>{(100 * totals.candidate / totals.scored).toFixed(2)}%</strong>
-        <p>The candidate found every required session in the top {k} for <b>{totals.candidate} of {totals.scored} questions</b>. The baseline covered {totals.baseline}.</p>
+        <p>The top {k} contained every required session for <b>{totals.candidate} of {totals.scored} questions</b>, compared with {totals.baseline} at baseline.</p>
       </div>
-      <p>We ran all {totals.scored + totals.unscorable} questions and excluded {totals.unscorable} without reference sessions. This measures keyword retrieval across whole sessions. No model generated answers.</p>
+      <p>Keyword search ran on all {totals.scored + totals.unscorable} questions. We excluded {totals.unscorable} without reference sessions. No model generated answers.</p>
       <table aria-label="Questions with complete evidence by type">
         <Columns label={"All@" + k} />
         <tbody>
@@ -103,10 +102,9 @@ function LongMemEval() {
         <div><dt>Lost</dt><dd>{totals.regressions}</dd></div>
         <div><dt>Neither</dt><dd>{totals.neither}</dd></div>
       </dl>
-      <p className={s.note}>
-        Each bar shows the fraction of questions with complete evidence. Higher is better.
-        {maxPossible < totals.scored && <> The top {k} can cover at most {maxPossible} questions because some need more than {k} sessions.</>}
-      </p>
+      {maxPossible < totals.scored && (
+        <p className={s.note}>At most {maxPossible} questions can have complete evidence in the top {k}. The rest need more than {k} sessions.</p>
+      )}
     </div>
   );
 }
@@ -138,8 +136,8 @@ function ReaderEvidence() {
   return (
     <div className={s.columns} id="reader-evidence">
       <div>
-        <h2>How many sessions does it take?</h2>
-        <p>Of {totals.scored} LongMemEval-S questions with sources, how many have a match? Some answers need facts from several conversations.</p>
+        <h2>Coverage by search depth</h2>
+        <p>We checked the same ranked sessions at each depth for {totals.scored} LongMemEval-S questions. Each session counts once.</p>
         <table aria-label="LongMemEval-S questions with any or all required sessions">
           <thead><tr>
             <th scope="col">Results</th>
@@ -156,11 +154,10 @@ function ReaderEvidence() {
             ))}
           </tbody>
         </table>
-        <p className={s.note}>We counted distinct sessions in the same ranking at each depth. A session can contain hundreds of lines. The reader may only see a few.</p>
       </div>
       <div>
-        <h2>What fits in the prompt?</h2>
-        <p>Each row uses the same sessions and token limit in both columns. We count a question when every marked turn fits in full.</p>
+        <h2>Coverage in the prompt</h2>
+        <p>A hit requires every marked turn to fit in full. Both columns use the same sessions and token limit per row.</p>
         <table aria-label="Questions with every marked turn in the reader prompt">
           <thead><tr>
             <th scope="col">Reader input</th>
@@ -177,10 +174,10 @@ function ReaderEvidence() {
             ))}
           </tbody>
         </table>
-        <p className={s.note}>Tokens are averages over the full user message. Timeline can use all sessions. These <a href="/benchmark-runs.json">input checks</a> stop before <a href="#longmemeval-answers">answer grading</a>.</p>
+        <p className={s.note}>Tokens are averages per full user message. These <a href="/benchmark-runs.json">input checks</a> precede <a href="#longmemeval-answers">answer grading</a>.</p>
         <details className={s.setup}>
-          <summary>Input limits and local embedding costs</summary>
-          <p>Compact uses up to 30 sessions. The other inputs use these limits. BGE setup runs once before the timed searches. CPU time adds up work across cores.</p>
+          <summary>Input limits and embedding costs</summary>
+          <p>Compact uses up to 30 sessions. Timeline can use all sessions. We ran BGE setup once before timing searches. CPU time sums work across cores.</p>
           {variants.map(({ bench, reader, k, cap, revision, embeddingPreparation: prep }) => (
             <p key={reader}>
               <b>{bench} · {readerName(reader)}</b> · <a href={REPO_URL + "/commit/" + revision}><code>{revision.slice(0, 8)}</code></a>
@@ -236,12 +233,12 @@ export function RetrievalReport() {
         <LongMemEval />
         <div>
           <h2 id="search-performance">Search performance</h2>
-          <p>These tests use synthetic data and exclude network and daemon overhead. Each row starts at zero and scales to the larger value. Lower is better.</p>
+          <p>Lower is better. Each row spans zero to its larger value. Synthetic workloads exclude network and daemon overhead.</p>
           <Workload workload="keyword" />
           <Workload workload="vector" />
           <p className={s.note}>
-            Medians across {performance.rounds} paired runs on one machine ({performance.platform}, Node {performance.node}). Small timing differences can reflect run-to-run variation.
-            Retained memory counts heap and array buffers after garbage collection, excluding the runtime baseline.
+            Medians from {performance.rounds} paired runs on one machine ({performance.platform}, Node {performance.node}). Small differences may reflect timing noise.
+            Retained memory counts heap and array buffers after garbage collection, minus the runtime baseline.
           </p>
         </div>
       </div>
