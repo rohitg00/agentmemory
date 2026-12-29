@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { InboxRecord } from "../functions/capture.js";
 import { readTurnText, TurnTextIntegrityError, validTurnText } from "../functions/observation-source.js";
-import { isTokenAnnotation, normalizePromptCharacters, scrubCodexPrompt, stripPrivateData } from "../functions/privacy.js";
+import { isTokenAnnotation, legacyPrivateSpelling, normalizePromptCharacters, scrubCodexPrompt, stripPrivateData } from "../functions/privacy.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
@@ -389,8 +389,15 @@ export async function priorTurnPrompt(
   const { maskKinds, pending, legacyDelivery, confirm, matchesQueued } = options;
   const data = pending?.payload?.data as Record<string, unknown> | undefined;
   const queued = data?.prompt ?? data?.userPrompt;
+  // V1 could consume an entire quoted comparison at its '>' operator.
+  // That spelling can mean several different follow-ups. It can defer
+  // a live replay, but only the transcript can bind the old turn slot.
+  const historical = /<private(?=\s|>)/i.test(input) ? legacyPrivateSpelling(input) : undefined;
+  const example = historical !== input && historical?.includes(privateMask) ? historical : undefined;
+  const ambiguous = (text: string) => ambiguousMask(text, input, maskKinds) ||
+    (example && scrubCodexPrompt(text).trim() === scrubCodexPrompt(example).trim());
   if (typeof queued === "string" && !guardedRecovery.legacyId(key) &&
-      (matchesQueued?.(queued) || ambiguousMask(queued, input, maskKinds))) {
+      (matchesQueued?.(queued) || ambiguous(queued))) {
     throw ambiguousPrompt;
   }
   const id = "obs_turn_" + prior.slice(4);
@@ -430,12 +437,14 @@ export async function priorTurnPrompt(
     // A pending replay may acknowledge this complete v1 row only. It
     // cannot establish a permanent alias for other deliveries.
     if (actual && matchesQueued?.(text)) return row;
-    if (!legacyId && ambiguousMask(text, input, maskKinds)) throw ambiguousPrompt;
+    if (!legacyId && ambiguous(text)) throw ambiguousPrompt;
   };
   const source = row.source;
   const preview = source?.userPrompt;
   const alias = row.codexTurn.promptEventId;
   const recorded = typeof alias === "string" && /^evc_[a-f0-9]{32}$/.test(alias) ? alias : undefined;
+  const possibleExample = !legacyId && example && (!recorded || bind(example)?.eventId === recorded) ? example : undefined;
+  const distinct = recorded && !possibleExample && (legacyId || !input.includes("[REDACTED_SECRET]"));
   if (row.turnText) {
     try {
       return same(await readTurnText(kv, row));
@@ -444,17 +453,17 @@ export async function priorTurnPrompt(
       // The page checksum covers raw bytes. Equivalent CRLF/NFC replays
       // still require repair before the original can be acknowledged.
       if (matchesQueued || validTurnText(row, stripPrivateData(input)) || known(recorded)) throw error;
-      if (recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
+      if (distinct) return;
       if (preview && validTurnText(row, preview)) {
         if (known(bind(preview)?.eventId)) throw error;
-        if (!legacyId && ambiguousMask(preview, input, maskKinds)) throw ambiguousPrompt;
+        if (!legacyId && ambiguous(preview)) throw ambiguousPrompt;
         return;
       }
     }
   } else {
     if (preview && !source.truncated) return same(preview);
     if (recorded && known(recorded)) return matched(recorded);
-    if (!matchesQueued && recorded && (legacyId || !input.includes("[REDACTED_SECRET]"))) return;
+    if (!matchesQueued && distinct) return;
   }
   // Pre-upgrade previews may rule out a match. Neither their byte count
   // nor a whitespace-folded ledger proves that the unseen suffix matches.
@@ -463,6 +472,7 @@ export async function priorTurnPrompt(
   const visible = row.turnText ? preview?.slice(0, 1999) : preview;
   if (visible && !guardedRecovery.matchesPreview(key, visible) &&
       !matchesQueued?.(visible, true) &&
+      !(possibleExample && matchesPreview(possibleExample, visible, maskKinds)) &&
       !matchesPreview(input, visible, guardedRecovery.maskPositions(key) ?? maskKinds)) {
     // A session budget can cut the source before a custom key's
     // separator. A longer matching excerpt can rule out a safe insert,

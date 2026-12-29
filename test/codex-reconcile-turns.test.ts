@@ -565,6 +565,27 @@ it.each(["retained", "preview", "pending", "recovery"].flatMap(path =>
   },
 );
 
+it.each(["preview", "retained", "pending", "recovery"])(
+  "holds a live comparison replay for transcript verification (%s)", async path => {
+    const prefix = 'function check() { return "';
+    const message = prefix + '<private note=demo" > 5; }';
+    const other = message.replace("5", "6");
+    const { kv, observationId, send, reconcile } = await oldMaskedPrompt(prefix + "[REDACTED]", path);
+    for (const text of [message, other]) {
+      const hook = scrubHookPrompt(text);
+      expect(hook.prompt).toBe(text);
+      expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({
+        status: "rejected", code: "ambiguous_prompt", retryable: true,
+      });
+    }
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(path === "pending" || path === "recovery" ? 0 : 1);
+    expect(await reconcile(message)).toMatchObject({ confirmed: 1 });
+    expect(await send(message)).toMatchObject({ status: "duplicate", observationId });
+    expect(await send(other)).toMatchObject({ status: "accepted" });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  },
+);
+
 it.each([true, false])("guards competing prompts with one v1 private spelling (saved=%s)", async saved => {
   const { sdk, kv, publish, observationId } = legacyPrompt('Compare "[REDACTED]');
   if (saved) await publish();
@@ -1118,6 +1139,27 @@ async function clippedBeforeUpgrade(message: string, visible: string) {
   });
   return fixture;
 }
+
+it("holds a comparison replay clipped inside the old private mask", async () => {
+  const prefix = "context ".repeat(200) + 'return "';
+  const { kv, send } = await clippedBeforeUpgrade(prefix + "[REDACTED]", prefix + "[REDA");
+  const message = prefix + '<private note=demo" > 5';
+  expect(await send(message)).toMatchObject({ status: "rejected", retryable: true });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+  expect(await send("other " + message)).toMatchObject({ status: "accepted" });
+});
+
+it.each(['"', "'"])("keeps a clipped quoted escape after an inner mask retryable (%s)", async quote => {
+  const prefix = "context ".repeat(200);
+  const input = prefix + "password=" + quote + "a API_KEY=" + "x".repeat(24) + "!tail\\" + quote + "more" + quote + " end";
+  const old = stripPrivateData(input);
+  const { kv, send } = await clippedBeforeUpgrade(old, old.slice(0, old.indexOf("\\") + 1));
+  const hook = scrubHookPrompt(input);
+  expect(hook).toEqual({ prompt: prefix + "[REDACTED_SECRET] end", maskKinds: "b" });
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "rejected", retryable: true });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+  expect(await send("other " + hook.prompt, hook.maskKinds)).toMatchObject({ status: "accepted" });
+});
 
 it.each(["pass", "password=", "[REDACT"])("defers a legacy replay clipped during redaction at %s", async cut => {
   const prefix = "please check\r\n";

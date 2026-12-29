@@ -363,9 +363,10 @@ function redactPass(input: string, mode: "legacy" | "import" | "codex", classify
   result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), standard + "@");
   result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + '"');
   if (mode !== "legacy") {
-    // Match the complete value before the general token patterns can mask just its prefix.
+    // A preview can stop at the escape itself. Consume that last slash
+    // inside the quoted field instead of falling back to one bare word.
     result = result.replace(
-      /\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi,
+      /\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi,
       (field: string, qualifier: string | undefined) => {
         if (mode === "codex" && isTokenAnnotation(field)) return field;
         return classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]";
