@@ -3,6 +3,7 @@ import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, open
 import { createHash } from "node:crypto";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isUtf8 } from "node:buffer";
 //#region src/cli-data-dir.ts
 function argValue(args, name) {
 	const equals = `${name}=`;
@@ -948,17 +949,17 @@ function isExpired(rec, policy, now) {
 function serialize(records) {
 	return records.map((rec) => encodeRecord(rec, !!rec.bootId)).join("\n") + (records.length ? "\n" : "");
 }
-function rewriteLocked(paths, records, current, requeue = false) {
+function rewriteLocked(paths, contents, current, claim = false) {
 	const tmp = `${paths.file}.${process.pid}.tmp`;
 	const fd = openSync(tmp, "wx", 384);
 	try {
 		try {
-			writeFileSync(fd, serialize(records));
+			writeFileSync(fd, contents);
 			fsyncSync(fd);
 		} finally {
 			closeSync(fd);
 		}
-		if (requeue) utimesSync(tmp, 0, 0);
+		if (claim) utimesSync(tmp, 0, 0);
 		if (current && !current()) throw new Error("Capture spool changed during expiry.");
 		renameSync(tmp, paths.file);
 	} catch (err) {
@@ -966,19 +967,35 @@ function rewriteLocked(paths, records, current, requeue = false) {
 		throw err;
 	}
 }
-function pruneExpiredLocked(paths, policy, owns, requeue = false) {
+function pruneExpiredLocked(paths, policy, owns, claim = false) {
 	if (!existsSync(paths.file)) return 0;
 	const sameFile = ownsFile(paths.file);
 	const current = () => owns() && sameFile();
-	const { records, corrupt } = parseLines(readFileSync(paths.file, "utf-8"), void 0, true);
-	if (corrupt) return 0;
+	let bytes;
+	try {
+		bytes = readFileSync(paths.file);
+	} catch {
+		return 0;
+	}
 	const now = Date.now();
-	const kept = records.filter((r) => !validQueueTime(r) || !isExpired(r, policy, now));
-	const expired = records.length - kept.length;
+	let kept = 0;
+	let expired = 0;
+	for (let start = 0; start < bytes.length;) {
+		const lf = bytes.indexOf(10, start);
+		const end = lf < 0 ? bytes.length : lf + 1;
+		const line = bytes.subarray(start, end);
+		const record = isUtf8(line) ? parseLines(line.toString("utf8"), void 0, true).records[0] : void 0;
+		if (record && validQueueTime(record) && isExpired(record, policy, now)) expired++;
+		else {
+			if (kept !== start) bytes.copyWithin(kept, start, end);
+			kept += end - start;
+		}
+		start = end;
+	}
 	if (!expired) return 0;
 	if (!current()) throw new Error("Capture spool changed during expiry.");
-	if (requeue && !kept.length) unlinkSync(paths.file);
-	else rewriteLocked(paths, kept, current, requeue);
+	if (claim && !kept) unlinkSync(paths.file);
+	else rewriteLocked(paths, bytes.subarray(0, kept), current, claim);
 	return expired;
 }
 function validQueueTime(record) {
@@ -992,7 +1009,7 @@ function heldAfterExpiry(paths, policy, bytes, ownsAppend) {
 	const active = queues(paths);
 	let expired = 0;
 	for (const queue of active) expired += pruneExpiredLocked(queue, policy, ownsAppend);
-	const files = active.flatMap((q) => eligibleClaims(q)).filter((c) => c.file.endsWith("-requeue.jsonl"));
+	const files = active.flatMap((q) => eligibleClaims(q));
 	if (files.length && tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) {
 		const ownsDrain = ownsFile(paths.drainLock);
 		try {
@@ -1294,7 +1311,7 @@ function claimFiles(paths, pendingFirst = false) {
 function requeueLocked(paths, leftover) {
 	if (leftover.length === 0) return;
 	const existing = existsSync(paths.file) ? parseLines(readFileSync(paths.file, "utf-8")).records : [];
-	rewriteLocked(paths, [...leftover, ...existing]);
+	rewriteLocked(paths, serialize([...leftover, ...existing]));
 }
 function requeueUnlocked(paths, leftover) {
 	if (leftover.length === 0) return;

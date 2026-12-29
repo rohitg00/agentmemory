@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { captureKey, codexEvent, legacyTurnPromptId } from "../src/capture/event-id.js";
@@ -15,12 +15,18 @@ import { registerApiTriggers } from "../src/triggers/api.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 
 const base = "http://127.0.0.1:4847";
-// Model a short OS write and a lock handoff just before expiry commits.
-const fault = vi.hoisted(() => ({ replaceLock: "" }));
+// Model short writes, unreadable claims and a lock handoff during expiry.
+const fault = vi.hoisted(() => ({ replaceLock: "", unreadable: "" }));
 vi.mock("node:fs", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
+    readFileSync: (...args: unknown[]) => {
+      if (fault.unreadable && args[0] === fault.unreadable) {
+        throw Object.assign(new Error("unreadable claim"), { code: "EACCES" });
+      }
+      return Reflect.apply(fs.readFileSync, fs, args);
+    },
     utimesSync: (...args: Parameters<typeof fs.utimesSync>) => {
       fs.utimesSync(...args);
       if (fault.replaceLock && String(args[0]).endsWith(".tmp")) {
@@ -46,6 +52,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   fault.replaceLock = "";
+  fault.unreadable = "";
   vi.unstubAllEnvs();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -213,16 +220,33 @@ it.each(["missing route", "wrong ID", "wrong row", "accepted v1", "missing mark"
   expect(await f.run(flags)).toBe(0);
 });
 
-it.each([{}, { v: 3 }, { v: 3, at: 1798000000000 }])("does not authorize unknown spool formats %j", async header => {
+it.each([{}, { v: 3 }, { v: 3, at: 1798000000000 }])("preserves unknown formats %j through failed recovery and expiry", async header => {
   const f = fixture();
   f.enqueue();
   const path = spoolSummary(base).path;
-  const record = JSON.parse(readFileSync(path, "utf8"));
+  const live = readFileSync(path, "utf8");
+  const record = JSON.parse(live);
+  const stale = JSON.stringify({
+    ...record, spooledAt: "2001-01-01T00:00:00.000Z", body: { data: { text: "old ".repeat(600) } },
+  }) + "\n";
   delete record.v;
-  writeFileSync(path, JSON.stringify({ ...record, ...header }) + "\n");
+  const unknown = JSON.stringify({ ...record, ...header }) + "\n";
+  writeFileSync(path, unknown + stale + live);
   expect(await f.run(await f.preview())).toBe(1);
   expect(f.request).not.toHaveBeenCalled();
-  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+  const before = spoolSummary(base);
+  expect(before).toMatchObject({ records: 3, retained: 0 });
+  // A failed repair leaves an ordinary claim. It must stay intact until
+  // eligible, then release only the expired v1 line under byte pressure.
+  const claim = join(dir, readdirSync(dir).find(name => name.includes(".draining-"))!);
+  const policy = { ...spoolPolicy(), maxBytes: before.bytes };
+  const append = () => appendSpool(base, "fresh", { data: {} }, "offline", { policy });
+  expect(append()).toMatchObject({ dropped: "full" });
+  expect(readFileSync(claim, "utf8")).toBe(unknown + stale + live);
+  utimesSync(claim, 0, 0);
+  expect(append()).toEqual({ spooled: true });
+  expect(readFileSync(claim, "utf8")).toBe(unknown + live);
+  expect(spoolSummary(base)).toMatchObject({ records: 3, retained: 0, stats: { expired: 1 } });
 });
 
 it("leaves the same queued copy available after rejected URL suffixes", async () => {
@@ -341,25 +365,31 @@ it("preserves concurrent writes to a fresh queue while retrying only the matchin
   f.enqueue({ data: { ...f.data, prompt: "elsewhere" } });
   const path = spoolSummary(base).promptPath!;
   const expired = { v: 1, spooledAt: "2001-01-01T00:00:00.000Z", eventId: f.target, body: f.body };
-  const partial = JSON.stringify(expired) + "\n" + JSON.stringify({ ...expired, v: 3 }) + '\n{"v":1,"eventId":"unfinished';
+  // A torn write must not hide an independently expired row or be transcoded
+  // during compaction, even if it ends partway through a UTF-8 code point.
+  const prefix = Buffer.from('{"torn":\n' + JSON.stringify({ ...expired, v: 3 }) + "\r\n");
+  const stale = Buffer.from(JSON.stringify({ ...expired, body: { data: { text: "stale ".repeat(500) } } }) + "\n");
+  const tail = Buffer.concat([Buffer.from('{"v":1,"eventId":"unfinished'), Buffer.from([0xe2, 0x82])]);
+  const partial = Buffer.concat([prefix, stale, tail]);
   f.request.mockImplementationOnce(async (_url, init) => {
     const result = await f.post(JSON.parse(String(init?.body)));
     appendFileSync(path, partial);
     return Response.json(result.body, { status: result.status_code });
   });
   expect(await f.run(await f.preview())).toBe(0);
-  expect(readFileSync(path, "utf8")).toBe(partial);
+  expect(readFileSync(path)).toEqual(partial);
   const snapshot = spoolSummary(base);
   expect(snapshot).toMatchObject({ records: 3, retained: 1 });
   const policy = { ...spoolPolicy(), maxBytes: snapshot.bytes };
-  expect(appendSpool(base, "new", { data: {} }, "offline", { policy })).toMatchObject({ dropped: "full" });
-  expect(readFileSync(path, "utf8")).toBe(partial);
+  expect(appendSpool(base, "fresh", { data: {} }, "offline", { policy })).toEqual({ spooled: true });
+  expect(readFileSync(path)).toEqual(Buffer.concat([prefix, tail]));
+  expect(spoolSummary(base)).toMatchObject({ records: 3, retained: 1, stats: { expired: 1 } });
   // Evicting the only ACK would pay for the row, but not its delimiter.
   const body = { data: { text: "fresh ".repeat(350) } };
   const size = Buffer.byteLength(JSON.stringify({
     v: 1, eventId: "new", spooledAt: timestamp, reason: "offline", attempts: 0, body,
   })) + 1;
-  writeFileSync(snapshot.path, '{"v":1,"eventId":"unfinished');
+  appendFileSync(snapshot.path, '{"v":1,"eventId":"unfinished');
   const held = spoolSummary(base);
   expect(held.retainedBytes).toBeLessThan(size);
   policy.maxBytes = held.bytes + size;
@@ -388,8 +418,14 @@ it.each(["append", "ack", "handoff"])("protects live leftovers during scoped exp
     line(f.body, f.eventId, -1) + line(aging, f.eventId, 5_000) + line({ data: {} }, "ordinary", 5_000) +
     (mode === "append" ? JSON.stringify(malformed) + "\n" : ""));
   expect(await f.run(await f.preview())).toBe(0);
+  // This orphan is charged to the same quota, but cannot be inspected.
+  const blocked = join(dir, spoolPaths(base).name + ".draining-99998-1.jsonl");
+  const opaque = "unreadable ".repeat(400);
+  writeFileSync(blocked, opaque);
+  utimesSync(blocked, 0, 0);
   const before = spoolSummary(base);
   expect(before).toMatchObject({ records: kept + 2, retained: 1, stats: { expired: 1 } });
+  fault.unreadable = blocked;
   expect(f.request).toHaveBeenCalledTimes(1);
   const policy = { ...spoolPolicy(), maxBytes: before.bytes + before.retainedBytes };
   const fresh = { data: { text: "fresh ".repeat(350) } };
@@ -422,7 +458,9 @@ it.each(["append", "ack", "handoff"])("protects live leftovers during scoped exp
     }
   } finally {
     now.mockRestore();
+    fault.unreadable = "";
   }
+  expect(readFileSync(blocked, "utf8")).toBe(opaque);
   expect(spoolSummary(base)).toMatchObject({
     records: kept + (mode === "ack" ? 0 : 1), retained: mode === "ack" ? 2 : 1, stats: { expired: 3 },
   });

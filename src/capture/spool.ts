@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -455,18 +456,18 @@ function serialize(records: SpoolRecord[]): string {
   return records.map(rec => encodeRecord(rec, !!rec.bootId)).join("\n") + (records.length ? "\n" : "");
 }
 
-function rewriteLocked(paths: SpoolPaths, records: SpoolRecord[], current?: () => boolean, requeue = false): void {
+function rewriteLocked(paths: SpoolPaths, contents: string | Buffer, current?: () => boolean, claim = false): void {
   const tmp = `${paths.file}.${process.pid}.tmp`;
   const fd = openSync(tmp, "wx", 0o600);
   try {
     try {
-      writeFileSync(fd, serialize(records));
+      writeFileSync(fd, contents);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
     // The survivors were already eligible. Do not restart orphan aging.
-    if (requeue) utimesSync(tmp, 0, 0);
+    if (claim) utimesSync(tmp, 0, 0);
     if (current && !current()) throw new Error("Capture spool changed during expiry.");
     renameSync(tmp, paths.file);
   } catch (err) {
@@ -475,19 +476,39 @@ function rewriteLocked(paths: SpoolPaths, records: SpoolRecord[], current?: () =
   }
 }
 
-function pruneExpiredLocked(paths: SpoolPaths, policy: SpoolPolicy, owns: () => boolean, requeue = false): number {
+function pruneExpiredLocked(paths: SpoolPaths, policy: SpoolPolicy, owns: () => boolean, claim = false): number {
   if (!existsSync(paths.file)) return 0;
   const sameFile = ownsFile(paths.file);
   const current = () => owns() && sameFile();
-  const { records, corrupt } = parseLines(readFileSync(paths.file, "utf-8"), undefined, true);
-  if (corrupt) return 0;
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(paths.file);
+  } catch {
+    // Keep charging this file in heldBytes. Other queues can still free space.
+    return 0;
+  }
   const now = Date.now();
-  const kept = records.filter(r => !validQueueTime(r) || !isExpired(r, policy, now));
-  const expired = records.length - kept.length;
+  // Compact in memory, skipping only independently verified expired rows.
+  // Copy survivors verbatim: even a torn UTF-8 tail must survive a rewrite.
+  let kept = 0;
+  let expired = 0;
+  for (let start = 0; start < bytes.length;) {
+    const lf = bytes.indexOf(10, start);
+    const end = lf < 0 ? bytes.length : lf + 1;
+    const line = bytes.subarray(start, end);
+    const record = isUtf8(line) ? parseLines(line.toString("utf8"), undefined, true).records[0] : undefined;
+    if (record && validQueueTime(record) && isExpired(record, policy, now)) {
+      expired++;
+    } else {
+      if (kept !== start) bytes.copyWithin(kept, start, end);
+      kept += end - start;
+    }
+    start = end;
+  }
   if (!expired) return 0;
   if (!current()) throw new Error("Capture spool changed during expiry.");
-  if (requeue && !kept.length) unlinkSync(paths.file);
-  else rewriteLocked(paths, kept, current, requeue);
+  if (claim && !kept) unlinkSync(paths.file);
+  else rewriteLocked(paths, bytes.subarray(0, kept), current, claim);
   return expired;
 }
 
@@ -497,15 +518,15 @@ function validQueueTime(record: SpoolRecord): boolean {
   return Number.isFinite(at) && new Date(at).toISOString() === record.spooledAt;
 }
 
-// Scoped recovery keeps leftovers separate from fresh appends. They share
-// the quota, so expire sealed requeues before dropping captures or ACKs.
+// A scoped repair may leave a sealed requeue or an ordinary claim if it
+// aborts on corrupt input. Expire both under pressure after the orphan grace period.
 function heldAfterExpiry(paths: SpoolPaths, policy: SpoolPolicy, bytes: number, ownsAppend: () => boolean): number {
   const held = heldBytes(paths);
   if (held + bytes <= policy.maxBytes) return held;
   const active = queues(paths);
   let expired = 0;
   for (const queue of active) expired += pruneExpiredLocked(queue, policy, ownsAppend);
-  const files = active.flatMap(q => eligibleClaims(q)).filter(c => c.file.endsWith("-requeue.jsonl"));
+  const files = active.flatMap(q => eligibleClaims(q));
   // Drainers take these locks in the opposite order. Never wait here.
   if (files.length && tryLock(paths.drainLock, DRAIN_LOCK_STALE_MS)) {
     const ownsDrain = ownsFile(paths.drainLock);
@@ -864,7 +885,7 @@ function claimFiles(paths: SpoolPaths, pendingFirst = false): string[] {
 function requeueLocked(paths: SpoolPaths, leftover: SpoolRecord[]): void {
   if (leftover.length === 0) return;
   const existing = existsSync(paths.file) ? parseLines(readFileSync(paths.file, "utf-8")).records : [];
-  rewriteLocked(paths, [...leftover, ...existing]);
+  rewriteLocked(paths, serialize([...leftover, ...existing]));
 }
 
 function requeueUnlocked(paths: SpoolPaths, leftover: SpoolRecord[]): void {
@@ -1152,15 +1173,16 @@ export function spoolSummary(url: string, options: { policy?: SpoolPolicy; dir?:
   }
   const files = queues(paths).flatMap(queue => [queue.file, ...listClaims(queue).map(claim => claim.file)]);
   for (const file of files) {
-    let text: string;
+    let raw: Buffer;
     try {
-      text = readFileSync(file, "utf-8");
+      raw = readFileSync(file);
     } catch (err) {
       noteError(err);
       continue;
     }
-    bytes += Buffer.byteLength(text);
-    for (const rec of parseLines(text).records) {
+    // Match the on-disk quota even when the final UTF-8 character is torn.
+    bytes += raw.length;
+    for (const rec of parseLines(raw.toString("utf8")).records) {
       records++;
       if (!oldestAt || rec.spooledAt < oldestAt) oldestAt = rec.spooledAt;
     }
@@ -1169,9 +1191,9 @@ export function spoolSummary(url: string, options: { policy?: SpoolPolicy; dir?:
   let retainedBytes = 0;
   for (const seg of queues(paths).flatMap(listSent)) {
     try {
-      const text = readFileSync(seg.file, "utf-8");
-      retainedBytes += Buffer.byteLength(text);
-      retained += parseLines(text).records.length;
+      const raw = readFileSync(seg.file);
+      retainedBytes += raw.length;
+      retained += parseLines(raw.toString("utf8")).records.length;
     } catch {}
   }
   return {
