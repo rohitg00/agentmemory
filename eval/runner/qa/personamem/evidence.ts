@@ -2,31 +2,33 @@ import { queryKeywords } from "../../../../src/state/search-index.js";
 import { stem } from "../../../../src/state/stemmer.js";
 import type { Session, Turn } from "../../types.js";
 
-function terms(text: string) {
+export function terms(text: string) {
   const words = queryKeywords(text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " "), 1);
   return new Set(words.map(word => word.length > 64 ? word : stem(word)));
 }
 
-function options(text: string) {
+export function options(text: string, tokenize = terms) {
   const pieces = text.split(/\(([a-d])\)\s+/);
   if (pieces.length !== 9 || [1, 3, 5, 7].map(i => pieces[i]).join("") !== "abcd") {
     throw new Error("Expected four labeled PersonaMem options");
   }
-  return [2, 4, 6, 8].map(i => terms(pieces[i]));
+  return [2, 4, 6, 8].map(i => tokenize(pieces[i]));
 }
 
-// Cache tokenization across overlapping prefixes. The index, frequencies and
-// matches must be rebuilt at each cutoff so later turns cannot change a decision.
-export function preferenceReader(history: Session[], cache = new WeakMap<Turn, Set<string>>()) {
-  const turns = history.flatMap(chunk => {
+export function historyTurns(history: Session[]) {
+  return history.flatMap(chunk => {
     if (!chunk.turns) throw new Error("Missing structured PersonaMem history");
     return chunk.turns;
   });
+}
+
+export function preferenceIndex() {
+  let turns = 0;
   const weights = new Map<string, { frequency: number; users: number[] }>();
   const length: number[] = [];
-  for (const turn of turns) {
-    const tokens = cache.get(turn) ?? terms(turn.content);
-    cache.set(turn, tokens);
+
+  function append(turn: Turn, tokens: Set<string>) {
+    turns++;
     const user = turn.role === "user";
     for (const token of tokens) {
       const entry = weights.get(token) ?? { frequency: 0, users: [] };
@@ -36,7 +38,8 @@ export function preferenceReader(history: Session[], cache = new WeakMap<Turn, S
     }
     if (user) length.push(tokens.size);
   }
-  return (question: string, choices: string) => {
+
+  function read(question: string, choices: string) {
     const query = terms(question);
     const match = new Float64Array(length.length);
     for (const token of query) {
@@ -54,7 +57,7 @@ export function preferenceReader(history: Session[], cache = new WeakMap<Turn, S
         mass += 1 / count;
         const entry = weights.get(token);
         if (!entry?.users.length) continue;
-        const contribution = Math.log1p((turns.length + 10) / (entry.frequency + 2)) / count;
+        const contribution = Math.log1p((turns + 10) / (entry.frequency + 2)) / count;
         for (const i of entry.users) overlap[i] += contribution;
       }
       const support: number[] = [];
@@ -68,5 +71,17 @@ export function preferenceReader(history: Session[], cache = new WeakMap<Turn, S
     const index = scores.indexOf(top);
     if (!top || scores.lastIndexOf(top) !== index) return null;
     return "<final_answer>(" + "abcd"[index] + ")";
-  };
+  }
+
+  return { append, read, weights };
+}
+
+export function preferenceReader(history: Session[], cache = new WeakMap<Turn, Set<string>>()) {
+  const index = preferenceIndex();
+  for (const turn of historyTurns(history)) {
+    const tokens = cache.get(turn) ?? terms(turn.content);
+    cache.set(turn, tokens);
+    index.append(turn, tokens);
+  }
+  return index.read;
 }

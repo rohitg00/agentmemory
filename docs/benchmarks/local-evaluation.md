@@ -51,7 +51,16 @@ npm run eval:enterpriseragbench -- --retrieval-only --adapter evidence
 npm run eval:enterpriseragbench -- --retrieval-only --adapter evidence-window
 ```
 
-PersonaMem also accepts `128k` and `1M`. The reader uses user statements available at the question cutoff. A tie without a unique supported choice earns zero.
+PersonaMem also accepts `128k` and `1M`. The default reader selects an option from messages before each question's cutoff. Ties earn zero.
+
+For a local model run, prepare the split first. The compact reader handles straightforward requests for ideas when user evidence favors one option. It sends other questions to the model with up to 12 earlier user messages in chronological order. The 700-token excerpt allowance excludes instructions, the question and the options.
+
+```bash
+npm run eval:personamem:local -- --offline --split 32k --prepare-only --out eval/reports/persona-prompts
+npm run eval:personamem:local -- --offline --split 32k --score eval/reports/persona-replies.ndjson
+```
+
+Generate one reply per row of `persona-prompts/prompts.ndjson`. Save `id`, `promptSha256`, `model`, `modelSha256` (weights), `setupSha256` (runner and decoding settings), `inputTokens`, `outputTokens`, `finish` and `output` as NDJSON. Use lowercase SHA-256 hex digests. The output is a string such as `{"choice":"b"}`, with a single letter from a to d. A `length` finish or empty answer earns zero. A completed answer uses `stop`. Replay regenerates the prompts and local choices, rejects mixed model settings and requires the complete split. The token averages include zero tokens for local choices. Keep prompt and response files private.
 
 MemoryAgentBench evaluates classification, event QA, fact consolidation and movie recommendations separately. It fits the classifier from labeled examples in the supplied history, matches events to source passages and applies updates to structured statements. The pinned scorer evaluates these predictions for exact or substring matches.
 
