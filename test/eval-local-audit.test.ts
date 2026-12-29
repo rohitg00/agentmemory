@@ -3,13 +3,17 @@ import { describe, expect, it } from "vitest";
 import { beamNuggetPrompt } from "../eval/runner/qa/beam.js";
 import { locomo, longMemEval } from "../eval/runner/qa/benchmarks.js";
 import { countInput } from "../eval/runner/qa/compact-text.js";
-import { auditLocal } from "../eval/runner/qa/local-audit.js";
+import { auditLocal, beamControlPrompts } from "../eval/runner/qa/local-audit.js";
 import type { QaItem } from "../eval/runner/qa/pipeline.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 function call(model: string, prompt: string, output: string) {
   return { model, modelSha256: hash(model), promptSha256: hash(prompt),
     inputTokens: 55, outputTokens: 2, finish: "stop", output };
+}
+
+function beamJudge(input: string, score: number) {
+  return { ...call("judge", input, JSON.stringify({ score, reason: "Fixture" })), setupSha256: hash("setup") };
 }
 
 function fixture() {
@@ -24,11 +28,12 @@ function fixture() {
   const rows = inputs.map(({ id, prompt }, i) => {
     const prediction = i === 0 ? "North" : "East";
     return { id, reader: call("reader", prompt, prediction),
-      judges: [call("judge", beamNuggetPrompt(items[i].rubric![0], prediction), JSON.stringify({ score: Number(!i) }))] };
+      judges: [beamJudge(beamNuggetPrompt(items[i].rubric![0], prediction), Number(!i))] };
   });
   const excluded = new Set<string>();
-  const run = () => auditLocal(items, inputs, rows, 128, { kind: "beam", excluded });
-  return { items, rows, inputs, excluded, run };
+  const controls = beamControlPrompts().map(({ id, prompt }, i) => ({ id, judge: beamJudge(prompt, [1, 0, 0.5][i]) }));
+  const run = () => auditLocal(items, inputs, rows, 128, { kind: "beam", excluded, controls });
+  return { items, rows, inputs, excluded, controls, run };
 }
 
 describe("replaying local benchmark outputs", () => {
@@ -46,6 +51,45 @@ describe("replaying local benchmark outputs", () => {
     expect(excluded.size).toBe(1);
     rows[1].judges.pop();
     await expect(run()).rejects.toThrow(/Missing judge/);
+  });
+
+  it("rejects a collapsed score scale, missing explanations and different judge settings", async () => {
+    const { rows, controls, run } = fixture();
+    const report = await run();
+    expect(report.calibration).toMatchObject({ controls: 3 });
+    expect(report.judgeCalls).toBe(3);
+    expect(report.gradeCounts).toEqual({ 0: 2, 0.5: 0, 1: 1 });
+    for (const request of beamControlPrompts()) {
+      expect(Object.keys(request).sort()).toEqual(["id", "prompt", "promptSha256"]);
+      expect(hash(request.prompt)).toBe(request.promptSha256);
+    }
+    controls.reverse();
+    expect((await run()).calibration).toEqual(report.calibration);
+    for (const row of controls) {
+      const original = row.judge.output;
+      const score = JSON.parse(original).score;
+      row.judge.output = JSON.stringify({ score: score === 0 ? 0.5 : 0, reason: "Bad scale" });
+      await expect(run()).rejects.toThrow(/failed control/);
+      row.judge.output = original;
+    }
+    const judged = rows[0].judges[0];
+    const original = { ...judged };
+    judged.output = '{"score":0.5}';
+    await expect(run()).rejects.toThrow(/nonempty reason/);
+    Object.assign(judged, original, { setupSha256: hash("other") });
+    await expect(run()).rejects.toThrow(/Mixed decoding/);
+    Object.assign(judged, original, { setupSha256: undefined });
+    await expect(run()).rejects.toThrow(/Missing BEAM judge setup/);
+    Object.assign(judged, original);
+    const first = controls[0];
+    const controlJudge = { ...first.judge };
+    first.judge.promptSha256 = hash("replacement");
+    await expect(run()).rejects.toThrow(/digest mismatch/);
+    Object.assign(first.judge, controlJudge, { modelSha256: hash("different") });
+    await expect(run()).rejects.toThrow(/Mixed model/);
+    Object.assign(first.judge, controlJudge);
+    controls.pop();
+    await expect(run()).rejects.toThrow(/Incomplete/);
   });
 
   it("rejects missing, duplicate, substituted or extra questions", async () => {
@@ -81,7 +125,7 @@ describe("replaying local benchmark outputs", () => {
     await expect(run()).rejects.toThrow();
     Object.assign(reader, original);
     rows[0].judges[0].output = '{"score":0.9}';
-    await expect(run()).rejects.toThrow(/Invalid BEAM/);
+    await expect(run()).rejects.toThrow(/BEAM judge must return/);
   });
 
   it("reconstructs the question-specific judge input for both short-answer benchmarks", async () => {

@@ -7,30 +7,32 @@ import { prepareAtmBench } from "./qa/atmbench/data.js";
 import { prepareScorer } from "./qa/atmbench/scorer.js";
 import { BEAM_TIERS, loadBeam, type BeamTier } from "./qa/beam-data.js";
 import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "./qa/datasets.js";
-import { auditLocal } from "./qa/local-audit.js";
+import { auditLocal, beamControlPrompts } from "./qa/local-audit.js";
 import { loadLocomo } from "./qa/locomo.js";
 import type { QaItem } from "./qa/pipeline.js";
 
 const { values } = parseArgs({ options: {
   benchmark: { type: "string" }, tier: { type: "string" }, data: { type: "string" }, exclusions: { type: "string" },
+  controls: { type: "string" }, "print-beam-controls": { type: "boolean" },
   prompts: { type: "string" }, responses: { type: "string" }, "context-tokens": { type: "string" },
 } });
 const { benchmark, tier, data } = values;
-assert(values.prompts && values.responses && values["context-tokens"], "Supply --prompts, --responses and --context-tokens");
 const lines = (path: string) => readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line));
-const limit = Number(values["context-tokens"]);
-const responses = lines(values.responses);
-const inputs = lines(values.prompts);
 
 async function replay() {
+  assert(values.prompts && values.responses && values["context-tokens"], "Supply --prompts, --responses and --context-tokens");
+  const limit = Number(values["context-tokens"]);
+  const responses = lines(values.responses);
+  const inputs = lines(values.prompts);
   if (benchmark === "beam") {
     assert(tier && Object.hasOwn(BEAM_TIERS, tier) && values.exclusions, "BEAM requires --tier and --exclusions");
+    assert(values.controls, "BEAM requires --controls with recorded judge scale checks");
     const { items, dataset } = await loadBeam(tier as BeamTier, { data, download: false, smoke: false });
     const excluded = exclusions(values.exclusions, tier as BeamTier);
-    const result = await auditLocal(items, inputs, responses, limit, { kind: "beam", excluded });
+    const result = await auditLocal(items, inputs, responses, limit, { kind: "beam", excluded, controls: lines(values.controls) });
     return { dataset, tier, metric: "rubric coverage including event coverage", ...result };
   }
-  assert(!tier && !values.exclusions, "--tier and --exclusions apply to BEAM only");
+  assert(!tier && !values.exclusions && !values.controls, "--tier, --exclusions and --controls apply to BEAM only");
   if (benchmark === "atmbench") {
     assert(!data, "ATM-Bench reads its pinned local archive");
     const { questions, answers, dataset } = await prepareAtmBench("full", true);
@@ -53,7 +55,12 @@ async function replay() {
   return { dataset, metric: "answer accuracy", ...result };
 }
 
-const { dataset, ...result } = await replay();
-assert(dataset.pinned);
-console.log(JSON.stringify({ benchmark, revision: dataset.revision,
-  files: ("files" in dataset ? dataset.files : [dataset]).map(file => file.sha256), ...result }, null, 2));
+if (values["print-beam-controls"]) {
+  assert(Object.keys(values).length === 1, "--print-beam-controls takes no other options");
+  for (const row of beamControlPrompts()) console.log(JSON.stringify(row));
+} else {
+  const { dataset, ...result } = await replay();
+  assert(dataset.pinned);
+  console.log(JSON.stringify({ benchmark, revision: dataset.revision,
+    files: ("files" in dataset ? dataset.files : [dataset]).map(file => file.sha256), ...result }, null, 2));
+}

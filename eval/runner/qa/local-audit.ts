@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { judgeScore } from "./atmbench/answers.js";
 import type { Response } from "./atmbench/scorer.js";
-import { beamNuggetPrompt, summarizeBeam } from "./beam.js";
+import { beamNuggetPrompt, parseNugget, summarizeBeam } from "./beam.js";
 import { locomo, longMemEval } from "./benchmarks.js";
 import { countInput } from "./compact-text.js";
 import type { QaItem } from "./pipeline.js";
@@ -14,12 +14,25 @@ const tokens = z.number().int().positive();
 const text = z.string().refine(value => value.trim().length > 0);
 const call = z.object({
   model: text, modelSha256: digest, promptSha256: digest, inputTokens: tokens, outputTokens: tokens,
-  finish: z.literal("stop"), output: text,
+  setupSha256: digest.optional(), finish: z.literal("stop"), output: text,
 });
 const response = z.object({ id: text, reader: call, judges: z.array(call) }).strict();
 const prompt = z.object({ id: text, prompt: text, promptSha256: digest, tokens });
+const control = z.object({ id: text, judge: call }).strict();
+const route = "The response should state that departure is from Bristol and arrival is in Cardiff.";
+const scaleChecks = [
+  { id: "route-a", input: beamNuggetPrompt(route, "The trip starts in Bristol and ends in Cardiff."), expected: 1 },
+  { id: "route-b", input: beamNuggetPrompt(route, "The trip starts in Oxford and ends in Exeter."), expected: 0 },
+  { id: "errands", input: beamNuggetPrompt("The response should mention both collecting tickets and returning the keys.",
+    "Remember to collect the tickets."), expected: 0.5 },
+];
+
+export function beamControlPrompts() {
+  return scaleChecks.map(({ id, input }) => ({ id, prompt: input, promptSha256: hash(input) }));
+}
+
 type Call = z.infer<typeof call>;
-type Plan = { kind: "beam"; excluded: Set<string> } | { kind: "locomo" | "longmemeval-s" }
+type Plan = { kind: "beam"; excluded: Set<string>; controls: unknown[] } | { kind: "locomo" | "longmemeval-s" }
   | { kind: "atmbench"; evaluate: (rows: Response[]) => Promise<(number | string)[]> };
 
 function index<T extends { id: string }>(rows: T[], count: number) {
@@ -29,11 +42,13 @@ function index<T extends { id: string }>(rows: T[], count: number) {
   return map;
 }
 
-function identity() {
-  let model: { name: string; sha256: string } | undefined;
+function identity(requireSetup = false) {
+  let model: { name: string; sha256: string; setupSha256?: string } | undefined;
   return {
     check(c: Call, input: string) {
-      model ??= { name: c.model, sha256: c.modelSha256 };
+      if (requireSetup) assert(c.setupSha256, "Missing BEAM judge setup digest");
+      model ??= { name: c.model, sha256: c.modelSha256, setupSha256: c.setupSha256 };
+      assert(model.setupSha256 === c.setupSha256, "Mixed decoding setups");
       assert(model.name === c.model && model.sha256 === c.modelSha256, "Mixed model snapshots");
       assert(hash(input) === c.promptSha256, "Model input digest mismatch");
       return c.output.trim();
@@ -43,6 +58,20 @@ function identity() {
       return model;
     },
   };
+}
+
+// Some constrained decoders allow 0 but block 0.0, turning failures into partial credit.
+// Exercise the entire scale independently of how well the reader performs on this cohort.
+function checkBeamJudge(rows: unknown[], judge: ReturnType<typeof identity>) {
+  const calls = index(rows.map(row => control.parse(row)), scaleChecks.length);
+  const ordered = scaleChecks.map(({ id, input, expected }) => {
+    const record = calls.get(id);
+    assert(record, "Unknown BEAM control");
+    const { score } = parseNugget(judge.check(record.judge, input));
+    assert(score === expected, "BEAM judge failed control " + id);
+    return record;
+  });
+  return { controls: ordered.length, controlsSha256: hash(JSON.stringify(ordered)) };
 }
 
 const average = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
@@ -55,7 +84,8 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
   index(items, items.length);
   const messages = index(inputs.map(r => prompt.parse(r)), items.length);
   const calls = index(outputs.map(r => response.parse(r)), items.length);
-  const reader = identity(), judge = identity();
+  const reader = identity(), judge = identity(plan.kind === "beam");
+  const calibration = plan.kind === "beam" ? checkBeamJudge(plan.controls, judge) : null;
   const prepared = items.map(item => {
     const row = calls.get(item.id), request = messages.get(item.id);
     assert(row && request, "Unknown question ID");
@@ -73,6 +103,7 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
   const benchmark = plan.kind === "locomo" ? locomo() : longMemEval({ cot: false });
   const exclusions = new Set(plan.kind === "beam" ? plan.excluded : []);
   let judgeCalls = 0;
+  const gradeCounts = { 0: 0, 0.5: 0, 1: 0 };
   const results = prepared.map(({ item, prediction, row }, i) => {
     let used = 0;
     function grade(input: string) {
@@ -85,9 +116,9 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
     if (plan.kind === "beam") {
       assert(item.rubric?.length, "Empty BEAM rubric");
       score = average(item.rubric.map(criterion => {
-        const { score } = JSON.parse(grade(beamNuggetPrompt(criterion, prediction)));
-        assert(score === 0 || score === 0.5 || score === 1, "Invalid BEAM score");
-        return score;
+        const gradeValue = parseNugget(grade(beamNuggetPrompt(criterion, prediction))).score;
+        gradeCounts[gradeValue]++;
+        return gradeValue;
       }));
     } else if (atm) {
       const value = atm[i];
@@ -121,6 +152,7 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
       byType: Object.fromEntries([...groups].map(([type, values]) => [type, average(values)])) };
   }
   return {
+    ...(calibration && { calibration, gradeCounts }),
     comparable: false, reader: reader.result(), judge: judge.result(), questionCount: items.length,
     retained: retained.length, judgeCalls, tokenLimit: limit, tokenizer: "o200k_base",
     input: range(prepared.map(r => r.request.tokens)), nativeInput: range(prepared.map(r => r.row.reader.inputTokens)),
