@@ -809,7 +809,7 @@ export function createImporter(
             kv.delete(KV.checkpoints, c.id),
           );
           await runChunked(sentinels, (s) =>
-            withKeyedLock(`mem:sentinel:${s.id}`, () => kv.delete(KV.sentinels, s.id)),
+            kv.delete(KV.sentinels, s.id),
           );
           await runChunked(sketches, (s) =>
             kv.delete(KV.sketches, s.id),
@@ -1006,15 +1006,13 @@ export function createImporter(
           });
         }
         if (importData.sentinels) {
-          await runChunked(importData.sentinels, (sentinel) =>
-            withKeyedLock(`mem:sentinel:${sentinel.id}`, async () => {
-              if (strategy === "skip") {
-                const existing = await kv.get(KV.sentinels, sentinel.id).catch(() => null);
-                if (existing) { stats.skipped++; return; }
-              }
-              await kv.set(KV.sentinels, sentinel.id, sentinel);
-            }),
-          );
+          await runChunked(importData.sentinels, async (sentinel) => {
+            if (strategy === "skip") {
+              const existing = await kv.get(KV.sentinels, sentinel.id).catch(() => null);
+              if (existing) { stats.skipped++; return; }
+            }
+            await kv.set(KV.sentinels, sentinel.id, sentinel);
+          });
         }
         if (importData.sketches) {
           await runChunked(importData.sketches, async (sketch) => {
