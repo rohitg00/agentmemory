@@ -36,11 +36,6 @@ export function FooterLandscape() {
         <pattern id="coast-hatch" width="6" height="6" patternUnits="userSpaceOnUse">
           <path stroke="currentColor" d="M-1 1l2-2M0 6l6-6M5 7l2-2" />
         </pattern>
-        <linearGradient id="coast-light" x2="0" y2="1">
-          <stop stopColor="var(--accent-strong)" />
-          <stop offset=".55" stopColor="var(--accent)" />
-          <stop offset="1" stopColor="#ffad54" />
-        </linearGradient>
         <text id="coast-name" x="720" y="135" textLength="950" lengthAdjust="spacingAndGlyphs"
           textAnchor="middle" fontSize="156" fontWeight="660" letterSpacing="-.055em">agentmemory</text>
         <path id="coast-blade" d="M-1 0l-2-15 3-41 1-1 2 37L1 0Z" />
@@ -54,10 +49,10 @@ export function FooterLandscape() {
       </defs>
 
       <g className={s.wordmark}>
-        <use href="#coast-name" fill="url(#coast-light)" />
+        <use href="#coast-name" fill="currentColor" />
         <use href="#coast-name" fill="url(#coast-print)" />
       </g>
-      <circle cx="130" cy="96" r="54" fill="url(#coast-light)" />
+      <circle cx="130" cy="96" r="54" fill="currentColor" />
       <circle cx="130" cy="96" r="54" fill="url(#coast-print)" />
       <path fill="var(--surface)" d="M74 83h48v3H74zm65 15h47v2h-47zm-66 11h114v4H73z" />
       <path fill="url(#coast-grain)" d="M0 64h83v5H0zm159 31h55v5h-55zM1177 44h102v5h-102zm90 16h42v5h-42z" />

@@ -72,9 +72,6 @@ function Parts({ id, computer }: { id: string; computer: boolean }) {
       <pattern stroke="none" id={id + "-print"} width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="scale(1.8)">
         <path fill="var(--bg)" d="M0 0h1v1H0zM2 2h1v1H2z" />
       </pattern>
-      <linearGradient id={id + "-sun"} x2="0" y2="1">
-        <stop stopColor="#ff6100" /><stop offset="1" stopColor="#ffad54" />
-      </linearGradient>
       <pattern stroke="none" id={id + "-scan"} width="2" height="4" patternUnits="userSpaceOnUse">
         <rect width="2" height="1.3" fill="var(--glass)" opacity=".105" />
       </pattern>
@@ -108,7 +105,7 @@ function Stack({ id, record, transform }: { id: string; record?: string; transfo
         <g clipPath={`url(#${id}-top)`} stroke="none">
           <use href={`#${id}-face`} fill={`url(#${id}-grain)`} opacity=".33" />
           <g className={s.stored}>
-            <use href={`#${id}-face`} fill={`url(#${id}-sun)`} />
+            <use href={`#${id}-face`} fill="var(--accent)" />
             <use href={`#${id}-face`} fill={`url(#${id}-print)`} />
             <g className={s.shine} opacity="0"><path d="M-12-64h60L-12 64h-60Z" fill={`url(#${id}-print)`} /></g>
           </g>
@@ -243,7 +240,7 @@ function Drive({ id }: { id: string }) {
         <ellipse cy="-2" rx="64" ry="34" fill="var(--side)" />
         <ellipse cy="-7" rx="64" ry="34" fill="var(--front)" />
         <g className={s.stored} stroke="none">
-          <ellipse cy="-7" rx="64" ry="34" fill={`url(#${id}-sun)`} />
+          <ellipse cy="-7" rx="64" ry="34" fill="var(--accent)" />
           <ellipse cy="-7" rx="64" ry="34" fill={`url(#${id}-print)`} />
         </g>
         {[17, 44, 54].map(r => <ellipse key={r} cy="-7" rx={r} ry={r * .53} stroke="#532d22" strokeWidth=".85" />)}

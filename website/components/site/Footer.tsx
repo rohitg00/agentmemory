@@ -91,7 +91,7 @@ export async function Footer() {
       <div className={`wrap ${s.ask}`}>
         <div>
           <span className="eyebrow">Ask an AI about agentmemory</span>
-          <p className={s.askText}>Open a setup prompt with a link to the docs.</p>
+          <p className={s.askText}>Get setup instructions for your agent.</p>
         </div>
         <div className={s.askLinks}>
           {ASK_LINKS.map(({ name, Icon, href }) => (
@@ -118,7 +118,7 @@ export async function Footer() {
             <Logo size={28} />
             <span>agentmemory</span>
           </Link>
-          <p>Persistent memory across agents, stored on your machine by default.</p>
+          <p>Your agents share memory on your machine by default.</p>
         </div>
         {COLUMNS.map((c) => (
           <nav key={c.head} className={s.col} aria-label={c.head}>
