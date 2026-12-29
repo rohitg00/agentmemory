@@ -49,10 +49,26 @@ function fillExchanges(sessions: Candidate[][], priority: Set<Candidate>) {
   }
 }
 
-function rankPassages(question: string, contexts: readonly RetrievedContext[], inRankOrder: boolean,
+function rankPassages(question: string, contexts: readonly RetrievedContext[], inRankOrder: boolean, maxCandidates: number,
   similarity?: (text: string) => number) {
   // Follow-ups need the original exchange, including replies without literal query terms.
   const followUp = /\b(?:(?:did|have|had) you\b|you (?:recommended|suggested|gave|told|said|made)|your (?:recommendation|suggestion|answer)|(?:earlier|previous) (?:conversation|chat|reply|answer)|remind me|trying to recall)\b/i.test(question);
+  if (inRankOrder || followUp) {
+    const ordered: LocatedPassage[] = [];
+    for (const [rank, { sessionId, turns, content }] of contexts.entries()) {
+      const messages = turns?.length ? turns : [{ role: "excerpt", content }];
+      let offset = 0;
+      for (const [turnIndex, turn] of messages.entries()) {
+        const parts = splitExcerpts(turn.content);
+        for (const text of parts) {
+          const passage = { sessionId, turnIndex, role: turn.role, text, parts: parts.length };
+          ordered.push({ passage, rank, offset: offset++ });
+          if (ordered.length >= maxCandidates) return ordered;
+        }
+      }
+    }
+    return ordered;
+  }
   const match = matchTerms(queryKeywords(question.replace(/[^\p{L}\p{M}\p{N}]+/gu, " "), 1)
     .filter(term => !/^(?:many|much|with|about|there|here|some|any)$/i.test(term)));
   const frequency = new Map<string, number>();
@@ -62,9 +78,9 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
     const messages = turns?.length ? turns : [{ role: "excerpt", content }];
     messages.forEach((turn, turnIndex) => {
       const parts = splitExcerpts(turn.content);
-      const meaning = turn.role === "user" && !followUp ? similarity?.(turn.content) : undefined;
+      const meaning = turn.role === "user" ? similarity?.(turn.content) : undefined;
       for (const text of parts) {
-        const hits = inRankOrder || followUp ? new Set<string>() : match(text);
+        const hits = match(text);
         for (const term of hits) found.add(term);
         const passage = { sessionId, turnIndex, role: turn.role, text, parts: parts.length };
         candidates.push({ passage, rank, offset: candidates.length, hits, meaning, score: 0 });
@@ -74,7 +90,6 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
     return candidates;
   });
 
-  if (inRankOrder || followUp) return sessions.flat();
   const ranked = sessions.flatMap((candidates, rank) => {
     const scores = candidates.map(({ hits }) => matchScore(hits, frequency, sessions.length));
     // The user can supply the subject and the reply the answer, or vice versa.
@@ -181,7 +196,7 @@ export function compactContext(
   // Bound tokenizer work even when a few tokens remain and most passages cannot fit.
   const ranked = order === "timeline" || order === "whole-session"
     ? wholeTurns(contexts, order === "whole-session")
-    : rankPassages(question, contexts, order === "session", similarity);
+    : rankPassages(question, contexts, order === "session", maxPassages * 3, similarity);
   for (const candidate of ranked.slice(0, maxPassages * 3)) {
     if (!remaining || selected.length >= maxPassages) break;
     const cost = measured((selected.length ? "\n\n" : "") + render(candidate, !seen.has(candidate.rank)));

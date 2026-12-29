@@ -58,6 +58,17 @@ describe("LongMemEval compact reader", () => {
     expect(() => compactLongMemEval(limit - 1).reader(rentQuestion, [rent])).toThrow(/No room/);
   });
 
+  it("counts both passage orders exactly around newlines and slashes", () => {
+    for (const body of ["Rent amount?\n///see lease\n\n 950", "Rent..\r\n2025\n月額\n950"]) {
+      const contexts = [{ ...rent, turns: [{ role: "user", content: body }] }];
+      const result = fullReader.reader(rentQuestion, contexts);
+      expect(result.text).toContain(body);
+      for (const mode of ["compact", "sessionOrder"] as const) {
+        expect(result.packing![mode].tokens).toBe(countTokens(result.text));
+      }
+    }
+  });
+
   it("distinguishes equal-cost excerpts that render one token over the cap or exactly at it", () => {
     const empty = fullReader.reader(rentQuestion, []).text;
     const limit = countTokens(empty) + countTokens("[S1 2025/02/10] user: My monthly rent is 950");

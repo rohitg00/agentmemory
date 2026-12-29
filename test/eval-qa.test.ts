@@ -780,6 +780,13 @@ describe("review fixes", () => {
     expect(tokenF1("constructor", "constructors")).toBe(1);
   });
 
+  it("preserves Porter suffix precedence and handles arbitrarily long runs of y", () => {
+    expect(["conditional", "formalization", "analogy", "triplicate", "hopeful", "playing", "toys", "byyy"].map(porterStem))
+      .toEqual(["condit", "formal", "analog", "triplic", "hope", "play", "toy", "byyi"]);
+    const repeated = "y".repeat(32_768);
+    expect(porterStem(repeated + "ness")).toBe(repeated);
+  });
+
   it("scores F1 even when the judge call fails, and teardown failures count as wrong", async () => {
     const [failedJudge] = await runQa(options({ benchmark: locomo(), items: [item({ category: 2 })],
       client: scripted(["Lot B", new Error("judge down")]) }));

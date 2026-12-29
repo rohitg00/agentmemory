@@ -127,6 +127,16 @@ describe("compact reader context", () => {
     }
   });
 
+  it("stops reading once the session or follow-up candidate window is full", () => {
+    const head = { sessionId: "one", content: "", turns: [user("one"), assistant("two"), user("three")] };
+    const tail = { sessionId: "two", get content(): string { throw new Error("read outside candidate window"); } };
+    for (const order of ["session", "relevance"] as const) {
+      const query = order === "session" ? "Which messages?" : "What did you suggest?";
+      const result = compactContext(query, [head, tail], count, 1000, 1, order);
+      expect(result.passages.map(p => p.text)).toEqual(["one"]);
+    }
+  });
+
   it("uses a bounded set of tokenizer calls for 30 sessions and caps passages", () => {
     const sessions = Array.from({ length: 30 }, (_, i) => ({
       sessionId: String(i),
