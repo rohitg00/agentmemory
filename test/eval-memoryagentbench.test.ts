@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createChatClient } from "../eval/runner/qa/llm.js";
-import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric } from "../eval/runner/qa/memoryagentbench/benchmark.js";
+import { LONGMEM_JUDGE, SUMMARY_JUDGE, mabMockReply, memoryAgentBench, primaryMetric, summarizeLocalGrades } from "../eval/runner/qa/memoryagentbench/benchmark.js";
 import { examplesFromHistory } from "../eval/runner/qa/memoryagentbench/classify.js";
 import { HF_REVISION, SHARDS, itemsFromGroups, withPunktData } from "../eval/runner/qa/memoryagentbench/data.js";
 import { eventReader } from "../eval/runner/qa/memoryagentbench/events.js";
 import { prepareMabEngine } from "../eval/runner/qa/memoryagentbench/engine.js";
 import { startMockServer } from "../eval/runner/qa/mock-server.js";
+import { pythonRows } from "../eval/runner/qa/python-json.js";
 import { runQa } from "../eval/runner/qa/pipeline.js";
 import type { Adapter } from "../eval/runner/types.js";
 import { installIiiArchive } from "../src/cli/engine-install.js";
@@ -28,6 +29,46 @@ const group = (source: string, split: string, index = 0) => ({
 });
 
 describe("MemoryAgentBench", () => {
+  it("keeps partial recall separate from exact matches and rejects missing or invalid grades", () => {
+    const metric = primaryMetric("recsys_redial_full");
+    expect(summarizeLocalGrades(metric, [0, 0.5, 1])).toEqual({ meanRecallAt5: 0.5 });
+    expect(summarizeLocalGrades("exact_match", [1, 0])).toEqual({ correct: 1, accuracy: 0.5 });
+    expect(() => summarizeLocalGrades("exact_match", [0.5])).toThrow("Invalid");
+    for (const scores of [[], [NaN], [Infinity], [-0.1], [1.1]]) {
+      expect(() => summarizeLocalGrades(metric, scores)).toThrow("Invalid");
+    }
+  });
+
+  it.skipIf(!hasPython)("learns ReDial recommendations from history, excludes seen titles and resets per question", async () => {
+    const catalog = ["It", "It Takes Two", "Twins", "Up", ...Array.from({ length: 22 }, (_, i) => "Movie " + i)];
+    const history = [
+      "Dialogue 1: User: It Takes Two (1995) System: Twins (1988)",
+      "Dialogue 2: User: It (2017) System: Up (2009)",
+      "Dialogue 3: System: Up (2009)",
+      "Dialogue 4: User: Space travel System: Movie 21 (2000)",
+      "Dialogue 5: User: Space opera System: Movie 21 (2000)",
+      "Dialogue 6: System: Up (2009)",
+      "Dialogue 7: System: Up (2009)",
+      ...catalog.slice(4).map((title, i) => "Dialogue " + (i + 8) + ": System: " + title + " (2000)"),
+    ].join("\n");
+    const question = "User: I enjoyed It Takes Two (1995). System: ";
+    const script = "eval/runner/qa/memoryagentbench/recommend.py";
+    const split = history.indexOf("Two");
+    const rows = await pythonRows([script], {
+      catalog, chunks: [history.slice(0, split), history.slice(split)],
+      questions: [question, "User: It (2017)", "User: Please cheer it up", question, "User: Space please"],
+    }, 5);
+    const lists = rows.map(row => String(row).split("\n").map(line => line.replace(/^\d+\. /, "")));
+    expect(lists[0][0]).toBe("Twins");
+    expect(lists[0]).not.toContain("It Takes Two");
+    expect(lists[1][0]).toBe("Up");
+    expect(lists[1]).not.toContain("It");
+    expect(lists[2][0]).toBe("Up");
+    expect(lists[3]).toEqual(lists[0]);
+    expect(lists[4][0]).toBe("Movie 21");
+    for (const list of lists) expect(new Set(list).size).toBe(20);
+  });
+
   it("follows the supplied event history when both endings appear in the story", () => {
     const atSea = "Rowan climbed the lighthouse tower.";
     const onLand = "Rowan saddled the pony.";

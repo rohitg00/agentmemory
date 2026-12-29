@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { evidenceModel, prepareEvidenceModel } from "./adapters/evidence-model.js";
 import { fileDigest, fingerprint } from "./fingerprint.js";
-import { primaryMetric } from "./qa/memoryagentbench/benchmark.js";
+import { primaryMetric, summarizeLocalGrades } from "./qa/memoryagentbench/benchmark.js";
 import { classify } from "./qa/memoryagentbench/classify.js";
 import { evaluatorWorker, loadMab, runtimePython, UPSTREAM } from "./qa/memoryagentbench/data.js";
 import { eventReader, type EventQuestion } from "./qa/memoryagentbench/events.js";
@@ -13,14 +13,15 @@ import { pythonRows } from "./qa/python-json.js";
 const tasks = {
   classification: { split: "Test_Time_Learning", prefix: "icl_", count: 500, sources: 5 },
   events: { split: "Accurate_Retrieval", prefix: "eventqa_", count: 1500, sources: 3 },
+  recommendations: { split: "Test_Time_Learning", prefix: "recsys_", count: 200, sources: 1 },
   facts: { split: "Conflict_Resolution", prefix: "factconsolidation_", count: 800, sources: 8 },
 } as const;
 const { values } = parseArgs({ options: {
   offline: { type: "boolean" }, out: { type: "string" }, task: { type: "string" },
 } });
 const name = values.task;
-if (name !== "classification" && name !== "events" && name !== "facts") {
-  throw new Error("--task must be classification, events or facts");
+if (name !== "classification" && name !== "events" && name !== "facts" && name !== "recommendations") {
+  throw new Error("--task must be classification, events, facts or recommendations");
 }
 const scope = tasks[name];
 const out = resolve(values.out ?? "eval/reports/mab-" + name + "-" + new Date().toISOString().replace(/[:.]/g, "-"));
@@ -43,6 +44,15 @@ if (!dataset.pinned || new Set(selected.map(q => q.type)).size !== scope.sources
 
 async function predict(chunks: string[], questions: string[]) {
   if (name === "classification") return classify(python, chunks, questions);
+  if (name === "recommendations") {
+    const script = fileURLToPath(new URL("./qa/memoryagentbench/recommend.py", import.meta.url));
+    const catalog = await scorer.ask<string[]>({ action: "movie-catalog" });
+    const predictions = await pythonRows([script], { chunks, questions, catalog }, questions.length, python);
+    if (!predictions.every((x): x is string => typeof x === "string" && x.split("\n").length === 20)) {
+      throw new Error("Expected 20 ReDial recommendations per question");
+    }
+    return { predictions };
+  }
   const script = fileURLToPath(new URL("./qa/memoryagentbench/structured.py", import.meta.url));
   if (name === "facts") {
     const predictions = await pythonRows([script], { task: name, chunks, questions }, questions.length, python);
@@ -62,29 +72,29 @@ try {
   for (const group of groups.values()) {
     const { type: source, groupKey, haystack } = group[0];
     const { predictions, ...fit } = await predict(haystack.map(doc => doc.content), group.map(q => q.question));
-    let correct = 0;
+    const scores: number[] = [];
     for (const [i, { id, task }] of group.entries()) {
       if (!task || primaryMetric(task.source) !== metric) throw new Error("Missing or mismatched task metadata");
       const output = predictions[i];
       const grades = await scorer.ask<Record<string, number>>({ action: "metrics", task, output });
       const score = grades[metric];
-      if (score !== 0 && score !== 1) throw new Error("Invalid grade");
       receipts.push({ id, output, score });
-      correct += score;
+      scores.push(score);
     }
-    console.log(groupKey, correct, "of", group.length);
-    results.push({ source, groupKey, questions: group.length, correct, fit });
+    const stats = summarizeLocalGrades(metric, scores);
+    console.log(groupKey, group.length, stats);
+    results.push({ source, groupKey, questions: group.length, ...stats, fit });
   }
 } finally {
   await scorer.close();
 }
 const receiptPath = join(out, "receipts.ndjson");
 writeFileSync(receiptPath, receipts.map(row => JSON.stringify(row) + "\n").join(""), { flag: "wx" });
-const correct = results.reduce((sum, row) => sum + row.correct, 0);
+const totals = summarizeLocalGrades(metric, receipts.map(row => row.score));
 writeFileSync(join(out, "summary.json"), JSON.stringify({
   scope: "MemoryAgentBench " + name + " only", full: false, metric, questions: receipts.length,
-  correct, accuracy: correct / receipts.length, results, dataset, upstream: UPSTREAM,
+  ...totals, results, dataset, upstream: UPSTREAM,
   ...(name === "classification" && { encoder: evidenceModel }),
   evaluator: metadata, receiptsSha256: fileDigest(receiptPath), run,
 }, null, 2) + "\n", { flag: "wx" });
-console.log(name, correct, "of", receipts.length);
+console.log(name, receipts.length, totals);

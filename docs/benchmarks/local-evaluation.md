@@ -36,10 +36,15 @@ npm run eval:personamem:local -- --offline --split 32k
 npm run eval:memoryagentbench:local -- --offline --task classification
 npm run eval:memoryagentbench:local -- --offline --task events
 npm run eval:memoryagentbench:local -- --offline --task facts
+npm run eval:memoryagentbench:local -- --offline --task recommendations
 npm run eval:enterpriseragbench -- --retrieval-only --adapter evidence
 npm run eval:enterpriseragbench -- --retrieval-only --adapter evidence-window
 ```
 
-PersonaMem also accepts `128k` and `1M`. The reader uses user statements available at the question cutoff. A tie without a unique supported choice earns zero. MemoryAgentBench evaluates the five in-context classification tasks, three event QA tasks and eight fact consolidation tasks separately. It fits the classifier from labeled examples in the supplied history, matches events to source passages and applies updates to structured statements. The pinned scorer evaluates the predictions. Do not extrapolate these task scores to other tasks.
+PersonaMem also accepts `128k` and `1M`. The reader uses user statements available at the question cutoff. A tie without a unique supported choice earns zero.
+
+MemoryAgentBench evaluates classification, event QA, fact consolidation and movie recommendations separately. It fits the classifier from labeled examples in the supplied history, matches events to source passages and applies updates to structured statements. The pinned scorer evaluates these predictions for exact or substring matches.
+
+The ReDial reader learns which movies and words occur together in the provided dialogues. It uses release years to distinguish titles from ordinary words and discounts older mentions in each new conversation. It returns 20 titles per question, excluding ones already identified in that conversation. The pinned scorer calculates the fraction of reference titles in the first five suggestions, averaged over 200 questions. This is Recall@5. Report each task separately.
 
 EnterpriseRAG-Bench reports mean recall at ten over questions with labeled documents. The report counts unlabeled questions separately and records the digest of the ranking. The optional `evidence-window` adapter reorders the first 100 lexical results. It rewards distinct query terms found within 140 characters and ordered pairs separated by at most 18 characters. Each pair counts once. The adapter passes 12 ranked documents to the same retrieval scorer as `evidence`. Both index the same text. The full corpus is large. The retrieval run skips reader and judge execution and cannot produce an answer accuracy score.

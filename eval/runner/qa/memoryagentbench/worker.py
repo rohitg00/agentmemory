@@ -3,7 +3,7 @@ import sys
 from collections import Counter
 
 from upstream import (
-    RAG_QUERY, chunk_text_into_sentences, fluency_prompt_book, get_anscheck_prompt,
+    RAG_QUERY, chunk_text_into_sentences, fluency_prompt_book, get_anscheck_prompt, movie_names,
     normalize_dataset_name, parse_json, post_process, precision_prompt_book, recall_prompt_book,
 )
 
@@ -76,8 +76,10 @@ def load(path, split, stratify, limit):
 
 
 def evaluator(request):
-    action, task = request["action"], request["task"]
-    output = request["output"]
+    action = request["action"]
+    if action == "movie-catalog":
+        return sorted(set(movie_names().values()))
+    task, output = request["task"], request["output"]
     if action == "metrics":
         scores, _ = post_process({"output": output}, task["answers"], {"sub_dataset": task["source"]})
         return {metric: float(score) for metric, score in scores.items()}

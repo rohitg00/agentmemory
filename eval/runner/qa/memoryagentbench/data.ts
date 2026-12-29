@@ -160,7 +160,7 @@ export function evaluatorWorker(python: string, env: NodeJS.ProcessEnv) {
     }
   });
   return {
-    ask<T>(request: WorkRequest): Promise<T> {
+    ask<T>(request: WorkRequest | { action: "movie-catalog" }): Promise<T> {
       if (failure) return Promise.reject(failure);
       return new Promise((resolve, reject) => {
         pending.push({ resolve: (value) => resolve(value as T), reject });
