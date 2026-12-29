@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { InboxRecord } from "../functions/capture.js";
 import { readTurnText, TurnTextIntegrityError, validTurnText } from "../functions/observation-source.js";
-import { scrubImportText, stripPrivateData } from "../functions/privacy.js";
+import { normalizePromptCharacters, scrubImportText, stripPrivateData } from "../functions/privacy.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
@@ -213,7 +213,8 @@ export function queuedPriorTurn(rec: InboxRecord, key: string | undefined) {
       rec.observationId !== "obs_turn_" + rec.key.slice(4)) return false;
   if (payload.hookType === "stop") return payload.codexTurn.role === "assistant" && rec.key === key && rec.eventId === binding.eventId;
   if (!binding.legacyEventId || binding.legacyEventId !== rec.eventId) return false;
-  return captureKey(project, sessionId, binding.eventId) === key || guardedRecovery.legacyId(key) === binding.eventId;
+  return captureKey(project, sessionId, binding.eventId) === key ||
+    guardedRecovery.legacyId(key, false, binding.eventId) === binding.eventId;
 }
 
 export const ambiguousPrompt = new Error("Cannot verify clipped legacy prompt");
@@ -322,8 +323,8 @@ function matchesPreview(input: string, preview: string, maskKinds: unknown) {
   return false;
 }
 
-// A v1 private mask can retain part of the original value. Compare that
-// exact spelling without putting it on the wire or in a new replay copy.
+// A v1 private mask can retain part of the original value. Compare its
+// digest without putting the value on the wire or in a new replay copy.
 function queuedPrivateDigest(eventId: string, spelling: string) {
   return createHash("sha256").update(eventId).update("\0").update(spelling).digest("hex");
 }
@@ -331,13 +332,17 @@ function queuedPrivateDigest(eventId: string, spelling: string) {
 const privateMask = "[REDACTED]";
 
 export function queuedPrivateHint(eventId: string, spelling: string, clean: string) {
+  // The exact spool key still selects the delivery. A saved v1 copy
+  // can differ in whitespace, line endings or Unicode composition.
+  const saved = normalizePromptCharacters(spelling).trim();
+  const prompt = clean.trimStart();
   // The new scrubber can hide an entire credential containing the old
   // mask. Only the CLI knows where the two spellings actually diverge.
   let shared = 0;
-  while (shared < spelling.length && spelling[shared] === clean[shared]) shared++;
-  const end = spelling.indexOf(privateMask) + privateMask.length;
-  return { digest: queuedPrivateDigest(eventId, spelling), shared, end,
-    prefix: queuedPrivateDigest(eventId, spelling.slice(0, end)) };
+  while (shared < saved.length && saved[shared] === prompt[shared]) shared++;
+  const end = saved.indexOf(privateMask) + privateMask.length;
+  return { digest: queuedPrivateDigest(eventId, saved), shared, end,
+    prefix: queuedPrivateDigest(eventId, saved.slice(0, end)) };
 }
 
 export function queuedPrivateMatcher(eventId: string, clean: unknown, hint: unknown) {
@@ -347,13 +352,19 @@ export function queuedPrivateMatcher(eventId: string, clean: unknown, hint: unkn
       typeof prefix !== "string" || !/^[a-f0-9]{64}$/.test(prefix) ||
       typeof shared !== "number" || !Number.isSafeInteger(shared) || shared < 0 || shared > clean.length ||
       typeof end !== "number" || !Number.isSafeInteger(end) || end < privateMask.length) return;
-  return (text: string, clipped = false) => {
-    if (!clipped) return text.includes(privateMask) && queuedPrivateDigest(eventId, text) === digest;
-    // A preview can only disprove a replay. Beyond the shared text,
-    // compare the original prefix only when its first mask is visible.
-    if (!text.startsWith(clean.slice(0, Math.min(shared, text.length)))) return false;
+  // A clipped prefix can only rule out a match, never confirm one.
+  const possible = (text: string, prompt: string) => {
+    if (!text.startsWith(prompt.slice(0, Math.min(shared, text.length)))) return false;
     if (text.length < end) return !text.includes(privateMask);
     return queuedPrivateDigest(eventId, text.slice(0, end)) === prefix;
+  };
+  return (text: string, clipped = false) => {
+    // Older hints hashed the exact spelling, including outer whitespace.
+    const normalized = normalizePromptCharacters(text);
+    if (clipped) return possible(normalized.trimStart(), clean.trimStart()) || possible(text, clean);
+    const full = normalized.trim();
+    return text.includes(privateMask) && (queuedPrivateDigest(eventId, full) === digest ||
+      (full !== text && queuedPrivateDigest(eventId, text) === digest));
   };
 }
 
@@ -392,8 +403,9 @@ export async function priorTurnPrompt(
   // can use that spelling as an alias. A literal follow-up is distinct.
   if (!legacyDelivery && turn.promptEventId && turn.verifiedPromptEventId &&
       turn.verifiedPromptEventId !== binding.eventId) return;
-  const known = (id?: string) => !!id && (id === binding.eventId || id === legacyId ||
-    (turn.verifiedPromptEventId === binding.eventId && turn.promptEventId === id));
+  const known = (id?: string) => !!id && (id === binding.eventId ||
+    (turn.verifiedPromptEventId === binding.eventId && turn.promptEventId === id) ||
+    id === guardedRecovery.legacyId(key, false, id));
   // Only the guarded transcript drain, holding the observation lock, can
   // bind a different spelling to a proven, complete legacy source.
   const matched = (actual: string) => {

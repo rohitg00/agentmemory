@@ -57,13 +57,31 @@ describe("stripPrivateData", () => {
     expect(stripPrivateData('a <private a = "x></private>tail">hidden</private> z')).toBe("a [REDACTED] z");
   });
 
+  it.each([
+    'quoted "<private " and "</private>" confidential note',
+    'quoted "</private>" confidential note',
+    'quoted " <private " and " </private> " confidential note',
+    "quoted '<private note=\"sample\" ' and '</private>' confidential note",
+  ])("keeps quoted tag examples inside the private block (%#)", content => {
+    const input = "public <private>" + content + "</private> public";
+    expect(stripPrivateData(input)).toBe("public [REDACTED] public");
+    expect(scrubHookPrompt(input).prompt).toBe("public [REDACTED] public");
+    expect(scrubImportText(input)).toBe("public [REDACTED] public");
+  });
+
+  it.each(["don't-store", 'a"b'])("redacts an unquoted value containing a quote (%#)", value => {
+    const input = "a <private reason=" + value + ">confidential note</private> z";
+    expect(stripPrivateData(input)).toBe("a [REDACTED] z");
+    expect(scrubRecord({ prompt: input })).toEqual({ prompt: "a [REDACTED] z" });
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
-    for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ']) {
+    for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);
       const start = performance.now();
       const result = stripPrivateData(text);
       expect(performance.now() - start).toBeLessThan(1500);
-      if (!prefix.includes("a=")) expect(result === text).toBe(true);
+      if (prefix !== '<private a="1" ') expect(result === text).toBe(true);
     }
   });
 

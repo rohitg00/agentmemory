@@ -451,7 +451,7 @@ export function registerObserveFunction(
             const binding = codexEvent(payload.project, payload.sessionId, payload.hookType,
               { turn_id: turn.turnId, prompt: retained ?? submittedPrompt });
             if (binding) {
-              const verifiedPromptEventId = raw.captureKey && guardedRecovery.verifiedPrompt(raw.captureKey, binding.eventId);
+              const verifiedPromptEventId = raw.captureKey && guardedRecovery.verifiedPrompt(raw.captureKey, binding.eventId)?.eventId;
               synthetic.codexTurn = { ...turn, promptEventId: binding.eventId,
                 ...(verifiedPromptEventId ? { verifiedPromptEventId } : {}) };
             }

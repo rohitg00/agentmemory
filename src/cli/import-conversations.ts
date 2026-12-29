@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { codexTurnsEnabled } from "../config.js";
 import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
-import { legacyTurnAddress, queuedPrivateHint, uncertainLegacyMask } from "../capture/legacy-turn.js";
-import { legacyPrivateSpelling, scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
+import { ambiguousPrompt, legacyTurnAddress, queuedPrivateHint, uncertainLegacyMask } from "../capture/legacy-turn.js";
+import { legacyPrivateSpelling, normalizePromptCharacters, scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent, internalCodexHost, legacyTurnPromptId, legacyTurnSlot, spoolDeliveryKey } from "../capture/event-id.js";
 import { isSpoolTimestamp } from "../functions/capture.js";
 import type { SpoolRecord } from "../capture/spool.js";
@@ -378,6 +378,12 @@ function instant(input: unknown) {
   return Date.parse(input);
 }
 
+function sourceDigest(content: string) {
+  return createHash("sha256").update(normalizePromptCharacters(content).trim()).digest("hex");
+}
+
+const privateTag = /<private(?=\s|>)/i;
+
 // Validate the entire stable snapshot before attempting the first write. Prefix hashes
 // bind the selection, intervening non-message rows and the last confirmed event.
 async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, message: string) => void) {
@@ -395,6 +401,11 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
   // Keep the original selection for the exclusion owner and the cursor.
   const original = { project: toWellFormedUtf16(o.project), sessionId: safeSessionId(o.session) };
   const canonical = { project: toWellFormedUtf16(o.project.trim()), sessionId: safeSessionId(o.session.trim()) };
+  // Different follow-ups (including literal placeholders outside the
+  // selection) can share one old mask. Index only digests, never its tail.
+  const privateOwners = new Map<string, string | null>();
+  const privateId = (turn: string, prompt: string) =>
+    codexEvent(canonical.project, canonical.sessionId, "prompt_submit", { turn_id: turn, prompt })?.eventId;
   const entries = rows(parseJsonLines(input));
   const lines = input.match(/[^\n]*\n/g) ?? [];
   const events = new Map<string, {
@@ -436,15 +447,23 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
     if (final) current = undefined;
     // A masked spelling can collide with a literal or a different secret
     // elsewhere in the same turn, even outside the selected time window.
-    if (turn && p.type === "user_message" && typeof p.message === "string") notePrompt?.(turn, p.message);
+    if (turn && p.type === "user_message" && typeof p.message === "string") {
+      notePrompt?.(turn, p.message);
+      if (privateTag.test(p.message) || p.message.includes("[REDACTED]")) {
+        const id = privateId(turn, legacyPrivateSpelling(p.message));
+        if (id) {
+          const owner = sourceDigest(p.message);
+          privateOwners.set(id, !privateOwners.has(id) || privateOwners.get(id) === owner ? owner : null);
+        }
+      }
+    }
     if (!turn || hidden(row) || hidden(p) || internalCodexHost(row) || internalCodexHost(p)) continue;
     const user = p.type === "user_message";
     if (!user && !final && !(p.type === "agent_message" && p.phase === "final_answer")) continue;
     const content = final ? p.last_agent_message : p.message;
     if (typeof content !== "string" || !content.trim() || (user && !text(content))) continue;
     // Compare before redaction, but never put this digest or the original in the payload.
-    const digest = createHash("sha256").update(content.replace(/\r\n?/g, "\n")
-      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC").trim()).digest("hex");
+    const digest = sourceDigest(content);
     const filtered = filterImportText(content);
     if (!filtered) continue;
     const at = instant(row.timestamp);
@@ -472,7 +491,8 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
   }
   if (!sessionSeen) invalid();
   const selected = [...events].filter(([, event]) => !cancelled.has(event.turn));
-  return { entries, selected, original, readStartedAt, fingerprint: hash.digest("hex") };
+  const ambiguousPrivate = (turn: string, prompt: string) => privateOwners.get(privateId(turn, prompt) ?? "") === null;
+  return { entries, selected, original, readStartedAt, fingerprint: hash.digest("hex"), ambiguousPrivate };
 }
 
 // Recover only a real v1 pending delivery. No transcript authority or file
@@ -484,7 +504,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
   const slots = (turn: string, message: string) => {
     // The old hook scrubbed once and appendSpool scrubbed the body again.
     const current = stripPrivateData(stripPrivateData(message));
-    const legacy = /<private\s/i.test(message) ? legacyPrivateSpelling(message) : current;
+    const legacy = privateTag.test(message) ? legacyPrivateSpelling(message) : current;
     const masked = uncertainLegacyMask(current);
     if (!masked && !current.includes("[REDACTED]") && !legacy.includes("[REDACTED]")) return [];
     const eventId = legacyTurnPromptId(o.project, o.session, turn);
@@ -506,7 +526,7 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
     }
     return keys;
   };
-  const { entries, selected, fingerprint, readStartedAt, original } = await readTurnSelection(o, (turn, message) => {
+  const { entries, selected, fingerprint, readStartedAt, original, ambiguousPrivate } = await readTurnSelection(o, (turn, message) => {
     for (const { key } of slots(turn, message)) {
       const sources = spellings.get(key);
       if (sources) sources.add(message);
@@ -535,7 +555,8 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
         // V1 could mask the entire suffix, including trailing whitespace.
         // Every original for this key must belong to this verified event.
         const sources = spellings.get(key);
-        const safe = verified && sources?.has(message) && [...sources].every(source => messages.has(source)) &&
+        const safe = verified && (!oldPrivate || !ambiguousPrivate(turn, oldPrivate)) &&
+          sources?.has(message) && [...sources].every(source => messages.has(source)) &&
           (!!data.maskKinds || (!needsHint && !data.prompt.includes("[REDACTED_SECRET]")));
         matches.set(key, safe ? {
           eventId, sessionId: payload.sessionId, at,
@@ -580,7 +601,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const dryRun = o.dryRun !== false;
   if (!dryRun && typeof service?.withExclusionGuard !== "function") throw new Error("Missing deletion/exclusion guard");
   if (!dryRun && !codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
-  const { entries, selected, original, readStartedAt, fingerprint } = await readTurnSelection(o);
+  const { entries, selected, original, readStartedAt, fingerprint, ambiguousPrivate } = await readTurnSelection(o);
   const offset = o.cursor?.index ?? 0;
   const anchor = selected[offset - 1];
   const oldStop = o.cursor && anchor?.[1].payload.hookType === "stop"
@@ -613,7 +634,10 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       // comparison and mask positions cross this in-process boundary.
       const checkPreview = prior ? (preview: string) => {
         const message = (entries[sourceIndex]!.payload as Row).message;
-        return typeof message === "string" && stripPrivateData(message).startsWith(preview);
+        if (typeof message !== "string") return false;
+        if (stripPrivateData(message).startsWith(preview)) return true;
+        return privateTag.test(message) && normalizePromptCharacters(legacyPrivateSpelling(message))
+          .trimStart().startsWith(normalizePromptCharacters(preview).trimStart());
       } : undefined;
       const maskPositions = prior ? () => {
         const message = (entries[sourceIndex]!.payload as Row).message;
@@ -621,27 +645,35 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       } : undefined;
       // A pre-upgrade hook may have left the qualifier or the end of a
       // masked field visible. Compare its address in this guard only.
-      let previous: { eventId?: string; originalId?: string; masked: boolean } | undefined;
-      const legacyId = prior ? (maskedOnly = false, atOrigin = false) => {
+      let previous: { eventId?: string; originalId?: string; masked: boolean; privateChanged: boolean; ambiguous: boolean } | undefined;
+      const legacyId = prior ? (maskedOnly = false, atOrigin = false, comparing?: string) => {
         if (!previous) {
           const message = (entries[sourceIndex]!.payload as Row).message;
           if (typeof message !== "string") return;
-          const prompt = stripPrivateData(message);
-          const masked = uncertainLegacyMask(prompt);
+          const current = stripPrivateData(message);
+          const prompt = privateTag.test(message) ? legacyPrivateSpelling(message) : current;
+          const privateChanged = prompt !== current && prompt.includes("[REDACTED]");
+          const masked = uncertainLegacyMask(prompt) || privateChanged;
           if (maskedOnly && !masked) return;
           const data = { turn_id: turn, prompt };
           const eventId = codexEvent(project, session, "prompt_submit", data)?.eventId;
           const originalId = origin && codexEvent(origin.project, origin.sessionId, "prompt_submit", data)?.eventId;
-          previous = { eventId, originalId, masked };
+          previous = { eventId, originalId, masked, privateChanged,
+            ambiguous: privateChanged && (message.includes("[REDACTED]") || ambiguousPrivate(turn, prompt)) };
         }
         if (maskedOnly && !previous.masked) return;
-        return atOrigin ? previous.originalId : previous.eventId;
+        const id = atOrigin ? previous.originalId : previous.eventId;
+        if (!previous.ambiguous) return id;
+        // Only a real conflicting v1 row blocks recovery. With an empty
+        // turn slot the two content-addressed follow-ups remain distinct.
+        if (id && id === comparing) throw ambiguousPrompt;
       } : undefined;
       // Bind the two masked spellings on the first v1 write. A concurrent
       // content-addressed retry can run before capture-drain confirms it.
       const confirm = prior && legacyId ? (slot: string, actual: string) => {
-        if (slot === prior && actual === legacyId(true)) return eventId;
-        if (origin && slot === origin.prior && actual === legacyId(true, true)) return origin.eventId;
+        const id = slot === prior && actual === legacyId(true) ? eventId
+          : origin && slot === origin.prior && actual === legacyId(true, true) ? origin.eventId : undefined;
+        if (id) return { eventId: id, data: previous?.privateChanged ? payload.data : undefined };
       } : undefined;
       const decision = await withTurnExclusions(service, address, { project, session, turn, eventId }, () => guardedRecovery.run(key, async () => {
         const result = await service.invoke("mem::capture", {

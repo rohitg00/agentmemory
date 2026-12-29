@@ -264,6 +264,39 @@ it.each([
   expect(JSON.stringify([f.request.mock.calls, f.output, copies])).not.toMatch(/SECRET-TAIL|x{32}/);
 });
 
+it.each(['"<private note=\'example\' "', "'<private note=\"example\"'", '" <private note=\'example\' "'])(
+  "preserves follow-up identity after a quoted tag fragment (%#)", async fragment => {
+    const prompts = ["first", "second"].map(which => "Compare " + fragment + " in the " + which + " file");
+    expect(prompts.map(prompt => stripPrivateData(prompt))).toEqual(prompts);
+    const f = fixture(prompts[0]);
+    for (const prompt of prompts) {
+      const data = { turn_id: "t", ...scrubHookPrompt(prompt) };
+      const eventId = codexEvent("p", "s", "prompt_submit", data)!.eventId;
+      expect((await f.post({ ...f.body, data, eventId })).body).toMatchObject({ status: "accepted", eventId });
+    }
+    expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  },
+);
+
+it.each([
+  [false, "", ""], [true, "", ""], [false, "\nnext", "\r\nnext"], [true, "\uac00", "\u1100\u1161"],
+] as const)("reuses a saved v1 private spelling across whitespace variants (%#)", async (retain, saved, queued) => {
+  vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", String(retain));
+  const f = fixture(privateSource + saved);
+  const id = await publishV1(f, retain ? " " + privateV1 + saved + " \t" : privateV1 + saved);
+  for (const suffix of ["\t", " "]) {
+    appendFileSync(f.path, f.row(privateSource + queued + suffix, "2026-10-01T00:00:03.000Z"));
+    f.enqueue({ data: { ...f.data, prompt: privateV1 + queued + suffix } });
+    expect(await f.run(await f.preview())).toBe(0);
+    expect(await f.kv.listKeys(KV.observations("s"))).toEqual([id]);
+    expect(spoolSummary(base).records).toBe(0);
+    const sent = JSON.parse(String(f.request.mock.calls.at(-1)![1]?.body));
+    expect(sent.eventId).toBe(f.target);
+    expect(JSON.stringify(sent)).not.toContain("SECRET-TAIL");
+    expect((await f.post(sent)).body).toMatchObject({ status: "duplicate", observationId: id });
+  }
+});
+
 it("does not alias a different follow-up through a saved v1 private spelling", async () => {
   const f = fixture(privateSource);
   await publishV1(f, privateV1);
@@ -353,13 +386,14 @@ it.each(["[REDA", "[REDACTED]"])("holds a clipped quoted code prefix ending in %
   expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
 });
 
-it.each(["clipped", "deleted"])("holds a %s saved v1 private spelling", async kind => {
+it.each(["clipped", "deleted", "padded preview"])("holds a %s saved v1 private spelling", async kind => {
   const f = fixture(privateSource);
   const id = await publishV1(f, privateV1);
   const scope = KV.observations("s");
-  if (kind === "clipped") {
+  if (kind !== "deleted") {
     const row = await f.kv.get<{ source: { userPrompt: string } }>(scope, id);
-    await f.kv.set(scope, id, { ...row, source: { ...row!.source, truncated: true, userPrompt: "a [REDACTED]SEC" } });
+    const userPrompt = (kind === "padded preview" ? " " : "") + "a [REDACTED]SEC";
+    await f.kv.set(scope, id, { ...row, source: { ...row!.source, truncated: true, userPrompt } });
   } else {
     const key = captureKey("p", "s", f.eventId);
     await f.kv.set(captureEventScope(key), key, { key, state: "deleted", observationId: id });
@@ -427,7 +461,7 @@ it("recovers a secret mask now entirely inside a private attribute", async () =>
   expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
 });
 
-it.each([privateV1, privateSource.replace("a>b", "different>b"), privateSource.replace("note=", "")])("holds ambiguous v1 private spellings (%#)", async other => {
+it.each([privateV1, privateV1 + " ", privateSource.replace("a>b", "different>b"), privateSource.replace("note=", "")])("holds ambiguous v1 private spellings (%#)", async other => {
   const f = fixture(privateSource);
   f.enqueue({ data: { ...f.data, prompt: privateV1 } });
   appendFileSync(f.path, f.row(other, "2026-10-03T00:00:00Z"));

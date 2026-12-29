@@ -1078,7 +1078,16 @@ export function registerCaptureFunctions(
         return "gone";
       }
       if (force) rec.attempts = 0;
-      const outcome = await attempt({ ...rec });
+      // A v1 inbox may still contain a private attribute's suffix. Use
+      // it for identity only, then retry with the guarded transcript data.
+      let payload = rec.payload;
+      if (content && content !== key && payload?.codexTurn?.role === "user" &&
+          queuedPriorTurn(rec, guardedRecovery.keyForPrior(key))) {
+        const actual = codexEvent(rec.project, rec.sessionId, payload.hookType, payload.data as Record<string, unknown>);
+        const data = actual && guardedRecovery.verifiedPrompt(key, actual.eventId)?.data;
+        if (data) payload = { ...payload, data };
+      }
+      const outcome = await attempt({ ...rec, payload });
       if (paired && outcome.status !== "rejected" && outcome.observationId === rec.observationId &&
           outcome.state === "completed" && queuedPriorTurn(rec, guardedRecovery.keyForPrior(key))) {
         const pending = await queuedRecord(content);

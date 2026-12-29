@@ -521,6 +521,48 @@ async function oldMaskedPrompt(input: string, path: string) {
   return { ...fixture, reconcile };
 }
 
+const changedPrivateSpellings = [
+  { message: 'Compare "<private " where x > 1', old: 'Compare "[REDACTED]' },
+  { message: 'a <private note="a>b</private>SECRET-TAIL">x</private> z', old: 'a [REDACTED]SECRET-TAIL">x</private> z' },
+];
+it.each(["retained", "preview", "pending", "recovery"].flatMap(path =>
+  changedPrivateSpellings.map(pair => ({ ...pair, path }))))(
+  "reconciles the original v1 private spelling exactly once ($path, %#)", async ({ path, message, old }) => {
+    const { kv, observationId, reconcile, send } = await oldMaskedPrompt(old, path);
+    for (let replay = 0; replay < 2; replay++) {
+      expect(await reconcile(message)).toMatchObject({ confirmed: 1 });
+      expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+    }
+    if (path === "pending" || path === "recovery") {
+      expect(JSON.stringify(await kv.list(KV.observations("s")))).not.toContain("SECRET-TAIL");
+    }
+    const hook = scrubHookPrompt(message);
+    expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "duplicate", observationId });
+    expect((await send(hook.prompt + " different")).status).toBe("accepted");
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  },
+);
+
+it.each([true, false])("guards competing prompts with one v1 private spelling (saved=%s)", async saved => {
+  const { sdk, kv, publish, observationId } = legacyPrompt('Compare "[REDACTED]');
+  if (saved) await publish();
+  const messages = [1, 2].map(n => 'Compare "<private " where x > ' + n);
+  writeFileSync(options().path, line("session_meta", { id: "s" }) + messages.map(message =>
+    line("event_msg", { type: "user_message", turn_id: "a", message })).join(""));
+  const save = vi.fn(async (_cursor: TurnCheckpoint) => {});
+  const work = reconcileTurns({ ...options(), dryRun: false }, {
+    withExclusionGuard: async (_, work) => work(), invoke: (name, arg) => sdk.trigger(name, arg), save,
+  });
+  if (saved) {
+    await expect(work).rejects.toThrow();
+    expect(save).not.toHaveBeenCalled();
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+  } else {
+    expect(await work).toMatchObject({ confirmed: 2 });
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  }
+});
+
 const ownerCases = ["existing", "retry", "existing with hook", "retry with hook", "exclude", "unrelated", "forget before retry", "forget before write", "forget before confirmation"];
 it.each(ownerCases.flatMap(state => [
   { state, canonical: true, session: " s " },

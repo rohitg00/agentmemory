@@ -22,21 +22,28 @@ async function readHookInput(stream = process.stdin) {
 //#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
-function privateContentStart(input, start) {
+function outerQuote(input, open) {
+	while (open && /\s/.test(input[open - 1])) open--;
+	const quote = input[open - 1];
+	return quote === "\"" || quote === "'" || quote === "`" ? quote : void 0;
+}
+function privateContentStart(input, open, start) {
 	const attribute = /[^\s"'<>/=]+\s*=\s*(["'])/y;
-	let quoted = false;
+	const outer = outerQuote(input, open);
+	let valueEnd = -1;
 	for (let i = start; i < input.length; i++) {
 		if (input[i] === ">") return i + 1;
-		if (input[i] === "<" || input[i] === "\"" || input[i] === "'") return quoted ? input.length : -1;
+		if (input[i] === "<") return valueEnd >= 0 ? input.length : -1;
+		if (input[i] === outer && (i === valueEnd || /\s/.test(input[i - 1]))) return -1;
 		if (!/\s/.test(input[i])) continue;
 		attribute.lastIndex = i + 1;
 		const match = attribute.exec(input);
 		if (!match) continue;
-		quoted = true;
 		i = input.indexOf(match[1], attribute.lastIndex);
 		if (i === -1) return input.length;
+		valueEnd = i + 1;
 	}
-	return quoted ? input.length : -1;
+	return valueEnd >= 0 ? input.length : -1;
 }
 function redactPrivateBlocks(input, legacy = false) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
@@ -45,12 +52,18 @@ function redactPrivateBlocks(input, legacy = false) {
 	let depth = 0;
 	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
 		const closing = match[0].startsWith("</");
+		if (closing && depth && !legacy) {
+			const quote = outerQuote(input, match.index);
+			let end = tokens.lastIndex;
+			while (end < input.length && /\s/.test(input[end])) end++;
+			if (quote && input[end] === quote) continue;
+		}
 		if (!closing) if (legacy) {
 			const end = input.indexOf(">", tokens.lastIndex);
 			if (end === -1) break;
 			tokens.lastIndex = end + 1;
 		} else {
-			const start = privateContentStart(input, tokens.lastIndex);
+			const start = privateContentStart(input, match.index, tokens.lastIndex);
 			if (start === -1) continue;
 			tokens.lastIndex = start;
 		}
