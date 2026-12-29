@@ -65,7 +65,7 @@ npm run eval:enterpriseragbench -- --retrieval-only --adapter evidence-window
 
 PersonaMem also accepts `128k` and `1M`. The default reader selects an option from messages before each question's cutoff. Ties earn zero.
 
-For a local model run, prepare the split first. The compact reader (`persona-compact-v2`) can resolve a request for ideas or several options when earlier user messages favor one choice. For the broader requests for options, it defers to the model if the user asks about past or changing preferences, if a choice expresses an exclusion, or if several choices describe a change. It sends other questions to the model with up to 12 earlier user messages in chronological order. The 700-token excerpt allowance excludes instructions, the question and the options.
+For a local model run, prepare the split first. The compact reader (`persona-compact-v3`) can resolve a request for ideas or several options when earlier user messages favor one choice. For the broader requests for options, it defers to the model if the user asks about past or changing preferences, if a choice expresses an exclusion, or if several choices describe a change. For other direct questions, it checks for at least two matching terms and affirmative evidence in two different user messages. The leading choice must score at least 50% above the runner-up. The reader sends the remaining questions to the model with up to 12 earlier user messages in chronological order. The 700-token excerpt allowance excludes instructions, the question and the options.
 
 ```bash
 npm run eval:personamem:local -- --offline --split 32k --prepare-only --out eval/reports/persona-prompts

@@ -24,7 +24,7 @@ if (!dataset.pinned || items.length !== { "32k": 589, "128k": 2727, "1M": 2674 }
 const compact = !!(values["prepare-only"] || values.score);
 const common = {
   split, comparable: false, questions: items.length, scorer: UPSTREAM, dataset, run,
-  reader: compact ? "persona-compact-v2" : "persona-evidence-v1",
+  reader: compact ? "persona-compact-v3" : "persona-evidence-v1",
 };
 function write(name: string, rows: unknown[]) {
   const path = join(out, name);

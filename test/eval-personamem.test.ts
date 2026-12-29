@@ -52,6 +52,28 @@ describe("PersonaMem compact reader", () => {
     expect(() => plan(question, "(a) Aspen")).toThrow(/four labeled/);
   });
 
+  it("requires separate affirmative user statements and a clear lead for direct questions", () => {
+    const question = "Which route would suit me?";
+    const options = "(a) Harbor ferry, (b) Alpine trail, (c) Desert drive, (d) City tram";
+    const a = user("I enjoy the alpine trail.");
+    const b = user("The alpine trail suits my hiking style.");
+    const read = (...turns: ReturnType<typeof user>[]) =>
+      compactReader([{ id: "trail", content: "ignored", turns }]);
+    expect(read(a, b)(question, options)).toEqual({ local: "<final_answer>(b)" });
+    const reordered = "(a) Desert drive, (b) City tram, (c) Harbor ferry, (d) Alpine trail";
+    expect(read(b, a)(question, reordered)).toEqual({ local: "<final_answer>(d)" });
+    for (const turns of [
+      [a], [a, a], [a, { ...b, role: "assistant" }], [a, user("I dislike the alpine trail.")],
+      [user("An alpine landscape"), user("I enjoy alpine air")],
+      [a, b, user("I enjoy the harbor ferry."), user("The harbor ferry suits my style.")],
+    ]) {
+      expect(read(...turns)(question, options).prompt).toContain(question);
+    }
+    for (const q of ["Which route would not suit me?", "Which route did I mention before?", "Which route do I prefer now?"]) {
+      expect(read(a, b)(q, options).prompt).toContain(q);
+    }
+  });
+
   it("keeps prompts chronological, private to a cutoff and independent of question metadata", async () => {
     const assistant = { id: "bot", content: "ignored", turns: [{ role: "assistant", content: "Do not include this Larch hint" }] };
     const question = "Did I change my favorite tree?";

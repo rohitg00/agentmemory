@@ -17,13 +17,18 @@ const possibilities = /\b(?:suggest\w*|explor\w*|ideas?|activities|strategies|op
 const variety = /\b(?:some|several|multiple|a few|variety|more|different|other|fresh|new|creative)\b/i;
 const historical = /\b(?:history|preference\w*|reason\w*|previous\w*|remember\w*|recall\w*|earlier|before|last time|why|mentioned|original\w*|what did|what was|what were|initial\w*|latest|(?:recent|current)(?:ly)?|now|lately)\b/i;
 
-function canResolveLocally(question: string, choices: string) {
-  if (changes.test(question) || avoid.test(question)) return false;
-  if (ideas.test(question) && !changes.test(choices)) return true;
-  // A single alternative can propose a change. Choosing between multiple
-  // transitions requires the reader to interpret the order of statements.
-  return possibilities.test(question) && variety.test(question) && !historical.test(question) &&
-    !avoid.test(choices) && choiceTexts(choices).filter(part => changes.test(part)).length < 2;
+const negative = /\b(?:not|none|without|neither|least|except|won['’]t|wouldn['’]t|isn['’]t)\b/i;
+
+function localRoute(question: string, choices: string) {
+  if (changes.test(question) || avoid.test(question)) return;
+  if (ideas.test(question) && !changes.test(choices)) return "direct";
+  if (historical.test(question) || avoid.test(choices)) return;
+  const alternatives = possibilities.test(question) && variety.test(question);
+  if (!alternatives && !question.trimEnd().endsWith("?")) return;
+  // Comparing transitions requires interpreting the order of statements.
+  if (choiceTexts(choices).filter(part => changes.test(part)).length >= 2) return;
+  if (alternatives) return "direct";
+  if (!negative.test(question)) return "corroborated";
 }
 
 const isTopic = (word: string) => word.length > 1 && !generic.has(word);
@@ -123,10 +128,11 @@ const instructions = "Choose the reply that best fits this user's history and cu
 
 export function createChoiceReader(compact = true) {
   const lexical = preferenceIndex();
+  const stems = new Map<string, string>();
   const prior: Prior = { statements: [], sizes: [], index: lexical.weights };
 
   function append(turn: Turn) {
-    const tokens = terms(turn.content);
+    const tokens = terms(turn.content, stems);
     lexical.append(turn, tokens);
     if (compact && turn.role === "user") {
       prior.statements.push(turn.content.trim());
@@ -136,10 +142,19 @@ export function createChoiceReader(compact = true) {
     }
   }
 
+  function corroborate(a: number, b: number, answer: Set<string>) {
+    const x = prior.statements[a], y = prior.statements[b];
+    const supports = (text: string) => text.split(/[.!?\n]/).some(sentence =>
+      !changes.test(sentence) && !avoid.test(sentence) && !negative.test(sentence) &&
+      [...topics(sentence)].some(t => answer.has(t)));
+    return x !== y && supports(x) && supports(y);
+  }
+
   function read(question: string, choices: string) {
     if (!compact) return { local: lexical.read(question, choices) };
-    if (canResolveLocally(question, choices)) {
-      const local = lexical.read(question, choices);
+    const route = localRoute(question, choices);
+    if (route) {
+      const local = lexical.read(question, choices, route === "corroborated" ? corroborate : undefined);
       if (local) return { local };
     }
     const evidence = excerpts(prior.statements, rank(prior, question, choices));
