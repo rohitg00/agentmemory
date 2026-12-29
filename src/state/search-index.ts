@@ -110,15 +110,14 @@ function extensionlessKey(name: string): string | undefined {
 }
 
 function splitTokens(text: string): string[] {
-  const cleaned = text.replace(TOKEN_SEPARATORS, " ");
-  if (!/[./\\]/.test(cleaned)) return cleaned.split(/[\s-]+/);
+  if (!/[./\\]/.test(text)) return text.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? [];
   const out: string[] = [];
-  for (const raw of cleaned.split(/\s+/)) {
+  for (const raw of text.match(/[\p{L}\p{M}\p{N}./\\_-]+/gu) ?? []) {
     const word = stripTrailingPeriods(raw);
-    if (isFileToken(word) || !word.includes("-")) {
-      out.push(word);
-    } else {
+    if (word.includes("-") && !isFileToken(word)) {
       for (const part of word.split("-")) out.push(part);
+    } else {
+      out.push(word);
     }
   }
   return out;
