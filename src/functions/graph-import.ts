@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { confinePath } from "./path-guard.js";
@@ -5,12 +6,13 @@ import type { IIIClient } from "iii-sdk";
 import type { GraphEdge, GraphEdgeType, GraphNode, GraphNodeType } from "../types.js";
 import { generateId } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import { pinGraphState } from "../state/graph-generation.js";
+import { projectGraph, projectScoped } from "../state/graph-project.js";
 import { persistGraphDelta } from "./graph.js";
 import { recordAudit } from "./audit.js";
 import { logger } from "../logger.js";
 import { getGraphImportMaxEdges, getGraphImportMaxNodes } from "../config.js";
 import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js";
+import { GraphIndexError } from "../state/graph-retrieval-index.js";
 
 // Import graphify's structural knowledge graph (graphify-out/graph.json) into
 // the memory graph, so context injection and graph retrieval see codebase
@@ -26,6 +28,8 @@ import { getGraphIndexMigrationStatus } from "../state/graph-index-migration.js"
 // graphs (graphify caps graph.json at 512MiB; a 100k-node import would blow
 // the invocation window). Truncation is reported loudly in the result.
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
+// Leave time for the last journal and the response within the 180 s invocation.
+const IMPORT_BUDGET_MS = 90_000;
 
 // graphify file_type enum: code|document|paper|image|rationale|concept.
 // Mapped to the closest memory-graph node type; code symbols carrying a file
@@ -89,6 +93,7 @@ type RawGraph = {
 
 export type GraphifyImportResult = {
   success: boolean;
+  paused?: boolean;
   error?: string;
   path?: string;
   nodesRead?: number;
@@ -212,11 +217,17 @@ export function parseGraphifyGraph(
   };
 }
 
+async function importIndexStatus(kv: StateKV) {
+  const { state, ready, action } = await getGraphIndexMigrationStatus(kv);
+  return { state, ready, ...(action ? { action } : {}) };
+}
+
 export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): void {
   sdk.registerFunction(
     "mem::graph::import-graphify",
-    async (data?: { path?: string; cwd?: string }): Promise<GraphifyImportResult> => {
-      const kv = await pinGraphState(state);
+    async (data?: { path?: string; cwd?: string; project?: string }): Promise<GraphifyImportResult> => {
+      const deadline = Date.now() + IMPORT_BUDGET_MS;
+      const kv = await projectGraph(state, data?.project);
       const explicitPath = typeof data?.path === "string" ? data.path : undefined;
       const cwd = typeof data?.cwd === "string" ? data.cwd : process.cwd();
       const requested = explicitPath ?? join(cwd, "graphify-out", "graph.json");
@@ -249,21 +260,28 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
         }
 
         const limits = { nodes: getGraphImportMaxNodes(), edges: getGraphImportMaxEdges() };
-        const parsed = parseGraphifyGraph(await readFile(path, "utf-8"), {
+        const raw = await readFile(path, "utf-8");
+        const importKey = createHash("sha256").update(JSON.stringify(limits)).update(raw).digest("hex");
+        const parsed = parseGraphifyGraph(raw, {
           maxNodes: limits.nodes,
           maxEdges: limits.edges,
         });
-        const { newNodeCount, newEdgeCount } = await persistGraphDelta(
-          kv,
-          parsed.nodes,
-          parsed.edges,
+        if (projectScoped()) {
+          for (const row of [...parsed.nodes, ...parsed.edges]) row.project = data?.project;
+        }
+        const { newNodeCount, newEdgeCount, pausedAt } = await persistGraphDelta(
+          kv, parsed.nodes, parsed.edges, { deadline, importKey },
         );
+        const paused = pausedAt !== undefined;
+        const processed = pausedAt ?? parsed.nodes.length + parsed.edges.length;
+        const nodesImported = Math.min(processed, parsed.nodes.length);
+        const edgesImported = processed - nodesImported;
         const truncated = parsed.droppedNodes > 0 || parsed.droppedEdges > 0;
 
         await recordAudit(kv, "import", "mem::graph::import-graphify", [], {
           path,
-          nodesImported: parsed.nodes.length,
-          edgesImported: parsed.edges.length,
+          nodesImported,
+          edgesImported,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
           droppedNodes: parsed.droppedNodes,
@@ -284,41 +302,40 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
           });
         }
 
-        const index = await getGraphIndexMigrationStatus(state);
-        const graphIndex = {
-          state: index.state,
-          ready: index.ready,
-          ...(index.action ? { action: index.action } : {}),
-        };
-        if (!index.ready) {
+        const graphIndex = await importIndexStatus(kv);
+        if (!graphIndex.ready) {
           warnings.push(
-            `Imported records are stored, but the graph index is not ready (${index.state}), so the viewer and graph queries cannot show them yet. ${index.action ?? "Run agentmemory graph-index status."}`,
+            `Imported records are stored, but the graph index is not ready (${graphIndex.state}), so the viewer and graph queries cannot show them yet. ${graphIndex.action ?? "Run agentmemory graph-index status."}`,
           );
           logger.warn("graphify import stored but graph index is not ready", {
             path,
-            graphIndex: index.state,
+            graphIndex: graphIndex.state,
           });
         }
 
-        logger.info("graphify graph imported", {
+        logger.info(paused ? "graphify import paused" : "graphify graph imported", {
           path,
-          nodes: parsed.nodes.length,
-          edges: parsed.edges.length,
+          nodes: nodesImported,
+          edges: edgesImported,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
         });
 
         return {
-          success: true,
+          success: !paused,
+          ...(paused ? {
+            paused,
+            error: "Graph import reached its time budget. Import the same file again to resume from committed records.",
+          } : {}),
           path,
           nodesRead: parsed.nodesRead,
           edgesRead: parsed.edgesRead,
-          nodesImported: parsed.nodes.length,
-          edgesImported: parsed.edges.length,
+          nodesImported,
+          edgesImported,
           newNodes: newNodeCount,
           newEdges: newEdgeCount,
-          mergedNodes: parsed.nodes.length - newNodeCount,
-          mergedEdges: parsed.edges.length - newEdgeCount,
+          mergedNodes: nodesImported - newNodeCount,
+          mergedEdges: edgesImported - newEdgeCount,
           skippedEdges: parsed.skippedEdges,
           truncated,
           limits,
@@ -330,6 +347,11 @@ export function registerGraphImportFunction(sdk: IIIClient, state: StateKV): voi
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         logger.error("graphify import failed", { path, error: msg });
+        if (err instanceof GraphIndexError) {
+          const graphIndex = await importIndexStatus(state);
+          const error = `${msg}. Run agentmemory graph-index status before retrying the import.`;
+          return { success: false, error, path, graphIndex };
+        }
         return { success: false, error: msg, path };
       }
     },

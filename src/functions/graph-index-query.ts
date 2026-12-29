@@ -1,10 +1,17 @@
 import type { StateKV } from "../state/kv.js";
-import { createGraphIndexReader, normalizeGraphIndexText, type GraphIndexReader } from "../state/graph-retrieval-index.js";
+import { createGraphIndexReader, getGraphIndexStatus, normalizeGraphIndexText, type GraphIndexReader } from "../state/graph-retrieval-index.js";
 import { withoutGraphRecovery } from "../state/graph-consistency.js";
 import { KV } from "../state/schema.js";
 import type { GraphEdge, GraphNode, GraphQueryResult, GraphSnapshot } from "../types.js";
 
-export interface IndexedGraphQuery {
+import { generationMatches, getGraphGeneration } from "../state/graph-generation.js";
+import { digest, allSources, protectedSources, querySourcePage, type SourceQuery } from "../state/graph-provenance.js";
+import { isRegisteredPartition, projectGraph, projectScoped } from "../state/graph-project.js";
+
+export const GRAPH_OVERVIEW_BYTES = 4 * 1024 * 1024;
+
+export interface IndexedGraphQuery extends SourceQuery {
+  project?: string;
   startNodeId?: string;
   nodeType?: string;
   maxDepth?: number;
@@ -17,7 +24,7 @@ export interface IndexedGraphQuery {
 async function readPageEdges(
   reader: GraphIndexReader, ids: Set<string>, edges: Map<string, GraphEdge>,
   resumeSample?: () => Promise<void>,
-  sources: Iterable<string> = ids,
+  includeExternal = false,
 ) {
   const deferred = new Map<string, string>();
   async function readEdges(edgeIds: Iterable<string>) {
@@ -26,7 +33,7 @@ async function readPageEdges(
       if (resumeSample && reader.remainingReads <= ids.size) return;
       const edge = await reader.getEdge(id);
       if (!edge || edge.stale || edge.isLatest === false || (resumeSample && edge.sourceNodeId === edge.targetNodeId)) continue;
-      if (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId)) edges.set(id, edge);
+      if (includeExternal || (ids.has(edge.sourceNodeId) && ids.has(edge.targetNodeId))) edges.set(id, edge);
     }
   }
 
@@ -65,7 +72,7 @@ async function readPageEdges(
     }
     await readEdges(singles);
   }
-  for (const nodeId of resumeSample ? deferred.keys() : sources) {
+  for (const nodeId of resumeSample ? deferred.keys() : ids) {
     let cursor = deferred.get(nodeId);
     do {
       const limit = resumeSample ? Math.min(64, reader.remainingReads - ids.size - 1) : 64;
@@ -77,13 +84,12 @@ async function readPageEdges(
   }
 }
 
-export async function backfillPromotedEdges(
-  kv: StateKV, ids: Set<string>, promoted: string[], edges: Map<string, GraphEdge>,
-): Promise<boolean> {
-  const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 4 * 1024 * 1024 });
-  if (!reader || reader.status.incompleteRecords) return false;
-  await readPageEdges(reader, ids, edges, undefined, promoted);
-  return !reader.exhausted && await reader.finish();
+export async function readUnrankedAdjacency(kv: StateKV, ids: Set<string>) {
+  const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES });
+  if (!reader || reader.status.incompleteRecords) return null;
+  const edges = new Map<string, GraphEdge>();
+  await readPageEdges(reader, ids, edges, undefined, true);
+  return !reader.exhausted && await reader.finish() ? edges : null;
 }
 
 async function readGraphOverview(reader: GraphIndexReader, limit: number) {
@@ -222,7 +228,108 @@ async function liveDegrees(reader: GraphIndexReader, ids: Set<string>) {
   return degrees;
 }
 
+async function boundedOwners(reader: GraphIndexReader, id: string, cursor?: string, inlineOnly = false): Promise<GraphQueryResult> {
+  const stamp = digest([id, reader.status.buildId, reader.status.revision]);
+  let kind: "node" | "edge" = "node";
+  let after: string | undefined;
+  if (cursor) {
+    const parts = cursor.split(".");
+    if (parts[0] !== stamp || (parts[1] !== "node" && parts[1] !== "edge")) throw Error("Invalid owner cursor");
+    kind = parts[1];
+    after = parts.slice(2).join(".");
+    if (!after) throw Error("Invalid owner cursor");
+    if (inlineOnly && after === "start") after = undefined;
+  }
+  const sourceOwners: NonNullable<GraphQueryResult["sourceOwners"]> = [];
+  let sourceCursor: string | undefined;
+  let visited = 0;
+  for (;;) {
+    // Raw inline rows vary in size. Keep the position before each read so
+    // crossing the byte budget never discards the verified prefix.
+    const page = await reader.posting(kind === "node" ? "observation" : "edgeObservation", id,
+      { cursor: after, limit: inlineOnly ? 1 : 64 });
+    for (const owner of page.ids) {
+      const row = kind === "node" ? await reader.getNode(owner) : await reader.getEdge(owner);
+      if (row && !row.stale && !("isLatest" in row && row.isLatest === false) && row.sourceObservationIds.includes(id)) {
+        if (inlineOnly) {
+          const raw = await reader.read<GraphNode | GraphEdge>(kind === "node" ? KV.graphNodes : KV.graphEdges, owner);
+          if (!raw || raw.sourceRef || !raw.sourceObservationIds.includes(id)) continue;
+        }
+        sourceOwners.push({ kind, id: owner });
+      }
+    }
+    if (reader.exhausted) {
+      if (inlineOnly) sourceCursor = [stamp, kind, after ?? "start"].join(".");
+      break;
+    }
+    visited += page.ids.length;
+    if (page.cursor) {
+      if (!inlineOnly || visited >= 64) { sourceCursor = [stamp, kind, page.cursor].join("."); break; }
+      after = page.cursor;
+      continue;
+    }
+    if (kind === "edge") break;
+    kind = "edge";
+    after = undefined;
+  }
+  if (!await reader.finish({ allowPartial: inlineOnly }) || (reader.exhausted && !inlineOnly)) {
+    return { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: cursor ?? "" };
+  }
+  if (reader.exhausted && sourceCursor && !visited) return { nodes: [], edges: [], depth: 0, partial: true, sourceCursor };
+  return { nodes: [], edges: [], depth: 0, sourceOwners, ...(sourceCursor ? { sourceCursor } : {}) };
+}
+
 export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): Promise<GraphQueryResult> {
+  if (projectScoped()) state = await projectGraph(state, data.project);
+  if (data.sourceKind !== undefined || data.sourceCursor !== undefined || data.sourceId !== undefined) {
+    const kv = await projectGraph(state, data.project);
+    const control = await getGraphIndexStatus(kv);
+    const retry = { nodes: [], edges: [], depth: 0, partial: true, sourceCursor: data.sourceCursor ?? "" };
+    if (control && (control.status !== "ready" || control.pending || control.batchPending)) return retry;
+    const build = control ? control.buildId + ":" + control.revision : (await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.updatedAt ?? "";
+    let result: GraphQueryResult;
+    if (data.sourceKind === "observation" && data.sourceId) {
+      // Full stores may still have inline rows from before the mode switch.
+      // Finish the immutable posting first, then visit only inline owners.
+      const full = allSources() || await protectedSources(kv);
+      const emptyPartition = !control && projectScoped() && !await isRegisteredPartition(kv, data.project!);
+      if (emptyPartition && data.sourceCursor) throw Error("Invalid owner cursor");
+      const inline = full && data.sourceCursor?.startsWith("inline:");
+      if (!control && inline) return retry;
+      if (inline && data.sourceCursor === "inline:") throw Error("Invalid owner cursor");
+      const paged = full && !inline ? await querySourcePage(kv, data, build) : undefined;
+      if (paged && (paged.partial || paged.sourceCursor)) result = paged;
+      else if (emptyPartition) {
+        result = { nodes: [], edges: [], depth: 0, sourceOwners: [] };
+      } else if (!control && paged) {
+        result = { ...paged, partial: true, warning: "Build the graph index to verify inline source coverage." };
+      } else {
+        try {
+          const reader = await createGraphIndexReader(kv, { maxReads: 2048, maxBytes: 8 * 1024 * 1024 });
+          if (!reader) return retry;
+          const cursor = inline ? data.sourceCursor!.slice(7) : full ? undefined : data.sourceCursor;
+          const indexed = await boundedOwners(reader, data.sourceId, cursor, full);
+          if (indexed.partial && !indexed.sourceOwners) return retry;
+          result = { ...indexed, sourceOwners: [...(paged?.sourceOwners ?? []), ...(indexed.sourceOwners ?? [])] };
+          if (reader.status.incompleteRecords > 0) {
+            result.partial = true;
+            result.warning = "Graph index coverage is partial. Inline source owners may be missing.";
+          }
+          if (full && indexed.sourceCursor) result.sourceCursor = "inline:" + indexed.sourceCursor;
+        } catch (error) {
+          if (error instanceof Error && /cursor/i.test(error.message)) throw error;
+          return retry;
+        }
+      }
+    } else result = await querySourcePage(kv, data, build);
+    if (!generationMatches(await getGraphGeneration(kv), await kv.get<string>(KV.graphControl, "generation") ?? null)) {
+      return { ...retry, sourceCursor: "" };
+    }
+    if (!control && build !== ((await kv.get<GraphSnapshot>(KV.graphSnapshot, "current"))?.updatedAt ?? "")) return retry;
+    const current = await getGraphIndexStatus(kv);
+    if (current?.buildId !== control?.buildId || current?.revision !== control?.revision || current?.pending || current?.batchPending) return retry;
+    return result;
+  }
   const integer = (value: number | undefined, fallback: number) =>
     typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : fallback;
   const limit = Math.max(1, Math.min(integer(data.limit, 500), 500));
@@ -233,7 +340,10 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     truncated: true, limit, offset, warning,
   });
   try {
-    const budget = { maxReads: 2048, maxBytes: 4 * 1024 * 1024 };
+    const budget = { maxReads: 2048, maxBytes: GRAPH_OVERVIEW_BYTES };
+    if (projectScoped() && !await isRegisteredPartition(state, data.project!)) {
+      return { nodes: [], edges: [], depth: 0, totalNodes: 0, totalEdges: 0, limit, offset };
+    }
     let reader = await createGraphIndexReader(state, budget);
     if (!reader) return empty("Graph index is unavailable. Run agentmemory graph-index status; legacy stores require an explicit migration.");
     const query = data.query ? normalizeGraphIndexText(data.query) : "";
@@ -242,12 +352,19 @@ export async function queryGraphIndex(state: StateKV, data: IndexedGraphQuery): 
     // Page over one order: the ranked prefix followed by the remaining inventory.
     const ranking = allNodes && data.overview !== false ? await readRanking(reader) : null;
     if (ranking && (offset + limit <= ranking.topNodes.length || ranking.topNodes.length === reader.status.nodes)) {
-      return await reader.finish() ? rankedPage(ranking, offset, limit) : changed();
+      if (!await reader.finish({ allowPartial: true })) return changed();
+      // A legacy ranking may fit until the consistency checks. Reuse the verified
+      // rows without granting another full read budget for an indexed scan.
+      const page = rankedPage(ranking, offset, limit);
+      if (reader.exhausted) page.truncated = true;
+      return page;
     }
-    if (reader.exhausted) {
-      // A legacy snapshot can be larger than the preview budget.
-      reader = await createGraphIndexReader(state, { ...budget, maxReads: reader.remainingReads + 2 });
-      if (!reader) return changed();
+    if (allNodes && !ranking && reader.exhausted) {
+      // A legacy snapshot arrives as one KV value. Discard it and allow only
+      // a bounded index sample, never a second snapshot or a canonical scan.
+      const fallback = await createGraphIndexReader(state, { maxReads: reader.remainingReads, maxBytes: 512 * 1024 });
+      if (!fallback || fallback.status.buildId !== reader.status.buildId || fallback.status.revision !== reader.status.revision) return changed();
+      reader = fallback;
     }
     const overview = !ranking && allNodes && offset === 0 && data.overview === true
       ? await readGraphOverview(reader, limit)

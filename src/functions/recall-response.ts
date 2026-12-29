@@ -1,4 +1,5 @@
 import { hasCjk } from "../state/cjk-segmenter.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import { foldArabicVowels, queryKeywords } from "../state/search-index.js";
 import { stem } from "../state/stemmer.js";
 import type { CompactSearchResult, SearchResult } from "../types.js";
@@ -162,7 +163,7 @@ function excerptCenter(text: string, query: string, width: number): number {
   const literal = literalCenter(text, [phrase], width);
   if (literal !== undefined) return literal;
 
-  const bounded = phrase.slice(0, 1024);
+  const bounded = sliceUtf16Safe(phrase, 1024);
   const quoted = bounded.matchAll(/(?<![\p{L}\p{N}_])(["'`])(.+?)\1(?![\p{L}\p{N}_])/gu);
   const comparison = literalCenter(text, Array.from(quoted, match => match[2].trim()).slice(0, 4), width);
   if (comparison !== undefined) return comparison;

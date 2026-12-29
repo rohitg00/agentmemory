@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { text } from "node:stream/consumers";
 import { existsSync, opendirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execSync } from "node:child_process";
@@ -267,6 +268,19 @@ function managedDaemonSecret(url) {
 	return "";
 }
 //#endregion
+//#region src/utils/utf16.ts
+const HAS_LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+function hasLoneSurrogate(text) {
+	return HAS_LONE_SURROGATE_RE.test(text);
+}
+function safeAgentId(agentId) {
+	if (!hasLoneSurrogate(agentId)) return agentId;
+	return `agent_utf16_${createHash("sha256").update(JSON.stringify(agentId)).digest("hex").slice(0, 16)}`;
+}
+function capAgentId(raw) {
+	return safeAgentId(raw.trim().slice(0, 128));
+}
+//#endregion
 //#region src/hooks/_endpoint.ts
 const OPTION_PREFIX = "CLAUDE_PLUGIN_OPTION_";
 const DEFAULT_URL = "http://localhost:3111";
@@ -283,7 +297,8 @@ function hookSetting(name, env = process.env) {
 	return filled(env[name]);
 }
 function hookAgentId() {
-	return hookSetting("AGENT_ID")?.trim().slice(0, 128);
+	const raw = hookSetting("AGENT_ID");
+	return raw ? capAgentId(raw) : void 0;
 }
 function contextInjectionEnabled() {
 	const name = "AGENTMEMORY_INJECT_CONTEXT";

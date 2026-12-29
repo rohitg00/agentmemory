@@ -18,6 +18,7 @@ import {
   lookupObservationSession,
 } from "../state/obs-index.js";
 import { recordAccessBatch } from "./access-tracker.js";
+import { capAgentId, safeAgentId, sliceUtf16Safe } from "../utils/utf16.js";
 import {
   getAgentId,
   isAgentScopeIsolated,
@@ -108,13 +109,13 @@ export function registerSmartSearchFunction(
       const isolated = isAgentScopeIsolated();
       const explicitAgentId =
         typeof data.agentId === "string" && data.agentId.trim().length > 0
-          ? data.agentId.trim()
+          ? safeAgentId(data.agentId.trim())
           : undefined;
       const wildcardAgent = explicitAgentId === "*";
       const envAgentId = isolated ? getAgentId() : undefined;
       const callerAgentId =
         !isolated && typeof data.callerAgentId === "string" && data.callerAgentId.trim().length > 0
-          ? data.callerAgentId.trim().slice(0, 128)
+          ? capAgentId(data.callerAgentId)
           : undefined;
       const filterAgentId = wildcardAgent
         ? undefined
@@ -211,7 +212,7 @@ export function registerSmartSearchFunction(
         if ("content" in record && record.project !== undefined) return record.project === project;
         return (await read<{ project?: string }>(KV.sessions, sessionId))?.project === project;
       };
-      const hybridRequest: HybridSearchRequest = { accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
+      const hybridRequest: HybridSearchRequest = { project, accepts: getSearchIndex().scopeFilter(project, filterAgentId) };
       const [hybridResults, lessons] = await Promise.all([
         searchFn(data.query, overFetchLimit, targetLayer, authorizeGraph, hybridRequest),
         includeLessons
@@ -365,7 +366,7 @@ async function recallLessons(
       lessonId: l.id,
       content:
         l.content.length > LESSON_CONTENT_PREVIEW_CHARS
-          ? l.content.slice(0, LESSON_CONTENT_PREVIEW_CHARS) + "…"
+          ? sliceUtf16Safe(l.content, LESSON_CONTENT_PREVIEW_CHARS) + "…"
           : l.content,
       confidence: l.confidence,
       score: l.score ?? l.confidence,
