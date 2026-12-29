@@ -108,6 +108,29 @@ describe("MemoryAgentBench", () => {
     expect(rows).toEqual(["Blake", "New Bay", "Morgan", "Luma", "Luma", "Sol", "Dawn", "Sol", "Dawn", "Parker"]);
   });
 
+  it("keeps offices and government language questions distinct from head of state", async () => {
+    const questions = [
+      "Who is the leader of the government of Coastland?",
+      "In what language are official government records written in Coastland?",
+      "Which city is the birthplace of the current holder of the Coastland Attorney General's office?",
+      "Who is the head of state in Coastland?",
+    ];
+    const rows = await pythonRows(["eval/runner/qa/memoryagentbench/structured.py"], {
+      task: "facts",
+      chunks: [
+        "0. The head of state in Coastland is Ellis.",
+        "1. The current head of the Coastland government is Lee.",
+        "2. The Coastland Attorney General is Riley.",
+        "3. Riley was born in the city of Kelby.",
+        "4. The Coastland Attorney General is Morgan.",
+        "5. Morgan was born in the city of Dawn.",
+        "6. The official language of Coastland is Miran.",
+      ],
+      questions,
+    }, questions.length);
+    expect(rows).toEqual(["Lee", "Miran", "Dawn", "Ellis"]);
+  });
+
   it("combines evidence across the next passages when a different option matches an isolated sentence", () => {
     const before = "Mara checked the weather radio.";
     const start = "Mara unlocked the lighthouse door.";

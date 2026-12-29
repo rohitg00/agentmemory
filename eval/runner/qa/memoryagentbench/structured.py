@@ -99,6 +99,10 @@ RELATIONS = [
      r"\b(?:universit(?:y|ies)|school|college|educat(?:ed|ion|ional)|stud(?:ied|y)|attend(?:ed)?|graduate(?:d)?|alma mater|institution)\b"),
     ("music", "The type of music that (.+?) plays is (.+)",
      r"\b(?:music(?:al)?|genre|style)\b"),
+    ("holder", r"The ((?:[\w.-]+ ){0,8}(?:attorney general|auditor general|secretary[- ]general|"
+               r"commissioner|minister|mayor|governor|president|speaker|chancellor|chair|leader|head|"
+               r"justice|director|ambassador)(?: of .+?)?) is (.+)",
+     r"\b(?:position|office|officeholder|incumbent|holder|current|serve[ds]?|serving)\b"),
 ]
 ALIASES = {
     "died": r"pass(?:es|ed)? on|perish(?:ed)?|decease|deathplace",
@@ -124,6 +128,9 @@ ALIASES = {
     "producer": r"manufacturer|manufactured|manufactures?"
 }
 PATTERNS = [(key, re.compile(statement, re.I)) for key, statement, _ in RELATIONS]
+# Most statements start with a name. Skip templates that require "The "
+# without reordering the remaining matches.
+UNPREFIXED = [(key, pattern) for key, pattern in PATTERNS if not pattern.pattern.startswith("The ")]
 CLUES = {key: re.compile(clue, re.I) for key, _, clue in RELATIONS}
 INDIRECT = {key: re.compile(r"\b(?:" + value + r")\b", re.I) for key, value in ALIASES.items()}
 
@@ -154,7 +161,8 @@ def statements(chunks):
 def fact_graph(chunks):
     graph = defaultdict(dict)
     for text in statements(chunks):
-        for relation, pattern in PATTERNS:
+        choices = PATTERNS if text[:4].casefold() == "the " else UNPREFIXED
+        for relation, pattern in choices:
             match = pattern.fullmatch(text)
             if match:
                 graph[normalize(match[1])][relation] = match[2]
@@ -183,9 +191,11 @@ PHRASES = re.compile(
     r"\b(?:"
     r"(?P<died>breathe[sd]? (?:(?:his|her|their) )?last|last breath)|"
     r"(?P<coach>head coach)|(?P<chief>chief executive officer)|"
-    r"(?P<leader>head of (?:the )?government|government leader)|"
+    r"(?P<leader>(?:head|leader) of (?:the )?government|government leader)|"
     r"(?P<head>head of (?:the )?state)|"
-    r"(?P<official>official languages?)|(?P<original>original languages?)|"
+    r"(?P<official>official languages?|languages? (?:do|does|did|is|are|of|in) (?:the )?"
+    r"official (?:government )?(?:documents?|records?|communications?))|"
+    r"(?P<original>original languages?)|"
     r"(?P<capital>(?:seat|center|centre) of (?:the )?government|capital city)|"
     r"(?P<citizen>country of citizenship)|(?P<origin>country of origin)|"
     r"(?P<field>(?:kind|type|field|line) of work)|(?P<work>place of work)"
