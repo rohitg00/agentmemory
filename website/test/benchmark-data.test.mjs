@@ -118,6 +118,9 @@ test("BEAM answer charts require a complete graded tier with matching prompt rec
     const prep = runs.beamPreparation.tiers.find(t => t.tier === run.tier);
     const chart = comparison("BEAM " + run.tier);
     assert.equal(run.sourceRevision, prep.revision);
+    assert.match(run.scoringRevision, /^[a-f0-9]{40}$/);
+    assert.ok(Number.isSafeInteger(run.readerMaxTokens) && run.readerMaxTokens > 0);
+    if (run.truncated) assert.equal(run.output.max, run.readerMaxTokens);
     assert.equal(run.questionCount, prep.prepared);
     assert.equal(run.retained, prep.prepared - prep.excluded);
     assert.ok(run.retainedTruncated <= run.truncated && run.truncated <= run.questionCount);

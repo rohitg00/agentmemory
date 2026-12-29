@@ -668,7 +668,8 @@
         "summarization": 0.4591815476190476,
         "temporal_reasoning": 0.54375
       },
-      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
+      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
+      "scoringRevision": "39f0840aff342e2c2befbdc568b970218456ed40"
     },
     {
       "benchmark": "beam",
@@ -733,7 +734,8 @@
         "summarization": 0.45187249258677836,
         "temporal_reasoning": 0.49166666666666675
       },
-      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
+      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
+      "scoringRevision": "39f0840aff342e2c2befbdc568b970218456ed40"
     }
   ]
 }

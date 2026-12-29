@@ -104,10 +104,12 @@ function BeamResults({ run }: { run: BeamRun }) {
         <p>Qwen 3.6 35B received prompts averaging {count(Math.round(run.input.mean))} tokens.
           Gemma 4 E4B graded each required fact. We averaged by conversation, then by ability.
           Event order measures coverage of events. Capped answers count as misses.</p>
+        <p>Replay with <code>--reader-max-tokens {run.readerMaxTokens}</code>.</p>
         <ul>
           <li><span>Scoring code</span>
-            <a href={REPO_URL + "/blob/" + run.sourceRevision + "/eval/runner/audit-local.ts"}>
-              <code>{run.sourceRevision.slice(0, 8)}</code> ↗
+            <a href={REPO_URL + "/blob/" + run.scoringRevision + "/eval/runner/audit-local.ts"}
+              aria-label={"Scoring code at " + run.scoringRevision.slice(0, 8)}>
+              <code>{run.scoringRevision.slice(0, 8)}</code> ↗
             </a>
           </li>
           <li><span>{count(run.judgeCalls)} rubric checks</span><a href="/benchmark-grades.json" download>Run data ↓</a></li>

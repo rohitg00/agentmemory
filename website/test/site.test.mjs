@@ -685,6 +685,14 @@ describe("benchmark explorer", () => {
       const scores = await plot.locator("span.mono").allTextContents();
       assert.deepEqual(scores.sort(), Object.values(run.byType).map(n => n.toFixed(3)).sort());
       assert.equal(await report.locator("strong").innerText(), run.overall.toFixed(3));
+      const method = report.getByText("Method and code", { exact: true });
+      await method.click();
+      const scorer = report.getByRole("link", { name: "Scoring code at " + run.scoringRevision.slice(0, 8) });
+      assert.equal(await scorer.getAttribute("href"),
+        "https://github.com/rohitg00/agentmemory/blob/" + run.scoringRevision + "/eval/runner/audit-local.ts");
+      assert.equal(await scorer.locator("code").innerText(), run.scoringRevision.slice(0, 8));
+      assert.ok(await report.getByText("--reader-max-tokens " + run.readerMaxTokens, { exact: true }).isVisible());
+      await method.click();
       assert.ok(await report.evaluate(el => el.scrollWidth <= el.clientWidth));
     }
     await tabs.getByRole("link", { name: "Prompts" }).click();
