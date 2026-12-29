@@ -184,6 +184,31 @@ it("keeps two follow-ups quoting a private prefix distinct within one turn", asy
 const privateSource = 'a <private note="a>b</private>SECRET-TAIL">x</private> z';
 const privateV1 = 'a [REDACTED]SECRET-TAIL">x</private> z';
 
+it.each(['"', "'"])("recovers the v1 mask before a quoted code prefix (%s)", async quote => {
+  const snippet = ' compare ' + quote + '<private ' + quote + ' when a > b';
+  const f = fixture(original + snippet, "p", "s", "2026-10-01T12:00:00Z");
+  // V1 masked the whole suffix, so equivalent deliveries have the same queue key.
+  appendFileSync(f.path, f.row(original + snippet + " ", timestamp));
+  const prompt = 'inspect APP_[REDACTED_SECRET] next compare ' + quote + '[REDACTED]';
+  f.enqueue({ data: { ...f.data, prompt } });
+  expect(await f.run(await f.preview())).toBe(0);
+  expect(JSON.parse(f.output.at(-1)!)).toMatchObject({ matched: 1, confirmed: 1 });
+  const sent = JSON.parse(String(f.request.mock.calls[0]![1]?.body));
+  expect(sent).toMatchObject({ eventId: f.target, spooledAt: timestamp, data: { prompt: 'inspect [REDACTED_SECRET] next' + snippet } });
+  expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
+  expect(JSON.stringify([f.request.mock.calls, f.output, await f.kv.list(KV.observations("s"))])).not.toContain("x".repeat(32));
+});
+
+it.each(["c", "b "])("holds a v1 quoted prefix shared with a distinct out-of-window copy (%#)", async tail => {
+  const prefix = original + ' compare "<private " when a > ';
+  const f = fixture(prefix + "b");
+  appendFileSync(f.path, f.row(prefix + tail, "2026-10-03T00:00:00Z"));
+  f.enqueue({ data: { ...f.data, prompt: 'inspect APP_[REDACTED_SECRET] next compare "[REDACTED]' } });
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
 it.each(["", " " + original])("uses the v1 private spelling only for queue lookup (%#)", async suffix => {
   const message = privateSource + suffix;
   const f = fixture(message, "p", "s", "2026-10-01T12:00:00Z");

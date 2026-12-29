@@ -480,7 +480,7 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
 // exclusion fences again under the observation locks on the normal v2 path.
 export async function pendingPromptSelector(o: TurnSelection, expected: string, agentId?: string) {
   if (!codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
-  const spellings = new Map<string, string | null>();
+  const spellings = new Map<string, Set<string>>();
   const slots = (turn: string, message: string) => {
     // The old hook scrubbed once and appendSpool scrubbed the body again.
     const current = stripPrivateData(stripPrivateData(message));
@@ -495,16 +495,21 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
     // not eligible for recovery themselves.
     const keys = [{ key: key(current), eligible: masked, needsHint: true }];
     if (legacy !== current && legacy.includes("[REDACTED]")) {
-      // A credential inside the old exposed tail can now be fully hidden.
-      keys.push({ key: key(legacy), eligible: current.includes("[REDACTED]") && !message.includes("[REDACTED]"),
-        needsHint: current.includes("[REDACTED_SECRET]") });
+      // Only v1 may have mistaken a quoted code prefix for a tag. Never
+      // accept a literal mask in the transcript as evidence of redaction.
+      keys.push({
+        key: key(legacy),
+        eligible: !message.includes("[REDACTED]"),
+        needsHint: current.includes("[REDACTED_SECRET]"),
+      });
     }
     return keys;
   };
   const { entries, selected, fingerprint, readStartedAt, original } = await readTurnSelection(o, (turn, message) => {
     for (const { key } of slots(turn, message)) {
-      const previous = spellings.get(key);
-      spellings.set(key, previous === undefined || previous === message ? message : null);
+      const sources = spellings.get(key);
+      if (sources) sources.add(message);
+      else spellings.set(key, new Set([message]));
     }
   });
   if (fingerprint !== expected) throw new Error("Transcript or selection changed. Run the preview again.");
@@ -516,8 +521,8 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
     if (!legacyEventId) continue;
     // A later equivalent delivery cannot move the event past a Forget fence.
     const at = promptRows.reduce((min, i) => Math.min(min, instant(entries[i]!.timestamp)), readStartedAt);
-    for (const i of promptRows) {
-      const message = (entries[i]!.payload as Row).message as string;
+    const messages = new Set(promptRows.map(i => (entries[i]!.payload as Row).message as string));
+    for (const message of messages) {
       const candidates = slots(turn, message).filter(s => s.eligible && !matches.has(s.key));
       if (!candidates.length) continue;
       // Only the freshly scrubbed transcript may reach the worker or a retained copy.
@@ -526,7 +531,10 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
         (!data.maskKinds || (!data.maskKinds.includes("?") && data.maskKinds.length < 4095)) &&
         codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId === eventId;
       for (const { key, needsHint } of candidates) {
-        const safe = verified && spellings.get(key) === message &&
+        // V1 could mask the entire suffix, including trailing whitespace.
+        // Every original for this key must belong to this verified event.
+        const sources = spellings.get(key);
+        const safe = verified && sources?.has(message) && [...sources].every(source => messages.has(source)) &&
           (!!data.maskKinds || (!needsHint && !data.prompt.includes("[REDACTED_SECRET]")));
         matches.set(key, safe ? { eventId, sessionId: payload.sessionId, data, at } : null);
       }
