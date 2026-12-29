@@ -304,6 +304,35 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   }, 30_000);
 
+  it("keeps follow-up identities across paired code examples without exposing a private marker", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const ids = new Set();
+      for (const tail of ["alpha", "beta"]) {
+        const prompt = 'Compare "<private note=demo" > 5 before <private>CANARY</private> then "</private>" in ' + tail;
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "quote-pair", prompt,
+        });
+        expect(body.data).toEqual({ turn_id: "quote-pair", prompt: prompt.replace("<private>CANARY</private>", "[REDACTED]") });
+        expect(body.eventId).toEqual(expect.any(String));
+        ids.add(body.eventId);
+      }
+      expect(ids.size).toBe(2);
+      for (const prompt of [
+        'show <private>"data"</private>"CANARY" and "<private note=demo" when x > y</private> ok',
+        'show <private>"data"</private>"CANARY" and "<private note=demo" > 5</private> ok',
+      ]) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "quote-pair", prompt,
+        });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        expect(body.data).toEqual({ turn_id: "quote-pair", prompt: "show [REDACTED] ok" });
+      }
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
   it("leaves a padded non-Codex prompt free of Codex address hints", async () => {
     const session_id = " " + SESSION + " ";
     const body = await send("prompt-submit.mjs", { ...turn, session_id, hook_event_name: "UserPromptSubmit", prompt: "note" });

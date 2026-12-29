@@ -23,11 +23,19 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
   const assignment = /[^\s"'<>/=]+\s*=\s*/y;
   let quotedValue = false;
   let fragment = false;
+  let wordEnd = false;
   // Only compare candidates competing for the same delimiter. A complete
   // attribute list outranks trailing prose, then a punctuated excerpt.
   let rank = 2;
   for (let i = start; i < input.length;) {
     if (input[i] === ">") {
+      // A quoted excerpt can be a comparison operand itself, as in
+      // "<private x=demo" > 5. Do not infer a body from a quoted example.
+      if (fragment && wordEnd) {
+        const number = /\s*[+-]?\d/y;
+        number.lastIndex = i + 1;
+        if (number.test(input)) rank = 0;
+      }
       return { at, end: i + 1, kind: fragment ? "fragment" : "open", rank };
     }
     if (input[i] === "<") break;
@@ -44,7 +52,7 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
         i = end + 1;
         continue;
       }
-    } else if (fragment) {
+    } else if (fragment && wordEnd) {
       // Bare words after an outer quote can introduce a comparison.
       // Padding and actual name=value attributes are not prose.
       rank = Math.min(rank, 1);
@@ -61,6 +69,9 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
       const quote = token.lastIndexOf(outer);
       if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) {
         fragment = true;
+        // Distinguish the end of a quoted identifier from punctuation
+        // embedded in an unquoted label.
+        wordEnd = /[\p{L}\p{N}_]/u.test(token[quote - 1] ?? "");
         if (quote < token.length - 1) rank = 0;
       }
     }
@@ -89,7 +100,7 @@ function adjacentValueEnd(input: string, from: number, left: number, right: numb
       // A quote starting an HTML attribute belongs to the public value.
       if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") &&
           !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
-      if (/\s/.test(input[left - 1]!) && /\s/.test(input[right + 1] ?? "")) return Infinity;
+      if (start !== from && /\s/.test(input[left - 1]!) && /\s/.test(input[right + 1] ?? "")) return Infinity;
       return i;
     }
   }
@@ -143,7 +154,7 @@ function privateTags(input: string, legacy: boolean) {
   let possible = 0;
   let definite = 0;
   let nextFragment = Infinity;
-  let independent = 0;
+  const independent: number[] = [];
   let unmatchedExample = false;
   let tentative: PrivateTag | undefined;
   for (let i = tags.length - 1; i >= 0; i--) {
@@ -152,10 +163,10 @@ function privateTags(input: string, legacy: boolean) {
     if (tag.kind !== "fragment") tentative = undefined;
     if (tag.kind === "close" || tag.kind === "boundary") {
       if (tag.kind === "boundary") {
-        tag.spare = tag.valueEnd! < nextFragment ? independent : definite;
+        tag.spare = tag.valueEnd! < nextFragment ? independent.length : definite;
       } else {
         definite++;
-        independent++;
+        independent.push(tag.end);
       }
       // A boundary with a spare real close is an alternative, not a
       // second match for an earlier example.
@@ -165,20 +176,24 @@ function privateTags(input: string, legacy: boolean) {
       // ordinary words holds a tentative match only until a stronger
       // opener needs it. Never take an active block's sole close.
       if (tag.kind === "fragment") {
-        if (!possible && tentative && tag.rank! >= tentative.rank!) {
+        if (!possible && tentative && (tag.rank! > tentative.rank! || (tag.rank === 2 && tentative.rank === 2))) {
           tentative.spare = 0;
           possible++;
         }
         // Nested blocks can sit between a complete attribute list and
         // the only quoted closing example in an unterminated body.
-        const protect = tag.exampleAfter || (unmatchedExample && tag.rank === 2);
+        const protect = tag.rank === 2 && (tag.exampleAfter || unmatchedExample);
         tag.spare = protect ? Math.max(1, possible) : possible;
         nextFragment = quoteBefore(input, tag.at);
         if (possible) tentative = protect ? undefined : tag;
       } else {
         definite = Math.max(0, definite - 1);
       }
-      independent = Math.max(0, independent - 1);
+      // For bare words after a quote, require a separate wrapper around
+      // the whole block before it can take another opener's closing tag.
+      const end = independent.at(-1);
+      if (tag.kind === "open" || tag.rank === 2 ||
+          (tag.rank === 1 && end !== undefined && input[end] === input[nextFragment])) independent.pop();
       possible = Math.max(0, possible - 1);
     }
   }

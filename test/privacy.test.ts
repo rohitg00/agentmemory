@@ -216,12 +216,10 @@ describe("stripPrivateData", () => {
             const ending = "HIDDEN</private> ok";
             const first = "<private>" + quoted("HIDDEN") + "</private>";
             const middle = quoted("visible") + " and ";
-            // Bare flags and prose have identical syntax. Use punctuation
-            // to delimit the example in that case. In a tie, mask earlier.
-            const example = extra === "flag extra" ? quoted("<private a=demo") + ", when x > y" : literal;
-            expect(stripPrivateData(example + " and " + block + ending)).toBe(example + " and " + masked + " ok");
+            expect(stripPrivateData(literal + " and " + block + ending)).toBe(literal + " and " + masked + " ok");
             if (extra === "flag extra") {
-              expect(stripPrivateData(literal + " and " + block + ending)).toBe(masked + " ok");
+              const excerpt = quoted("<private a=demo") + ", when x > y";
+              expect(stripPrivateData(excerpt + " and " + block + ending)).toBe(excerpt + " and " + masked + " ok");
             }
             expect(stripPrivateData(first + middle + block + ending)).toBe("[REDACTED]" + middle + masked + " ok");
             expect(stripPrivateData(block + "HIDDEN " + quoted("</private>") + " tail")).toBe(masked);
@@ -235,6 +233,24 @@ describe("stripPrivateData", () => {
     for (const nested of ["<private>nested</private>", '"<private note=demo" then x > y']) {
       const input = `show '<private reason=ops.' > HIDDEN ${nested} "</private>" tail`;
       expect(stripPrivateData(input)).toBe("show '[REDACTED]");
+    }
+  });
+
+  it("distinguishes quoted comparisons from a padded block even across intervening tags", () => {
+    for (const q of ['"', "'", "`"]) {
+      const quoted = (s: string) => q + s + q;
+      const closeExample = quoted("</private>");
+      for (const op of [" when x > y", " > 5", ", set n=2 and check i>n"]) {
+        const snippet = quoted("<private x=demo") + op;
+        for (const gap of [" and ", " before <private>hidden</private> then "]) {
+          const text = "Compare " + snippet + gap + closeExample + " in alpha";
+          expect(stripPrivateData(text)).toBe(text.replace("<private>hidden</private>", "[REDACTED]"));
+        }
+        const inner = "<private>" + quoted("value") + "</private>" + quoted("HIDDEN") + " " + snippet;
+        expect(stripPrivateData(inner + "</private> ok")).toBe("[REDACTED] ok");
+        const block = quoted("<private a=user" + q + " flag extra > HIDDEN</private>");
+        expect(stripPrivateData(snippet + " and " + block)).toBe(snippet + " and " + quoted("[REDACTED]"));
+      }
     }
   });
 
