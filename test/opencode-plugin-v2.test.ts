@@ -4,6 +4,8 @@ const PLUGIN = resolve(__dirname, "../plugin/opencode/agentmemory-capture.ts");
 const SID = "ses_test";
 type Sent = { path: string; hook: string; body: any };
 interface Harness {
+  starts: Record<string, unknown>[];
+  drain: (ms?: number) => Promise<void>;
   observed: Sent[];
   posts: string[];
   hooks: () => string;
@@ -23,6 +25,7 @@ async function harness(): Promise<Harness> {
   const def = await loadPlugin();
   const observed: Sent[] = [];
   const posts: string[] = [];
+  const starts: Record<string, unknown>[] = [];
   let failStarts = 0;
   const fetchMock = vi.fn(async (url: any, init: any) => {
     const path = String(url).split("/agentmemory/")[1]?.split("?")[0] ?? "";
@@ -35,6 +38,7 @@ async function harness(): Promise<Harness> {
     try {
       body = JSON.parse(String(init?.body ?? "{}"));
     } catch {}
+    if (path === "session/start") starts.push(body);
     if (path.startsWith("observe")) observed.push({ path, hook: body.hookType ?? "", body });
     else if (path) posts.push(path + (body.hookType ? ":" + body.hookType : ""));
     const response = path === "session/end" ? { success: true, ended: true } : { ok: true, context: "MEMORIA" };
@@ -89,6 +93,7 @@ async function harness(): Promise<Harness> {
   const cleanup = await def.setup(ctx);
   await new Promise((r) => setTimeout(r, 30));
     return {
+    starts,
     observed,
     posts,
     push,
@@ -162,9 +167,10 @@ describe("OpenCode V2 capture — ciclo de vida e configuracao", () => {
       created: 1,
     });
     await h.drain();
-    const start = h.posts.find((p) => p === "session/start");
-    expect(start).toBeDefined();
+    const [start] = h.starts;
     await h.cleanup();
+    expect(start.title).toBe("titulo real");
+    expect(Number.isFinite(Date.parse(String(start.timestamp)))).toBe(true);
   });
   it("registra uma segunda sessao, inclusive filha de subagente", async () => {
     const h = await harness();

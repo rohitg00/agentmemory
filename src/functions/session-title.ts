@@ -252,10 +252,14 @@ export function nextFirstPrompt({ firstPrompt, firstPromptAt }: Titled, prompt: 
   return text && isBetter ? { firstPrompt: text, firstPromptAt: at } : null;
 }
 
+function normalizeTitleSpaces(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
 export function givenTitle(title: unknown): string | undefined {
   if (typeof title !== "string" || PLACEHOLDER.test(title.trim())) return undefined;
   const text = sliceUtf16Safe(
-    withoutOpaque(sliceUtf16Safe(title, MAX_READ)).replace(/\s+/g, " ").trim(),
+    normalizeTitleSpaces(withoutOpaque(sliceUtf16Safe(title, MAX_READ))),
     MAX_PREVIEW,
   );
   return /[^\s…]/.test(text) ? text : undefined;
@@ -526,7 +530,7 @@ export async function nameSession(kv: StateKV, id: string): Promise<boolean | un
 }
 
 // Only an untimed field needs a text comparison. A rewritten or truncated row may no longer hold its original words.
-function textsToForget(forgotten: StoredObservation, session: Session): Record<"title" | "firstPrompt" | "summary" | "files", boolean> {
+function textsToForget(forgotten: StoredObservation, session: Session): Record<"title" | "startTitle" | "firstPrompt" | "summary" | "files", boolean> {
   const { title, titleAt, agentTitleAt, fallbackTitle, firstPrompt, firstPromptAt, startedAt, summary } = session;
   const { hookType, truncated } = capturedFrom(forgotten);
   const canPrompt = !hookType || hookType === "prompt_submit";
@@ -534,6 +538,8 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   const { timestamp } = forgotten;
   // Older sessions could seed all three fields with one label. Only a literal duplicate implicates it.
   const prompt = storedPrompt(forgotten);
+  // Compare the full prompt, never a prefix clipped to the title preview.
+  const startText = prompt && !truncated ? normalizeTitleSpaces(prompt) : undefined;
   const duplicate = Boolean(summary && summary === prompt);
   let gaveFirstPrompt = false;
   if (firstPrompt && canPrompt) {
@@ -546,11 +552,12 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   let gaveTitle: boolean;
   if (titleAt) gaveTitle = canPrompt && (timestamp === titleAt || fromFirst);
   else if (agentTitleAt) gaveTitle = canRename && timestamp === agentTitleAt;
-  else if (session.titleFromStart) gaveTitle = title === prompt;
+  else if (session.titleFromStart) gaveTitle = title === startText;
   else if (title === summary) gaveTitle = duplicate;
   else if (title === prompt) gaveTitle = true;
   else gaveTitle = canRename && (Boolean(truncated) || title === agentTitle(forgotten));
   return {
+    startTitle: Boolean(startText && session.startTitle?.text === startText),
     title: Boolean(title && gaveTitle),
     firstPrompt: gaveFirstPrompt,
     summary: duplicate,
@@ -572,7 +579,7 @@ export async function forgetInSession(kv: StateKV, id: string, observationId: st
   const before = { title, titleAt, agentTitleAt, titleFromStart, startTitle, fallbackTitle, firstPrompt, firstPromptAt, summary, forgottenAt };
   const after: typeof before = { ...before, forgottenAt: new Date().toISOString() };
   const goes = textsToForget(forgotten, session);
-  if (startTitle && startTitle.text === storedPrompt(forgotten)) after.startTitle = undefined;
+  if (goes.startTitle) after.startTitle = undefined;
   if (goes.summary) after.summary = undefined;
   if (goes.title || goes.firstPrompt || goes.files) {
     // When the rest of a session is too large to read, the text goes without a replacement.

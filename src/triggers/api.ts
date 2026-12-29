@@ -1337,7 +1337,7 @@ export function registerApiTriggers(
 
   sdk.registerFunction("api::session::start",
     async (
-      req: HttpRequest<{ sessionId: string; project: string; cwd: string; agentId?: string; contextScope?: "default" }>,
+      req: HttpRequest<{ sessionId: string; project: string; cwd: string; title?: string; timestamp?: string; agentId?: string; contextScope?: "default" }>,
     ): Promise<Response> => {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const rawSessionId = asNonEmptyString(body.sessionId);
@@ -1372,6 +1372,10 @@ export function registerApiTriggers(
         observationCount: 0,
         ...(agentId ? { agentId } : {}),
       };
+      // OpenCode timestamps renames on the client. Only title ordering uses
+      // that clock. Session lifetime and indexing still use the daemon clock.
+      const namedAt = title && isSpoolTimestamp(body.timestamp)
+        ? new Date(body.timestamp).toISOString() : freshSession.startedAt;
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         if (sessionOwnerConflict(existing, project, agentId)) return null;
@@ -1394,7 +1398,7 @@ export function registerApiTriggers(
           ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
-          startTitle: title ? { text: title, at: freshSession.startedAt } : explicitStart(existing),
+          startTitle: title ? { text: title, at: namedAt } : explicitStart(existing),
           titleFromStart: title ? true : existing?.titleFromStart,
           titleAt: title ? undefined : existing?.titleAt,
           agentTitleAt: title ? undefined : existing?.agentTitleAt,

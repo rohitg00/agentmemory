@@ -1619,12 +1619,12 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.title).toBe("Cart tax");
   });
 
-  async function restart(kv: StateKV, title: string) {
+  async function restart(kv: StateKV, title: string, timestamp?: string) {
     const sdk = mockSdk();
     registerApiTriggers(sdk as never, kv);
     sdk.fns.set("mem::context", async () => ({ context: "" }));
     const result = await sdk.trigger("api::session::start", {
-      body: { sessionId: "s1", project: "app", cwd: "/src/app", title },
+      body: { sessionId: "s1", project: "app", cwd: "/src/app", title, timestamp },
     }) as { body: { session: Session } };
     expect(result.body.session).not.toHaveProperty("startTitle");
     expect(result.body.session).not.toHaveProperty("titleFromStart");
@@ -1653,6 +1653,34 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.title).toBe("Stored name");
   });
 
+  it.each([-30, 30])("orders titles on the client clock through rename and forget (skew: %ss)", async skew => {
+    const kv = await store({ s1: [] });
+    const origin = Date.now() + skew * 1000;
+    const client = (seconds: number) => new Date(origin + seconds * 1000).toISOString();
+    await restart(kv, "Starting title", client(0));
+    expect((await read(kv))?.startedAt).not.toBe(client(0));
+    await restart(kv, "");
+    const events = capture(kv);
+    await events.rename("Older name", client(-5));
+    expect((await read(kv))?.title).toBe("Starting title");
+    const first = await events.rename("First update", client(5));
+    expect((await read(kv))?.title).toBe("First update");
+    const second = await events.rename("Second update", client(10));
+    await events.rename("Delayed stale name", client(-2));
+    expect((await read(kv))?.title).toBe("Second update");
+    await forget(kv, second);
+    expect((await read(kv))?.title).toBe("First update");
+    await forget(kv, first);
+    expect((await read(kv))?.title).toBe("Starting title");
+  });
+
+  it("falls back to daemon time for an invalid source timestamp", async () => {
+    const kv = await store({ s1: [] });
+    await restart(kv, "Starting title", "not a time");
+    const saved = await read(kv);
+    expect(saved?.startTitle?.at).toBe(saved?.startedAt);
+  });
+
   it("orders late renames against the named start even across an untitled resume", async () => {
     const kv = await store({ s1: [] });
     await restart(kv, "Release checklist");
@@ -1664,6 +1692,29 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.title).toBe("Current name");
     await forget(kv, newer);
     expect((await read(kv))?.title).toBe("Release checklist");
+  });
+
+  it.each([false, true])("forgets the full start label across whitespace differences (renamed: %s)", async hidden => {
+    const kv = await store({ s1: [] });
+    await restart(kv, "Check the parser");
+    const start = Date.parse((await read(kv))!.startedAt);
+    const original = await capture(kv).ask("Check  the\nparser", new Date(start + 1000).toISOString());
+    const rename = hidden ? await capture(kv).rename("New name", new Date(start + 2000).toISOString()) : undefined;
+    await forget(kv, original);
+    const saved = await read(kv);
+    expect(saved?.title).toBe(hidden ? "New name" : undefined);
+    expect(saved?.startTitle).toBeUndefined();
+    if (rename) await forget(kv, rename);
+    expect(JSON.stringify(await read(kv))).not.toContain("parser");
+  });
+
+  it("keeps an independent start label when only a truncated prompt prefix matches", async () => {
+    const name = "Check the parser ".repeat(12).slice(0, 200);
+    const kv = await store({ s1: [prompt(name + " and fix the renderer", at(1))] });
+    await restart(kv, name);
+    await forget(kv, at(1));
+    expect((await read(kv))?.title).toBe(name);
+    expect((await read(kv))?.startTitle?.text).toBe(name);
   });
 
   it("never restores a forgotten prompt from the start title hidden behind a rename", async () => {

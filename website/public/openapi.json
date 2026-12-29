@@ -10676,6 +10676,9 @@
                   "sessionId": {
                     "type": "string"
                   },
+                  "timestamp": {
+                    "type": "string"
+                  },
                   "title": {
                     "type": "string"
                   }
