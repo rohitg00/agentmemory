@@ -599,7 +599,7 @@ describe("cross-encoder reranker", () => {
   });
 });
 
-it.skipIf(!transformers)("uses the real paired tokenizer and bypasses single-logit classification softmax", async () => {
+it.skipIf(!transformers)("uses the real paired tokenizer and raw logits without the classification pipeline", async () => {
   const actual = transformers!;
   const vocab = { "[PAD]": 0, "[UNK]": 1, "[CLS]": 2, "[SEP]": 3, "[MASK]": 4, query: 5, relevant: 6, irrelevant: 7 };
   const tokenizer = new actual.BertTokenizer({
@@ -613,16 +613,20 @@ it.skipIf(!transformers)("uses the real paired tokenizer and bypasses single-log
   const nativeModel = Object.assign(vi.fn(async (inputs: Record<string, InstanceType<typeof actual.Tensor>>) => ({
     logits: new actual.Tensor("float32", new Float32Array([Array.from(inputs.input_ids.data, Number).includes(6) ? 8 : -9]), [1, 1]),
   })), { config: { id2label: { 0: "LABEL_0" } } });
-  const classifier = new actual.TextClassificationPipeline({ task: "text-classification", tokenizer, model: nativeModel as never });
-  expect((await Promise.all([classifier("query [SEP] relevant"), classifier("query [SEP] irrelevant")])).map((items) => items[0].score)).toEqual([1, 1]);
+  // Transformers.js 4.4 changed single-label classification scores. Check the
+  // reranker's use of raw logits independently of the pipeline's normalization.
+  const pipeline = vi.fn(async () => new actual.TextClassificationPipeline({
+    task: "text-classification", tokenizer, model: nativeModel as never,
+  }));
   vi.doMock("@huggingface/transformers", () => ({
     AutoTokenizer: { from_pretrained: async () => tokenizer },
     AutoModelForSequenceClassification: { from_pretrained: async () => nativeModel },
     Tensor: actual.Tensor,
-    pipeline: async () => classifier,
+    pipeline,
   }));
   const { rerank } = await import("../src/state/reranker.js");
   const output = await rerank("query", [result("irrelevant"), result("relevant")]);
+  expect(pipeline).not.toHaveBeenCalled();
   expect(output.map((item) => item.rerankScore)).toEqual([8, -9]);
   expect(output[0].observation.id).toBe("relevant");
   nativeModel.mockClear();
