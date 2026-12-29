@@ -23,15 +23,29 @@ function record(session: Session) {
   return { session, text, kind: header?.[1] ?? "email", day: utcDay(header?.[2]) };
 }
 
+const archiveDates = /\b(?:(\d{4}-\d\d-\d\d)|([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}))\b/gi;
+
 function queryDate(question: string) {
-  const dates = /\b(?:(\d{4}-\d\d-\d\d)|([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4}))\b/gi;
-  for (const [, iso, name, day, year] of question.matchAll(dates)) {
+  for (const [, iso, name, day, year] of question.matchAll(archiveDates)) {
     if (iso) return utcDay(iso);
     const word = name.toLowerCase().replace(/^sept$/, "sep");
     const month = months.findIndex(m => m === word || m.slice(0, 3) === word) + 1;
     if (month) return utcDay([year, String(month).padStart(2, "0"), day.padStart(2, "0")].join("-"));
   }
   return NaN;
+}
+
+const monthNames = new RegExp("\\b(?:" + months.join("|") + ")\\b", "gi");
+
+function period(question: string, day: number) {
+  if (!Number.isFinite(day) && question.match(archiveDates)) return { year: NaN, month: NaN };
+  const years = new Set(question.match(/\b(?:19|20)\d\d\b/g));
+  const names = question.toLowerCase().replace(/\bmay (?:i|we|you|be|have|also|want|need)\b/g, "");
+  const found = new Set(names.match(monthNames));
+  return {
+    year: years.size === 1 ? Number([...years][0]) : NaN,
+    month: found.size === 1 ? months.indexOf([...found][0]) : NaN,
+  };
 }
 
 function sourcePreference(question: string) {
@@ -60,10 +74,8 @@ function build(sessions: Session[]) {
 type Archive = ReturnType<typeof build>;
 type Match = { position: number; score: number };
 
-function calendar(question: string, { index, records }: Archive, k: number): Match[] {
+function calendar(question: string, { index, records }: Archive, k: number, day = queryDate(question), preferred = sourcePreference(question)): Match[] {
   if (!Number.isSafeInteger(k) || k < 1) throw new Error("Invalid ATM-Bench retrieval limit");
-  const preferred = sourcePreference(question);
-  const day = queryDate(question);
   const ranked = index.search(question, Math.max(300, k)).map(hit => {
     const position = Number(hit.id);
     const { kind, day: recorded } = records[position];
@@ -104,12 +116,18 @@ export const atmCalendarAdapter: Adapter<Archive> = {
 
 // Fuse ranks because BM25 and cosine scores have different scales. Only compare
 // dates with the first three matches, before applying any event support.
-function fuse(archive: Archive, sparse: Match[], dense: Match[], k: number) {
+function fuse(archive: Archive, sparse: Match[], dense: Match[], k: number, { year, month }: ReturnType<typeof period>) {
   const scores = new Map<number, number>();
   for (const [hits, weight] of [[sparse, 0.45], [dense, 0.55]] as const) {
     hits.forEach(({ position }, i) => scores.set(position, (scores.get(position) ?? 0) + weight / (5 + i)));
   }
-  const ranked = Array.from(scores, ([position, score]) => ({ position, score })).sort((a, b) => b.score - a.score);
+  const hasPeriod = Number.isFinite(year) || Number.isFinite(month);
+  const ranked = Array.from(scores, ([position, score]) => {
+    if (!hasPeriod) return { position, score };
+    const date = new Date(archive.records[position].day * 86_400_000);
+    const boost = 1 + (year === date.getUTCFullYear() ? 0.55 : 0) + (month === date.getUTCMonth() ? 0.65 : 0);
+    return { position, score: score * boost };
+  }).sort((a, b) => b.score - a.score);
   const anchors = ranked.slice(0, 3);
   for (const hit of ranked) {
     const day = archive.records[hit.position].day;
@@ -163,27 +181,116 @@ async function orderPage(question: string, archive: Archive, hits: Match[], pred
   return ranked.concat(hits.slice(page.length).map(({ position }, i) => ({ position, score: 2 / (8 + page.length + i) })));
 }
 
+const labels = /^(?:Type|Timestamp|Short Caption|Caption|Location|OCR|Tags|Summary|Detail): /gm;
+const eventRadius = 4 * 3_600_000;
+
+function denseFields({ text, kind }: Archive["records"][number]) {
+  const end = text.indexOf(kind === "email" ? "\nDetail: " : "\nCaption: ");
+  if (end < 0) return [text.replace(labels, "")];
+  const lead = text.slice(0, end).replace(/^Timestamp:[^\n]*\n?/m, "").replace(labels, "").trim();
+  if (kind === "email") return [lead || text.replace(labels, "")];
+  const tags = text.lastIndexOf("\nTags: ");
+  const full = text.replace(labels, "");
+  if (tags < end || lead === kind) return [full];
+  const keywords = sliceUtf16Safe(text.slice(tags + "\nTags: ".length).trim(), 239);
+  return [[lead, keywords].filter(Boolean).join("\n"), full];
+}
+
+function instant({ text, day }: Archive["records"][number]) {
+  if (!Number.isFinite(day)) return NaN;
+  // Use UTC for unzoned wall times. A date without a time does not establish proximity.
+  const time = /^(?:Type: (?:image|video)\n)?Timestamp: (\d{4}-\d\d-\d\d)[ T]((?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(Z|[+-]\d\d:\d\d)?(?:\n|$)/.exec(text);
+  return time ? Date.parse(time[1] + "T" + time[2] + (time[3] ?? "Z")) : NaN;
+}
+
+function blend(base: Float32Array, context: Float32Array | Float64Array, weight: number) {
+  let squared = 0;
+  for (const value of context) squared += value * value;
+  const scale = squared < 1e-14 ? 0 : weight / Math.sqrt(squared);
+  const out = new Float32Array(base.length);
+  let length = 0;
+  for (let i = 0; i < base.length; i++) {
+    out[i] = base[i] + context[i] * scale;
+    length += out[i] * out[i];
+  }
+  const norm = Math.sqrt(length) || 1;
+  for (let i = 0; i < out.length; i++) out[i] /= norm;
+  return out;
+}
+
+async function encodeArchive(records: Archive["records"], encode: typeof encodeEvidence) {
+  // Group roughly equal token counts to limit padding. Encoding order must not affect weights.
+  const queue = records.flatMap((record, position) => denseFields(record).map((text, view) => ({
+    position, text, view, size: text.match(/[a-z]+|\d+|[^a-z\d\s]/gi)?.length ?? 0,
+  }))).sort((a, b) => a.size - b.size);
+  const rows = new Array<Float32Array>(records.length);
+  const batchSize = 16;
+  for (let i = 0; i < queue.length; i += batchSize) {
+    const batch = queue.slice(i, i + batchSize);
+    const embeddings = await checkedEmbeddings(encode, batch.map(row => row.text));
+    batch.forEach(({ position, view }, j) => {
+      const value = embeddings[j];
+      const previous = rows[position];
+      if (!previous) rows[position] = value.slice();
+      else if (view === 1) rows[position] = blend(previous, value, 2 / 3);
+      else rows[position] = blend(value, previous, 2 / 3);
+    });
+  }
+  return rows;
+}
+
+// Nearby messages can identify a scene. Only original vectors contribute to
+// the rolling sum, so an image cannot pass a signal on to a distant neighbor.
+function indexArchive(records: Archive["records"], rows: Float32Array[]) {
+  const order = records.map((r, i) => ({ i, time: instant(r) }))
+    .filter(r => Number.isFinite(r.time)).sort((a, b) => a.time - b.time);
+  const active = new Map<number, Float32Array>();
+  const sum = new Float64Array(384);
+  const update = (vector: Float32Array, sign: number) => {
+    for (let d = 0; d < sum.length; d++) sum[d] += sign * vector[d];
+  };
+  let lo = 0, hi = 0;
+  for (const { i, time } of order) {
+    while (hi < order.length && order[hi].time <= time + eventRadius) {
+      const j = order[hi++].i;
+      active.set(j, rows[j]);
+      update(rows[j], 1);
+    }
+    while (lo < hi && order[lo].time < time - eventRadius) {
+      const j = order[lo++].i;
+      update(active.get(j)!, -1);
+      active.delete(j);
+    }
+    if (records[i].kind !== "email" && active.size > 1) {
+      const original = rows[i];
+      update(original, -1);
+      rows[i] = blend(original, sum, 0.25);
+      update(original, 1);
+    }
+  }
+  const vectors = new VectorIndex();
+  rows.forEach((value, i) => vectors.addTransferred(String(i), String(i), value));
+  return vectors;
+}
+
+function denseQuery(question: string) {
+  const separated = question.replace(/\b([A-Za-z]{2,})(20\d\d)\b/g, "$1 $2");
+  return separated.replace(/^(?:(?:could|can) you )?(?:help me (?:find|recall|remember|locate)|show me (?:the|all)|I (?:remember seeing|remember|recall))\s+/i, "").trim() || question;
+}
+
 export function createAtmHybrid(encode = encodeEvidence, predict?: typeof scorePairs): Adapter<Archive & { vectors: VectorIndex }> {
   return {
     name: predict ? "agentmemory-atm-hybrid-rerank" : "agentmemory-atm-hybrid",
     async init(sessions) {
       const archive = build(sessions);
-      const vectors = new VectorIndex();
-      const queue = archive.records.map(({ text }, position) => ({
-        position, text: text.replace(/^(?:Type|Timestamp|Short Caption|Caption|Location|OCR|Tags|Summary|Detail): /gm, ""),
-      })).sort((a, b) => a.text.length - b.text.length);
-      for (let i = 0; i < queue.length; i += 32) {
-        const batch = queue.slice(i, i + 32);
-        const embeddings = await checkedEmbeddings(encode, batch.map(row => row.text));
-        batch.forEach(({ position }, j) => vectors.add(String(position), String(position), embeddings[j]));
-      }
+      const vectors = indexArchive(archive.records, await encodeArchive(archive.records, encode));
       return { ...archive, vectors };
     },
     async query(question, archive, k) {
       if (!Number.isSafeInteger(k) || k < 1) throw new Error("Invalid ATM-Bench retrieval limit");
       if (!archive.records.length || !question.trim()) return [];
       const depth = Math.max(k, 100);
-      const [vector] = await checkedEmbeddings(encode, [question]);
+      const [vector] = await checkedEmbeddings(encode, [denseQuery(question)]);
       const preferred = sourcePreference(question);
       const day = queryDate(question);
       const dense = archive.vectors.search(vector, depth).map(hit => {
@@ -194,7 +301,8 @@ export function createAtmHybrid(encode = encodeEvidence, predict?: typeof scoreP
         return { position, score };
       }).sort((a, b) => b.score - a.score);
       const limit = predict ? Math.max(atmPairPolicy.depth, k) : k;
-      const hits = fuse(archive, calendar(question, archive, depth), dense, limit);
+      const sparse = calendar(question, archive, depth, day, preferred);
+      const hits = fuse(archive, sparse, dense, limit, period(question, day));
       if (!predict) return results(archive, hits);
       const ordered = await orderPage(question, archive, hits, predict);
       return results(archive, ordered.slice(0, k));

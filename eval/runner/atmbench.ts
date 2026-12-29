@@ -58,8 +58,8 @@ async function main() {
     ...(hybrid && {
       embedding: evidenceModel,
       ...(rerank && { reranker: atmPairPolicy }),
-      passages: "One embedding per archive record without its ID header or field labels.",
-      fusion: "45% calendar and 55% cosine reciprocal ranks over the top 100 per index, with nearby-event support.",
+      passages: "One stored vector per record. Email summaries or a 60/40 blend of short and full visual fields, excluding IDs. Timed media add a quarter weight of normalized neighbor context within four hours.",
+      fusion: "45% calendar and 55% cosine reciprocal ranks over the top 100 per index, with requested period and nearby-event support.",
     }),
     ...((hybrid || evidence === atmCalendarAdapter) && {
       lexical: "Evidence index without ID headers. Rerank up to 300 records by requested medium, explicit date and proximity to the three strongest matches.",

@@ -106,6 +106,65 @@ describe("ATM-Bench hybrid retrieval", () => {
     expect(encode).toHaveBeenCalledTimes(2);
   });
 
+  it("combines short and full captions once, without modifying shared encoder buffers", async () => {
+    const compact = unit(0), detail = unit(1);
+    const encode = vi.fn(async (texts: string[]) => texts.map(t => t.includes("tram") ? detail : compact));
+    const adapter = createAtmHybrid(encode);
+    const rows = Array.from({ length: 35 }, (_, i) => ({
+      id: String(i),
+      content: "ID: hidden\nType: video\nTimestamp: \nLocation: plaza\nShort Caption: street\nCaption: tram\nOCR: \nTags: rail",
+    }));
+    const state = await adapter.init([...rows, { id: "mail", content: "Timestamp: \nSummary: ticket\nDetail: tram" }]);
+    const inputs = encode.mock.calls.flatMap(([texts]) => texts);
+    expect(inputs).toHaveLength(71);
+    expect(inputs).toContain("video\nplaza\nstreet\nrail");
+    expect(inputs).toContain("ticket");
+    expect(inputs.join(" ")).not.toContain("hidden");
+    expect(state.vectors.size).toBe(36);
+    const v = state.vectors.get("34")!.embedding;
+    expect(v[0] / v[1]).toBeCloseTo(1.5);
+    expect(state.vectors.get("35")!.embedding).toEqual(unit(0));
+    expect(compact).toEqual(unit(0));
+    expect(detail).toEqual(unit(1));
+  });
+
+  it("combines only immediate neighbors across offsets and ignores missing or invalid times", async () => {
+    const adapter = createAtmHybrid(async texts => texts.map(t => unit(t.includes("harbor") ? 0 : 1)));
+    const state = await adapter.init([
+      image("far", "1970-01-01T08:00:00Z", "mountain"),
+      image("near", "1970-01-01 05:00:00+01:00", "sunset"),
+      { id: "start", content: "Timestamp: 1970-01-01 00:00:00\nSummary: harbor" },
+      image("missing", "1970-01-01", "snow"),
+      image("invalid", "1969-12-31 24:00:00", "boat"),
+      image("impossible", "1969-12-32 00:00:00", "garden"),
+    ]);
+    const at = (i: number) => state.vectors.get(String(i))!.embedding;
+    expect(at(1)[0]).toBeGreaterThan(0);
+    expect(at(2)).toEqual(unit(0));
+    for (const i of [0, 3, 4, 5]) expect(at(i)).toEqual(unit(1));
+  });
+
+  it("boosts unambiguous periods and simplifies only the dense question", async () => {
+    const encode = vi.fn(async (texts: string[]) => texts.map(() => unit(0)));
+    const adapter = createAtmHybrid(encode);
+    const state = await adapter.init([
+      image("old", "2019-01-31", "garden"),
+      image("recent", "2022-05-29", "garden"),
+    ]);
+    const lexical = vi.spyOn(state.index, "search").mockReturnValue([]);
+    const top = async (q: string) => (await adapter.query(q, state, 1))[0].sessionId;
+    const q = "Could you help me find the garden in May?";
+    expect(await top(q)).toBe("recent");
+    expect(lexical).toHaveBeenCalledWith(q, expect.any(Number));
+    expect(encode).toHaveBeenLastCalledWith(["the garden in May?"]);
+    expect(await top("garden in 2022")).toBe("recent");
+    expect(await top("May I see the garden?")).toBe("old");
+    expect(await top("garden in January or May, 2019 or 2022")).toBe("old");
+    expect(await top("garden on 2022-02-30")).toBe("old");
+    await top("How do I remember seeing Expo2022?");
+    expect(encode).toHaveBeenLastCalledWith(["How do I remember seeing Expo 2022?"]);
+  });
+
   it("reranks only the first ten records and returns the same first hit for every requested depth", async () => {
     const rows = Array.from({ length: 13 }, (_, i) =>
       image("source-" + i, "2025-04-03", "Sunset by ferry terminal " + i + "\nOCR: Harbor\nTags: water"));
