@@ -218,9 +218,11 @@ export function ScoreComparison() {
   const family = families.find(f => f.local === suite.local)!;
   const hasContext = (b: Benchmark) => visibleRows(b, peers).filter(r => r.tokens).length >= 2;
   useEffect(() => {
-    function sync() {
-      if (location.hash === "#" + answerAnchor) setChart(answerChart);
-      else if (location.hash === "#" + allAnchor) setChart(chart => ({ ...chart, view: "All benchmarks" }));
+    function sync(event?: HashChangeEvent) {
+      // The router can restore a previous fragment before hashchange runs.
+      const hash = event ? new URL(event.newURL).hash : location.hash;
+      if (hash === "#" + answerAnchor) setChart(answerChart);
+      else if (hash === "#" + allAnchor) setChart(chart => ({ ...chart, view: "All benchmarks" }));
     }
     sync();
     window.addEventListener("hashchange", sync);

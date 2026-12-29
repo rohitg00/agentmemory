@@ -1,17 +1,15 @@
 export function Summit() {
   return (
     <svg viewBox="0 0 540 288" fill="none" aria-hidden="true">
-      <circle cx="412" cy="160" r="92" fill="var(--accent)" />
-      <path d="M2 0H96V3H2ZM55 14H91V19H55ZM0 31H94V37H0Z" fill="var(--bg)" transform="translate(416 146)" />
-      <path d="M0 194L62 169L109 145L134 139L160 115L179 122L209 96L242 81L250 69L277 56L322 0L345 21L363 52L377 63L405 111L439 128L457 150L498 171L540 194Z" fill="var(--ink)" transform="translate(0 94)" />
-      <path d="M0 186L74 140L97 126L119 121L160 89L178 80L199 60L215 50L245 0L231 50L243 41L208 105L224 96L195 149L240 104L208 186Z" fill="var(--bg)" transform="translate(76 102)" />
-      <path d="M0 161L89 137L141 108L175 102L203 79L221 73L239 56L270 39L286 24L307 0L280 53L245 89L262 82L234 117L216 125L176 161Z" fill="var(--accent)" transform="translate(0 127)" />
-      <path d="M18 0L38 30L53 51L41 43L55 75L31 39ZM50 68L76 95L97 120L80 111L61 93ZM61 109L110 154L89 143ZM8 59L17 93L5 122L9 92L0 100ZM110 130L149 151L164 164L139 153Z" fill="var(--bg)" transform="translate(311 113)" />
-      <path d="M15 5L39 28L28 24L33 40H0ZM69 0L93 21L131 40H114Z" fill="var(--accent)" transform="translate(332 248)" />
-      <path d="M0 131Q6 122 52 112C94 102 127 90 112 83C97 76 72 78 109 63L161 43Q195 31 178 28C168 26 195 6 202 0" stroke="var(--bg)" strokeWidth="4" transform="translate(89 157)" />
-      <rect x="320" y="16" width="3" height="80" fill="var(--ink)" />
-      <path d="M0 5.12C22 -10.88 32 17.12 63 2.12L51 22.12L61 36.12C33 50.12 16 24.12 0 38.12Z" fill="var(--accent)" transform="translate(323 11.88)" />
-      <path d="M0 29Q10 25 20 35Q22 23 34 19M43 7Q50 5 55 10Q56 3 64 0M33 44Q39 40 45 46Q45 39 53 38" stroke="var(--ink)" strokeWidth="2.5" transform="translate(94 115)" />
+      <circle cx="415" cy="160" r="89" fill="var(--accent)" />
+      <path d="M0 5.567C25 -12.433 43 20.567 75 2.567L61 24.567L74 44.567C43 61.567 27 28.567 0 46.567Z" fill="var(--accent)" transform="translate(296 9.433)" />
+      <rect x="294" y="13" width="4" height="83" fill="var(--ink)" />
+      <path d="M0 206L58 182L110 150L138 143L159 117L174 122L206 92L233 80L250 64L263 52L296 0L322 28L350 72L373 93L402 134L424 142L446 165L478 177L540 206Z" fill="var(--ink)" transform="translate(0 82)" />
+      <path d="M0 196L117 154L162 110L210 57L240 0L227 57L245 40L209 106L227 92L182 160L220 134L193 196Z" fill="var(--bg)" transform="translate(56 92)" />
+      <path d="M0 178L74 148L125 120L153 106L191 70L217 59L242 34L270 0L247 56L257 47L221 106L240 93L202 135L150 178Z" fill="var(--accent)" transform="translate(16 110)" />
+      <path d="M0 160C13 132 114 135 107 114C103 102 67 118 77 100C85 86 149 83 145 70C143 63 125 69 129 61C132 55 155 51 165 36L188 0L168 38C159 52 135 57 134 62C133 64 147 60 150 69C158 88 87 92 84 102C82 107 112 98 116 113C123 141 28 145 18 160Z" fill="var(--bg)" transform="translate(89 128)" />
+      <path d="M0 0L30 45L26 32L57 76L37 61L63 98L24 58ZM0 69L34 123L16 109L32 146L3 109ZM73 102L98 120L121 130L147 153L110 136Z" fill="var(--bg)" transform="translate(307 112)" />
+      <path d="M0 48C9 43 21 43 29 51C30 40 42 32 53 31C40 37 33 46 32 58Q20 44 0 48ZM62 9Q72 4 81 10Q85 1 98 0Q86 5 83 17Q74 8 62 9Z" fill="var(--ink)" transform="translate(80 97)" />
     </svg>
   );
 }

@@ -8,8 +8,8 @@ import s from "./page.module.css";
 type Suite = (typeof runs.suites)[number];
 
 const groups = [
-  { label: "Measured results", suites: runs.suites.filter((suite) => suite.mode !== "check") },
-  { label: "Prompt preparation", suites: runs.suites.filter((suite) => suite.mode === "check") },
+  { label: "Scored runs", suites: runs.suites.filter((suite) => suite.mode !== "check") },
+  { label: "Prompt checks", suites: runs.suites.filter((suite) => suite.mode === "check") },
 ];
 
 const symbols: Record<string, string> = {
@@ -44,10 +44,12 @@ function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }
         <strong>{check ? count(view.n) : percent(best)}</strong>
         <div>
           <b>{view.metric}</b>
-          <span>
-              {check ? "Within the prompt limit" : suite.rows[bestIndex].label}
+          {!check && (
+            <span>
+              {suite.rows[bestIndex].label}
               {suite.mode === "count" && " · " + count(view.values[bestIndex]) + "/" + count(view.n)}
             </span>
+          )}
         </div>
         {delta > 0 && (
           <span className={s.delta}>+{delta.toFixed(2)} pts <span>vs Evidence</span></span>
@@ -119,7 +121,6 @@ export function Explorer() {
           <h2>{suite.name}</h2>
           <span className={s.meta}>{suite.kind} · {count(view.n)} {view.unit}</span>
         </div>
-        <p className={s.question}>{suite.question}</p>
         {suite.views.length > 1 && (
           <nav className={s.switch} aria-label={suite.name + " results"}>
             {suite.views.map((item) => (
@@ -130,7 +131,8 @@ export function Explorer() {
         )}
         <Results suite={suite} view={view} />
         <details className={s.method} key={suite.id}>
-          <summary>Method and source code</summary>
+          <summary>Method and code</summary>
+          <p className={s.question}>{suite.question}</p>
           <p>{suite.method}</p>
           <ul>
             {suite.rows.map((row, i) => (

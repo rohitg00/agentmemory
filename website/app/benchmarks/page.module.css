@@ -8,17 +8,17 @@
 
 .hero {
   display: grid;
-  grid-template-columns: 1.28fr 1fr;
+  grid-template-columns: 1.1fr 1fr;
   align-items: end;
-  gap: 32px;
-  padding-top: clamp(36px, 4vw, 72px);
+  gap: 12px;
+  padding-top: clamp(32px, 3.5vw, 60px);
 }
 
 .hero > div { padding-bottom: clamp(24px, 2.4vw, 40px); }
 .hero svg { display: block; width: 100%; max-width: 560px; margin-left: auto; }
-.hero h1 { margin: 18px 0; font-size: clamp(2.5rem, 4.55vw, 4.2rem); letter-spacing: -.052em; line-height: 1.03; }
+.hero h1 { margin: 18px 0; font-size: clamp(2.5rem, 4.75vw, 4.25rem); letter-spacing: -.052em; line-height: 1.03; }
 .hero h1 span { color: var(--warm); }
-.hero p { max-width: 31em; font-size: var(--t-lead); line-height: 1.5; }
+.hero p { font-size: var(--t-lead); line-height: 1.5; }
 
 .heroLinks { display: flex; flex-wrap: wrap; column-gap: clamp(12px, 2vw, 28px); }
 .analysis, .contents a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
@@ -130,6 +130,8 @@
   border-radius: 9px;
   background: var(--sunk);
 }
+
+.report > .switch { margin-top: 12px; }
 
 .switch a, .switch button {
   display: grid;
@@ -296,6 +298,9 @@
 }
 
 @media (max-width: 960px) {
+  .hero { grid-template-columns: 1.35fr 1fr; gap: 0; }
+  .hero h1 { font-size: 5.4vw; }
+  .heroLinks { font-size: var(--t-14); }
   .rail { padding-inline: 8px; }
   .report { padding-inline: 20px; }
   .chart { --label: 8.25rem; --value: 4rem; font-size: .8125rem; }
@@ -337,17 +342,14 @@
   .report { padding-top: 20px; }
   .example { margin: 44px 0; }
   .trace { margin-top: 24px; }
-  .hero { grid-template-columns: 1.5fr 1fr; gap: 0; }
-  .hero h1 { font-size: 5.4vw; }
 
   .switch > a, .switch > button { min-height: 40px; }
 }
 
 @media (max-width: 630px) {
-  .heroLinks { font-size: var(--t-14); }
   .hero { padding-top: 32px; display: block; position: relative; }
   .hero h1 { margin: 14px 0; font-size: 9.5vw; }
-  .heroLinks { display: grid; margin-top: 12px; min-height: clamp(112px, 26vw, 144px); align-content: center; width: 48%; padding-bottom: 12px; }
+  .heroLinks { display: grid; margin-top: 8px; min-height: clamp(112px, 26vw, 144px); align-content: center; width: 48%; padding-bottom: 12px; }
   .analysis i { display: none; }
   .analysis b { display: block; color: var(--warm); }
   .heroLinks .analysis { min-height: 44px; margin: 0; }

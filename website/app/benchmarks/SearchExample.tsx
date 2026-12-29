@@ -12,7 +12,7 @@ const searches = [
     calendar: [1, 2, 3, 4, 5, 7],
     hybrid: [1, 2, 3, 5, 6, 7],
     lexical: [1, 3, 4, 5, 9],
-    note: "Calendar and local hybrid found all six photos. Scoped BM25 missed one.",
+    note: "Calendar and local hybrid found all six photos by rank 7.",
   },
   {
     label: "Food photos",
@@ -22,7 +22,7 @@ const searches = [
     calendar: [1, 6, 7],
     hybrid: [1, 4],
     lexical: [],
-    note: "Calendar returned all three photos. Local hybrid recovered two and scoped BM25 missed all three.",
+    note: "Only Calendar found all three photos.",
   },
   {
     label: "Event date",
@@ -32,7 +32,7 @@ const searches = [
     calendar: [1],
     hybrid: [],
     lexical: [1],
-    note: "Calendar and scoped BM25 put the right email first. Local hybrid missed it in the top ten.",
+    note: "Calendar and scoped BM25 ranked the event email first.",
   },
 ];
 
@@ -42,10 +42,10 @@ export function SearchExample() {
     <section className={s.example} aria-labelledby="example-heading">
       <div>
         <span className="eyebrow">ATM-Bench</span>
-        <h2 id="example-heading">Inside a search</h2>
-        <p>Each square is a search result, in rank order. Orange marks a source the question needs.</p>
+        <h2 id="example-heading">Top 10 results</h2>
+        <p>Each square shows a rank. Orange marks a required source.</p>
         <a className={s.link} href={"https://huggingface.co/datasets/Jingbiao/ATM-Bench/blob/78e826dc07e97466b2f54443831ef9a83ab8b27c/data/atm-bench/atm-bench.json"}>
-          Original questions ↗
+          Original questions <span aria-hidden="true">↗</span>
         </a>
       </div>
       <div className={s.trace}>

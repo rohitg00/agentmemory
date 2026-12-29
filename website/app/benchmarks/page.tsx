@@ -41,7 +41,7 @@ export default function BenchmarksPage() {
           <div>
             <span className="eyebrow">AgentMemory benchmarks</span>
             <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
-            <p>Six tools, {questions} questions. A hit requires every supporting source.</p>
+            <p>We tested six tools on {questions} questions.</p>
             <div className={s.heroLinks}>
               <a className={s.analysis} href={"#" + allAnchor}>All benchmarks <span aria-hidden="true">↓</span></a>
               <a className={s.analysis} href={"#" + answerAnchor}><span>LongMemEval-S <i>·</i> <b>{(100 * answers.accuracy).toFixed(1)}% accuracy <span aria-hidden="true">↓</span></b></span></a>
@@ -88,8 +88,8 @@ export default function BenchmarksPage() {
           <details className={s.disclosure}>
             <summary>How to read and reproduce these results</summary>
             <Prose>
-              <p>The explorer shows five retrieval tests, PersonaMem and MemoryAgentBench scores, and prompt sizes for all four BEAM tiers. The <a href="#score-comparison">comparison charts</a> also show graded answers for LoCoMo, LongMemEval-S and completed BEAM tiers. Compare runs with the same dataset, reader, judge and context limit.</p>
-              <p>The download contains aggregate results with the source revision for each run. The <a href="/benchmark-grades.json">grading report</a> lists model settings and receipt hashes. Open the method under a chart to inspect the runner at that revision. The <a href={guide}>evaluation guide</a> covers the original eight suites. See the <a href={REPO_URL + "/blob/" + runs.readerEvidence.revision + "/docs/benchmarks/ci.md"}>retrieval checks</a> for Calendar and prompt preparation.</p>
+              <p>The explorer shows local scores and prompt sizes. For graded answers, see the <a href="#score-comparison">comparison charts</a>. Compare runs with the same dataset, reader, judge and context limit.</p>
+              <p>The download records scores and code revisions. Open a chart’s method for the source code or the <a href="/benchmark-grades.json">grading report</a> for model settings and receipt hashes. The <a href={guide}>evaluation guide</a> covers the original eight suites. See the <a href={REPO_URL + "/blob/" + runs.readerEvidence.revision + "/docs/benchmarks/ci.md"}>retrieval checks</a> for Calendar and prompt preparation.</p>
               <p>Start in a clean clone with Node.js and Python 3.8+ installed. These commands run Calendar retrieval on ATM-Bench. The first run downloads the pinned dataset.</p>
               <Command text={"git fetch origin " + calendar.revision + "\ngit switch --detach FETCH_HEAD" + "\nnpm install\nnpm run build\nnpm run eval:atmbench -- --adapter atm-calendar"} />
               <p>Each question contributes equally. Finding two out of three sources gives that question 66.67% recall. Finding the only required source gives it 100%.</p>
