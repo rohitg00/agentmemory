@@ -52,6 +52,26 @@ describe("search posting frequencies", () => {
     expect(SearchIndex.deserialize(original).search("cobalt")).toEqual(copy.search("cobalt"));
   });
 
+  it("keeps scores local across nested, interrupted and repeated searches", () => {
+    const index = new SearchIndex({ indexType: false });
+    index.add(row("a", "cobalt coral"));
+    index.add(row("b", "quartz coral"));
+    index.add(row("c", "quartz cobalt"));
+    const saved = index.serialize();
+    const queries = ["coral quartz", "cobalt coral", "quartz cobalt"];
+    const expected = queries.map(query => SearchIndex.deserialize(saved).search(query));
+    const revision = index.watchRevision("c");
+    expect(index.search(queries[0], 2, "all", id => {
+      expect(index.search(queries[1])).toEqual(expected[1]);
+      return id !== "b";
+    })).toEqual(expected[0].filter(hit => hit.obsId !== "b"));
+    expect(() => index.search(queries[2], 1, "all", () => { throw new Error("stop"); })).toThrow("stop");
+    expect(queries.map(query => index.search(query))).toEqual(expected);
+    expect(index.serialize()).toBe(saved);
+    expect(revision.isCurrent()).toBe(true);
+    revision.release();
+  });
+
   it("round trips an empty reverse list alongside searchable documents", () => {
     const index = new SearchIndex({ indexType: false });
     index.add(row("empty", ""));
@@ -81,10 +101,12 @@ describe("search posting frequencies", () => {
     index.add(row("a", "cobalt"));
     index.add(row("b", "coral"));
     const encoded = index.serialize();
-    for (const damage of ["orphan", "unknown", "duplicateId", "duplicateTerm", "duplicateRow", "missingRow"]) {
+    for (const damage of ["orphan", "unknown", "missingEntry", "emptyPosting", "duplicateId", "duplicateTerm", "duplicateRow", "missingRow"]) {
       const damaged = JSON.parse(encoded);
       if (damage === "orphan") damaged.inverted[0][1].push("b");
       if (damage === "unknown") damaged.docTerms[0][1][0][0] = "coral";
+      if (damage === "missingEntry") damaged.entries.pop();
+      if (damage === "emptyPosting") damaged.entries[0][1].termCount = 0;
       if (damage === "duplicateId") damaged.inverted[0][1].push("a");
       if (damage === "duplicateTerm") damaged.docTerms[0][1].push(["cobalt", 1]);
       if (damage === "duplicateRow") damaged.docTerms.push(damaged.docTerms[0]);

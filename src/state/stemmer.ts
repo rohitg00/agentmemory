@@ -1,4 +1,14 @@
-const step2 = Object.entries({
+function suffixRule(replacements: Record<string, string>) {
+  const pattern = new RegExp("(?:" + Object.keys(replacements).join("|") + ")$");
+  return (word: string): string => {
+    const match = pattern.exec(word);
+    if (!match) return word;
+    const base = word.slice(0, match.index);
+    return measure(base) > 0 ? base + replacements[match[0]] : word;
+  };
+}
+
+const step2 = suffixRule({
   ational: "ate", tional: "tion", enci: "ence", anci: "ance",
   izer: "ize", iser: "ise", abli: "able", alli: "al",
   entli: "ent", eli: "e", ousli: "ous", ization: "ize",
@@ -7,7 +17,7 @@ const step2 = Object.entries({
   iviti: "ive", biliti: "ble",
 });
 
-const step3 = Object.entries({
+const step3 = suffixRule({
   icate: "ic", ative: "", alize: "al", alise: "al",
   iciti: "ic", ical: "ic", ful: "", ness: "",
 });
@@ -65,21 +75,7 @@ export function stem(word: string): string {
     w = w.slice(0, -1) + "i";
   }
 
-  for (const [suffix, replacement] of step2) {
-    if (w.endsWith(suffix)) {
-      const base = w.slice(0, -suffix.length);
-      if (measure(base) > 0) w = base + replacement;
-      break;
-    }
-  }
-
-  for (const [suffix, replacement] of step3) {
-    if (w.endsWith(suffix)) {
-      const base = w.slice(0, -suffix.length);
-      if (measure(base) > 0) w = base + replacement;
-      break;
-    }
-  }
+  w = step3(step2(w));
 
   const suffix = /(ement|ment|tion|sion|ance|ence|able|ible|ism|ate|iti|ous|ive|ize|ise|ant|ent|al|er|ic|ou)$/.exec(w);
   if (suffix) {
