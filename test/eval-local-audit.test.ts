@@ -136,6 +136,40 @@ describe("replaying local benchmark outputs", () => {
     await expect(run()).rejects.toThrow(/BEAM judge must return/);
   });
 
+  it("keeps capped reader outputs at zero credit only with an explicit, matching output limit", async () => {
+    const { items, rows, inputs, controls, excluded, run } = fixture();
+    const replay = (limit: number) => auditLocal(items, inputs, rows, 128, { kind: "beam", controls, excluded }, limit);
+    const capped = rows[1];
+    capped.reader.finish = "length";
+    capped.reader.outputTokens = 48;
+    await expect(replay(48)).rejects.toThrow(/Unexpected judge/);
+    capped.judges = [];
+    await expect(run()).rejects.toThrow(/output limit/);
+    for (const invalid of [0, -1, 0.1, Infinity, 47, 49]) await expect(replay(invalid)).rejects.toThrow(/output limit/);
+    expect(await replay(48)).toMatchObject({ overall: 0.25, readerMaxTokens: 48, truncated: 1, retainedTruncated: 1,
+      questionCount: 3, retained: 3, judgeCalls: 2, gradeCounts: { 0: 1, 0.5: 0, 1: 1 } });
+    excluded.add(JSON.stringify(["one", items[1].type, items[1].question]));
+    expect(await replay(48)).toMatchObject({ overall: 0.5, allQuestions: 0.25, truncated: 1, retainedTruncated: 0 });
+    rows[2].reader.outputTokens = 49;
+    await expect(replay(48)).rejects.toThrow(/output limit/);
+    rows[2].reader.outputTokens = 2;
+    rows[2].judges[0].finish = "length";
+    await expect(replay(48)).rejects.toThrow();
+    rows[2].judges[0].finish = "stop";
+    capped.reader.promptSha256 = hash("substitution");
+    await expect(replay(48)).rejects.toThrow(/Reader request mismatch/);
+  });
+
+  it("counts a truncated answer as a miss even when its partial text is correct", async () => {
+    const { items, rows, inputs } = fixture();
+    const questions = items.slice(0, 2).map(item => ({ ...item, category: 1, type: "multi-hop" }));
+    const valid = call("judge", locomo().judge(questions[1], "East").text, '{"label":"CORRECT"}');
+    const outputs = [{ id: rows[0].id, reader: { ...rows[0].reader, finish: "length" }, judges: [] },
+      { ...rows[1], judges: [valid] }];
+    const report = await auditLocal(questions, inputs.slice(0, 2), outputs, 128, { kind: "locomo" }, 2);
+    expect(report).toMatchObject({ overall: 0.5, truncated: 1, retained: 2, judgeCalls: 1 });
+  });
+
   it("reconstructs the question-specific judge input for both short-answer benchmarks", async () => {
     for (const kind of ["locomo", "longmemeval-s"] as const) {
       const { items, rows, inputs } = fixture();
@@ -148,6 +182,20 @@ describe("replaying local benchmark outputs", () => {
       row.judges[0].output = "unrecognized";
       await expect(go()).rejects.toThrow();
     }
+  });
+
+  it("sends only completed ATM-Bench answers to the scorer and preserves their alignment", async () => {
+    const { items, rows, inputs } = fixture();
+    rows[0].judges = [];
+    rows[1].reader.finish = "length";
+    rows[1].judges = [];
+    rows[2].judges = [call("judge", "original prompt", '{"accuracy":true}')];
+    const evaluate = async (batch: { question: string }[]) => {
+      expect(batch.map(q => q.question)).toEqual([items[0].question, items[2].question]);
+      return [0.5, "original prompt"];
+    };
+    const result = await auditLocal(items, inputs, rows, 128, { kind: "atmbench", evaluate }, 2);
+    expect(result).toMatchObject({ overall: 0.5, truncated: 1, retained: 3, judgeCalls: 1 });
   });
 
   it("uses the ATM scorer for numeric and list answers and judges only open-ended answers", async () => {

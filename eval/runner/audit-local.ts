@@ -14,6 +14,7 @@ import type { QaItem } from "./qa/pipeline.js";
 const { values } = parseArgs({ options: {
   benchmark: { type: "string" }, tier: { type: "string" }, data: { type: "string" }, exclusions: { type: "string" },
   controls: { type: "string" }, "print-beam-controls": { type: "boolean" },
+  "reader-max-tokens": { type: "string" },
   prompts: { type: "string" }, responses: { type: "string" }, "context-tokens": { type: "string" },
 } });
 const { benchmark, tier, data } = values;
@@ -22,6 +23,8 @@ const lines = (path: string) => readFileSync(path, "utf8").trim().split("\n").ma
 async function replay() {
   assert(values.prompts && values.responses && values["context-tokens"], "Supply --prompts, --responses and --context-tokens");
   const limit = Number(values["context-tokens"]);
+  const cap = values["reader-max-tokens"];
+  const readerMaxTokens = cap === undefined ? undefined : Number(cap);
   const responses = lines(values.responses);
   const inputs = lines(values.prompts);
   if (benchmark === "beam") {
@@ -29,7 +32,7 @@ async function replay() {
     assert(values.controls, "BEAM requires --controls with recorded judge scale checks");
     const { items, dataset } = await loadBeam(tier as BeamTier, { data, download: false, smoke: false });
     const excluded = exclusions(values.exclusions, tier as BeamTier);
-    const result = await auditLocal(items, inputs, responses, limit, { kind: "beam", excluded, controls: lines(values.controls) });
+    const result = await auditLocal(items, inputs, responses, limit, { kind: "beam", excluded, controls: lines(values.controls) }, readerMaxTokens);
     return { dataset, tier, metric: "rubric coverage including event coverage", ...result };
   }
   assert(!tier && !values.exclusions && !values.controls, "--tier, --exclusions and --controls apply to BEAM only");
@@ -40,7 +43,7 @@ async function replay() {
       answerability: "answerable", goldSessionIds: q.evidenceIds, haystack: [] }));
     const { evaluate } = await prepareScorer(true);
     const messages = inputs.map(r => ({ ...r, id: r.questionId }));
-    const result = await auditLocal(items, messages, responses, limit, { kind: "atmbench", evaluate });
+    const result = await auditLocal(items, messages, responses, limit, { kind: "atmbench", evaluate }, readerMaxTokens);
     return { dataset, metric: "ATM-Bench answer score", ...result };
   }
   assert(benchmark === "locomo" || benchmark === "longmemeval-s", "Unknown benchmark");
@@ -51,7 +54,7 @@ async function replay() {
       assert(q.answer !== undefined);
       return { ...q, groupKey: q.id, answer: q.answer, answerability: q.answerability ?? "answerable" };
     });
-  const result = await auditLocal(items, inputs, responses, limit, { kind: benchmark });
+  const result = await auditLocal(items, inputs, responses, limit, { kind: benchmark }, readerMaxTokens);
   return { dataset, metric: "answer accuracy", ...result };
 }
 

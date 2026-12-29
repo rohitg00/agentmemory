@@ -17,7 +17,8 @@ const call = z.object({
   model: text, modelSha256: digest, promptSha256: digest, inputTokens: tokens, outputTokens: tokens,
   setupSha256: digest.optional(), finish: z.literal("stop"), output: text,
 });
-const response = z.object({ id: text, reader: call, judges: z.array(call) }).strict();
+const readerCall = call.extend({ finish: z.enum(["stop", "length"]) });
+const response = z.object({ id: text, reader: readerCall, judges: z.array(call) }).strict();
 const prompt = z.object({ id: text, prompt: text, promptSha256: digest, tokens });
 const control = z.object({ id: text, judge: call }).strict();
 const route = "The response should state that departure is from Bristol and arrival is in Cardiff.";
@@ -32,7 +33,7 @@ export function beamControlPrompts() {
   return scaleChecks.map(({ id, input }) => ({ id, prompt: input, promptSha256: hash(input) }));
 }
 
-type Call = z.infer<typeof call>;
+type Call = z.infer<typeof readerCall>;
 type Plan = { kind: "beam"; excluded: Set<string>; controls: unknown[] } | { kind: "locomo" | "longmemeval-s" }
   | { kind: "atmbench"; evaluate: (rows: Response[]) => Promise<(number | string)[]> };
 
@@ -80,7 +81,11 @@ const range = (values: number[]) => ({ mean: average(values), max: Math.max(...v
 
 // Replay recorded outputs against pinned references. The reader never receives the
 // evaluator's task type, answer, exclusion list or per-question grading criteria.
-export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: unknown[], limit: number, plan: Plan) {
+export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: unknown[], limit: number,
+  plan: Plan, readerMaxTokens?: number) {
+  if (readerMaxTokens !== undefined) {
+    assert(Number.isSafeInteger(readerMaxTokens) && readerMaxTokens > 0, "Invalid reader output limit");
+  }
   assert(items.length > 0 && Number.isSafeInteger(limit) && limit > 0, "Invalid cohort or prompt limit");
   index(items, items.length);
   const messages = index(inputs.map(r => prompt.parse(r)), items.length);
@@ -97,16 +102,25 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
     if (plan.kind === "beam") assert(beamConversationText(request.prompt) === request.prompt, "BEAM annotation in reader input");
     assert(request.promptSha256 === row.reader.promptSha256, "Reader request mismatch");
     const prediction = reader.check(row.reader, request.prompt);
-    return { item, prediction, request, row };
+    const truncated = row.reader.finish === "length";
+    if (truncated) assert(readerMaxTokens === row.reader.outputTokens, "Truncation requires a matching reader output limit");
+    if (readerMaxTokens !== undefined) assert(row.reader.outputTokens <= readerMaxTokens, "Reader exceeded output limit");
+    return { item, prediction, request, row, truncated };
   });
-  const atm = plan.kind === "atmbench" ? await plan.evaluate(prepared.map(({ item, prediction }) =>
-    ({ type: item.type, question: item.question, answer: item.answer, prediction }))) : null;
-  if (atm) assert(atm.length === items.length, "Missing ATM-Bench scores");
+  const completed = prepared.filter(r => !r.truncated);
+  assert(completed.length, "No completed answers");
+  const atm = new Map<string, number | string>();
+  if (plan.kind === "atmbench") {
+    const values = await plan.evaluate(completed.map(({ item, prediction }) =>
+      ({ type: item.type, question: item.question, answer: item.answer, prediction })));
+    assert(values.length === completed.length, "Missing ATM-Bench scores");
+    completed.forEach(({ item }, i) => atm.set(item.id, values[i]));
+  }
   const benchmark = plan.kind === "locomo" ? locomo() : longMemEval({ cot: false });
   const exclusions = new Set(plan.kind === "beam" ? plan.excluded : []);
   let judgeCalls = 0;
   const gradeCounts = { 0: 0, 0.5: 0, 1: 0 };
-  const results = prepared.map(({ item, prediction, row }, i) => {
+  const results = prepared.map(({ item, prediction, row, truncated }) => {
     let used = 0;
     function grade(input: string) {
       const c = row.judges[used++];
@@ -117,13 +131,16 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
     let score: number;
     if (plan.kind === "beam") {
       assert(item.rubric?.length, "Empty BEAM rubric");
-      score = average(item.rubric.map(criterion => {
+      score = truncated ? 0 : average(item.rubric.map(criterion => {
         const gradeValue = parseNugget(grade(beamNuggetPrompt(criterion, prediction))).score;
         gradeCounts[gradeValue]++;
         return gradeValue;
       }));
-    } else if (atm) {
-      const value = atm[i];
+    } else if (truncated) {
+      score = 0;
+    } else if (plan.kind === "atmbench") {
+      const value = atm.get(item.id);
+      assert(value !== undefined, "Missing ATM-Bench score");
       score = typeof value === "number" ? value : judgeScore(grade(value));
     } else {
       const label = grade(benchmark.judge(item, prediction).text);
@@ -133,7 +150,7 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
     assert(used === row.judges.length, "Unexpected judge calls");
     assert(Number.isFinite(score) && score >= 0 && score <= 1, "Invalid score");
     const excluded = exclusions.delete(JSON.stringify([item.groupKey, item.type, item.question]));
-    return { groupKey: item.groupKey, questionType: item.type, score, excluded };
+    return { groupKey: item.groupKey, questionType: item.type, score, excluded, truncated };
   });
   assert(!exclusions.size, "Unmatched exclusion");
   const retained = results.filter(r => !r.excluded);
@@ -155,7 +172,10 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
   }
   return {
     ...(calibration && { calibration, gradeCounts }),
-    comparable: false, reader: reader.result(), judge: judge.result(), questionCount: items.length,
+    ...(readerMaxTokens !== undefined && { readerMaxTokens, truncated: items.length - completed.length,
+      retainedTruncated: retained.filter(r => r.truncated).length }),
+    comparable: false, reader: reader.result(), judge: judgeCalls || calibration ? judge.result() : null,
+    questionCount: items.length,
     retained: retained.length, judgeCalls, tokenLimit: limit, tokenizer: "o200k_base",
     input: range(prepared.map(r => r.request.tokens)), nativeInput: range(prepared.map(r => r.row.reader.inputTokens)),
     output: range(prepared.map(r => r.row.reader.outputTokens)),
