@@ -186,6 +186,51 @@ const privateV1 = 'a [REDACTED]SECRET-TAIL">x</private> z';
 const codeSource = original + ' compare "<private " when a > b';
 const codeV1 = 'inspect APP_[REDACTED_SECRET] next compare "[REDACTED]';
 
+it.each([
+  [false, 65536, "p", "s", privateSource, privateV1],
+  [true, 65536, " p ", " s ", privateSource, privateV1],
+  [false, 1048576, "p", "s", codeSource, codeV1],
+  [true, 65536, " p ", " s ", codeSource, codeV1],
+] as const)("retains a private replay at the exact v1 record limit (%#)", async (retain, cap, p, s, source, v1) => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", String(cap));
+  vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", String(retain));
+  const limit = spoolPolicy().maxRecordBytes;
+  const seed = fixture(source, p, s);
+  const line = { v: 1, eventId: seed.eventId, spooledAt: timestamp, reason: "offline", attempts: 0,
+    body: { ...seed.body, data: { ...seed.data, prompt: v1 } } };
+  const pad = "pad ".repeat(limit / 4).slice(0, limit - Buffer.byteLength(JSON.stringify(line)) - 1);
+  const f = fixture(pad + source, p, s);
+  f.enqueue({ data: { ...f.data, prompt: pad + v1 } });
+  expect(spoolSummary(base).bytes).toBe(limit);
+  expect(await f.run(await f.preview()), f.output.join("\n")).toBe(0);
+  expect(JSON.parse(f.output.at(-1)!)).toMatchObject({ matched: 1, confirmed: 1 });
+  expect(f.request).toHaveBeenCalledTimes(1);
+  const sent = JSON.parse(String(f.request.mock.calls[0]![1]?.body));
+  expect(sent.data.queuedPrivateHint).toBeDefined();
+  expect(sent.data.prompt).toBe(scrubHookPrompt(pad + source).prompt);
+  const after = spoolSummary(base);
+  expect(after).toMatchObject({ records: 0, retained: 1 });
+  expect(after.retainedBytes).toBeLessThanOrEqual(limit);
+  reconcileSent(base, "nextBoot");
+  const attempts: unknown[] = [];
+  await drainSpool(base, async rec => { attempts.push(rec.body); return "retry-record"; });
+  expect(spoolSummary(base).bytes).toBeLessThanOrEqual(after.retainedBytes);
+  await drainSpool(base, async rec => { attempts.push(rec.body); return "duplicate"; });
+  expect(attempts).toEqual([sent, sent]);
+  expect((await f.post(attempts[1])).body).toMatchObject({ status: "duplicate", eventId: f.target });
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(1);
+});
+
+it("keeps the v1 line when the safe private prompt itself exceeds the record limit", async () => {
+  vi.stubEnv("AGENTMEMORY_CAPTURE_SPOOL_MAX_BYTES", "65536");
+  vi.stubEnv("AGENTMEMORY_RETAIN_TURN_TEXT", "false");
+  const f = fixture(codeSource + "extra ".repeat(3000));
+  f.enqueue({ data: { ...f.data, prompt: codeV1 } });
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
 async function publishV1(f: ReturnType<typeof fixture>, prompt: string) {
   const { project, sessionId } = f.body;
   const key = captureKey(project, sessionId, f.eventId);

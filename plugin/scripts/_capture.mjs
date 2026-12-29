@@ -876,6 +876,78 @@ function withoutImage(body) {
 		}
 	};
 }
+function validPrivateAck(q) {
+	if (!Array.isArray(q) || q.length !== 10) return false;
+	const [session, project, cwd, timestamp, turn, prompt, shared, end, hashes, extra] = q;
+	return [
+		session,
+		project,
+		cwd,
+		timestamp,
+		turn,
+		prompt
+	].every((v) => typeof v === "string") && Number.isSafeInteger(shared) && shared >= 0 && shared <= prompt.length && Number.isSafeInteger(end) && end >= 10 && typeof hashes === "string" && /^[\w-]{86}$/.test(hashes) && !!extra && typeof extra === "object" && !Array.isArray(extra);
+}
+function packPrivateAck(rec) {
+	const { eventId, hookType, sessionId, legacySessionJson, project, cwd, timestamp, data, ...body } = rec.body;
+	if (eventId !== rec.eventId || hookType !== "prompt_submit" || versionedTurn(eventId, rec.body) !== "content") return;
+	const { turn_id, prompt, queuedPrivateHint, ...extra } = data;
+	if (!queuedPrivateHint || typeof queuedPrivateHint !== "object") return;
+	const { digest, prefix, shared, end } = queuedPrivateHint;
+	if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest) || typeof prefix !== "string" || !/^[0-9a-f]{64}$/.test(prefix)) return;
+	let session = sessionId;
+	if (typeof legacySessionJson === "string") try {
+		session = JSON.parse(legacySessionJson);
+	} catch {
+		return;
+	}
+	if (typeof session !== "string" || safeSessionId(session.trim()) !== sessionId || (session.trim() === session ? void 0 : JSON.stringify(session)) !== legacySessionJson) return;
+	const hashes = Buffer.from(digest + prefix, "hex").toString("base64url");
+	const q = [
+		session,
+		project,
+		cwd,
+		timestamp,
+		turn_id,
+		prompt,
+		shared,
+		end,
+		hashes,
+		extra
+	];
+	return validPrivateAck(q) ? {
+		body,
+		q
+	} : void 0;
+}
+function unpackPrivateAck(rec, q) {
+	if (!validPrivateAck(q)) throw new Error("Invalid private replay");
+	const [session, project, cwd, timestamp, turn_id, prompt, shared, end, hashes, extra] = q;
+	const hex = Buffer.from(hashes, "base64url").toString("hex");
+	const queuedPrivateHint = {
+		digest: hex.slice(0, 64),
+		prefix: hex.slice(64),
+		shared,
+		end
+	};
+	rec.body = {
+		...rec.body,
+		eventId: rec.eventId,
+		hookType: "prompt_submit",
+		project,
+		cwd,
+		timestamp,
+		sessionId: safeSessionId(session.trim()),
+		...session !== session.trim() ? { legacySessionJson: JSON.stringify(session) } : {},
+		data: {
+			...extra,
+			turn_id,
+			prompt,
+			queuedPrivateHint
+		}
+	};
+	if (versionedTurn(rec.eventId, rec.body) !== "content") throw new Error("Invalid private replay ID");
+}
 function encodeRecord(rec, keepAttempts = false, limit = rec.ackBytes ?? Infinity) {
 	if (rec.ackAtMs === void 0) return JSON.stringify(rec);
 	const { v: _v, ackAtMs, ackBytes: _bytes, bootId, spooledAt, attempts, ...rest } = rec;
@@ -897,6 +969,7 @@ function encodeRecord(rec, keepAttempts = false, limit = rec.ackBytes ?? Infinit
 	const elapsed = (ackAtMs - at).toString(36);
 	const minimal = {
 		...rest,
+		...packPrivateAck(rec),
 		spooledAt: copy.spooledAt
 	};
 	const overhead = Buffer.byteLength(JSON.stringify({
@@ -925,6 +998,10 @@ function parseLines(text, onRecord, requireV1 = false) {
 					continue;
 				}
 				if (rec.at !== void 0) {
+					if (rec.q !== void 0) {
+						unpackPrivateAck(rec, rec.q);
+						delete rec.q;
+					}
 					const ack = Date.parse(rec.spooledAt);
 					const packed = typeof rec.at === "string" && /^(-?[0-9a-z]+)\.([0-9a-z]+)$/.exec(rec.at);
 					const at = packed ? ack - parseInt(packed[1], 36) : rec.at;

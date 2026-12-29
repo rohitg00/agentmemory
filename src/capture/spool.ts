@@ -23,6 +23,7 @@ import { basename, join, resolve } from "node:path";
 import { readEnvFileValue } from "../secret-store.js";
 import { resolveDataDir } from "../cli-data-dir.js";
 import { scrubRecord } from "../functions/privacy.js";
+import { safeSessionId } from "../utils/utf16.js";
 import { codexEvent, legacyTurnSlot, spoolDeliveryKey, versionedTurn } from "./event-id.js";
 
 export interface SpoolRecord {
@@ -369,7 +370,55 @@ function withoutImage(body: Record<string, unknown>): Record<string, unknown> {
 // V1 hooks expire copies from spooledAt and identify protected copies by
 // reason. An acknowledged copy stores its original queue time in "at":
 // a 13-digit timestamp fits exactly in the space for v:1 and attempts:0.
-type PackedAck = { at?: number | string; sent?: number; held?: number; n?: number };
+type PackedAck = { at?: number | string; sent?: number; held?: number; n?: number; q?: unknown };
+
+type PrivateAck = [session: string, project: string, cwd: string, timestamp: string, turn: string,
+  prompt: string, shared: number, end: number, hashes: string, extra: Record<string, unknown>];
+
+function validPrivateAck(q: unknown): q is PrivateAck {
+  if (!Array.isArray(q) || q.length !== 10) return false;
+  const [session, project, cwd, timestamp, turn, prompt, shared, end, hashes, extra] = q;
+  return [session, project, cwd, timestamp, turn, prompt].every(v => typeof v === "string") &&
+    Number.isSafeInteger(shared) && shared >= 0 && shared <= prompt.length &&
+    Number.isSafeInteger(end) && end >= "[REDACTED]".length &&
+    typeof hashes === "string" && /^[\w-]{86}$/.test(hashes) &&
+    !!extra && typeof extra === "object" && !Array.isArray(extra);
+}
+
+// A v1 prompt may occupy the entire record budget. For a tight recovery
+// copy, store the content ID once and the two comparison hashes in base64url.
+// Keep the original deletion cutoff, retry counter and optional fields.
+function packPrivateAck(rec: SpoolRecord) {
+  const { eventId, hookType, sessionId, legacySessionJson, project, cwd, timestamp, data, ...body } = rec.body;
+  if (eventId !== rec.eventId || hookType !== "prompt_submit" || versionedTurn(eventId, rec.body) !== "content") return;
+  const { turn_id, prompt, queuedPrivateHint, ...extra } = data as Record<string, unknown>;
+  if (!queuedPrivateHint || typeof queuedPrivateHint !== "object") return;
+  const { digest, prefix, shared, end } = queuedPrivateHint as Record<string, unknown>;
+  if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest) ||
+      typeof prefix !== "string" || !/^[0-9a-f]{64}$/.test(prefix)) return;
+  // The queue address also identifies the trimmed destination. Only fold
+  // these fields if unpacking the original spelling is lossless.
+  let session = sessionId;
+  if (typeof legacySessionJson === "string") {
+    try { session = JSON.parse(legacySessionJson); } catch { return; }
+  }
+  if (typeof session !== "string" || safeSessionId(session.trim()) !== sessionId ||
+      (session.trim() === session ? undefined : JSON.stringify(session)) !== legacySessionJson) return;
+  const hashes = Buffer.from(digest + prefix, "hex").toString("base64url");
+  const q = [session, project, cwd, timestamp, turn_id, prompt, shared, end, hashes, extra];
+  return validPrivateAck(q) ? { body, q } : undefined;
+}
+
+function unpackPrivateAck(rec: SpoolRecord, q: unknown) {
+  if (!validPrivateAck(q)) throw new Error("Invalid private replay");
+  const [session, project, cwd, timestamp, turn_id, prompt, shared, end, hashes, extra] = q;
+  const hex = Buffer.from(hashes, "base64url").toString("hex");
+  const queuedPrivateHint = { digest: hex.slice(0, 64), prefix: hex.slice(64), shared, end };
+  rec.body = { ...rec.body, eventId: rec.eventId, hookType: "prompt_submit", project, cwd, timestamp,
+    sessionId: safeSessionId(session.trim()), ...(session !== session.trim() ? { legacySessionJson: JSON.stringify(session) } : {}),
+    data: { ...extra, turn_id, prompt, queuedPrivateHint } };
+  if (versionedTurn(rec.eventId, rec.body) !== "content") throw new Error("Invalid private replay ID");
+}
 
 function encodeRecord(rec: SpoolRecord, keepAttempts = false, limit = rec.ackBytes ?? Infinity): string {
   if (rec.ackAtMs === undefined) return JSON.stringify(rec);
@@ -386,7 +435,7 @@ function encodeRecord(rec: SpoolRecord, keepAttempts = false, limit = rec.ackByt
   // milliseconds and retry count in base 36, reserving the original width
   // so a v1 hook still has its replacement credit after a failed send.
   const elapsed = (ackAtMs - at).toString(36);
-  const minimal = { ...rest, spooledAt: copy.spooledAt };
+  const minimal = { ...rest, ...packPrivateAck(rec), spooledAt: copy.spooledAt };
   const overhead = Buffer.byteLength(JSON.stringify({ ...minimal, at: "" })) + 1;
   const width = Math.max(1, Math.min(11, limit - overhead) - elapsed.length - 1);
   // This counter is diagnostic only. Saturate it before displacing payload.
@@ -411,6 +460,10 @@ function parseLines(text: string, onRecord?: (record: SpoolRecord, bytes: number
           continue;
         }
         if (rec.at !== undefined) {
+          if (rec.q !== undefined) {
+            unpackPrivateAck(rec, rec.q);
+            delete rec.q;
+          }
           const ack = Date.parse(rec.spooledAt);
           const packed = typeof rec.at === "string" && /^(-?[0-9a-z]+)\.([0-9a-z]+)$/.exec(rec.at);
           const at = packed ? ack - parseInt(packed[1]!, 36) : rec.at;
