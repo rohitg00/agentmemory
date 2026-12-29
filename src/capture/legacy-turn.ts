@@ -214,7 +214,7 @@ export function queuedPriorTurn(rec: InboxRecord, key: string | undefined) {
   if (payload.hookType === "stop") return payload.codexTurn.role === "assistant" && rec.key === key && rec.eventId === binding.eventId;
   if (!binding.legacyEventId || binding.legacyEventId !== rec.eventId) return false;
   return captureKey(project, sessionId, binding.eventId) === key ||
-    guardedRecovery.legacyId(key, false, binding.eventId) === binding.eventId;
+    guardedRecovery.legacyId(key, false, binding.eventId, payload.timestamp) === binding.eventId;
 }
 
 export const ambiguousPrompt = new Error("Cannot verify clipped legacy prompt");
@@ -420,11 +420,11 @@ export async function priorTurnPrompt(
       turn.verifiedPromptEventId !== binding.eventId) return;
   const known = (id?: string) => !!id && (id === binding.eventId ||
     (turn.verifiedPromptEventId === binding.eventId && turn.promptEventId === id) ||
-    id === guardedRecovery.legacyId(key, false, id));
+    id === guardedRecovery.legacyId(key, false, id, row.timestamp));
   // Only the guarded transcript drain, holding the observation lock, can
   // bind a different spelling to a proven, complete legacy source.
   const matched = (actual: string) => {
-    if (!confirm || actual !== guardedRecovery.legacyId(key, true)) return row;
+    if (!confirm || actual !== guardedRecovery.legacyId(key, true, undefined, row.timestamp)) return row;
     if ((turn.promptEventId && turn.promptEventId !== actual) ||
         (turn.verifiedPromptEventId && turn.verifiedPromptEventId !== binding.eventId)) throw ambiguousPrompt;
     if (turn.verifiedPromptEventId === binding.eventId) return row;

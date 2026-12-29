@@ -586,6 +586,77 @@ it.each(["preview", "retained", "pending", "recovery"])(
   },
 );
 
+it.each(["preview", "retained", "pending", "recovery"])(
+  "recovers comparisons separated by a saved v1 capture (%s)", async path => {
+    const prefix = 'function check() { return "';
+    const first = prefix + '<private note=demo" > 5; }';
+    const next = first.replace("5", "6");
+    const { sdk, send, kv, observationId } = await oldMaskedPrompt(prefix + "[REDACTED]", path);
+    const earlier = "2026-09-30T23:59:59.900Z";
+    const later = "2026-10-01T00:00:02Z";
+    const o = { ...options(), from: earlier, dryRun: false };
+    const prompt = (message: string, at: string) =>
+      line("event_msg", { type: "user_message", turn_id: "a", message }).replace(time, at);
+    writeFileSync(o.path, line("session_meta", { id: "s" }) + prompt(first, earlier) + prompt(next, later));
+    const service = {
+      withExclusionGuard: async (_event: unknown, work: () => Promise<void>) => work(),
+      invoke: async (id: string, payload: unknown) => sdk.trigger(id, payload),
+      save: async () => {},
+    };
+    expect(await send(next)).toMatchObject({ code: "ambiguous_prompt", retryable: true });
+    for (let replay = 0; replay < 2; replay++) {
+      expect(await reconcileTurns(o, service)).toMatchObject({ confirmed: 2 });
+      expect(await send(first)).toMatchObject({ status: "duplicate", observationId });
+      const second = await send(next);
+      expect(second).toMatchObject({ status: "duplicate" });
+      expect(second.observationId).not.toBe(observationId);
+      expect(await kv.get(KV.observations("s"), second.observationId!)).toMatchObject({ source: { userPrompt: next } });
+      expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+    }
+  },
+);
+
+it.each(["delayed", "literal", "hidden", "out of range", "invalid time", "skew"])(
+  "holds v1 comparison pairs without a unique capture window (%s)", async scenario => {
+    const prefix = 'return "';
+    const old = prefix + "[REDACTED]";
+    const { sdk, kv, observationId } = await oldMaskedPrompt(old, "preview");
+    const earlier = "2026-09-30T23:59:00Z";
+    const later = "2026-10-01T00:00:01Z";
+    const first = prefix + '<private note=demo" > 5';
+    const row = (message: string, at: string, ignored = false) =>
+      line("event_msg", { type: "user_message", turn_id: "a", message, ignored }).replace(time, at);
+    const at = scenario === "delayed" ? time : scenario === "invalid time" ? "invalid" : later;
+    const other = scenario === "literal" ? old : first.replace("5", "6");
+    writeFileSync(options().path, line("session_meta", { id: "s" }) +
+      row(first, scenario === "skew" ? later : earlier) + row(other, at, scenario === "hidden"));
+    const save = vi.fn(async (_cursor: TurnCheckpoint) => {});
+    await expect(reconcileTurns({ ...options(), from: earlier, dryRun: false,
+      ...(scenario === "out of range" ? { to: later } : {}),
+    }, {
+      withExclusionGuard: async (_, work) => work(), invoke: (name, input) => sdk.trigger(name, input), save,
+    })).rejects.toThrow();
+    expect(save).not.toHaveBeenCalled();
+    expect(await kv.listKeys(KV.observations("s"))).toEqual([observationId]);
+    expect((await kv.get<CompressedObservation>(KV.observations("s"), observationId))?.codexTurn?.verifiedPromptEventId)
+      .toBeUndefined();
+  },
+);
+
+it("does not use a comparison timestamp to discard a shared recovery slot", async () => {
+  const { sdk, kv, rec } = await oldMaskedPrompt('return "[REDACTED]', "recovery");
+  const prompt = (n: number) => line("event_msg", { type: "user_message", turn_id: "a",
+    message: 'return "<private note=demo" > ' + n });
+  writeFileSync(options().path, line("session_meta", { id: "s" }) +
+    prompt(5) + prompt(6).replace(time, "2026-10-01T00:00:02Z"));
+  const save = vi.fn(async (_cursor: TurnCheckpoint) => {});
+  await expect(reconcileTurns({ ...options(), dryRun: false }, {
+    withExclusionGuard: async () => "excluded", invoke: (name, input) => sdk.trigger(name, input), save,
+  })).rejects.toThrow();
+  expect(save).not.toHaveBeenCalled();
+  expect(await kv.get(KV.captureRecoveryInbox, rec.key)).toEqual({ ...rec, recovery: true });
+});
+
 it.each([true, false])("guards competing prompts with one v1 private spelling (saved=%s)", async saved => {
   const { sdk, kv, publish, observationId } = legacyPrompt('Compare "[REDACTED]');
   if (saved) await publish();

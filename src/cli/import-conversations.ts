@@ -403,7 +403,8 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
   const canonical = { project: toWellFormedUtf16(o.project.trim()), sessionId: safeSessionId(o.session.trim()) };
   // Different follow-ups (including literal placeholders outside the
   // selection) can share one old mask. Index only digests, never its tail.
-  const privateOwners = new Map<string, string | null>();
+  const privateOwners = new Map<string, { digest: string; first: number; others?: number[] }>();
+  const publicTimes = new Map<number, number>();
   const privateId = (turn: string, prompt: string) =>
     codexEvent(canonical.project, canonical.sessionId, "prompt_submit", { turn_id: turn, prompt })?.eventId;
   const entries = rows(parseJsonLines(input));
@@ -452,8 +453,10 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
       if (privateTag.test(p.message) || p.message.includes("[REDACTED]")) {
         const id = privateId(turn, legacyPrivateSpelling(p.message));
         if (id) {
-          const owner = sourceDigest(p.message);
-          privateOwners.set(id, !privateOwners.has(id) || privateOwners.get(id) === owner ? owner : null);
+          const digest = sourceDigest(p.message);
+          const owner = privateOwners.get(id);
+          if (!owner) privateOwners.set(id, { digest, first: index - 1 });
+          else if (owner.digest !== digest) (owner.others ??= []).push(index - 1);
         }
       }
     }
@@ -473,6 +476,10 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
     const data = { turn_id: turn, [field]: filtered };
     const binding = codexEvent(canonical.project, canonical.sessionId, hookType, { ...p, ...data });
     if (!binding) continue;
+    // Only selected, visible examples that the current scrubber preserves
+    // can participate. A literal mask or a hidden alternative rules it out.
+    if (user && privateTag.test(content) && !content.includes("[REDACTED") &&
+        filtered === normalizePromptCharacters(content).trim()) publicTimes.set(index - 1, at);
     const known = events.get(binding.eventId);
     if (known) {
       if (known.digest !== digest || String((known.payload.data as Row)[field]).trim() !== filtered.trim()) {
@@ -491,8 +498,17 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
   }
   if (!sessionSeen) invalid();
   const selected = [...events].filter(([, event]) => !cancelled.has(event.turn));
-  const ambiguousPrivate = (turn: string, prompt: string) => privateOwners.get(privateId(turn, prompt) ?? "") === null;
-  return { entries, selected, original, readStartedAt, fingerprint: hash.digest("hex"), ambiguousPrivate };
+  const ownerOf = (turn: string, prompt: string) => privateOwners.get(privateId(turn, prompt) ?? "");
+  const ambiguousPrivate = (turn: string, prompt: string) => !!ownerOf(turn, prompt)?.others;
+  // A saved v1 capture can predate every competing comparison. Only the
+  // first transcript message can claim that slot, never a pending file
+  // selected by spelling alone. A missing time, tie or reorder fails closed.
+  const beforeCompetitors = (turn: string, prompt: string, index: number) => {
+    const owner = ownerOf(turn, prompt);
+    if (owner?.first !== index || !publicTimes.has(index)) return;
+    return owner.others?.reduce((end, i) => Math.min(end, publicTimes.get(i) ?? -Infinity), Infinity);
+  };
+  return { entries, selected, original, readStartedAt, fingerprint: hash.digest("hex"), ambiguousPrivate, beforeCompetitors };
 }
 
 // Recover only a real v1 pending delivery. No transcript authority or file
@@ -601,7 +617,7 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
   const dryRun = o.dryRun !== false;
   if (!dryRun && typeof service?.withExclusionGuard !== "function") throw new Error("Missing deletion/exclusion guard");
   if (!dryRun && !codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
-  const { entries, selected, original, readStartedAt, fingerprint, ambiguousPrivate } = await readTurnSelection(o);
+  const { entries, selected, original, readStartedAt, fingerprint, ambiguousPrivate, beforeCompetitors } = await readTurnSelection(o);
   const offset = o.cursor?.index ?? 0;
   const anchor = selected[offset - 1];
   const oldStop = o.cursor && anchor?.[1].payload.hookType === "stop"
@@ -645,8 +661,8 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
       } : undefined;
       // A pre-upgrade hook may have left the qualifier or the end of a
       // masked field visible. Compare its address in this guard only.
-      let previous: { eventId?: string; originalId?: string; masked: boolean; privateChanged: boolean; ambiguous: boolean } | undefined;
-      const legacyId = prior ? (maskedOnly = false, atOrigin = false, comparing?: string) => {
+      let previous: { eventId?: string; originalId?: string; masked: boolean; privateChanged: boolean; ambiguous: boolean; before?: number } | undefined;
+      const legacyId = prior ? (maskedOnly = false, atOrigin = false, comparing?: string, capturedAt?: string) => {
         if (!previous) {
           const message = (entries[sourceIndex]!.payload as Row).message;
           if (typeof message !== "string") return;
@@ -658,12 +674,18 @@ export async function reconcileTurns(o: TurnSelection, service?: RecoveryService
           const data = { turn_id: turn, prompt };
           const eventId = codexEvent(project, session, "prompt_submit", data)?.eventId;
           const originalId = origin && codexEvent(origin.project, origin.sessionId, "prompt_submit", data)?.eventId;
-          previous = { eventId, originalId, masked, privateChanged,
-            ambiguous: privateChanged && (message.includes("[REDACTED]") || ambiguousPrivate(turn, prompt)) };
+          const ambiguous = privateChanged && (message.includes("[REDACTED]") || ambiguousPrivate(turn, prompt));
+          previous = { eventId, originalId, masked, privateChanged, ambiguous,
+            before: ambiguous ? beforeCompetitors(turn, prompt, sourceIndex) : undefined };
         }
         if (maskedOnly && !previous.masked) return;
         const id = atOrigin ? previous.originalId : previous.eventId;
         if (!previous.ambiguous) return id;
+        // Use the existing v1 event time, not the retry or receipt clock.
+        if (previous.before !== undefined && capturedAt) {
+          const at = instant(capturedAt);
+          if (instant(payload.timestamp) <= at && at < previous.before) return id;
+        }
         // Only a real conflicting v1 row blocks recovery. With an empty
         // turn slot the two content-addressed follow-ups remain distinct.
         if (id && id === comparing) throw ambiguousPrompt;

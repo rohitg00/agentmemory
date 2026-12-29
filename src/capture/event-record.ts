@@ -10,7 +10,7 @@ import { withKeyedLock, withKeyedLocks } from "../state/keyed-mutex.js";
 // No serialized API flag can recreate the authorization after an interruption.
 type CheckPreview = (preview: string) => boolean;
 type MaskPositions = () => string | undefined;
-type LegacyId = (maskedOnly?: boolean, original?: boolean, comparing?: string) => string | undefined;
+type LegacyId = (maskedOnly?: boolean, original?: boolean, comparing?: string, capturedAt?: string) => string | undefined;
 type ConfirmPrompt = (slot: string, actual: string) => { eventId: string; data?: HookPayload["data"] } | undefined;
 type RecoveryOrigin = {
   project: string; sessionId: string; prior: string; key: string; mixedFinal?: string;
@@ -51,9 +51,11 @@ export const guardedRecovery = {
   },
   matchesPreview: (key: string, preview: string) => proofFor(key)?.check?.(preview) === true,
   maskPositions: (key: string) => proofFor(key)?.positions?.(),
-  legacyId(key: string, maskedOnly = false, comparing?: string) {
+  legacyId(key: string, maskedOnly = false, comparing?: string, capturedAt?: string) {
     const active = proofFor(key);
-    return active?.legacy?.(maskedOnly, active.key !== key, comparing);
+    // The exclusion-only discard path must never gain permission to
+    // remove an ambiguous slot from a timestamp.
+    return active?.legacy?.(maskedOnly, active.key !== key, comparing, active.confirm ? capturedAt : undefined);
   },
   verifiedPrompt(slot: string, actual: string) {
     return recovery.getStore()?.confirm?.(slot, actual);
