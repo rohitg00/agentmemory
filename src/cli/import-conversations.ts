@@ -3,7 +3,7 @@ import { codexTurnsEnabled } from "../config.js";
 import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
 import { ambiguousPrompt, legacyTurnAddress, queuedPrivateHint, uncertainLegacyMask } from "../capture/legacy-turn.js";
-import { legacyPrivateSpelling, normalizePromptCharacters, scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
+import { legacyPrivateSpelling, normalizePromptCharacters, scrubCodexPrompt, scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent, internalCodexHost, legacyTurnPromptId, legacyTurnSlot, spoolDeliveryKey } from "../capture/event-id.js";
 import { isSpoolTimestamp } from "../functions/capture.js";
 import type { SpoolRecord } from "../capture/spool.js";
@@ -464,7 +464,7 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
     if (typeof content !== "string" || !content.trim() || (user && !text(content))) continue;
     // Compare before redaction, but never put this digest or the original in the payload.
     const digest = sourceDigest(content);
-    const filtered = filterImportText(content);
+    const filtered = filterImportText(content, user ? scrubCodexPrompt : undefined);
     if (!filtered) continue;
     const at = instant(row.timestamp);
     if (at < start || at >= end) continue;

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { scrubImportText } from "../functions/privacy.js";
+import { scrubCodexPrompt } from "../functions/privacy.js";
 import { safeSessionId, toWellFormedUtf16 } from "../utils/utf16.js";
 
 export const EVENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}$/;
@@ -171,7 +171,7 @@ export function codexEvent(project: string, sessionId: string, event: string, ho
   sessionId = safeSessionId(sessionId);
   const identity = [project, sessionId, turnId, role, event];
   const legacyEventId = role === "user" ? legacyTurnPromptId(project, sessionId, turnId) : undefined;
-  if (role === "user") identity.push(digest([scrubImportText(content).trim()]));
+  if (role === "user") identity.push(digest([scrubCodexPrompt(content).trim()]));
   const eventId = "evc_" + digest([JSON.stringify(identity)]);
   return { eventId, legacyEventId, turn: { turnId, role, event } };
 }

@@ -2,6 +2,7 @@ import { extname } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { getAgentId } from "../config.js";
+import { hookAgentId } from "../hooks/_endpoint.js";
 import { fingerprintId } from "../state/schema.js";
 import type { Memory } from "../types.js";
 import { knownAgents } from "./connect/index.js";
@@ -272,7 +273,9 @@ export async function runFileImport({
         validateTarget(base, false, values.port, values.instance);
         const expected = values["expect-preview"];
         if (!expected) throw new Error("Recovery requires --expect-preview with the preview fingerprint.");
-        const plan = await pendingPromptSelector(selection, expected, getAgentId());
+        // Match exactly the owner the hook queued. The CLI's hydrated
+        // process.env can also contain an unrelated daemon-only AGENT_ID.
+        const plan = await pendingPromptSelector(selection, expected, hookAgentId(shellEnv));
         const result = await recoverPendingPrompts(base, secret, dirs, request, plan);
         log(JSON.stringify(result));
         return result.confirmed === result.matched ? 0 : 1;

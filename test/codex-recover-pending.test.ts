@@ -81,8 +81,8 @@ function fixture(message = original, project = "p", sessionId = "s", firstAt = t
   const args = [path, "--reconcile-turns", "--project", project, "--session", sessionId, "--from", timestamp,
     "--to", "2026-10-02T00:00:00Z"];
   const output: string[] = [];
-  const run = (extra: string[], url = base, secret = "local-token") => runFileImport({
-    base: url, source: "codex", args: [...args, ...extra], secret, request,
+  const run = (extra: string[], url = base, secret = "local-token", shellEnv = process.env) => runFileImport({
+    base: url, source: "codex", args: [...args, ...extra], secret, request, shellEnv,
     log: s => output.push(s), error: s => output.push(s),
   });
   async function preview() {
@@ -133,6 +133,22 @@ it.each([["p", "s"], [" p ", " s "]])("recovers a held masked turn through the e
   });
   expect(ids.sort()).toEqual([f.eventId, f.target].sort());
   expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(1);
+});
+
+it.each([
+  [{}, undefined],
+  [{ AGENT_ID: " shell " }, "shell"],
+  [{ AGENT_ID: "shell", CLAUDE_PLUGIN_OPTION_AGENT_ID: " plugin " }, "plugin"],
+] as const)("recovers the original hook agent with a separate daemon setting (%#)", async (shell, agentId) => {
+  // The CLI has already hydrated process.env from the settings file.
+  vi.stubEnv("AGENT_ID", "daemon");
+  const f = fixture();
+  f.enqueue({ agentId: "other" });
+  f.enqueue(agentId ? { agentId } : {});
+  expect(await f.run(await f.preview(), base, "local-token", shell)).toBe(0);
+  expect(f.request).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).agentId).toBe(agentId);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 1 });
 });
 
 it("requires a matching preview, a local target and the original queue entry before any send", async () => {

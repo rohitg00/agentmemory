@@ -13,7 +13,7 @@ type PrivateTag = {
   end: number;
   kind: "open" | "fragment" | "close" | "boundary";
   valueEnd?: number;
-  rank?: number;
+  comparison?: boolean;
   exampleAfter?: boolean;
   spare?: number;
 };
@@ -23,26 +23,27 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
   const assignment = /[^\s"'<>/=]+\s*=\s*/y;
   let quotedValue = false;
   let fragment = false;
-  let wordEnd = false;
-  // Only compare candidates competing for the same delimiter. A complete
-  // attribute list outranks trailing prose, then a punctuated excerpt.
-  let rank = 2;
+  let comparison = false;
+  let attributeAfterQuote = false;
+  let operand = false;
   for (let i = start; i < input.length;) {
     if (input[i] === ">") {
       // A quoted excerpt can be a comparison operand itself, as in
       // "<private x=demo" > 5. Do not infer a body from a quoted example.
-      if (fragment && wordEnd) {
-        const number = /\s*[+-]?\d/y;
-        number.lastIndex = i + 1;
-        if (number.test(input)) rank = 0;
+      if (fragment && !attributeAfterQuote) {
+        const rhs = /\s*(?:[+-]?\d|=|[\p{L}_](?![\p{L}\p{N}_]))/uy;
+        rhs.lastIndex = i + 1;
+        comparison ||= operand || rhs.test(input);
       }
-      return { at, end: i + 1, kind: fragment ? "fragment" : "open", rank };
+      return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison };
     }
     if (input[i] === "<") break;
     if (/\s/.test(input[i]!)) { i++; continue; }
     if (input[i] === outer) return; // outer quote after a complete attribute or bare prefix
     assignment.lastIndex = i;
-    if (assignment.test(input)) {
+    const assigned = assignment.test(input);
+    if (assigned) {
+      if (fragment) attributeAfterQuote = true;
       i = assignment.lastIndex;
       const quote = input[i];
       if (quote === '"' || quote === "'") {
@@ -52,16 +53,20 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
         i = end + 1;
         continue;
       }
-    } else if (fragment && wordEnd) {
-      // Bare words after an outer quote can introduce a comparison.
-      // Padding and actual name=value attributes are not prose.
-      rank = Math.min(rank, 1);
     }
     // Bare labels and unquoted values are whole tokens, including
     // apostrophes and punctuation. An outer quote ending a token may
     // delimit an example. Later assignments in prose cannot undo it.
     const word = i;
     while (i < input.length && !/[\s<>]/.test(input[i]!)) i++;
+    if (fragment && !assigned) {
+      // A quoted example can be followed by a condition or expression.
+      // Treat ordinary flag attributes alike regardless of how the
+      // preceding value ends. Padding alone never proves a comparison.
+      const name = input.slice(word, i);
+      comparison ||= /^(?:if|when|then|where|while|and|or|assert)$/i.test(name);
+      operand = name.length === 1 || /[.()[\]+:*?!\\/]/u.test(name);
+    }
     if (outer && input[i] !== ">") {
       // A comma, period or closing bracket can follow a quoted snippet.
       // An embedded apostrophe in a label like don't-copy stays data.
@@ -69,10 +74,7 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
       const quote = token.lastIndexOf(outer);
       if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) {
         fragment = true;
-        // Distinguish the end of a quoted identifier from punctuation
-        // embedded in an unquoted label.
-        wordEnd = /[\p{L}\p{N}_]/u.test(token[quote - 1] ?? "");
-        if (quote < token.length - 1) rank = 0;
+        comparison ||= quote < token.length - 1;
       }
     }
   }
@@ -154,7 +156,7 @@ function privateTags(input: string, legacy: boolean) {
   let possible = 0;
   let definite = 0;
   let nextFragment = Infinity;
-  const independent: number[] = [];
+  let independent = 0;
   let unmatchedExample = false;
   let tentative: PrivateTag | undefined;
   for (let i = tags.length - 1; i >= 0; i--) {
@@ -163,10 +165,10 @@ function privateTags(input: string, legacy: boolean) {
     if (tag.kind !== "fragment") tentative = undefined;
     if (tag.kind === "close" || tag.kind === "boundary") {
       if (tag.kind === "boundary") {
-        tag.spare = tag.valueEnd! < nextFragment ? independent.length : definite;
+        tag.spare = tag.valueEnd! < nextFragment ? independent : definite;
       } else {
         definite++;
-        independent.push(tag.end);
+        independent++;
       }
       // A boundary with a spare real close is an alternative, not a
       // second match for an earlier example.
@@ -176,24 +178,21 @@ function privateTags(input: string, legacy: boolean) {
       // ordinary words holds a tentative match only until a stronger
       // opener needs it. Never take an active block's sole close.
       if (tag.kind === "fragment") {
-        if (!possible && tentative && (tag.rank! > tentative.rank! || (tag.rank === 2 && tentative.rank === 2))) {
+        if (!possible && tentative && !tag.comparison) {
           tentative.spare = 0;
           possible++;
         }
         // Nested blocks can sit between a complete attribute list and
         // the only quoted closing example in an unterminated body.
-        const protect = tag.rank === 2 && (tag.exampleAfter || unmatchedExample);
+        const protect = !tag.comparison && (tag.exampleAfter || unmatchedExample);
         tag.spare = protect ? Math.max(1, possible) : possible;
         nextFragment = quoteBefore(input, tag.at);
         if (possible) tentative = protect ? undefined : tag;
       } else {
         definite = Math.max(0, definite - 1);
       }
-      // For bare words after a quote, require a separate wrapper around
-      // the whole block before it can take another opener's closing tag.
-      const end = independent.at(-1);
-      if (tag.kind === "open" || tag.rank === 2 ||
-          (tag.rank === 1 && end !== undefined && input[end] === input[nextFragment])) independent.pop();
+      // A comparison cannot take a structural close from an active body.
+      if (!tag.comparison) independent = Math.max(0, independent - 1);
       possible = Math.max(0, possible - 1);
     }
   }
@@ -259,7 +258,7 @@ export function legacyPrivateSpelling(input: string): string {
 }
 
 export function stripImportData(input: string): string {
-  return redactSecrets(redactPrivateBlocks(input), true);
+  return redactSecrets(redactPrivateBlocks(input), "import");
 }
 
 // Character equivalence only. Callers comparing historical spellings
@@ -278,6 +277,12 @@ export function scrubImportText(text: string): string {
   return stripImportData(normalizeImportText(text));
 }
 
+// The hook, receiver, legacy comparison and transcript must derive the
+// same address. General imports retain the stricter credential rule.
+export function scrubCodexPrompt(text: string): string {
+  return redactSecrets(redactPrivateBlocks(normalizeImportText(text)), "codex");
+}
+
 // A clipped legacy source can end inside a credential name. Give the
 // receiver a kind per mask: qualified (q), bare (b), already scrubbed
 // (s), or a literal or unverified placeholder (?). An optional delimiter indicates
@@ -285,9 +290,9 @@ export function scrubImportText(text: string): string {
 export function scrubHookPrompt(text: string): { prompt: string; maskKinds?: string } {
   // Hints may guide legacy comparisons, but must never affect the text
   // used for identity or expose a suffix hidden by a later redaction pass.
-  const prompt = scrubImportText(text);
+  const prompt = scrubCodexPrompt(text);
   if (!prompt.includes("[REDACTED_SECRET]")) return { prompt };
-  const tagged = redactSecrets(redactPrivateBlocks(normalizeImportText(text)), true, true);
+  const tagged = redactSecrets(redactPrivateBlocks(normalizeImportText(text)), "codex", true);
   if (tagged.replace(/\0[qbs][12~]?/g, "") !== prompt) return { prompt };
   let maskKinds = "";
   for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs][12~]?))?\]/g)) {
@@ -299,16 +304,15 @@ export function scrubHookPrompt(text: string): { prompt: string; maskKinds?: str
 }
 
 export function stripSecrets(input: string): string {
-  return redactSecrets(input, false);
+  return redactPass(input, "legacy", false);
 }
 
-function redactSecrets(input: string, importing: boolean, classify = false): string {
-  if (!importing) return redactPass(input, false, false);
+function redactSecrets(input: string, mode: "import" | "codex", classify = false): string {
   // Masking one value can expose a word boundary for the next. The hook,
   // worker and importer must agree even when the hook already scrubbed it.
   let text = input;
   for (let pass = 0; pass < 4; pass++) {
-    const clean = redactPass(text, importing, classify);
+    const clean = redactPass(text, mode, classify);
     if (clean === text) return clean;
     text = clean;
   }
@@ -331,17 +335,23 @@ function maskHint(field: string, qualified: boolean): string {
   return kind + (quote === '"' ? "1" : quote === "'" ? "2" : "~");
 }
 
-function redactPass(input: string, importing: boolean, classify: boolean): string {
+// Only a complete, unqualified TypeScript annotation on the literal
+// identifier token. Quoted values, assignments and longer values stay masked.
+const TOKEN_ANNOTATION = /^token[ \t]*:[ \t]*(?:number|boolean|string|bigint|symbol|object|unknown|never|void|any)(?:\[\])*[)}\]]*`?\.?$/;
+
+function redactPass(input: string, mode: "legacy" | "import" | "codex", classify: boolean): string {
   const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
   let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), standard);
   result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), standard + "@");
   result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + '"');
-  if (importing) {
+  if (mode !== "legacy") {
     // Match the complete value before the general token patterns can mask just its prefix.
     result = result.replace(
       /\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi,
-      (field: string, qualifier: string | undefined) => classify
-        ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]",
+      (field: string, qualifier: string | undefined) => {
+        if (mode === "codex" && TOKEN_ANNOTATION.test(field)) return field;
+        return classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]";
+      },
     ).replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
   }
   for (const source of SECRET_PATTERN_SOURCES) {

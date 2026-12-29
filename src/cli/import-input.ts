@@ -24,8 +24,8 @@ export function restrictedMetadata(row: Row, restricted: (meta: Row) => boolean)
   return false;
 }
 
-export function filterImportText(text: string): string {
-  const result = scrubImportText(text).trim();
+export function filterImportText(text: string, scrub = scrubImportText): string {
+  const result = scrub(text).trim();
   return result.replace(/\[REDACTED(?:_SECRET)?\]/g, "").trim() ? result : "";
 }
 

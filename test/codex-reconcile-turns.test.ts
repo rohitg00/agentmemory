@@ -42,6 +42,28 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it("keeps token type prompts distinct across capture, replay and reconciliation", async () => {
+  const prompts = ["Use token: number", "Use token: boolean", "Use token: number"];
+  writeFileSync(options().path, line("session_meta", { id: "s" }) + prompts.map(message =>
+    line("event_msg", { type: "user_message", turn_id: "a", message })).join(""));
+  const sdk = mockSdk({ looseTrigger: true }), kv = mockKV();
+  registerObserveFunction(sdk as never, kv as never, undefined, 5000);
+  registerCaptureFunctions(sdk as never, kv as never, { durableAfterMs: 0 });
+  const service = {
+    withExclusionGuard: async (_event: unknown, work: () => Promise<void>) => work(),
+    invoke: async (id: string, payload: unknown) => sdk.trigger(id, payload),
+    save: async () => {},
+  };
+  for (const prompt of prompts) {
+    await sdk.trigger("mem::capture", { payload: {
+      sessionId: "s", project: "p", hookType: "prompt_submit", timestamp: time, data: { turn_id: "a", prompt },
+    } });
+  }
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  expect(await reconcileTurns({ ...options(), dryRun: false }, service)).toMatchObject({ confirmed: 2 });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+});
+
 it("recovers distinct follow-ups in a single turn once, with the original live event addresses", async () => {
   const follow = line("event_msg", { type: "user_message", turn_id: "a", message: "another question" });
   writeFileSync(options().path, log + follow + follow);

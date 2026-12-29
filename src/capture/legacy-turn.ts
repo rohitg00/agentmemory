@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { InboxRecord } from "../functions/capture.js";
 import { readTurnText, TurnTextIntegrityError, validTurnText } from "../functions/observation-source.js";
-import { normalizePromptCharacters, scrubImportText, stripPrivateData } from "../functions/privacy.js";
+import { normalizePromptCharacters, scrubCodexPrompt, stripPrivateData } from "../functions/privacy.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
@@ -299,15 +299,15 @@ function maskedPrefix(preview: string, prompt: string, maskKinds: unknown, compl
 // A guarded import can compare both addresses from the original instead.
 function ambiguousMask(old: string, current: string, hints: unknown) {
   if (!hints || !current.includes("[REDACTED_SECRET]")) return false;
-  return maskedPrefix(scrubImportText(old).trim(), scrubImportText(current).trim(), hints, true);
+  return maskedPrefix(scrubCodexPrompt(old).trim(), scrubCodexPrompt(current).trim(), hints, true);
 }
 
 // A historical prefix can disprove a replay, never prove one. Check
 // the live prefix first because clipping can split a masked field.
 function matchesPreview(input: string, preview: string, maskKinds: unknown) {
   if (stripPrivateData(input).startsWith(preview)) return true;
-  const prefix = scrubImportText(preview).trimStart().normalize("NFD");
-  const prompt = scrubImportText(input).trim().normalize("NFD");
+  const prefix = scrubCodexPrompt(preview).trimStart().normalize("NFD");
+  const prompt = scrubCodexPrompt(input).trim().normalize("NFD");
   if (prompt.startsWith(prefix) || prompt === prefix.trimEnd()) return true;
   if (input.includes("[REDACTED_SECRET]") && maskedPrefix(prefix, prompt, maskKinds)) return true;
   // Canonical ordering may insert later marks before the last visible

@@ -254,6 +254,50 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("uses evidence from the attribute list and comparison, independent of label spelling", () => {
+    for (const q of ['"', "'", "`"]) {
+      const quoted = (s: string) => q + s + q;
+      const example = quoted("</private>");
+      for (const value of ["user", "ops.", "don't-store"]) {
+        const head = quoted("<private label=" + value);
+        for (const attrs of [" flag", " hidden team=ops", " owner='a>b'"]) {
+          const block = head + attrs + "   >hidden, including " + example + " hidden";
+          expect(stripPrivateData(block)).toBe(q + "[REDACTED]");
+          const first = "<private>" + quoted("one") + "</private>" + quoted("outside") + " / ";
+          expect(stripPrivateData(first + block + "</private> ok")).toBe(
+            "[REDACTED]" + quoted("outside") + " / " + q + "[REDACTED] ok",
+          );
+        }
+        for (const expression of [" if x > y", " when x > 1", " > 0", " then index > length"]) {
+          const fragment = head + expression;
+          const literal = fragment + " and " + example + " in alpha";
+          expect(stripPrivateData(literal)).toBe(literal);
+          const inside = "<private>" + quoted("one") + "</private>" + quoted("hidden") + " " + fragment;
+          expect(stripPrivateData(inside + "</private> ok")).toBe("[REDACTED] ok");
+          const paired = fragment + " and " + quoted("<private a=user" + q + " flag >hidden</private>");
+          expect(stripPrivateData(paired)).toBe(fragment + " and " + quoted("[REDACTED]"));
+        }
+      }
+    }
+  });
+
+  it("distinguishes primitive token annotations only in Codex prompts without exposing assignments", () => {
+    for (const type of ["boolean", "number", "string"]) {
+      for (const text of ["token: " + type, "Use (token: " + type + ") => void", "type T = { token: " + type + "; }",
+        "Use `token: " + type + "`.", "Use token: " + type + "."]) {
+        expect(scrubHookPrompt(text)).toEqual({ prompt: text });
+        expect(scrubImportText(text)).not.toContain(type);
+      }
+    }
+    for (const input of ["token=number", 'token: "number"', "password: number", "TOKEN: number",
+      "user_token: boolean", "token: boolean-secret", "token: number.extra", "token: number/123"]) {
+      expect(scrubHookPrompt(input).prompt).toBe("[REDACTED_SECRET]");
+    }
+    expect(scrubHookPrompt("token: number, token=private")).toEqual({
+      prompt: "token: number, [REDACTED_SECRET]", maskKinds: "b",
+    });
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
     for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);

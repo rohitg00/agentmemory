@@ -31,7 +31,7 @@ import { readTurnText, TurnTextIntegrityError, TURN_TEXT_LIMIT } from "./observa
 import { restoreIndexEntries } from "./observe.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "./session-owner.js";
 import { claimBackfillPrompt, isBackfillPrompt, prunePromptLedgers, sameSubmittedPrompt } from "../capture/prompt-ledger.js";
-import { scrubImportText, scrubRecord } from "./privacy.js";
+import { scrubCodexPrompt, scrubRecord } from "./privacy.js";
 import { sourcePromptCut } from "./observation-source.js";
 import { runtimeConfigPath } from "../cli/engine-launch.js";
 import { captureDurableAfterMs, engineStateConfigPaths } from "../cli/engine-config.js";
@@ -922,7 +922,7 @@ export function registerCaptureFunctions(
         // credential. Apply import redaction before writing the inbox.
         for (const field of ["prompt", "userPrompt"]) {
           const value = data[field];
-          if (typeof value === "string") data[field] = scrubImportText(value);
+          if (typeof value === "string") data[field] = scrubCodexPrompt(value);
         }
         cleanPayload.data = data;
       }

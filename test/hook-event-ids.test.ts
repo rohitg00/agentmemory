@@ -333,6 +333,41 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
+  it("scrubs a flagged private block and keeps the preceding comparison in the published prompt", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const prefix = 'Compare "<private name=ops." when x > 1 and "</private>" before ';
+      const secret = '"<private name=user" hidden owner=ops  >CANARY "</private>" tail';
+      for (const before of ["", prefix]) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "flags", prompt: before + secret,
+        });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        expect(body.data).toEqual({ turn_id: "flags", prompt: before + '"[REDACTED]' });
+      }
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("keeps primitive annotations distinct in same-turn packaged hook submissions", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const ids = [];
+      for (const prompt of ["token: number", "token: boolean", "token: number"]) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "types", prompt,
+        });
+        expect(body.data).toEqual({ turn_id: "types", prompt });
+        ids.push(body.eventId);
+      }
+      expect(ids[0]).not.toBe(ids[1]);
+      expect(ids[0]).toBe(ids[2]);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
   it("leaves a padded non-Codex prompt free of Codex address hints", async () => {
     const session_id = " " + SESSION + " ";
     const body = await send("prompt-submit.mjs", { ...turn, session_id, hook_event_name: "UserPromptSubmit", prompt: "note" });
