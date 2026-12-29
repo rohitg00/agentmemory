@@ -216,7 +216,7 @@ export function Coverage({ peer }: { peer?: Peer }) {
             </div>
             <label><input type="checkbox" checked={reranked} onChange={() => change({ order: reranked ? "original" : "reranked" })} /> Rerank all with BGE</label>
           </div>
-          <p className={s.disclaimer}>Local retrieval only. No answers were generated.</p>
+          <p className={s.disclaimer}>We measured local retrieval without generating answers.</p>
         </div>
         <Breakdown values={values} pair={peer} change={change} viewHash={hashFor(settings)} />
       </div>
