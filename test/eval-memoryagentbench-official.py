@@ -7,7 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
-from classify import candidates, classify, validation_fold
+from classify import candidates, classify, lexical_features, tokenize, validation_fold
+from recommend import mentions, recommend, title_index
 from structured import events, fact_answer, fact_graph, statements
 from worker import chunk_context, evaluator, prepare
 
@@ -52,6 +53,7 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         self.assertEqual(result["predictions"], ["92", "5"])
         self.assertEqual(result["validation"], sum(map(validation_fold, texts)))
         self.assertEqual(result["correct"], result["validation"])
+        self.assertEqual(classify(dict(data, examples=data["examples"] * 5, labels=data["labels"] * 5)), [result])
         with self.assertRaises(ValueError):
             classify(dict(data, examples=[0, 0], labels=["5", "5"]))
 
@@ -60,16 +62,37 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         vectors = np.array([[1, 0], [0, 1], [0, 0], [0, 0]], dtype=np.float32)
         original = vectors.copy()
         queries = np.arange(257) % 2
-        args = (vectors, texts, np.arange(4), np.array([0, 1, 2, 2]), queries)
+        args = (vectors, tokenize(texts), np.arange(4), np.array([0, 1, 2, 2]), queries)
         with np.errstate(invalid="raise", divide="raise"):
             methods = dict(candidates(*args))
-            self.assertEqual(len(methods), 6)
+            self.assertEqual({method for _, method, _ in methods}, {"cosine", "softmax", "softmax-ridge"})
+            self.assertEqual(len(methods), 3)
             for key, predictions in methods.items():
                 self.assertEqual(predictions.tolist(), queries.tolist())
                 replay, = candidates(*args, selected=key)
                 self.assertEqual(replay[0], key)
                 np.testing.assert_array_equal(replay[1], predictions)
         np.testing.assert_array_equal(vectors, original)
+
+    def test_query_terms_never_select_the_training_vocabulary(self):
+        train = np.arange(8)
+        texts = [f"music {i}" if i < 4 else f"travel {i}" for i in train]
+        basic = lexical_features(tokenize(texts), train)
+        expanded = lexical_features(tokenize(texts + ["flight music"] * 300), train)
+        np.testing.assert_array_equal(expanded[:8], basic)
+        self.assertGreater(basic.shape[1], 0)
+        self.assertAlmostEqual(np.linalg.norm(expanded[-1]), 0.42, places=5)
+
+    def test_lexical_candidates_distinguish_topics_with_identical_embeddings(self):
+        texts = [f"music {i}" if i < 4 else f"travel {i}" for i in range(8)]
+        features = tokenize(texts + ["travel tips", "music history"])
+        vectors = np.zeros((10, 384), dtype=np.float32)
+        labels = np.repeat([0, 1], 4)
+        with np.errstate(invalid="raise", divide="raise", over="raise"):
+            methods = candidates(vectors, features, np.arange(8), labels, np.array([8, 9]))
+            for (lexical, method, _), predictions in methods:
+                if lexical:
+                    self.assertEqual(predictions.tolist(), [1, 0], method)
 
     def test_long_context_preserves_punkt_boundaries_and_restores_timeout(self):
         from nltk import redos
@@ -102,6 +125,35 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         self.assertEqual(result["eventqa_recall"], 0)
         result = evaluator({"action": "metrics", "task": task, "output": "the old ferry and the red boat"})
         self.assertEqual(result["eventqa_recall"], 1)
+
+    def test_movie_mentions_require_dates_and_resolve_overlapping_titles(self):
+        index = title_index(["It", "Like It", "Up", "The Year 2001", "The Year"])
+        words = "like it 1990 it is up to you the year 2001 2012 it 2017".split()
+        self.assertEqual(list(mentions(words, index)), ["Like It", "The Year 2001", "It"])
+
+    def test_recommendations_prefer_follow_ups_and_exclude_seen_titles(self):
+        history = [
+            "Dialogue 1: User: Lake (1995) System: Zebra (2000)",
+            "Dialogue 2: System: Apple (1998) User: Lake (1995)",
+        ]
+        catalog = ["Lake", "Zebra", "Apple", "Unseen"]
+        question = "User: I like Lake (1995)"
+        answers = recommend(history, [question, "User: Apple (1998)", "User: Unseen (2023)"], catalog)
+        self.assertEqual(answers[0], "1. Zebra\n2. Apple")
+        self.assertEqual(answers[0], recommend(history, [question], reversed(catalog))[0])
+        self.assertNotIn("Apple", answers[1])
+        self.assertEqual(answers[2], "1. Apple\n2. Zebra\n3. Lake")
+
+    def test_recommendations_are_distinct_and_fill_from_history_only(self):
+        catalog = [f"Movie {i}" for i in range(24)]
+        history = [f"Dialogue {i}: System: {movie} (2001)" for i, movie in enumerate(catalog)]
+        questions = ["User: Movie 1 (2001) Movie 1 (2001)", "User: Anything?"]
+        first, second = recommend(history, questions, catalog)
+        for text in [first, second]:
+            picks = {line.split(". ", 1)[1] for line in text.splitlines()}
+            self.assertEqual(len(picks), 20)
+            self.assertLessEqual(picks, set(catalog))
+        self.assertNotIn("Movie 1", [line.split(". ", 1)[1] for line in first.splitlines()])
 
     def test_recsys_edit_distance_and_recall_cutoffs(self):
         task = {"source": "recsys_redial_full", "answers": ["2"]}

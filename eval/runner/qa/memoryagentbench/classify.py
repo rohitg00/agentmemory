@@ -6,35 +6,45 @@ import json
 import re
 import sys
 from collections import Counter
+from itertools import chain
 
 import numpy as np
 
 
-def lexical_features(texts, train):
+def tokenize(texts):
     def terms(text):
         words = re.findall(r"\w+|[!?$]", text.lower())
         prefixes = ("^" + " ".join(words[:n]) for n in range(1, min(4, len(words) + 1)))
         pairs = ("+" + a + " " + b for a, b in zip(words, words[1:]))
         return set(words).union(prefixes, pairs)
 
-    features = [terms(text) for text in texts]
+    return [sorted(terms(text)) for text in texts]
+
+
+def lexical_features(features, train):
     # Derive vocabulary and frequency cutoffs exclusively from the training examples.
-    counts = Counter(term for i in train for term in sorted(features[i]))
-    vocab = {term: i for i, (term, n) in enumerate(counts.most_common(384)) if n >= 4}
-    matrix = np.zeros((len(texts), len(vocab)), dtype=np.float32)
+    counts = Counter(chain.from_iterable(features[i] for i in train))
+    vocab = {term: i for i, (term, n) in enumerate(counts.most_common(256)) if n >= 4}
+    matrix = np.zeros((len(features), len(vocab)), dtype=np.float32)
     for row, tokens in zip(matrix, features):
-        for term in tokens.intersection(vocab):
-            row[vocab[term]] = 1.6 if term.startswith("^") else 1
-    return normalize(matrix)
+        for term in tokens:
+            i = vocab.get(term)
+            if i is not None:
+                row[i] = 1.6 if term.startswith("^") else 1
+    matrix = normalize(matrix)
+    matrix *= 0.42
+    return matrix
 
 
 def normalize(matrix):
-    matrix /= np.maximum(1e-8, np.linalg.norm(matrix, axis=1, keepdims=True))
+    norm = np.sqrt(np.einsum("ij,ij->i", matrix, matrix))
+    matrix /= np.maximum(1e-8, norm[:, None])
     return matrix
 
 
 RIDGE_PENALTY = 0.1
 COSINE_SCALE = 16
+EPOCHS = 6
 
 
 def ridge_scores(x, z, targets):
@@ -44,39 +54,61 @@ def ridge_scores(x, z, targets):
     return z @ np.linalg.solve(cov, x.T @ (targets - mean)) + mean
 
 
-def neighbor_scores(x, z, targets):
-    # Normalize votes per query so they can be combined with the ridge estimates.
+def neighbor_labels(x, z, targets):
     # Only materialize 128 rows of the similarity matrix at once.
-    votes = np.empty((len(z), targets.shape[1]), dtype=np.float32)
+    labels = np.empty(len(z), dtype=np.intp)
     for start in range(0, len(z), 128):
         sim = z[start:start + 128] @ x.T
         sim -= sim.max(1, keepdims=True)
-        np.exp(COSINE_SCALE * sim, out=sim)
-        votes[start:start + 128] = (sim @ targets) / sim.sum(1, keepdims=True)
-    return votes
+        sim *= COSINE_SCALE
+        np.exp(sim, out=sim)
+        labels[start:start + 128] = (sim @ targets).argmax(1)
+    return labels
 
 
-def candidates(embeddings, texts, train, labels, queries, selected=None):
+def softmax_scores(x, z, targets):
+    # Scale class sums by the square root of their counts to limit the influence
+    # of frequent labels. Reuse the probability buffer for residuals.
+    weights = (x.T @ targets) * (3 / np.sqrt(np.maximum(1, targets.sum(0))))
+    velocity = np.zeros_like(weights)
+    p = np.empty_like(targets)
+    for step in range(EPOCHS):
+        np.matmul(x, weights, out=p)
+        p -= p.max(1, keepdims=True)
+        np.exp(p, out=p)
+        p /= p.sum(1, keepdims=True)
+        velocity *= 0.6
+        np.subtract(targets, p, out=p)
+        velocity += (x.T @ p - 0.1 * weights) * (0.2 / (1 + 0.1 * step))
+        weights += velocity
+    return z @ weights
+
+
+def partition(vectors, train, queries):
+    x, z = vectors[train], vectors[queries]
+    center = x.mean(0)
+    x -= center
+    z -= center
+    return normalize(x), normalize(z)
+
+
+def candidates(embeddings, features, train, labels, queries, selected=None):
     targets = np.eye(labels.max() + 1, dtype=np.float32)[labels]
     method = selected[1] if selected else None
-    for lexical in (False, True):
-        if selected and selected[0] != lexical:
-            continue
-        features = embeddings
-        if lexical:
-            features = np.hstack([features, 0.42 * lexical_features(texts, train)])
-        center = features[train].mean(0)
-        x, z = normalize(features[train] - center), normalize(features[queries] - center)
-        if method != "cosine":
-            ridge = ridge_scores(x, z, targets)
-            if method != "hybrid":
-                yield (lexical, "ridge", RIDGE_PENALTY), ridge.argmax(1)
-        if method != "ridge":
-            votes = neighbor_scores(x, z, targets)
-            if method != "hybrid":
-                yield (lexical, "cosine", COSINE_SCALE), votes.argmax(1)
-        if method in (None, "hybrid"):
-            yield (lexical, "hybrid", COSINE_SCALE), (votes + ridge).argmax(1)
+    if method in (None, "cosine"):
+        x, z = partition(embeddings, train, queries)
+        yield (False, "cosine", COSINE_SCALE), neighbor_labels(x, z, targets)
+        if method:
+            return
+        del x, z
+    x, z = partition(np.hstack([embeddings, lexical_features(features, train)]), train, queries)
+    scores = softmax_scores(x, z, targets)
+    if method in (None, "softmax"):
+        yield (True, "softmax", EPOCHS), scores.argmax(1)
+    if method in (None, "softmax-ridge"):
+        ridge = ridge_scores(x, z, targets)
+        scores -= scores.mean(1, keepdims=True)
+        yield (True, "softmax-ridge", EPOCHS), (normalize(scores) + ridge).argmax(1)
 
 
 def validation_fold(text):
@@ -91,16 +123,18 @@ def classify(data):
     names, labels = np.unique(data["labels"], return_inverse=True)
     vectors = np.frombuffer(base64.b64decode(data["vectors"], validate=True), np.float32)
     vectors = vectors.reshape(len(texts), 384)
+    # Repeated chunks must not give copies extra weight during training or validation.
+    examples, labels = np.unique(np.column_stack((examples, labels)), axis=0).T
     validation = np.asarray([validation_fold(texts[i]) for i in examples])
     if not validation.any() or validation.all():
         raise ValueError("Not enough distinct examples for calibration")
-    # Repeated examples in the history should vote only once during calibration.
-    held = np.unique(np.column_stack((examples[validation], labels[validation])), axis=0)
-    candidates_cv = candidates(vectors, texts, examples[~validation], labels[~validation], held[:, 0])
-    key, predictions = max(candidates_cv, key=lambda pair: ((pair[1] == held[:, 1]).sum(), pair[0][1] != "hybrid"))
-    _, assignments = next(candidates(vectors, texts, examples, labels, queries, key))
+    tokens = tokenize(texts)
+    options = candidates(vectors, tokens, examples[~validation], labels[~validation], examples[validation])
+    expected = labels[validation]
+    key, predictions = max(options, key=lambda pair: (pair[1] == expected).sum())
+    _, assignments = next(candidates(vectors, tokens, examples, labels, queries, key))
     return [{"predictions": names[assignments].tolist(), "method": key,
-             "validation": len(held), "correct": int((predictions == held[:, 1]).sum())}]
+             "validation": len(expected), "correct": int((predictions == expected).sum())}]
 
 
 if __name__ == "__main__":
