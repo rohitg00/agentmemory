@@ -168,10 +168,10 @@
     }
   ],
   "atmRetrieval": {
-    "revision": "bc7fb5505a5123b97577bee3358e50ce2a80d43f",
+    "revision": "43c6fb711dc56de6503f6c2655212c0df324f494",
     "dataset": "Jingbiao/ATM-Bench@78e826dc07e97466b2f54443831ef9a83ab8b27c",
-    "reader": "8a2ddd4c21c2f9d9bbf4df88fd3e2825876e0467067d7ec60b481159b3ea90b0",
-    "sources": "1c9b6215b1023b725de9b7e8057784a00e0b84217d10d512e7a11f1579487e58",
+    "reader": "ef6c5835bc47df8e39368e836e7eba75b9502d5f1f983dcc51fc7d5f62342a73",
+    "sources": "2a599aed3454fdcf9f6a3f556d60a01515daf4ccd400275b2aaddf8f5a4aa66f",
     "scorer": {
       "revision": "ef4e5dff1a47ec71213a06e359f02753defa8fb1",
       "path": "memqa/utils/evaluator/evaluate_retrieval/comprehensive_eval.py",
@@ -181,8 +181,8 @@
       "count": 1013,
       "metrics": {
         "recall@10": 0.8281174101756528,
-        "recall@gt": 0.5966338394522009,
-        "hit@1": 0.6071076011846002
+        "recall@gt": 0.6035428320719536,
+        "hit@1": 0.6169792694965449
       },
       "gt_stats": {
         "count_with_gt": 1013,

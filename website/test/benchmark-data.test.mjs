@@ -193,7 +193,12 @@ test("MemoryAgentBench task charts use the named split, never a partial suite av
 test("recall and bounded source coverage stay separate from answer and action scores", () => {
   const { atmRetrieval: atm, enterpriseRag: ent, dolphinBench: dolphin } = grades;
   assert.equal(comparison("ATM retrieval").score, atm.overall.metrics["recall@10"]);
-  assert.equal(suite("atmbench").views[0].values[0], comparison("ATM retrieval").score);
+  const archive = suite("atmbench");
+  assert.equal(archive.rows[0].revision, atm.revision);
+  assert.equal(archive.views[0].values[0], comparison("ATM retrieval").score);
+  assert.equal(archive.views[0].n, atm.overall.count);
+  const first = Math.round(atm.overall.metrics["hit@1"] * atm.overall.count);
+  assert.ok(archive.views[0].insight.includes(`first on ${first} questions`));
   assert.equal(ent.windows.scored, 470);
   assert.equal(ent.windows.scored, ent.baseline.scored);
   assert.equal(ent.windows.corpus, ent.baseline.corpus);

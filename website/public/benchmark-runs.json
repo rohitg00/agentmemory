@@ -12,7 +12,7 @@
       "rows": [
         {
           "label": "Hybrid rerank",
-          "revision": "bc7fb5505a5123b97577bee3358e50ce2a80d43f"
+          "revision": "43c6fb711dc56de6503f6c2655212c0df324f494"
         },
         {
           "label": "Calendar",
@@ -55,7 +55,7 @@
             0.6883197010294739,
             0.6380905373008036
           ],
-          "insight": "Hybrid rerank found 82.81% of the required sources on average. It put at least one correct source first on 615 questions."
+          "insight": "Hybrid rerank found 82.81% of the required sources on average. It put at least one correct source first on 625 questions."
         },
         {
           "id": "list",
@@ -124,7 +124,7 @@
             0.1143093465674111
           ],
           "insight": "This separate split covers 31 questions. Small changes have a larger effect here.",
-          "revision": "b5661f52dfbd08629b46693342f09e994bc1925b"
+          "revision": "43c6fb711dc56de6503f6c2655212c0df324f494"
         }
       ]
     },
