@@ -1,5 +1,5 @@
 import { ownWordsFirst } from "../src/capture/editor-notes.js";
-import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
+import { buildSyntheticCompression, syntheticNarrative } from "../src/functions/compress-synthetic.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
@@ -1674,17 +1674,61 @@ describe("a session after one of its observations is forgotten", () => {
     expect((await read(kv))?.title).toBe("Starting title");
   });
 
-  it("falls back to daemon time for an invalid source timestamp", async () => {
+  it.each([undefined, "not a time"])("accepts a lagging client's renames without a valid start time (%s)", async timestamp => {
     const kv = await store({ s1: [] });
-    await restart(kv, "Starting title", "not a time");
-    const saved = await read(kv);
-    expect(saved?.startTitle?.at).toBe(saved?.startedAt);
+    await restart(kv, "Starting title", timestamp);
+    const started = Date.parse((await read(kv))!.startedAt);
+    const events = capture(kv);
+    const first = await events.rename("First update", new Date(started - 5000).toISOString());
+    expect((await read(kv))?.title).toBe("First update");
+    const second = await events.rename("Second update", new Date(started - 3000).toISOString());
+    expect((await read(kv))?.title).toBe("Second update");
+    await forget(kv, second);
+    expect((await read(kv))?.title).toBe("First update");
+    await forget(kv, first);
+    expect((await read(kv))?.title).toBe("Starting title");
+  });
+
+  it("keeps an untimed resume between older and later renames when rebuilding", async () => {
+    const kv = await store({ s1: [] });
+    const events = capture(kv);
+    await events.rename("Old title", at(1));
+    await restart(kv, "Resumed");
+    expect((await read(kv))?.title).toBe("Resumed");
+    await restart(kv, "");
+    const latest = await events.rename("Later title", at(2));
+    expect((await read(kv))?.title).toBe("Later title");
+    await forget(kv, latest);
+    expect((await read(kv))?.title).toBe("Resumed");
+  });
+
+  it.each([-10, 0, 10])("orders a start arriving after a rename the same way on rebuild (offset: %ss)", async offset => {
+    const kv = await store({ s1: [] });
+    const now = Date.now();
+    const client = (seconds: number) => new Date(now + seconds * 1000).toISOString();
+    const events = capture(kv);
+    const first = await events.rename("Renamed", client(0));
+    await restart(kv, "Starting title", client(offset));
+    const expected = offset > 0 ? "Starting title" : "Renamed";
+    const check = async () => {
+      const session = await read(kv);
+      expect(session?.startTitle?.text).toBe("Starting title");
+      expect(session?.title).toBe(expected);
+      expect(session?.agentTitleAt).toBe(offset > 0 ? undefined : client(0));
+      expect(session?.titleFromStart).toBe(offset > 0 ? true : undefined);
+    };
+    await check();
+    const last = await events.rename("Another name", client(20));
+    await forget(kv, last);
+    await check();
+    await forget(kv, first);
+    expect((await read(kv))?.title).toBe("Starting title");
   });
 
   it("orders late renames against the named start even across an untitled resume", async () => {
     const kv = await store({ s1: [] });
-    await restart(kv, "Release checklist");
-    const started = Date.parse((await read(kv))!.startedAt);
+    const started = Date.now();
+    await restart(kv, "Release checklist", new Date(started).toISOString());
     await restart(kv, "");
     await capture(kv).rename("Stale name", new Date(started - 1000).toISOString());
     expect((await read(kv))?.title).toBe("Release checklist");
@@ -1706,6 +1750,36 @@ describe("a session after one of its observations is forgotten", () => {
     expect(saved?.startTitle).toBeUndefined();
     if (rename) await forget(kv, rename);
     expect(JSON.stringify(await read(kv))).not.toContain("parser");
+  });
+
+  it.each([false, true])("forgets a complete legacy prompt ending in a literal ellipsis (renamed: %s)", async hidden => {
+    const name = "Check the parser…";
+    const kv = await store({ s1: [prompt(name, at(1))] });
+    await restart(kv, name, at(0));
+    const rename = hidden ? await capture(kv).rename("New name", at(2)) : undefined;
+    await forget(kv, at(1));
+    const saved = await read(kv);
+    expect(saved?.title).toBe(hidden ? "New name" : undefined);
+    expect(saved?.startTitle).toBeUndefined();
+    if (rename) await forget(kv, rename);
+    expect((await read(kv))?.title).toBeUndefined();
+  });
+
+  it.each([" more", "😀more"])("keeps a start label matched only by a clipped legacy prompt (%s)", async tail => {
+    const clipped = syntheticNarrative("Check the parser".padEnd(398) + tail);
+    const name = givenTitle(clipped)!;
+    const kv = await store({ s1: [prompt(clipped, at(1))] });
+    await restart(kv, name);
+    await forget(kv, at(1));
+    expect(await read(kv)).toMatchObject({ title: name, startTitle: { text: name } });
+  });
+
+  it("respects explicit truncation even on a short prompt ending in an ellipsis", async () => {
+    const name = "Check the parser…";
+    const kv = await store({ s1: [cut(name)] });
+    await restart(kv, name);
+    await forget(kv, at(0));
+    expect(await read(kv)).toMatchObject({ title: name, startTitle: { text: name } });
   });
 
   it("keeps an independent start label when only a truncated prompt prefix matches", async () => {

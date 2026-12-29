@@ -27,8 +27,9 @@ export interface Session {
   agentTitleAt?: string;
   // An explicit name from session/start, independent of earlier rename events.
   titleFromStart?: boolean;
-  // Retain the last explicit start across renames and untitled resumes.
-  startTitle?: { text: string; at: string };
+  // Retain the explicit start across renames. Only compare client timestamps.
+  // Without a source time, remember which rename the start superseded.
+  startTitle?: { text: string; at?: string; afterRenameAt?: string };
   // The files it edited, for a session whose prompts don't say what it is about.
   fallbackTitle?: string;
   firstPrompt?: string;

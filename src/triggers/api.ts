@@ -80,7 +80,7 @@ import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../f
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "../functions/session-owner.js";
-import { explicitStart, givenTitle, retainedFirstPrompt, sessionTitle, summaryTitle } from "../functions/session-title.js";
+import { explicitStart, givenTitle, preferStartTitle, retainedFirstPrompt, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -1375,7 +1375,7 @@ export function registerApiTriggers(
       // OpenCode timestamps renames on the client. Only title ordering uses
       // that clock. Session lifetime and indexing still use the daemon clock.
       const namedAt = title && isSpoolTimestamp(body.timestamp)
-        ? new Date(body.timestamp).toISOString() : freshSession.startedAt;
+        ? new Date(body.timestamp).toISOString() : undefined;
       const session = await withKeyedLock(`obs:${sessionId}`, async () => {
         const existing = await kv.get<Session>(KV.sessions, sessionId);
         if (sessionOwnerConflict(existing, project, agentId)) return null;
@@ -1389,6 +1389,12 @@ export function registerApiTriggers(
           existing.firstPrompt === existing.title && existing.summary === existing.title;
         const prompt = legacyCopies ? await retainedFirstPrompt(kv, sessionId) : existing;
         const firstCwd = existing?.firstCwd ?? existing?.cwd;
+        const previousStart = explicitStart(existing);
+        const afterRenameAt = existing?.agentTitleAt ?? previousStart?.afterRenameAt;
+        const startTitle = title
+          ? { text: title, ...(namedAt ? { at: namedAt } : { afterRenameAt }) }
+          : previousStart;
+        const showStart = title && preferStartTitle(startTitle, existing?.agentTitleAt);
         const merged: Session = {
           ...freshSession,
           ...(resumed ? { firstStartedAt: existing.firstStartedAt ?? existing.startedAt } : {}),
@@ -1397,11 +1403,11 @@ export function registerApiTriggers(
           ...(existing?.replayProfileId ? { replayProfileId: existing.replayProfileId } : {}),
           ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
-          title: title ?? existing?.title,
-          startTitle: title ? { text: title, at: namedAt } : explicitStart(existing),
-          titleFromStart: title ? true : existing?.titleFromStart,
-          titleAt: title ? undefined : existing?.titleAt,
-          agentTitleAt: title ? undefined : existing?.agentTitleAt,
+          title: showStart ? title : existing?.title,
+          startTitle,
+          titleFromStart: showStart ? true : existing?.titleFromStart,
+          titleAt: showStart ? undefined : existing?.titleAt,
+          agentTitleAt: showStart ? undefined : existing?.agentTitleAt,
           fallbackTitle: existing?.fallbackTitle,
           firstPrompt: prompt?.firstPrompt,
           firstPromptAt: prompt?.firstPromptAt,

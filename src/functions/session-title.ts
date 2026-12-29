@@ -281,13 +281,23 @@ export function takeFromPrompt(session: Titled, prompt: string, at: string): Tit
 // Migrate marker-only sessions before a rename or resume replaces their original fields.
 export function explicitStart(session?: Session | null): Session["startTitle"] {
   return session?.startTitle ?? (session?.titleFromStart && session.title
-    ? { text: session.title, at: session.startedAt } : undefined);
+    ? { text: session.title } : undefined);
+}
+
+// Renames win ties on the client clock. An untimed start only supersedes
+// renames already known when it arrived, including the last one itself.
+export function preferStartTitle(start: Session["startTitle"], renamedAt?: string): boolean {
+  if (!start) return false;
+  if (renamedAt === undefined) return true;
+  if (start.at) return timeOf(start.at) > timeOf(renamedAt);
+  return !!start.afterRenameAt && timeOf(start.afterRenameAt) >= timeOf(renamedAt);
 }
 
 // Whether the agent has renamed the session since. Its events do not always arrive in the order it sent them, and the newer one
 // can be gone from a full session, so the session keeps its time. A time that cannot be read loses against any that can.
 export function isRenamedSince(session: Session, at: string): boolean {
-  return timeOf(session.agentTitleAt ?? explicitStart(session)?.at ?? "") > timeOf(at);
+  if (session.agentTitleAt) return timeOf(session.agentTitleAt) > timeOf(at);
+  return preferStartTitle(explicitStart(session), at);
 }
 
 // The title of a session's summary. A summary from before something was forgotten can still tell it, so that one gives none.
@@ -479,7 +489,7 @@ function editedFiles(observations: StoredObservation[]): string | undefined {
 
 function titleFromCapture({ firstPrompt, firstPromptAt, startedAt, summary, startTitle }: Session, observations: StoredObservation[]): Titled {
   const renamed = observations.filter(agentTitle).at(-1);
-  if (startTitle && (!renamed || timeOf(startTitle.at) > timeOf(renamed.timestamp))) {
+  if (startTitle && preferStartTitle(startTitle, renamed?.timestamp)) {
     return { title: startTitle.text, titleFromStart: true };
   }
   if (renamed) return { title: agentTitle(renamed), agentTitleAt: renamed.timestamp };
@@ -538,8 +548,11 @@ function textsToForget(forgotten: StoredObservation, session: Session): Record<"
   const { timestamp } = forgotten;
   // Older sessions could seed all three fields with one label. Only a literal duplicate implicates it.
   const prompt = storedPrompt(forgotten);
-  // Compare the full prompt, never a prefix clipped to the title preview.
-  const startText = prompt && !truncated ? normalizeTitleSpaces(prompt) : undefined;
+  // Legacy synthetic narratives added an ellipsis at 400 UTF-16 units (399
+  // when avoiding a split surrogate pair). A shorter literal ellipsis still
+  // permits an exact title match. Keep the conservative first-prompt heuristic.
+  const completeLegacy = !("hookType" in forgotten) && !forgotten.source && prompt !== undefined && prompt.length < 399;
+  const startText = prompt && (!truncated || completeLegacy) ? normalizeTitleSpaces(prompt) : undefined;
   const duplicate = Boolean(summary && summary === prompt);
   let gaveFirstPrompt = false;
   if (firstPrompt && canPrompt) {
