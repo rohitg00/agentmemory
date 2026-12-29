@@ -2,11 +2,12 @@ import type { IIIClient } from "iii-sdk";
 import type { MemorySlot, CompressedObservation } from "../types.js";
 import { KV } from "../state/schema.js";
 import { StateKV } from "../state/kv.js";
-import { withKeyedLock } from "../state/keyed-mutex.js";
+import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { recordAudit } from "./audit.js";
 import { getEnvVar } from "../config.js";
 import { logger } from "../logger.js";
 import { escapeXmlText } from "../prompts/xml.js";
+import { safeSessionId, sliceUtf16Safe } from "../utils/utf16.js";
 
 type SlotScope = "project" | "global";
 
@@ -344,14 +345,15 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
     async (data: { label?: string }) => {
       const label = validateLabel(data?.label);
       if (!label) return { success: false, error: "label required" };
-      return withKeyedLock(`slot:${label}`, async () => {
+      const lock = `slot:${label}`;
+      return withKeyedLock(lock, async () => {
         const { slot, scope } = await readSlot(kv, label);
         if (!slot) return { success: false, error: "slot not found" };
         if (slot.readOnly) return { success: false, error: "slot is read-only" };
         await kv.delete(scopeKv(scope), label);
-        await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], {
-          scope,
-          size: slot.content.length,
+        // Snapshot verification only needs the deletion. The caller still awaits the audit.
+        afterKeyedLock(lock, async () => {
+          await recordAudit(kv, "slot_delete", "mem::slot-delete", [label], { scope, size: slot.content.length });
         });
         return { success: true };
       });
@@ -364,6 +366,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
       if (!data?.sessionId || typeof data.sessionId !== "string") {
         return { success: false, error: "sessionId required" };
       }
+      const sessionId = safeSessionId(data.sessionId);
       const max =
         typeof data.maxObservations === "number" &&
         Number.isInteger(data.maxObservations) &&
@@ -371,7 +374,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
           ? Math.min(200, data.maxObservations)
           : 50;
       const observations = await kv.list<CompressedObservation>(
-        KV.observations(data.sessionId),
+        KV.observations(sessionId),
       );
       if (observations.length === 0) {
         return { success: true, applied: 0, reason: "no observations for session" };
@@ -434,7 +437,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
             ),
           ].join("\n");
           const next =
-            summary.length > slot.sizeLimit ? summary.slice(0, slot.sizeLimit) : summary;
+            summary.length > slot.sizeLimit ? sliceUtf16Safe(summary, slot.sizeLimit) : summary;
           await kv.set(scopeKv(scope), "session_patterns", {
             ...slot,
             content: next,
@@ -475,7 +478,7 @@ export function registerSlotsFunctions(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (applied > 0) {
-        await recordAudit(kv, "slot_reflect", "mem::slot-reflect", [data.sessionId], {
+        await recordAudit(kv, "slot_reflect", "mem::slot-reflect", [sessionId], {
           observationCount: recent.length,
           slotsUpdated: applied,
         });

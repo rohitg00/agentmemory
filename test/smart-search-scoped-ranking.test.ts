@@ -66,7 +66,12 @@ function fixture(vectorIds: string[] = []) {
 }
 
 describe("smart search scoped ranking", () => {
-  afterEach(() => getSearchIndex().clear());
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    getSearchIndex().clear();
+  });
 
   const weaker = "deploy rollback notes kept for the alpha service while the staging cluster was drained overnight";
 
@@ -136,6 +141,7 @@ describe("smart search scoped ranking", () => {
 
     expect(await f.query({ project: "alpha", limit: 20 })).toEqual(["obs_a_0", "obs_a_1", "obs_a_2"]);
   });
+
 
   it("keeps first-pass hits when the deeper ranking returns fewer", async () => {
     const f = fixture();

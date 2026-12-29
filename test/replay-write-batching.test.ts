@@ -173,8 +173,8 @@ describe("JSONL observation write batching", () => {
       expect(await first).toEqual({ error: failure });
       expect(await second).toMatchObject({ success: true, observations: 1 });
       expect(firstWrites).toBe(20);
-      // The last one looks for a name, because these prompts say too little.
-      expect(observationsAtRead).toEqual([0, 19, 20]);
+      // The last two reads look for a name and confirm the crystal's sources.
+      expect(observationsAtRead).toEqual([0, 19, 20, 20]);
       expect(activeAtSecondWrite).toEqual([0]);
       expect(store.get(scope)?.size).toBe(20);
     } finally {

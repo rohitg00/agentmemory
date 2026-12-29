@@ -1,4 +1,5 @@
 import { isLoopbackUrl, managedDaemonSecret, readClientFileSettings, readEnvFileValue, resolveClientSecret, secretTransportAllowed } from "../secret-store.js";
+import { capAgentId } from "../utils/utf16.js";
 
 export { secretTransportAllowed };
 
@@ -26,6 +27,17 @@ export function hookSetting(
   if (option) return option;
   if (name === "AGENTMEMORY_SECRET" && optionKey in env) return undefined;
   return filled(env[name]);
+}
+
+// The machine the agent runs on knows its identity. A shared daemon only knows
+// its own.
+export function hookAgentId(): string | undefined {
+  const raw = hookSetting("AGENT_ID");
+  return raw ? capAgentId(raw) : undefined;
+}
+
+export function codexHookEnabled(name: "AGENTMEMORY_CODEX_TURNS" | "AGENTMEMORY_RETAIN_TURN_TEXT"): boolean {
+  return (process.env[name] ?? readEnvFileValue(name)) === "true";
 }
 
 export function contextInjectionEnabled(): boolean {
@@ -74,6 +86,16 @@ export function reportBlockedTransport(endpoint: HookEndpoint): boolean {
     );
   }
   return true;
+}
+
+let rejectedLoginNoticeShown = false;
+
+export function reportRejectedLogin(status: number): void {
+  if (rejectedLoginNoticeShown || (status !== 401 && status !== 403)) return;
+  rejectedLoginNoticeShown = true;
+  process.stderr.write(
+    `[agentmemory] The server rejected authentication (HTTP ${status}). Check AGENTMEMORY_SECRET.\n`,
+  );
 }
 
 export function hookAuthHeaders(endpoint: HookEndpoint): Record<string, string> {

@@ -1,9 +1,11 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { text } from "node:stream/consumers";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { legacyDockerStateMessage, legacyDockerStopCommand } from "../src/cli/legacy-docker-state.js";
 
 const state = {
@@ -15,17 +17,17 @@ const state = {
 
 const command = `docker compose -p 'agentmemory-3111' -f '/tmp/old project'"'"'s/docker-compose.yml' stop iii-engine`;
 
-async function freePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+// A released port can be taken by another test before the CLI probes it.
+async function offlinePort(): Promise<number> {
+  const server = createServer(socket => socket.destroy());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(() => new Promise<void>((resolve, reject) =>
+    server.close(error => error ? reject(error) : resolve()),
+  ));
   const address = server.address();
-  if (!address || typeof address === "string") throw new Error("failed to allocate free REST port");
-  const port = address.port;
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  return port;
+  if (!address || typeof address === "string") throw new Error("failed to reserve a REST port");
+  return address.port;
 }
 
 describe("legacy Docker state migration notice", () => {
@@ -62,7 +64,7 @@ describe("legacy Docker lifecycle CLI compatibility", () => {
       sandboxes.push(root);
       const home = join(root, "home");
       const runtime = join(home, ".agentmemory");
-      const port = await freePort();
+      const port = await offlinePort();
       const legacyStateForPort = { ...state, restPort: port, projectName: `agentmemory-${port}` };
       const dataDir = join(root, "data");
       const binDir = join(root, "bin");
@@ -79,9 +81,9 @@ describe("legacy Docker lifecycle CLI compatibility", () => {
       const args = command === "start"
         ? ["--port", String(port), "--data-dir", dataDir, "--reset"]
         : [command, ...(command === "remove" ? ["--force"] : []), "--port", String(port), "--data-dir", dataDir];
-      const result = spawnSync(process.execPath, ["--import", "tsx", "src/cli.ts", ...args], {
+      const child = spawn(process.execPath, ["--dns-result-order=ipv4first", "--import", "tsx", "src/cli.ts", ...args], {
         cwd: process.cwd(),
-        encoding: "utf8",
+        timeout: 15000,
         env: {
           ...process.env,
           HOME: home,
@@ -94,9 +96,14 @@ describe("legacy Docker lifecycle CLI compatibility", () => {
           III_REST_PORT: String(port),
         },
       });
-      const output = `${result.stdout}\n${result.stderr}`;
+      const [[status], stdout, stderr] = await Promise.all([
+        once(child, "close"),
+        text(child.stdout),
+        text(child.stderr),
+      ]);
+      const output = `${stdout}\n${stderr}`;
 
-      expect(result.status).not.toBe(0);
+      expect(status, output).toBe(1);
       expect(output).toContain(`older Docker-based agentmemory CLI (REST port ${port})`);
       if (command !== "remove") expect(output).toContain(command);
       expect(output).toContain(`docker compose -p 'agentmemory-${port}'`);
@@ -104,5 +111,6 @@ describe("legacy Docker lifecycle CLI compatibility", () => {
       expect(readFileSync(join(dataDir, "legacy-data.txt"), "utf8")).toBe("preserve me");
       expect(existsSync(dockerLog)).toBe(false);
     },
+    20000,
   );
 });

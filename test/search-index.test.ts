@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { SearchIndex } from "../src/state/search-index.js";
+import { queryKeywords, SearchIndex } from "../src/state/search-index.js";
 import { segmentCjk } from "../src/state/cjk-segmenter.js";
 import type { CompressedObservation } from "../src/types.js";
 
@@ -48,6 +48,64 @@ describe("SearchIndex", () => {
     const results = index.search("auth");
     expect(results.length).toBe(1);
     expect(results[0].obsId).toBe("obs_1");
+  });
+
+  it("keeps combining marks with their words and symbols between words", () => {
+    const title = "परियोजना، المَشروع, Ｒｉｖｅｒ™Review \u0301\u0302";
+    expect(queryKeywords(title)).toEqual(["परियोजना", "المَشروع", "River", "Review"]);
+    index.add(makeObs({ title }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of ["परियोजना", "المَشروع", "River", "Review", "River™Review"]) {
+        expect(loaded.search(query).map(hit => hit.obsId), query).toEqual(["obs_1"]);
+      }
+      expect(loaded.search("rivertmreview")).toEqual([]);
+      expect(loaded.search("\u0301\u0302")).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["القرار", "القرارُ"],
+    ["القَرارُ", "القرار"],
+    ["القرارُ", "القَرَار"],
+  ])("matches optional Arabic vowels in %s and %s after loading a snapshot", (title, query) => {
+    index.add(makeObs({ title }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search(query).map(hit => hit.obsId)).toEqual(["obs_1"]);
+    }
+  });
+
+  it.each(["中文القَرار", "القَرار한국어", "かなالقَرار漢字"])(
+    "matches a word with optional vowels within %s", (title) => {
+      index.add(makeObs({ title }));
+      for (const query of ["القَرار", "القرار", "القَرَارُ"]) {
+        expect(index.search(query).map(hit => hit.obsId)).toEqual(["obs_1"]);
+      }
+    },
+  );
+
+  it.each(["bin/عَلَم", "bin\\عَلَم", "my-bin/عَلَم", "bin/中文عَلَم"])(
+    "keeps extensionless paths literal across reloads for %s", (file) => {
+      const other = file.replace("عَلَم", "عِلْم");
+      index.add(makeObs({ files: [file] }));
+      index.add(makeObs({ id: "obs_other", files: [other] }));
+      for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+        expect(loaded.search(file).map(hit => hit.obsId)).toEqual(["obs_1"]);
+        expect(loaded.search(other).map(hit => hit.obsId)).toEqual(["obs_other"]);
+      }
+    },
+  );
+
+  it("does not complete a path into a different final character", () => {
+    index.add(makeObs({ files: ["bin/مسارُ"] }));
+    expect(index.search("bin/مسار")).toEqual([]);
+  });
+
+  it("keeps filenames and non-vowel diacritics distinct", () => {
+    index.add(makeObs({ title: "أثر किला", files: ["src/مسارُ.ts"] }));
+    expect(index.search("اثر")).toEqual([]);
+    expect(index.search("कला")).toEqual([]);
+    expect(index.search("مسار.ts")).toEqual([]);
+    expect(index.search("مسارُ.ts").map(hit => hit.obsId)).toEqual(["obs_1"]);
   });
 
   it("returns empty for no matches", () => {
@@ -102,6 +160,251 @@ describe("SearchIndex", () => {
     for (const query of queries) expect(matches(query), query).toEqual(["obs_1"]);
     expect(index.search("api.users").map(hit => hit.obsId).sort()).toEqual(["obs_1", "other"]);
     expect(index.search("src/api.users").map(hit => hit.obsId)).toEqual(["other"]);
+  });
+
+  it.each([
+    ["Capture input/output limits", "input/outputs"],
+    ["Capture inputs/outputs", "input output"],
+    ["한국어 영어", "한국어/영어"],
+    ["한국어/영어", "한국어 영어"],
+  ])("searches slash-separated prose in %s without matching unrelated paths", (title, query) => {
+    const base = { files: [], narrative: "", subtitle: "", facts: [], concepts: [] };
+    index.add(makeObs({ ...base, title }));
+    index.add(makeObs({ ...base, id: "file", title: "", files: ["input/output", "bin/outputs"] }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      const ids = loaded.search(query).map(hit => hit.obsId);
+      expect(ids).toContain("obs_1");
+      if (query.includes("/")) expect(ids).not.toContain("file");
+    }
+  });
+
+  it("ranks standalone words above repeated components of slash compounds", () => {
+    index.add(makeObs({ id: "exact", title: "editor and reviewer" }));
+    index.add(makeObs({ id: "compound", title: "editor/reviewer editor/reviewer" }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of ["editor", "reviewer"]) {
+        expect(loaded.search(query).map(hit => hit.obsId)).toEqual(["exact", "compound"]);
+      }
+    }
+  });
+
+  it.each(["./bin/setup", "bin\\setup"])("preserves explicit path syntax in %s with or without question words", (path) => {
+    index.add(makeObs({ id: "prose", title: "bin setup", files: [] }));
+    index.add(makeObs({ id: "near", title: "", files: ["bin/setup.ts"] }));
+    index.add(makeObs({ id: "file", title: "", files: ["bin/setup"] }));
+    for (const query of [path, "where is the " + path]) {
+      expect(index.search(query).map(hit => hit.obsId)).toEqual(["file"]);
+    }
+  });
+
+  it("scores equivalent spellings of an explicit path once and keeps it literal", () => {
+    index.add(makeObs({ files: ["bin/setup"] }));
+    index.add(makeObs({ id: "prose", title: "bin setup", files: [] }));
+    const literal = index.search("./bin/setup");
+    expect(literal.map(hit => hit.obsId)).toEqual(["obs_1"]);
+    expect(index.search("./bin/setup bin\\setup")).toEqual(literal);
+    expect(index.search("bin/setup ./bin/setup")).toEqual(literal);
+  });
+
+  it("finds interior CJK directories without splicing words from separate paths", () => {
+    index.add(makeObs({ files: ["src/한국어/config", "도구/영어", "문서/한국어"] }));
+    index.add(makeObs({ id: "directory", files: ["src/한국어/config"] }));
+    index.add(makeObs({ id: "hyphens", files: ["my-english.md", "my-korean.txt"] }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search("한국어").map(hit => hit.obsId).sort()).toEqual(["directory", "obs_1"]);
+      expect(loaded.search("한국어/영어")).toEqual([]);
+      expect(loaded.search("korean/english")).toEqual([]);
+    }
+  });
+
+  it("scores a standalone extensionless filename even in a file-only index", () => {
+    const files = new SearchIndex({ indexType: false });
+    files.add(makeObs({ files: ["Dockerfile"], title: "", subtitle: "", narrative: "", facts: [], concepts: [] }));
+    for (const query of ["docker", "dockerfile"]) {
+      const hits = files.search(query);
+      expect(hits.map(hit => hit.obsId)).toEqual(["obs_1"]);
+      expect(Number.isFinite(hits[0].score)).toBe(true);
+      expect(hits[0].score).toBeGreaterThan(0);
+    }
+  });
+
+  it.each(["Dockerfile", "Makefile", "LICENSE"])("ranks the exact file %s above a shorter completion", (name) => {
+    const content = { title: "", subtitle: "", concepts: [], facts: [], narrative: "" };
+    index.add(makeObs({ ...content, id: "short", files: [name + ".dev"] }), "memory", "local");
+    index.add(makeObs({
+      ...content, id: "exact", narrative: "Build details ".repeat(100), files: [name],
+    }), "memory", "main");
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search(name, 1).map(hit => hit.obsId)).toEqual(["exact"]);
+      expect(loaded.search(name, 1, "memory", loaded.scopeFilter("local"))[0]?.obsId).toBe("short");
+      loaded.remove("exact");
+      expect(loaded.search(name).map(hit => hit.obsId)).toEqual(["short"]);
+    }
+  });
+
+  it.each(["Mémos", "설정", "Dockerfile-prod", "Dockerfile-for-linux", "run-x-tests", "Ｍａｋｅfile-ｆｏｒ-ci"])("retains exact rank for quoted and unquoted %s", (name) => {
+    index.add(makeObs({ id: "short", files: [name + ".dev"] }));
+    index.add(makeObs({ id: "exact", files: [name], narrative: "Details ".repeat(100) }));
+    for (const query of [name, '"' + name + '"', name + "?", "where is the " + name + "?"]) {
+      expect(index.search(query, 1)[0]?.obsId).toBe("exact");
+    }
+  });
+
+  it.each(["Dockerfile", "A-B", "release-for-QA-x", "Ｐｌａｎ-for-CI"])(
+    "ranks the file %s above prose repeating its words", (name) => {
+      const words = name.replaceAll("-", " ") + " ";
+      index.add(makeObs({ id: "notes", narrative: words.repeat(40), files: [] }));
+      index.add(makeObs({ id: "exact", files: ["infra/" + name], narrative: "Details ".repeat(120) }));
+      for (const query of [name, 'where is "' + name + '"?', "where is the " + name + "?"]) {
+        expect(index.search(query, 1)[0]?.obsId).toBe("exact");
+        expect(index.search(query, 1, "all", id => id !== "exact").some(h => h.obsId === "exact")).toBe(false);
+      }
+    },
+  );
+
+  it("reserves exact filename rank for the original spelling even when stems match", () => {
+    index.add(makeObs({ id: "plural", files: ["Dockerfiles"] }));
+    index.add(makeObs({ id: "exact", files: ["Dockerfile"], narrative: "Details ".repeat(100) }));
+    expect(index.search("where is the Dockerfile?", 1)[0]?.obsId).toBe("exact");
+    expect(index.search("Dockerfiles", 1)[0]?.obsId).toBe("plural");
+  });
+
+  it("does not treat part of a hyphenated name as an exact filename", () => {
+    index.add(makeObs({ id: "part", files: ["local-Dockerfile"] }));
+    index.add(makeObs({ id: "path", files: ["build/Dockerfile"], narrative: "Build details ".repeat(100) }));
+    expect(index.search("Dockerfile").map(hit => hit.obsId)).toEqual(["path", "part"]);
+    expect(index.search("build/docker")).toEqual([]);
+  });
+
+  it("keeps protocol names intact instead of stemming them like words", () => {
+    index.add(makeObs({ id: "http", title: "Use HTTP/2.0.1", files: [] }));
+    index.add(makeObs({ id: "https", title: "Use HTTPS/2.0.1", files: [] }));
+    for (const protocol of ["http", "https"]) {
+      for (const version of ["2", "2.0", "2.0.1"]) {
+        expect(index.search(protocol + "/" + version).map(h => h.obsId)).toEqual([protocol]);
+      }
+    }
+  });
+
+  it.each(["1.1", "20"])("does not assemble a version from unrelated words and numbers (%s)", (version) => {
+    index.add(makeObs({ id: "timeout", title: "Set the HTTP timeout to " + version + " seconds", files: [] }));
+    expect(index.search("HTTP/" + version)).toEqual([]);
+  });
+
+  it("matches an adjacent version in prose without combining fields, paths or different protocols", () => {
+    index.add(makeObs({ id: "adjacent", title: "Use (HTTP 2.0.1)." }));
+    index.add(makeObs({ id: "secure", title: "Use HTTPS 2.0." }));
+    index.add(makeObs({ id: "fields", title: "Use HTTP", subtitle: "2.0 seconds" }));
+    index.add(makeObs({ id: "lines", title: "HTTP\n2.0 seconds" }));
+    index.add(makeObs({ id: "files", title: "See ./HTTP 2.0 or HTTP 2.0.ts", files: ["HTTP 2.0"] }));
+    index.add(makeObs({ id: "other", title: "HTTP 20.1" }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      expect(loaded.search("HTTP/2.0").map(h => h.obsId)).toEqual(["adjacent"]);
+      expect(loaded.search("HTTP/2").map(h => h.obsId)).toEqual(["adjacent"]);
+      expect(loaded.search("HTTPS/2").map(h => h.obsId)).toEqual(["secure"]);
+      expect(loaded.search("./HTTP/2.0")).toEqual([]);
+      loaded.remove("adjacent");
+      expect(loaded.search("HTTP/2")).toEqual([]);
+    }
+  });
+
+  it("keeps versioned prose separate from explicit paths and other major versions", () => {
+    index.add(makeObs({ id: "http", title: "Use HTTP/2.0.1", files: [] }));
+    index.add(makeObs({ id: "other", title: "Use HTTP/20.1 or HTTP/2.ts", files: [] }));
+    index.add(makeObs({ id: "path", title: "Read ./HTTP/2.0 or HTTP\\2.0", files: ["HTTP/2.0"] }));
+    for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+      for (const query of ["http/2", "HTTP/2.0"]) {
+        expect(loaded.search(query).map(h => h.obsId)).toContain("http");
+      }
+      expect(loaded.search("HTTP/2").map(h => h.obsId)).toEqual(["http"]);
+      expect(loaded.search("./HTTP/2")).toEqual([]);
+      expect(loaded.search("HTTP\\2")).toEqual([]);
+    }
+  });
+
+  it("does not assemble a path from unrelated filenames", () => {
+    index.add(makeObs({ files: ["bin", "setup"] }));
+    expect(index.search("setup")).toHaveLength(1);
+    expect(index.search("bin/setup")).toEqual([]);
+  });
+
+  it("keeps component matches scoped across replacement, deletion and restore", () => {
+    const compound = makeObs({ id: "docs", title: "author/editor", files: [] });
+    index.add(compound, "memory", "docs");
+    index.add({ ...compound, id: "other" }, "memory", "other");
+    const find = () => index.search("editor", 1, "memory", index.scopeFilter("docs")).map(hit => hit.obsId);
+    const restored = SearchIndex.deserialize(index.serialize());
+    index.add({ ...compound, title: "writer" }, "memory", "docs");
+    expect(find()).toEqual([]);
+    index.restoreFrom(restored);
+    expect(find()).toEqual(["docs"]);
+    index.remove("docs");
+    expect(find()).toEqual([]);
+    expect(index.search("editor")).toHaveLength(1);
+    index.clear();
+    expect(index.search("editor")).toEqual([]);
+  });
+
+  it("requires every component of a slash query even when a word is too short to index", () => {
+    index.add(makeObs({ id: "partial", title: "Python SQL", files: [] }));
+    index.add(makeObs({ id: "literal", title: "R/Python/SQL", files: [] }));
+    expect(index.search("R/Python/SQL").map(hit => hit.obsId)).toEqual(["literal"]);
+  });
+
+  it("does not conflate vowel-sensitive paths mentioned inside a sentence", () => {
+    index.add(makeObs({ title: "Open bin/عَلَم", files: [] }));
+    index.add(makeObs({ id: "other", title: "Open bin/عِلْم", files: [] }));
+    index.add(makeObs({ id: "marked", title: "Open bin/مسارُ", files: [] }));
+    expect(index.search("bin/عَلَم").map(hit => hit.obsId)).toEqual(["obs_1"]);
+    expect(index.search("bin/مسار")).toEqual([]);
+  });
+
+  it("keeps a CJK filename searchable without reversing a literal path", () => {
+    index.add(makeObs({ files: ["bin/应用", "영어/한국어"] }));
+    expect(index.search("应用")).toHaveLength(1);
+    expect(index.search("한국어/영어")).toEqual([]);
+  });
+
+  it("prioritizes an exact file over a short note that contains both words", () => {
+    const base = { title: "", narrative: "", subtitle: "", facts: [], concepts: [], files: [] };
+    for (let i = 0; i < 40; i++) index.add(makeObs({ ...base, id: String(i), title: "other" }));
+    index.add(makeObs({ ...base, title: "alpha beta" }));
+    index.add(makeObs({ ...base, id: "file", narrative: "more details ".repeat(100), files: ["alpha/beta"] }));
+    expect(index.search("alpha/beta", 1)[0]?.obsId).toBe("file");
+  });
+
+  it.each(["./bin/应用", "bin\\应用"])("finds a CJK basename after normalizing %s in prose", (title) => {
+    index.add(makeObs({ title, files: [] }));
+    expect(index.search("应用")).toHaveLength(1);
+  });
+
+  it("does not stem the last component of an explicit filename", () => {
+    index.add(makeObs({ files: ["input/outputs"] }));
+    expect(index.search("input/outputs")).toHaveLength(1);
+    expect(index.search("input/output")).toEqual([]);
+  });
+
+  it("matches both words of a slash query without accepting one common directory", () => {
+    index.add(makeObs({ title: "Capture input" }));
+    index.add(makeObs({ id: "other", title: "Missing outputs" }));
+    expect(index.search("input/output")).toEqual([]);
+  });
+
+  it.each(["src/auth.ts-based", "src\\auth.ts-powered", "src/auth-check.ts-based"])(
+    "finds the path in %s prose while preserving the complete filename in file metadata", (compound) => {
+      const path = compound.slice(0, compound.lastIndexOf("-"));
+      index.add(makeObs({ title: compound + " checks", files: [] }));
+      index.add(makeObs({ id: "file", title: "", files: [compound] }));
+      for (const loaded of [index, SearchIndex.deserialize(index.serialize())]) {
+        expect(loaded.search(path).map(hit => hit.obsId)).toEqual(["obs_1"]);
+        expect(loaded.search(compound).map(hit => hit.obsId)).toContain("file");
+      }
+    },
+  );
+
+  it("does not shorten a filename with a hyphenated directory or a later extension", () => {
+    index.add(makeObs({ narrative: "Review src/client.ts-meta.json and src/client.ts-generated/main.ts", files: [] }));
+    expect(index.search("src/client.ts")).toEqual([]);
   });
 
   it("keeps keywords inside hyphenated filenames without inventing shorter filenames", () => {
@@ -165,6 +468,60 @@ describe("SearchIndex", () => {
     index.add(makeObs());
     expect(index.search("next.ts")).toEqual([]);
     expect(index.search("auth.ts")).toHaveLength(1);
+  });
+
+  it("rejects corrupt snapshots before an invalid posting or score can affect ranking", () => {
+    index.add(makeObs({ id: "row", title: "cobalt" }));
+    const encoded = index.serialize();
+    const missing = JSON.parse(encoded);
+    missing.inverted[0][1].push("orphan");
+    const invalidLength = JSON.parse(encoded);
+    delete invalidLength.entries[0][1].termCount;
+    const invalidFrequency = JSON.parse(encoded);
+    invalidFrequency.docTerms[0][1][0][1] = "not a count";
+    for (const damaged of [missing, invalidLength, invalidFrequency]) {
+      const recovered = SearchIndex.deserialize(JSON.stringify(damaged));
+      expect(recovered.search("cobalt", 1)).toEqual([]);
+      expect(recovered.size).toBe(0);
+    }
+    const stale = JSON.parse(encoded);
+    stale.totalDocLength = 0;
+    expect(SearchIndex.deserialize(JSON.stringify(stale)).search("cobalt")).toEqual(index.search("cobalt"));
+  });
+
+  it("upgrades v4 whole-token stems without giving new paths the same fallback", () => {
+    const rows = [
+      ["api", "cache/retri"],
+      ["other", "other/retri"],
+      ["relative", "./src/cach"],
+      ["windows", "jobs\\provid"],
+      ["http", "http/2.0"],
+      ["secure", "https/2.0"],
+      ["different", "http/20.0"],
+      ["file", "http/2.ts"],
+    ];
+    const snapshot = SearchIndex.deserialize(JSON.stringify({
+      v: 4,
+      entries: rows.map(([id]) => [id, { obsId: id, sessionId: "ses", termCount: 1 }]),
+      inverted: rows.map(([id, term]) => [term, [id]]),
+      docTerms: rows.map(([id, term]) => [id, [[term, 1]]]),
+      totalDocLength: rows.length,
+    }));
+    snapshot.add(makeObs({ id: "path", title: "New file", files: ["HTTP/2.1", "cache/retri"] }));
+    for (const loaded of [snapshot, SearchIndex.deserialize(snapshot.serialize())]) {
+      index.restoreFrom(loaded);
+      for (const [query, id] of [
+        ["cache/retries", "api"], ["./src/cache", "relative"], ["jobs\\provider", "windows"],
+        ["HTTP/2", "http"], ["HTTPS/2", "secure"], ["HTTP/2.1", "path"],
+      ]) {
+        expect(index.search(query).map(hit => hit.obsId), query).toEqual([id]);
+      }
+      expect(index.search("./HTTP/2")).toEqual([]);
+      index.remove("api");
+      index.remove("http");
+      expect(index.search("cache/retries")).toEqual([]);
+      expect(index.search("HTTP/2")).toEqual([]);
+    }
   });
 
   it("keeps v3 snapshots searchable with their original stemmed extensions", () => {
@@ -308,6 +665,28 @@ describe("SearchIndex", () => {
     expect(index.search("port", 2, "memory")).toEqual(hits.filter((h) => h.obsId !== "c"));
     index.remove("a");
     expect(index.search("port").map((hit) => hit.obsId)).toEqual(["b", "c"]);
+  });
+
+  it("keeps early ties and late winners after filtering without loading losing rows twice", () => {
+    for (let i = 0; i < 120; i++) {
+      const title = "cobalt ".repeat(1 + Math.floor(i / 10));
+      index.add(makeObs({ id: "doc" + i, title }));
+    }
+    const allowed = (id: string) => Number(id.slice(3)) % 3 !== 0;
+    const all = index.search("cobalt", Infinity, "all", allowed);
+    expect(all.slice(0, 3).map(hit => hit.obsId)).toEqual(["doc110", "doc112", "doc113"]);
+    const reads = vi.spyOn(index["entries"], "get");
+    try {
+      const first = index.search("cobalt", 3, "all", allowed);
+      expect(first).toEqual(all.slice(0, 3));
+      // One scoring read per match plus a session lookup for each returned hit.
+      expect(reads.mock.calls.length).toBeLessThanOrEqual(index.size + first.length);
+    } finally {
+      reads.mockRestore();
+    }
+    for (const limit of [0, 1, 7, 40, 81, 2.5, -1]) {
+      expect(index.search("cobalt", limit, "all", allowed)).toEqual(all.slice(0, limit));
+    }
   });
 
   it("respects limit", () => {

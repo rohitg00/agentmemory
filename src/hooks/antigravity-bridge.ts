@@ -166,6 +166,7 @@ async function main() {
   const event = process.argv[2];
   if (!event) return;
 
+  process.stdin.setEncoding("utf8");
   let input = "";
   for await (const chunk of process.stdin) {
     input += chunk;

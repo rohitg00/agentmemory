@@ -4,11 +4,14 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { queryAudit } from "../src/functions/audit.js";
 import { registerDiagnosticsFunction } from "../src/functions/diagnostics.js";
 import { isFacetStillOrphan } from "../src/functions/facets.js";
+import { logger } from "../src/logger.js";
 import type {
   Action,
   ActionEdge,
+  Checkpoint,
   DiagnosticCheck,
   Lease,
   Sentinel,
@@ -57,6 +60,16 @@ function mockSdk() {
       return fn(payload);
     },
   };
+}
+
+function failAuditWrites(kv: ReturnType<typeof mockKV>) {
+  const set = kv.set;
+  return vi.spyOn(kv, "set").mockImplementation(async (scope, id, row) => {
+    if (scope.startsWith(KV.auditMonth("")) && scope !== KV.auditMonths) {
+      throw new Error("expiration audit unavailable");
+    }
+    return set(scope, id, row);
+  });
 }
 
 function makeAction(overrides: Partial<Action> = {}): Action {
@@ -188,8 +201,8 @@ describe("Diagnostics Functions", () => {
   });
 
   describe("mem::diagnose", () => {
-    it("empty system passes all checks", async () => {
-      const result = (await sdk.trigger("mem::diagnose", {})) as {
+    it.each([{}, { categories: [] }])("warns on a default check of an empty store with %j", async (options) => {
+      const result = (await sdk.trigger("mem::diagnose", options)) as {
         success: boolean;
         checks: DiagnosticCheck[];
         summary: { pass: number; warn: number; fail: number; fixable: number };
@@ -202,10 +215,33 @@ describe("Diagnostics Functions", () => {
       // 1 added in #memory-project-scope (memory-project-coverage) +
       // facets-ok.
       expect(result.summary.pass).toBe(16);
-      expect(result.summary.warn).toBe(0);
+      expect(result.summary.warn).toBe(1);
       expect(result.summary.fail).toBe(0);
       expect(result.summary.fixable).toBe(0);
-      expect(result.checks.every((c) => c.status === "pass")).toBe(true);
+      expect(result.checks.find((c) => c.name === "store-empty")).toMatchObject({
+        category: "store",
+        status: "warn",
+        fixable: false,
+      });
+    });
+
+    it.each([
+      [KV.sessions, makeSession()],
+      [KV.memories, makeMemory()],
+      [KV.summaries, { sessionId: "s", title: "summary" }],
+    ] as const)("uses the existing %s scan to recognize a populated store", async (scope, value) => {
+      await kv.set(scope, "one", value);
+      const list = vi.spyOn(kv, "list");
+      const result = await sdk.trigger("mem::diagnose", {}) as { checks: DiagnosticCheck[] };
+      expect(result.checks.some((c) => c.name === "store-empty")).toBe(false);
+      for (const key of [KV.sessions, KV.memories, KV.summaries]) {
+        expect(list.mock.calls.filter(([target]) => target === key)).toHaveLength(1);
+      }
+    });
+
+    it("does not infer an empty store from a filtered check", async () => {
+      const result = await sdk.trigger("mem::diagnose", { categories: ["sessions"] }) as { checks: DiagnosticCheck[] };
+      expect(result.checks.some((c) => c.name === "store-empty")).toBe(false);
     });
 
     it("active action with no lease produces warn", async () => {
@@ -405,6 +441,29 @@ describe("Diagnostics Functions", () => {
       expect(check).toBeDefined();
       expect(check!.status).toBe("warn");
       expect(check!.fixable).toBe(false);
+    });
+
+    it.each([
+      [0, "pass"],
+      [1, "warn"],
+      [10, "warn"],
+      [11, "fail"],
+    ] as const)("does not offer to heal project coverage with %i unscoped memories", async (count, status) => {
+      const scoped = makeMemory({ project: "test" });
+      await kv.set(KV.memories, scoped.id, scoped);
+      for (let i = 0; i < count; i++) {
+        const memory = makeMemory();
+        await kv.set(KV.memories, memory.id, memory);
+      }
+
+      const categories = ["memories"];
+      const result = await sdk.trigger("mem::diagnose", { categories });
+      expect(result.checks).toContainEqual(
+        expect.objectContaining({ name: "memory-project-coverage", status, fixable: false }),
+      );
+      expect(result.summary.fixable).toBe(0);
+      const preview = await sdk.trigger("mem::heal", { categories, dryRun: true });
+      expect(preview.fixed).toBe(0);
     });
 
     it("memory with stale isLatest produces fail (fixable)", async () => {
@@ -642,6 +701,33 @@ describe("Diagnostics Functions", () => {
       expect(updatedAction!.assignedTo).toBeUndefined();
     });
 
+    it("retries stale lease expiry after an audit write fails", async () => {
+      const action = makeAction({ status: "active", assignedTo: "agent-1" });
+      const lease = makeLease({
+        actionId: action.id,
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await kv.set(KV.actions, action.id, { ...action });
+      await kv.set(KV.leases, lease.id, { ...lease });
+      const heal = () => sdk.trigger("mem::heal", { categories: ["leases"] });
+
+      const set = failAuditWrites(kv);
+      await expect(heal()).rejects.toThrow("expiration audit unavailable");
+      set.mockRestore();
+      expect.soft(await kv.get(KV.leases, lease.id)).toEqual(lease);
+      expect(await kv.get(KV.actions, action.id)).toEqual(action);
+
+      expect.soft(await heal()).toMatchObject({ success: true, fixed: 1 });
+      expect(await kv.get(KV.leases, lease.id)).toMatchObject({ status: "expired" });
+      expect.soft(await kv.get<Action>(KV.actions, action.id)).toMatchObject({ status: "pending" });
+      expect.soft((await kv.get<Action>(KV.actions, action.id))?.assignedTo).toBeUndefined();
+      const { entries } = await queryAudit(kv as never, { operation: "heal" });
+      expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ targetIds: [lease.id], details: expect.objectContaining({ reason: "expired-lease" }) }),
+        expect.objectContaining({ targetIds: [action.id], details: expect.objectContaining({ reason: "release-expired-lease" }) }),
+      ]));
+    });
+
     it("deletes orphaned lease", async () => {
       const lease = makeLease({
         actionId: "act_gone",
@@ -682,6 +768,53 @@ describe("Diagnostics Functions", () => {
       expect(updated!.status).toBe("expired");
     });
 
+    it("retries stale sentinel expiry after an audit write fails", async () => {
+      const sentinel = makeSentinel({
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await kv.set(KV.sentinels, sentinel.id, { ...sentinel });
+      const heal = () => sdk.trigger("mem::heal", { categories: ["sentinels"] });
+
+      const set = failAuditWrites(kv);
+      await expect(heal()).rejects.toThrow("expiration audit unavailable");
+      set.mockRestore();
+      expect.soft(await kv.get(KV.sentinels, sentinel.id)).toEqual(sentinel);
+
+      expect.soft(await heal()).toMatchObject({ success: true, fixed: 1 });
+      expect(await kv.get(KV.sentinels, sentinel.id)).toMatchObject({ status: "expired" });
+      const { entries } = await queryAudit(kv as never, { operation: "heal" });
+      expect(entries).toEqual([
+        expect.objectContaining({ targetIds: [sentinel.id], details: expect.objectContaining({ reason: "expired-sentinel" }) }),
+      ]);
+    });
+
+    it.each([
+      { category: "leases", scope: KV.leases, makeRow: makeLease },
+      { category: "sentinels", scope: KV.sentinels, makeRow: makeSentinel },
+    ])("preserves the expiry audit error when restoring $category fails", async ({ category, scope, makeRow }) => {
+      const row = makeRow({ expiresAt: new Date(Date.now() - 60_000).toISOString() });
+      await kv.set(scope, row.id, row);
+      const auditError = new Error("expiration audit unavailable");
+      const restoreError = new Error("restore unavailable");
+      const set = kv.set;
+      const setSpy = vi.spyOn(kv, "set").mockImplementation(async (writeScope, id, value) => {
+        if (writeScope.startsWith(KV.auditMonth("")) && writeScope !== KV.auditMonths) {
+          throw auditError;
+        }
+        if (writeScope === scope && id === row.id && (value as Lease | Sentinel).status === row.status) {
+          throw restoreError;
+        }
+        return set(writeScope, id, value);
+      });
+
+      await expect(sdk.trigger("mem::heal", { categories: [category] })).rejects.toBe(auditError);
+      setSpy.mockRestore();
+      expect(logger.warn).toHaveBeenCalledWith(
+        "heal: failed to restore row after expiry audit failure",
+        { scope, id: row.id, error: restoreError.message },
+      );
+    });
+
     it("dry run reports but does not fix", async () => {
       const dep = makeAction({ status: "done" });
       const blocked = makeAction({ status: "blocked", title: "Stuck task" });
@@ -705,6 +838,96 @@ describe("Diagnostics Functions", () => {
 
       const unchanged = await kv.get<Action>(KV.actions, blocked.id);
       expect(unchanged!.status).toBe("blocked");
+    });
+  });
+
+  describe("gated_by gates", () => {
+    async function seedGated(
+      gate: Checkpoint | Sentinel,
+      scope: string,
+    ): Promise<string> {
+      const dep = makeAction({ status: "done" });
+      const blocked = makeAction({ status: "blocked" });
+      await kv.set(KV.actions, dep.id, dep);
+      await kv.set(KV.actions, blocked.id, blocked);
+      await kv.set(scope, gate.id, gate);
+      for (const edge of [
+        makeEdge({ id: "ae_requires", sourceActionId: blocked.id, targetActionId: dep.id }),
+        makeEdge({ id: "ae_gate", type: "gated_by", sourceActionId: blocked.id, targetActionId: gate.id }),
+      ]) {
+        await kv.set(KV.actionEdges, edge.id, edge);
+      }
+      return blocked.id;
+    }
+
+    const checkpoint = (status: Checkpoint["status"]): Checkpoint => ({
+      id: "ckpt_gate",
+      name: "Gate",
+      description: "",
+      status,
+      type: "external",
+      createdAt: new Date().toISOString(),
+      linkedActionIds: [],
+    });
+
+    const unmet = [
+      ["pending checkpoint", checkpoint("pending"), KV.checkpoints],
+      ["failed checkpoint", checkpoint("failed"), KV.checkpoints],
+      ["watching sentinel", makeSentinel(), KV.sentinels],
+    ] as const;
+
+    const met = [
+      ["passed checkpoint", checkpoint("passed"), KV.checkpoints],
+      ["triggered sentinel", makeSentinel({ status: "triggered" }), KV.sentinels],
+    ] as const;
+
+    const run = async (id: string) => {
+      const diagnosed = (await sdk.trigger("mem::diagnose", {
+        categories: ["actions"],
+      })) as { checks: DiagnosticCheck[] };
+      const preview = (await sdk.trigger("mem::heal", {
+        categories: ["actions"],
+        dryRun: true,
+      })) as { fixed: number };
+      const healed = (await sdk.trigger("mem::heal", {
+        categories: ["actions"],
+      })) as { fixed: number };
+      return {
+        flagged: diagnosed.checks.some((c) => c.name === `blocked-deps-done:${id}`),
+        previewed: preview.fixed,
+        healed: healed.fixed,
+        status: (await kv.get<Action>(KV.actions, id))!.status,
+      };
+    };
+
+    it.each(unmet)("keeps an action blocked behind a %s", async (_label, gate, scope) => {
+      const id = await seedGated(gate, scope);
+      expect(await run(id)).toEqual({ flagged: false, previewed: 0, healed: 0, status: "blocked" });
+    });
+
+    it.each(met)("unblocks an action behind a %s", async (_label, gate, scope) => {
+      const id = await seedGated(gate, scope);
+      expect(await run(id)).toEqual({ flagged: true, previewed: 1, healed: 1, status: "pending" });
+    });
+
+    it("skips the repair when a gate appears after the scan", async () => {
+      const id = await seedGated(checkpoint("passed"), KV.checkpoints);
+      const get = kv.get;
+      let reads = 0;
+      vi.spyOn(kv, "get").mockImplementation(async <T,>(scope: string, key: string) => {
+        if (scope === KV.actions && key === id && reads++ === 0) {
+          await kv.set(KV.checkpoints, "ckpt_gate", checkpoint("pending"));
+        }
+        return get<T>(scope, key);
+      });
+
+      const result = (await sdk.trigger("mem::heal", { categories: ["actions"] })) as {
+        fixed: number;
+        skipped: number;
+      };
+
+      expect(result).toMatchObject({ fixed: 0, skipped: 1 });
+      expect((await get<Action>(KV.actions, id))!.status).toBe("blocked");
     });
   });
 

@@ -136,7 +136,7 @@ describe("packaged local Codex MCP over real stdio and HTTP", () => {
   it("loads from an extracted path with spaces and negotiates capabilities", async () => {
     const message = await request("initialize", { protocolVersion: "2025-06-18" });
     expect(message.result.protocolVersion).toBe("2025-06-18");
-    expect(message.result.capabilities).toEqual({ tools: {}, resources: {}, prompts: {} });
+    expect(message.result.capabilities).toEqual({ tools: { listChanged: true }, resources: { listChanged: true }, prompts: { listChanged: true } });
     expect((await request("ping")).result).toEqual({});
   });
 

@@ -5,7 +5,7 @@ import { withKeyedLock } from "../state/keyed-mutex.js";
 import type { Session } from "../types.js";
 import { logger } from "../logger.js";
 import { getFinalizeIdleMs } from "../config.js";
-import { requestSummaryRefresh } from "./summary-state.js";
+import { requestSummaryRefresh, summaryRunFingerprint } from "./summary-state.js";
 
 export const FINALIZE_DUE_KEY = "finalize:due";
 export const FINALIZE_TICK_MS = 30_000;
@@ -87,11 +87,12 @@ export function registerSessionFinalizeFunction(sdk: IIIClient, kv: StateKV): vo
             const idleUntil = lastActivityMs(session) + idleMs;
             if (idleUntil > now) return idleUntil;
             await requestSummaryRefresh(kv, sessionId);
+            const endedAt = new Date(now).toISOString();
             await kv.update(KV.sessions, sessionId, [
-              { type: "set", path: "endedAt", value: new Date(now).toISOString() },
+              { type: "set", path: "endedAt", value: endedAt },
               { type: "set", path: "status", value: "completed" },
             ]);
-            return "ended" as const;
+            return { sessionId, expectedRun: summaryRunFingerprint({ ...session, endedAt, status: "completed" }) };
           });
           if (typeof outcome === "number") {
             await scheduleSessionFinalize(kv, sessionId, outcome);
@@ -107,7 +108,7 @@ export function registerSessionFinalizeFunction(sdk: IIIClient, kv: StateKV): vo
           void sdk
             .trigger({
               function_id: "event::session::stopped",
-              payload: { sessionId },
+              payload: outcome,
               action: TriggerAction.Void(),
             })
             .catch((err) => {

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-import { contextInjectionEnabled, hookAuthHeaders, hookSetting, reportBlockedTransport, resolveHookEndpoint } from "./_endpoint.js";
+import { readHookInput } from "./_input.js";
+import { contextInjectionEnabled, hookAuthHeaders, hookSetting, reportBlockedTransport, reportRejectedLogin, resolveHookEndpoint } from "./_endpoint.js";
 import { resolveProject, hookCwd } from "./_project.js";
+import { isCaptureDeniedHere } from "./_capture-paths.js";
 
 function isSdkChildContext(payload: unknown): boolean {
   if (process.env["AGENTMEMORY_SDK_CHILD"] === "1") return true;
@@ -42,20 +44,10 @@ async function main() {
   if (!contextInjectionEnabled()) return;
   if (reportBlockedTransport(ENDPOINT)) return;
 
-  let input = "";
-  for await (const chunk of process.stdin) {
-    input += chunk;
-  }
-
-  let data: Record<string, unknown>;
-  try {
-    data = JSON.parse(input);
-  } catch {
-    return;
-  }
-
-  if (!data || typeof data !== "object") return;
-  if (isSdkChildContext(data)) return;
+  const payload = await readHookInput();
+  if (!payload) return;
+  const { data } = payload;
+  if (isSdkChildContext(data) || isCaptureDeniedHere(data)) return;
   if (typeof data.cursor_version === "string") return;
 
   const toolName =
@@ -130,10 +122,12 @@ async function main() {
         terms,
         toolName,
         project,
+        enrichTimeoutMs: enrichTimeoutMs(),
       }),
       signal: AbortSignal.timeout(enrichTimeoutMs()),
     });
 
+    reportRejectedLogin(res.status);
     if (res.ok) {
       const result = (await res.json()) as { context?: string };
       if (result.context) {

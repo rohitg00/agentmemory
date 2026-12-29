@@ -7,7 +7,7 @@ import { logger } from "../logger.js";
 import { isAutoCompressEnabled } from "../config.js";
 import { compressionInFlight } from "./compress.js";
 import { compressionRaw, needsCompression, type StoredObservation } from "./compression-state.js";
-import { getSummaryTriggerTimeoutMs, summaryCovers, summaryObservations } from "./summary-state.js";
+import { getSummaryTriggerTimeoutMs, summaryCovers, summaryObservations, summaryRunFingerprint, type SummaryTarget } from "./summary-state.js";
 
 export const SUMMARY_RETRY_MS = 30_000;
 export const SUMMARY_RETRY_MAX_MS = 60 * 60_000;
@@ -22,15 +22,22 @@ export function registerSummaryRecoveryFunction(sdk: IIIClient, kv: StateKV, has
 
   async function repair(request: SessionSummaryRepair): Promise<void> {
     const { sessionId } = request;
-    const current = await kv.get<SessionSummaryRepair>(KV.summaryRepairs, sessionId);
-    if (!current || current.token !== request.token) return;
     let lastError: NonNullable<SessionSummaryRepair["lastError"]> = "pending";
     let delay = SUMMARY_RETRY_MS;
-    let compressionCursor = current.compressionCursor;
+    let compressionCursor = request.compressionCursor;
     let progress = false;
     try {
-      const session = await kv.get<Session>(KV.sessions, sessionId);
-      if (session?.id === sessionId && session.status !== "active") {
+      const target = await withKeyedLock(`obs:${sessionId}`, async () => {
+        const current = await kv.get<SessionSummaryRepair>(KV.summaryRepairs, sessionId);
+        if (!current || current.token !== request.token) return null;
+        const session = await kv.get<Session>(KV.sessions, sessionId);
+        const expectedRun = session?.id === sessionId && session.status !== "active" ? summaryRunFingerprint(session) : undefined;
+        return { current, expectedRun };
+      });
+      if (!target) return;
+      const { current, expectedRun } = target;
+      compressionCursor = current.compressionCursor;
+      if (expectedRun) {
         if (!hasProvider()) {
           lastError = "no_provider";
           delay = SUMMARY_RETRY_MAX_MS;
@@ -49,8 +56,8 @@ export function registerSummaryRecoveryFunction(sdk: IIIClient, kv: StateKV, has
             }
             const remaining = observations.filter(needsCompression);
             if (remaining.length === 0) {
-              const result = await sdk.trigger<{ sessionId: string }, { success?: boolean; incomplete?: boolean }>({
-                function_id: "mem::summarize", payload: { sessionId }, timeoutMs: getSummaryTriggerTimeoutMs(),
+              const result = await sdk.trigger<SummaryTarget, { success?: boolean; incomplete?: boolean }>({
+                function_id: "mem::summarize", payload: { sessionId, expectedRun }, timeoutMs: getSummaryTriggerTimeoutMs(),
               });
               if (!result?.success || result.incomplete) lastError = "summary_failed";
             } else if (remaining.every((row) => !compressionRaw(row))) {
@@ -75,12 +82,13 @@ export function registerSummaryRecoveryFunction(sdk: IIIClient, kv: StateKV, has
           await kv.delete(KV.summaryRepairs, sessionId);
           return;
         }
-        const rows = await kv.list<StoredObservation>(KV.observations(sessionId));
-        if (session.id === sessionId && session.status !== "active" && !rows.some(needsCompression) &&
-            (rows.length === 0 || summaryCovers(session, summaryObservations(rows as CompressedObservation[]),
-              await kv.get<SessionSummary>(KV.summaries, sessionId)))) {
-          await kv.delete(KV.summaryRepairs, sessionId);
-          return;
+        if (session.id === sessionId && session.status !== "active") {
+          const rows = await kv.list<StoredObservation>(KV.observations(sessionId));
+          if (!rows.some(needsCompression) && (rows.length === 0 || summaryCovers(session,
+              summaryObservations(rows as CompressedObservation[]), await kv.get<SessionSummary>(KV.summaries, sessionId)))) {
+            await kv.delete(KV.summaryRepairs, sessionId);
+            return;
+          }
         }
       } catch {
         lastError = "recovery_failed";

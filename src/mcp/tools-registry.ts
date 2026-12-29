@@ -284,6 +284,7 @@ export const CORE_TOOLS: McpToolDef[] = [
         queryImageRef: { type: "string", description: "Absolute path to a stored image to match against" },
         queryImageBase64: { type: "string", description: "Raw base64 image bytes or data URL" },
         topK: { type: "number", description: "Max results (default 10, max 50)" },
+        limit: { type: "number", description: "Alias for topK; topK wins when both are given" },
         sessionId: { type: "string", description: "Filter to a single session" },
       },
     },
@@ -427,6 +428,10 @@ export const V040_TOOLS: McpToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
+        project: { type: "string", description: "Required when graph scope is project" },
+        sourceKind: { type: "string", enum: ["node", "edge", "observation"], description: "Read a page of sources or observation owners" },
+        sourceId: { type: "string", description: "ID to look up with sourceKind" },
+        sourceCursor: { type: "string", description: "Resume the same source query in this index revision" },
         startNodeId: {
           type: "string",
           description: "Starting node ID for traversal",
@@ -495,13 +500,13 @@ export const V040_TOOLS: McpToolDef[] = [
   },
   {
     name: "memory_governance_delete",
-    description: "Delete specific memories with audit trail.",
+    description: "Delete specific memories or captured observations with audit trail.",
     inputSchema: {
       type: "object",
       properties: {
         memoryIds: {
           type: "string",
-          description: "Comma-separated memory IDs to delete",
+          description: "Comma-separated memory IDs (mem_...) or observation IDs (obs_...) to delete",
         },
         reason: { type: "string", description: "Reason for deletion" },
       },
@@ -621,6 +626,10 @@ export const V050_TOOLS: McpToolDef[] = [
         result: {
           type: "string",
           description: "Result when releasing (marks action done)",
+        },
+        leaseId: {
+          type: "string",
+          description: "ID returned by acquire; use when releasing or retrying a release",
         },
         ttlMs: {
           type: "number",

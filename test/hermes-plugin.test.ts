@@ -57,6 +57,15 @@ function readProviderMethods(): string[] {
 }
 
 describe("Hermes plugin manifest", () => {
+  it("lets the provider use its loopback default without requiring a URL or bearer", () => {
+    const manifest = readManifest();
+    expect(manifest.required_env ?? []).toEqual([]);
+    expect(manifest.optional_env).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "AGENTMEMORY_URL", password: false }),
+      expect.objectContaining({ name: "AGENTMEMORY_SECRET", password: true }),
+    ]));
+  });
+
   it("declares only hooks that Hermes plugins doctor accepts", () => {
     const manifest = readManifest();
     const declared = [

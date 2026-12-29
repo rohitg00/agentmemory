@@ -252,5 +252,93 @@ describe("Relations Functions", () => {
       expect(ids).toContain("mem_2");
       expect(ids).toContain("mem_3");
     });
+
+    it("preserves link order and confidence across incoming, outgoing and multi-hop relations", async () => {
+      const root = makeMemory({
+        id: "root",
+        relatedIds: ["listed", "missing"],
+        supersedes: ["superseded"],
+        parentId: "parent",
+      });
+      const [listed, superseded, parent, incoming, outgoing, leaf, throughListed] =
+        ["listed", "superseded", "parent", "incoming", "outgoing", "leaf", "through-listed"]
+          .map(id => makeMemory({ id }));
+      for (const memory of [root, listed, superseded, parent, incoming, outgoing, leaf, throughListed]) {
+        await kv.set("mem:memories", memory.id, memory);
+      }
+      const relations = [
+        ["incoming", "root", 0.7],
+        ["root", "outgoing", 0.2],
+        ["outgoing", "root", 0.7],
+        ["incoming", "leaf", 0.9],
+        ["leaf", "leaf", 0.95],
+        ["missing", "leaf", 0.94],
+        ["outgoing", "listed", 0.1],
+        ["listed", "through-listed", 0.85],
+      ] as const;
+      for (const [i, [sourceId, targetId, confidence]] of relations.entries()) {
+        await kv.set("mem:relations", `rel_${i}`, { sourceId, targetId, confidence });
+      }
+
+      const incomingResult = { memory: incoming, hop: 1, confidence: 0.7 };
+      const outgoingResult = { memory: outgoing, hop: 1, confidence: 0.7 };
+      expect(await sdk.trigger("mem::get-related", { memoryId: root.id, maxHops: 1 }))
+        .toEqual({
+          results: [
+            incomingResult,
+            outgoingResult,
+            { memory: listed, hop: 1, confidence: 0.5 },
+            { memory: superseded, hop: 1, confidence: 0.5 },
+            { memory: parent, hop: 1, confidence: 0.5 },
+          ],
+        });
+      expect(await sdk.trigger("mem::get-related", { memoryId: root.id, maxHops: 2, minConfidence: 0.7 }))
+        .toEqual({
+          results: [
+            { memory: leaf, hop: 2, confidence: 0.95 },
+            { memory: throughListed, hop: 2, confidence: 0.85 },
+            incomingResult,
+            outgoingResult,
+          ],
+        });
+    });
+
+    it("uses memory links if reading relations fails", async () => {
+      const linked = makeMemory({ id: "linked" });
+      await kv.set("mem:memories", "root", makeMemory({ id: "root", relatedIds: [linked.id] }));
+      await kv.set("mem:memories", linked.id, linked);
+      vi.spyOn(kv, "list").mockRejectedValueOnce(new Error("relations unavailable"));
+
+      expect(await sdk.trigger("mem::get-related", { memoryId: "root" })).toEqual({
+        results: [{ memory: linked, hop: 1, confidence: 0.5 }],
+      });
+    });
+
+    it("returns no results for a missing root", async () => {
+      expect(await sdk.trigger("mem::get-related", { memoryId: "missing" })).toEqual({ results: [] });
+    });
+
+    it("does not rescan unrelated endpoints for each visited memory", async () => {
+      await kv.set("mem:memories", "root", makeMemory({ id: "root" }));
+      let sourceReads = 0;
+      for (let i = 0; i < 1_000; i++) {
+        const id = `peer_${i}`;
+        if (i < 100) await kv.set("mem:memories", id, makeMemory({ id }));
+        await kv.set("mem:relations", `rel_${i}`, {
+          get sourceId() {
+            sourceReads++;
+            return i < 100 ? "root" : "unrelated";
+          },
+          targetId: id,
+        });
+      }
+      const result = (await sdk.trigger("mem::get-related", {
+        memoryId: "root",
+        maxHops: 1,
+      })) as { results: unknown[] };
+
+      expect(result.results).toHaveLength(100);
+      expect(sourceReads).toBeLessThanOrEqual(2_000);
+    });
   });
 });

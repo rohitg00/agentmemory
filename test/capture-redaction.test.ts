@@ -187,7 +187,7 @@ describe("direct observation redaction", () => {
     expectClean(stored);
     expectClean(streamed);
     if (data === undefined) expect(compress).not.toHaveBeenCalled();
-    else expect(compress).toHaveBeenCalledWith({ observationId: result.observationId, sessionId: input.sessionId });
+    else expect(compress).toHaveBeenCalledWith({ observationId: result.observationId, sessionId: input.sessionId, queued: true });
     expect(JSON.stringify(input)).toBe(before);
   });
 });
