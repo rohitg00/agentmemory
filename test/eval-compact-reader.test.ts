@@ -175,13 +175,16 @@ describe("LongMemEval compact reader", () => {
   it("encodes only questions and user statements in an offline LongMemEval semantic run", async () => {
     const { args, read } = fixture();
     const prepare = vi.spyOn(model, "prepareEvidenceModel").mockResolvedValue("");
+    const size = vi.fn((text: string) => text.startsWith("My rent") ? 3 : text.startsWith("I pay") ? 440 : 15);
+    vi.spyOn(model, "evidenceTokenCounter").mockResolvedValue(size);
     const encode = vi.spyOn(model, "encodeEvidence").mockImplementation(async texts =>
       texts.map(() => new Float32Array(384).fill(0.05)));
     const network = vi.spyOn(globalThis, "fetch");
     const result = await runQaCommand("longmemeval-s", [...args, "--prepare-only", "--longmemeval-reader", "compact-bge"]);
     expect(prepare).toHaveBeenCalledWith(false);
-    expect(encode.mock.calls.flatMap(([texts]) => texts).sort()).toEqual([
-      "How much rent do I pay?", "I pay $900 in rent.", "My rent went up to $950.",
+    expect(size).toHaveBeenCalledTimes(3);
+    expect(encode.mock.calls.flatMap(([texts]) => texts)).toEqual([
+      "My rent went up to $950.", "How much rent do I pay?", "I pay $900 in rent.",
     ]);
     expect(network).not.toHaveBeenCalled();
     expect(read("manifest")).toMatchObject({ adapter: { name: "agentmemory-bm25-bge" },

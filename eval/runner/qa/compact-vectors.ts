@@ -1,11 +1,19 @@
 import { bm25Adapter } from "../adapters/bm25.js";
 import { checkedEmbeddings, dot } from "../adapters/evidence-local.js";
-import { encodeEvidence, evidenceModel, prepareEvidenceModel } from "../adapters/evidence-model.js";
+import { encodeEvidence, evidenceModel, evidenceTokenCounter, prepareEvidenceModel } from "../adapters/evidence-model.js";
 import type { Turn } from "../types.js";
 import type { QaItem } from "./pipeline.js";
 
 export type Vectors = ReadonlyMap<string, Float32Array>;
 export const speakerLine = (turn: Turn) => turn.role + ": " + turn.content;
+
+// Actual token lengths limit attention padding across languages and formats.
+// Texts in the last bucket all truncate at the encoder's input limit.
+function batchOrder(texts: Set<string>, size: (text: string) => number) {
+  const buckets = Array.from({ length: evidenceModel.maxTokens + 1 }, () => [] as string[]);
+  for (const text of texts) buckets[Math.min(size(text), evidenceModel.maxTokens)].push(text);
+  return buckets.flat();
+}
 
 export async function prepareReaderVectors(items: Pick<QaItem, "question" | "haystack">[], download: boolean,
   source: "locomo" | "longmemeval-s") {
@@ -23,8 +31,7 @@ export async function prepareReaderVectors(items: Pick<QaItem, "question" | "hay
       else if (turn.role === "user") texts.add(turn.content);
     }
   }
-  // Batch by length to minimize padding. Only exact input strings share an embedding.
-  const queue = [...texts].sort((a, b) => a.length - b.length);
+  const queue = batchOrder(texts, await evidenceTokenCounter());
   const vectors = new Map<string, Float32Array>();
   for (let i = 0; i < queue.length; i += 32) {
     const batch = queue.slice(i, i + 32);
