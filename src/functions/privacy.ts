@@ -3,21 +3,27 @@ import type { IIIClient } from "iii-sdk";
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
 
 function privateContentStart(input: string, start: number): number {
+  const attribute = /[^\s"'<>/=]+\s*=\s*(["'])/y;
   let quoted = false;
   for (let i = start; i < input.length; i++) {
-    const ch = input[i];
-    if (ch === ">") return i + 1;
-    if (ch !== '"' && ch !== "'") continue;
+    if (input[i] === ">") return i + 1;
+    // A quote closing a code snippet isn't an attribute. Before any
+    // quoted value, a new '<' can also start a separate, real tag.
+    if (input[i] === "<" || input[i] === '"' || input[i] === "'") return quoted ? input.length : -1;
+    if (!/\s/.test(input[i]!)) continue;
+    attribute.lastIndex = i + 1;
+    const match = attribute.exec(input);
+    if (!match) continue;
     quoted = true;
     // Jump past the whole value so its delimiters cannot close the block.
-    i = input.indexOf(ch, i + 1);
+    i = input.indexOf(match[1]!, attribute.lastIndex);
     if (i === -1) return input.length;
   }
   // A truncated attribute may contain private text. Keep bare prefixes literal.
   return quoted ? input.length : -1;
 }
 
-function redactPrivateBlocks(input: string): string {
+function redactPrivateBlocks(input: string, legacy = false): string {
   const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
   let out = "";
   let cursor = 0;
@@ -26,9 +32,15 @@ function redactPrivateBlocks(input: string): string {
     const closing = match[0].startsWith("</");
     // Scan each attribute list once, even for many unterminated prefixes.
     if (!closing) {
-      const start = privateContentStart(input, tokens.lastIndex);
-      if (start === -1) break;
-      tokens.lastIndex = start;
+      if (legacy) {
+        const end = input.indexOf(">", tokens.lastIndex);
+        if (end === -1) break;
+        tokens.lastIndex = end + 1;
+      } else {
+        const start = privateContentStart(input, tokens.lastIndex);
+        if (start === -1) continue;
+        tokens.lastIndex = start;
+      }
     }
     if (depth === 0) {
       if (closing) continue;
@@ -78,6 +90,13 @@ const URL_CREDENTIALS_RE =
 
 export function stripPrivateData(input: string): string {
   return stripSecrets(redactPrivateBlocks(input));
+}
+
+// Comparison only. A v1 hook and its spool each stopped at the first
+// '>', even inside a quoted attribute. Never deliver this spelling.
+export function legacyPrivateSpelling(input: string): string {
+  const hook = stripSecrets(redactPrivateBlocks(input, true));
+  return stripSecrets(redactPrivateBlocks(hook, true));
 }
 
 export function stripImportData(input: string): string {

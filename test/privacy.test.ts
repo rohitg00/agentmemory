@@ -47,6 +47,26 @@ describe("stripPrivateData", () => {
     expect(stripPrivateData("<Private>data</Private>")).toBe("[REDACTED]");
   });
 
+  it("keeps quoted private prefixes literal without hiding later tags", () => {
+    const code = 'Explain the regex "<private " in the parser and check auth';
+    for (const value of [code, "const x = '<private '", "compare " + code + " when a > b"]) {
+      expect(stripPrivateData(value)).toBe(value);
+      expect(scrubHookPrompt(value).prompt).toBe(value);
+      expect(stripPrivateData(value + " <private>x</private> ok")).toBe(value + " [REDACTED] ok");
+    }
+    expect(stripPrivateData('a <private a = "x></private>tail">hidden</private> z')).toBe("a [REDACTED] z");
+  });
+
+  it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
+    for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ']) {
+      const text = prefix.repeat(32_768);
+      const start = performance.now();
+      const result = stripPrivateData(text);
+      expect(performance.now() - start).toBeLessThan(1500);
+      if (!prefix.includes("a=")) expect(result === text).toBe(true);
+    }
+  });
+
   it("strips API keys", () => {
     expect(stripPrivateData("api_key=sk-ant-1234567890abcdefghij")).toBe(
       "[REDACTED_SECRET]",

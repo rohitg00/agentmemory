@@ -171,6 +171,68 @@ it("preserves unrelated rows even if a single write would be short", async () =>
   expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 1 });
 });
 
+it("keeps two follow-ups quoting a private prefix distinct within one turn", async () => {
+  const f = fixture('Explain "<private " alpha');
+  const other = 'Explain "<private " beta';
+  const followUp = codexEvent("p", "s", "prompt_submit", { turn_id: "t", ...scrubHookPrompt(other) });
+  expect(followUp!.eventId).not.toBe(f.target);
+  appendFileSync(f.path, f.row(other));
+  await f.preview();
+  expect(JSON.parse(f.output.at(-1)!).candidates).toBe(2);
+});
+
+const privateSource = 'a <private note="a>b</private>SECRET-TAIL">x</private> z';
+const privateV1 = 'a [REDACTED]SECRET-TAIL">x</private> z';
+
+it.each(["", " " + original])("uses the v1 private spelling only for queue lookup (%#)", async suffix => {
+  const message = privateSource + suffix;
+  const f = fixture(message, "p", "s", "2026-10-01T12:00:00Z");
+  appendFileSync(f.path, f.row(message + " ", timestamp));
+  f.enqueue({ data: { ...f.data, prompt: privateV1 + stripPrivateData(suffix) } });
+  expect(await f.run(await f.preview())).toBe(0);
+  expect(JSON.parse(f.output.at(-1)!)).toMatchObject({ matched: 1, confirmed: 1 });
+  expect(f.request).toHaveBeenCalledOnce();
+  const sent = JSON.parse(String(f.request.mock.calls[0]![1]?.body));
+  expect(sent).toMatchObject({ eventId: f.target, spooledAt: timestamp,
+    data: { turn_id: "t", prompt: "a [REDACTED] z" + (suffix ? " inspect [REDACTED_SECRET] next" : "") } });
+  expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
+  const copies = readdirSync(dir).filter(name => name.includes(".sent-")).map(name => readFileSync(join(dir, name), "utf8"));
+  expect(copies).toHaveLength(1);
+  const stored = await f.kv.list(KV.observations("s"));
+  expect(stored).toHaveLength(1);
+  expect(JSON.stringify([f.request.mock.calls, f.output, copies, stored])).not.toMatch(/SECRET-TAIL|x{32}/);
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).toHaveBeenCalledOnce();
+});
+
+it("recovers a secret mask now entirely inside a private attribute", async () => {
+  const f = fixture(privateSource.replace("SECRET-TAIL", "sk-" + "x".repeat(32)));
+  f.enqueue({ data: { ...f.data, prompt: privateV1.replace("SECRET-TAIL", "[REDACTED_SECRET]") } });
+  expect(await f.run(await f.preview())).toBe(0);
+  expect(JSON.parse(String(f.request.mock.calls[0]![1]?.body)).data).toEqual({ turn_id: "t", prompt: "a [REDACTED] z" });
+  expect(spoolSummary(base)).toMatchObject({ records: 0, retained: 1 });
+});
+
+it.each([privateV1, privateSource.replace("a>b", "different>b"), privateSource.replace("note=", "")])("holds ambiguous v1 private spellings (%#)", async other => {
+  const f = fixture(privateSource);
+  f.enqueue({ data: { ...f.data, prompt: privateV1 } });
+  appendFileSync(f.path, f.row(other, "2026-10-03T00:00:00Z"));
+  expect(await f.run(await f.preview())).toBe(1);
+  expect(f.request).not.toHaveBeenCalled();
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
+it("does not cross a deletion fence when recovering an old private spelling", async () => {
+  const f = fixture(privateSource);
+  f.enqueue({ data: { ...f.data, prompt: privateV1 } });
+  const flags = await f.preview();
+  await f.sdk.trigger("mem::forget", { sessionId: "s" });
+  expect(await f.run(flags)).toBe(1);
+  expect(f.request).toHaveBeenCalledOnce();
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(0);
+  expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
+});
+
 it("does not reveal a partial v1 credential tail in the request, output or boot copy", async () => {
   const f = fixture('inspect password="' + "x".repeat(32) + ' canary now" then continue');
   expect(f.data.prompt).toContain("canary");

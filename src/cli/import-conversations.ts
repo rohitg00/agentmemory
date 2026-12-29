@@ -3,7 +3,7 @@ import { codexTurnsEnabled } from "../config.js";
 import { dirname, resolve } from "node:path";
 import { guardedRecovery } from "../capture/event-record.js";
 import { legacyTurnAddress, uncertainLegacyMask } from "../capture/legacy-turn.js";
-import { scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
+import { legacyPrivateSpelling, scrubHookPrompt, stripPrivateData } from "../functions/privacy.js";
 import { captureKey, codexEvent, internalCodexHost, legacyTurnPromptId, legacyTurnSlot, spoolDeliveryKey } from "../capture/event-id.js";
 import { isSpoolTimestamp } from "../functions/capture.js";
 import type { SpoolRecord } from "../capture/spool.js";
@@ -481,20 +481,31 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
 export async function pendingPromptSelector(o: TurnSelection, expected: string, agentId?: string) {
   if (!codexTurnsEnabled()) throw new Error("Enable Codex turn capture before recovery");
   const spellings = new Map<string, string | null>();
-  const slot = (turn: string, message: string) => {
+  const slots = (turn: string, message: string) => {
     // The old hook scrubbed once and appendSpool scrubbed the body again.
-    const prompt = stripPrivateData(stripPrivateData(message));
-    if (!uncertainLegacyMask(prompt)) return;
+    const current = stripPrivateData(stripPrivateData(message));
+    const legacy = /<private\s/i.test(message) ? legacyPrivateSpelling(message) : current;
+    const masked = uncertainLegacyMask(current);
+    if (!masked && !current.includes("[REDACTED]") && !legacy.includes("[REDACTED]")) return [];
     const eventId = legacyTurnPromptId(o.project, o.session, turn);
-    return spoolDeliveryKey(eventId, {
+    const key = (prompt: string) => spoolDeliveryKey(eventId, {
       project: o.project, sessionId: o.session, hookType: "prompt_submit", data: { turn_id: turn, prompt },
     });
+    // Include literal copies in the ambiguity check even when they are
+    // not eligible for recovery themselves.
+    const keys = [{ key: key(current), eligible: masked, needsHint: true }];
+    if (legacy !== current && legacy.includes("[REDACTED]")) {
+      // A credential inside the old exposed tail can now be fully hidden.
+      keys.push({ key: key(legacy), eligible: current.includes("[REDACTED]") && !message.includes("[REDACTED]"),
+        needsHint: current.includes("[REDACTED_SECRET]") });
+    }
+    return keys;
   };
   const { entries, selected, fingerprint, readStartedAt, original } = await readTurnSelection(o, (turn, message) => {
-    const key = slot(turn, message);
-    if (!key) return;
-    const previous = spellings.get(key);
-    spellings.set(key, previous === undefined || previous === message ? message : null);
+    for (const { key } of slots(turn, message)) {
+      const previous = spellings.get(key);
+      spellings.set(key, previous === undefined || previous === message ? message : null);
+    }
   });
   if (fingerprint !== expected) throw new Error("Transcript or selection changed. Run the preview again.");
   // A null entry identifies an unsafe spelling. Count it as unconfirmed
@@ -507,17 +518,18 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
     const at = promptRows.reduce((min, i) => Math.min(min, instant(entries[i]!.timestamp)), readStartedAt);
     for (const i of promptRows) {
       const message = (entries[i]!.payload as Row).message as string;
-      const key = slot(turn, message);
-      if (!key || matches.has(key)) continue;
-      // A copied v1 preview can still contain the end of a credential.
+      const candidates = slots(turn, message).filter(s => s.eligible && !matches.has(s.key));
+      if (!candidates.length) continue;
+      // Only the freshly scrubbed transcript may reach the worker or a retained copy.
       const data = { turn_id: turn, ...scrubHookPrompt(message) };
-      if (spellings.get(key) !== message || message.includes("[REDACTED_SECRET]") ||
-          !data.maskKinds || data.maskKinds.includes("?") || data.maskKinds.length >= 4095 ||
-          codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId !== eventId) {
-        matches.set(key, null);
-        continue;
+      const verified = !message.includes("[REDACTED_SECRET]") &&
+        (!data.maskKinds || (!data.maskKinds.includes("?") && data.maskKinds.length < 4095)) &&
+        codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId === eventId;
+      for (const { key, needsHint } of candidates) {
+        const safe = verified && spellings.get(key) === message &&
+          (!!data.maskKinds || (!needsHint && !data.prompt.includes("[REDACTED_SECRET]")));
+        matches.set(key, safe ? { eventId, sessionId: payload.sessionId, data, at } : null);
       }
-      matches.set(key, { eventId, sessionId: payload.sessionId, data, at });
     }
     // A duplicate can have been committed at either v1 address.
     const rawSlot = legacyTurnPromptId(original.project, original.sessionId, turn);
