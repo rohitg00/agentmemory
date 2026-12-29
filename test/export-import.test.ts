@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerAutoForgetFunction } from "../src/functions/auto-forget.js";
+import { registerDiagnosticsFunction } from "../src/functions/diagnostics.js";
 import { registerExportImportFunction } from "../src/functions/export-import.js";
 import { registerLessonsFunctions } from "../src/functions/lessons.js";
 import { registerMeshFunction } from "../src/functions/mesh.js";
@@ -15,6 +16,8 @@ import { withKeyedLock } from "../src/state/keyed-mutex.js";
 import { getSearchIndex } from "../src/functions/search.js";
 import * as search from "../src/functions/search.js";
 import type {
+  AuditEntry,
+  Sentinel,
   Session,
   CompressedObservation,
   Memory,
@@ -509,6 +512,51 @@ describe("Export/Import Functions", () => {
     } finally { release(); await publishing; }
     expect(await importing).toMatchObject({ success: true, summaries: strategy === "skip" ? 0 : 1 });
     expect(await kv.get(KV.summaries, testSession.id)).toEqual(strategy === "skip" ? published : testSummary);
+  });
+
+  it.each(["merge", "replace"] as const)("preserves a concurrent %s import after sentinel expiry audit failure", async (strategy) => {
+    registerDiagnosticsFunction(sdk as never, kv as never);
+    const sentinel: Sentinel = {
+      id: "sen_expiring",
+      name: "Expiring sentinel",
+      type: "timer",
+      status: "watching",
+      config: {},
+      createdAt: new Date(Date.now() - 120_000).toISOString(),
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      linkedActionIds: [],
+    };
+    const imported: Sentinel = { ...sentinel, status: "cancelled" };
+    await kv.set(KV.sentinels, sentinel.id, sentinel);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const ready = new Promise<void>((resolve) => { entered = resolve; });
+    const set = kv.set;
+    vi.spyOn(kv, "set").mockImplementation(async (scope, id, value) => {
+      if (scope.startsWith(KV.auditMonth("")) && (value as AuditEntry).functionId === "mem::heal") {
+        entered();
+        await gate;
+        throw new Error("expiry audit unavailable");
+      }
+      return set(scope, id, value);
+    });
+    const healing = expect(sdk.trigger("mem::heal", { categories: ["sentinels"] }))
+      .rejects.toThrow("expiry audit unavailable");
+    await ready;
+    const importing = sdk.trigger("mem::import", { strategy, exportData: {
+      version: VERSION, exportedAt: new Date().toISOString(), sessions: [], observations: {}, memories: [], summaries: [],
+      sentinels: strategy === "merge" ? [imported] : [],
+    } });
+    try {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect.soft(await kv.get(KV.sentinels, sentinel.id)).toMatchObject({ status: "expired" });
+    } finally {
+      release();
+      await healing;
+    }
+    expect(await importing).toMatchObject({ success: true });
+    expect(await kv.get(KV.sentinels, sentinel.id)).toEqual(strategy === "merge" ? imported : null);
   });
 
   it("keeps summary mutation locks until sibling writes settle after an import failure", async () => {
