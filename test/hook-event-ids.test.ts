@@ -199,6 +199,11 @@ describe("hook event ids for distinct events under one prompt", () => {
     ['show "<private flag=value", then set x=1 and test x > y', 'show "<private flag=value", then set x=1 and test x > y'],
     [`show <private>"CANARY"</private>"visible" and '<private reason=ops.' flag=ok>CANARY</private>' ok`,
       `show [REDACTED]"visible" and '[REDACTED]' ok`],
+    [`show <private>"data"</private>"CANARY and '<private a=demo' when a > b</private> ok`, "show [REDACTED] ok"],
+    ['show <private>say "here "</private>" CANARY and "<private a=demo" when a > b</private> ok', "show [REDACTED] ok"],
+    ['show <private>"CANARY"</private>"<a href="foo">text</a>" ok', 'show [REDACTED]"<a href="foo">text</a>" ok'],
+    [`show <private>"CANARY"</private>"<b id="b">public</b>" and '<private name=ops.' other=ok >CANARY</private>' ok`,
+      `show [REDACTED]"<b id="b">public</b>" and '[REDACTED]' ok`],
   ])("protects the packaged prompt across ambiguous quotes (%#)", async (input, expected) => {
     env.AGENTMEMORY_CODEX_TURNS = "true";
     try {

@@ -12,7 +12,9 @@ type PrivateTag = {
   at: number;
   end: number;
   kind: "open" | "fragment" | "close" | "boundary";
-  prose?: boolean;
+  valueEnd?: number;
+  loose?: boolean;
+  protect?: boolean;
   spare?: number;
 };
 
@@ -21,12 +23,12 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
   const assignment = /[^\s"'<>/=]+\s*=\s*/y;
   let quotedValue = false;
   let fragment = false;
-  let prose = false;
   for (let i = start; i < input.length;) {
     if (input[i] === ">") {
-      // A detached comparison after ordinary words can be part of a
-      // quoted example. A final assignment or attached '>' binds the tag.
-      return { at, end: i + 1, kind: fragment ? "fragment" : "open", prose: prose && /\s/.test(input[i - 1]!) };
+      // A comparison after a quoted example is not independent evidence
+      // of another block. It may use a spare close, never an active one.
+      const loose = fragment && /\s/.test(input[i - 1]!) && /\s/.test(input[i + 1] ?? "");
+      return { at, end: i + 1, kind: fragment ? "fragment" : "open", loose };
     }
     if (input[i] === "<") break;
     if (/\s/.test(input[i]!)) { i++; continue; }
@@ -42,7 +44,7 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
         i = end + 1;
         continue;
       }
-    } else if (fragment) prose = true;
+    }
     // Bare labels and unquoted values are whole tokens, including
     // apostrophes and punctuation. An outer quote ending a token may
     // delimit an example. Later assignments in prose cannot undo it.
@@ -59,24 +61,33 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
   return quotedValue && !fragment ? { at, end: input.length, kind: "open" } : undefined;
 }
 
-// A quoted closing example is text. Treat it as a possible boundary
-// only between quoted values. The public string can contain HTML.
-function adjacentStrings(input: string, from: number, left: number, right: number): boolean {
+// Return the next value's delimiter, Infinity for a clipped value, and
+// undefined for quoted examples such as print("</private>").
+function adjacentValueEnd(input: string, from: number, left: number, right: number): number | undefined {
   const quote = input[left]!;
   let start = -1;
   for (let i = from; i < left; i++) {
     if (input[i] === "\\") i++;
     else if (input[i] === quote) start = i;
   }
-  if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return false;
+  if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return;
   // Stop at the next unescaped delimiter, including the right quote
   // of any later candidate using this delimiter.
+  let markup = false;
   for (let i = right + 1; i < input.length; i++) {
     if (input[i] === "\\") i++;
-    else if (input[i] === quote) return !/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
+    else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
+    else if (input[i] === ">") markup = false;
+    else if (input[i] === quote) {
+      // A quote starting an HTML attribute belongs to the public value.
+      if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") &&
+          !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
+      return i;
+    }
   }
   // A whole quoted private value can precede a clipped public string.
-  return start === from && !/\s/.test(input[left - 1]!) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "");
+  if (start === from && !/\s/.test(input[left - 1]!) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return Infinity;
+  return undefined;
 }
 
 function privateTags(input: string, legacy: boolean) {
@@ -103,13 +114,14 @@ function privateTags(input: string, legacy: boolean) {
       let right = end;
       while (right < input.length && /\s/.test(input[right]!)) right++;
       if (left >= from && input[left] === input[right]) {
-        if (adjacentStrings(input, from, left, right)) {
-          tags.push({ at, end, kind: "boundary" });
+        const valueEnd = adjacentValueEnd(input, from, left, right);
+        if (valueEnd !== undefined) {
+          tags.push({ at, end, kind: "boundary", valueEnd });
         } else {
           // A quoted example cannot close a block. Protect a plausible
           // preceding opener through the next unambiguous close.
           const prior = tags.at(-1);
-          if (prior?.kind === "fragment" && !prior.prose) prior.kind = "open";
+          if (prior?.kind === "fragment" && !prior.loose) prior.protect = true;
         }
         tokens.lastIndex = right + 1;
       } else {
@@ -118,22 +130,35 @@ function privateTags(input: string, legacy: boolean) {
     }
     from = tokens.lastIndex;
   }
-  // A possible opener must protect its body even if its only match is
-  // quote-adjacent. Conversely, skip a quote-adjacent close only if
-  // enough definite closes remain after reserving later blocks.
+  // Reserve structural closes for active blocks. A later quoted fragment
+  // may claim a close ahead of a boundary only if the public value ends
+  // before that fragment and the latter has its own closing delimiter.
   let possible = 0;
   let definite = 0;
+  let nextFragment = Infinity;
+  const independent: number[] = [];
   for (let i = tags.length - 1; i >= 0; i--) {
     const tag = tags[i]!;
     if (tag.kind === "close" || tag.kind === "boundary") {
-      if (tag.kind === "boundary") tag.spare = definite;
-      else definite++;
+      if (tag.kind === "boundary") {
+        tag.spare = tag.valueEnd! < nextFragment ? independent.length : definite;
+      } else {
+        definite++;
+        independent.push(tag.end);
+      }
       possible++;
     } else {
-      if (tag.kind === "fragment") tag.spare = possible;
-      definite = Math.max(0, definite - 1);
-      // An example followed by prose must not steal its enclosing close.
-      if (!tag.prose) possible = Math.max(0, possible - 1);
+      if (tag.kind === "fragment") {
+        tag.spare = tag.protect ? Math.max(1, possible) : possible;
+        nextFragment = quoteBefore(input, tag.at);
+        const end = independent.at(-1);
+        if (end !== undefined && input[end] === input[nextFragment]) independent.pop();
+        if (tag.loose) continue;
+      } else {
+        independent.pop();
+        definite = Math.max(0, definite - 1);
+      }
+      possible = Math.max(0, possible - 1);
     }
   }
   return tags;

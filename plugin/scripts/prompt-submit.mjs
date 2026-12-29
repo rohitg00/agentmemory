@@ -84,14 +84,16 @@ function privateOpener(input, at, start) {
 	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
 	let quotedValue = false;
 	let fragment = false;
-	let prose = false;
 	for (let i = start; i < input.length;) {
-		if (input[i] === ">") return {
-			at,
-			end: i + 1,
-			kind: fragment ? "fragment" : "open",
-			prose: prose && /\s/.test(input[i - 1])
-		};
+		if (input[i] === ">") {
+			const loose = fragment && /\s/.test(input[i - 1]) && /\s/.test(input[i + 1] ?? "");
+			return {
+				at,
+				end: i + 1,
+				kind: fragment ? "fragment" : "open",
+				loose
+			};
+		}
 		if (input[i] === "<") break;
 		if (/\s/.test(input[i])) {
 			i++;
@@ -113,7 +115,7 @@ function privateOpener(input, at, start) {
 				i = end + 1;
 				continue;
 			}
-		} else if (fragment) prose = true;
+		}
 		const word = i;
 		while (i < input.length && !/[\s<>]/.test(input[i])) i++;
 		if (outer && input[i] !== ">") {
@@ -128,15 +130,21 @@ function privateOpener(input, at, start) {
 		kind: "open"
 	} : void 0;
 }
-function adjacentStrings(input, from, left, right) {
+function adjacentValueEnd(input, from, left, right) {
 	const quote = input[left];
 	let start = -1;
 	for (let i = from; i < left; i++) if (input[i] === "\\") i++;
 	else if (input[i] === quote) start = i;
-	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return false;
+	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return;
+	let markup = false;
 	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
-	else if (input[i] === quote) return !/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
-	return start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "");
+	else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
+	else if (input[i] === ">") markup = false;
+	else if (input[i] === quote) {
+		if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") && !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
+		return i;
+	}
+	if (start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return Infinity;
 }
 function privateTags(input, legacy) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
@@ -165,14 +173,16 @@ function privateTags(input, legacy) {
 			let right = end;
 			while (right < input.length && /\s/.test(input[right])) right++;
 			if (left >= from && input[left] === input[right]) {
-				if (adjacentStrings(input, from, left, right)) tags.push({
+				const valueEnd = adjacentValueEnd(input, from, left, right);
+				if (valueEnd !== void 0) tags.push({
 					at,
 					end,
-					kind: "boundary"
+					kind: "boundary",
+					valueEnd
 				});
 				else {
 					const prior = tags.at(-1);
-					if (prior?.kind === "fragment" && !prior.prose) prior.kind = "open";
+					if (prior?.kind === "fragment" && !prior.loose) prior.protect = true;
 				}
 				tokens.lastIndex = right + 1;
 			} else tags.push({
@@ -185,16 +195,29 @@ function privateTags(input, legacy) {
 	}
 	let possible = 0;
 	let definite = 0;
+	let nextFragment = Infinity;
+	const independent = [];
 	for (let i = tags.length - 1; i >= 0; i--) {
 		const tag = tags[i];
 		if (tag.kind === "close" || tag.kind === "boundary") {
-			if (tag.kind === "boundary") tag.spare = definite;
-			else definite++;
+			if (tag.kind === "boundary") tag.spare = tag.valueEnd < nextFragment ? independent.length : definite;
+			else {
+				definite++;
+				independent.push(tag.end);
+			}
 			possible++;
 		} else {
-			if (tag.kind === "fragment") tag.spare = possible;
-			definite = Math.max(0, definite - 1);
-			if (!tag.prose) possible = Math.max(0, possible - 1);
+			if (tag.kind === "fragment") {
+				tag.spare = tag.protect ? Math.max(1, possible) : possible;
+				nextFragment = quoteBefore(input, tag.at);
+				const end = independent.at(-1);
+				if (end !== void 0 && input[end] === input[nextFragment]) independent.pop();
+				if (tag.loose) continue;
+			} else {
+				independent.pop();
+				definite = Math.max(0, definite - 1);
+			}
+			possible = Math.max(0, possible - 1);
 		}
 	}
 	return tags;

@@ -179,6 +179,31 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("reserves structural closes for active blocks before loose quoted comparisons", () => {
+    for (const q of ['"', "'", "`"]) {
+      const quoted = (s: string) => q + s + q;
+      const mark = quoted("</private>");
+      const start = "show <private>say " + q + "here " + mark + " HIDDEN ";
+      for (const comparison of [" when a > b", " > 2", ", x>y", " when a >b", " and x> y"]) {
+        const fragment = quoted("<private a=demo") + comparison;
+        for (const suffix of [fragment, fragment + " <private>nested</private>", fragment.repeat(3)]) {
+          const input = start + suffix + " HIDDEN</private> ok";
+          expect(stripPrivateData(input)).toBe("show [REDACTED] ok");
+          expect(scrubHookPrompt(input).prompt).toBe("show [REDACTED] ok");
+        }
+        const clipped = "<private>" + quoted("x") + "</private>" + q + "HIDDEN " + fragment + "</private> ok";
+        expect(stripPrivateData(clipped)).toBe("[REDACTED] ok");
+      }
+      const head = "<private>" + quoted("HIDDEN") + "</private>";
+      const markup = quoted("<a href=" + quoted("link") + ">public</a>");
+      for (const extra of ["", "flag extra", "label=ok", 'key="x>y"']) {
+        const next = quoted("<private name=ops." + q + " " + extra + " > HIDDEN</private>");
+        const input = head + markup + " and " + next;
+        expect(stripPrivateData(input)).toBe("[REDACTED]" + markup + " and " + quoted("[REDACTED]"));
+      }
+    }
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
     for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);
