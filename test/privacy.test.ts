@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { scrubRecord, stripPrivateData } from "../src/functions/privacy.js";
+import { scrubHookPrompt, scrubImportText, scrubRecord, stripPrivateData } from "../src/functions/privacy.js";
 
 describe("stripPrivateData", () => {
   it("strips private tags", () => {
@@ -21,6 +21,26 @@ describe("stripPrivateData", () => {
     expect(stripPrivateData('a <private reason="x">secret</private> b')).toBe("a [REDACTED] b");
     expect(stripPrivateData("a <privateKey>value</privateKey> b")).toBe("a <privateKey>value</privateKey> b");
     expect(stripPrivateData("a <private-notes>value</private-notes> b")).toBe("a <private-notes>value</private-notes> b");
+  });
+
+  it.each([
+    'a <private note="a>b</private>SECRET-TAIL">x</private> z',
+    "a <private note='a>b</private>SECRET'>x</private> z",
+    'a <private note="a\'>b</private>SECRET" more=\'x">y</private>\'>x</private> z',
+    'a <private>outer <PRIVATE note="x></private>">inner</private> tail</private> z',
+  ])("ignores tag delimiters in quoted private attributes (%#)", input => {
+    expect(stripPrivateData(input)).toBe("a [REDACTED] z");
+    expect(scrubHookPrompt(input).prompt).toBe("a [REDACTED] z");
+    expect(scrubImportText(input)).toBe("a [REDACTED] z");
+  });
+
+  it("redacts through an unterminated quoted attribute without rescanning prefixes", () => {
+    expect(stripPrivateData('a <private note="unterminated')).toBe("a [REDACTED]");
+    expect(stripPrivateData('a <private note="x></private>tail"')).toBe("a [REDACTED]");
+    expect(stripPrivateData("a <private note='></private>tail")).toBe("a [REDACTED]");
+    expect(stripPrivateData('a <private>x<private note="unterminated')).toBe("a [REDACTED]");
+    const prefixes = "<private ".repeat(32_768);
+    expect(stripPrivateData('a <private note="' + prefixes + "></private>tail")).toBe("a [REDACTED]");
   });
 
   it("strips private tags case-insensitive", () => {

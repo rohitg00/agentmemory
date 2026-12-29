@@ -22,6 +22,18 @@ async function readHookInput(stream = process.stdin) {
 //#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
+function privateContentStart(input, start) {
+	let quoted = false;
+	for (let i = start; i < input.length; i++) {
+		const ch = input[i];
+		if (ch === ">") return i + 1;
+		if (ch !== "\"" && ch !== "'") continue;
+		quoted = true;
+		i = input.indexOf(ch, i + 1);
+		if (i === -1) return input.length;
+	}
+	return quoted ? input.length : -1;
+}
 function redactPrivateBlocks(input) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
 	let out = "";
@@ -30,9 +42,9 @@ function redactPrivateBlocks(input) {
 	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
 		const closing = match[0].startsWith("</");
 		if (!closing) {
-			const end = input.indexOf(">", tokens.lastIndex);
-			if (end === -1) break;
-			tokens.lastIndex = end + 1;
+			const start = privateContentStart(input, tokens.lastIndex);
+			if (start === -1) break;
+			tokens.lastIndex = start;
 		}
 		if (depth === 0) {
 			if (closing) continue;

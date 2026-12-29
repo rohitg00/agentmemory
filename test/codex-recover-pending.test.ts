@@ -57,7 +57,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture(message = original, project = "p", sessionId = "s") {
+function fixture(message = original, project = "p", sessionId = "s", firstAt = timestamp) {
   const kv = mockKV(), sdk = mockSdk({ looseTrigger: true });
   registerObserveFunction(sdk as never, kv as never, undefined, 5000);
   registerRememberFunction(sdk as never, kv as never);
@@ -77,7 +77,7 @@ function fixture(message = original, project = "p", sessionId = "s") {
   const row = (text: string, at = timestamp) => JSON.stringify({
     type: "event_msg", timestamp: at, payload: { type: "user_message", turn_id: "t", message: text },
   }) + "\n";
-  writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { id: sessionId } }) + "\n" + row(message));
+  writeFileSync(path, JSON.stringify({ type: "session_meta", payload: { id: sessionId } }) + "\n" + row(message, firstAt));
   const args = [path, "--reconcile-turns", "--project", project, "--session", sessionId, "--from", timestamp,
     "--to", "2026-10-02T00:00:00Z"];
   const output: string[] = [];
@@ -310,15 +310,18 @@ it("refuses two possible identities for the queued spelling even outside the tim
   expect(spoolSummary(base)).toMatchObject({ records: 1, retained: 0 });
 });
 
-it("only recovers the selected owner's exact mask and leaves unrelated rows alone", async () => {
-  const f = fixture();
+it("only recovers the selected owner's exact mask and leaves unrelated rows alone", async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2026-10-01T22:00:00Z") });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const later = "2026-10-01T12:00:00Z";
+  const f = fixture(original, "p", "s", later);
   for (const override of [{ agentId: "another" }, { project: "other" }, { sessionId: "other" },
     { data: { ...f.data, turn_id: "wrong" } }, { data: { ...f.data, prompt: f.data.prompt + "!" } },
     { eventId: f.target }, { data: { ...f.data, internal: true } }]) f.enqueue(override);
   f.enqueue();
   // One preview event can represent several old, byte-distinct queue keys.
   for (const suffix of [" ", "\n", "\r\n"]) {
-    appendFileSync(f.path, f.row(original + suffix));
+    appendFileSync(f.path, f.row(original + suffix, suffix === "\n" ? timestamp : later));
     f.enqueue({ data: { ...f.data, prompt: stripPrivateData(original + suffix) } });
   }
   appendFileSync(f.path, f.row(original + "  ", "2026-10-02T00:00:00Z"));
@@ -328,6 +331,9 @@ it("only recovers the selected owner's exact mask and leaves unrelated rows alon
   expect(await f.run(flags)).toBe(0);
   expect(JSON.parse(f.output.at(-1)!)).toMatchObject({ matched: 4, confirmed: 4 });
   expect(f.request).toHaveBeenCalledTimes(4);
+  for (const [, init] of f.request.mock.calls) {
+    expect(JSON.parse(String(init?.body)).spooledAt).toBe(timestamp);
+  }
   expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(1);
   expect(spoolSummary(base)).toMatchObject({ records: 8, retained: 4 });
 });

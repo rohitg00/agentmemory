@@ -2,6 +2,21 @@ import type { IIIClient } from "iii-sdk";
 
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
 
+function privateContentStart(input: string, start: number): number {
+  let quoted = false;
+  for (let i = start; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === ">") return i + 1;
+    if (ch !== '"' && ch !== "'") continue;
+    quoted = true;
+    // Jump past the whole value so its delimiters cannot close the block.
+    i = input.indexOf(ch, i + 1);
+    if (i === -1) return input.length;
+  }
+  // A truncated attribute may contain private text. Keep bare prefixes literal.
+  return quoted ? input.length : -1;
+}
+
 function redactPrivateBlocks(input: string): string {
   const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
   let out = "";
@@ -11,9 +26,9 @@ function redactPrivateBlocks(input: string): string {
     const closing = match[0].startsWith("</");
     // Scan each attribute list once, even for many unterminated prefixes.
     if (!closing) {
-      const end = input.indexOf(">", tokens.lastIndex);
-      if (end === -1) break;
-      tokens.lastIndex = end + 1;
+      const start = privateContentStart(input, tokens.lastIndex);
+      if (start === -1) break;
+      tokens.lastIndex = start;
     }
     if (depth === 0) {
       if (closing) continue;
