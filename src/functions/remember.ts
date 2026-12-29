@@ -194,20 +194,37 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             now,
           });
         } catch (err) {
+          let canDeleteSuccessor = true;
           if (supersededMemory) {
-            await kv.set(KV.memories, supersededMemory.id, supersededMemory).catch((restoreErr) => {
-              logger.warn("Failed to restore superseded memory after facet error", {
-                supersededId: supersededMemory.id,
-                error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+            canDeleteSuccessor = await kv.set(KV.memories, supersededMemory.id, supersededMemory).then(
+              () => true,
+              (restoreErr) => {
+                logger.warn("Failed to restore superseded memory after facet error; keeping successor as latest", {
+                  supersededId: supersededMemory.id,
+                  memId: memory.id,
+                  error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+                });
+                return false;
+              },
+            );
+          }
+          if (canDeleteSuccessor) {
+            await kv.delete(KV.memories, memory.id).catch((deleteErr) => {
+              logger.warn("Failed to delete new memory after facet error", {
+                memId: memory.id,
+                error: deleteErr instanceof Error ? deleteErr.message : String(deleteErr),
               });
             });
+          } else if (supersededMemory) {
+            // Keep the search index aligned with KV when the predecessor could
+            // not be restored and the successor remains the sole isLatest record.
+            try {
+              getSearchIndex().remove(supersededMemory.id);
+              getSearchIndex().add(memoryToObservation(memory), "memory", memory.project);
+              scheduleIndexSave();
+            } catch {}
+            vectorIndexRemove(supersededMemory.id);
           }
-          await kv.delete(KV.memories, memory.id).catch((deleteErr) => {
-            logger.warn("Failed to delete new memory after facet error", {
-              memId: memory.id,
-              error: deleteErr instanceof Error ? deleteErr.message : String(deleteErr),
-            });
-          });
           throw err;
         }
 

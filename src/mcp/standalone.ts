@@ -544,7 +544,26 @@ async function handleLocal(
       const facets = (await kvInstance.list<Facet>(KV.facets)).filter(
         (facet) => facet && facet.targetType === "memory" && memoryIds.has(facet.targetId),
       );
-      return textResponse({ version: VERSION, memories, sessions, observations: {}, summaries: [], facets }, true);
+      return textResponse({
+        version: VERSION,
+        memories,
+        sessions,
+        observations: {},
+        summaries: [],
+        facets,
+        // Mark as a subset collection export so mem::import rejects destructive
+        // strategy="replace" restores while allowing strategy="merge".
+        collectionPagination: {
+          offset: 0,
+          collections: ["memories", "sessions", "facets"],
+          totals: {
+            memories: memories.length,
+            sessions: sessions.length,
+            facets: facets.length,
+          },
+          hasMore: false,
+        },
+      }, true);
     }
 
     case "memory_audit": {

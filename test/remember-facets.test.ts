@@ -482,18 +482,83 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
       observations: Record<string, unknown[]>;
       summaries: unknown[];
       facets: Facet[];
+      collectionPagination?: {
+        offset: number;
+        collections?: string[];
+        totals: Record<string, number>;
+        hasMore: boolean;
+      };
     };
 
     expect(exported.memories.map((m) => m.id)).toEqual([savedId]);
     expect(exported.facets).toHaveLength(2);
     expect(exported.facets.every((f) => f.targetId === savedId)).toBe(true);
+    expect(exported.collectionPagination).toEqual({
+      offset: 0,
+      collections: ["memories", "sessions", "facets"],
+      totals: { memories: 1, sessions: 0, facets: 2 },
+      hasMore: false,
+    });
 
-    // Import into a fresh daemon KV and verify mem::facet-query recalls the restored memory.
+    // Seed an existing daemon store with observations, summaries, and memories
+    // and verify that strategy="replace" is safely rejected without data loss.
     const daemonSdk = mockSdk({ looseTrigger: true });
     const daemonKv = mockKV();
     registerExportImportFunction(daemonSdk as never, daemonKv as never);
     registerFacetsFunction(daemonSdk as never, daemonKv as never);
 
+    await daemonKv.set(KV.sessions, "sess_existing", {
+      id: "sess_existing",
+      project: "daemon-app",
+      cwd: "/repo",
+      startedAt: new Date().toISOString(),
+      status: "completed",
+      observationCount: 1,
+    });
+    await daemonKv.set(KV.observations("sess_existing"), "obs_existing", {
+      id: "obs_existing",
+      sessionId: "sess_existing",
+      timestamp: new Date().toISOString(),
+      type: "decision",
+      title: "Existing observation",
+      facts: ["keep me"],
+      narrative: "Existing daemon observation",
+      concepts: [],
+      files: [],
+      importance: 7,
+    });
+    await daemonKv.set(KV.summaries, "sess_existing", {
+      sessionId: "sess_existing",
+      project: "daemon-app",
+      summary: "Existing summary",
+      createdAt: new Date().toISOString(),
+    });
+    await daemonKv.set(KV.memories, "mem_existing", {
+      id: "mem_existing",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      type: "fact",
+      title: "Existing daemon memory",
+      content: "Existing daemon memory",
+      concepts: [],
+      files: [],
+      sessionIds: [],
+      strength: 7,
+      version: 1,
+      isLatest: true,
+    });
+
+    const replaced = (await daemonSdk.trigger("mem::import", {
+      exportData: exported,
+      strategy: "replace",
+    })) as { success: boolean; error?: string };
+    expect(replaced.success).toBe(false);
+    expect(replaced.error).toMatch(/replace needs a complete export/i);
+    expect(await daemonKv.get(KV.observations("sess_existing"), "obs_existing")).not.toBeNull();
+    expect(await daemonKv.get(KV.summaries, "sess_existing")).not.toBeNull();
+    expect(await daemonKv.get(KV.memories, "mem_existing")).not.toBeNull();
+
+    // strategy="merge" still imports the offline memory and its facets cleanly.
     const imported = (await daemonSdk.trigger("mem::import", {
       exportData: exported,
       strategy: "merge",
@@ -508,6 +573,7 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
     expect(queryRes.results).toEqual([
       { targetId: savedId, targetType: "memory", matchedFacets: ["project:offline-app", "priority:high"] },
     ]);
+    expect(await daemonKv.get(KV.memories, "mem_existing")).not.toBeNull();
   });
 
   it("keeps commas inside <private> blocks intact before write-scrubbing and never leaks private text into facets", async () => {
@@ -663,7 +729,7 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
     expect(oldFacets.dimensions).toEqual([]);
   });
 
-  it("cleans up a facet written before an ack-loss error and deletes the successor even if restoring the predecessor fails", async () => {
+  it("cleans up a facet written before an ack-loss error and preserves a single isLatest memory during supersession rollback", async () => {
     // Case 1: kv.set writes the facet before throwing an ack-loss error.
     {
       const { sdk, kv } = setupRuntime();
@@ -688,8 +754,58 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
       expect(await kv.list(KV.facets)).toEqual([]);
     }
 
-    // Case 2: predecessor restore fails during rollback; successor delete must still execute.
+    // Case 2: normal supersession rollback restores predecessor as isLatest and removes successor,
+    // so a subsequent healthy save can still find and supersede the predecessor.
     {
+      getSearchIndex().clear();
+      const { sdk, kv } = setupRuntime();
+      const first = (await sdk.trigger("mem::remember", {
+        content: "always verify signed release checksums before promoting artifacts",
+        type: "workflow",
+        project: "ops",
+        facets: ["project:ops"],
+      })) as { memory: Memory };
+
+      const originalSet = kv.set.bind(kv);
+      let failOnce = true;
+      kv.set = (async (scope: string, key: string, data: unknown) => {
+        if (scope === KV.facets && failOnce) {
+          failOnce = false;
+          throw new Error("transient facet error");
+        }
+        return originalSet(scope, key, data);
+      }) as typeof kv.set;
+
+      await expect(
+        sdk.trigger("mem::remember", {
+          content: "always verify signed release checksums before promoting artifacts now",
+          type: "workflow",
+          project: "ops",
+          facets: ["project:ops", "priority:high"],
+        }),
+      ).rejects.toThrow("transient facet error");
+
+      const afterRollback = await kv.list<Memory>(KV.memories);
+      expect(afterRollback.map((m) => ({ id: m.id, isLatest: m.isLatest }))).toEqual([
+        { id: first.memory.id, isLatest: true },
+      ]);
+
+      const recovered = (await sdk.trigger("mem::remember", {
+        content: "always verify signed release checksums before promoting artifacts always",
+        type: "workflow",
+        project: "ops",
+        facets: ["project:ops", "priority:high"],
+      })) as { success: boolean; memory: Memory; supersededId?: string; facets?: string[] };
+      expect(recovered.success).toBe(true);
+      expect(recovered.supersededId).toBe(first.memory.id);
+      expect(recovered.memory.version).toBe(2);
+      expect(recovered.facets).toEqual(["project:ops", "priority:high"]);
+    }
+
+    // Case 3: predecessor restore fails during rollback; keep the successor as the sole isLatest
+    // record so the memory never disappears and a subsequent save can still find and supersede it.
+    {
+      getSearchIndex().clear();
       const { sdk, kv } = setupRuntime();
       const first = (await sdk.trigger("mem::remember", {
         content: "always pin lockfile integrity hashes during reproducible builds",
@@ -700,12 +816,14 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
 
       const originalSet = kv.set.bind(kv);
       let facetFailArmed = true;
+      let restoreFailArmed = true;
       kv.set = (async (scope: string, key: string, data: unknown) => {
         if (scope === KV.facets && facetFailArmed) {
           facetFailArmed = false;
           throw new Error("facet storage failed");
         }
-        if (scope === KV.memories && key === first.memory.id && (data as Memory).isLatest === true) {
+        if (scope === KV.memories && key === first.memory.id && (data as Memory).isLatest === true && restoreFailArmed) {
+          restoreFailArmed = false;
           throw new Error("predecessor restore failed");
         }
         return originalSet(scope, key, data);
@@ -721,7 +839,24 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
       ).rejects.toThrow("facet storage failed");
 
       const remaining = await kv.list<Memory>(KV.memories);
-      expect(remaining.map((m) => m.id)).toEqual([first.memory.id]);
+      const latest = remaining.filter((m) => m.isLatest === true);
+      expect(latest).toHaveLength(1);
+      expect(latest[0].id).not.toBe(first.memory.id);
+      expect(latest[0].supersedes).toEqual([first.memory.id]);
+
+      const predecessor = remaining.find((m) => m.id === first.memory.id);
+      expect(predecessor?.isLatest).toBe(false);
+
+      const followUp = (await sdk.trigger("mem::remember", {
+        content: "always pin lockfile integrity hashes during reproducible builds strictly",
+        type: "workflow",
+        project: "ops",
+        facets: ["project:ops", "priority:high"],
+      })) as { success: boolean; memory: Memory; supersededId?: string; facets?: string[] };
+      expect(followUp.success).toBe(true);
+      expect(followUp.supersededId).toBe(latest[0].id);
+      expect(followUp.memory.version).toBe(3);
+      expect(followUp.facets).toEqual(["project:ops", "priority:high"]);
     }
   });
 });
