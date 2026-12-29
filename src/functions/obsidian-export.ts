@@ -14,6 +14,7 @@ import { confinePath, mkdirConfined, writeConfinedFile } from "./path-guard.js";
 import { collectAll } from "../state/kv.js";
 
 const DEFAULT_EXPORT_ROOT = join(homedir(), ".agentmemory");
+const MAX_NOTE_STEM_LENGTH = 100;
 
 function getExportRoot(): string {
   return resolve(process.env["AGENTMEMORY_EXPORT_ROOT"] || DEFAULT_EXPORT_ROOT);
@@ -25,8 +26,59 @@ async function resolveVaultDir(vaultDir?: string): Promise<string | null> {
   return confined.ok ? confined.path : null;
 }
 
+function truncateSafe(str: string, maxLen: number): string {
+  const truncated = str.slice(0, maxLen);
+  const last = truncated.charCodeAt(truncated.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? truncated.slice(0, -1) : truncated;
+}
+
 function sanitize(name: string): string {
-  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").slice(0, 100);
+  return truncateSafe(name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_"), MAX_NOTE_STEM_LENGTH);
+}
+
+function noteStemKey(stem: string): string {
+  return stem.normalize("NFC").toLowerCase();
+}
+
+function allocateNoteStems(records: readonly { id: string }[]): Map<string, string> {
+  const ids = [...new Set(records.map(({ id }) => id))].sort();
+  const bases = ids.map(sanitize);
+  const used = new Set(bases.map(noteStemKey));
+  const nextSuffix = new Map<string, number>();
+  const stems = new Map<string, string>();
+
+  for (const [index, id] of ids.entries()) {
+    const base = bases[index];
+    const key = noteStemKey(base);
+    if (id === base && !nextSuffix.has(key)) {
+      stems.set(id, base);
+      nextSuffix.set(key, 2);
+    }
+  }
+
+  for (const [index, id] of ids.entries()) {
+    if (stems.has(id)) continue;
+    const base = bases[index];
+    const key = noteStemKey(base);
+    let suffix = nextSuffix.get(key);
+    let stem = base;
+    if (suffix !== undefined) {
+      do {
+        const ending = `-${suffix++}`;
+        stem = truncateSafe(base, MAX_NOTE_STEM_LENGTH - ending.length) + ending;
+      } while (used.has(noteStemKey(stem)));
+      used.add(noteStemKey(stem));
+    }
+    stems.set(id, stem);
+    nextSuffix.set(key, suffix ?? 2);
+  }
+
+  return stems;
+}
+
+function noteTarget(id: string, folder: string, stems: ReadonlyMap<string, string>): string {
+  const stem = stems.get(id);
+  return stem === undefined ? id : `${folder}/${stem}`;
 }
 
 function hasExportId<T extends { id?: unknown }>(
@@ -63,7 +115,7 @@ function toFrontmatter(obj: Record<string, unknown>): string {
   return lines.join("\n");
 }
 
-function memoryToMd(m: Memory): string {
+function memoryToMd(m: Memory, stems: ReadonlyMap<string, string>): string {
   const concepts = safeArray<string>(m.concepts);
   const files = safeArray<string>(m.files);
   const relatedIds = safeArray<string>(m.relatedIds);
@@ -81,9 +133,9 @@ function memoryToMd(m: Memory): string {
     files,
   });
 
-  const relatedLines = relatedIds.map((id) => `- [[${id}]]`).join("\n");
+  const relatedLines = relatedIds.map((id) => `- [[${noteTarget(id, "memories", stems)}]]`).join("\n");
   const supersedesLines = supersedes
-    .map((id) => `- [[${id}]] (superseded)`)
+    .map((id) => `- [[${noteTarget(id, "memories", stems)}]] (superseded)`)
     .join("\n");
 
   const sections = [
@@ -111,7 +163,7 @@ function memoryToMd(m: Memory): string {
   return sections.join("\n");
 }
 
-function lessonToMd(l: Lesson): string {
+function lessonToMd(l: Lesson, sourceTarget: (id: string) => string): string {
   const tags = safeArray<string>(l.tags);
   const sourceIds = safeArray<string>(l.sourceIds);
   const content = safeString(l.content);
@@ -130,7 +182,7 @@ function lessonToMd(l: Lesson): string {
     decayRate: l.decayRate,
   });
 
-  const sourceLinks = sourceIds.map((id) => `- [[${id}]]`).join("\n");
+  const sourceLinks = sourceIds.map((id) => `- [[${sourceTarget(id)}]]`).join("\n");
 
   const sections = [
     fm,
@@ -294,16 +346,31 @@ export function registerObsidianExportFunction(
           exportTypes.has("sessions") ? kv.list<Session>(KV.sessions) : Promise.resolve([] as Session[]),
         ]);
 
-        for (const m of memories.filter(
+        const latestMemories = memories.filter(
           (m): m is Memory & { id: string } => hasExportId(m) && m.isLatest === true,
-        )) {
-          const filename = `${sanitize(m.id)}.md`;
-          const filepath = join(dirs.memories, filename);
+        );
+        const activeLessons = lessons.filter(
+          (l): l is Lesson & { id: string } => hasExportId(l) && !l.deleted,
+        );
+        const validCrystals = crystals.filter(hasExportId);
+        const recentSessions = sessions
+          .filter(hasExportId)
+          .sort((a, b) => safeTimestamp(b.startedAt) - safeTimestamp(a.startedAt))
+          .slice(0, 50);
+
+        const memoryStems = allocateNoteStems(latestMemories);
+        const lessonStems = allocateNoteStems(activeLessons);
+        const crystalStems = allocateNoteStems(validCrystals);
+        const sessionStems = allocateNoteStems(recentSessions);
+
+        for (const m of latestMemories) {
+          const stem = memoryStems.get(m.id)!;
+          const filepath = join(dirs.memories, `${stem}.md`);
           try {
-            await writeConfinedFile(filepath, memoryToMd(m), roots);
+            await writeConfinedFile(filepath, memoryToMd(m, memoryStems), roots);
             stats.memories++;
             memoryMoc.push(
-              `- [[memories/${sanitize(m.id)}|${safeString(m.title, m.id)}]] (${m.type}, strength: ${m.strength ?? 0})`,
+              `- [[memories/${stem}|${safeString(m.title, m.id)}]] (${m.type}, strength: ${m.strength ?? 0})`,
             );
           } catch (err) {
             errors.push({
@@ -314,17 +381,22 @@ export function registerObsidianExportFunction(
           }
         }
 
-        for (const l of lessons.filter(
-          (l): l is Lesson & { id: string } => hasExportId(l) && !l.deleted,
-        )) {
-          const filename = `${sanitize(l.id)}.md`;
-          const filepath = join(dirs.lessons, filename);
+        for (const l of activeLessons) {
+          const stem = lessonStems.get(l.id)!;
+          const filepath = join(dirs.lessons, `${stem}.md`);
           try {
-            await writeConfinedFile(filepath, lessonToMd(l), roots);
+            const sourceTarget = (id: string) => {
+              if (l.source === "crystal") return noteTarget(id, "crystals", crystalStems);
+              if (l.source === "consolidation") return noteTarget(id, "sessions", sessionStems);
+              if (sessionStems.has(id)) return noteTarget(id, "sessions", sessionStems);
+              if (crystalStems.has(id)) return noteTarget(id, "crystals", crystalStems);
+              return noteTarget(id, "memories", memoryStems);
+            };
+            await writeConfinedFile(filepath, lessonToMd(l, sourceTarget), roots);
             stats.lessons++;
             const headline = safeString(l.content).slice(0, 60) || l.id;
             lessonMoc.push(
-              `- [[lessons/${sanitize(l.id)}|${headline}]] (confidence: ${l.confidence ?? 0})`,
+              `- [[lessons/${stem}|${headline}]] (confidence: ${l.confidence ?? 0})`,
             );
           } catch (err) {
             errors.push({
@@ -335,14 +407,14 @@ export function registerObsidianExportFunction(
           }
         }
 
-        for (const c of crystals.filter(hasExportId)) {
-          const filename = `${sanitize(c.id)}.md`;
-          const filepath = join(dirs.crystals, filename);
+        for (const c of validCrystals) {
+          const stem = crystalStems.get(c.id)!;
+          const filepath = join(dirs.crystals, `${stem}.md`);
           try {
             await writeConfinedFile(filepath, crystalToMd(c), roots);
             stats.crystals++;
             const headline = safeString(c.narrative).slice(0, 60) || c.id;
-            crystalMoc.push(`- [[crystals/${sanitize(c.id)}|${headline}]]`);
+            crystalMoc.push(`- [[crystals/${stem}|${headline}]]`);
           } catch (err) {
             errors.push({
               id: c.id,
@@ -352,18 +424,14 @@ export function registerObsidianExportFunction(
           }
         }
 
-        const recent = sessions
-          .filter(hasExportId)
-          .sort((a, b) => safeTimestamp(b.startedAt) - safeTimestamp(a.startedAt))
-          .slice(0, 50);
-        for (const s of recent) {
-          const filename = `${sanitize(s.id)}.md`;
-          const filepath = join(dirs.sessions, filename);
+        for (const s of recentSessions) {
+          const stem = sessionStems.get(s.id)!;
+          const filepath = join(dirs.sessions, `${stem}.md`);
           try {
             await writeConfinedFile(filepath, sessionToMd(s), roots);
             stats.sessions++;
             sessionMoc.push(
-              `- [[sessions/${sanitize(s.id)}|${safeString(s.project, "unknown")} (${safeString(s.status, "unknown")})]]`,
+              `- [[sessions/${stem}|${safeString(s.project, "unknown")} (${safeString(s.status, "unknown")})]]`,
             );
           } catch (err) {
             errors.push({

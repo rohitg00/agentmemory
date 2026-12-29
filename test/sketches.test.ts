@@ -102,6 +102,14 @@ describe("Sketches Functions", () => {
       expect(expires - created).toBe(60000);
     });
 
+    it("rejects an out-of-range expiresInMs", async () => {
+      await expect(sdk.trigger("mem::sketch-create", {
+        title: "Temporary sketch",
+        expiresInMs: 1e16,
+      })).resolves.toEqual({ success: false, error: "expiresInMs exceeds the supported date range" });
+      expect(await kv.list("mem:sketches")).toEqual([]);
+    });
+
     it("defaults TTL to one hour", async () => {
       const result = (await sdk.trigger("mem::sketch-create", {
         title: "Default TTL",

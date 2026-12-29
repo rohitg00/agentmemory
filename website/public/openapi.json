@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "agentmemory REST API",
-    "version": "0.9.40",
+    "version": "0.9.41",
     "summary": "Local REST API of the agentmemory server.",
     "description": "agentmemory is self-hosted. This API is served by the agentmemory server you run on your own machine (`npx -y @agentmemory/agentmemory@latest`), on 127.0.0.1:3111 by default. agent-memory.dev does not host it. Change the port with `--port` or `III_REST_PORT`. Writes that carry a body must send `Content-Type: application/json`. This document is generated from the route registrations in the agentmemory source; field lists come from what each handler reads, and the server validates every request.",
     "license": {
@@ -4327,6 +4327,7 @@
                   "dryRun": {},
                   "limit": {},
                   "offset": {},
+                  "project": {},
                   "scope": {}
                 },
                 "additionalProperties": true
@@ -4536,7 +4537,10 @@
                 "type": "object",
                 "properties": {
                   "cwd": {},
-                  "path": {}
+                  "path": {},
+                  "project": {
+                    "type": "string"
+                  }
                 },
                 "additionalProperties": true
               }
@@ -4997,6 +5001,14 @@
             "schema": {
               "type": "integer"
             }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -5085,8 +5097,38 @@
                   "overview": {
                     "type": "boolean"
                   },
+                  "project": {
+                    "type": "string"
+                  },
                   "query": {},
+                  "sourceCursor": {
+                    "type": "string"
+                  },
+                  "sourceId": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "sourceKind": {
+                    "type": "string",
+                    "enum": [
+                      "node",
+                      "edge",
+                      "observation"
+                    ]
+                  },
                   "startNodeId": {}
+                },
+                "dependentRequired": {
+                  "sourceKind": [
+                    "sourceId"
+                  ],
+                  "sourceId": [
+                    "sourceKind"
+                  ],
+                  "sourceCursor": [
+                    "sourceKind",
+                    "sourceId"
+                  ]
                 },
                 "additionalProperties": true
               }
@@ -5104,6 +5146,16 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Missing or wrong bearer token",
             "content": {
@@ -5116,6 +5168,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
             "content": {
               "application/json": {
                 "schema": {
@@ -5196,6 +5258,16 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "415": {
             "description": "Content-Type must be application/json",
             "content": {
@@ -5227,6 +5299,35 @@
         "tags": [
           "graph"
         ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "force": {
+                    "type": "boolean"
+                  },
+                  "repairIndexes": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -5289,6 +5390,16 @@
         "tags": [
           "graph"
         ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "OK",
@@ -5296,6 +5407,16 @@
               "application/json": {
                 "schema": {
                   "description": "JSON result. Its shape follows the function the endpoint calls."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -7464,7 +7585,39 @@
         ],
         "parameters": [
           {
+            "name": "capabilities",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "collections",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "graphProtocol",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "graphSync",
             "in": "query",
             "required": false,
             "schema": {
@@ -7481,6 +7634,14 @@
           },
           {
             "name": "project",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provenance",
             "in": "query",
             "required": false,
             "schema": {
@@ -7529,6 +7690,16 @@
           },
           "403": {
             "description": "Origin not allowed, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {
@@ -7727,6 +7898,8 @@
                     "type": "array",
                     "items": {}
                   },
+                  "graphProvenance": {},
+                  "graphScope": {},
                   "memories": {},
                   "procedural": {},
                   "relations": {
@@ -9490,7 +9663,7 @@
       "post": {
         "operationId": "postRoutinesRun",
         "summary": "POST /agentmemory/routines/run",
-        "description": "POST /agentmemory/routines/run. Handled by the iii function `api::routine-run`, which calls `mem::routine-run`. Requires the bearer secret. The JSON body is forwarded to the function, so it may carry fields beyond the ones listed.",
+        "description": "POST /agentmemory/routines/run. Handled by the iii function `api::routine-run`, which calls `mem::routine-run`. Requires the bearer secret.",
         "tags": [
           "routines"
         ],

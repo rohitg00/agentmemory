@@ -4,10 +4,12 @@ import { KV } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
 import { getSearchIndex, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { recordAudit } from "./audit.js";
+import { actionRequirementsMet, withReadinessLock } from "./actions.js";
 import { shouldExpireSentinel } from "./sentinels.js";
 import { findOrphanFacets, isFacetStillOrphan } from "./facets.js";
 import { collectAll } from "../state/kv.js";
 import { lessonLockKey, resetLessonIndex } from "./lessons.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import { isUsableLesson } from "../replay/lesson-extract.js";
 import type {
   Action,
@@ -99,14 +101,12 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
 
           if (action.status === "blocked") {
             const deps = allEdges.filter(
-              (e) => e.sourceActionId === action.id && e.type === "requires",
+              (e) =>
+                e.sourceActionId === action.id &&
+                (e.type === "requires" || e.type === "gated_by"),
             );
-            if (deps.length > 0) {
-              const allDone = deps.every((d) => {
-                const target = actionMap.get(d.targetActionId);
-                return target && target.status === "done";
-              });
-              if (allDone) {
+            if (deps.some((e) => e.type === "requires")) {
+              if (await actionRequirementsMet(kv, deps)) {
                 checks.push({
                   name: `blocked-deps-done:${action.id}`,
                   category: "actions",
@@ -711,14 +711,12 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
         for (const action of actions) {
           if (action.status === "blocked") {
             const deps = allEdges.filter(
-              (e) => e.sourceActionId === action.id && e.type === "requires",
+              (e) =>
+                e.sourceActionId === action.id &&
+                (e.type === "requires" || e.type === "gated_by"),
             );
-            if (deps.length > 0) {
-              const allDone = deps.every((d) => {
-                const target = actionMap.get(d.targetActionId);
-                return target && target.status === "done";
-              });
-              if (allDone) {
+            if (deps.some((e) => e.type === "requires")) {
+              if (await actionRequirementsMet(kv, deps)) {
                 if (dryRun) {
                   details.push(
                     `[dry-run] Would unblock action "${action.title}" (${action.id})`,
@@ -726,25 +724,15 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                   fixed++;
                   continue;
                 }
-                const didFix = await withKeyedLock(
-                  `mem:action:${action.id}`,
-                  async () => {
+                const didFix = await withReadinessLock(
+                  kv,
+                  action.id,
+                  async (freshDeps) => {
                     const fresh = await kv.get<Action>(KV.actions, action.id);
                     if (!fresh || fresh.status !== "blocked") return false;
-                    const freshEdges = await kv.list<ActionEdge>(KV.actionEdges);
-                    const freshDeps = freshEdges.filter(
-                      (e) =>
-                        e.sourceActionId === fresh.id && e.type === "requires",
-                    );
-                    const freshActions = await kv.list<Action>(KV.actions);
-                    const freshMap = new Map(
-                      freshActions.map((a) => [a.id, a]),
-                    );
-                    const stillAllDone = freshDeps.every((d) => {
-                      const target = freshMap.get(d.targetActionId);
-                      return target && target.status === "done";
-                    });
-                    if (!stillAllDone) return false;
+                    if (!(await actionRequirementsMet(kv, freshDeps))) {
+                      return false;
+                    }
                     fresh.status = "pending";
                     fresh.updatedAt = new Date().toISOString();
                     await kv.set(KV.actions, fresh.id, fresh);
@@ -1112,7 +1100,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
       if (data.categories?.includes("lessons")) {
         const timestamp = new Date().toISOString();
         for (const lesson of pinnedLegacyLessonFragments(await kv.list<Lesson>(KV.lessons))) {
-          const label = `auto-imported lesson ${lesson.id} "${lesson.content.slice(0, 60)}"`;
+          const label = `auto-imported lesson ${lesson.id} "${sliceUtf16Safe(lesson.content, 60)}"`;
           if (dryRun) {
             details.push(`[dry-run] Would reset reinforcements on ${label} so decay can retire it`);
             fixed++;

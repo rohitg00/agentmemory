@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, normalize, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import pc from "picocolors";
+import { capAgentId } from "./utils/utf16.js";
 import type {
   AgentMemoryConfig,
   ProviderConfig,
@@ -409,6 +410,14 @@ export function getFinalizeIdleMs(): number {
   return parseInt(raw.trim(), 10);
 }
 
+export function getGraphScope(): "global" | "project" {
+  return getMergedEnv()["AGENTMEMORY_GRAPH_SCOPE"] === "project" ? "project" : "global";
+}
+
+export function getGraphProvenance(): "bounded" | "all" {
+  return getMergedEnv()["AGENTMEMORY_GRAPH_PROVENANCE"] === "all" ? "all" : "bounded";
+}
+
 export const GRAPH_IMPORT_MAX_NODES_DEFAULT = 5000;
 export const GRAPH_IMPORT_MAX_EDGES_DEFAULT = 20000;
 
@@ -576,7 +585,7 @@ export function loadAgentScope(): {
   const env = getMergedEnv();
   const raw = env["AGENT_ID"];
   if (!raw) return null;
-  const agentId = raw.trim().slice(0, 128);
+  const agentId = capAgentId(raw);
   if (!agentId) return null;
   const mode = env["AGENTMEMORY_AGENT_SCOPE"] === "isolated"
     ? "isolated"

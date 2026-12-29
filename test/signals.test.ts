@@ -138,6 +138,15 @@ describe("Signals Functions", () => {
       expect(expiresAt - createdAt).toBeCloseTo(60000, -2);
     });
 
+    it("rejects an out-of-range expiresInMs", async () => {
+      await expect(sdk.trigger("mem::signal-send", {
+        from: "agent-a",
+        content: "Temporary message",
+        expiresInMs: 1e16,
+      })).resolves.toEqual({ success: false, error: "expiresInMs exceeds the supported date range" });
+      expect(await kv.list("mem:signals")).toEqual([]);
+    });
+
     it("defaults type to info when not specified", async () => {
       const result = (await sdk.trigger("mem::signal-send", {
         from: "agent-a",

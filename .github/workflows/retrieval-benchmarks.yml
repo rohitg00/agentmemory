@@ -14,6 +14,7 @@ on:
       - "src/auth.ts"
       - "src/secret-store.ts"
       - "src/config.ts"
+      - "src/capture/editor-notes.ts"
       - "src/capture/event-id.ts"
       - "src/capture/event-record.ts"
       - "src/capture/vector-receipts.ts"

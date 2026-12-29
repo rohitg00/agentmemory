@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { coverageWeights, memoryPhrase } from "./linked-memories.js";
+import { sliceUtf16Safe } from "../utils/utf16.js";
 import { recallLimitMetadata } from "./recall-response.js";
 import { queryKeywords } from "../state/search-index.js";
 import type { SearchResult } from "../types.js";
@@ -46,7 +47,7 @@ function getCounter() {
 }
 
 function rankSources(results: SearchResult[], query: string) {
-  const question = memoryPhrase(query.slice(0, 1024));
+  const question = memoryPhrase(sliceUtf16Safe(query, 1024));
   const terms = [...new Set(queryKeywords(question, 1))].slice(0, 32).map(term => " " + term + " ");
   const rows = results.slice(0, 10).map(({ observation, layer, sessionId }, rank) => {
     const title = observation.title.length <= 160 ? observation.title.split(" (", 1)[0] : "";

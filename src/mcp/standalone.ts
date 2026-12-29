@@ -8,6 +8,7 @@ import { createStdioTransport, JsonRpcError } from "./transport.js";
 import { handleSkillRequest, listSkillResources, skillCapabilities } from "./skills.js";
 import { appTemplate, memoryApp, readMemoryApp, supportsMemoryApp, withMemoryApp } from "./memory-app.js";
 import { installCrashHandlers } from "./crash-log.js";
+import { safeAgentId, sliceUtf16Safe } from "../utils/utf16.js";
 import { getAllTools } from "./tools-registry.js";
 import { getAgentId, getStandalonePersistPath, isAgentScopeIsolated, loadAgentScope } from "../config.js";
 import { isSearchLayer, type SearchLayer } from "../state/search-layer.js";
@@ -396,10 +397,11 @@ async function handleLocal(
     case "memory_save": {
       const id = generateId("mem");
       const isoNow = new Date().toISOString();
+      const savedAgentId = v.agentId !== undefined ? safeAgentId(v.agentId) : getAgentId();
       await kvInstance.set("mem:memories", id, {
         id,
         type: v.type,
-        title: (v.content || "").slice(0, 80),
+        title: sliceUtf16Safe(v.content || "", 80),
         content: v.content,
         concepts: v.concepts,
         files: v.files,
@@ -412,7 +414,7 @@ async function handleLocal(
         ...(v.ttlDays !== undefined && { forgetAfter: ttlExpiry(v.ttlDays) ?? undefined }),
         ...(v.sourceObservationIds !== undefined && { sourceObservationIds: v.sourceObservationIds }),
         ...(v.project !== undefined && { project: v.project }),
-        ...((v.agentId ?? getAgentId()) !== undefined && { agentId: v.agentId ?? getAgentId() }),
+        ...(savedAgentId !== undefined && savedAgentId !== "" && { agentId: savedAgentId }),
       });
       if (v.facets?.length) {
         for (const key of v.facets) {
@@ -440,7 +442,11 @@ async function handleLocal(
     case "memory_recall":
     case "memory_smart_search": {
       const isolated = isAgentScopeIsolated();
-      const agentId = v.agentId === "*" ? undefined : v.agentId ?? (isolated ? getAgentId() : undefined);
+      const agentId = v.agentId === "*"
+        ? undefined
+        : v.agentId !== undefined
+          ? safeAgentId(v.agentId)
+          : (isolated ? getAgentId() : undefined);
       if (isolated && v.agentId !== "*" && !agentId) {
         throw new Error("AGENTMEMORY_AGENT_SCOPE=isolated requires an agentId; pass '*' to read across agents");
       }
@@ -450,7 +456,8 @@ async function handleLocal(
       const sessions = v.project || v.cwd ? await kvInstance.list<Session>("mem:sessions") : [];
       const sessionsById = new Map(sessions.map((session) => [session.id, session]));
       const scoped = all.filter((memory) => {
-        if (memory.isLatest === false || (agentId && memory.agentId !== agentId)) return false;
+        const recordAgentId = typeof memory.agentId === "string" ? safeAgentId(memory.agentId) : undefined;
+        if (memory.isLatest === false || (agentId && recordAgentId !== agentId)) return false;
         const linkedSessions = (memory.sessionIds ?? []).map((id) => sessionsById.get(id));
         if (v.project && (memory.project ? memory.project !== v.project : !linkedSessions.some((session) => session?.project === v.project))) return false;
         if (v.cwd && !linkedSessions.some((session) => session?.cwd === v.cwd)) return false;
@@ -486,11 +493,15 @@ async function handleLocal(
 
     case "memory_sessions": {
       const query = v.sessionQuery!;
-      const agentId = query.agentId === "*" ? undefined : query.agentId ?? (isAgentScopeIsolated() ? getAgentId() : undefined);
+      const agentId = query.agentId === "*"
+        ? undefined
+        : query.agentId !== undefined
+          ? safeAgentId(query.agentId)
+          : (isAgentScopeIsolated() ? getAgentId() : undefined);
       const sessions = (await kvInstance.list<Session>("mem:sessions"))
         .filter((session) => session && typeof session.id === "string" && session.id.length > 0)
         .filter((session) => !query.project || session.project === query.project)
-        .filter((session) => !agentId || session.agentId === agentId);
+        .filter((session) => !agentId || (typeof session.agentId === "string" && safeAgentId(session.agentId) === agentId));
       const key = (session: Session) => session.startedAt || "";
       const { page, nextCursor } = pageAfterCursor(
         sortByKeyDesc(sessions, key, (session) => session.id), key,
@@ -633,11 +644,12 @@ export async function handleToolCall(
       return await handleProxy(validated, handle);
     } catch (err) {
       invalidateHandle();
-      // A failed daemon query says nothing about matches in the user's store.
+      // A failed daemon read is not a result from the local store.
       if (
         toolName === "memory_sessions" ||
         toolName === "memory_recall" ||
         toolName === "memory_smart_search" ||
+        toolName === "memory_export" ||
         isConfigurationError(err) ||
         isProxyRequired()
       ) {
@@ -732,7 +744,7 @@ async function dispatch(method: string, params: Record<string, unknown>) {
     if (method === "resources/read") {
       const app = readMemoryApp(params.uri, workspaceMode);
       if (!app) throw new JsonRpcError(-32602, "Unknown resource");
-      return app;
+      return { ...app, ttlMs: 300_000, cacheScope: "public" };
     }
   }
   switch (method) {
@@ -798,7 +810,7 @@ const transport = createStdioTransport(async (method, params = {}) => {
   if (typeof version !== "string") throw new JsonRpcError(-32602, "Missing protocol version");
   if (version !== MODERN_VERSION) {
     throw new JsonRpcError(-32022, "Unsupported protocol version", {
-      supported: supportedVersions, requested: version.slice(0, 128),
+      supported: supportedVersions, requested: sliceUtf16Safe(version, 128),
     });
   }
   const client = meta?.["io.modelcontextprotocol/clientCapabilities"];

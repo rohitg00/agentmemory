@@ -22,6 +22,26 @@ describe("mem::remember supersession and recall hygiene", () => {
     vi.resetModules();
   });
 
+  it("R17 C7 emits the stored revision from remember and evolve", async () => {
+    const { sdk, kv } = await setup();
+    const { registerRelationsFunction } = await import("../src/functions/relations.js");
+    const { cascadeRevision } = await import("../src/state/memory-utils.js");
+    registerRelationsFunction(sdk as never, kv as never);
+    const dispatch = vi.fn(async () => ({ success: true }));
+    sdk.registerFunction("mem::cascade-update", dispatch);
+    const content = "the deploy pipeline uses blue green rollout with health gates";
+    const first = await sdk.trigger("mem::remember", { content, project: "p" }) as { memory: { id: string } };
+    const next = await sdk.trigger("mem::remember", { content: content + " always", project: "p" }) as { memory: { id: string } };
+    await sdk.trigger("mem::evolve", { memoryId: next.memory.id, newContent: "a revised deployment process" });
+    for (const { memory } of [first, next]) {
+      const row = await kv.get<import("../src/types.js").Memory>(KV.memories, memory.id);
+      expect(row!.isLatest).toBe(false);
+      expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        supersededMemoryId: memory.id, expectedRevision: cascadeRevision(row!),
+      }));
+    }
+  });
+
   describe("BM25 duplicate candidates", () => {
     const sharedOpening = "canary gates protect releases ".repeat(10);
 

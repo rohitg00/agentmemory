@@ -1,4 +1,5 @@
 import { ownWordsFirst } from "../src/capture/editor-notes.js";
+import { buildSyntheticCompression } from "../src/functions/compress-synthetic.js";
 import { describe, expect, it, vi } from "vitest";
 import { registerObserveFunction } from "../src/functions/observe.js";
 import { registerRememberFunction } from "../src/functions/remember.js";
@@ -130,6 +131,83 @@ describe("a title from a prompt", () => {
 
   it.each([
     "<ide_selection>const line = 42; ",
+    '<ide_selection>function preview<T>(value: T) { throw new Error("It failed. Why?"); } ',
+    "<ide_selection>const {price} = cart; // Different total. Why? ",
+    "<ide_selection>let [first] = list; /* No value. Why? */ ",
+    "<ide_selection>const test = /Missing. Why? Continue/; ",
+    "<ide_selection>const value = active? price : tax; ",
+    "<ide_selection>const value = read(); active? enable() : disable(); ",
+    "<ide_selection>const value = read(); active ? enable() : disable(); ",
+    "<ide_selection>const value = read(); active ?? fallback; ",
+    "<ide_selection>const value = read(); active? enable() ",
+    "<ide_selection>function pick() { return active ? left : right; } ",
+    "<ide_selection>function pick() { return active ? user?.name : guest; } ",
+    "<ide_selection>function pick() { return active ? local ? a : b : c; } ",
+    "<ide_selection>const value = read(); active ? Primary: Secondary; ",
+    "<ide_selection>const {price} = cart; if (ok) ready ? submit() : cancel(); ",
+    "<ide_selection>const value = read(); interface Form { id: string; surname? : string; } ",
+    "<ide_selection>const value = read(); class Form { public field? : boolean; } ",
+    "<ide_selection>function preview<T>(optional? : T) { return optional; } ",
+    "<ide_selection>function normalize<T>(input: T): T extends string ? string : number { ",
+    "<ide_selection>const size: T extends keyof Config ? T : never = key; ",
+    "<ide_selection>const result: T extends infer U ? U : never = item; ",
+    "<ide_selection>const flag = value as boolean ? enable() : disable(); ",
+    "<ide_selection>const item = list; interface Entry { key: string; optional? : (x: string) => number; } ",
+    "<ide_selection>function run() { return active? calculateTotal({ tax: 2 }) : 0; } ",
+    "<ide_selection>const date = value instanceof Date ? formatDate(value) ",
+    "<ide_selection>const ok = field in cart ? read(cart) ",
+    "<ide_selection>const result = input as boolean ? a ? b : c : d; ",
+    "<ide_selection>function read() { return item?.active ? run({ id: 2 }) as T : none; } ",
+    "<ide_selection>const form = read(); interface Form { id: string; name? : /* label */ string; } ",
+    "<ide_selection>function select() { return active ? getItem()! : null; } ",
+    "<ide_selection>function select() { return active ? getItem()! as Item : null; } ",
+    "<ide_selection>const ready = read(); active ? getItem()! : null; ",
+    "<ide_selection>const ready = read(); active ? check() ? a : b : null; ",
+    "<ide_selection>const mode = value instanceof Date ? Local: Fallback as Mode; ",
+    "<ide_selection>const mode = key in options ? Current: Default satisfies Mode; ",
+    "<ide_selection>function pick() { return value instanceof Date ? Local: Fallback as Mode; } ",
+    "<ide_selection>const mode = read(); active ? Local: Fallback as Mode; ",
+    "<ide_selection>const mode = read(); active ? getItem()! - offset : null; ",
+    "<ide_selection>const mode = read(); active ? getItem() ? parse({x: 1}) : backup() : null; ",
+    "<ide_selection>const mode = read(); active ? getItem()! ?? fallback : null; ",
+    "<ide_selection>const mode = read(); active ? getItem()! + (x ? y : z) : null; ",
+    "<ide_selection>const mean = a! / factor; /* Is this slow? */ const div = b / 6; ",
+    "<ide_selection>const bad = !/Is this slow?/.test(msg); ",
+    "<ide_selection>const bad = !!/Is this slow?/.test(msg); ",
+    "<ide_selection>const ready = check()\n!/no matching items? found/.test(message) && warn() ",
+    "<ide_selection>const count = samples.length\r\n  !!/no matching items? found/.test(message) ",
+    "<ide_selection>const items = list[0] // test it\n!/no matching items? found/.test(message) ",
+    "<ide_selection>const ready = check() /* split\n here */ !/no matching items? found/.test(message) ",
+    "<ide_selection>const result = read() ?? (await ready ? Current: new Default()); ",
+    "<ide_selection>const result = read() && (key in config ? Current: new Default()); ",
+    "<ide_selection>const result = read(); cache[await ready ? Current: new Default()]; ",
+    "<ide_selection>const result = read(); render(await ready ? Current: new Default()); ",
+    "<ide_selection>function get() { if (ok) return active ? Current: new Default(); } ",
+    "<ide_selection>const result = read(); active ? Current: new Default(); ",
+    "<ide_selection>const result = read(); flag ? Current: typeof item; ",
+    "<ide_selection>const result = read() ?? await ready ? Current: await fallback; ",
+    "<ide_selection>const value = read(); cache[ key in config ? Current: new Default() ]; ",
+    "<ide_selection>const value = read(); show( await ready ? Current: typeof item ); ",
+    "<ide_selection>const value = read(); active ? Current: new Widget; ",
+    "<ide_selection>const value = read(); active ? Current: new widget; ",
+    "<ide_selection>const value = read(); active ? Current: new Default(arg()); ",
+    "<ide_selection>const value = read(); active ? Current: await rows[index()]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), fallback]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(utc()), fallback]; ",
+    "<ide_selection>const rows = read(); [key in config ? Current: typeof item, other]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), key in config ? Local: new Zone()]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), items[ok ? 0 : 1]]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), fn({x: 1}), fallback]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), fallback!]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), 0]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), -1]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), offset - 1]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), typeof value]; ",
+    "<ide_selection>const rows = read(); [active ? Current: new Date(), new Widget()]; ",
+    "<ide_selection>function get() { switch (kind) { case 1: log(kind); return ready ? Current: new Widget(); default: return null; } } ",
+    "<ide_selection>function get() { switch (kind) { case One: log(kind); return ready ? Current: new Widget(); case Other: return null; } } ",
+    "<ide_selection>function get() { switch (kind) { case 1: log(kind); return ready ? Current: typeof value; default: return null; } } ",
+    "<ide_selection>function get() { switch (kind) { default: log(kind); return ready ? Current: new Widget(); case Other: return null; } } ",
     "<ide_selection>const line = ready? 42 : 43; ",
     "<ide_selection>const pattern = input instanceof URL? /https?:/ : /file:/; ",
     "<ide_selection>function pick() { return active? /open/ : /closed/; } ",
@@ -203,6 +281,92 @@ describe("a title from a prompt", () => {
     const request = "Fix the checkout total";
     expect(takeFromPrompt(old, request, "2026-12-19T11:00:00Z")).toMatchObject({ title: request, firstPrompt: request });
   });
+
+  it.each([
+    "active ? getItem()! - offset",
+    "active ? getItem() ? left : right",
+    "active ? getItem()? new Item()",
+    "active ? getItem()? value as Item",
+    "active ? getItem()? key in items",
+    "active ? getItem()? typeof value",
+    "active ? getItem()? await load()",
+    "active ? getItem()? async x => x",
+    "active ? getItem()? function helper() {}",
+    "active ? getItem()? class Example {}",
+    "active ? getItem()! as Item",
+    "return active ? getItem()? value is Item : retry : fallback;",
+    "active ? getItem()? value is! Item : retry : fallback",
+    "active ? getItem()? item is not null : retry is Retry : fallback",
+    "active ? getItem()? value is Item : retry",
+    "active ? getItem()? value is Item : retry({ id: 2 }) : fallback",
+    "active ? getItem()! ?? fallback",
+    "if (ok) return active ? getItem() + offset",
+    "if (ok) return active ? getItem()! - offset",
+    "active ? getItem()! + (taxable ? tax : 0)",
+    "active ? getItem()! + (taxable ? tax",
+    "active ? getItem()! + amounts[taxable ? 0 : 1]",
+    "active ? getItem()! + price({tax: taxable ? tax : 0})",
+    "active ? getItem()! + price({tax: taxable ? tax",
+    "cache[ await ready ? current",
+    "render( key in options ? current",
+    "active ? getItem()! + (taxable ? (ready ? rate",
+    "[active ? current",
+    "(await ready ? current",
+    "function get() { log(); return rows[index] && key in config ? current",
+    "function get() { log(); return rows[index] || value instanceof Date ? current",
+    "function get() { log(); return rows[index] && (key in config ? current",
+    "function get() { log(); return rows[keys[i]] && key in config ? current",
+    "function get() { log(); return lookup(value) ?? key in config ? current",
+    "function get() { log(); return foo && bar in config ? current",
+    "function get() { log(); return foo || value instanceof Date ? cu",
+    "function get() { log(); return foo ?? value as boolean ?",
+    "function get() { log(); return data?.[i] && key in config ? current",
+    "function get() { log(); if (ok) return rows[i].active || key in config ? current",
+    "function get() { log(); return foo && bar in config ? current?.value",
+    "function get() { log(); return lookup(value) || key in config ? current[i] + offset",
+    "function get() { log(); return rows[index] && key in config ? Current: new Date()",
+    "function get() { log(); return rows.length > 0 && key in config ? current",
+    "function get() { log(); return rows[i].length >= limit || key in config ? current",
+    "function get() { log(); return rows.length < 1 && key in config ? current",
+    "function get() { log(); return count() <= max() && value instanceof Date ? current",
+    "function get() { log(); return rows.length !== 0 && key in config ? current",
+    "function get() { log(); return (count() > 0) && key in config ? current",
+    "function get() { log(); return lookup(a && b) > 0 && key in config ? current",
+    "function get() { log(); return (ready && count > 0 && key in config ? current",
+    "function get() { log(); return expected === typeof value ? current",
+    "function get() { log(); return expected !== typeof value ? current",
+    "function get() { log(); return rows.length >= (count + 1) && key in config ? current",
+    "function get() { log(); return count + offset >= min && key in config ? current",
+    "function get() { log(); return count - offset <= min || key in config ? current",
+    "function get() { log(); if (ok) return count * factor > 1 && key in config ? current",
+    "function get() { log(); return rows[i] / total < 0.5 && key in config ? current",
+    "function get() { log(); return count % 2 === 0 && key in config ? current",
+    "function get() { log(); return count + getOffset() >= min && key in config ? Current: new Date()",
+    "function get() { log(); return(ready) && key in config ? current",
+    "function get() { log(); rows.length > 0 && key in config ? current",
+    "function get() { log(); foo && key in config ? current?.field",
+    "[active && key in config ? current",
+    "[count + offset > 0 && key in config ? new Date()",
+    "[count + offset > 0 && key in config ? current!",
+    "function get() { log(); count + offset >= min && key in config ? await fallback",
+    "function get() { log(); count + offset >= min && key in config ? current ?? fallback",
+    "function get() { log(); active && key in config ? current?.",
+    "function get() { log(); active && key in config ? current.",
+    "function get() { log(); active && key in config ? Result: new Date()",
+    "function get() { log(); active && key in config ? Result: new Date(now())",
+    "function get() { log(); active && key in config ? Result: await load()",
+    "function get() { log(); active && key in config ? Result: typeof value",
+  ])(
+    "keeps a selection clipped before the alternate branch after %s replaceable", (branch) => {
+      const start = '<ide_selection>const label = "';
+      const end = '"; ' + branch;
+      const firstPrompt = start.padEnd(200 - end.length, "x") + end;
+      const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+      expect(sessionTitle(old)).toBeUndefined();
+      const request = "Fix the checkout total";
+      expect(takeFromPrompt(old, request, "2026-12-19T11:00:00Z")).toMatchObject({ title: request, firstPrompt: request });
+    },
+  );
 
   it.each([
     "<ide_selection>const total = price * quantity;",
@@ -310,6 +474,137 @@ describe("a title from a prompt", () => {
       expect(savedTitle, code).toBe(title(firstPrompt));
       expect(nextFirstPrompt({ firstPrompt }, "Fix the checkout total", "2026-12-19T11:00:00Z"), code).toBeNull();
     }
+  });
+
+  it.each([
+    "<ide_selection>function preview<T>(value: T) always throws after upgrading. Why? It worked before the update.",
+    "<ide_selection>const {price, tax} = cart; the total changed. How?",
+    "[Image #1] <ide_selection>let [first] = items; Почему? Раньше работало.",
+    "<user_query><ide_selection>export function size() {} Why?",
+    "<ide_selection>return cart.total() Why?",
+    "<ide_selection>const total = 42; Why?!",
+    "<ide_selection>const total = 42; Why? Example: wrong tax.",
+    "<ide_selection>const total = 42 Why?",
+    "<ide_selection>const total = 42. لماذا؟",
+    "<ide_selection>const value = load(); // selected\nWhy?",
+    "<ide_opened_file>src/checkout.ts — Why?",
+    "<browser_instruction>Open the following browser tabs. Why?",
+    "<ide_selection># Notes\nPourquoi ?",
+    "<ide_selection>const total = getTotal(); return null? calculateTotal() throws for an empty cart.",
+    "<ide_selection>const cart = load(); return null? cart.total({ tax: 0 }) fails here.",
+    "<ide_selection>const sum = total(); Why? calculateTotal() throws.",
+    "<ide_selection>const total = 42; Why? :) This used to work.",
+    "<ide_opened_file>src/checkout.ts Can you look at this? :) The total changes when I refresh the cart.",
+    "<browser_instruction>Open the following browser tabs. Is this needed? :-)",
+    "<ide_selection>const total = 42; Works as intended? Expected: yes.",
+    "<ide_selection>const total = 42; Why? Tax (VAT) + shipping = 0.",
+    "<ide_selection>const total = read(); return null? calculateTotal(). Check the logs.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! It should never run.",
+    "<ide_selection>const total = read(); return null? calculateTotal()! Example: empty cart.",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); Works in Node.js? Expected: yes.",
+    "<ide_selection>const total = 42; Works in Node.js, or in Chrome? Expected: yes.",
+    "<ide_selection>const total = 42; Works in Node.js (v22), or in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - This is unexpected.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - This is unexpected. Example: empty cart.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - Example: empty cart.",
+    "<ide_selection>const total = read(); Why? calculateTotal()? Example: empty cart. Expected: no tax.",
+    "<ide_selection>const total = read(); Why? calculateTotal()? Example: empty cart.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - See example({ tax: 2 }).",
+    "<ide_selection>const count = samples! / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const count = read()!! / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const count = read() /* same line */ ! / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const count = samples!\n / total; Why is this slow? Compare sum / 60.",
+    "<ide_selection>const ready = check()\n!/no matching items? found/.test(message); Why?",
+    "<ide_selection>const total = read(); Works in Node.js (v22) or in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); (Works in Chrome? Expected: yes.)",
+    "<ide_selection>const total = read()\n(Works in Chrome? Expected: yes.)",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: new data.",
+    "<ide_selection>const total = read(); Why? Expected: new Date() instead of null.",
+    "<ide_selection>const total = read(); Why? Expected: new Date().",
+    "<ide_selection>const total = read(); Why? Expected: await fetch() first.",
+    "<ide_selection>const total = read(); Why? calculateTotal()! - This is unexpected; please help.",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: new data; actual: old data.",
+    "<ide_selection>const total = read(); Why? Expected: new data; actual: old data.",
+    "<ide_selection>const total = read(); Works in Chrome? Expected: new data; still seeing stale results.",
+    "<ide_selection>const total = read(); Why? Expected: new Date(); actual: null.",
+    "<ide_selection>const total = read(); Why? Expected: new Date(); default: null.",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), actual: null.]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), not null.]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), not rows[0].]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), not calc(rows[0]).]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), not null]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), not 0]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), not -1]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), not 42.5]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), got 0]",
+    "<ide_selection>const total = read(); [Почему? Expected: new Date(), а не 0]",
+    "<ide_selection>const total = read(); Works with foo && bar in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); Works with foo || bar in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); Works with foo ?? bar in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); [Works with rows[index] && bar in Chrome? Please check.]",
+    "<ide_selection>const total = read(); [Works with (foo && bar) in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); [Works with (foo || bar) in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); [Works with (foo ?? bar) in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); [Works with rows[foo && bar] in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); [Works with x > 0 && bar in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); [Works with foo == 1 || bar in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); timeout > 0 in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); delay >= 1 in Safari? Example: slow load.",
+    "<ide_selection>const total = read(); timeout <= limit in Chrome? Expected: new data; actual: stale data.",
+    "<ide_selection>const total = read(); foo && bar in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); [timeout > 0 in Chrome? Expected: yes.]",
+    "<ide_selection>const total = read(); [Why? Expected: new Date(), default 0]",
+    "<ide_selection>const total = read(); (timeout > 0 in Chrome? Please check.)",
+    "<ide_selection>const total = read(); (Can we use timeout > 0 in Chrome? Expected: new Date())",
+    "<ide_selection>const settings = { default: null }; Why? Expected: new Date(); default: null.",
+    "<ide_selection>const total = read(); Works in Node.js[v22], or in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); Works in Node.js [v22], or in Chrome? Expected: yes.",
+    "<ide_selection>const total = read(); [Does this work in Chrome? Please compare it with Firefox.]",
+    "<ide_selection>const total = read(); [Does this work in Chrome?]",
+    "<ide_selection>const total = read(); ( Why?)",
+    "<ide_selection>const total = read(); [ ( Why? Expected: new Date() instead of null. ) ]",
+    "<ide_selection>const total = read(); ( Does this work in Chrome? Please compare it with Firefox. )",
+    "<ide_selection>const total = read(); [ Does this work in Chrome? Expected: yes. ]",
+    "<ide_selection>const total = read(); [Why? Please compare it with Firefox.]",
+    "<ide_selection>const total = read(); ( Works in Chrome? Expected: new data; actual: old data. )",
+    "<ide_selection>const total = read(); [Works in Node.js (v22), or in Chrome? Expected: yes.]",
+  ])("preserves a standalone question in a legacy excerpt: %s", (start) => {
+    const firstPrompt = (start + " More context.".repeat(20)).slice(0, 200);
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBeDefined();
+    expect(sessionTitle(old)).toBe(title(firstPrompt));
+    expect(takeFromPrompt(old, "Check the release notes", "2026-12-19T11:00:00Z")).toEqual({});
+  });
+
+  it.each([
+    "(Can we use timeout > 0 in Chrome? Thanks)",
+    "[Can we use timeout >= 1 in Chrome? Thanks]",
+    "(timeout > 0 in Chrome? Thanks)",
+    "(Can we use timeout > 0 in Chrome? Thanks",
+    "(timeout > 0 in Chrome? Thanks.",
+    "[timeout <= 0 in Chrome? Yes. Still broken",
+  ])("keeps a wrapped question when the rest of the preview is cut off: %s", (question) => {
+    const firstPrompt = ("<ide_selection>const total = read(); " + question + " Please verify the settings".repeat(10)).slice(0, 200);
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBe(title(firstPrompt));
+    expect(takeFromPrompt(old, "Fix the checkout total", "2026-12-19T11:00:00Z")).toEqual({});
+  });
+
+  it.each([
+    "Why? calculateTotal()? Check the logs",
+    "Why? calculateTotal({ tax: 2 })? Check the logs",
+    "Why? calculateTotal()? check the logs",
+    "Why? calculateTotal()? Check 2 items",
+    "Why? calculateTotal()? This is wrong: missing total",
+    "Why? calculateTotal()? Check the logs: error at 10:30",
+    "Почему? cart.total()? Проверь настройки",
+  ])("preserves a question followed by a call when the next sentence is clipped: %s", (question) => {
+    const end = '"; ' + question;
+    const firstPrompt = '<ide_selection>const label = "'.padEnd(200 - end.length, "x") + end;
+    const old = session({ firstPrompt, firstPromptAt: "2026-12-19T10:00:00Z" });
+    expect(sessionTitle(old)).toBe(title(firstPrompt));
+    expect(takeFromPrompt(old, "Fix the checkout total", "2026-12-19T11:00:00Z")).toEqual({});
   });
 
   it("uses a real line break to separate a question from a selection comment", () => {
@@ -928,6 +1223,27 @@ describe("a session after one of its observations is forgotten", () => {
   });
   const rewritten = (over: Partial<CompressedObservation> = {}) => observation({
     id: at(0), timestamp: at(0), type: "task", title: "Ask for a call", narrative: "Somebody wants a call.", facts: ["A call is needed"], ...over,
+  });
+
+  it.each(["editor note", "pasted trace", "partial request"] as const)("recovers the request with a %s when forgetting the first prompt", async (kind) => {
+    const request = "Fix the checkout total";
+    const before = {
+      "editor note": "<ide_selection>" + "ledger ".repeat(3000) + "</ide_selection>",
+      "pasted trace": "<ide_opened_file>The user opened the file cart.ts</ide_opened_file>\n<pasted_content>" +
+        "trace ".repeat(510) + "</pasted_content>",
+      "partial request": "<ide_selection>" + "x".repeat(14245) + "</ide_selection>",
+    }[kind];
+    const sent = before + "\n" + request + "\n<pasted_content>" + "log ".repeat(5300) + "</pasted_content>";
+    const next = buildSyntheticCompression(raw("prompt_submit", { prompt: sent }, at(2)));
+    expect(next.source?.userPrompt?.includes(request)).toBe(kind === "pasted trace");
+    if (kind === "partial request") expect(next.source?.userPrompt).toContain("Fix");
+    expect(next.source?.searchPrompt?.includes(request)).toBe(kind !== "pasted trace");
+    const first = "Check the latest invoices";
+    const kv = await store({ s1: [prompt(first, at(0)), next] }, {
+      title: first, titleAt: at(0), firstPrompt: first, firstPromptAt: at(0),
+    });
+    await forget(kv, at(0));
+    expect(await read(kv)).toMatchObject({ title: request, firstPrompt: request, firstPromptAt: at(2) });
   });
 
   it("goes by the time of a prompt whose text was not stored", async () => {

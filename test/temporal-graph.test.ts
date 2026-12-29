@@ -42,6 +42,42 @@ function mockSdk() {
 }
 
 describe("TemporalGraph", () => {
+  it.each(["all", "bounded"])("preserves paged temporal evidence in %s mode", async mode => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { expandSources, querySourcePage } = await import("../src/state/graph-provenance.js");
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    const xml = '<temporal_graph><entities><entity type="person" name="Alice"></entity></entities></temporal_graph>';
+    registerTemporalGraphFunctions(sdk as never, kv, {
+      name: "test", compress: vi.fn().mockResolvedValue(xml), summarize: vi.fn(),
+    });
+    const extract = (ids: string[]) => sdk.trigger("mem::temporal-graph-extract", {
+      observations: ids.map(id => ({ id, title: id, narrative: id, type: "discovery", timestamp: "2026-01-01" })),
+    });
+    const old = Array.from({ length: 129 }, (_, i) => "obs_" + i);
+    try {
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", "all");
+      expect(await extract(old)).toMatchObject({ success: true });
+      const [before] = await kv.list<GraphNode>(KV.graphNodes);
+      expect(before.sourceRef?.total).toBe(129);
+      vi.stubEnv("AGENTMEMORY_GRAPH_PROVENANCE", mode);
+      const result = await extract(["obs_1", "new"]);
+      const rows = await kv.list<GraphNode>(KV.graphNodes);
+      expect(rows).toHaveLength(1);
+      if (mode === "bounded") {
+        expect(result).toMatchObject({ success: false, error: "Protected graph provenance" });
+        expect(rows[0]).toEqual(before);
+      } else {
+        expect(result.success).toBe(true);
+        expect((await expandSources(kv, rows[0])).sourceObservationIds).toEqual([...old, "new"]);
+        const page = await querySourcePage(kv, { sourceKind: "observation", sourceId: "new" }, "test");
+        expect(page.sourceOwners).toEqual([{ kind: "node", id: before.id }]);
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("imports without errors", async () => {
     const mod = await import("../src/functions/temporal-graph.js");
     expect(mod.registerTemporalGraphFunctions).toBeDefined();
@@ -127,6 +163,205 @@ describe("TemporalGraph", () => {
     expect(storedEdges[0].version).toBe(1);
   });
 
+  it("drops identifier-shaped entities before they reach the graph", async () => {
+    const { registerTemporalGraphFunctions } = await import(
+      "../src/functions/temporal-graph.js"
+    );
+
+    const response = `<temporal_graph>
+  <entities>
+    <entity type="person" name="Alice"></entity>
+    <entity type="concept" name="t_544d1c28"></entity>
+  </entities>
+  <relationships>
+    <relationship type="related_to" source="Alice" target="t_544d1c28" weight="0.9"></relationship>
+  </relationships>
+</temporal_graph>`;
+
+    const provider: MemoryProvider = {
+      name: "test",
+      compress: vi.fn().mockResolvedValue(response),
+      summarize: vi.fn().mockResolvedValue(response),
+    };
+
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    registerTemporalGraphFunctions(sdk as never, kv as never, provider);
+
+    const result = (await sdk.trigger("mem::temporal-graph-extract", {
+      observations: [
+        {
+          id: "obs_1",
+          title: "Kanban card",
+          narrative: "Alice picked up t_544d1c28",
+          concepts: [],
+          files: [],
+          type: "conversation",
+          timestamp: "2024-01-01T00:00:00Z",
+        },
+      ],
+    })) as {
+      success: boolean;
+      nodesAdded: number;
+      edgesAdded: number;
+      nodesRejected: Record<string, number>;
+    };
+
+    expect(result.success).toBe(true);
+    expect(result.nodesAdded).toBe(1);
+    expect(result.edgesAdded).toBe(0);
+    expect(result.nodesRejected).toEqual({ identifier: 1 });
+
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    expect(nodes.map((n) => n.name)).toEqual(["Alice"]);
+  });
+
+  it("does not resolve a rejected entity through another entity's alias", async () => {
+    const { registerTemporalGraphFunctions } = await import(
+      "../src/functions/temporal-graph.js"
+    );
+
+    const response = `<temporal_graph>
+  <entities>
+    <entity type="concept" name="t_544d1c28"></entity>
+    <entity type="person" name="Alice"><alias>t_544d1c28</alias></entity>
+    <entity type="person" name="Bob"></entity>
+  </entities>
+  <relationships>
+    <relationship type="related_to" source="t_544d1c28" target="Bob" weight="0.9"></relationship>
+  </relationships>
+</temporal_graph>`;
+
+    const provider: MemoryProvider = {
+      name: "test",
+      compress: vi.fn().mockResolvedValue(response),
+      summarize: vi.fn().mockResolvedValue(response),
+    };
+
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    registerTemporalGraphFunctions(sdk as never, kv as never, provider);
+
+    const result = (await sdk.trigger("mem::temporal-graph-extract", {
+      observations: [
+        {
+          id: "obs_1",
+          title: "Kanban card",
+          narrative: "Alice handed t_544d1c28 to Bob",
+          concepts: [],
+          files: [],
+          type: "conversation",
+          timestamp: "2024-01-01T00:00:00Z",
+        },
+      ],
+    })) as { success: boolean; nodesAdded: number; edgesAdded: number };
+
+    expect(result.success).toBe(true);
+    expect(result.nodesAdded).toBe(2);
+    expect(result.edgesAdded).toBe(0);
+
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    expect(nodes.find((n) => n.name === "Alice")?.aliases).toBeUndefined();
+    expect(await kv.list<GraphEdge>("mem:graph:edges")).toHaveLength(0);
+  });
+
+  it.each([
+    ["keeps a numeric file alias", "", "./404"],
+    ["blocks a rejected error", '<entity type="error" name="404"></entity>', null],
+    ["retains the next exact file after a self-closing rejection",
+      '<entity type="error" name="404"/><entity type="file" name="404"></entity>', "404"],
+    ["blocks a rejected concept with whitespace", '<entity type="concept" name=" 404 "></entity>', null],
+    ["prefers an exact file over a rejected concept and an alias",
+      '<entity type="concept" name="404"></entity><entity type="file" name="404"></entity>', "404"],
+    ["skips an ambiguous alias", '<entity type="file" name="index"><alias>404</alias></entity>', null],
+    ["accepts repeated aliases on the same owner", '<entity type="file" name="./404"><alias>404</alias></entity>', "./404"],
+  ])("%s when resolving temporal links", async (_, declarations, owner) => {
+    const { registerTemporalGraphFunctions } = await import(
+      "../src/functions/temporal-graph.js"
+    );
+
+    const response = `<temporal_graph>
+  <entities>
+    <entity type="file" name="./404"><alias>404</alias></entity>
+    ${declarations}
+    <entity type="concept" name="error page"></entity>
+  </entities>
+  <relationships>
+    <relationship type="related_to" source="404" target="error page" weight="0.8"></relationship>
+    <relationship type="fixes" source="error page" target="404" weight="0.8"></relationship>
+  </relationships>
+</temporal_graph>`;
+
+    const provider: MemoryProvider = {
+      name: "test",
+      compress: vi.fn().mockResolvedValue(response),
+      summarize: vi.fn().mockResolvedValue(response),
+    };
+
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    registerTemporalGraphFunctions(sdk as never, kv as never, provider);
+
+    const result = (await sdk.trigger("mem::temporal-graph-extract", {
+      observations: [
+        {
+          id: "obs_1",
+          title: "Edit",
+          narrative: "Rewrote the 404 page",
+          concepts: [],
+          files: ["./404"],
+          type: "file_edit",
+          timestamp: "2024-01-01T00:00:00Z",
+        },
+      ],
+    })) as { success: boolean; nodesAdded: number; edgesAdded: number };
+
+    expect(result.success).toBe(true);
+    expect(result.edgesAdded).toBe(owner ? 2 : 0);
+    const nodes = await kv.list<GraphNode>("mem:graph:nodes");
+    const edges = await kv.list<GraphEdge>(KV.graphEdges);
+    expect(edges).toHaveLength(owner ? 2 : 0);
+    if (owner) {
+      const file = nodes.find((n) => n.name === owner);
+      expect(file).toBeDefined();
+      expect(edges).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: "related_to", sourceNodeId: file!.id }),
+        expect.objectContaining({ type: "fixes", targetNodeId: file!.id }),
+      ]));
+      expect(nodes.find((n) => n.name === "./404")?.aliases).toEqual(["404"]);
+    }
+  });
+
+  it("resolves names and aliases inside each numbered temporal graph", async () => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const response = `[1]
+<temporal_graph>
+  <entity type="file" name="guide.md"><alias>Guide</alias></entity>
+  <entity type="concept" name="Installation"/>
+  <relationship type="uses" source="Installation" target="Guide" weight="1"></relationship>
+  <relationship type="uses" source="Installation" target="Other" weight="1"></relationship>
+</temporal_graph>
+[2]
+<temporal_graph>
+  <entity type="concept" name="Guide"/>
+  <entity type="concept" name="Other"/>
+  <relationship type="uses" source="Other" target="Guide" weight="1"></relationship>
+</temporal_graph>`;
+    const sdk = mockSdk();
+    const kv = await mockKV();
+    registerTemporalGraphFunctions(sdk as never, kv as never, {
+      name: "test", compress: vi.fn().mockResolvedValue(response), summarize: vi.fn(),
+    });
+    const observations = ["Installation uses guide.md", "Other uses Guide"].map((title, index) => ({
+      id: `obs_${index}`, title, narrative: title, files: [], concepts: [], type: "note", timestamp: "2024-01-01T00:00:00Z",
+    }));
+    expect(await sdk.trigger("mem::temporal-graph-extract", { observations })).toMatchObject({ success: true, edgesAdded: 2 });
+    const names = new Map((await kv.list<GraphNode>(KV.graphNodes)).map(node => [node.id, node.name]));
+    const links = (await kv.list<GraphEdge>(KV.graphEdges)).map(edge => [names.get(edge.sourceNodeId), names.get(edge.targetNodeId)]);
+    expect(links).toHaveLength(2);
+    expect(links).toEqual(expect.arrayContaining([["Installation", "guide.md"], ["Other", "Guide"]]));
+  });
+
   it("appends new edge version instead of overwriting", async () => {
     const { registerTemporalGraphFunctions } = await import(
       "../src/functions/temporal-graph.js"
@@ -210,6 +445,7 @@ describe("TemporalGraph", () => {
     const oldEdge = allEdges.find((e) => e.id === "ge_old");
     expect(oldEdge?.isLatest).toBe(false);
     expect(oldEdge?.tvalidEnd).toBeDefined();
+    expect(oldEdge?.updatedAt).toBe(oldEdge?.tvalidEnd);
 
     const newEdge = allEdges.find((e) => e.id !== "ge_old");
     expect(newEdge?.isLatest).toBe(true);
@@ -372,6 +608,22 @@ describe("temporal predecessor reconciliation", () => {
     name: "fixture", summarize: async () => "", compress: async () => '<temporal_graph><entities><entity type="concept" name="Alice"></entity><entity type="concept" name="Acme"></entity></entities><relationships><relationship type="uses" source="Alice" target="Acme" weight="0.8"><reasoning>updated</reasoning></relationship></relationships></temporal_graph>',
   };
   const input = { observations: [{ id: "obs", title: "test", narrative: "test", concepts: [], files: [], type: "discovery", timestamp: date }] };
+
+  it("R19 F01 closes a predecessor with only a future bound at replacement time", async () => {
+    const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");
+    const { kv } = createGraphIndexState();
+    await initializeGraphIndex(kv, { status: "ready" });
+    for (const row of [makeNode("a", "Alice"), makeNode("b", "Acme")]) await kv.set(KV.graphNodes, row.id, row);
+    await kv.set(KV.graphEdges, "old", makeEdge("old", { validityBound: "2099-06-30" }));
+    const sdk = mockSdk();
+    registerTemporalGraphFunctions(sdk as never, kv, provider);
+    expect(await sdk.trigger("mem::temporal-graph-extract", input)).toMatchObject({ success: true });
+    for (const scope of [KV.graphEdges, KV.graphEdgeHistory]) {
+      const old = (await kv.get<GraphEdge>(scope, "old"))!;
+      expect(old.closedAt).toBeTruthy();
+      expect.soft(old.tvalidEnd).toBe(old.closedAt);
+    }
+  });
 
   it("keeps temporal links attached to the normalized owner when postings use another spelling", async () => {
     const { registerTemporalGraphFunctions } = await import("../src/functions/temporal-graph.js");

@@ -14,6 +14,7 @@ import { forgetInSession } from "./session-title.js";
 import { getSearchIndex, getVectorIndex, isMemoryIndexReady, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove, flushIndexSave } from "./search.js";
 import { getAgentId, isAgentScopeIsolated } from "../config.js";
 import { logger } from "../logger.js";
+import { capAgentId, safeSessionId } from "../utils/utf16.js";
 import { MEMORY_TYPES, TTL_TOO_LARGE, parseFacetsInput, ttlExpiry } from "../mcp/remember-arguments.js";
 
 // Slicing by UTF-16 code unit can cut an astral character (emoji, some CJK
@@ -79,12 +80,12 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
 
       const callAgentId =
         typeof data.agentId === "string" && data.agentId.trim().length > 0
-          ? data.agentId.trim().slice(0, 128)
+          ? capAgentId(data.agentId)
           : (!isAgentScopeIsolated() && typeof data.callerAgentId === "string" && data.callerAgentId.trim()
-              ? data.callerAgentId.trim().slice(0, 128)
+              ? capAgentId(data.callerAgentId)
               : undefined) ?? getAgentId();
 
-      const { memory, supersededId, nearMatch, writtenFacets } = await withKeyedLock("mem:remember", async () => {
+      const { memory, supersededId, nearMatch, writtenFacets, expectedRevision } = await withKeyedLock("mem:remember", async () => {
         // Candidate generation: query the BM25 index with the new content
         // and Jaccard-compare only the top hits, instead of walking the
         // full memory corpus on every save. The index receives every
@@ -179,8 +180,9 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         const forgetAfter = typeof data.ttlDays === "number" && data.ttlDays > 0 ? ttlExpiry(data.ttlDays) : null;
         if (forgetAfter) memory.forgetAfter = forgetAfter;
 
+        let expectedRevision: string | undefined;
         if (supersededMemory) {
-          await writeSuccessor(kv, memory, supersededMemory, now);
+          expectedRevision = await writeSuccessor(kv, memory, supersededMemory, now);
         } else {
           await kv.set(KV.memories, memory.id, memory);
         }
@@ -224,7 +226,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             error: err instanceof Error ? err.message : String(err),
           });
         }
-        return { memory, supersededId, nearMatch, writtenFacets };
+        return { memory, supersededId, nearMatch, writtenFacets, expectedRevision };
       });
 
       await vectorIndexAddGuarded(
@@ -254,7 +256,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
         await sdk.trigger({
           function_id: "mem::cascade-update",
           payload: {
-            supersededMemoryId: supersededId,
+            supersededMemoryId: supersededId, expectedRevision,
           },
           action: TriggerAction.Void(),
         });
@@ -290,6 +292,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       observationIds?: string[];
       memoryId?: string;
     }) => {
+      const sessionId = typeof data.sessionId === "string" ? safeSessionId(data.sessionId) : undefined;
       type ObservationRef = { turnText?: unknown; id?: string; imageData?: string; imageRef?: string; captureKey?: string };
       let deleted = 0;
       const deletedMemoryIds: string[] = [];
@@ -396,11 +399,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (
-        data.sessionId &&
+        sessionId &&
         data.observationIds &&
         data.observationIds.length > 0
       ) {
-        const sessionId = data.sessionId;
         for (const obsId of data.observationIds) {
           await attempt(obsId, () =>
             withKeyedLock(`obs:${sessionId}`, () => forgetObservation(sessionId, obsId)),
@@ -409,11 +411,10 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       if (
-        data.sessionId &&
+        sessionId &&
         (!data.observationIds || data.observationIds.length === 0) &&
         !data.memoryId
       ) {
-        const sessionId = data.sessionId;
         const through = await withKeyedLock(`obs:${sessionId}`, async () => {
           const previous = await kv.get<{ forgottenAtMs: number }>(KV.captureSessionForgotten, sessionId);
           const forgottenAtMs = Math.max(Date.now(), (previous?.forgottenAtMs ?? 0) + 1);
@@ -460,7 +461,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       // The records are gone by now, so a failure here must not hide what was deleted.
-      const target = data.sessionId ?? data.memoryId ?? "";
+      const target = sessionId ?? data.memoryId ?? "";
       if (deletedObservationIds.length > 0) {
         await cleanup(target, async () => {
           await deleteFacetsForTargets(kv, deletedObservationIds, {
@@ -479,7 +480,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
             "mem::forget",
             [...deletedMemoryIds, ...deletedObservationIds],
             {
-              sessionId: data.sessionId,
+              sessionId,
               deleted,
               memoriesDeleted: deletedMemoryIds.length,
               observationsDeleted: deletedObservationIds.length,

@@ -8,7 +8,7 @@ import { initializeGraphIndex } from "./graph-retrieval-index.js";
 const CONTROL_SCOPE = KV.graphControl;
 const CONTROL_KEY = "generation";
 const GRAPH_SCOPES = new Set<string>([
-  KV.graphNodes, KV.graphEdges, KV.graphEdgeHistory, KV.graphSnapshot,
+  KV.graphSources, KV.graphNodes, KV.graphEdges, KV.graphEdgeHistory, KV.graphSnapshot,
   KV.graphNameIndex, KV.graphEdgeKey, KV.graphNodeDegree, KV.graphMembership, KV.graphCoverage,
   KV.graphRetrievalControl, KV.graphRetrievalData, KV.graphIndexMigration, KV.graphIndexManifest,
 ]);
@@ -38,7 +38,7 @@ export async function notifyGraphGenerationChange(kv: StateKV, scope: string, ke
   if (afterKeyedLock("graph:viewer-events", () => notifyGraphGenerationChange(kv, scope, key), scope)) return;
   try {
     const current = await generation(kv);
-    if (kind !== "reset" && !scope.endsWith(`:generation:${current}`)) return;
+    if (kind !== "reset" && !generationMatches(scope.slice(scope.lastIndexOf(":generation:") + 12), current)) return;
     await pinned.exit(() => onGraphChange!(kind));
   } catch {
     // Viewer delivery must not turn a committed state write into a failed mutation.
@@ -54,6 +54,10 @@ export async function getGraphGeneration(kv: StateKV): Promise<string | null> {
   if (view) return view.id;
   const context = pinned.getStore();
   return context?.kv === kv ? context.generation : generation(kv);
+}
+
+export function generationMatches(pinned: string | null, root: string | null): boolean {
+  return pinned?.startsWith("project-") ? pinned.endsWith("-" + (root ?? "legacy")) : pinned === root;
 }
 
 export function pinGraphStateGeneration(kv: StateKV, id: string | null): StateKV {
