@@ -54,6 +54,38 @@ describe("LongMemEval-V2 text preparation", () => {
     expect(search("orders", ["a"], 100).digest).toBe(first.digest);
   });
 
+  it("retrieves a final state through its page title without widening the requested history", () => {
+    const booking = [
+      "Harbor ferry\nTask: Change departure\nAction: click Reschedule\n\nSelect a date",
+      "Confirmation\nTask: Change departure\n\nFriday at 14:00",
+    ];
+    const sources = new Map([
+      ["a", booking],
+      ["b", ["Harbor ferry\nTask: Change departure\n\nPrivate departure", "Private confirmation\n\nThursday"]],
+    ]);
+    const search = createTrajectorySearch(sources, "changes");
+    const expected = createTrajectorySearch(new Map([["a", booking]]), "changes");
+    const result = search("harbor ferry", ["a"], 200);
+    expect(result.digest).toBe(expected("harbor ferry", ["a"], 200).digest);
+    expect(result.packed[0]).toContain("Harbor ferry");
+    expect(result.packed.join("\n")).toContain("Friday at 14:00");
+    expect(result.packed.join("\n")).not.toMatch(/Private|Thursday/);
+    expect(search("harbor ferry", ["b"], 200).packed.join("\n")).toContain("Thursday");
+    expect(search("harbor ferry", ["a"], 200).digest).toBe(result.digest);
+    expect(createTrajectorySearch(sources, "raw")("harbor ferry", ["a"], 200).packed.join("\n")).not.toContain("Friday");
+    expect(search("harbor ferry", ["a"], 9).tokens).toBeLessThanOrEqual(9);
+  });
+
+  it("counts a repeated goal on actions and the final state but returns the full matched excerpt", () => {
+    const pages = ["Map\nTask: Reserve mooring\n\nDockside", "Map\nTask: Reserve mooring\n\nPier 9"];
+    const search = createTrajectorySearch(new Map([["a", pages]]), "changes");
+    expect(search("mooring", ["a"], 100).packed).toEqual([pages[1]]);
+    expect(search("dockside", ["a"], 100).packed).toEqual([pages[0]]);
+    const withAction = pages[0].replace("\n\n", "\nAction: click Hold\n\n");
+    const updated = createTrajectorySearch(new Map([["a", [withAction, pages[1]]]]), "changes");
+    expect(updated("mooring", ["a"], 100).packed.join("\n")).toContain("Action: click Hold");
+  });
+
   it("recomputes term frequencies and length normalization for each allowed history", () => {
     const docs = [
       { id: "a", content: "quiet ferry", userTurns: ["quiet"] },

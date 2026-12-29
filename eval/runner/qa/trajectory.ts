@@ -134,18 +134,82 @@ function distinctExcerpt(content: string, headings: Set<string>, lines: Set<stri
   return { text: kept.length ? title + "\n\n" + kept.join("\n") : title, header, body };
 }
 
+type PageMatch = Pick<EvidenceDocument, "id" | "content"> & { owner?: number };
+
+function navigation(texts: readonly string[]) {
+  const titles = new Set<string>(), actions = new Set<string>();
+  let task = "";
+  for (const text of texts) {
+    const end = text.indexOf("\n\n");
+    const header = end < 0 ? text.trimEnd() : text.slice(0, end);
+    for (const line of header.split("\n")) {
+      if (line.startsWith("Task: ")) task ||= line;
+      else if (line.startsWith("Action: ")) actions.add(line);
+      else if (line) titles.add(line);
+    }
+  }
+  const content = [...titles, ...actions].join("\n");
+  const summary = [task, content].filter(Boolean).join("\n");
+  // A truncated control label can change the meaning of an action.
+  const end = summary.length > 3200 ? Math.max(0, summary.lastIndexOf("\n", 3200)) : summary.length;
+  return { content, summary: summary.slice(0, end) };
+}
+
+function pageRanking(sources: ReadonlyMap<string, readonly string[]>, documents: EvidenceDocument[], owners: Uint32Array) {
+  const traces = Array.from(sources.values(), navigation);
+  const headings = new EvidenceIndex(traces.map(({ content }, i) => ({ id: String(i), content })));
+  const summaries = traces.map(({ summary }, owner) => ({ id: "summary-" + owner, owner, content: summary }));
+  let end = 0;
+  const tails = Array.from(sources.values(), texts => {
+    const start = end;
+    end += texts.length;
+    return documents.slice(Math.max(start, end - 18), end);
+  });
+
+  return (question: string, hits: ReturnType<EvidenceIndex["search"]>, allowed: Uint8Array): PageMatch[] => {
+    const pages = headings.search(question, 32, i => !!allowed[i]);
+    if (!pages.length) return hits;
+    const support = new Map(pages.map(row => [Number(row.id), row.score / pages[0].score]));
+    for (const hit of hits) hit.score *= 1 + 0.6 * (support.get(owners[Number(hit.id)]) ?? 0);
+    hits.sort((a, b) => b.score - a.score);
+
+    // The last page may show a result without repeating the query terms.
+    // Keep direct matches first and charge all extra excerpts to the same budget.
+    const front: PageMatch[] = hits.slice(0, 50);
+    const covered = new Set(front.map(doc => doc.id));
+    for (const page of pages.slice(0, 2)) {
+      for (const doc of tails[Number(page.id)]) {
+        if (!covered.has(doc.id)) front.push(doc);
+        covered.add(doc.id);
+      }
+    }
+    for (const page of pages.slice(0, 10)) {
+      const summary = summaries[Number(page.id)];
+      if (summary.content) front.push(summary);
+    }
+    return front.concat(hits.slice(50).filter(hit => !covered.has(hit.id)));
+  };
+}
+
 export function createTrajectorySearch(sources: ReadonlyMap<string, readonly string[]>, view: TrajectoryView) {
   const known = new Map<string, number>();
-  const documents: EvidenceDocument[] = [], owners: number[] = [];
+  const documents: EvidenceDocument[] = [];
+  const owners = new Uint32Array(Array.from(sources.values()).reduce((n, texts) => n + texts.length, 0));
   for (const [id, texts] of sources) {
     const owner = known.size;
     known.set(id, owner);
     for (const content of texts) {
       documents.push({ id: String(documents.length), content });
-      owners.push(owner);
+      owners[documents.length - 1] = owner;
     }
   }
-  const index = new EvidenceIndex(documents);
+  // The task repeats on every page. Index it on actions and final states
+  // while keeping the original heading available to the reader.
+  const index = new EvidenceIndex(documents, view === "raw" ? undefined : (content, i) => {
+    if (owners[i + 1] !== owners[i] || content.startsWith("Action: ") || content.includes("\nAction: ")) return content;
+    return content.replace(/^([^\n]+\n)?Task: [^\n]*(?:\n|$)/, "$1");
+  });
+  const rerank = view === "changes" ? pageRanking(sources, documents, owners) : undefined;
   const counter = cachedInputCounter();
   return (question: string, history: readonly string[], limit: number) => {
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Invalid context token limit");
@@ -158,14 +222,16 @@ export function createTrajectorySearch(sources: ReadonlyMap<string, readonly str
       if (i === undefined || allowed[i]) throw new Error("Invalid LongMemEval-V2 history");
       allowed[i] = 1;
     }
-    const hits = index.search(question, 400, history.length === known.size ? undefined : i => !!allowed[owners[i]]);
+    const filter = history.length === known.size ? undefined : (i: number) => !!allowed[owners[i]];
+    const matches = index.search(question, rerank ? 200 : 400, filter);
+    const hits: PageMatch[] = rerank ? rerank(question, matches, allowed) : matches;
     const searchMs = performance.now() - start;
     const searchCpu = process.cpuUsage(cpu);
     const packed: string[] = [];
     const headings = new Set<string>(), lines = new Set<string>();
     let cost = 0, misses = 0;
     for (const hit of hits) {
-      if (!allowed[owners[Number(hit.id)]]) throw new Error("Result outside LongMemEval-V2 history");
+      if (!allowed[hit.owner ?? owners[Number(hit.id)]]) throw new Error("Result outside LongMemEval-V2 history");
       const excerpt = view === "changes"
         ? distinctExcerpt(hit.content, headings, lines)
         : { text: hit.content, header: [], body: [] };

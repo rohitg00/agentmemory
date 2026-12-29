@@ -47,7 +47,7 @@ export class EvidenceIndex {
   private readonly touched: Uint32Array;
   private readonly docs: { id: string; content: string }[] = [];
 
-  constructor(sources: readonly EvidenceDocument[]) {
+  constructor(sources: readonly EvidenceDocument[], indexText?: (content: string, index: number) => string) {
     // Omit the user-count column for plain documents. Mixed corpora share one layout.
     const stride = sources.some(source => source.userTurns?.length) ? 3 : 2;
     this.stride = stride;
@@ -83,7 +83,7 @@ export class EvidenceIndex {
         }
         return tokens.length;
       };
-      this.lengths[doc] = add(source.content, "total");
+      this.lengths[doc] = add(indexText ? indexText(source.content, doc) : source.content, "total");
       for (const turn of source.userTurns ?? []) add(turn, "user");
       // Bound the temporary arrays for frequent terms without copying the entire
       // index at once. Keep their identity because the token cache holds references.

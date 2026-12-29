@@ -127,7 +127,11 @@ for tier in small medium; do
 done
 ```
 
-Both views use the task goal and accessible page text. The `changes` view keeps changed controls, nearby labels and the action target. It drops repeated lines while preserving distinct page titles. Only the trajectories assigned to the question contribute to BM25 statistics or results. Both views consider up to 400 ranked excerpts and pack up to 20,000 o200k_base tokens by default. Set `--context-tokens` to compare a different budget. The runner caches counts at independent line boundaries and recounts the joined text. Compare `digest` and `tokens` in each pair of receipts when changing the counter.
+Both views use only trajectories assigned to the question for BM25 statistics and results. The `raw` view considers up to 400 ranked excerpts. The `changes` view keeps changed controls, nearby labels and the action target. It indexes repeated task goals on actions and final states, keeping the full heading when a page matches.
+
+A second index of page titles and observed actions reranks up to 200 matching excerpts in `changes`. After the first 50 matches the reader can also see the last 18 excerpts of each of the two highest-ranked trajectories and up to 10 lists of distinct headings and actions. This helps when a confirmation screen omits the original search terms. The reader removes repeated lines and charges all extra text to the same budget.
+
+Both views pack up to 20,000 o200k_base tokens by default. Set `--context-tokens` to compare a different budget. The runner caches counts at independent line boundaries and recounts the joined text. Compare `digest` and `tokens` in each pair of receipts when changing the counter.
 
 The check processes all 451 questions as text. After packing, it counts how many of the 225 text-only questions with phrase references have every normalized phrase present in the excerpts. Each phrase must fit within a single line. The diagnostic ignores phrase order, does not read screenshots and cannot evaluate reasoning or actions. These public examples informed development. Compare the two views using the same tier and budget. Only a separate [official evaluation](https://github.com/xiaowu0162/LongMemEval-V2/blob/main/leaderboard/README.md) can establish answer accuracy. The local report saves digests and counts without the retrieved text.
 
