@@ -6,7 +6,7 @@ import { QuestionDots } from "@/components/site/BenchFigures";
 import { Summit } from "./Summit";
 import { Scorecard } from "./Scorecard";
 import { ScoreComparison } from "./ScoreComparison";
-import { answerAnchor } from "@/lib/benchmark-scores";
+import { allAnchor, answerAnchor } from "@/lib/benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import { firsts, questions, total } from "@/lib/retrieval";
 import { CopyButton } from "@/components/site/client";
@@ -40,28 +40,27 @@ export default function BenchmarksPage() {
         <header className={s.hero}>
           <div>
             <span className="eyebrow">AgentMemory benchmarks</span>
-            <h1><span>First in {firsts} of {total}</span><br /> local retrieval tests.</h1>
-            <p>We compared AgentMemory with five other tools on {questions} HotpotQA and LoCoMo questions. A hit requires every supporting source.</p>
+            <h1>First in <span>{firsts} of {total}</span><br /> local retrieval tests.</h1>
+            <p>Six tools, {questions} questions. A hit requires every supporting source.</p>
             <div className={s.heroLinks}>
-              <a className={s.analysis} href="#local-scores">Compare tools <span aria-hidden="true">↓</span></a>
+              <a className={s.analysis} href={"#" + allAnchor}>All benchmarks <span aria-hidden="true">↓</span></a>
               <a className={s.analysis} href={"#" + answerAnchor}><span>LongMemEval-S <i>·</i> <b>{(100 * answers.accuracy).toFixed(1)}% accuracy <span aria-hidden="true">↓</span></b></span></a>
             </div>
           </div>
           <Summit />
         </header>
         <Scorecard />
+        <ScoreComparison />
         <nav aria-label="Benchmark sections" className={s.contents}>
           <a href="#retrieval"><span aria-hidden="true">↓</span>Local tools</a>
           <a href="#retrieval-report"><span aria-hidden="true">↓</span>Compare builds</a>
           <a href="#longmemeval-s"><span aria-hidden="true">↓</span>LongMemEval-S</a>
           <a href="#longmemeval-v2"><span aria-hidden="true">↓</span>LongMemEval-V2</a>
-          <a href="#reader-evidence"><span aria-hidden="true">↓</span>Reader inputs</a>
-          <a href="#search-performance"><span aria-hidden="true">↓</span>Search performance</a>
+          <a href="#search-performance"><span aria-hidden="true">↓</span>Performance</a>
           <a href="#multi-hop"><span aria-hidden="true">↓</span>Answers and cost</a>
           <a href="#suites"><span aria-hidden="true">↓</span>Eight suites</a>
           <a href="#methods"><span aria-hidden="true">↓</span>Reproduce</a>
         </nav>
-        <ScoreComparison />
         <Retrieval />
         <RetrievalDataset />
         <RetrievalReport />
@@ -81,7 +80,7 @@ export default function BenchmarksPage() {
         </div>
         {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
           .map((id) => <div id={id} key={id} aria-hidden="true" />)}
-        <p className={s.scope}>These eight suites test AgentMemory locally. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison at fixed retrieval budgets</a>. See <a href="#score-comparison">benchmark comparisons</a> for published results.</p>
+        <p className={s.scope}>Of the eight local suites, LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison at fixed retrieval budgets</a>.</p>
         <Explorer />
         <SearchExample />
         <section className={s.notes} aria-labelledby="methods">

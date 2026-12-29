@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { answerAnchor, answerReport, benchmarks, displayScore, gradeReport, longMemEval, type Benchmark, type Result } from "@/lib/benchmark-scores";
+import { allAnchor, answerAnchor, answerReport, benchmarks, displayScore, gradeReport, longMemEval, type Benchmark, type Result } from "@/lib/benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import { REPO_URL } from "@/lib/site";
 import runs from "@/public/benchmark-runs.json";
@@ -136,11 +136,13 @@ const measured = benchmarks.flatMap(suite => {
   return [{ suite, local, best }];
 });
 
+const unscored = benchmarks.filter(suite => !suite.results.some(own));
+
 function ScoreRange({ peers, choose }: { peers: boolean; choose: (suite: Benchmark) => void }) {
   return (
     <section className={s.range} aria-labelledby="measured-scores">
       <h3 id="measured-scores">Measured scores</h3>
-      <p>Each row uses its own metric. {peers && "The square shows the highest peer result listed here. Studies use different models and budgets."}</p>
+      <p>Compare scores within a row. {peers && "Models and budgets vary by study."}</p>
       <div className={s.rangeKey}>
         <span>AgentMemory</span>
         {peers && <span>Highest reported peer</span>}
@@ -162,7 +164,12 @@ function ScoreRange({ peers, choose }: { peers: boolean; choose: (suite: Benchma
           </a>}
         </div>
       ))}
-      <p>Retrieval and prompt checks without a matching score are shown separately below.</p>
+      {unscored.length > 0 && <div className={s.unscored}>
+        <span>No task score yet</span>
+        {unscored.map(suite => <button key={suite.name} type="button" onClick={() => choose(suite)}>
+          {suite.name} <span aria-hidden="true">→</span>
+        </button>)}
+      </div>}
     </section>
   );
 }
@@ -207,13 +214,13 @@ export function ScoreComparison() {
   const [peers, setPeers] = useState(true);
   const all = view === "All benchmarks";
   const rows = visibleRows(suite, peers);
-  const hasOwn = suite.results.some(own);
   const { run } = suite;
   const family = families.find(f => f.local === suite.local)!;
   const hasContext = (b: Benchmark) => visibleRows(b, peers).filter(r => r.tokens).length >= 2;
   useEffect(() => {
     function sync() {
       if (location.hash === "#" + answerAnchor) setChart(answerChart);
+      else if (location.hash === "#" + allAnchor) setChart(chart => ({ ...chart, view: "All benchmarks" }));
     }
     sync();
     window.addEventListener("hashchange", sync);
@@ -222,7 +229,9 @@ export function ScoreComparison() {
 
   function changeChart(next: Benchmark, mode: View) {
     // A second click on the same fragment would not fire hashchange.
-    if (location.hash === "#" + answerAnchor && (next !== longMemEval || mode !== "Scores")) {
+    const { hash } = location;
+    if ((hash === "#" + answerAnchor && (next !== longMemEval || mode !== "Scores")) ||
+        (hash === "#" + allAnchor && mode !== "All benchmarks")) {
       history.replaceState(history.state, "", "#score-comparison");
     }
     setChart({ suite: next, view: mode });
@@ -242,7 +251,7 @@ export function ScoreComparison() {
   return (
     <section id="score-comparison" className={s.section} aria-labelledby="comparison-heading">
       <header id={answerAnchor} className={s.header}>
-        <h2 id="comparison-heading" tabIndex={-1}>Benchmark comparisons</h2>
+        <h2 id="comparison-heading" tabIndex={-1}><span id={allAnchor}>Benchmark comparisons</span></h2>
         <div className={s.switch} role="group" aria-label="Chart view">
           {views.map(v => <button key={v} type="button" aria-label={v} aria-pressed={view === v}
             disabled={v === "Score vs. context" && !hasContext(all ? longMemEval : suite)}
@@ -251,7 +260,6 @@ export function ScoreComparison() {
           </button>)}
         </div>
       </header>
-      <p className={s.intro}>Choose a benchmark or see every score at once. Each bar links to its source. Readers, judges and prompt budgets vary by study.</p>
       <div className={s.panel}>
         <div className={s.controls}>
           <div role="group" aria-label="Published benchmark" className={s.tabs}>
@@ -281,8 +289,10 @@ export function ScoreComparison() {
         <div id="published-results" aria-live="polite">
           {all ? <>
             <ScoreRange peers={peers} choose={openDetail} />
-            <Overview peers={peers} choose={openDetail} />
-            <p className={s.note}>Compare bars within each chart. BEAM and ATM answer scores use a 0 to 1 scale. Scores come from separate studies. Local retrieval results measure evidence found before an answer is written.</p>
+            <details className={s.breakdown}>
+              <summary>Results by benchmark</summary>
+              <Overview peers={peers} choose={openDetail} />
+            </details>
           </> : <>
             {run ? <div className={s.answer}>
               <a href={gradeReport}><b>AgentMemory</b> <strong>{displayScore(suite, run.score)}</strong></a>
@@ -310,19 +320,20 @@ export function ScoreComparison() {
               <span>{answers.meanPackingMs.toFixed(2)} ms mean packing</span>
               <a href={answerReport} download>Run data ↓</a>
             </div>}
-            {suite === longMemEval && view === "Score vs. context" && <p className={s.note}>
-              AgentMemory counts {integer(answers.prompt.mean)} tokens in the user message. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Token counts vary by method.
-            </p>}
-            {run && <p className={s.note}>{run.method}</p>}
-            {peers ? <p className={s.note}>{suite.note}</p>
-              : !hasOwn && <p className={s.note}>AgentMemory has no published {suite.metric.toLowerCase()} for this run.</p>}
+            {peers && rows.length > 0 && <p className={s.note}>Readers, judges and token budgets vary by study.</p>}
+            {!peers && !rows.length && <p className={s.note}>No AgentMemory {suite.metric.toLowerCase()} yet.</p>}
           </>}
         </div>
         <details className={s.details}>
           <summary>Methods and sources</summary>
-          <p>The <a href={gradeReport}>local scores</a> include the reader, scoring method and input limits for each run. Separate evaluations can use different models, exclusions and grading instructions.</p>
-          <p>The <a href={REPO_URL + "/tree/" + answers.revision + "/eval/runner/qa"}>AgentMemory run</a> used the cleaned LongMemEval-S split with a custom reader. It selected excerpts from the top {answers.k} sessions for every question, including abstentions. GPT-4o graded all {answers.questions} answers.</p>
-          <p>We capped the user message at {integer(answers.prompt.cap)} tokens. Using o200k_base, it averaged {integer(answers.prompt.mean)} tokens. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Search time excludes packing, generation and judging.</p>
+          {!all && run && <p>{run.method}</p>}
+          {!all && peers && <p>{suite.note}</p>}
+          {all && <p>BEAM and ATM answer scores range from 0 to 1. Retrieval measures evidence found before answering.</p>}
+          <p>The <a href={gradeReport}>grading report</a> lists each reader, scoring method and input limit.</p>
+          {(all || suite === longMemEval) && <>
+            <p>The <a href={REPO_URL + "/tree/" + answers.revision + "/eval/runner/qa"}>AgentMemory run</a> used the cleaned LongMemEval-S split with a custom reader. It selected excerpts from the top {answers.k} sessions for every question, including abstentions. GPT-4o graded all {answers.questions} answers.</p>
+            <p>We capped the user message at {integer(answers.prompt.cap)} tokens. Using o200k_base, it averaged {integer(answers.prompt.mean)} tokens. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Search time excludes packing, generation and judging.</p>
+          </>}
           <p>Peer scores and context estimates come from <a href="https://supermemory.ai/research/">Supermemory’s research</a> and the studies linked from each score. For Mem0, we use <a href="https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning">the updated answer scores</a>. The <a href="https://supermemory.ai/learner-1/">Learner-1 study</a> reports a separate private benchmark. Only its public results appear here. Token counts can cover different parts of a prompt. We omit points without a reported or estimated context size.</p>
           <p><a href="#retrieval">Local evidence coverage</a>, <a href="#reader-evidence">reader inputs</a> and <a href="#suites">the eight local suites</a> measure different stages.</p>
         </details>

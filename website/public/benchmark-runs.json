@@ -453,10 +453,10 @@
           "n": 800,
           "unit": "questions",
           "values": [
-            0.8875
+            0.89125
           ],
-          "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
-          "insight": "710 correct answers to questions about facts in the supplied context."
+          "revision": "d48d148e6540bb3f35b36f95a4fe0829559f3ae2",
+          "insight": "713 correct answers across four context sizes for single-hop and multi-hop questions."
         },
         {
           "id": "recommend",

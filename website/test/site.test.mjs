@@ -612,6 +612,34 @@ describe("benchmark explorer", () => {
     assert.ok(await page.locator("#reader-evidence details").evaluate(el => el.open));
   });
 
+  test("the all-benchmarks shortcut returns to the comparison after opening a score", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const chart = page.getByRole("region", { name: "Benchmark comparisons" });
+    const all = chart.getByRole("button", { name: "All benchmarks", pressed: true });
+    const shortcut = page.getByRole("link", { name: "All benchmarks", exact: true });
+    for (const width of [1440, 1130, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await shortcut.click();
+      await all.waitFor();
+      const picker = chart.getByRole("combobox", { name: "Published benchmark" });
+      if (width === 1440) {
+        const tabs = chart.getByRole("group", { name: "Published benchmark" });
+        const tops = await tabs.getByRole("button").evaluateAll(items => items.map(item => item.offsetTop));
+        assert.equal(new Set(tops).size, 1);
+      } else {
+        await picker.waitFor();
+      }
+      const measured = chart.getByRole("region", { name: "Measured scores" });
+      await measured.getByRole("button", { name: "Compare LoCoMo", exact: true }).click();
+      await chart.getByRole("button", { name: "Scores", pressed: true }).waitFor();
+      assert.ok(!page.url().endsWith("#all-benchmarks"));
+      await shortcut.press("Enter");
+      await all.waitFor();
+      await measured.waitFor();
+      assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+  });
+
   test("the LongMemEval-S shortcut reopens the answer chart after changing benchmarks or views", browserOnly, async t => {
     const page = await openBenchmarks(t);
     const shortcut = page.getByRole("link", { name: /LongMemEval-S.*accuracy/ });
@@ -676,6 +704,9 @@ describe("benchmark explorer", () => {
     await peers.check();
     await measured.getByText("Highest reported peer", { exact: true }).waitFor();
     assert.equal(await measured.getByRole("link").count(), rows * 2);
+    const breakdown = panel.getByText("Results by benchmark", { exact: true });
+    assert.equal(await panel.getByRole("button", { name: "EventQA", exact: true }).count(), 0);
+    await breakdown.click();
     for (const run of grades.comparisons) {
       await panel.getByRole("button", { name: run.name, exact: true }).waitFor();
       await measured.getByRole("button", { name: "Compare " + run.name, exact: true }).waitFor();
@@ -685,6 +716,7 @@ describe("benchmark explorer", () => {
     await panel.getByText("Next event accuracy", { exact: true }).first().waitFor();
     assert.equal(await picker.inputValue(), "EventQA");
     await toggle(chart, "All benchmarks");
+    await breakdown.press("Enter");
     await toggle(panel, "EnterpriseRAG-Bench");
     assert.equal(await picker.inputValue(), "EnterpriseRAG-Bench");
     assert.equal(await page.evaluate(() => document.activeElement?.id), "comparison-heading");

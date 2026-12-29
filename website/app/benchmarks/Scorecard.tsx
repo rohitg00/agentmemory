@@ -25,7 +25,6 @@ function QuestionGrid({ n, hits }: { n: number; hits: number }) {
 export function Scorecard() {
   const [cutoff, setCutoff] = useState<Cutoff>("short");
   const [peers, setPeers] = useState(true);
-  const within = retrieval.limits[cutoff].toLowerCase();
   const extra = results.reduce((sum, dataset) => sum + dataset[cutoff].lead, 0);
   return (
     <section id="local-scores" className={s.local} aria-labelledby="score-title">
@@ -79,8 +78,8 @@ export function Scorecard() {
         </div>
         <div className={s.foot}>
           <p aria-live="polite">
-            {peers ? <>AgentMemory {retrieval.version} found all sources for <strong>{Math.abs(extra)} {extra >= 0 ? "more" : "fewer"} questions</strong> than the best archived peer within the {within}.</>
-              : <>Orange marks questions where AgentMemory retrieved every source within the {within}.</>}
+            {peers ? <>Across both datasets, AgentMemory {retrieval.version} found all sources for <strong>{Math.abs(extra)} {extra >= 0 ? "more" : "fewer"} questions</strong> than the best peer per dataset.</>
+              : <>Orange squares mark questions with all sources retrieved.</>}
           </p>
           <a href="/research/retrieval-budgets">Read the study <span aria-hidden="true">→</span></a>
         </div>

@@ -89,6 +89,7 @@ export const beamTiers = [
   ]),
 ];
 
+export const allAnchor = "all-benchmarks";
 export const answerAnchor = "longmemeval-answers";
 export const answerReport = "/longmemeval-answers.json";
 export const longMemEval: Benchmark = {
