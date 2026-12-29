@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as model from "../eval/runner/adapters/evidence-model.js";
-import { semanticAdapter } from "../eval/runner/qa/compact-vectors.js";
+import { prepareReaderVectors, semanticAdapter } from "../eval/runner/qa/compact-vectors.js";
 import { loadLongMemEval } from "../eval/runner/load.js";
 import { runQaCommand } from "../eval/runner/qa/command.js";
 import { compactLongMemEval, timelineAdapter } from "../eval/runner/qa/compact-reader.js";
@@ -191,6 +191,20 @@ describe("LongMemEval compact reader", () => {
       reader: { mode: "compact-bge-v2" }, config: { embeddingPreparation: { texts: 3 } } });
     expect(result.every(r => r.status === "ok" && !r.reader && !r.judge)).toBe(true);
     expect(read("summary")).toMatchObject({ prepared: 2, accuracy: null });
+  });
+
+  it.each([0, 32, 64, 74])("encodes wide batches first without regrouping %i unique inputs", async count => {
+    vi.spyOn(model, "prepareEvidenceModel").mockResolvedValue("");
+    vi.spyOn(model, "evidenceTokenCounter").mockResolvedValue(Number);
+    const encode = vi.spyOn(model, "encodeEvidence").mockImplementation(async texts =>
+      texts.map(text => new Float32Array(384).fill(Number(text))));
+    const sorted = Array.from({ length: count }, (_, i) => String(i + 1));
+    const items = [...sorted, ...sorted].reverse().map(question => ({ question, haystack: [] }));
+    const { vectors, receipt } = await prepareReaderVectors(items, false, "longmemeval-s");
+    const groups = [sorted.slice(64), sorted.slice(32, 64), sorted.slice(0, 32)];
+    expect(encode.mock.calls.map(([texts]) => texts)).toEqual(groups.filter(batch => batch.length));
+    expect(receipt.texts).toBe(count);
+    for (const text of sorted) expect(vectors.get(text)?.[0]).toBe(Number(text));
   });
 
   it("keeps timeline backfill distinct from keyword hits and respects the session limit", async () => {

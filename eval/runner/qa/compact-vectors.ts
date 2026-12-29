@@ -33,8 +33,10 @@ export async function prepareReaderVectors(items: Pick<QaItem, "question" | "hay
   }
   const queue = batchOrder(texts, await evidenceTokenCounter());
   const vectors = new Map<string, Float32Array>();
-  for (let i = 0; i < queue.length; i += 32) {
-    const batch = queue.slice(i, i + 32);
+  // Run the widest padded batches first so the encoder can reuse its workspace.
+  const batchSize = 32;
+  for (let i = Math.floor((queue.length - 1) / batchSize) * batchSize; i >= 0; i -= batchSize) {
+    const batch = queue.slice(i, i + batchSize);
     const rows = await checkedEmbeddings(encodeEvidence, batch);
     batch.forEach((text, j) => vectors.set(text, rows[j]));
   }

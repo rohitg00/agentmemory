@@ -7,13 +7,13 @@ import { auditLocal, beamControlPrompts } from "../eval/runner/qa/local-audit.js
 import type { QaItem } from "../eval/runner/qa/pipeline.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-function call(model: string, prompt: string, output: string) {
-  return { model, modelSha256: hash(model), promptSha256: hash(prompt),
+function call(model: string, prompt: string, output: string, setupSha256?: string) {
+  return { model, modelSha256: hash(model), promptSha256: hash(prompt), setupSha256,
     inputTokens: 55, outputTokens: 2, finish: "stop", output };
 }
 
 function beamJudge(input: string, score: number) {
-  return { ...call("judge", input, JSON.stringify({ score, reason: "Fixture" })), setupSha256: hash("setup") };
+  return call("judge", input, JSON.stringify({ score, reason: "Fixture" }), hash("setup"));
 }
 
 function fixture() {
