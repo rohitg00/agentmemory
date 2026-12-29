@@ -34,6 +34,23 @@ describe("exact vector search", () => {
     expect(index.search(query, expected.length)).toEqual(expected);
   });
 
+  it("scores every filtered tail once without moving zero or mismatched rows", () => {
+    const index = new VectorIndex();
+    const query = vector(384, 0.3);
+    const allowed = new Set<string>();
+    const expected = [];
+    for (let i = 0; i < 35; i++) {
+      const obsId = "obs_" + i;
+      const embedding = i === 11 ? new Float32Array(384) : vector(i === 23 ? 385 : 384, i + 1);
+      index.add(obsId, "session", embedding);
+      if (i % 4 === 0) continue;
+      allowed.add(obsId);
+      expected.push({ obsId, sessionId: "session", score: cosine(query, embedding) });
+      const results = index.search(query, 40, "all", undefined, id => allowed.has(id));
+      expect(results).toEqual([...expected].sort((a, b) => b.score - a.score));
+    }
+  });
+
   it("keeps zero-score ties in scan order across mixed dimensions and non-finite entries", () => {
     const index = new VectorIndex();
     const query = Float32Array.of(1, 0, 0);

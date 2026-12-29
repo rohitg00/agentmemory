@@ -250,23 +250,28 @@ export class VectorIndex {
 
       ids[count] = obsId;
       rows[count++] = entry;
-      if (count < 4) continue;
+      if (count < 6) continue;
       // Interleave independent rows without changing addition order within
       // any dot product or the order in which tied scores reach the heap.
       const a = rows[0].embedding, b = rows[1].embedding;
       const c = rows[2].embedding, d = rows[3].embedding;
-      let dotA = 0, dotB = 0, dotC = 0, dotD = 0;
+      const e = rows[4].embedding, f = rows[5].embedding;
+      let dotA = 0, dotB = 0, dotC = 0, dotD = 0, dotE = 0, dotF = 0;
       for (let i = 0; i < query.length; i++) {
         const q = query[i];
         dotA += q * a[i];
         dotB += q * b[i];
         dotC += q * c[i];
         dotD += q * d[i];
+        dotE += q * e[i];
+        dotF += q * f[i];
       }
       consider(ids[0], rows[0], dotA / (queryNorm * rows[0].norm));
       consider(ids[1], rows[1], dotB / (queryNorm * rows[1].norm));
       consider(ids[2], rows[2], dotC / (queryNorm * rows[2].norm));
       consider(ids[3], rows[3], dotD / (queryNorm * rows[3].norm));
+      consider(ids[4], rows[4], dotE / (queryNorm * rows[4].norm));
+      consider(ids[5], rows[5], dotF / (queryNorm * rows[5].norm));
       count = 0;
     }
     flush();
