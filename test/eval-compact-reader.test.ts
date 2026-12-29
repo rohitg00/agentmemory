@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as model from "../eval/runner/adapters/evidence-model.js";
+import { contextAdapter } from "../eval/runner/qa/session-context.js";
 import { prepareReaderVectors, semanticAdapter } from "../eval/runner/qa/compact-vectors.js";
 import { loadLongMemEval } from "../eval/runner/load.js";
 import { runQaCommand } from "../eval/runner/qa/command.js";
@@ -172,7 +173,61 @@ describe("LongMemEval compact reader", () => {
     await expect(adapter.query("bike", state, 3)).rejects.toThrow(/turn embedding/);
   });
 
-  it("encodes only questions and user statements in an offline LongMemEval semantic run", async () => {
+  it("uses opening statements to rank related conversations without adding embedding calls", async () => {
+    const vectors = new Map<string, Float32Array>();
+    const question = "What happened on the bicycle trip?";
+    vectors.set(question, Float32Array.of(1, 0, 0));
+    const sessions = ["bicycle trip", "touring", "stationery", "rain", "pen", "ink", "books", "tea"].map((content, i) => {
+      const followUp = "I travelled " + (10 + i) + " miles";
+      const relevance = [1, 0.68, 0.8, 0.63, 0.5, 0.4, 0.3, 0.2][i];
+      vectors.set(content, i < 2 ? Float32Array.of(0, 1, 0) : Float32Array.of(0, 0, 1));
+      vectors.set(followUp, Float32Array.of(relevance, Math.sqrt(1 - relevance ** 2), 0));
+      return { id: String(i), content, turns: [content, followUp].map(text => ({ role: "user", content: text })) };
+    });
+    const adapter = contextAdapter(vectors);
+    const state = await adapter.init(sessions);
+    const rows = await adapter.query(question, state, 30);
+    expect(rows.slice(0, 2).map(r => r.sessionId)).toEqual(["0", "1"]);
+    expect(await adapter.query(question, state, 5)).toEqual(rows.slice(0, 5));
+    expect(new Set(rows.map(r => r.sessionId)).size).toBe(sessions.length);
+    expect(rows.every((r, i) => Number.isFinite(r.score) && (!i || rows[i - 1].score >= r.score))).toBe(true);
+    expect(await adapter.query(question, await adapter.init([]), 5)).toEqual([]);
+    vectors.delete("touring");
+    await expect(adapter.query(question, state, 5)).rejects.toThrow(/turn embedding/);
+  });
+
+  it("keeps ties stable and falls back to keyword search for assistant-only histories", async () => {
+    const texts = ["rent", "valley", "canal"];
+    const adapter = contextAdapter(new Map(texts.map(s => [s, Float32Array.of(1, 0)])));
+    const tied = await adapter.init(texts.slice(1).map(content => ({
+      id: content, content, turns: [{ role: "user", content }],
+    })));
+    expect(await adapter.query("rent", tied, 5)).toEqual([
+      { sessionId: "valley", score: 0 }, { sessionId: "canal", score: 0 },
+    ]);
+    const reply = "No price was available. ".repeat(20) + "The rent increased yesterday.";
+    const state = await adapter.init([{ id: "a", content: reply, turns: [{ role: "assistant", content: reply }] }]);
+    expect(await adapter.query("rent", state, 1)).toMatchObject([{ sessionId: "a" }]);
+    expect(await adapter.query("canal", state, 1)).toEqual([]);
+  });
+
+  it("packs the original reply past the search preview, inside the requested token limit", () => {
+    const question = rentQuestion.question;
+    const content = "My rent recently increased.";
+    const reply = "The rent calculation includes utilities. ".repeat(28) + "The lease also covers heat.";
+    const contexts = [{ sessionId: "a", content, turns: [{ role: "user", content },
+      { role: "assistant", content: reply }] }];
+    const contextual = new Map([question, content].map(text => [text, Float32Array.of(1, 0)]));
+    const packed = compactLongMemEval(800, { contextual }).reader(rentQuestion, contexts);
+    expect(packed.text).toContain("The lease also covers heat.");
+    expect(countTokens(packed.text)).toBeLessThanOrEqual(800);
+    expect(packed.packing).toMatchObject({ compact: { wholeTurns: expect.arrayContaining(["a:0", "a:1"]) } });
+  });
+
+  it.each([
+    ["compact-bge", "agentmemory-bm25-bge", "compact-bge-v2"],
+    ["compact-bge-context", "agentmemory-session-bge", "compact-bge-context-v1"],
+  ])("encodes only questions and user statements offline with %s", async (reader, adapter, mode) => {
     const { args, read } = fixture();
     const prepare = vi.spyOn(model, "prepareEvidenceModel").mockResolvedValue("");
     const size = vi.fn((text: string) => text.startsWith("My rent") ? 3 : text.startsWith("I pay") ? 440 : 15);
@@ -180,15 +235,15 @@ describe("LongMemEval compact reader", () => {
     const encode = vi.spyOn(model, "encodeEvidence").mockImplementation(async texts =>
       texts.map(() => new Float32Array(384).fill(0.05)));
     const network = vi.spyOn(globalThis, "fetch");
-    const result = await runQaCommand("longmemeval-s", [...args, "--prepare-only", "--longmemeval-reader", "compact-bge"]);
+    const result = await runQaCommand("longmemeval-s", [...args, "--prepare-only", "--longmemeval-reader", reader]);
     expect(prepare).toHaveBeenCalledWith(false);
     expect(size).toHaveBeenCalledTimes(3);
     expect(encode.mock.calls.flatMap(([texts]) => texts)).toEqual([
       "My rent went up to $950.", "How much rent do I pay?", "I pay $900 in rent.",
     ]);
     expect(network).not.toHaveBeenCalled();
-    expect(read("manifest")).toMatchObject({ adapter: { name: "agentmemory-bm25-bge" },
-      reader: { mode: "compact-bge-v2" }, config: { embeddingPreparation: { texts: 3 } } });
+    expect(read("manifest")).toMatchObject({ adapter: { name: adapter },
+      reader: { mode }, config: { embeddingPreparation: { texts: 3 } } });
     expect(result.every(r => r.status === "ok" && !r.reader && !r.judge)).toBe(true);
     expect(read("summary")).toMatchObject({ prepared: 2, accuracy: null });
   });

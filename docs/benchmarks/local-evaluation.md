@@ -13,6 +13,8 @@ npm run eval:beam -- --offline --tier 10M --adapter beam-hybrid --k 60 --context
 npm run eval:atmbench -- --offline --adapter atm-hybrid-rerank --concise --prepare-only --out eval/reports/local-atm
 ```
 
+For a separate LongMemEval-S run, use `--longmemeval-reader compact-bge-context --k 30` and a new output directory. This option combines BM25 with the strongest user statement in each session. It uses the opening messages to find related conversations, reusing the same local embeddings. Keyword indexing limits each assistant reply to 200 characters when the session includes a user message. The reader packs excerpts from the original messages. Compare the recorded session IDs for top-five retrieval and the complete turns for prompt coverage. Only a graded reader run measures answer accuracy.
+
 Use the full split without a question limit. LoCoMo covers categories 1 through 4. The dated reader converts relative dates using the timestamp of the speaker's turn. BEAM combines lexical chunks with individual user messages and reserves up to an eighth of the input, capped at 1,700 tokens, for standing instructions. For the 100K, 500K and 1M tiers, use `--k 30` and caps of 6,095, 6,096 and 6,090 respectively. All caps use o200k_base.
 
 ATM-Bench searches the full text and stores one vector per record. Email summaries and a blend of short and detailed visual descriptions feed the vector index. Images and videos also draw context from original records within four hours. Missing times skip that step. The hybrid ranker favors an unambiguous month or year, then the local pair model rescores the first ten of thirty candidates. The 5,267-token cap includes the question and instructions.

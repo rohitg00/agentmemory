@@ -49,11 +49,11 @@ function fillExchanges(sessions: Candidate[][], priority: Set<Candidate>) {
   }
 }
 
-function rankPassages(question: string, contexts: readonly RetrievedContext[], inRankOrder: boolean, maxCandidates: number,
+function rankPassages(question: string, contexts: readonly RetrievedContext[], order: PassageOrder, maxCandidates: number,
   similarity?: (text: string) => number) {
   // Follow-ups need the original exchange, including replies without literal query terms.
   const followUp = /\b(?:(?:did|have|had) you\b|you (?:recommended|suggested|gave|told|said|made)|your (?:recommendation|suggestion|answer)|(?:earlier|previous) (?:conversation|chat|reply|answer)|remind me|trying to recall)\b/i.test(question);
-  if (inRankOrder || followUp) {
+  if (order === "session" || followUp) {
     const ordered: LocatedPassage[] = [];
     for (const [rank, { sessionId, turns, content }] of contexts.entries()) {
       const messages = turns?.length ? turns : [{ role: "excerpt", content }];
@@ -129,6 +129,15 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
     for (const candidate of reports.slice(0, firstPass)) priority.add(candidate);
   }
   if (similarity && !duration) fillExchanges(sessions, priority);
+  if (order === "conversation" && sessions.length) {
+    // Keep short user follow-ups and finish one bounded answer in the strongest session.
+    const lead = sessions[0];
+    const excerpt = lead.find(c => priority.has(c) && c.passage.parts > 1 && c.passage.parts <= 8);
+    for (const c of lead) {
+      const { role, parts, turnIndex } = c.passage;
+      if ((role === "user" && parts === 1) || turnIndex === excerpt?.passage.turnIndex) priority.add(c);
+    }
+  }
   for (const session of sessions) addOpener(session, priority);
   const rest = ranked.filter(c => !priority.has(c));
   for (const candidate of rest) {
@@ -140,7 +149,7 @@ function rankPassages(question: string, contexts: readonly RetrievedContext[], i
   return [...priority, ...rest];
 }
 
-export type PassageOrder = "relevance" | "session" | "timeline" | "whole-session";
+export type PassageOrder = "relevance" | "conversation" | "session" | "timeline" | "whole-session";
 
 // Keep the best conversation intact for follow-up questions. In the rest of
 // the history, prefer direct reports to longer assistant replies.
@@ -196,7 +205,7 @@ export function compactContext(
   // Bound tokenizer work even when a few tokens remain and most passages cannot fit.
   const ranked = order === "timeline" || order === "whole-session"
     ? wholeTurns(contexts, order === "whole-session")
-    : rankPassages(question, contexts, order === "session", maxPassages * 3, similarity);
+    : rankPassages(question, contexts, order, maxPassages * 3, similarity);
   for (const candidate of ranked.slice(0, maxPassages * 3)) {
     if (!remaining || selected.length >= maxPassages) break;
     const cost = measured((selected.length ? "\n\n" : "") + render(candidate, !seen.has(candidate.rank)));

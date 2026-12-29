@@ -15,6 +15,7 @@ import { ensureDataset, LOCOMO10, LONGMEMEVAL_S } from "./datasets.js";
 import { chatClientFromEnv, readerClientFromEnv, createChatClient, publicEndpoint, redact } from "./llm.js";
 import { ANTHROPIC_API, createAnthropicBatchClient } from "./anthropic-batch.js";
 import { prepareReaderVectors, semanticAdapter } from "./compact-vectors.js";
+import { contextAdapter } from "./session-context.js";
 import { loadLocomo } from "./locomo.js";
 import { startMockServer, type MockServer } from "./mock-server.js";
 import { QA_DEFAULT_K, runQa, type QaItem, type QaReceipt } from "./pipeline.js";
@@ -106,9 +107,10 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   const prepareOnly = values["prepare-only"];
   if (values["save-prompts"] && !prepareOnly) throw new Error("--save-prompts requires --prepare-only");
   const longReader = values["longmemeval-reader"];
+  const contextual = longReader === "compact-bge-context";
   if (longReader !== undefined) {
-    if (name !== "longmemeval-s" || !budget || (longReader !== "compact" && longReader !== "compact-bge" && longReader !== "timeline")) {
-      throw new Error("--longmemeval-reader requires LongMemEval, --context-tokens and compact, compact-bge or timeline");
+    if (name !== "longmemeval-s" || !budget || !["compact", "compact-bge", "compact-bge-context", "timeline"].includes(longReader)) {
+      throw new Error("--longmemeval-reader requires LongMemEval, --context-tokens and compact, compact-bge, compact-bge-context or timeline");
     }
     if (longReader !== "compact" && values.adapter !== "bm25") throw new Error(longReader + " needs --adapter bm25");
   }
@@ -180,15 +182,17 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     if (name === "beam" && (values.adapter === "agentmemory" || adapter instanceof WorkspaceAdapter)) prepareBeamEngine(values.offline);
     if (name === "beam") console.log("BEAM receipts: " + resolve(out));
     if (hybrid) await prepareEvidenceModel(!values.offline);
-    const semantic = dated || locomoReader === "compact-bge" || longReader === "compact-bge";
+    const semantic = contextual || dated || locomoReader === "compact-bge" || longReader === "compact-bge";
     const local = semantic && name !== "beam" ? await prepareReaderVectors(items, !values.offline, name) : undefined;
     if (compactLocomoReader) {
       benchmark = (await import("./locomo-compact.js")).compactLocomo(budget!, local?.vectors, dated);
     } else if (name === "longmemeval-s" && budget) {
       const { compactLongMemEval, timelineAdapter } = await import("./compact-reader.js");
-      if (local) adapter = semanticAdapter(local.vectors);
+      if (local) adapter = contextual ? contextAdapter(local.vectors) : semanticAdapter(local.vectors);
       else if (longReader === "timeline") adapter = timelineAdapter;
-      benchmark = compactLongMemEval(budget, local?.vectors ?? (longReader === "timeline" ? "timeline" : "compact"));
+      const mode = local ? (contextual ? { contextual: local.vectors } : local.vectors)
+        : longReader === "timeline" ? "timeline" : "compact";
+      benchmark = compactLongMemEval(budget, mode);
     }
     const load = loaded.loadHaystack;
     const loadHaystack = profiles && load ? async (key: string) => {

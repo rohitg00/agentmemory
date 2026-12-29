@@ -51,11 +51,14 @@ export const timelineAdapter: typeof bm25Adapter = {
   },
 };
 
-export function compactLongMemEval(limit: number, mode: "compact" | "timeline" | Vectors = "compact"): JudgedQaBenchmark {
+export function compactLongMemEval(limit: number, mode: "compact" | "timeline" | Vectors | { contextual: Vectors } = "compact"): JudgedQaBenchmark {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
   const timeline = mode === "timeline";
-  const vectors = typeof mode === "string" ? undefined : mode;
-  const readerMode = typeof mode === "string" ? { compact: "compact-v3", timeline: "timeline-v1" }[mode] : "compact-bge-v2";
+  const contextual = typeof mode !== "string" && "contextual" in mode;
+  const vectors = typeof mode === "string" ? undefined : contextual ? mode.contextual : mode;
+  const readerMode = typeof mode === "string" ? { compact: "compact-v3", timeline: "timeline-v1" }[mode]
+    : contextual ? "compact-bge-context-v1" : "compact-bge-v2";
+  const order = timeline ? "timeline" : contextual ? "conversation" : "relevance";
   return {
     ...longMemEval({ cot: false }),
     readerMode,
@@ -65,7 +68,7 @@ export function compactLongMemEval(limit: number, mode: "compact" | "timeline" |
       : "dated, role-labelled excerpts selected across retrieved sessions",
     reader({ question, timestamp }, contexts) {
       const { count } = cachedInputCounter();
-      const compact = pack(question, timestamp ?? "", contexts, limit, timeline ? "timeline" : "relevance", count, vectors);
+      const compact = pack(question, timestamp ?? "", contexts, limit, order, count, vectors);
       const control = pack(question, timestamp ?? "", contexts, limit, timeline ? "whole-session" : "session", count);
       return { id: "longmemeval-" + readerMode, text: compact.text, packing: { compact: compact.stats, sessionOrder: control.stats } };
     },
