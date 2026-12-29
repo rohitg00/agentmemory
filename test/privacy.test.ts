@@ -118,7 +118,9 @@ describe("stripPrivateData", () => {
   });
 
   it("preserves complete private tags with punctuation in unquoted values", () => {
-    expect(stripPrivateData('p "<private note=demo" > 5')).toBe('p "<private note=demo" > 5');
+    // The number itself could be private. A comparison needs independent left context.
+    expect(stripPrivateData('p "<private note=demo" > 5')).toBe('p "[REDACTED]');
+    expect(stripPrivateData('Compare "<private note=demo" > 5')).toBe('Compare "<private note=demo" > 5');
     expect(stripPrivateData('p "<private reason=a."-b more="ok>HIDDEN</private>HIDDEN"')).toBe('p "[REDACTED]');
     for (const q of ['"', "'", "`"]) {
       for (const value of ["a" + q + "-b", "a." + q + "b", "a" + q + ":", "a" + q + "-b flag=ok", "a" + q + "-b flag"]) {
@@ -249,7 +251,10 @@ describe("stripPrivateData", () => {
         const inner = "<private>" + quoted("value") + "</private>" + quoted("HIDDEN") + " " + snippet;
         expect(stripPrivateData(inner + "</private> ok")).toBe("[REDACTED] ok");
         const block = quoted("<private a=user" + q + " flag extra > HIDDEN</private>");
-        expect(stripPrivateData(snippet + " and " + block)).toBe(snippet + " and " + quoted("[REDACTED]"));
+        expect(stripPrivateData(snippet + " and " + block)).toBe(
+          op === " > 5" ? quoted("[REDACTED]") : snippet + " and " + quoted("[REDACTED]"),
+        );
+        expect(stripPrivateData("Compare " + snippet + " and " + block)).toBe("Compare " + snippet + " and " + quoted("[REDACTED]"));
       }
     }
   });
@@ -271,11 +276,48 @@ describe("stripPrivateData", () => {
         for (const expression of [" if x > y", " when x > 1", " > 0", " then index > length"]) {
           const fragment = head + expression;
           const literal = fragment + " and " + example + " in alpha";
-          expect(stripPrivateData(literal)).toBe(literal);
+          expect(stripPrivateData(literal)).toBe(expression === " > 0" ? q + "[REDACTED]" : literal);
+          expect(stripPrivateData("Compare " + literal)).toBe("Compare " + literal);
           const inside = "<private>" + quoted("one") + "</private>" + quoted("hidden") + " " + fragment;
           expect(stripPrivateData(inside + "</private> ok")).toBe("[REDACTED] ok");
           const paired = fragment + " and " + quoted("<private a=user" + q + " flag >hidden</private>");
-          expect(stripPrivateData(paired)).toBe(fragment + " and " + quoted("[REDACTED]"));
+          expect(stripPrivateData(paired)).toBe(
+            expression === " > 0" ? quoted("[REDACTED]") : fragment + " and " + quoted("[REDACTED]"),
+          );
+          expect(stripPrivateData("Compare " + paired)).toBe("Compare " + fragment + " and " + quoted("[REDACTED]"));
+        }
+      }
+    }
+  });
+
+  it("keeps ambiguous quoted attributes private regardless of the body after the delimiter", () => {
+    for (const q of ['"', "'", "`"]) {
+      for (const attrs of ["", " flag", " flag extra", " x", " owner=x"]) {
+        const tag = q + "<private reason=ops." + q + attrs + "  >";
+        for (const body of ["5", " x", " = token", " 12 more", " alphabet"]) {
+          const secret = "show " + tag + body + " CANARY";
+          expect(stripPrivateData(secret)).toBe("show " + q + "[REDACTED]");
+          expect(stripPrivateData(secret + ' "</private>" tail')).toBe("show " + q + "[REDACTED]");
+          expect(stripPrivateData(secret + "</private> end")).toBe("show " + q + "[REDACTED] end");
+          if (attrs.startsWith(" flag")) {
+            const flagged = "Compare " + tag + body + ' CANARY "</private>" tail';
+            expect(stripPrivateData(flagged)).toBe("Compare " + q + "[REDACTED]");
+          }
+        }
+      }
+    }
+  });
+
+  it("preserves conditional comparisons after a quoted fragment with a closing example", () => {
+    for (const q of ['"', "'", "`"]) {
+      const label = q + "<private note=example" + q;
+      const assignment = "const x = " + label + " 1 > 0 ";
+      expect(stripPrivateData(assignment.repeat(1024))).toBe(assignment.repeat(1024));
+      for (const lead of ["Compare ", "Explain ", ""]) {
+        for (const clause of [" unless index > limit", " if count > limit", " when index > length"]) {
+          const example = lead + label + clause + " and " + q + "</private>" + q + " in file A";
+          expect(stripPrivateData(example)).toBe(example);
+          expect(stripPrivateData(example + " <private>CANARY</private> ok")).toBe(example + " [REDACTED] ok");
         }
       }
     }

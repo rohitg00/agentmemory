@@ -14,36 +14,42 @@ type PrivateTag = {
   kind: "open" | "fragment" | "close" | "boundary";
   valueEnd?: number;
   comparison?: boolean;
-  exampleAfter?: boolean;
+  bareOperator?: boolean;
   spare?: number;
 };
 
 function privateOpener(input: string, at: number, start: number): PrivateTag | undefined {
-  const outer = input[quoteBefore(input, at)];
+  const left = quoteBefore(input, at);
+  const outer = input[left];
   const assignment = /[^\s"'<>/=]+\s*=\s*/y;
   let quotedValue = false;
   let fragment = false;
   let comparison = false;
-  let attributeAfterQuote = false;
-  let operand = false;
+  let afterQuote = false;
+  let simpleOperand = false;
+  let clause = false;
   for (let i = start; i < input.length;) {
     if (input[i] === ">") {
-      // A quoted excerpt can be a comparison operand itself, as in
-      // "<private x=demo" > 5. Do not infer a body from a quoted example.
-      if (fragment && !attributeAfterQuote) {
-        const rhs = /\s*(?:[+-]?\d|=|[\p{L}_](?![\p{L}\p{N}_]))/uy;
-        rhs.lastIndex = i + 1;
-        comparison ||= operand || rhs.test(input);
+      // Never use the first token of a possible private body as evidence
+      // of a comparison. For a bare operator, require expression syntax
+      // to the left of the quoted operand.
+      if (fragment && (!afterQuote || simpleOperand)) {
+        const lead = input.slice(Math.max(0, left - 32), left);
+        comparison ||= /(?:\b(?:compare|if|when|unless|while|assert)|[=(])\s*$/i.test(lead);
       }
-      return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison };
+      return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison, bareOperator: fragment && !afterQuote };
     }
     if (input[i] === "<") break;
     if (/\s/.test(input[i]!)) { i++; continue; }
     if (input[i] === outer) return; // outer quote after a complete attribute or bare prefix
+    if (fragment) comparison ||= clause;
     assignment.lastIndex = i;
     const assigned = assignment.test(input);
     if (assigned) {
-      if (fragment) attributeAfterQuote = true;
+      if (fragment) {
+        simpleOperand = false;
+        afterQuote = true;
+      }
       i = assignment.lastIndex;
       const quote = input[i];
       if (quote === '"' || quote === "'") {
@@ -64,8 +70,10 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
       // Treat ordinary flag attributes alike regardless of how the
       // preceding value ends. Padding alone never proves a comparison.
       const name = input.slice(word, i);
-      comparison ||= /^(?:if|when|then|where|while|and|or|assert)$/i.test(name);
-      operand = name.length === 1 || /[.()[\]+:*?!\\/]/u.test(name);
+      simpleOperand = !afterQuote && /^(?:[\p{L}_]|[+-]?\d+)$/u.test(name);
+      afterQuote = true;
+      clause = /^(?:if|when|then|where|while|unless|until|given|and|or|assert)$/i.test(name);
+      comparison ||= /[.()[\]+:*?!\\/]/u.test(name);
     }
     if (outer && input[i] !== ">") {
       // A comma, period or closing bracket can follow a quoted snippet.
@@ -138,10 +146,6 @@ function privateTags(input: string, legacy: boolean) {
         const valueEnd = adjacentValueEnd(input, from, left, right);
         if (valueEnd !== undefined) {
           tags.push({ at, end, kind: "boundary", valueEnd });
-        } else {
-          // An example can support a plausible opener but cannot end it.
-          const prior = tags.at(-1);
-          if (prior) prior.exampleAfter = true;
         }
         tokens.lastIndex = right + 1;
       } else {
@@ -153,15 +157,14 @@ function privateTags(input: string, legacy: boolean) {
   // Reserve structural closes for active blocks. A later quoted fragment
   // may claim a close ahead of a boundary only if the public value ends
   // before that fragment and the latter has its own closing delimiter.
+  const operand = /\s*(?:[+-]?\d|=|[\p{L}_](?![\p{L}\p{N}_]))/uy;
   let possible = 0;
   let definite = 0;
   let nextFragment = Infinity;
   let independent = 0;
-  let unmatchedExample = false;
   let tentative: PrivateTag | undefined;
   for (let i = tags.length - 1; i >= 0; i--) {
     const tag = tags[i]!;
-    if (tag.exampleAfter && !possible) unmatchedExample = true;
     if (tag.kind !== "fragment") tentative = undefined;
     if (tag.kind === "close" || tag.kind === "boundary") {
       if (tag.kind === "boundary") {
@@ -182,17 +185,18 @@ function privateTags(input: string, legacy: boolean) {
           tentative.spare = 0;
           possible++;
         }
-        // Nested blocks can sit between a complete attribute list and
-        // the only quoted closing example in an unterminated body.
-        const protect = !tag.comparison && (tag.exampleAfter || unmatchedExample);
-        tag.spare = protect ? Math.max(1, possible) : possible;
+        // A plausible opener without a structural close still protects
+        // its body. Quoted closing examples cannot prove it complete.
+        tag.spare = tag.comparison ? possible : Math.max(1, possible);
         nextFragment = quoteBefore(input, tag.at);
-        if (possible) tentative = protect ? undefined : tag;
+        if (possible) tentative = tag.comparison ? tag : undefined;
       } else {
         definite = Math.max(0, definite - 1);
       }
-      // A comparison cannot take a structural close from an active body.
-      if (!tag.comparison) independent = Math.max(0, independent - 1);
+      // A possible comparison inside an active block can only extend
+      // that block's protection. Never let its RHS unmask an opener.
+      operand.lastIndex = tag.end;
+      if (!tag.comparison && !(tag.bareOperator && operand.test(input))) independent = Math.max(0, independent - 1);
       possible = Math.max(0, possible - 1);
     }
   }
@@ -339,6 +343,10 @@ function maskHint(field: string, qualified: boolean): string {
 // identifier token. Quoted values, assignments and longer values stay masked.
 const TOKEN_ANNOTATION = /^token[ \t]*:[ \t]*(?:number|boolean|string|bigint|symbol|object|unknown|never|void|any)(?:\[\])*[)}\]]*`?\.?$/;
 
+export function isTokenAnnotation(field: string): boolean {
+  return TOKEN_ANNOTATION.test(field);
+}
+
 function redactPass(input: string, mode: "legacy" | "import" | "codex", classify: boolean): string {
   const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
   let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), standard);
@@ -349,7 +357,7 @@ function redactPass(input: string, mode: "legacy" | "import" | "codex", classify
     result = result.replace(
       /\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi,
       (field: string, qualifier: string | undefined) => {
-        if (mode === "codex" && TOKEN_ANNOTATION.test(field)) return field;
+        if (mode === "codex" && isTokenAnnotation(field)) return field;
         return classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]";
       },
     ).replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");

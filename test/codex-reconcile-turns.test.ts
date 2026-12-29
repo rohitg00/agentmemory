@@ -1300,6 +1300,25 @@ it.each([
   expect(await send("other [REDACTED_SECRET]")).toMatchObject({ status: "accepted" });
 });
 
+it("defers a masked token union clipped at a complete type name without accepting a duplicate", async () => {
+  for (const type of ["number", "boolean", "string[]"]) {
+    const lead = "earlier context ".repeat(200);
+    const prefix = lead + "fixture token: " + type;
+    const message = prefix + "|string next";
+    const hook = scrubHookPrompt(message);
+    expect(hook.prompt).toBe(lead + "fixture [REDACTED_SECRET] next");
+    const { kv, send, recover } = await clippedBeforeUpgrade(message, prefix);
+    for (const hints of [hook.maskKinds, undefined]) {
+      expect(await send(hook.prompt, hints)).toMatchObject({ status: "rejected", retryable: true });
+    }
+    await expect(recover()).rejects.toThrow("Codex capture refused");
+    expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+    expect(await send("other " + hook.prompt, hook.maskKinds)).toMatchObject({ status: "accepted" });
+    const separate = await clippedBeforeUpgrade(prefix + " next", prefix + " ");
+    expect(await separate.send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "accepted" });
+  }
+});
+
 it.each(["actual", "unrelated", "README", "notes.txt", "authored", "next-step"])(
   "accepts a pre-scrubbed follow-up that replaces the ordinary last word %s", async word => {
     const prefix = "look here ";

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { InboxRecord } from "../functions/capture.js";
 import { readTurnText, TurnTextIntegrityError, validTurnText } from "../functions/observation-source.js";
-import { normalizePromptCharacters, scrubCodexPrompt, stripPrivateData } from "../functions/privacy.js";
+import { isTokenAnnotation, normalizePromptCharacters, scrubCodexPrompt, stripPrivateData } from "../functions/privacy.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import type { CompressedObservation, HookPayload, Session } from "../types.js";
@@ -274,6 +274,9 @@ function maskedPrefix(preview: string, prompt: string, maskKinds: unknown, compl
             continue;
           }
         }
+        // A preview can end at "token: number" inside "token: number|string".
+        // A following space would end the field, so test the untrimmed cut.
+        if (!complete && (!kind || kind === "b") && isTokenAnnotation(cut)) return true;
         // Only a masked credential allows whitespace around its delimiter.
         // Keep visible word separators significant in every other position.
         return !complete && (mask.startsWith(cut) || clippedCredential(cut.trimEnd(), kind));

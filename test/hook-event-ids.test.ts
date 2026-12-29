@@ -350,6 +350,23 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
+  it("keeps plausible openers out of packaged hook payloads regardless of the first body token", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const example = 'Compare "<private note=demo" unless index > limit and "</private>" in file A. ';
+      for (const [before, content] of [["", ' 5 CANARY "</private>" tail'], [example, " x CANARY"]] as const) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "ambiguous",
+          prompt: before + "show '<private reason=ops.' >" + content,
+        });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        expect(body.data).toEqual({ turn_id: "ambiguous", prompt: before + "show '[REDACTED]" });
+      }
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
   it("keeps primitive annotations distinct in same-turn packaged hook submissions", async () => {
     env.AGENTMEMORY_CODEX_TURNS = "true";
     try {
