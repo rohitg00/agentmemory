@@ -40,13 +40,13 @@ RELATIONS = [
     ("birth", "(.+?) was born in the city of (.+)",
      r"\b(?:birth(?:place)?|born)\b"),
     ("died", "(.+?) died in the city of (.+)",
-     r"\b(?:died?|death|pass(?:ed)? away|passing|deceased)\b"),
+     r"\b(?:died?|death|demise|pass(?:ed)? away|passing|deceased)\b"),
     ("spouse", "(.+?) is married to (.+)",
      r"\b(?:spouse|husband|wife|marri(?:age|ed)|marry|partner|wed)\b"),
     ("work", "(.+?) worked in the city of (.+)",
      r"\b(?:work(?:s|ed|ing)?|workplace|employment)\b"),
     ("language", "(.+?) speaks the language of (.+)",
-     r"\b(?:speak(?:s|ing)?|spoken|tongue|language)\b"),
+     r"\b(?:speak(?:s|ing)?|spoke|spoken|tongue|languages?)\b"),
     ("faith", "(.+?) is affiliated with the religion of (.+)",
      r"\b(?:faith|religio(?:us|n)|denomination|belief)\b"),
     ("sport", "(.+?) is associated with the sport of (.+)",
@@ -101,7 +101,7 @@ RELATIONS = [
      r"\b(?:music(?:al)?|genre|style)\b"),
 ]
 ALIASES = {
-    "died": r"pass(?:es|ed)? on|perish(?:ed)?|decease|breath(?:e|ed)(?: \w+)? last|deathplace|breathed|last breath",
+    "died": r"pass(?:es|ed)? on|perish(?:ed)?|decease|deathplace",
     "head": r"chief of state|chief executive|leader|chief public representative|head of the state|governs?|president",
     "leader": r"municipal|govern(?:ing|ment)|leader|chief executive",
     "founder": r"founding|founded|found|create(?:d|r)?|establishing|originator",
@@ -177,7 +177,37 @@ def entity(graph, tokens):
     return seed, " ".join(tokens[:start] + tokens[start + width:])
 
 
-def clues(text, relation, used):
+# Reserve multiword relations before looking for individual clues. Otherwise
+# one phrase, such as "head coach", can supply two unrelated graph edges.
+PHRASES = re.compile(
+    r"\b(?:"
+    r"(?P<died>breathe[sd]? (?:(?:his|her|their) )?last|last breath)|"
+    r"(?P<coach>head coach)|(?P<chief>chief executive officer)|"
+    r"(?P<leader>head of (?:the )?government|government leader)|"
+    r"(?P<head>head of (?:the )?state)|"
+    r"(?P<official>official languages?)|(?P<original>original languages?)|"
+    r"(?P<capital>(?:seat|center|centre) of (?:the )?government|capital city)|"
+    r"(?P<citizen>country of citizenship)|(?P<origin>country of origin)|"
+    r"(?P<field>(?:kind|type|field|line) of work)|(?P<work>place of work)"
+    r")\b"
+)
+
+
+def relation_phrases(text):
+    phrases = defaultdict(list)
+
+    def reserve(match):
+        phrases[match.lastgroup].append(match.start())
+        return " " * len(match[0])
+
+    remainder = PHRASES.sub(reserve, text)
+    return remainder, phrases
+
+
+def clues(text, relation, used, phrases):
+    positions = [p for p in phrases.get(relation, ()) if p not in used]
+    if positions:
+        return positions, 3
     if relation == "leader" and re.search("head (?:of (?:the )?state|coach)", text):
         return [], 0
     if relation == "head" and "government" in text:
@@ -195,6 +225,7 @@ def fact_answer(graph, question):
     seed, text = entity(graph, normalize(question).split())
     if seed is None:
         return "Unknown"
+    text, phrases = relation_phrases(text)
     # Nested questions usually state the last hop first. Traverse outwards
     # from the named entity, spending each matching phrase at most once.
     best, answer = float("-inf"), "Unknown"
@@ -206,7 +237,7 @@ def fact_answer(graph, question):
             target = normalize(value)
             if target in visited:
                 continue
-            offsets, weight = clues(text, relation, used)
+            offsets, weight = clues(text, relation, used, phrases)
             if not offsets:
                 if used and len(edges) > 3:
                     continue

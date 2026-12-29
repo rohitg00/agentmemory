@@ -69,6 +69,44 @@ describe("MemoryAgentBench", () => {
     for (const list of lists) expect(new Set(list).size).toBe(20);
   });
 
+  it.skipIf(!hasPython)("uses a compound relation once and follows later updates on each hop", async () => {
+    const questions = [
+      "Who is the head coach of Harbor FC?",
+      "What is the seat of government of the country of citizenship of the head coach of Harbor FC?",
+      "Who is the head of government of the country of citizenship of the head coach of Harbor FC?",
+      "What is the official language of Coastland?",
+      "What is the original language of Drift?",
+      "What language was Drift written in?",
+      "In which city did the author of Drift breathe their last?",
+      "Which languages does the author of Drift speak?",
+      "Which city saw the demise of the author of Drift?",
+      "Who is the head of state of the country of citizenship of the head coach of Harbor FC?",
+    ];
+    const rows = await pythonRows(["eval/runner/qa/memoryagentbench/structured.py"], {
+      task: "facts",
+      chunks: [
+        "0. The head coach of Harbor FC is Blake.",
+        "1. Blake is a citizen of Coastland.",
+        "2. The capital of Coastland is Old Bay.",
+        "3. The current head of the Coastland government is Morgan.",
+        "4. The capital of Coastland is New Bay.",
+        "5. The official language of Coastland is Luma.",
+        "6. Luma was created by Drew.",
+        "7. Drew speaks the language of Sol.",
+        "8. The original language of Drift is Luma.",
+        "9. Drift was written in the language of Sol.",
+        "10. The author of Drift is Kelly.",
+        "11. Kelly died in the city of Dawn.",
+        "12. Kelly speaks the language of Sol.",
+        "13. Blake is associated with the sport of Football.",
+        "14. Football was created in the country of Coastland.",
+        "15. The head of state in Coastland is Parker.",
+      ],
+      questions,
+    }, questions.length);
+    expect(rows).toEqual(["Blake", "New Bay", "Morgan", "Luma", "Luma", "Sol", "Dawn", "Sol", "Dawn", "Parker"]);
+  });
+
   it("follows the supplied event history when both endings appear in the story", () => {
     const atSea = "Rowan climbed the lighthouse tower.";
     const onLand = "Rowan saddled the pony.";
