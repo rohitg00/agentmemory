@@ -497,15 +497,22 @@ class ProviderContract(unittest.TestCase):
 
     def test_precompress_can_be_disabled_for_hermes_prepared_compaction(self):
         provider = self.provider()
-        os.environ['AGENTMEMORY_PRE_COMPRESS'] = '0'
-        self.module._api = lambda *a, **k: {'results': [{'observation': {'title': 'title', 'narrative': 'c' * 10000}}]}
+        seen = []
+
+        def request(base, path, body=None, **options):
+            seen.append((base, path, body, options))
+            return {'results': [{'observation': {'title': 'title', 'narrative': 'c' * 10000}}]}
+
+        self.module._api = request
         messages = [{'role': 'user', 'content': 'original'}]
+        os.environ['AGENTMEMORY_PRE_COMPRESS'] = '0'
         self.assertEqual(provider.on_pre_compress(messages), '')
-        self.assertEqual([path for _base, path, _body, _options in self.calls], ['session/start'])
         os.environ['AGENTMEMORY_PRE_COMPRESS'] = 'false'
         self.assertEqual(provider.on_pre_compress(messages), '')
+        self.assertEqual(seen, [])
         os.environ['AGENTMEMORY_PRE_COMPRESS'] = '1'
         self.assertEqual(provider.on_pre_compress(messages), '- title: ' + 'c' * 1000)
+        self.assertEqual([path for _base, path, _body, _options in seen], ['smart-search'])
 
     def test_native_replace_is_mirrored_and_remove_never_guesses_shared_record_ids(self):
         provider = self.provider()
