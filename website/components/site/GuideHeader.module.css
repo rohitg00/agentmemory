@@ -1,27 +1,26 @@
 .head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) clamp(12rem, 28vw, 27rem);
   align-items: center;
-  gap: clamp(18px, 4vw, 80px);
-  padding: var(--section-y) 0 clamp(28px, 3vw, 56px);
+  gap: clamp(24px, 4vw, 72px);
+  padding-block: var(--section-y) clamp(32px, 3.5vw, 56px);
 }
 
 .art {
-  width: clamp(248px, 26vw, 392px);
   color: var(--ink);
   display: grid;
   justify-items: end;
 }
 
 .head h1 {
-  margin: 12px 0 16px;
-  max-width: 24ch;
-  font-size: clamp(2.375rem, 4.65vw, 4.25rem);
+  margin: var(--s-3) 0 var(--s-4);
+  max-width: 21ch;
+  font-size: clamp(2.25rem, 1rem + 3.75vw, 4.25rem);
   letter-spacing: -.052em;
 }
 
 .head p {
-  max-width: 41rem;
+  max-width: 56ch;
   color: var(--ink-2);
   font-size: var(--t-lead);
   line-height: 1.5;
@@ -35,11 +34,11 @@
 }
 
 .actions {
-  margin-top: 14px;
+  margin-top: var(--s-3);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 22px;
+  gap: 0 var(--s-5);
   color: var(--ink);
   font-size: var(--t-14);
   font-weight: 520;
@@ -59,21 +58,6 @@
   .head a:hover { color: var(--accent-ink); }
 }
 
-@media (max-width: 860px) {
-  .head { position: relative; grid-template-columns: minmax(0, 1fr); }
-  .head h1 { font-size: clamp(2.25rem, 6vw, 3.25rem); }
-  .head > div:first-child { padding-right: 21%; }
-  .art { position: absolute; width: 23%; right: 0; top: 65px; }
-}
-
-@media (max-width: 630px) {
-  .head { padding: 32px 0 20px; gap: 10px; }
-  .head > div:first-child { padding-right: 0; }
-  .art { width: 5rem; top: 14px; }
-  .head h1 { margin: 18px 0 10px; }
-  .actions { column-gap: 16px; margin-top: 8px; }
-}
-
 .head[data-interactive] {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.04fr);
   gap: clamp(28px, 3vw, 64px);
@@ -81,6 +65,21 @@
 
 @media (max-width: 930px) {
   .head[data-interactive] { grid-template-columns: minmax(0, 1fr); }
-  .head[data-interactive] > div:first-child { padding-right: 0; }
   .head[data-interactive] h1 { max-width: 20ch; }
+}
+
+@media (max-width: 680px) {
+  .head { padding-block: var(--s-5); }
+  .head:not([data-interactive]) {
+    grid-template-columns: minmax(0, 1fr) clamp(5.25rem, 25vw, 8rem);
+    gap: 0 var(--s-3);
+  }
+  .head:not([data-interactive]) .intro { display: contents; }
+  .art { grid-area: 1 / 2; }
+  .head :is(h1, p, .actions) { grid-column: 1 / -1; }
+  .head h1 {
+    margin-block: var(--s-3);
+    font-size: clamp(2rem, 5.5vw + 1rem, 2.75rem);
+  }
+  .actions { column-gap: var(--s-4); margin-top: var(--s-2); }
 }
