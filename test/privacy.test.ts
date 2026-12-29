@@ -159,6 +159,26 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("resolves quoted boundaries together with their matching opener", () => {
+    for (const q of ['"', "'", "`"]) {
+      const secret = q + "HIDDEN" + q;
+      const outside = q + "<b>public</b>" + q;
+      const head = "<private>" + secret + "</private>" + outside;
+      const clean = "[REDACTED]" + outside;
+      for (const extra of ["", "flag", "flag extra", "flag=ok", "x='1' y=2 "]) {
+        const block = q + "<private name=ops." + q + " " + extra + ">";
+        expect(stripPrivateData(block + secret + "</private>" + outside + q)).toBe(q + clean + q);
+        expect(stripPrivateData(block + "HIDDEN " + q + "</private>" + q + " tail")).toBe(q + "[REDACTED]");
+        expect(stripPrivateData(block + secret + "</private>" + q + "...")).toBe(q + "[REDACTED]");
+        expect(stripPrivateData(head + " and " + block + "HIDDEN</private>" + q)).toBe(clean + " and " + q + "[REDACTED]" + q);
+        const literal = q + "<private flag=value" + q + ", then set x=1 and test x > y";
+        expect(stripPrivateData(literal + " " + head)).toBe(literal + " " + clean);
+        expect(stripPrivateData(literal + " " + block + secret + "</private>" + outside + q)).toBe(literal + " " + q + clean + q);
+        expect(stripPrivateData(block + "HIDDEN " + literal + " tail</private>" + q)).toBe(q + "[REDACTED]" + q);
+      }
+    }
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
     for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);

@@ -363,7 +363,7 @@ function privateOpener(input, at, start) {
 			at,
 			end: i + 1,
 			kind: fragment ? "fragment" : "open",
-			prose
+			prose: prose && /\s/.test(input[i - 1])
 		};
 		if (input[i] === "<") break;
 		if (/\s/.test(input[i])) {
@@ -372,7 +372,6 @@ function privateOpener(input, at, start) {
 		}
 		if (input[i] === outer) return;
 		assignment.lastIndex = i;
-		if (fragment) prose = true;
 		if (assignment.test(input)) {
 			i = assignment.lastIndex;
 			const quote = input[i];
@@ -387,9 +386,14 @@ function privateOpener(input, at, start) {
 				i = end + 1;
 				continue;
 			}
-		}
+		} else if (fragment) prose = true;
+		const word = i;
 		while (i < input.length && !/[\s<>]/.test(input[i])) i++;
-		if (outer && input[i - 1] === outer && input[i] !== ">") fragment = true;
+		if (outer && input[i] !== ">") {
+			const token = input.slice(word, i);
+			const quote = token.lastIndexOf(outer);
+			if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) fragment = true;
+		}
 	}
 	return quotedValue && !fragment ? {
 		at,
@@ -403,7 +407,7 @@ function adjacentStrings(input, from, left, right) {
 	for (let i = from; i < left; i++) if (input[i] === "\\") i++;
 	else if (input[i] === quote) start = i;
 	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return false;
-	for (let i = right + 1; i < input.length && input[i] !== "<"; i++) if (input[i] === "\\") i++;
+	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
 	else if (input[i] === quote) return !/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
 	return start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "");
 }
@@ -439,6 +443,10 @@ function privateTags(input, legacy) {
 					end,
 					kind: "boundary"
 				});
+				else {
+					const prior = tags.at(-1);
+					if (prior?.kind === "fragment" && !prior.prose) prior.kind = "open";
+				}
 				tokens.lastIndex = right + 1;
 			} else tags.push({
 				at,
@@ -448,12 +456,19 @@ function privateTags(input, legacy) {
 		}
 		from = tokens.lastIndex;
 	}
-	let spare = 0;
+	let possible = 0;
+	let definite = 0;
 	for (let i = tags.length - 1; i >= 0; i--) {
 		const tag = tags[i];
-		if (tag.kind === "boundary" || tag.kind === "fragment") tag.spare = spare;
-		if (tag.kind === "close") spare++;
-		if (tag.kind === "open" || tag.kind === "fragment" && !tag.prose) spare = Math.max(0, spare - 1);
+		if (tag.kind === "close" || tag.kind === "boundary") {
+			if (tag.kind === "boundary") tag.spare = definite;
+			else definite++;
+			possible++;
+		} else {
+			if (tag.kind === "fragment") tag.spare = possible;
+			definite = Math.max(0, definite - 1);
+			if (!tag.prose) possible = Math.max(0, possible - 1);
+		}
 	}
 	return tags;
 }

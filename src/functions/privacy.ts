@@ -23,12 +23,15 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
   let fragment = false;
   let prose = false;
   for (let i = start; i < input.length;) {
-    if (input[i] === ">") return { at, end: i + 1, kind: fragment ? "fragment" : "open", prose };
+    if (input[i] === ">") {
+      // A detached comparison after ordinary words can be part of a
+      // quoted example. A final assignment or attached '>' binds the tag.
+      return { at, end: i + 1, kind: fragment ? "fragment" : "open", prose: prose && /\s/.test(input[i - 1]!) };
+    }
     if (input[i] === "<") break;
     if (/\s/.test(input[i]!)) { i++; continue; }
     if (input[i] === outer) return; // outer quote after a complete attribute or bare prefix
     assignment.lastIndex = i;
-    if (fragment) prose = true;
     if (assignment.test(input)) {
       i = assignment.lastIndex;
       const quote = input[i];
@@ -39,18 +42,25 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
         i = end + 1;
         continue;
       }
-    }
+    } else if (fragment) prose = true;
     // Bare labels and unquoted values are whole tokens, including
     // apostrophes and punctuation. An outer quote ending a token may
     // delimit an example. Later assignments in prose cannot undo it.
+    const word = i;
     while (i < input.length && !/[\s<>]/.test(input[i]!)) i++;
-    if (outer && input[i - 1] === outer && input[i] !== ">") fragment = true;
+    if (outer && input[i] !== ">") {
+      // A comma, period or closing bracket can follow a quoted snippet.
+      // An embedded apostrophe in a label like don't-copy stays data.
+      const token = input.slice(word, i);
+      const quote = token.lastIndexOf(outer);
+      if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) fragment = true;
+    }
   }
   return quotedValue && !fragment ? { at, end: input.length, kind: "open" } : undefined;
 }
 
 // A quoted closing example is text. Treat it as a possible boundary
-// only between quoted values. Each scan stops at the next markup.
+// only between quoted values. The public string can contain HTML.
 function adjacentStrings(input: string, from: number, left: number, right: number): boolean {
   const quote = input[left]!;
   let start = -1;
@@ -59,7 +69,9 @@ function adjacentStrings(input: string, from: number, left: number, right: numbe
     else if (input[i] === quote) start = i;
   }
   if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return false;
-  for (let i = right + 1; i < input.length && input[i] !== "<"; i++) {
+  // Stop at the next unescaped delimiter, including the right quote
+  // of any later candidate using this delimiter.
+  for (let i = right + 1; i < input.length; i++) {
     if (input[i] === "\\") i++;
     else if (input[i] === quote) return !/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
   }
@@ -91,7 +103,14 @@ function privateTags(input: string, legacy: boolean) {
       let right = end;
       while (right < input.length && /\s/.test(input[right]!)) right++;
       if (left >= from && input[left] === input[right]) {
-        if (adjacentStrings(input, from, left, right)) tags.push({ at, end, kind: "boundary" });
+        if (adjacentStrings(input, from, left, right)) {
+          tags.push({ at, end, kind: "boundary" });
+        } else {
+          // A quoted example cannot close a block. Protect a plausible
+          // preceding opener through the next unambiguous close.
+          const prior = tags.at(-1);
+          if (prior?.kind === "fragment" && !prior.prose) prior.kind = "open";
+        }
         tokens.lastIndex = right + 1;
       } else {
         tags.push({ at, end, kind: "close" });
@@ -99,17 +118,23 @@ function privateTags(input: string, legacy: boolean) {
     }
     from = tokens.lastIndex;
   }
-  // Reserve each unquoted closer for its nearest possible opener.
-  // Earlier examples cannot borrow a later block's delimiter. During
-  // masking, already-open outer blocks get priority over fragments.
-  let spare = 0;
+  // A possible opener must protect its body even if its only match is
+  // quote-adjacent. Conversely, skip a quote-adjacent close only if
+  // enough definite closes remain after reserving later blocks.
+  let possible = 0;
+  let definite = 0;
   for (let i = tags.length - 1; i >= 0; i--) {
     const tag = tags[i]!;
-    if (tag.kind === "boundary" || tag.kind === "fragment") tag.spare = spare;
-    if (tag.kind === "close") spare++;
-    // Loose fragments followed by prose can consume an extra closer,
-    // but must not take a delimiter away from an enclosing block.
-    if (tag.kind === "open" || (tag.kind === "fragment" && !tag.prose)) spare = Math.max(0, spare - 1);
+    if (tag.kind === "close" || tag.kind === "boundary") {
+      if (tag.kind === "boundary") tag.spare = definite;
+      else definite++;
+      possible++;
+    } else {
+      if (tag.kind === "fragment") tag.spare = possible;
+      definite = Math.max(0, definite - 1);
+      // An example followed by prose must not steal its enclosing close.
+      if (!tag.prose) possible = Math.max(0, possible - 1);
+    }
   }
   return tags;
 }
