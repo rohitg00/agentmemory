@@ -284,11 +284,15 @@ describe("LongMemEval compact reader", () => {
       "how many days ago", "1.5 weeks ago", "a week ago or yesterday", "twenty one weeks ago",
       "one hundred and seven days ago", "2 - 7 days ago", "at least a week ago", "about a week ago",
       "more than a week ago", "6 to 7 days ago", "nearly seven days ago",
+      "a week ago or so", "seven days ago or earlier", "a week ago or on 2024-02-27",
     ]) {
       expect(await ranked("Which occasion was " + when + "?", "2024-03-07")).toEqual(original);
     }
     expect(await ranked("Was it yesterday or last week?", "2024-03-01")).toEqual(original);
     expect(await ranked("Was it seven days ago?", "2024-03-07")).toEqual(related);
+    expect(await ranked("Did I choose tea or coffee a week ago?", "2024-03-07")).toEqual(related);
+    expect(await ranked("What book or article did I recommend yesterday?", "2024-03-01")).toEqual(related);
+    expect(await ranked("What did I worry about yesterday?", "2024-03-01")).toEqual(related);
 
     const coalesced = sessions.map((s, i) => ({
       ...s, timestamp: "2024-02-27", additionalTimestamps: i === 5 ? ["invalid", s.timestamp, "2024-02-28"] : [],

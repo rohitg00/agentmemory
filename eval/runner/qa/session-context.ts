@@ -81,15 +81,20 @@ function relativeDay(question: string, timestamp?: string) {
   // Only an exact day can seed a match. Reject other time references, ranges,
   // qualifiers and compound numbers rather than interpreting their suffix.
   const before = question.slice(0, offset.index).trimEnd().toLowerCase().replace(/\s+/g, " ");
-  const rest = before + " " + question.slice(offset.index + offset[0].length);
-  if (/\b(?:or|ago|yesterday|today|tomorrow|(?:last|next|this|past|previous)\s+(?:week|month|year))\b/i.test(rest)) return;
+  const after = question.slice(offset.index + offset[0].length);
+  const rest = before + " " + after;
+  if (/\b(?:ago|yesterday|today|tomorrow|(?:last|next|this|past|previous)\s+(?:week|month|year))\b/i.test(rest)) return;
   if (/\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/i.test(rest)) return;
-  if (/(?:[-\u2012-\u2014±~<>≤≥]|\b(?:before|after|since|until|about|around|roughly|approximately|nearly|almost|over|under|than|at least|at most|at minimum|at maximum))$/.test(before)) return;
-  const prev = before.replace(/ (?:and|to|through)$/, "").split(" ").at(-1) ?? "";
-  if (smallNumbers.includes(prev) ||
-      /^(?:\d+|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|hours?|days?|weeks?|months?|years?)$/.test(prev)) return;
+  if (/\b(?:before|after|since|until)$/.test(before) ||
+      /^[,\s]+(?:or|and)\s+(?:so|earlier|later|before|after|since|more|less)\b/i.test(after)) return;
+  if (/\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(rest)) return;
   const word = offset[1]?.toLowerCase();
   if (!word) return date.getTime() - dayMs;
+  if (/[-\u2012-\u2014±~<>≤≥]$/.test(before)) return;
+  if (/\b(?:about|around|roughly|approximately|nearly|almost|over|under|than|at least|at most|at minimum|at maximum)$/.test(before)) return;
+  const prev = before.replace(/ (?:and|or|to|through)$/, "").split(" ").at(-1) ?? "";
+  if (smallNumbers.includes(prev) ||
+      /^(?:\d+|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|hours?|days?|weeks?|months?|years?)$/.test(prev)) return;
   const amount = word === "a" ? 1 : Number(word) || smallNumbers.indexOf(word);
   if (!Number.isSafeInteger(amount) || amount <= 0) return;
   return date.getTime() - amount * (/week/i.test(offset[2]) ? 7 : 1) * dayMs;
