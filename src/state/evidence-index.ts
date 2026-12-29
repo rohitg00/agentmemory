@@ -24,7 +24,10 @@ const modifiers = new Set((
 ).split(" ").map(stem));
 
 function words(text: string): string[] {
-  const tokens = text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? [];
+  const source = text.normalize("NFC").toLowerCase();
+  // Non-ASCII punctuation alone does not require Unicode word matching or CJK segmentation.
+  if (!/(?!\p{ASCII})[\p{L}\p{M}\p{N}]/u.test(source)) return source.match(/[a-z0-9]+/g) ?? [];
+  const tokens = source.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? [];
   return hasCjk(text) ? tokens.flatMap(term => hasCjk(term) ? segmentCjk(term) : [term]) : tokens;
 }
 

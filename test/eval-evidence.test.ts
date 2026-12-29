@@ -106,6 +106,18 @@ describe("evidence retrieval", () => {
     expect(hits[1].score).toBeCloseTo(weight / 2.2, 12);
   });
 
+  it("handles Unicode separators without splitting words that contain non-ASCII letters, marks or digits", () => {
+    const index = new EvidenceIndex([
+      { id: "plain", content: "ORBIT 2026 launch" },
+      { id: "quoted", content: "“Orbit”\u2009\u2014\u20092026… launch €" },
+      { id: "other", content: "orbitø 2026\u0661 launch\u0301" },
+    ]);
+    const hits = index.search("orbit 2026 launch", 3);
+    expect(hits.map(hit => hit.id)).toEqual(["plain", "quoted"]);
+    expect(hits[0].score).toBe(hits[1].score);
+    expect(index.search("orbitø 2026\u0661 launch\u0301", 3).map(hit => hit.id)).toEqual(["other"]);
+  });
+
   it("matches accented keywords across precomposed and decomposed Unicode forms", () => {
     const nfc = "caf\u00e9";
     const nfd = "cafe\u0301";
