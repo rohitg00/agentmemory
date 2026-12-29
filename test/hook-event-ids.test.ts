@@ -179,45 +179,130 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
+  // Send the canonical spelling once per group, then check every variant
+  // against that real hook delivery and its content-addressed event ID.
   it.each([
-    ['show <private>5" display, print("</private>") CANARY</private> ok', "show [REDACTED] ok"],
-    ["show '<private reason=users'-only>CANARY</private>' ok", "show '[REDACTED]' ok"],
-    ['show "<private reason=team."-only>CANARY</private>" ok', 'show "[REDACTED]" ok'],
-    ['show <private>"CANARY"</private>"public"', 'show [REDACTED]"public"'],
-    ['show "<private reason=test" when x > y', 'show "<private reason=test" when x > y'],
-    ["show '<private don't-share>CANARY</private>' ok", "show '[REDACTED]' ok"],
-    ['show <private>"mixed code: "</private>"token CANARY <private>nested</private> hidden</private> ok', "show [REDACTED] ok"],
-    ["show '<private reason=users.' >CANARY <private>nested</private> hidden</private>' ok", "show '[REDACTED]' ok"],
-    ["show '<private reason=ops.' flag extra>CANARY</private>' ok", "show '[REDACTED]' ok"],
-    ['show <private>"!"</private>"?" ok', 'show [REDACTED]"?" ok'],
-    ['show <private>"CANARY"</private>"visible" and "</private>" ok', 'show [REDACTED]"visible" and "</private>" ok'],
-    ['show "<private flag=value" then set x=1 and test x > y', 'show "<private flag=value" then set x=1 and test x > y'],
-    [`show '<private reason=ops.' >"CANARY"</private>"visible"' ok`, `show '[REDACTED]"visible"' ok`],
-    [`show '<private reason=ops.' flag=ok>"CANARY"</private>"visible"' ok`, `show '[REDACTED]"visible"' ok`],
-    [`show '<private reason=ops.' >CANARY "</private>" tail`, "show '[REDACTED]"],
-    ['show <private>"CANARY"</private>"<b>public</b>" ok', 'show [REDACTED]"<b>public</b>" ok'],
-    ['show "<private flag=value", then set x=1 and test x > y', 'show "<private flag=value", then set x=1 and test x > y'],
-    [`show <private>"CANARY"</private>"visible" and '<private reason=ops.' flag=ok>CANARY</private>' ok`,
-      `show [REDACTED]"visible" and '[REDACTED]' ok`],
-    [`show <private>"data"</private>"CANARY and '<private a=demo' when a > b</private> ok`, "show [REDACTED] ok"],
-    ['show <private>say "here "</private>" CANARY and "<private a=demo" when a > b</private> ok', "show [REDACTED] ok"],
-    ['show <private>"CANARY"</private>"<a href="foo">text</a>" ok', 'show [REDACTED]"<a href="foo">text</a>" ok'],
-    [`show <private>"CANARY"</private>"<b id="b">public</b>" and '<private name=ops.' other=ok >CANARY</private>' ok`,
-      `show [REDACTED]"<b id="b">public</b>" and '[REDACTED]' ok`],
-  ])("protects the packaged prompt across ambiguous quotes (%#)", async (input, expected) => {
+    {
+      expected: 'show [REDACTED] ok',
+      prompts: [
+        'show <private>5" display, print("</private>") CANARY</private> ok',
+        'show <private>"mixed code: "</private>"token CANARY <private>nested</private> hidden</private> ok',
+        `show <private>"data"</private>"CANARY and '<private a=demo' when a > b</private> ok`,
+        'show <private>say "here "</private>" CANARY and "<private a=demo" when a > b</private> ok',
+      ],
+    },
+    {
+      expected: "show '[REDACTED]' ok",
+      prompts: [
+        "show '<private reason=users'-only>CANARY</private>' ok",
+        "show '<private don't-share>CANARY</private>' ok",
+        "show '<private reason=users.' >CANARY <private>nested</private> hidden</private>' ok",
+        "show '<private reason=ops.' flag extra>CANARY</private>' ok",
+        `show '<private name=ops.' > CANARY and "<private x=demo" when x>y</private>' ok`,
+      ],
+    },
+    { expected: 'show "[REDACTED]" ok', prompts: ['show "<private reason=team."-only>CANARY</private>" ok'] },
+    { expected: 'show [REDACTED]"public"', prompts: ['show <private>"CANARY"</private>"public"'] },
+    { expected: 'show "<private reason=test" when x > y', prompts: ['show "<private reason=test" when x > y'] },
+    { expected: 'show [REDACTED]"?" ok', prompts: ['show <private>"!"</private>"?" ok'] },
+    {
+      expected: 'show [REDACTED]"visible" and "</private>" ok',
+      prompts: [
+        'show <private>"CANARY"</private>"visible" and "</private>" ok',
+      ],
+    },
+    {
+      expected: 'show "<private flag=value" then set x=1 and test x > y',
+      prompts: [
+        'show "<private flag=value" then set x=1 and test x > y',
+      ],
+    },
+    {
+      expected: `show '[REDACTED]"visible"' ok`,
+      prompts: [
+        `show '<private reason=ops.' >"CANARY"</private>"visible"' ok`,
+        `show '<private reason=ops.' flag=ok>"CANARY"</private>"visible"' ok`,
+      ],
+    },
+    {
+      expected: "show '[REDACTED]",
+      prompts: [
+        `show '<private reason=ops.' >CANARY "</private>" tail`,
+        `show '<private reason=ops.' > CANARY "</private>" tail`,
+        `show '<private reason=ops.' other=ok > CANARY "</private>" tail`,
+        `show '<private reason=ops.' > CANARY <private>nested</private> "</private>" tail`,
+      ],
+    },
+    { expected: 'show [REDACTED]"<b>public</b>" ok', prompts: ['show <private>"CANARY"</private>"<b>public</b>" ok'] },
+    {
+      expected: 'show "<private flag=value", then set x=1 and test x > y',
+      prompts: [
+        'show "<private flag=value", then set x=1 and test x > y',
+      ],
+    },
+    {
+      expected: `show [REDACTED]"visible" and '[REDACTED]' ok`,
+      prompts: [
+        `show <private>"CANARY"</private>"visible" and '<private reason=ops.' flag=ok>CANARY</private>' ok`,
+      ],
+    },
+    {
+      expected: 'show [REDACTED]"<a href="foo">text</a>" ok',
+      prompts: [
+        'show <private>"CANARY"</private>"<a href="foo">text</a>" ok',
+      ],
+    },
+    {
+      expected: `show [REDACTED]"<b id="b">public</b>" and '[REDACTED]' ok`,
+      prompts: [
+        `show <private>"CANARY"</private>"<b id="b">public</b>" and '<private name=ops.' other=ok >CANARY</private>' ok`,
+      ],
+    },
+    {
+      expected: `show "<private x=demo" when a > b and '[REDACTED]' ok`,
+      prompts: [
+        `show "<private x=demo" when a > b and '<private reason=ops.' > CANARY</private>' ok`,
+      ],
+    },
+    {
+      expected: `show "<private x=demo" when a > b and '[REDACTED] ok`,
+      prompts: [
+        `show "<private x=demo" when a > b and '<private reason=ops.' > CANARY</private> ok`,
+      ],
+    },
+    {
+      expected: `show [REDACTED]"PUBLIC" then '[REDACTED] ok`,
+      prompts: [
+        `show <private>"data"</private>"PUBLIC" then '<private name=ops.' more=1 > CANARY</private> ok`,
+        `show <private>"data"</private>"PUBLIC" then '<private name=ops.' flag extra>CANARY</private> ok`,
+      ],
+    },
+    {
+      expected: 'show [REDACTED]" ok',
+      prompts: [
+        'show <private>say "x "</private>" CANARY "<private note=demo" when x > y</private>" ok',
+        'show <private>say "x "</private>" CANARY" with "<private note=demo" when x > y</private>" ok',
+      ],
+    },
+  ])("protects the packaged prompt across ambiguous quotes (%#)", async ({ expected, prompts }) => {
     env.AGENTMEMORY_CODEX_TURNS = "true";
     try {
       const submit = (prompt: string) => send("prompt-submit.mjs", {
         ...turn, hook_event_name: "UserPromptSubmit", turn_id: "private", prompt,
       });
-      const live = await submit(input);
-      expect(JSON.stringify(live)).not.toContain("CANARY");
-      expect(live.data).toEqual({ turn_id: "private", prompt: expected });
-      expect(live.eventId).toEqual((await submit(expected)).eventId);
+      const canonical = await submit(expected);
+      expect(canonical.eventId).toEqual(expect.any(String));
+      expect(canonical.data).toEqual({ turn_id: "private", prompt: expected });
+      for (const input of prompts) {
+        const live = await submit(input);
+        expect(JSON.stringify(live), input).not.toContain("CANARY");
+        expect(live.data, input).toEqual(canonical.data);
+        expect(live.eventId, input).toEqual(canonical.eventId);
+      }
     } finally {
       delete env.AGENTMEMORY_CODEX_TURNS;
     }
-  });
+  }, 30_000);
 
   it("leaves a padded non-Codex prompt free of Codex address hints", async () => {
     const session_id = " " + SESSION + " ";

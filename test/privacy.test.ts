@@ -204,6 +204,40 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("assigns each close once across comparisons and padded private tags", () => {
+    for (const q of ['"', "'", "`"]) {
+      const quoted = (s: string) => q + s + q;
+      for (const before of ["", " ", "\t"]) {
+        for (const after of ["", " ", "\n"]) {
+          const literal = quoted("<private a=demo") + " when x" + before + ">" + after + "y";
+          for (const extra of ["", "flag extra", "a=2", 'x="1>2" y=3']) {
+            const block = q + "<private reason=ops." + q + " " + extra + before + ">" + after;
+            const masked = q + "[REDACTED]";
+            const ending = "HIDDEN</private> ok";
+            const first = "<private>" + quoted("HIDDEN") + "</private>";
+            const middle = quoted("visible") + " and ";
+            // Bare flags and prose have identical syntax. Use punctuation
+            // to delimit the example in that case. In a tie, mask earlier.
+            const example = extra === "flag extra" ? quoted("<private a=demo") + ", when x > y" : literal;
+            expect(stripPrivateData(example + " and " + block + ending)).toBe(example + " and " + masked + " ok");
+            if (extra === "flag extra") {
+              expect(stripPrivateData(literal + " and " + block + ending)).toBe(masked + " ok");
+            }
+            expect(stripPrivateData(first + middle + block + ending)).toBe("[REDACTED]" + middle + masked + " ok");
+            expect(stripPrivateData(block + "HIDDEN " + quoted("</private>") + " tail")).toBe(masked);
+            expect(stripPrivateData(block + "HIDDEN " + literal + " tail</private> ok")).toBe(masked + " ok");
+            expect(stripPrivateData("<private>say " + q + "x " + quoted("</private>") + " HIDDEN" +
+              q + " with " + literal + "</private>" + q)).toBe("[REDACTED]" + q);
+          }
+        }
+      }
+    }
+    for (const nested of ["<private>nested</private>", '"<private note=demo" then x > y']) {
+      const input = `show '<private reason=ops.' > HIDDEN ${nested} "</private>" tail`;
+      expect(stripPrivateData(input)).toBe("show '[REDACTED]");
+    }
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
     for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);
