@@ -61,6 +61,23 @@ describe("lesson recall through the lesson index", () => {
     expect(res.lessons[0].score).toBeGreaterThan(res.lessons[1].score);
   });
 
+  it("applies the result limit after weighting all matching lessons", async () => {
+    const { sdk, kv } = await setup();
+    const add = (id: string, content: string, confidence: number) => kv.set("mem:lessons", id, {
+      id, content, confidence, project: "lab", tags: [], context: "", createdAt: new Date().toISOString(),
+    });
+    for (let i = 0; i < 110; i++) await add(`short-${i}`, "calibration", 0.02);
+    await add("trusted", "Always perform calibration before starting a new batch", 0.95);
+    const query = "calibration";
+    for (const options of [{}, { project: "lab", minConfidence: 0.01 }]) {
+      const result = await sdk.trigger("mem::lesson-recall", { query, limit: 1, ...options });
+      expect(result).toMatchObject({ hiddenBelowMinConfidence: 0, lessons: [{ id: "trusted" }] });
+    }
+    expect(await sdk.trigger("mem::lesson-recall", { query, minConfidence: 0.1 })).toMatchObject({
+      hiddenBelowMinConfidence: 110, lessons: [{ id: "trusted" }],
+    });
+  });
+
   it("recalls active lessons below 0.1 by default just as lesson-list does", async () => {
     const { sdk } = await setup();
     const content = "Check calibration before starting a batch";

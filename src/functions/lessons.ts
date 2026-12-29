@@ -268,31 +268,23 @@ export function registerLessonsFunctions(sdk: IIIClient, kv: StateKV): void {
       const limit = data.limit ?? 10;
 
       const idx = await ensureLessonIndex(kv);
-      const filtering = !!data.project || minConfidence > 0;
-      const fetchLimit = filtering
-        ? Math.max(limit * 10, 100)
-        : Math.max(limit * 5, 50);
       const activeLesson = (id: string) => {
         const lesson = lessonRecords.get(id);
         if (!lesson || lesson.deleted || (data.project && lesson.project !== data.project)) return undefined;
         return lesson;
       };
-      // Let project scope alone decide whether literal fallback is needed. The
-      // index visits every match before limiting results, once per active ID.
-      let hiddenBelowMinConfidence = 0;
-      let hits = idx.search(data.query, fetchLimit, "all", (id) => {
+      // A weak keyword match can win after confidence and recency weighting.
+      // Scope the full match set before applying the cutoff or the result limit.
+      const matches = idx.search(data.query, idx.size, "all", (id) => !!activeLesson(id));
+      const eligible = (id: string) => {
         const lesson = activeLesson(id);
-        if (!lesson) return false;
-        if (lesson.confidence < minConfidence) hiddenBelowMinConfidence++;
-        return true;
-      });
-      // Filtering can uncover lower-ranked or literal-only hits. Keep those
-      // results without counting extra matches from a cutoff-induced fallback.
-      if (hiddenBelowMinConfidence > 0) {
-        hits = idx.search(data.query, fetchLimit, "all", (id) => {
-          const lesson = activeLesson(id);
-          return !!lesson && lesson.confidence >= minConfidence;
-        });
+        return !!lesson && lesson.confidence >= minConfidence;
+      };
+      let hits = matches.filter(({ obsId }) => eligible(obsId));
+      const hiddenBelowMinConfidence = matches.length - hits.length;
+      // A cutoff-induced literal fallback must not inflate the hidden count.
+      if (!hits.length && hiddenBelowMinConfidence) {
+        hits = idx.searchLiteralFallback(data.query, idx.size, "all", eligible);
       }
       const maxHit = hits.length > 0 ? hits[0].score : 0;
 
