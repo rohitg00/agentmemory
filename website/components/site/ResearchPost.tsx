@@ -222,7 +222,7 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
           <article className={s.article}>
             <div className={s.postTools}>
               <nav className={s.crumbs} aria-label="Breadcrumb">
-                <Link href="/research">← All articles</Link>
+                <Link href="/research"><span aria-hidden>←</span>All articles</Link>
                 {post.categories.map((c) => (
                   <Link key={c} href={categoryPath(c)}>{categoryLabel(c)}</Link>
                 ))}
@@ -234,10 +234,8 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
               <p className={s.dek}>{post.dek}</p>
               <p className={s.postMeta}>
                 <time dateTime={post.date}>{longDate(post.date)}</time>
-                {" · "}
                 <Link href={authorPath(author)}>{author.name}</Link>
-                {" · "}
-                {readingMinutes(post)} min read
+                <span>{readingMinutes(post)} min read</span>
               </p>
               <ArticleTools post={post} />
               {post.epigraph && (
@@ -250,7 +248,7 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
               )}
               {post.basedOn && (
                 <p className={s.original}>
-                  Original sources{" · "}
+                  Sources{" · "}
                   {post.basedOn.map((src, i) => (
                     <span key={src.href}>
                       {i > 0 && " · "}
@@ -313,8 +311,8 @@ export function ResearchPost({ post, jsonLd }: { post: Post; jsonLd: string }) {
                 <p>{next.dek}</p>
               </Link>
               <nav className={s.postTools} aria-label="Further reading">
-                <Link href="/research">← All articles</Link>
-                <Link href="/benchmarks">Current benchmarks →</Link>
+                <Link href="/research"><span aria-hidden>←</span>Research</Link>
+                <Link href="/benchmarks">Benchmarks<span aria-hidden>→</span></Link>
               </nav>
             </div>
           </article>
