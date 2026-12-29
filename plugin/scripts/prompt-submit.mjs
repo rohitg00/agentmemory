@@ -79,93 +79,126 @@ function quoteBefore(input, open) {
 	const quote = input[open - 1];
 	return quote === "\"" || quote === "'" || quote === "`" ? open - 1 : -1;
 }
-function closerFollows(input, start) {
-	const next = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
-	next.lastIndex = start;
-	return next.exec(input)?.[0].startsWith("</") === true;
-}
-function privateContentStart(input, open, start) {
-	const attribute = /[^\s"'<>/=]+\s*=\s*(["']|[^\s<>]+)/y;
-	const outer = input[quoteBefore(input, open)];
+function privateOpener(input, at, start) {
+	const outer = input[quoteBefore(input, at)];
+	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
 	let quotedValue = false;
 	let fragment = false;
-	for (let i = start; i < input.length; i++) {
-		if (input[i] === ">") return fragment && !closerFollows(input, i + 1) ? -1 : i + 1;
+	let prose = false;
+	for (let i = start; i < input.length;) {
+		if (input[i] === ">") return {
+			at,
+			end: i + 1,
+			kind: fragment ? "fragment" : "open",
+			prose
+		};
 		if (input[i] === "<") break;
-		if (input[i] === outer) return -1;
-		if (!/\s/.test(input[i])) continue;
-		attribute.lastIndex = i + 1;
-		const value = attribute.exec(input)?.[1];
-		if (!value) continue;
-		fragment = false;
-		if (value !== "\"" && value !== "'") {
-			fragment = !!outer && value.endsWith(outer) && /\s/.test(input[attribute.lastIndex] ?? "");
-			i = attribute.lastIndex - 1;
+		if (/\s/.test(input[i])) {
+			i++;
 			continue;
 		}
-		i = input.indexOf(value, attribute.lastIndex);
-		if (i === -1) return input.length;
-		quotedValue = true;
-	}
-	return quotedValue && !fragment ? input.length : -1;
-}
-function quotedCloseEnd(input, from, open, end, depth) {
-	const left = quoteBefore(input, open);
-	if (left < from) return -1;
-	const quote = input[left];
-	while (end < input.length && /\s/.test(input[end])) end++;
-	if (input[end] !== quote) return -1;
-	if (!/[\p{L}\p{N}_]/u.test((input[left - 1] ?? "") + (input[end + 1] ?? ""))) return end + 1;
-	if (depth === 1 && closerFollows(input, end + 1)) return end + 1;
-	let start = -1;
-	for (let i = from; i < left; i++) if (input[i] === "\\") i++;
-	else if (input[i] === quote) start = i;
-	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return end + 1;
-	if (start === from) return -1;
-	for (let i = end + 1; i < input.length && input[i] !== "<"; i++) if (input[i] === "\\") i++;
-	else if (input[i] === quote) return /[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") ? end + 1 : -1;
-	return end + 1;
-}
-function redactPrivateBlocks(input, legacy = false) {
-	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
-	let out = "";
-	let cursor = 0;
-	let depth = 0;
-	let contentStart = 0;
-	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
-		const closing = match[0].startsWith("</");
-		if (closing && depth && !legacy) {
-			const end = quotedCloseEnd(input, contentStart, match.index, tokens.lastIndex, depth);
-			if (end !== -1) {
-				contentStart = end;
-				tokens.lastIndex = end;
+		if (input[i] === outer) return;
+		assignment.lastIndex = i;
+		if (fragment) prose = true;
+		if (assignment.test(input)) {
+			i = assignment.lastIndex;
+			const quote = input[i];
+			if (quote === "\"" || quote === "'") {
+				const end = input.indexOf(quote, i + 1);
+				if (end === -1) return fragment ? void 0 : {
+					at,
+					end: input.length,
+					kind: "open"
+				};
+				quotedValue = true;
+				i = end + 1;
 				continue;
 			}
 		}
-		if (!closing) if (legacy) {
+		while (i < input.length && !/[\s<>]/.test(input[i])) i++;
+		if (outer && input[i - 1] === outer && input[i] !== ">") fragment = true;
+	}
+	return quotedValue && !fragment ? {
+		at,
+		end: input.length,
+		kind: "open"
+	} : void 0;
+}
+function adjacentStrings(input, from, left, right) {
+	const quote = input[left];
+	let start = -1;
+	for (let i = from; i < left; i++) if (input[i] === "\\") i++;
+	else if (input[i] === quote) start = i;
+	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return false;
+	for (let i = right + 1; i < input.length && input[i] !== "<"; i++) if (input[i] === "\\") i++;
+	else if (input[i] === quote) return !/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
+	return start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "");
+}
+function privateTags(input, legacy) {
+	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+	const tags = [];
+	let from = 0;
+	for (let m = tokens.exec(input); m; m = tokens.exec(input)) {
+		const at = m.index;
+		if (!m[0].startsWith("</")) if (legacy) {
 			const end = input.indexOf(">", tokens.lastIndex);
 			if (end === -1) break;
+			tags.push({
+				at,
+				end: end + 1,
+				kind: "open"
+			});
 			tokens.lastIndex = end + 1;
 		} else {
-			const start = privateContentStart(input, match.index, tokens.lastIndex);
-			if (start === -1) continue;
-			tokens.lastIndex = start;
+			const tag = privateOpener(input, at, tokens.lastIndex);
+			if (!tag) continue;
+			tags.push(tag);
+			tokens.lastIndex = tag.end;
 		}
-		contentStart = tokens.lastIndex;
-		if (depth === 0) {
-			if (closing) continue;
-			out += input.slice(cursor, match.index);
-			depth = 1;
-		} else if (closing) {
-			depth -= 1;
-			if (depth === 0) {
-				out += "[REDACTED]";
-				cursor = match.index + match[0].length;
-			}
-		} else depth += 1;
+		else {
+			const end = tokens.lastIndex;
+			const left = legacy ? -1 : quoteBefore(input, at);
+			let right = end;
+			while (right < input.length && /\s/.test(input[right])) right++;
+			if (left >= from && input[left] === input[right]) {
+				if (adjacentStrings(input, from, left, right)) tags.push({
+					at,
+					end,
+					kind: "boundary"
+				});
+				tokens.lastIndex = right + 1;
+			} else tags.push({
+				at,
+				end,
+				kind: "close"
+			});
+		}
+		from = tokens.lastIndex;
 	}
-	if (depth > 0) return `${out}[REDACTED]`;
-	return out + input.slice(cursor);
+	let spare = 0;
+	for (let i = tags.length - 1; i >= 0; i--) {
+		const tag = tags[i];
+		if (tag.kind === "boundary" || tag.kind === "fragment") tag.spare = spare;
+		if (tag.kind === "close") spare++;
+		if (tag.kind === "open" || tag.kind === "fragment" && !tag.prose) spare = Math.max(0, spare - 1);
+	}
+	return tags;
+}
+function redactPrivateBlocks(input, legacy = false) {
+	let out = "";
+	let cursor = 0;
+	let depth = 0;
+	for (const tag of privateTags(input, legacy)) if (tag.kind === "open" || tag.kind === "fragment") {
+		if (tag.kind === "fragment" && tag.spare <= depth) continue;
+		if (depth++ === 0) out += input.slice(cursor, tag.at);
+	} else if (depth) {
+		if (tag.kind === "boundary" && tag.spare >= depth) continue;
+		if (--depth === 0) {
+			out += "[REDACTED]";
+			cursor = tag.end;
+		}
+	}
+	return depth ? out + "[REDACTED]" : out + input.slice(cursor);
 }
 const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
 const LEGACY_ASSIGNMENT = /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi;

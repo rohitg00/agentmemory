@@ -129,6 +129,36 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("pairs real delimiters before interpreting quoted tag examples", () => {
+    for (const q of ['"', "'", "`"]) {
+      const quoted = (s: string) => q + s + q;
+      const outside = quoted("?!") + " and " + quoted("</private>");
+      const nested = "<private>inside</private>";
+      const fragment = quoted("<private x=y") + " when n=2 and x > y";
+      for (const [input, want] of [
+        [quoted("<private don't-copy>HIDDEN</private>"), quoted("[REDACTED]")],
+        [quoted("<private name=ops." + q + " flag extra>HIDDEN</private>"), quoted("[REDACTED]")],
+        [quoted("<private flag=ops." + q + " >HIDDEN " + nested + " HIDDEN</private>"), quoted("[REDACTED]")],
+        ["<private>" + q + "unmatched " + quoted("</private>") + "word HIDDEN " + nested + " HIDDEN</private> ok", "[REDACTED] ok"],
+        ["<private>" + quoted("!") + "</private>" + outside, "[REDACTED]" + outside],
+        ["<private>" + quoted("hidden") + "</private>" + quoted("visible") + " and " + quoted("</private>"),
+          "[REDACTED]" + quoted("visible") + " and " + quoted("</private>")],
+        [fragment, fragment],
+        [fragment + " " + nested, fragment + " [REDACTED]"],
+        [quoted("<private reason=ops." + q + " >HIDDEN " + fragment + " tail</private>"), quoted("[REDACTED]")],
+        [fragment + " " + quoted("<private reason=ops." + q + " >HIDDEN " + nested + " tail</private>"),
+          fragment + " " + quoted("[REDACTED]")],
+        ["<private>" + quoted("!") + "</private>" + outside + " " + quoted("<private reason=ops." + q + " >HIDDEN</private>"),
+          "[REDACTED]" + outside + " " + quoted("[REDACTED]")],
+      ] as const) {
+        expect(stripPrivateData(input)).toBe(want);
+        expect(scrubHookPrompt(input).prompt).toBe(want);
+        expect(scrubImportText(input)).toBe(want);
+        expect(stripPrivateData(want)).toBe(want);
+      }
+    }
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
     for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);
