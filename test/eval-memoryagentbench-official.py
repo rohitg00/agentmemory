@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from classify import classify, validation_fold
+from classify import candidates, classify, validation_fold
 from structured import events, fact_answer, fact_graph, statements
 from worker import chunk_context, evaluator, prepare
 
@@ -42,17 +42,34 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         vectors = np.zeros((len(texts) + 2, 384), dtype=np.float32)
         for i, row in enumerate(vectors):
             row[i % 2] = 1
+        repeated = next(i for i, text in enumerate(texts) if validation_fold(text))
         data = {
-            "texts": [*texts, "new A", "new B"], "examples": [*range(70), 0],
-            "labels": [*["5", "92"] * 35, "5"], "queries": [71, 70],
+            "texts": [*texts, "new A", "new B"], "examples": [*range(70), repeated],
+            "labels": [*["5", "92"] * 35, ("5", "92")[repeated % 2]], "queries": [71, 70],
             "vectors": base64.b64encode(vectors.tobytes()).decode(),
         }
         result, = classify(data)
         self.assertEqual(result["predictions"], ["92", "5"])
-        self.assertEqual(result["validation"], sum(validation_fold(texts[i]) for i in data["examples"]))
+        self.assertEqual(result["validation"], sum(map(validation_fold, texts)))
         self.assertEqual(result["correct"], result["validation"])
         with self.assertRaises(ValueError):
             classify(dict(data, examples=[0, 0], labels=["5", "5"]))
+
+    def test_calibrated_methods_replay_across_batch_boundaries(self):
+        texts = ["first", "second", "third", "fourth"]
+        vectors = np.array([[1, 0], [0, 1], [0, 0], [0, 0]], dtype=np.float32)
+        original = vectors.copy()
+        queries = np.arange(257) % 2
+        args = (vectors, texts, np.arange(4), np.array([0, 1, 2, 2]), queries)
+        with np.errstate(invalid="raise", divide="raise"):
+            methods = dict(candidates(*args))
+            self.assertEqual(len(methods), 6)
+            for key, predictions in methods.items():
+                self.assertEqual(predictions.tolist(), queries.tolist())
+                replay, = candidates(*args, selected=key)
+                self.assertEqual(replay[0], key)
+                np.testing.assert_array_equal(replay[1], predictions)
+        np.testing.assert_array_equal(vectors, original)
 
     def test_long_context_preserves_punkt_boundaries_and_restores_timeout(self):
         from nltk import redos

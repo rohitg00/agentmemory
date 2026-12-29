@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation"];
+const workflows = ["ci", "release-gate", "retrieval-benchmarks", "website", "documentation", "memoryagentbench"];
 const filters = workflows.map((name) => {
   const file = `.github/workflows/${name}.yml`;
   const { on } = parse(readFileSync(file, "utf8"));
@@ -49,6 +49,16 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
     ]) expect(selected(file), file).toContain("ci");
   });
 
+  it("runs offline MemoryAgentBench fixtures only for reader and scorer inputs", () => {
+    for (const file of [
+      "eval/runner/qa/memoryagentbench/classify.py",
+      "eval/runner/qa/memoryagentbench/requirements.txt",
+      "eval/runner/memoryagentbench-local.ts",
+      "test/eval-memoryagentbench-official.py",
+    ]) expect(selected(file), file).toContain("memoryagentbench");
+    expect(selected("eval/runner/qa/beam.ts")).not.toContain("memoryagentbench");
+  });
+
   it("checks shared inputs to the app bundle and the packed runtime", () => {
     for (const file of ["website/public/icon.svg", ".npmignore", "scripts/build-mcp-app.mjs"]) {
       expect(selected(file), file).toEqual(expect.arrayContaining(["ci", "release-gate"]));
@@ -84,7 +94,7 @@ describe.skipIf(!posix.matchesGlob)("pull request workflow paths", () => {
       expect(selected(file)).toEqual(["ci", "release-gate"]);
     }
     expect(selected("src/functions/search.ts")).toEqual(["ci", "release-gate", "retrieval-benchmarks"]);
-    expect(selected("package.json")).toEqual(workflows.filter(name => name !== "documentation"));
+    expect(selected("package.json")).toEqual(["ci", "release-gate", "retrieval-benchmarks", "website"]);
   });
 
   it("checks all LongMemEval-S questions on PRs and publishes the measurement files", () => {

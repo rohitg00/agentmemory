@@ -19,7 +19,7 @@ export function examplesFromHistory(chunks: string[]) {
 }
 
 interface Classification {
-  method: [boolean, "ridge" | "cosine", number];
+  method: [boolean, "ridge" | "cosine" | "hybrid", number];
   validation: number;
   correct: number;
   predictions: string[];
