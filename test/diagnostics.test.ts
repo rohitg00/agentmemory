@@ -4,6 +4,7 @@ vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
+import { queryAudit } from "../src/functions/audit.js";
 import { registerDiagnosticsFunction } from "../src/functions/diagnostics.js";
 import { isFacetStillOrphan } from "../src/functions/facets.js";
 import type {
@@ -58,6 +59,16 @@ function mockSdk() {
       return fn(payload);
     },
   };
+}
+
+function failAuditWrites(kv: ReturnType<typeof mockKV>) {
+  const set = kv.set;
+  return vi.spyOn(kv, "set").mockImplementation(async (scope, id, row) => {
+    if (scope.startsWith(KV.auditMonth("")) && scope !== KV.auditMonths) {
+      throw new Error("expiration audit unavailable");
+    }
+    return set(scope, id, row);
+  });
 }
 
 function makeAction(overrides: Partial<Action> = {}): Action {
@@ -689,6 +700,33 @@ describe("Diagnostics Functions", () => {
       expect(updatedAction!.assignedTo).toBeUndefined();
     });
 
+    it("retries stale lease expiry after an audit write fails", async () => {
+      const action = makeAction({ status: "active", assignedTo: "agent-1" });
+      const lease = makeLease({
+        actionId: action.id,
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await kv.set(KV.actions, action.id, { ...action });
+      await kv.set(KV.leases, lease.id, { ...lease });
+      const heal = () => sdk.trigger("mem::heal", { categories: ["leases"] });
+
+      const set = failAuditWrites(kv);
+      await expect(heal()).rejects.toThrow("expiration audit unavailable");
+      set.mockRestore();
+      expect.soft(await kv.get(KV.leases, lease.id)).toEqual(lease);
+      expect(await kv.get(KV.actions, action.id)).toEqual(action);
+
+      expect.soft(await heal()).toMatchObject({ success: true, fixed: 1 });
+      expect(await kv.get(KV.leases, lease.id)).toMatchObject({ status: "expired" });
+      expect.soft(await kv.get<Action>(KV.actions, action.id)).toMatchObject({ status: "pending" });
+      expect.soft((await kv.get<Action>(KV.actions, action.id))?.assignedTo).toBeUndefined();
+      const { entries } = await queryAudit(kv as never, { operation: "heal" });
+      expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ targetIds: [lease.id], details: expect.objectContaining({ reason: "expired-lease" }) }),
+        expect.objectContaining({ targetIds: [action.id], details: expect.objectContaining({ reason: "release-expired-lease" }) }),
+      ]));
+    });
+
     it("deletes orphaned lease", async () => {
       const lease = makeLease({
         actionId: "act_gone",
@@ -727,6 +765,26 @@ describe("Diagnostics Functions", () => {
 
       const updated = await kv.get<Sentinel>(KV.sentinels, sentinel.id);
       expect(updated!.status).toBe("expired");
+    });
+
+    it("retries stale sentinel expiry after an audit write fails", async () => {
+      const sentinel = makeSentinel({
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      });
+      await kv.set(KV.sentinels, sentinel.id, { ...sentinel });
+      const heal = () => sdk.trigger("mem::heal", { categories: ["sentinels"] });
+
+      const set = failAuditWrites(kv);
+      await expect(heal()).rejects.toThrow("expiration audit unavailable");
+      set.mockRestore();
+      expect.soft(await kv.get(KV.sentinels, sentinel.id)).toEqual(sentinel);
+
+      expect.soft(await heal()).toMatchObject({ success: true, fixed: 1 });
+      expect(await kv.get(KV.sentinels, sentinel.id)).toMatchObject({ status: "expired" });
+      const { entries } = await queryAudit(kv as never, { operation: "heal" });
+      expect(entries).toEqual([
+        expect.objectContaining({ targetIds: [sentinel.id], details: expect.objectContaining({ reason: "expired-sentinel" }) }),
+      ]);
     });
 
     it("dry run reports but does not fix", async () => {

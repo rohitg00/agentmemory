@@ -845,13 +845,17 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                 ) {
                   return false;
                 }
-                fresh.status = "expired";
-                await kv.set(KV.leases, fresh.id, fresh);
-                await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
-                  entityType: "lease",
-                  reason: "expired-lease",
-                  newStatus: "expired",
-                });
+                await kv.set<Lease>(KV.leases, fresh.id, { ...fresh, status: "expired" });
+                try {
+                  await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
+                    entityType: "lease",
+                    reason: "expired-lease",
+                    newStatus: "expired",
+                  });
+                } catch (error) {
+                  await kv.set(KV.leases, fresh.id, fresh);
+                  throw error;
+                }
 
                 const action = await kv.get<Action>(KV.actions, fresh.actionId);
                 if (
@@ -923,13 +927,17 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                   sentinel.id,
                 );
                 if (!fresh || !shouldExpireSentinel(fresh, Date.now())) return false;
-                fresh.status = "expired";
-                await kv.set(KV.sentinels, fresh.id, fresh);
-                await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
-                  entityType: "sentinel",
-                  reason: "expired-sentinel",
-                  newStatus: "expired",
-                });
+                await kv.set<Sentinel>(KV.sentinels, fresh.id, { ...fresh, status: "expired" });
+                try {
+                  await recordAudit(kv, "heal", "mem::heal", [fresh.id], {
+                    entityType: "sentinel",
+                    reason: "expired-sentinel",
+                    newStatus: "expired",
+                  });
+                } catch (error) {
+                  await kv.set(KV.sentinels, fresh.id, fresh);
+                  throw error;
+                }
                 return true;
               },
             );
