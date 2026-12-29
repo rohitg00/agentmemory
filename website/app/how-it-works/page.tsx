@@ -29,7 +29,7 @@ export default function Page() {
           eyebrow="How it works"
           figure={<MemoryFlow><CircuitBoard /></MemoryFlow>}
           title="How memory reaches your next session"
-          lede="Follow a tool call from capture to storage, then see how AgentMemory picks which details to return when space is tight."
+          lede="Follow a tool call from capture to recall and see what fits in your context budget."
         >
           <a href="#value">Recall <span aria-hidden="true">↓</span></a>
           <a href="#performance">Performance <span aria-hidden="true">↓</span></a>

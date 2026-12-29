@@ -1,8 +1,8 @@
 .band {
-  --band-bg: #070707;
-  --band-ink: #fafafa;
-  --band-muted: #9a9a9a;
-  --band-line: #222222;
+  --band-bg: #20201e;
+  --band-ink: #faf9f6;
+  --band-muted: #c0bfb7;
+  --band-line: #43433e;
   background: var(--band-bg);
   color: var(--band-ink);
   padding: var(--section-y) 0;
@@ -33,6 +33,7 @@
   padding: 0;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--s-6);
   border-top: 1px solid var(--band-line);
 }
 
@@ -41,26 +42,15 @@
   grid-row: span 2;
   grid-template-rows: subgrid;
   justify-items: start;
-  gap: var(--s-2);
-  padding: var(--s-5) var(--s-6) 0;
-  border-left: 1px solid var(--band-line);
-}
-
-.cell:first-child {
-  border-left: 0;
-  padding-left: 0;
-}
-
-.cell:last-child {
-  padding-right: 0;
+  row-gap: var(--s-4);
+  padding-top: var(--s-5);
 }
 
 .figure {
-  width: min(100%, 21rem);
+  width: min(100%, 17rem);
   aspect-ratio: 1;
   justify-self: center;
   color: var(--accent);
-  filter: drop-shadow(0 0 7px color-mix(in srgb, var(--accent) 45%, transparent));
 }
 
 .text {
@@ -74,13 +64,13 @@
 
 .num {
   font-size: var(--t-12);
-  color: var(--band-muted);
+  color: var(--accent);
 }
 
 .text h3 {
   color: var(--band-ink);
   font-size: var(--t-20);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--track-head);
 }
 
 .text p,
@@ -98,33 +88,26 @@
 .tag {
   justify-self: start;
   margin-top: var(--s-1);
-  padding: 2px 8px;
-  border: 1px solid var(--band-line);
-  border-radius: 999px;
   font-size: var(--t-12);
-  color: var(--band-ink);
+  color: var(--band-muted);
 }
 
 @media (max-width: 860px) {
   .grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .cell,
-  .cell:first-child,
-  .cell:last-child {
+  .cell {
     grid-row: auto;
     grid-template-rows: auto;
     grid-template-columns: clamp(4.5rem, 22vw, 9rem) minmax(0, 1fr);
     align-items: center;
     padding: var(--s-5) 0;
-    border-left: 0;
+    column-gap: var(--s-4);
     border-top: 1px solid var(--band-line);
   }
   .cell:first-child {
     border-top: 0;
   }
-  .figure {
-    width: 100%;
-    filter: brightness(1.3);
-  }
+  .figure { width: 100%; }
+  .cell:last-child { padding-bottom: 0; }
 }
