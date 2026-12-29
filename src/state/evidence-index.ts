@@ -212,14 +212,22 @@ export class EvidenceIndex {
       (docs[a].content < docs[b].content ? -1 : docs[a].content > docs[b].content ? 1 : 0);
     // Prune only after every term has contributed. A later tie can win by
     // content, but identical hits retain the order in which they first matched.
-    let cutoff = -Infinity;
+    let cutoff = 0;
     const best: number[] = [];
     const batch = Math.ceil(limit * 1.5);
     if (dense) matched = scores.length;
     for (let i = 0; i < matched; i++) {
       const doc = dense ? i : touched[i];
-      if (scores[doc] === 0) continue;
-      if (scores[doc] < cutoff || (scores[doc] === cutoff && order(doc, best[limit - 1]) >= 0)) continue;
+      const score = scores[doc];
+      if (score < cutoff) {
+        // Dense scores are contiguous. Skip a run without rechecking the
+        // document mapping, but keep equal scores for the content tie-break.
+        if (dense) {
+          while (i + 1 < matched && scores[i + 1] < cutoff) i++;
+        }
+        continue;
+      }
+      if (score === cutoff && (score === 0 || order(doc, best[limit - 1]) >= 0)) continue;
       best.push(doc);
       if (best.length === batch) {
         best.sort(order);
