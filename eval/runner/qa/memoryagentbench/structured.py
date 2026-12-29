@@ -230,7 +230,9 @@ def relation_phrases(text):
 
     # A workplace, employer and field of work are separate facts.
     if re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text):
-        text = re.sub(r"\b(?:occupation|job|employment|employed(?! by\b))\b", "work", text)
+        text = re.sub(r"\b(?:occupation|job)\b", "work", text)
+        if "employ" in text and not CLUES["hq"].search(text) and not CLUES["founded"].search(text):
+            text = re.sub(r"\b(?:employment|employed(?! by\b))\b", "work", text)
     return PHRASES.sub(reserve, text), phrases
 
 

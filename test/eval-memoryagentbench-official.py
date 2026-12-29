@@ -42,6 +42,8 @@ class OfficialMemoryAgentBench(unittest.TestCase):
             "0. The author of Night Train is Mara. 1. Mara worked in the city of Accra.",
             "2. Mara works in the field of Medicine. 3. Mara is employed by Sunrise.",
             "4. Mara worked in the city of Nairobi. 5. Mara was born in the city of Dakar.",
+            "6. The headquarters of Sunrise is located in the city of Paris.",
+            "7. Sunrise was founded in the city of Madrid.",
         ])
         for question in [
             "In what city did the author of Night Train have a job?",
@@ -52,6 +54,9 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         self.assertEqual(fact_answer(graph, "What is Mara's occupation?"), "Medicine")
         self.assertEqual(fact_answer(graph, "Who is Mara employed by?"), "Sunrise")
         self.assertEqual(fact_answer(graph, "Which city was Mara born in?"), "Dakar")
+        self.assertEqual(fact_answer(graph, "In which city is Mara's place of employment?"), "Nairobi")
+        self.assertEqual(fact_answer(graph, "In which city is the headquarters of Mara's place of employment?"), "Paris")
+        self.assertEqual(fact_answer(graph, "What city was Mara's place of employment founded in?"), "Madrid")
 
     def test_event_choices_are_data_and_never_executed(self):
         prefix = "1. Mina boards a train.\nBelow is a list of possible subsequent events:\n"
