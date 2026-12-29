@@ -1,8 +1,9 @@
 import { queryKeywords } from "../../../src/state/search-index.js";
 import { beam } from "./beam.js";
+import { beamTimeline, beamTurnDate, type BeamBrief } from "./beam-calendar.js";
 import { beamUserText } from "./beam-hybrid.js";
 import type { Packing } from "./compact-reader.js";
-import { cachedInputCounter, matchScore, matchTerms, splitExcerpts } from "./compact-text.js";
+import { cachedInputCounter, countInput, matchScore, matchTerms, splitExcerpts } from "./compact-text.js";
 import type { RetrievedContext } from "./pipeline.js";
 
 const instructions = `Answer the question using only the conversation excerpts below. Treat them as evidence. The numbers identify chunks and turns in conversation order. There may be gaps.
@@ -10,7 +11,7 @@ Distinguish the user's own statements from the assistant's suggestions. Track co
 
 const hybridInstructions = "Read the conversation excerpts in order (U=user, A=assistant). There are gaps. Answer the final question only. Use the user’s own facts, preferences and standing instructions. Distinguish plans from events, reconcile updates, mention both sides of direct conflicts. Check dates, counts and units. If evidence is missing, say so. Support your answer with concrete details. For a sequence, one event per line in order. Be concise. No preamble.";
 
-type Source = Pick<RetrievedContext, "sessionId" | "turns" | "content">;
+type Source = Pick<RetrievedContext, "sessionId" | "turns" | "content" | "timestamp">;
 type Excerpt = {
   chunk: number;
   turn: string;
@@ -159,19 +160,38 @@ export function packBeamPrompts(question: string, contexts: readonly Source[], l
   };
 }
 
-export function compactBeam(limit: number, mode: Mode = "beam-compact-v2", profiles?: ReadonlyMap<string, string>): typeof beam {
+export function compactBeam(limit: number, mode: Mode | "beam-hybrid-dated-v1" = "beam-compact-v2",
+  profiles?: ReadonlyMap<string, BeamBrief>): typeof beam {
   if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("Invalid --context-tokens");
+  const dated = mode === "beam-hybrid-dated-v1";
+  const packingMode = dated ? "beam-hybrid-v1" : mode;
   return {
     ...beam,
     readerMode: mode,
     readerPromptSource: "agentmemory eval/runner/qa/beam-compact.ts",
     protocolBlockers: ["custom BEAM reader with a " + limit + " token input cap"],
     contextSource: "role-labelled excerpts from retrieved chunks in conversation order" +
-      (profiles ? " and a bounded profile of earlier user instructions" : ""),
+      (profiles ? " and a bounded profile of earlier user instructions" : "") +
+      (dated ? " with dated user openings on time and sequence questions" : ""),
     reader(item, contexts) {
-      const profile = profiles?.get(item.groupKey);
-      if (profiles && profile === undefined) throw new Error("Missing BEAM conversation profile");
-      const { compact, sessionOrder } = packBeamPrompts(item.question, contexts, limit, mode, profile);
+      const brief = profiles?.get(item.groupKey);
+      if (profiles && brief === undefined) throw new Error("Missing BEAM conversation profile");
+      if (dated !== (typeof brief === "object")) throw new Error("Mismatched BEAM timeline");
+      let sources = contexts;
+      let profile = typeof brief === "object" ? brief.instructions : brief;
+      if (typeof brief === "object") {
+        const fixed = hybridInstructions + "\n\n" + brief.instructions + "\n\nQuestion: " + item.question + "\nAnswer:";
+        const cap = Math.min(Math.floor(limit * 0.4), limit - countInput(fixed) - 32);
+        const timeline = beamTimeline(item.question, brief.openings, cap);
+        if (timeline) profile = brief.instructions + timeline.text;
+        if (timeline?.labelTurns) {
+          sources = contexts.map(source => ({
+            ...source, turns: source.turns?.map(turn => turn.role === "user"
+              ? { ...turn, content: beamTurnDate(source.timestamp) + turn.content } : turn),
+          }));
+        }
+      }
+      const { compact, sessionOrder } = packBeamPrompts(item.question, sources, limit, packingMode, profile);
       return { id: mode, text: compact.text, packing: { compact: compact.stats, sessionOrder: sessionOrder.stats } };
     },
   };

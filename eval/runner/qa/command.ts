@@ -5,8 +5,9 @@ import { adapters } from "../cli.js";
 import { repositoryRoot } from "../fingerprint.js";
 import { loadLongMemEval } from "../load.js";
 import { beam } from "./beam.js";
-import { BEAM_CHUNK_CHARS, BEAM_TIERS, loadBeam, type BeamTier } from "./beam-data.js";
-import { beamHybrid, beamHybridConfig, beamProfile } from "./beam-hybrid.js";
+import { BEAM_CHUNK_CHARS, BEAM_INPUT, BEAM_TIERS, loadBeam, type BeamTier } from "./beam-data.js";
+import { beamBrief, type BeamBrief } from "./beam-calendar.js";
+import { beamHybrid, beamHybridConfig } from "./beam-hybrid.js";
 import { prepareEvidenceModel } from "../adapters/evidence-model.js";
 import { prepareBeamEngine } from "./beam-engine.js";
 import { locomo, longMemEval, type HistoryFormat } from "./benchmarks.js";
@@ -43,7 +44,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     categories: { type: "string" },
     "context-tokens": { type: "string" }, "prepare-only": { type: "boolean", default: false },
     "save-prompts": { type: "boolean" },
-    "locomo-reader": { type: "string" }, "longmemeval-reader": { type: "string" },
+    "beam-reader": { type: "string" }, "locomo-reader": { type: "string" }, "longmemeval-reader": { type: "string" },
     offline: { type: "boolean", default: false }, "allow-unpinned": { type: "boolean", default: false },
     mock: { type: "boolean", default: false },
     tier: { type: "string" }, smoke: { type: "boolean", default: false },
@@ -58,6 +59,10 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   };
   const hybrid = values.adapter === "beam-hybrid";
   if (hybrid && name !== "beam") throw new Error("--adapter beam-hybrid applies to BEAM only");
+  const datedBeam = values["beam-reader"] === "dated";
+  if (values["beam-reader"] !== undefined && (!hybrid || !datedBeam)) {
+    throw new Error("--beam-reader dated requires --adapter beam-hybrid");
+  }
   let adapter = hybrid ? beamHybrid() : adapters[values.adapter];
   if (!adapter) throw new Error("Unknown adapter: " + values.adapter + " (choose " + Object.keys(adapters).join(", ") + ")");
   if (name !== "locomo" && values["include-adversarial"]) throw new Error("--include-adversarial applies to LoCoMo only");
@@ -119,9 +124,12 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   // Compact QA can overlap requests across independent histories. Make that opt-in for live calls.
   const concurrency = integer("concurrency") ?? (budget && !values.batch && !prepareOnly ? 1 : 4);
   const markedTurns = budget ? new Map<string, Set<string>>() : undefined;
-  const profiles = hybrid ? new Map<string, string>() : undefined;
+  const profiles = hybrid ? new Map<string, BeamBrief>() : undefined;
   let benchmark = await (async () => {
-    if (name === "beam") return budget ? (await import("./beam-compact.js")).compactBeam(budget, hybrid ? "beam-hybrid-v1" : undefined, profiles) : beam;
+    if (name === "beam") {
+      const mode = datedBeam ? "beam-hybrid-dated-v1" : hybrid ? "beam-hybrid-v1" : undefined;
+      return budget ? (await import("./beam-compact.js")).compactBeam(budget, mode, profiles) : beam;
+    }
     if (name === "locomo") {
       return locomo(compactLocomoReader ? "v2" : locomoReader);
     }
@@ -140,7 +148,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
   const readerClient = useMock || prepareOnly ? null : values.batch ? (readerClientFromEnv(), createAnthropicBatchClient({ apiKey: process.env.READER_API_KEY! }))
     : readerClientFromEnv();
   try {
-    const loaded = name === "beam" ? await loadBeam(tier, { data: values.data, download: !values.offline, smoke: values.smoke }) : await (async () => {
+    const loaded = name === "beam" ? await loadBeam(tier, { data: values.data, download: !values.offline, smoke: values.smoke, dated: datedBeam }) : await (async () => {
       const spec = name === "locomo" ? LOCOMO10 : LONGMEMEVAL_S;
       const dataPath = values.data ?? (name === "locomo" ? process.env.LOCOMO_PATH : process.env.LONGMEMEVAL_PATH) ?? spec.defaultPath;
       const { path, ...dataset } = await ensureDataset(spec, dataPath, { download: !values.offline, allowUnpinned: values["allow-unpinned"] });
@@ -185,7 +193,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
     const load = loaded.loadHaystack;
     const loadHaystack = profiles && load ? async (key: string) => {
       const sessions = await load(key);
-      profiles.set(key, beamProfile(sessions, budget!));
+      profiles.set(key, beamBrief(sessions, budget!, datedBeam));
       return sessions;
     } : load;
     return await runQa({
@@ -198,7 +206,7 @@ export async function runQaCommand(name: QaBenchmarkName, argv: string[] = proce
         full: !limit && !stratify && !types && allDefaultCategories && !values["include-adversarial"] && !values.smoke },
       mock: useMock, concurrency, prepareOnly, markedTurns, savePrompts: values["save-prompts"],
       config: {
-        ...(name === "beam" && { tier, chunkChars: BEAM_CHUNK_CHARS }),
+        ...(name === "beam" && { tier, chunkChars: BEAM_CHUNK_CHARS, beamInput: BEAM_INPUT }),
         ...(hybrid && { beamHybrid: beamHybridConfig }),
         ...(name === "locomo" && { includeAdversarial: values["include-adversarial"] }),
         ...(name === "longmemeval-s" && !budget && { cot: values.cot, historyFormat, con: values.con }),

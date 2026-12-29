@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual as equal, parseArgs } from "node:util";
 import { beam, judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "./qa/beam.js";
-import { beamHybrid, beamHybridConfig, beamProfile } from "./qa/beam-hybrid.js";
+import { beamBrief, type BeamBrief } from "./qa/beam-calendar.js";
+import { beamHybrid, beamHybridConfig } from "./qa/beam-hybrid.js";
 import { compactBeam } from "./qa/beam-compact.js";
-import { BEAM_TIERS, loadBeam, type BeamTier } from "./qa/beam-data.js";
+import { BEAM_INPUT, BEAM_TIERS, loadBeam, type BeamTier } from "./qa/beam-data.js";
 import type { BuiltPrompt } from "./qa/benchmarks.js";
 import type { ModelCall, QaItem, QaReceipt } from "./qa/pipeline.js";
 import type { Session } from "./types.js";
@@ -16,7 +17,7 @@ import type { Session } from "./types.js";
 type Data = Awaited<ReturnType<typeof loadBeam>>;
 interface Manifest {
   schemaVersion: number; metricVersion: string; benchmark: string; mock: boolean;
-  config: { tier: BeamTier; prepareOnly?: boolean; contextTokens?: number; beamHybrid?: typeof beamHybridConfig };
+  config: { tier: BeamTier; beamInput?: string; prepareOnly?: boolean; contextTokens?: number; beamHybrid?: typeof beamHybridConfig };
   selection: { full: boolean; questions: number; selectedQuestionIds: string[] };
   reader: { model: string | null; mode?: string }; judge: { model: string } | null;
   adapter: { name: string; k: number }; dataset: Data["dataset"];
@@ -75,11 +76,14 @@ export async function auditRows(m: Manifest, data: Data, rows: QaReceipt[], excl
     "Invalid preparation manifest");
   const byId = new Map(rows.map(r => [r.questionId, r]));
   assert(rows.length === items.length && byId.size === rows.length, "Duplicate or missing BEAM receipts");
-  const hybrid = m.reader.mode === "beam-hybrid-v1";
+  const dated = m.reader.mode === "beam-hybrid-dated-v1";
+  assert(m.config.beamInput === BEAM_INPUT || (!dated && m.config.beamInput === undefined), "Invalid BEAM input version");
+  const hybrid = dated || m.reader.mode === "beam-hybrid-v1";
   assert(hybrid === (m.adapter.name === beamHybrid().name) &&
     equal(m.config.beamHybrid, hybrid ? beamHybridConfig : undefined), "Inconsistent BEAM hybrid configuration");
-  const mode = hybrid ? "beam-hybrid-v1" : m.reader.mode === "beam-compact-v1" ? "beam-compact-v1" : undefined;
-  const profiles = hybrid ? new Map<string, string>() : undefined;
+  const mode = m.reader.mode === "beam-hybrid-dated-v1" || m.reader.mode === "beam-hybrid-v1" ||
+    m.reader.mode === "beam-compact-v1" ? m.reader.mode : undefined;
+  const profiles = hybrid ? new Map<string, BeamBrief>() : undefined;
   const benchmark = contextTokens === undefined ? beam : compactBeam(contextTokens, mode, profiles);
   assert(m.reader.mode === benchmark.readerMode && Number.isSafeInteger(m.adapter.k) && m.adapter.k > 0, "Invalid BEAM reader or k");
   const unmatched = new Set(excluded);
@@ -113,11 +117,12 @@ export async function auditRows(m: Manifest, data: Data, rows: QaReceipt[], excl
       group = item.groupKey;
       const history = await data.loadHaystack(group);
       sources = new Map(history.map(s => [s.id, s]));
-      profiles?.set(group, beamProfile(history, contextTokens!));
+      profiles?.set(group, beamBrief(history, contextTokens!, dated));
     }
-    const contexts = sessions.map(({ sessionId, contentSha256 }) => {
+    const contexts = sessions.map(({ sessionId, timestamp, contentSha256 }) => {
       const source = sources.get(sessionId);
       assert(source && digest(source.content) === contentSha256, "BEAM transcript mismatch");
+      if (dated) assert(timestamp === (source.timestamp ?? null), "BEAM date mismatch");
       return { ...source, sessionId };
     });
     const prompt = benchmark.reader(item, contexts);
@@ -144,7 +149,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const { tier } = m.config;
   assert(Object.hasOwn(BEAM_TIERS, tier), "Unknown BEAM tier");
   const removed = exclusions(values.exclusions, tier);
-  const data = await loadBeam(tier, { data: values.data, download: false, smoke: false });
+  const data = await loadBeam(tier, { data: values.data, download: false, smoke: false,
+    dated: m.reader.mode === "beam-hybrid-dated-v1", legacyAnnotations: m.config.beamInput === undefined });
   const rows = readFileSync(join(values.run, "receipts.ndjson"), "utf8").trim().split("\n").map(line => JSON.parse(line));
   console.log(JSON.stringify({ csvSha256, ...await auditRows(m, data, rows, removed) }, null, 2));
 }

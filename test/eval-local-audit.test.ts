@@ -37,6 +37,14 @@ function fixture() {
 }
 
 describe("replaying local benchmark outputs", () => {
+  it("rejects a leaked annotation even when both model input hashes match", async () => {
+    const { inputs, rows, run } = fixture();
+    const prompt = inputs[0].prompt.replace("Records", "Records ->-> 4,(N/A, reference to earlier batch)");
+    inputs[0] = { ...inputs[0], prompt, tokens: countInput(prompt), promptSha256: hash(prompt) };
+    rows[0].reader.promptSha256 = hash(prompt);
+    await expect(run()).rejects.toThrow("BEAM annotation");
+  });
+
   it("uses conversation weights, validates even excluded rows and keeps the full denominator", async () => {
     const { rows, run, excluded } = fixture();
     rows.reverse();

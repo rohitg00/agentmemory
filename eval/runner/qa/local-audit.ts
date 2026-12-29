@@ -4,6 +4,7 @@ import { z } from "zod";
 import { judgeScore } from "./atmbench/answers.js";
 import type { Response } from "./atmbench/scorer.js";
 import { beamNuggetPrompt, parseNugget, summarizeBeam } from "./beam.js";
+import { beamConversationText } from "./beam-data.js";
 import { locomo, longMemEval } from "./benchmarks.js";
 import { countInput } from "./compact-text.js";
 import type { QaItem } from "./pipeline.js";
@@ -93,6 +94,7 @@ export async function auditLocal(items: QaItem[], inputs: unknown[], outputs: un
     assert(plan.kind === "atmbench"
       ? request.prompt.includes("\n\n" + question) : request.prompt.endsWith(question + "\nAnswer:"), "Question mismatch");
     assert(request.tokens <= limit && countInput(request.prompt) === request.tokens, "Invalid reader token count");
+    if (plan.kind === "beam") assert(beamConversationText(request.prompt) === request.prompt, "BEAM annotation in reader input");
     assert(request.promptSha256 === row.reader.promptSha256, "Reader request mismatch");
     const prediction = reader.check(row.reader, request.prompt);
     return { item, prediction, request, row };

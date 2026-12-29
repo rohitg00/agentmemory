@@ -15,6 +15,10 @@ npm run eval:atmbench -- --offline --adapter atm-hybrid-rerank --concise --prepa
 
 Use the full split without a question limit. LoCoMo covers categories 1 through 4. The dated reader converts relative dates using the timestamp of the speaker's turn. BEAM combines lexical chunks with individual user messages and reserves up to an eighth of the input, capped at 1,700 tokens, for standing instructions. For the 100K, 500K and 1M tiers, use `--k 30` and caps of 6,095, 6,096 and 6,090 respectively. ATM-Bench rescores the first ten of thirty candidates with a local pair model. Its 5,267-token cap includes the question and instructions. All caps use o200k_base.
 
+BEAM removes dataset annotations from both speakers before it splits messages into chunks. New manifests record `beamInput: conversation-v2`. The audit can reconstruct older runs with their original input. Regenerate any local prompts that still contain annotations before scoring.
+
+Add `--beam-reader dated` to the BEAM hybrid command to try the dated reader. For time and sequence questions it includes the opening user messages of dated sessions in conversation order, using at most 40% of the same input budget. For time questions it also dates retrieved user messages. It uses only unambiguous chat timestamps. Missing or contradictory dates stay unknown. The reader distinguishes when a message was sent from the date of an event in it. The index and retrieval ranks are identical for the two readers on the same cleaned history.
+
 Keep `prompts.ndjson`, predictions and judge outputs private under `eval/reports/`. They can contain benchmark text. Pass only the prepared prompt to the reader. Freeze the answers before applying reference answers, judge prompts or exclusions.
 
 ## Checking recorded model calls

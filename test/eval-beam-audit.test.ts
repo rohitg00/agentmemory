@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { auditRows } from "../eval/runner/beam-audit.js";
 import { beam, judgeBeam, summarizeBeam, type BeamJudgeReceipt } from "../eval/runner/qa/beam.js";
-import { beamQuestions } from "../eval/runner/qa/beam-data.js";
+import { beamBrief } from "../eval/runner/qa/beam-calendar.js";
+import { BEAM_INPUT, beamQuestions } from "../eval/runner/qa/beam-data.js";
 import { beamHybrid, beamHybridConfig, beamProfile } from "../eval/runner/qa/beam-hybrid.js";
 import { compactBeam } from "../eval/runner/qa/beam-compact.js";
 import type { BuiltPrompt } from "../eval/runner/qa/benchmarks.js";
@@ -125,6 +126,31 @@ describe("offline BEAM audit", () => {
     await expect(auditRows(manifest, data, prepared, excluded)).rejects.toThrow(/packing/i);
     delete manifest.config.beamHybrid;
     await expect(auditRows(manifest, data, prepared, excluded)).rejects.toThrow(/configuration/);
+  });
+
+  it("replays the dated hybrid reader and rejects changed session dates or input versions", async () => {
+    const { manifest, data, rows, history, excluded } = await fixture();
+    const timestamp = "2024-03-05";
+    const sessions = history.map(s => ({ ...s, timestamp, opening: s.turns[0].content }));
+    data.loadHaystack = async () => sessions;
+    const brief = beamBrief(sessions, 1000, true);
+    const reader = compactBeam(1000, "beam-hybrid-dated-v1", new Map([["chat", brief]]));
+    manifest.config = { tier: "100K", contextTokens: 1000, beamHybrid: beamHybridConfig, beamInput: BEAM_INPUT };
+    manifest.adapter.name = beamHybrid().name;
+    manifest.reader.mode = reader.readerMode;
+    for (const [i, row] of rows.entries()) {
+      row.retrieval.adapter = manifest.adapter.name;
+      row.retrieval.sessions[0].timestamp = timestamp;
+      const prompt = reader.reader(data.items[i], sessions);
+      row.reader = recorded(prompt, row.reader!.output);
+      row.packing = prompt.packing;
+    }
+    expect((await auditRows(manifest, data, rows, excluded)).retained).toBe(2);
+    delete manifest.config.beamInput;
+    await expect(auditRows(manifest, data, rows, excluded)).rejects.toThrow("input version");
+    manifest.config.beamInput = BEAM_INPUT;
+    rows[0].retrieval.sessions[0].timestamp = "2024-03-04";
+    await expect(auditRows(manifest, data, rows, excluded)).rejects.toThrow("date mismatch");
   });
 
   it("refuses unmatched and ambiguous exclusions", async () => {

@@ -3,7 +3,8 @@ import { basename, join, resolve } from "node:path";
 import { asyncBufferFromFile, parquetMetadataAsync, parquetReadObjects } from "hyparquet";
 import { pythonRows } from "./python-json.js";
 import { repositoryRoot } from "../fingerprint.js";
-import type { Session, Turn } from "../types.js";
+import { beamDate, type BeamChunk } from "./beam-calendar.js";
+import type { Turn } from "../types.js";
 import { ensureDataset, type DatasetBundleReceipt, type DatasetSpec } from "./datasets.js";
 import type { QaItem } from "./pipeline.js";
 
@@ -12,6 +13,7 @@ const RELEASE_10M = "9b2096193fe74e2837e4713e483351e19817773c";
 const CACHE = resolve(repositoryRoot, "eval/data/beam");
 const SMOKE_FILE = resolve(repositoryRoot, "eval/data/beam-fixture/100k.json");
 export const BEAM_CHUNK_CHARS = 8000;
+export const BEAM_INPUT = "conversation-v2";
 
 function shard(tier: string, suffix: string, bytes: number, sha256: string): DatasetSpec {
   const repo = tier === "10M" ? "Mohammadta/BEAM-10M" : "Mohammadta/BEAM";
@@ -48,12 +50,35 @@ function string(value: unknown, label: string): string {
   return value;
 }
 
-export function beamHaystack(chat: unknown, groupKey: string, tier: BeamTier): Session[] {
-  const sessions: Session[] = [];
+interface HistoryOptions {
+  dated?: boolean;
+  legacyAnnotations?: boolean;
+}
+
+// Both speakers can contain dataset references, sometimes followed by a code sample.
+// Strip the annotation before chunking so a split cannot expose half of a reference.
+export function beamConversationText(text: string) {
+  if (!text.includes("->->")) return text;
+  return text.split("\n").map(line => {
+    const marker = /(?:^|[ \t])->->[ \t]*(?:\d+[ \t]*(?:,|\r?$)|\r?$)/.exec(line);
+    if (!marker) return line;
+    const fence = line.indexOf("```", marker.index);
+    const message = line.slice(0, marker.index).trimEnd();
+    return fence < 0 ? message : message + "\n" + line.slice(fence);
+  }).join("\n");
+}
+
+export function beamHaystack(chat: unknown, groupKey: string, tier: BeamTier,
+  { dated, legacyAnnotations }: HistoryOptions = {}): BeamChunk[] {
+  const sessions: BeamChunk[] = [];
   for (const [planIndex, row] of list(chat, "chat").entries()) {
     const batches = tier === "10M" ? list(object(row, "plan")["plan-" + (planIndex + 1)], "plan batches") : [row];
     for (const batch of batches) {
       const messages = tier === "10M" ? list(object(batch, "batch").turns, "turns").flatMap((turn) => list(turn, "turn")) : list(batch, "batch");
+      const start = sessions.length;
+      let opening: string | undefined;
+      let anchor: unknown;
+      let conflict = false;
       let chunk = "";
       let turns: Turn[] = [];
       const flush = () => {
@@ -66,7 +91,16 @@ export function beamHaystack(chat: unknown, groupKey: string, tier: BeamTier): S
         const message = object(raw, "message");
         const role = string(message.role, "role");
         if (typeof message.content !== "string") throw new Error("Invalid BEAM message content");
-        const line = role + ": " + message.content;
+        const content = legacyAnnotations ? message.content : beamConversationText(message.content);
+        if (dated) {
+          if (role === "user") opening ??= content;
+          const value = message.time_anchor;
+          if (value != null && value !== "") {
+            anchor ??= value;
+            if (value !== anchor) conflict = true;
+          }
+        }
+        const line = role + ": " + content;
         if (chunk.length + line.length + 1 > BEAM_CHUNK_CHARS) flush();
         let remaining = line;
         // Exclude the rendered role label once, even when the message spans several chunks.
@@ -83,6 +117,12 @@ export function beamHaystack(chat: unknown, groupKey: string, tier: BeamTier): S
         turns.push({ role, content: remaining.slice(prefix) });
       }
       flush();
+      // A batch can span many chunks. Never infer dates from the batch number or its neighbors.
+      const timestamp = dated && !conflict && beamDate(anchor);
+      if (timestamp) {
+        for (let i = start; i < sessions.length; i++) sessions[i].timestamp = timestamp;
+        if (opening) sessions[start].opening = opening;
+      }
     }
   }
   return sessions;
@@ -112,16 +152,16 @@ export function beamQuestions(groupKey: string, probes: unknown): QaItem[] {
     }));
 }
 
-export async function loadBeam(tier: BeamTier, options: { data?: string; download: boolean; smoke: boolean }) {
+export async function loadBeam(tier: BeamTier, options: HistoryOptions & { data?: string; download: boolean; smoke: boolean }) {
   const items: QaItem[] = [];
-  const loaders = new Map<string, () => Promise<Session[]>>();
+  const loaders = new Map<string, () => Promise<BeamChunk[]>>();
   const files: DatasetBundleReceipt["files"] = [];
   const register = async (rows: Record<string, unknown>[], loadChat: (index: number) => Promise<unknown>) => {
     const probes = options.smoke ? rows.map((row) => JSON.parse(string(row.probing_questions, "probing_questions"))) : await interpretProbes(rows);
     for (const [index, row] of rows.entries()) {
       const id = string(row.conversation_id, "conversation_id");
       if (loaders.has(id)) throw new Error("Duplicate BEAM conversation " + id);
-      loaders.set(id, async () => beamHaystack(await loadChat(index), id, tier));
+      loaders.set(id, async () => beamHaystack(await loadChat(index), id, tier, options));
       items.push(...beamQuestions(id, probes[index]));
     }
   };

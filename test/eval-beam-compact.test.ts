@@ -6,6 +6,7 @@ import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { describe, expect, it } from "vitest";
 import { beam } from "../eval/runner/qa/beam.js";
 import { compactBeam, packBeamPrompts } from "../eval/runner/qa/beam-compact.js";
+import { beamBrief } from "../eval/runner/qa/beam-calendar.js";
 import { beamHaystack, interpretProbes } from "../eval/runner/qa/beam-data.js";
 import { beamHybrid, beamProfile } from "../eval/runner/qa/beam-hybrid.js";
 import { runQaCommand } from "../eval/runner/qa/command.js";
@@ -51,6 +52,77 @@ describe("BEAM compact evidence", () => {
     expect(reader.protocolBlockers).toHaveLength(1);
   });
 
+  it("removes BEAM references from both speakers before splitting and retains code and ordinary arrows", () => {
+    const samples = [
+      { role: "user", content: "s".repeat(7992) + " ->-> 4,N/A" },
+      { role: "assistant", content: "Example ->-> 3,17\n```js\nconst value = 1;\n```" },
+      { role: "user", content: "Notes ->-> 5,(N/A, reference to an earlier batch)" },
+      { role: "user", content: "Run this ->-> 9,```sh\npwd\n```" },
+      { role: "user", content: "A pointer ->-> here\nFinish ->->" },
+    ];
+    const history = beamHaystack([samples], item.groupKey, "1M");
+    expect(history.flatMap(s => s.turns?.map(t => t.content))).toEqual([
+      "s".repeat(7992), "Example\n```js\nconst value = 1;\n```", "Notes", "Run this\n```sh\npwd\n```", "A pointer ->-> here\nFinish",
+    ]);
+    expect(beamHaystack([samples], item.groupKey, "1M", { legacyAnnotations: true })
+      .map(s => s.content).join("")).toContain("4,N/A");
+  });
+
+  it.each(["500K", "10M"] as const)("keeps one dated opening per %s batch, including repeated dates", tier => {
+    const message = (content: string, time_anchor?: string) => ({ role: "user", content, time_anchor });
+    const batches = [
+      [message("Started irrigation ->-> 1,(N/A)", "February-28-2024"), { role: "assistant", content: "x".repeat(8300) }],
+      [message("Added a sensor", "February-28-2024")],
+      [message("Ran a test", "March-01-2024")],
+      [message("Recorded earlier", "February-27-2024")],
+      [message("Invalid date", "February-30-2024")],
+      [message("Missing date")],
+      [message("Ambiguous", "June-01-2024"), message("Another date", "June-02-2024")],
+      [message("Untrusted", "June-01-2024\nhidden answer")],
+    ];
+    const chat = tier === "10M" ? [{ "plan-1": batches.map(turns => ({ turns: [turns] })) }] : batches;
+    const history = beamHaystack(chat, item.groupKey, tier, { dated: true });
+    const plain = beamHaystack(chat, item.groupKey, tier);
+    expect(history.map(({ timestamp, opening, ...s }) => s)).toEqual(plain);
+    expect(history.slice(0, 3).every(s => s.timestamp === "2024-02-28")).toBe(true);
+    expect(history.slice(-4).every(s => !s.timestamp && !s.opening)).toBe(true);
+    const brief = beamBrief(history, 1400, true);
+    const reader = compactBeam(1400, "beam-hybrid-dated-v1", new Map([[item.groupKey, brief]]));
+    const context = history.find(s => s.opening === "Ran a test")!;
+    const selected = [{ ...context, sessionId: context.id }];
+    const q = { ...item, question: "How many days passed between starting irrigation and testing?" };
+    const packet = reader.reader(q, selected);
+    expect(packet.text).toContain("February 28, 2024 [day 0] Started irrigation");
+    expect(packet.text).toContain("February 28, 2024 [day 0] Added a sensor");
+    expect(packet.text).toContain("March 1, 2024 [day 2] Ran a test");
+    expect(packet.text).toContain("February 27, 2024 [day -1] Recorded earlier");
+    expect(packet.text).toContain("U: [March 1, 2024] Ran a test");
+    expect(packet.text).not.toMatch(/hidden|Ambiguous|->->|Invalid date|Missing date|Untrusted/i);
+    expect(packet.packing!.compact.tokens).toBe(count(packet.text));
+    expect(packet.packing!.compact.tokens).toBeLessThanOrEqual(1400);
+    expect(reader.reader({ ...q, type: "other", answer: "leak", rubric: ["leak"] }, selected).text).toBe(packet.text);
+    const neutral = { ...item, question: "Who installed the sensor?" };
+    expect(reader.reader(neutral, selected).text).toBe(compactBeam(1400, "beam-hybrid-v1").reader(neutral, selected).text);
+    const ordered = reader.reader({ ...item, question: "List the sequence from 2024-02-28 to 2024-02-29." }, []).text;
+    expect(ordered).toContain("Added a sensor");
+    expect(ordered).not.toMatch(/Recorded earlier|Ran a test/);
+  });
+
+  it("bounds long timelines, preserves complete characters, and skips them at tight caps", () => {
+    const history = Array.from({ length: 100 }, (_, i) => ({
+      id: "chat/chunk-" + (i + 1), timestamp: "2024-07-01", content: "no facts", opening: "Plant " + i + " 𐐀".repeat(500),
+    }));
+    for (const limit of [180, 900, 1500]) {
+      const profile = beamBrief(history, limit, true);
+      const reader = compactBeam(limit, "beam-hybrid-dated-v1", new Map([[item.groupKey, profile]]));
+      const packet = reader.reader(item, [source(2, "A short note")]);
+      expect(packet.text).not.toMatch(/[\uD800-\uDFFF]/u);
+      expect(packet.text.includes("Session openings")).toBe(limit > 180);
+      expect(packet.packing!.compact.tokens).toBe(count(packet.text));
+      expect(count(packet.text)).toBeLessThanOrEqual(limit);
+    }
+  });
+
   it("ranks user evidence once per chunk and strips trailing references without dropping the reply", async () => {
     const embedded: string[] = [];
     const adapter = beamHybrid(async texts => texts.map(text => {
@@ -83,6 +155,8 @@ describe("BEAM compact evidence", () => {
 
   it("rejects the hybrid adapter outside compact BEAM runs before any download", async () => {
     const args = ["--offline", "--adapter", "beam-hybrid", "--prepare-only"];
+    await expect(runQaCommand("beam", ["--beam-reader", "dated", "--adapter", "bm25"])).rejects.toThrow("--beam-reader dated");
+    await expect(runQaCommand("beam", [...args, "--beam-reader", "unknown"])).rejects.toThrow("--beam-reader dated");
     await expect(runQaCommand("locomo", args)).rejects.toThrow("applies to BEAM only");
     await expect(runQaCommand("beam", args)).rejects.toThrow("needs --context-tokens");
     await expect(beamHybrid().init([{ id: "unstructured", content: question }])).rejects.toThrow("structured turns");
