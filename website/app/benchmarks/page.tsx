@@ -80,6 +80,9 @@ export default function BenchmarksPage() {
         </div>
         {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
           .map((id) => <div id={id} key={id} aria-hidden="true" />)}
+        {runs.beamPreparation.tiers.map(({ tier }) => (
+          <div id={"beam/" + tier.toLowerCase()} key={tier} aria-hidden="true" />
+        ))}
         <p className={s.scope}>Of the eight local suites, LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison at fixed retrieval budgets</a>.</p>
         <Explorer />
         <SearchExample />

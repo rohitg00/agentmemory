@@ -668,6 +668,32 @@ describe("benchmark explorer", () => {
     assert.equal(await peers.isChecked(), false);
   });
 
+  test("BEAM links open the graded history size and keep prompt counts separate", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const { beam } = await (await get("/benchmark-grades.json")).json();
+    const chart = page.locator("#score-comparison");
+    const report = page.getByRole("region", { name: "Benchmark results" });
+    await chart.getByRole("button", { name: "BEAM", exact: true }).click();
+    await chart.getByRole("link", { name: "Ability scores", exact: false }).click();
+    await report.getByText(beam.at(-1).overall.toFixed(3), { exact: true }).first().waitFor();
+    await page.setViewportSize({ width: 360, height: 800 });
+    const tabs = report.getByRole("navigation", { name: "BEAM results" });
+    for (const run of beam) {
+      await tabs.getByRole("link", { name: run.tier, exact: true }).click();
+      const plot = report.getByRole("figure", { name: "BEAM " + run.tier + " ability scores" });
+      await plot.waitFor();
+      const scores = await plot.locator("span.mono").allTextContents();
+      assert.deepEqual(scores.sort(), Object.values(run.byType).map(n => n.toFixed(3)).sort());
+      assert.equal(await report.locator("strong").innerText(), run.overall.toFixed(3));
+      assert.ok(await report.evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    await tabs.getByRole("link", { name: "Prompts" }).click();
+    await report.getByRole("figure", { name: "BEAM Prepared" }).waitFor();
+    assert.equal(await report.getByText("Rubric score").count(), 0);
+    await page.goBack();
+    await report.getByText("Rubric score").waitFor();
+  });
+
   test("each scored comparison keeps AgentMemory visible when competitors are hidden", browserOnly, async t => {
     const page = await openBenchmarks(t);
     const chart = page.locator("#score-comparison");
