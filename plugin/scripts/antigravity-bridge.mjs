@@ -65,8 +65,9 @@ function normalizePayload(event, raw) {
 		}
 		out["tool_input"] = args;
 		if (out["tool_use_id"] === void 0 && Number.isInteger(raw["stepIdx"]) && raw["stepIdx"] >= 0) out["tool_use_id"] = `step:${raw["stepIdx"]}`;
-		const result = toolCall["result"] ?? raw["toolResult"] ?? raw["result"] ?? firstString(raw["error"]);
-		if (result !== void 0) out["tool_result"] = result;
+		const error = firstString(raw["error"]);
+		const result = toolCall["result"] ?? raw["toolResult"] ?? raw["result"] ?? error;
+		if (result !== void 0) out["tool_result"] = error && typeof result === "string" && !result.trim() ? error : result;
 	}
 	return out;
 }
