@@ -613,7 +613,9 @@ Without an argument, the CLI uses `$CLAUDE_CONFIG_DIR/projects` if configured. S
 
 **Hosted or containerized daemon** — Copy the transcript to the server or mount its directory read-only in the container. For example, if the daemon sees the directory as `/srv/transcripts`, include that directory in the daemon's `AGENTMEMORY_IMPORT_ROOT`. Restart a standalone daemon to load the change.
 
-With the supplied Docker Compose file, recreate the container after changing the mount or `AGENTMEMORY_IMPORT_ROOT`. A restart keeps the previous container configuration. Run this command from the directory containing `docker-compose.yml`.
+With the supplied Docker Compose file, recreate the container after changing the mount or `AGENTMEMORY_IMPORT_ROOT`. A restart keeps the previous container configuration. If you used `-p` (project name) or `-f` (Compose file), repeat those options with the same values and in the same order before `up`. Omitting them can start the service with an empty volume. When [reusing an existing volume](deploy/README.md#migrating-from-the-legacy-cli-docker-mode), use the same options with the `config` subcommand first and verify that `/data` still points to the original volume.
+
+For the default project and `docker-compose.yml` alone, run this command from the directory containing the file.
 
 ```bash
 docker compose up -d --force-recreate agentmemory
