@@ -4,6 +4,7 @@ import { answerAnchor } from "./benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import study from "@/public/multi-hop-evidence.json";
 import runs from "@/public/benchmark-runs.json";
+import grades from "@/public/benchmark-grades.json";
 import { COMPETITORS } from "./compare";
 import { BUYING_GUIDES, buyingGuidePath, getBuyingGuide } from "./buying-guides";
 import {
@@ -90,9 +91,15 @@ export function benchmarkMarkdown(): string {
     "",
     multiHop,
     "",
-    "Archived local builds measured on " + runs.date + ". " + runs.scope,
+    runs.scope,
     "Compare methods only within the same question set. Execution checks use simulated answers.",
     "See the [cross-tool retrieval tests](" + SITE_URL + "/vs) and [local comparison data](" + SITE_URL + "/comparison-runs.json) for LoCoMo and HotpotQA.",
+    "",
+    "## Graded results",
+    "",
+    ...grades.comparisons.map(row => "- " + row.name + " · " + row.protocol + " · " + (row.score * 100).toFixed(2) + "% · " + row.summary),
+    "",
+    "[Scoring protocols and receipt hashes](" + SITE_URL + "/benchmark-grades.json)",
     "",
     ...runs.suites.flatMap((suite) => [
       "## " + suite.name + " · " + suite.kind,
@@ -102,7 +109,7 @@ export function benchmarkMarkdown(): string {
       ...suite.views.map((view) => {
         const results = suite.rows.map(({ label }, i) => {
           const value = view.values[i];
-          if (suite.mode === "check") return label + " " + value + " processed";
+          if (suite.mode === "check") return label + " " + value + " prepared";
           const ratio = suite.mode === "mean" ? value : value / view.n;
           return label + " " + (100 * ratio).toFixed(2) + "%";
         });

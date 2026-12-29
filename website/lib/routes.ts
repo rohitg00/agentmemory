@@ -38,6 +38,7 @@ const NON_PAGE_ROUTES = [
   "/openapi.json",
   "/agents.json",
   "/benchmark-runs.json",
+  "/benchmark-grades.json",
   "/retrieval-report.json",
   "/longmemeval-answers.json",
   "/multi-hop-evidence.json",

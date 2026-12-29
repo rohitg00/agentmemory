@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type CSSProperties } from "react";
-import { answerAnchor, answerReport, beamTiers, benchmarks, displayScore, longMemEval, type Benchmark, type Result } from "@/lib/benchmark-scores";
+import { answerAnchor, answerReport, benchmarks, displayScore, gradeReport, longMemEval, type Benchmark, type Result } from "@/lib/benchmark-scores";
 import answers from "@/public/longmemeval-answers.json";
 import { REPO_URL } from "@/lib/site";
 import runs from "@/public/benchmark-runs.json";
@@ -16,8 +16,22 @@ function visibleRows(b: Benchmark, peers: boolean) {
   if (peers) return b.results;
   return b.results.some(own) ? b.results.filter(r => own(r) || r.baseline) : [];
 }
-const defaultBeam = beamTiers[beamTiers.length - 1];
-const families = benchmarks.filter(b => !beamTiers.includes(b) || b === defaultBeam);
+const groups: Record<string, { name: string; label: string }> = {
+  "#beam": { name: "BEAM", label: "History size" },
+  "#personamem": { name: "PersonaMem", label: "History size" },
+  "#atmbench": { name: "ATM-Bench", label: "Metric" },
+  "#memoryagentbench": { name: "MemoryAgentBench", label: "Task" },
+};
+const families = [...new Set(benchmarks.map(b => b.local))].map(local => {
+  const items = benchmarks.filter(b => b.local === local);
+  const first = local === "#beam" ? items[items.length - 1] : items[0];
+  return { local, items, first, name: groups[local]?.name ?? first.name, label: groups[local]?.label };
+});
+
+function optionLabel(b: Benchmark) {
+  if (b.local === "#atmbench") return b.name === "ATM-Bench" ? "Answer score" : "Recall@10";
+  return b.name.replace(/^(BEAM|PersonaMem) /, "");
+}
 const views = ["Scores", "Score vs. context", "All benchmarks"] as const;
 type View = typeof views[number];
 const answerChart: { suite: Benchmark; view: View } = { suite: longMemEval, view: "Scores" };
@@ -28,7 +42,7 @@ function Bars({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
       <div className={s.grid} aria-hidden="true">
         {[1, .75, .5, .25, 0].map(tick => <span key={tick}>{suite.decimal ? tick : tick * 100 + "%"}</span>)}
       </div>
-      <div className={s.columns}>
+      <div className={s.columns} data-dense={rows.length > 7}>
         {rows.map(row => (
           <a key={row.name} className={s.series} data-own={own(row)} href={row.source}
             style={{ "--value": row.score * 100 + "%" } as CSSProperties}>
@@ -47,8 +61,10 @@ function Bars({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
 function Context({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
   const points = rows.filter(r => r.tokens !== undefined);
   const missing = rows.filter(r => r.tokens === undefined);
-  const xTicks = suite.name === "LoCoMo" ? [100, 1000, 10000, 100000] : [1000, 10000, 100000, 1000000];
-  const yTicks = suite.decimal ? [.8, .7, .6, .5, .4] : [1, .9, .8, .7, .6, .5];
+  const xTicks = points.some(row => row.tokens! < 1000) ? [100, 1000, 10000, 100000] : [1000, 10000, 100000, 1000000];
+  const top = Math.max(suite.decimal ? 8 : 10, ...points.map(row => Math.ceil(10 * row.score)));
+  const bottom = Math.min(suite.decimal ? 4 : 5, ...points.map(row => Math.floor(10 * row.score)));
+  const yTicks = Array.from({ length: top - bottom + 1 }, (_, i) => (top - i) / 10);
   const y = (score: number) => 100 * (yTicks[0] - score) / (yTicks[0] - yTicks[yTicks.length - 1]) + "%";
   return (
     <div className={s.scatter}>
@@ -95,10 +111,11 @@ function LocalResult({ suite }: { suite: Benchmark }) {
   );
   const run = runs.suites.find(item => "#" + item.id === suite.local);
   if (!run) return <a className={s.localResult} href={suite.local}>AgentMemory · No comparable score</a>;
-  const view = run.views[0];
+  const view = run.views.find(item => item.id === "tasks") ?? run.views[0];
   const value = view.values[0];
-  const metric = view.metric === "All@10" ? "complete evidence in top 10" : view.metric.toLowerCase();
-  const summary = run.mode === "check" ? "Simulation only · no quality score"
+  const metric = view.metric === "All@10" ? "complete evidence in top 10"
+    : view.id === "tasks" ? "complete evidence within 4,950 tokens" : view.metric.toLowerCase();
+  const summary = run.mode === "check" ? "Prompts prepared"
     : run.mode === "mean" ? (value * 100).toFixed(2) + "% " + view.metric + " · " + run.rows[0].label
     : (100 * value / view.n).toFixed(2) + "% " + metric + " · " + integer(view.n) + " " + view.unit;
   return (
@@ -106,6 +123,44 @@ function LocalResult({ suite }: { suite: Benchmark }) {
       <strong>AgentMemory · {run.mode === "check" ? "Pipeline check" : "Local retrieval"}</strong>
       <span>{summary} <span aria-hidden="true">↓</span></span>
     </a>
+  );
+}
+
+const measured = benchmarks.flatMap(suite => {
+  const local = suite.results.find(own);
+  if (!local) return [];
+  const best = suite.results.filter(r => !own(r) && !r.baseline).sort((a, b) => b.score - a.score)[0];
+  return [{ suite, local, best }];
+});
+
+function ScoreRange({ peers, choose }: { peers: boolean; choose: (suite: Benchmark) => void }) {
+  return (
+    <section className={s.range} aria-labelledby="measured-scores">
+      <h3 id="measured-scores">Measured scores</h3>
+      <p>Each row uses its own metric. {peers && "The square shows the highest peer result listed here. Studies use different models and budgets."}</p>
+      <div className={s.rangeKey}>
+        <span>AgentMemory</span>
+        {peers && <span>Highest reported peer</span>}
+      </div>
+      {measured.map(({ suite, local, best }) => (
+        <div className={s.rangeRow} key={suite.name}>
+          <button type="button" aria-label={"Compare " + suite.name} onClick={() => choose(suite)}>
+            {suite.name} <span aria-hidden="true">→</span>
+          </button>
+          <a className={s.ourScore} href={local.source} aria-label={"AgentMemory " + displayScore(suite, local.score)}>
+            {displayScore(suite, local.score)}
+          </a>
+          <div className={s.rangeTrack} aria-hidden="true">
+            <i style={{ width: local.score * 100 + "%" }} />
+            {peers && best && <b style={{ left: best.score * 100 + "%" }} />}
+          </div>
+          {peers && best && <a className={s.peerScore} href={best.source}>
+            <span>{best.name}</span> {displayScore(suite, best.score)}
+          </a>}
+        </div>
+      ))}
+      <p>Retrieval and prompt checks without a matching score are shown separately below.</p>
+    </section>
   );
 }
 
@@ -129,7 +184,7 @@ function Overview({ peers, choose }: { peers: boolean; choose: (suite: Benchmark
       {benchmarks.map(b => (
         <div className={s.mini} key={b.name}>
           <h3><button type="button" onClick={() => choose(b)}>{b.name} <span aria-hidden="true">→</span></button></h3>
-          <p>{b.metric}</p>
+          <p>{b.local === "#memoryagentbench" ? "MemoryAgentBench · " : ""}{b.metric}</p>
           {visibleRows(b, peers).map(row => (
             <a key={row.name} className={s.smallBar} data-own={own(row)} href={row.source}>
               <span>{row.name}</span>
@@ -150,7 +205,8 @@ export function ScoreComparison() {
   const all = view === "All benchmarks";
   const rows = visibleRows(suite, peers);
   const hasOwn = suite.results.some(own);
-  const isBeam = beamTiers.includes(suite);
+  const { run } = suite;
+  const family = families.find(f => f.local === suite.local)!;
   const hasContext = (b: Benchmark) => visibleRows(b, peers).filter(r => r.tokens).length >= 2;
   useEffect(() => {
     function sync() {
@@ -174,26 +230,32 @@ export function ScoreComparison() {
   function select(b: Benchmark) {
     changeChart(b, all || !hasContext(b) ? "Scores" : view);
   }
+  function openDetail(b: Benchmark) {
+    select(b);
+    const heading = document.getElementById("comparison-heading");
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "nearest" });
+  }
   return (
     <section id="score-comparison" className={s.section} aria-labelledby="comparison-heading">
       <header id={answerAnchor} className={s.header}>
-        <h2 id="comparison-heading">Answer and task scores</h2>
+        <h2 id="comparison-heading" tabIndex={-1}>Benchmark comparisons</h2>
         <div className={s.switch} role="group" aria-label="Chart view">
           {views.map(v => <button key={v} type="button" aria-label={v} aria-pressed={view === v}
-            disabled={v === "Score vs. context" && !hasContext(suite) && !all}
+            disabled={v === "Score vs. context" && !hasContext(all ? longMemEval : suite)}
             onClick={() => changeView(v)}>
             <span>{v}</span><span aria-hidden="true">{v === "All benchmarks" ? "All" : v === "Score vs. context" ? "Context" : v}</span>
           </button>)}
         </div>
       </header>
-      <p className={s.intro}>These selected studies use different readers, judges and prompts. Select a score to check its source.</p>
+      <p className={s.intro}>Choose a benchmark or see every score at once. Each bar links to its source. Readers, judges and prompt budgets vary by study.</p>
       <div className={s.panel}>
         <div className={s.controls}>
           <div role="group" aria-label="Published benchmark" className={s.tabs}>
-            {families.map(b => <button type="button" key={b.name}
-              aria-pressed={!all && (b === defaultBeam ? isBeam : b === suite)}
-              onClick={() => select(b === defaultBeam && isBeam ? suite : b)}>
-              {b === defaultBeam ? "BEAM" : b.name}
+            {families.map(f => <button type="button" key={f.local}
+              aria-pressed={!all && family === f}
+              onClick={() => select(family === f ? suite : f.first)}>
+              {f.name}
             </button>)}
           </div>
           <select aria-label="Published benchmark" className={s.picker} value={all ? "" : suite.name}
@@ -203,22 +265,27 @@ export function ScoreComparison() {
           </select>
           <Competitors checked={peers} controls="published-results" onChange={checked => {
             setPeers(checked);
-            if (!checked && !hasOwn && view === "Score vs. context") changeView("Scores");
+            if (!checked && visibleRows(suite, false).filter(r => r.tokens).length < 2 && view === "Score vs. context") changeView("Scores");
           }} />
         </div>
-        {!all && isBeam && (
-          <div className={s.tabs} role="group" aria-label="BEAM history size">
-            <span>History size</span>
-            {beamTiers.map(b => <button key={b.name} type="button" aria-pressed={b === suite}
-              onClick={() => select(b)}>{b.name.replace("BEAM ", "")}</button>)}
+        {!all && family.label && (
+          <div className={s.tabs} role="group" aria-label={family.name + " " + family.label.toLowerCase()}>
+            <span>{family.label}</span>
+            {family.items.map(b => <button key={b.name} type="button" aria-pressed={b === suite}
+              onClick={() => select(b)}>{optionLabel(b)}</button>)}
           </div>
         )}
         <div id="published-results" aria-live="polite">
           {all ? <>
-            <Overview peers={peers} choose={select} />
-            <p className={s.note}>Compare bars within each chart. BEAM and ATM-Bench use a 0 to 1 scale. Scores come from separate studies. Local retrieval results measure evidence found before an answer is written.</p>
+            <ScoreRange peers={peers} choose={openDetail} />
+            <Overview peers={peers} choose={openDetail} />
+            <p className={s.note}>Compare bars within each chart. BEAM and ATM answer scores use a 0 to 1 scale. Scores come from separate studies. Local retrieval results measure evidence found before an answer is written.</p>
           </> : <>
-            {hasOwn ? <div className={s.answer}>
+            {run ? <div className={s.answer}>
+              <a href={gradeReport}><b>AgentMemory</b> <strong>{displayScore(suite, run.score)}</strong></a>
+              <span>{run.summary}</span>
+              {run.tokens !== null && <span>{integer(run.tokens)} mean prompt tokens</span>}
+            </div> : suite === longMemEval ? <div className={s.answer}>
               <a href={answerReport}><b>AgentMemory</b> <strong>{displayScore(suite, answers.accuracy)}</strong></a>
               <span>{answers.correct} of {answers.questions} correct</span>
               <span>{integer(answers.prompt.mean)} prompt tokens</span>
@@ -227,23 +294,30 @@ export function ScoreComparison() {
             {rows.length > 0 && <>
               <div className={s.caption}>
                 <strong>{suite.metric}</strong>
-                <span>{hasOwn ? "LongMemEval-S · custom reader" : "Other studies · AgentMemory unscored"}</span>
+                <span>{run ? "Local evaluation" : suite === longMemEval ? "LongMemEval-S · custom reader" : "Published scores"}</span>
               </div>
               {view === "Score vs. context" ? <Context suite={suite} rows={rows} /> : <Bars suite={suite} rows={rows} />}
             </>}
-            {hasOwn && <div className={s.run}>
+            {run && <div className={s.run}>
+              <span>{run.protocol}</span>
+              <a href={gradeReport} download>Run data ↓</a>
+            </div>}
+            {suite === longMemEval && <div className={s.run}>
               <span>Claude Sonnet 5.5 · GPT-4o judge</span>
               <span>{answers.meanPackingMs.toFixed(2)} ms mean packing</span>
               <a href={answerReport} download>Run data ↓</a>
             </div>}
-            {hasOwn && view === "Score vs. context" && <p className={s.note}>
+            {suite === longMemEval && view === "Score vs. context" && <p className={s.note}>
               AgentMemory counts {integer(answers.prompt.mean)} tokens in the user message. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Token counts vary by method.
             </p>}
-            <p className={s.note}>{peers ? suite.note : hasOwn ? "AgentMemory and the full-history baseline." : "AgentMemory has no published " + suite.metric.toLowerCase() + " for this run."}</p>
+            {run && <p className={s.note}>{run.method}</p>}
+            {peers ? <p className={s.note}>{suite.note}</p>
+              : !hasOwn && <p className={s.note}>AgentMemory has no published {suite.metric.toLowerCase()} for this run.</p>}
           </>}
         </div>
         <details className={s.details}>
           <summary>Methods and sources</summary>
+          <p>The <a href={gradeReport}>local scores</a> include the reader, scoring method and input limits for each run. Separate evaluations can use different models, exclusions and grading instructions.</p>
           <p>The <a href={REPO_URL + "/tree/" + answers.revision + "/eval/runner/qa"}>AgentMemory run</a> used the cleaned LongMemEval-S split with a custom reader. It selected excerpts from the top {answers.k} sessions for every question, including abstentions. GPT-4o graded all {answers.questions} answers.</p>
           <p>We capped the user message at {integer(answers.prompt.cap)} tokens. Using o200k_base, it averaged {integer(answers.prompt.mean)} tokens. The provider counted {integer(answers.readerPromptTokens / answers.questions)} input tokens per call. Search time excludes packing, generation and judging.</p>
           <p>Peer scores and context estimates come from <a href="https://supermemory.ai/research/">Supermemory’s research</a> and the studies linked from each score. For Mem0, we use <a href="https://mem0.ai/blog/the-token-efficient-memory-algorithm-now-has-temporal-reasoning">the updated answer scores</a>. The <a href="https://supermemory.ai/learner-1/">Learner-1 study</a> reports a separate private benchmark. Only its public results appear here. Token counts can cover different parts of a prompt. We omit points without a reported or estimated context size.</p>

@@ -111,6 +111,11 @@ function LongMemEval() {
   );
 }
 
+function readerName(reader: string) {
+  if (reader === "timeline-v1") return "Timeline";
+  return reader === "locomo-compact-bge-dated-v1" ? "Dated excerpts + BGE" : "Compact + BGE";
+}
+
 function ReaderEvidence() {
   const { longMemEvalDepth, variants } = runs.readerEvidence;
   const fmt = (n: number) => Math.round(n).toLocaleString("en-US");
@@ -125,7 +130,7 @@ function ReaderEvidence() {
       complete: compact.coverage.complete, sessionOrder: sessionOrder.coverage.complete,
     };
     const extras = variants.filter(v => v.bench === bench).map(v => ({
-      ...v, name: v.embeddingPreparation ? "Compact + BGE" : "Timeline",
+      ...v, name: readerName(v.reader),
     }));
     return [standard, ...extras];
   });
@@ -176,9 +181,9 @@ function ReaderEvidence() {
         <details className={s.setup}>
           <summary>Input limits and local embedding costs</summary>
           <p>Compact uses up to 30 sessions. The other inputs use these limits. BGE setup runs once before the timed searches. CPU time adds up work across cores.</p>
-          {variants.map(({ bench, reader, k, cap, embeddingPreparation: prep }) => (
+          {variants.map(({ bench, reader, k, cap, revision, embeddingPreparation: prep }) => (
             <p key={reader}>
-              <b>{bench} · {prep ? "Compact + BGE" : "Timeline"}</b>
+              <b>{bench} · {readerName(reader)}</b> · <a href={REPO_URL + "/commit/" + revision}><code>{revision.slice(0, 8)}</code></a>
               <br />Up to {k} sessions and {fmt(cap)} tokens.
               {prep && <> Local encoding of {fmt(prep.texts)} texts took {duration(prep.latencyMs)} ({duration(prep.cpuMs)} CPU).</>}
             </p>

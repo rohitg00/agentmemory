@@ -58,9 +58,10 @@ test("all optional inputs have distinct settings and report local encoder costs 
   assert.deepEqual(variants.map(v => [v.bench, v.reader, v.k, v.cap]), [
     ["LongMemEval-S", "compact-bge-v2", 45, 5012],
     ["LongMemEval-S", "timeline-v1", 64, 16000],
-    ["LoCoMo", "locomo-compact-bge-v1", 30, 4760],
+    ["LoCoMo", "locomo-compact-bge-dated-v1", 30, 4760],
   ]);
-  for (const { reader, embeddingPreparation: prep } of variants) {
+  for (const { reader, revision, embeddingPreparation: prep } of variants) {
+    assert.match(revision, /^[0-9a-f]{40}$/);
     if (reader.includes("bge")) {
       assert.equal(prep.model.name, "BAAI/bge-small-en-v1.5");
       assert.ok(Number.isSafeInteger(prep.texts) && prep.texts > 0);
@@ -91,16 +92,85 @@ test("LongMemEval-V2 uses a common text budget and keeps phrase checks separate 
 });
 
 test("all four BEAM prompt counts include the audit exclusions and carry no answer scores", () => {
-  const { tiers, revision, mode } = runs.beamPreparation;
-  assert.equal(mode, "beam-compact-v2");
-  assert.match(revision, /^[0-9a-f]{40}$/);
+  const { tiers, mode } = runs.beamPreparation;
+  assert.equal(mode, "beam-hybrid-dated-v1");
   assert.deepEqual(tiers.map(t => [t.tier, t.prepared, t.excluded]), [
     ["100K", 400, 9], ["500K", 700, 20], ["1M", 700, 22], ["10M", 200, 7],
   ]);
   for (const row of tiers) {
+    assert.match(row.revision, /^[0-9a-f]{40}$/);
     assert.ok(Number.isSafeInteger(row.k) && row.k > 0);
     assert.ok(row.mean > 0 && row.mean <= row.max && row.max <= row.cap);
     assert.equal(row.score, undefined);
     assert.equal(row.accuracy, undefined);
   }
+});
+
+const grades = load("benchmark-grades");
+const suite = id => runs.suites.find(s => s.id === id);
+const comparison = name => grades.comparisons.find(c => c.name === name);
+
+test("the charts count failed answers and use receipts for each PersonaMem tier", () => {
+  const names = grades.comparisons.map(c => c.name);
+  assert.equal(new Set(names).size, names.length);
+  assert.deepEqual(grades.personamem.map(run => run.questions), [589, 2727, 2674]);
+  for (const run of grades.personamem) {
+    const chart = comparison("PersonaMem " + run.tier.toUpperCase());
+    const view = suite("personamem").views.find(v => v.id === run.tier.toLowerCase());
+    assert.equal(view.revision, run.revision);
+    assert.equal(view.n, run.questions);
+    assert.deepEqual(view.values, [run.correct]);
+    assert.equal(chart.score, run.correct / run.questions);
+    assert.equal(chart.tokens, run.inputMean);
+    assert.ok(run.failed <= run.modelCalls && run.modelCalls <= run.questions);
+    assert.ok(run.correct - run.localCorrect <= run.modelCalls - run.failed);
+    assert.ok(run.localCorrect <= run.questions - run.modelCalls);
+    for (const hash of [run.receipts, run.prompts, run.weights, run.routedSha256, run.setupSha256]) {
+      assert.match(hash, /^[a-f0-9]{64}$/);
+    }
+  }
+});
+
+test("MemoryAgentBench task charts use the named split, never a partial suite average", () => {
+  const { tasks, groups } = grades.memoryAgentBench;
+  const views = suite("memoryagentbench").views;
+  const sum = (list, field) => list.reduce((total, row) => total + row[field], 0);
+  for (const [i, key] of ["classification", "events", "facts", "recommendations"].entries()) {
+    const task = tasks[key];
+    assert.equal(views[i].revision, task.revision);
+    assert.deepEqual(views[i].values, [task.score]);
+    assert.match(task.receiptsSha256, /^[a-f0-9]{64}$/);
+    assert.equal(sum(groups[key], "questions"), task.questions);
+    assert.equal(new Set(groups[key].map(g => g.source)).size, task.sources);
+    if (key !== "recommendations") assert.equal(sum(groups[key], "correct"), task.correct);
+  }
+  assert.equal(comparison("MemoryAgentBench"), undefined);
+  const full = groups.events.filter(g => g.source === "eventqa_full");
+  assert.equal(sum(full, "questions"), 500);
+  assert.equal(comparison("EventQA").score, sum(full, "correct") / 500);
+  assert.equal(comparison("Classification").score, tasks.classification.correct / 500);
+  for (const [name, hop] of [["single hop", "sh"], ["multi-hop", "mh"]]) {
+    const group = groups.facts.find(g => g.source === "factconsolidation_" + hop + "_262k");
+    assert.equal(comparison("Facts · " + name).score, group.correct / group.questions);
+  }
+  assert.equal(comparison("ReDial").score, groups.recommendations[0].meanRecallAt5);
+});
+
+test("recall and bounded source coverage stay separate from answer and action scores", () => {
+  const { atmRetrieval: atm, enterpriseRag: ent, dolphinBench: dolphin } = grades;
+  assert.equal(comparison("ATM retrieval").score, atm.overall.metrics["recall@10"]);
+  assert.equal(suite("atmbench").views[0].values[0], comparison("ATM retrieval").score);
+  assert.equal(ent.windows.scored, 470);
+  assert.equal(ent.windows.scored, ent.baseline.scored);
+  assert.equal(ent.windows.corpus, ent.baseline.corpus);
+  assert.equal(comparison("EnterpriseRAG-Bench").score, ent.windows.score);
+  assert.deepEqual(suite("enterpriseragbench").views[0].values, [ent.windows.score, ent.baseline.score]);
+  const { full, dev, held } = dolphin;
+  assert.ok(full.max <= dolphin.limit);
+  assert.equal(full.n, 600);
+  assert.equal(dev.n + held.n, full.n);
+  assert.equal(dev.all + held.all, full.all);
+  assert.equal(full.all, full.k10 + full.gain - full.lost);
+  assert.deepEqual(suite("dolphinbench").views[0].values.slice(0, 2), [full.facts, full.k10Facts]);
+  assert.deepEqual(suite("dolphinbench").views[1].values.slice(0, 2), [full.all, full.k10]);
 });

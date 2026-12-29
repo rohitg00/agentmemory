@@ -554,7 +554,7 @@ describe("benchmark explorer", () => {
     assert.deepEqual(await res.json(), runs);
     const modes = {
       atmbench: "mean", longmemeval: "count", locomo: "count", dolphinbench: "count", personamem: "count",
-      beam: "check", memoryagentbench: "check", enterpriseragbench: "check",
+      beam: "check", memoryagentbench: "mean", enterpriseragbench: "mean",
     };
     assert.deepEqual(runs.suites.map((s) => s.id).sort(), Object.keys(modes).sort());
     for (const { id, mode, rows, views } of runs.suites) {
@@ -569,7 +569,7 @@ describe("benchmark explorer", () => {
           assert.ok(mode === "mean" ? value <= 1 : Number.isInteger(value) && value <= n, id);
         }
         if (mode === "check") {
-          assert.match(metric, /^(Completed|Processed)$/, id);
+          assert.equal(metric, "Prepared", id);
           assert.equal(values.reduce((a, b) => a + b, 0), n, id);
         }
       }
@@ -615,7 +615,7 @@ describe("benchmark explorer", () => {
   test("the LongMemEval-S shortcut reopens the answer chart after changing benchmarks or views", browserOnly, async t => {
     const page = await openBenchmarks(t);
     const shortcut = page.getByRole("link", { name: /LongMemEval-S.*accuracy/ });
-    const chart = page.getByRole("region", { name: "Answer and task scores" });
+    const chart = page.getByRole("region", { name: "Benchmark comparisons" });
     const button = (name, pressed) => chart.getByRole("button", { name, exact: true, pressed });
     const score = (await shortcut.innerText()).match(/[\d.]+%/)?.[0];
     assert.ok(score);
@@ -638,6 +638,52 @@ describe("benchmark explorer", () => {
     await answer.waitFor();
     assert.equal(await picker.inputValue(), "LongMemEval-S");
     assert.equal(await peers.isChecked(), false);
+  });
+
+  test("each scored comparison keeps AgentMemory visible when competitors are hidden", browserOnly, async t => {
+    const page = await openBenchmarks(t);
+    const chart = page.locator("#score-comparison");
+    const controls = chart.getByRole("group", { name: "Published benchmark" });
+    const peers = chart.getByRole("switch", { name: "Show competitors" });
+    const panel = chart.locator("#published-results");
+    const toggle = (group, name) => group.getByRole("button", { name, exact: true }).click();
+    await toggle(controls, "PersonaMem");
+    await toggle(chart.getByRole("group", { name: "PersonaMem history size" }), "1M");
+    await panel.getByText("TreeMem", { exact: false }).first().waitFor();
+    await toggle(controls, "MemoryAgentBench");
+    await toggle(chart.getByRole("group", { name: "MemoryAgentBench task" }), "ReDial");
+    await panel.locator("strong").filter({ hasText: /^Movie recall@5$/ }).waitFor();
+    await peers.uncheck();
+    const grades = await (await get("/benchmark-grades.json")).json();
+    await page.setViewportSize({ width: 390, height: 844 });
+    const picker = chart.getByRole("combobox", { name: "Published benchmark" });
+    for (const run of grades.comparisons) {
+      await picker.selectOption(run.name);
+      await panel.getByText(run.summary, { exact: true }).waitFor();
+      assert.equal(await panel.locator('a[data-own="true"]').count(), 1, run.name);
+      assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth), run.name);
+    }
+    await toggle(chart, "All benchmarks");
+    assert.equal(await panel.locator('a[data-own="false"]').filter({ hasText: "Supermemory" }).count(), 0);
+    const measured = panel.getByRole("region", { name: "Measured scores" });
+    const rows = grades.comparisons.length + 1;
+    assert.equal(await measured.getByRole("link").count(), rows);
+    await peers.check();
+    await measured.getByText("Highest reported peer", { exact: true }).waitFor();
+    assert.equal(await measured.getByRole("link").count(), rows * 2);
+    for (const run of grades.comparisons) {
+      await panel.getByRole("button", { name: run.name, exact: true }).waitFor();
+      await measured.getByRole("button", { name: "Compare " + run.name, exact: true }).waitFor();
+    }
+    assert.ok(await chart.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await toggle(measured, "Compare EventQA");
+    await panel.getByText("Next event accuracy", { exact: true }).first().waitFor();
+    assert.equal(await picker.inputValue(), "EventQA");
+    await toggle(chart, "All benchmarks");
+    await toggle(panel, "EnterpriseRAG-Bench");
+    assert.equal(await picker.inputValue(), "EnterpriseRAG-Bench");
+    assert.equal(await page.evaluate(() => document.activeElement?.id), "comparison-heading");
+    assert.ok(await panel.evaluate(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().top < innerHeight));
   });
 
   test("the initial score comparison shows LongMemEval-S answers and the reported input size", async () => {
@@ -705,7 +751,7 @@ describe("benchmark explorer", () => {
     const rows = [...table.matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map(m => text(m[1].replaceAll("<!-- -->", "")));
     const fmt = n => Math.round(n).toLocaleString("en-US");
     for (const v of runs.readerEvidence.variants) {
-      const name = v.embeddingPreparation ? "Compact + BGE" : "Timeline";
+      const name = v.reader === "locomo-compact-bge-dated-v1" ? "Dated excerpts + BGE" : v.embeddingPreparation ? "Compact + BGE" : "Timeline";
       const label = v.bench + " " + name + " · " + fmt(v.inputTokens.mean) + " tokens";
       assert.ok(rows.some(row => row.includes(label) && row.includes(fmt(v.complete) + "/" + fmt(v.scorable))), label);
     }

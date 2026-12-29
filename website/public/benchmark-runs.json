@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-28",
-  "scope": "Local AgentMemory builds through 2026-12-28. Revisions vary by row. Mean values are fractions. Counts are successes out of n. Pipeline and prompt checks measure execution only.",
+  "date": "2026-12-29",
+  "scope": "Local runs through 2026-12-29. Each row links to the tested revision unless a view specifies a later revision. Means are fractions. Counts show successes out of n. Prompt preparation measures input coverage.",
   "suites": [
     {
       "id": "atmbench",
@@ -8,8 +8,12 @@
       "kind": "Retrieval",
       "mode": "mean",
       "question": "Can an agent find the right emails, photos and videos in an archive of 11,034 items?",
-      "method": "Recall@10 averages the share of each question’s sources found in the top ten. Calendar reranks Evidence results by medium, dates and nearby matches. Local hybrid uses BM25 and MiniLM. Workspace ranks whole sessions over HTTP. Every run searches the same email text and media descriptions. The hard set is a separate run.",
+      "method": "Hybrid rerank uses lexical and vector search with a local model to reorder the candidates. Recall@10 averages the share of each question’s sources found in the top ten. Calendar reranks Evidence results by medium, dates and nearby matches. Local hybrid uses BM25 and MiniLM. Workspace ranks whole sessions over HTTP. Every run searches the same email text and media descriptions. The hard set is a separate run.",
       "rows": [
+        {
+          "label": "Hybrid rerank",
+          "revision": "bc7fb5505a5123b97577bee3358e50ce2a80d43f"
+        },
         {
           "label": "Calendar",
           "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
@@ -42,8 +46,16 @@
           "metric": "Recall@10",
           "n": 1013,
           "unit": "questions",
-          "values": [0.7710454566821795,0.7457986649743806,0.7094638743947728,0.6939465519672826,0.6883197010294739,0.6380905373008036],
-          "insight": "Calendar found the largest share of sources across all three question types."
+          "values": [
+            0.8281174101756528,
+            0.7710454566821795,
+            0.7457986649743806,
+            0.7094638743947728,
+            0.6939465519672826,
+            0.6883197010294739,
+            0.6380905373008036
+          ],
+          "insight": "Hybrid rerank found 82.81% of the required sources on average. It put at least one correct source first on 615 questions."
         },
         {
           "id": "list",
@@ -51,8 +63,16 @@
           "metric": "Recall@10",
           "n": 139,
           "unit": "questions",
-          "values": [0.6582733812949639,0.5898681055155873,0.5699640287769783,0.44682254196642684,0.4522182254196642,0.3336930455635492],
-          "insight": "The biggest gain over Evidence was on lists. A single question can ask for several photos or messages."
+          "values": [
+            0.7172462030375699,
+            0.6582733812949639,
+            0.5898681055155873,
+            0.5699640287769783,
+            0.44682254196642684,
+            0.4522182254196642,
+            0.3336930455635492
+          ],
+          "insight": "A list may need several source records. A partial list earns credit for the fraction of supporting records retrieved."
         },
         {
           "id": "number",
@@ -60,8 +80,16 @@
           "metric": "Recall@10",
           "n": 360,
           "unit": "questions",
-          "values": [0.7868055555555555,0.7770833333333333,0.7537037037037038,0.7400462962962961,0.7372685185185184,0.7002314814814816],
-          "insight": "A spending total can require several receipts. Each missing receipt reduces the score, even with a relevant first result."
+          "values": [
+            0.8492724867724868,
+            0.7868055555555555,
+            0.7770833333333333,
+            0.7537037037037038,
+            0.7400462962962961,
+            0.7372685185185184,
+            0.7002314814814816
+          ],
+          "insight": "A spending total can require several receipts. Each missing receipt lowers recall."
         },
         {
           "id": "open",
@@ -69,8 +97,16 @@
           "metric": "Recall@10",
           "n": 514,
           "unit": "questions",
-          "values": [0.7905039836946453,0.7660552158606633,0.7162034463590883,0.7284880489160644,0.7178849360755976,0.6768853066518437],
-          "insight": "Open-ended questions account for 514 of the 1,013 searches. Calendar recovered about four in five of their sources."
+          "values": [
+            0.8432833055401149,
+            0.7905039836946453,
+            0.7660552158606633,
+            0.7162034463590883,
+            0.7284880489160644,
+            0.7178849360755976,
+            0.6768853066518437
+          ],
+          "insight": "Open-ended questions account for 514 of the 1,013 searches."
         },
         {
           "id": "hard",
@@ -78,8 +114,17 @@
           "metric": "Recall@10",
           "n": 31,
           "unit": "questions",
-          "values": [0.3429384657088642,0.28306660133035844,0.3263395680852987,0.18697583251662947,0.20873421328829297,0.1143093465674111],
-          "insight": "Calendar recovered about a third of the evidence. With only 31 questions, a few results can move the average."
+          "values": [
+            0.3872549019607843,
+            0.3429384657088642,
+            0.28306660133035844,
+            0.3263395680852987,
+            0.18697583251662947,
+            0.20873421328829297,
+            0.1143093465674111
+          ],
+          "insight": "This separate split covers 31 questions. Small changes have a larger effect here.",
+          "revision": "b5661f52dfbd08629b46693342f09e994bc1925b"
         }
       ]
     },
@@ -111,7 +156,11 @@
           "metric": "All@5",
           "n": 470,
           "unit": "questions",
-          "values": [411,408,404],
+          "values": [
+            411,
+            408,
+            404
+          ],
           "insight": "The latest BM25 search found every required session for 411 of 470 questions."
         },
         {
@@ -120,7 +169,11 @@
           "metric": "Hit@5",
           "n": 470,
           "unit": "questions",
-          "values": [459,460,457],
+          "values": [
+            459,
+            460,
+            457
+          ],
           "insight": "Of the 459 questions with a match in the latest BM25 run, 48 were missing at least one other required session."
         }
       ]
@@ -165,7 +218,14 @@
           "metric": "All@10",
           "n": 1534,
           "unit": "questions",
-          "values": [1357,1343,1341,1321,1311,1324],
+          "values": [
+            1357,
+            1343,
+            1341,
+            1321,
+            1311,
+            1324
+          ],
           "insight": "The latest BM25 search found every required session for 1,357 of 1,534 questions."
         },
         {
@@ -174,7 +234,14 @@
           "metric": "Hit@10",
           "n": 1534,
           "unit": "questions",
-          "values": [1483,1480,1477,1474,1452,1461],
+          "values": [
+            1483,
+            1480,
+            1477,
+            1474,
+            1452,
+            1461
+          ],
           "insight": "Of the 1,483 questions with a match in the latest BM25 run, 126 were missing at least one other required session."
         }
       ]
@@ -185,18 +252,26 @@
       "kind": "Retrieval",
       "mode": "count",
       "question": "Before taking an action, can an agent recover the facts it needs about a person?",
-      "method": "Each search returns up to ten sources for a task. Calendar reranks Evidence results using local dates, nearby messages and literal names or identifiers. Workspace uses session search. We check source IDs against the required facts for three people before the agent takes any action.",
+      "method": "Calendar uses dates, nearby messages and names to rerank evidence. We compare the first ten results from a 40-source search with a 4,950-token history packed from that same search. The @10 runs used ten candidates. The cutoffs differ.",
       "rows": [
         {
-          "label": "Calendar",
+          "label": "Packed from 40",
+          "revision": "50ca5438c0790a28610aed3e6c92135f8eaf6b7b"
+        },
+        {
+          "label": "First 10 of 40",
+          "revision": "50ca5438c0790a28610aed3e6c92135f8eaf6b7b"
+        },
+        {
+          "label": "Calendar @10",
           "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
         },
         {
-          "label": "Evidence",
+          "label": "Evidence @10",
           "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
         },
         {
-          "label": "Workspace",
+          "label": "Workspace @10",
           "revision": "65c5019864257333d6b471bc85a0b9a81f1a019a"
         }
       ],
@@ -207,8 +282,14 @@
           "metric": "Fact coverage",
           "n": 1247,
           "unit": "fact references",
-          "values": [887,792,778],
-          "insight": "A fact counts when at least one of its supporting sources appears in the first ten results."
+          "values": [
+            1030,
+            897,
+            887,
+            792,
+            778
+          ],
+          "insight": "A fact counts when the selected history contains at least one supporting source. The packed history holds 29.3 sources on average."
         },
         {
           "id": "tasks",
@@ -216,8 +297,14 @@
           "metric": "Full coverage",
           "n": 600,
           "unit": "tasks",
-          "values": [391,340,334],
-          "insight": "Calendar covered all facts for 51 more tasks than Evidence. The task pass rate still needs an agent and a judge."
+          "values": [
+            463,
+            398,
+            391,
+            340,
+            334
+          ],
+          "insight": "Packing covered all required facts for 65 additional tasks compared with the first ten of the same 40 results. This measures evidence availability before an action."
         }
       ]
     },
@@ -227,11 +314,11 @@
       "kind": "Answer accuracy",
       "mode": "count",
       "question": "Can a small local model use a person’s history to choose the right answer?",
-      "method": "The reader was Qwen2.5-0.5B-Instruct Q4_K_M running locally with ten retrieved results. The official parser scored the answers. Invalid choices count as misses. The 128K and 1M runs cover only the first questions of each tier.",
+      "method": "A lexical selector resolves clear matches. Gemma 4 E4B handles the remaining choices. The PersonaMem parser scores the complete tier. Invalid replies count as misses. We developed the routing rule on 32K, checked it on 128K and fixed the routing decisions before scoring 1M.",
       "rows": [
         {
-          "label": "Local reader",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+          "label": "Hybrid reader",
+          "revision": "58e357b8933328ce259c82413c63496f561e2083"
         }
       ],
       "views": [
@@ -241,133 +328,180 @@
           "metric": "Accuracy",
           "n": 589,
           "unit": "questions",
-          "values": [64],
-          "insight": "The parser could not identify a single valid choice in 343 responses. This result reflects both retrieval and the local reader."
+          "revision": "58e357b8933328ce259c82413c63496f561e2083",
+          "values": [
+            409
+          ],
+          "insight": "The local selector answered 176 questions directly. Gemma read 413. The score includes 5 failed responses."
         },
         {
           "id": "128k",
-          "label": "128K sample",
+          "label": "128K",
           "metric": "Accuracy",
-          "n": 20,
+          "n": 2727,
           "unit": "questions",
-          "values": [1],
-          "insight": "This small sample checks the longer context setup. One correct answer gives little information about the full tier."
+          "revision": "58e357b8933328ce259c82413c63496f561e2083",
+          "values": [
+            1771
+          ],
+          "insight": "The local selector answered 1,046 questions directly. Gemma read 1,681. The score includes 21 failed responses."
         },
         {
           "id": "1m",
-          "label": "1M sample",
+          "label": "1M",
           "metric": "Accuracy",
-          "n": 10,
+          "n": 2674,
           "unit": "questions",
-          "values": [3],
-          "insight": "Only the first ten questions ran. This sample is too small to compare with the full 32K run."
+          "revision": "58e357b8933328ce259c82413c63496f561e2083",
+          "values": [
+            1629
+          ],
+          "insight": "The local selector answered 1,105 questions directly. Gemma read 1,569. The score includes 15 failed responses."
         }
       ]
     },
     {
       "id": "beam",
       "name": "BEAM",
-      "kind": "Pipeline check",
+      "kind": "Reader input",
       "mode": "check",
-      "question": "Can the local server index long histories and complete retrieval at four context sizes?",
-      "method": "Workspace retrieval ran at depth ten. Simulated answers and grading exercise the pipeline without measuring answer quality. The 10M rerun used incremental indexing and a fresh host between large histories.",
+      "question": "How many questions fit the context limit for each history size?",
+      "method": "The reader packs dated passages from up to 30 matches at 100K through 1M and 60 matches at 10M. This check measures input preparation across four history sizes.",
       "rows": [
         {
           "label": "100K tokens",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+          "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
         },
         {
           "label": "500K tokens",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+          "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
         },
         {
           "label": "1M tokens",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+          "revision": "69056e67ab94319c385945e226710736358b6d99"
         },
         {
           "label": "10M tokens",
-          "revision": "b1bf403b4a255fe4e617e3639e28fa17106edd61"
+          "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
         }
       ],
       "views": [
         {
           "id": "runs",
-          "label": "Execution",
-          "metric": "Completed",
+          "label": "Prompts",
+          "metric": "Prepared",
           "n": 2000,
           "unit": "questions",
-          "values": [400,700,700,200],
-          "insight": "The first 10M attempt hit 32 errors in 100 questions. The corrected run finished all 200 across ten histories."
+          "values": [
+            400,
+            700,
+            700,
+            200
+          ],
+          "insight": "All 2,000 prompts fit their limits. The audit flags 58 questions for exclusion from the corrected score."
         }
       ]
     },
     {
       "id": "memoryagentbench",
       "name": "MemoryAgentBench",
-      "kind": "Pipeline check",
-      "mode": "check",
-      "question": "Can all four task types run end to end with a local memory server?",
-      "method": "The runner used real workspace retrieval at depth ten with simulated answers and grading. The counts show completed requests for each task type. They cannot establish how well a model learns or resolves conflicting memories.",
+      "kind": "Task scores",
+      "mode": "mean",
+      "question": "Which local tasks can AgentMemory solve from a long history?",
+      "method": "Each task uses its own scorer. The four tasks cover 3,000 questions from 17 of the suite’s 22 sources. The tabs report each task separately.",
       "rows": [
         {
-          "label": "Accurate retrieval",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
-        },
-        {
-          "label": "Test-time learning",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
-        },
-        {
-          "label": "Long-range understanding",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
-        },
-        {
-          "label": "Conflict resolution",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+          "label": "Local solver",
+          "revision": "46fd64edea4047758ff92338736f3022dfa8a737"
         }
       ],
       "views": [
         {
-          "id": "runs",
-          "label": "Execution",
-          "metric": "Completed",
-          "n": 3671,
+          "id": "classify",
+          "label": "Classify",
+          "metric": "Exact match",
+          "n": 500,
+          "unit": "examples",
+          "values": [
+            0.898
+          ],
+          "revision": "46fd64edea4047758ff92338736f3022dfa8a737",
+          "insight": "449 correct labels across five sources."
+        },
+        {
+          "id": "events",
+          "label": "Events",
+          "metric": "Substring match",
+          "n": 1500,
           "unit": "questions",
-          "values": [2000,700,171,800],
-          "insight": "All four task groups completed without execution errors. Measuring answer accuracy requires a real reader and grader."
+          "values": [
+            0.9373333333333334
+          ],
+          "revision": "45f7198eefc97e4ed127e34fc701dc9db0419a79",
+          "insight": "1406 correct choices across three story lengths. The scorer checks the chosen continuation against the reference answer."
+        },
+        {
+          "id": "facts",
+          "label": "Facts",
+          "metric": "Substring match",
+          "n": 800,
+          "unit": "questions",
+          "values": [
+            0.8875
+          ],
+          "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
+          "insight": "710 correct answers to questions about facts in the supplied context."
+        },
+        {
+          "id": "recommend",
+          "label": "ReDial",
+          "metric": "Recall@5",
+          "n": 200,
+          "unit": "questions",
+          "values": [
+            0.14916666666666667
+          ],
+          "revision": "20f8bb923f37c6c6ec45e41f67cc744bd8c6d9cb",
+          "insight": "Each question earns credit for the share of reference movies found among the first five recommendations."
         }
       ]
     },
     {
       "id": "enterpriseragbench",
       "name": "EnterpriseRAG-Bench",
-      "kind": "Pipeline check",
-      "mode": "check",
-      "question": "Can the evaluation process queries against a sample of enterprise documents?",
-      "method": "The estimate scanned 511,958 distinct documents and indexed a subset of 978. Workspace retrieval ran at depth ten. The answer and evaluation steps used simulated outputs.",
+      "kind": "Document retrieval",
+      "mode": "mean",
+      "question": "Can search find the required documents across the full 511,958-document corpus?",
+      "method": "Both runs used all 500 questions. The 470 with a labeled target count toward the mean. The windows method reranks documents by how closely query terms occur together. Each document can earn credit only once.",
       "rows": [
         {
-          "label": "Sampled index",
-          "revision": "69891b55b559c367146cb0e191a4eb4d463870ef"
+          "label": "Windows",
+          "revision": "45f7198eefc97e4ed127e34fc701dc9db0419a79"
+        },
+        {
+          "label": "Baseline",
+          "revision": "69056e67ab94319c385945e226710736358b6d99"
         }
       ],
       "views": [
         {
-          "id": "runs",
-          "label": "Execution",
-          "metric": "Processed",
-          "n": 500,
-          "unit": "queries",
-          "values": [500],
-          "insight": "Only a small part of the corpus was searchable. This run establishes neither full-corpus performance nor answer quality."
+          "id": "recall",
+          "label": "All queries",
+          "n": 470,
+          "unit": "labeled queries",
+          "metric": "Recall@10",
+          "values": [
+            0.7027617359000338,
+            0.6356028368794326
+          ],
+          "insight": "Every required document appeared in the top ten on 305 questions, up from 275. The other 30 queries have no labeled targets."
         }
       ]
     }
   ],
   "beamPreparation": {
-    "revision": "e1f5b1462b3059179385ba9a1e5b0dfbeff98f7c",
-    "mode": "beam-compact-v2",
-    "scope": "BM25 and compact prompts before generation. Exclusions apply only to the audited question set. No answers or judgments.",
+    "mode": "beam-hybrid-dated-v1",
+    "scope": "Dated hybrid retrieval with compact prompts. Audit exclusions apply when scoring answers. Prompt counts include every question.",
     "tiers": [
       {
         "tier": "100K",
@@ -375,8 +509,9 @@
         "excluded": 9,
         "k": 30,
         "cap": 6095,
-        "mean": 6077.9075,
-        "max": 6095
+        "mean": 6082.9575,
+        "max": 6095,
+        "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
       },
       {
         "tier": "500K",
@@ -384,8 +519,9 @@
         "excluded": 20,
         "k": 30,
         "cap": 6096,
-        "mean": 6080.725714285714,
-        "max": 6096
+        "mean": 6084.004285714285,
+        "max": 6096,
+        "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
       },
       {
         "tier": "1M",
@@ -393,8 +529,9 @@
         "excluded": 22,
         "k": 30,
         "cap": 6090,
-        "mean": 6076.808571428572,
-        "max": 6090
+        "mean": 6079.0771428571425,
+        "max": 6090,
+        "revision": "69056e67ab94319c385945e226710736358b6d99"
       },
       {
         "tier": "10M",
@@ -402,14 +539,15 @@
         "excluded": 7,
         "k": 60,
         "cap": 13868,
-        "mean": 13850.64,
-        "max": 13868
+        "mean": 13856.67,
+        "max": 13868,
+        "revision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
       }
     ]
   },
   "readerEvidence": {
     "revision": "e627b92a5b1ca63e5c89dec9f7ca2cec055ce14a",
-    "scope": "Only annotated questions enter coverage. Search depth counts distinct sessions. Prepared prompts have no answer score.",
+    "scope": "BM25 session depth uses the retrieval report revision. Every optional reader records its own source revision. Preparation includes all questions. Only questions with marked turns enter coverage.",
     "longMemEvalDepth": [
       {
         "k": 1,
@@ -444,6 +582,7 @@
     ],
     "variants": [
       {
+        "revision": "34f4d77fed6315ba816b0169fb3bcd31b44baaed",
         "bench": "LongMemEval-S",
         "reader": "compact-bge-v2",
         "k": 45,
@@ -468,11 +607,13 @@
             "maxTokens": 256
           },
           "texts": 94431,
-          "latencyMs": 957852.887625,
-          "cpuMs": 3785861.11
-        }
+          "latencyMs": 1420289.7082500001,
+          "cpuMs": 5622071.227
+        },
+        "promptSetSha256": "0e78aecf109723fced9885a3eecbf131fc0bd3a9b8e816d6dc1a2d42bc5ee5ff"
       },
       {
+        "revision": "b5661f52dfbd08629b46693342f09e994bc1925b",
         "bench": "LongMemEval-S",
         "reader": "timeline-v1",
         "k": 64,
@@ -487,24 +628,26 @@
         },
         "scorable": 470,
         "complete": 470,
-        "sessionOrder": 428
+        "sessionOrder": 428,
+        "promptSetSha256": "2a3f3c6fd1988f2a82c697ef85290596044fd6902d2618f89c71890f1971d4f8"
       },
       {
+        "revision": "34f4d77fed6315ba816b0169fb3bcd31b44baaed",
         "bench": "LoCoMo",
-        "reader": "locomo-compact-bge-v1",
+        "reader": "locomo-compact-bge-dated-v1",
         "k": 30,
         "cap": 4760,
         "prepared": 1540,
         "inputTokens": {
           "n": 1540,
-          "mean": 4755.354545454546,
+          "mean": 4754.918831168831,
           "p50": 4758,
           "p95": 4760,
           "max": 4760
         },
         "scorable": 1531,
-        "complete": 1418,
-        "sessionOrder": 1260,
+        "complete": 1425,
+        "sessionOrder": 1270,
         "embeddingPreparation": {
           "model": {
             "name": "BAAI/bge-small-en-v1.5",
@@ -514,14 +657,15 @@
             "maxTokens": 256
           },
           "texts": 7409,
-          "latencyMs": 44721.431625,
-          "cpuMs": 177757.877
-        }
+          "latencyMs": 70742.18016599999,
+          "cpuMs": 280982.587
+        },
+        "promptSetSha256": "36f58012b74470f522436ebd96d9d8094db62d28fba5860913b100c516ec791b"
       }
     ]
   },
   "trajectoryEvidence": {
-    "revision": "e1f5b1462b3059179385ba9a1e5b0dfbeff98f7c",
+    "revision": "cd9d944bf3cbd3c4f097a446e50d9e5ac933af3a",
     "dataset": "f152293e235517d504809563c833d7190b8c713b",
     "scope": "Text retrieval only. Every reference phrase must appear on a single line after normalization. Phrases may occur on different lines. No reader or judge ran.",
     "prepared": 451,
@@ -535,25 +679,25 @@
           "complete": 120,
           "meanTokens": 19809.2727,
           "maxTokens": 19987,
-          "searchP95Ms": 5.3581,
-          "searchCpuMs": 3.8372,
-          "totalCpuMs": 10.0685,
-          "totalMs": 10.0949,
-          "peakRssMiB": 1266.2813,
-          "setupCpuMs": 7203.871,
-          "setupWallMs": 6759.2427
+          "searchP95Ms": 6.9625,
+          "searchCpuMs": 4.2859,
+          "totalCpuMs": 10.4179,
+          "totalMs": 10.2287,
+          "peakRssMiB": 881.7969,
+          "setupCpuMs": 2796.508,
+          "setupWallMs": 2176.745
         },
         "changes": {
-          "complete": 179,
-          "meanTokens": 19887.9157,
-          "maxTokens": 19984,
-          "searchP95Ms": 0.8148,
-          "searchCpuMs": 0.6115,
-          "totalCpuMs": 5.4341,
-          "totalMs": 5.2109,
-          "peakRssMiB": 585.9375,
-          "setupCpuMs": 4793.989,
-          "setupWallMs": 4419.7696
+          "complete": 182,
+          "meanTokens": 19582.122,
+          "maxTokens": 19983,
+          "searchP95Ms": 0.7385,
+          "searchCpuMs": 0.6556,
+          "totalCpuMs": 4.6917,
+          "totalMs": 4.426,
+          "peakRssMiB": 596.9063,
+          "setupCpuMs": 4178.722,
+          "setupWallMs": 3777.1164
         }
       },
       {
@@ -562,25 +706,25 @@
           "complete": 107,
           "meanTokens": 19804.7029,
           "maxTokens": 19983,
-          "searchP95Ms": 24.6402,
-          "searchCpuMs": 15.537,
-          "totalCpuMs": 22.1678,
-          "totalMs": 21.3576,
-          "peakRssMiB": 3766.9688,
-          "setupCpuMs": 33261.57,
-          "setupWallMs": 31709.1708
+          "searchP95Ms": 24.3139,
+          "searchCpuMs": 16.0325,
+          "totalCpuMs": 22.4762,
+          "totalMs": 22.1253,
+          "peakRssMiB": 2812.5313,
+          "setupCpuMs": 4168.107,
+          "setupWallMs": 3794.4675
         },
         "changes": {
-          "complete": 165,
-          "meanTokens": 19829.153,
-          "maxTokens": 19980,
-          "searchP95Ms": 4.5575,
-          "searchCpuMs": 2.7361,
-          "totalCpuMs": 9.6354,
-          "totalMs": 9.2548,
-          "peakRssMiB": 1186.9531,
-          "setupCpuMs": 19071.357,
-          "setupWallMs": 18447.9223
+          "complete": 175,
+          "meanTokens": 19627.9468,
+          "maxTokens": 19988,
+          "searchP95Ms": 3.9027,
+          "searchCpuMs": 2.4753,
+          "totalCpuMs": 8.5967,
+          "totalMs": 8.1954,
+          "peakRssMiB": 997.1719,
+          "setupCpuMs": 14458.164,
+          "setupWallMs": 14005.0447
         }
       }
     ]

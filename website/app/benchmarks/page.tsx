@@ -81,7 +81,7 @@ export default function BenchmarksPage() {
         </div>
         {runs.suites.flatMap((suite) => [suite.id, ...suite.views.map((view) => suite.id + "/" + view.id)])
           .map((id) => <div id={id} key={id} aria-hidden="true" />)}
-        <p className={s.scope}>These eight suites test AgentMemory locally. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison at fixed retrieval budgets</a>. See <a href="#score-comparison">answer and task scores</a> for published results.</p>
+        <p className={s.scope}>These eight suites test AgentMemory locally. LoCoMo is the only one with a <a href="#retrieval">cross-tool comparison at fixed retrieval budgets</a>. See <a href="#score-comparison">benchmark comparisons</a> for published results.</p>
         <Explorer />
         <SearchExample />
         <section className={s.notes} aria-labelledby="methods">
@@ -89,8 +89,8 @@ export default function BenchmarksPage() {
           <details className={s.disclosure}>
             <summary>How to read and reproduce these results</summary>
             <Prose>
-              <p>Four suites measure retrieval. PersonaMem scores answers from a local model. Three pipeline checks use simulated outputs to test execution. Compare methods within the same dataset and question group. These local runs cannot establish a ranking of hosted products.</p>
-              <p>The download contains aggregate results with the source revision for each run. Open the method under a chart to inspect the runner at that revision. The <a href={guide}>evaluation guide</a> covers the original eight suites. See the <a href={REPO_URL + "/blob/" + runs.readerEvidence.revision + "/docs/benchmarks/ci.md"}>retrieval checks</a> for Calendar and prompt preparation.</p>
+              <p>Five suites measure retrieval. PersonaMem and MemoryAgentBench also score answers. The BEAM input check reports how many prompts fit each budget. For direct comparisons, use the same dataset, reader, judge and context limit.</p>
+              <p>The download contains aggregate results with the source revision for each run. The <a href="/benchmark-grades.json">grading report</a> lists model settings and receipt hashes. Open the method under a chart to inspect the runner at that revision. The <a href={guide}>evaluation guide</a> covers the original eight suites. See the <a href={REPO_URL + "/blob/" + runs.readerEvidence.revision + "/docs/benchmarks/ci.md"}>retrieval checks</a> for Calendar and prompt preparation.</p>
               <p>Start in a clean clone with Node.js and Python 3.8+ installed. These commands run Calendar retrieval on ATM-Bench. The first run downloads the pinned dataset.</p>
               <Command text={"git fetch origin " + calendar.revision + "\ngit switch --detach FETCH_HEAD" + "\nnpm install\nnpm run build\nnpm run eval:atmbench -- --adapter atm-calendar"} />
               <p>Each question contributes equally. Finding two out of three sources gives that question 66.67% recall. Finding the only required source gives it 100%.</p>

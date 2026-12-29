@@ -9,7 +9,7 @@ type Suite = (typeof runs.suites)[number];
 
 const groups = [
   { label: "Measured results", suites: runs.suites.filter((suite) => suite.mode !== "check") },
-  { label: "Pipeline checks", suites: runs.suites.filter((suite) => suite.mode === "check") },
+  { label: "Prompt preparation", suites: runs.suites.filter((suite) => suite.mode === "check") },
 ];
 
 const symbols: Record<string, string> = {
@@ -45,7 +45,7 @@ function Results({ suite, view }: { suite: Suite; view: Suite["views"][number] }
         <div>
           <b>{view.metric}</b>
           <span>
-              {check ? "Simulated answers" : suite.rows[bestIndex].label}
+              {check ? "Within the prompt limit" : suite.rows[bestIndex].label}
               {suite.mode === "count" && " · " + count(view.values[bestIndex]) + "/" + count(view.n)}
             </span>
         </div>
@@ -81,6 +81,10 @@ export function Explorer() {
   const [id, split] = hash.slice(1).split("/");
   const suite = runs.suites.find((item) => item.id === id) ?? runs.suites[0];
   const view = suite.views.find((item) => item.id === split) ?? suite.views[0];
+  const runner = ["personamem", "memoryagentbench"].includes(suite.id) ? suite.id + "-local" : suite.id;
+  const revisions = suite.rows.map(({ revision }, i) =>
+    i === 0 && "revision" in view && typeof view.revision === "string" ? view.revision : revision
+  );
 
   return (
     <section className={s.explorer} aria-label="Benchmark results">
@@ -125,13 +129,6 @@ export function Explorer() {
           </nav>
         )}
         <Results suite={suite} view={view} />
-        {suite.id === "beam" && (
-          <p className={s.insight}>
-            A <a href={REPO_URL + "/blob/" + runs.beamPreparation.revision + "/docs/benchmarks/ci.md"}>separate prompt check</a> prepared
-            all {count(runs.beamPreparation.tiers.reduce((n, t) => n + t.prepared, 0))} questions across the four sizes.
-            The audit flags {runs.beamPreparation.tiers.reduce((n, t) => n + t.excluded, 0)} questions for exclusion before grading.
-          </p>
-        )}
         <details className={s.method} key={suite.id}>
           <summary>Method and source code</summary>
           <p>{suite.method}</p>
@@ -140,8 +137,8 @@ export function Explorer() {
               <li key={row.label}>
                 <span>{row.label}</span>
                 {suite.mode === "count" && <span>{count(view.values[i])} / {count(view.n)}</span>}
-                <a href={REPO_URL + "/blob/" + row.revision + "/eval/runner/" + suite.id + ".ts"}>
-                  <code>{row.revision.slice(0, 8)}</code> ↗
+                <a href={REPO_URL + "/blob/" + revisions[i] + "/eval/runner/" + runner + ".ts"}>
+                  <code>{revisions[i].slice(0, 8)}</code> ↗
                 </a>
               </li>
             ))}
