@@ -611,7 +611,15 @@ npx -y @agentmemory/agentmemory@latest import-jsonl ~/.claude/projects/-my-proje
 
 Without an argument, the CLI uses `$CLAUDE_CONFIG_DIR/projects` if configured. Set the same absolute path in the environment that starts the daemon or in `~/.agentmemory/.env`. Otherwise the daemon selects its own Claude Code projects directory.
 
-**Hosted or containerized daemon** — Copy the transcript to the server or mount its directory read-only in the container. For example, if the daemon sees the directory as `/srv/transcripts`, include that directory in the daemon's `AGENTMEMORY_IMPORT_ROOT` and restart it. Run the CLI where it can reach the daemon and resolve the same path. For a Linux container on Windows, run the command inside the container. A native Windows CLI resolves `/srv/transcripts` to a Windows drive path before sending it.
+**Hosted or containerized daemon** — Copy the transcript to the server or mount its directory read-only in the container. For example, if the daemon sees the directory as `/srv/transcripts`, include that directory in the daemon's `AGENTMEMORY_IMPORT_ROOT`. Restart a standalone daemon to load the change.
+
+With the supplied Docker Compose file, recreate the container after changing the mount or `AGENTMEMORY_IMPORT_ROOT`. A restart keeps the previous container configuration. Run this command from the directory containing `docker-compose.yml`.
+
+```bash
+docker compose up -d --force-recreate agentmemory
+```
+
+Once the daemon is ready, run the CLI where it can reach the daemon and resolve the same path. For a Linux container on Windows, run the command inside the container. A native Windows CLI resolves `/srv/transcripts` to a Windows drive path before sending it.
 
 ```bash
 npx -y @agentmemory/agentmemory@latest import-jsonl /srv/transcripts/abc123.jsonl
