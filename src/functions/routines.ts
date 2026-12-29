@@ -14,6 +14,43 @@ export interface CreateRoutineInput {
   sourceProceduralIds?: string[];
 }
 
+type ActionOverride = Partial<Pick<Action, "title" | "description" | "priority" | "tags">>;
+
+export interface RunRoutineInput {
+  routineId: string;
+  initiatedBy?: string;
+  project?: string;
+  overrides?: Record<number, ActionOverride | null> | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateOverrides(overrides: unknown, steps: RoutineStep[]): string | undefined {
+  if (overrides === undefined || overrides === null) return;
+  if (!isRecord(overrides)) return "overrides must be an object";
+
+  for (const { order } of steps) {
+    const override = overrides[order];
+    if (override === undefined || override === null) continue;
+    if (!isRecord(override)) return `override for step ${order} must be an object`;
+    const { title, description, priority, tags } = override;
+    if (title !== undefined && typeof title !== "string") {
+      return `override for step ${order} title must be a string`;
+    }
+    if (description !== undefined && typeof description !== "string") {
+      return `override for step ${order} description must be a string`;
+    }
+    if (priority !== undefined && !Number.isFinite(priority)) {
+      return `override for step ${order} priority must be a finite number`;
+    }
+    if (tags !== undefined && (!Array.isArray(tags) || tags.some((tag) => typeof tag !== "string"))) {
+      return `override for step ${order} tags must be an array of strings`;
+    }
+  }
+}
+
 export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::routine-create",
     async (data: CreateRoutineInput) => {
@@ -124,12 +161,7 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
   );
 
   sdk.registerFunction("mem::routine-run", 
-    async (data: {
-      routineId: string;
-      initiatedBy?: string;
-      project?: string;
-      overrides?: Record<number, Partial<Action>>;
-    }) => {
+    async (data: RunRoutineInput) => {
       if (!data.routineId) {
         return { success: false, error: "routineId is required" };
       }
@@ -139,6 +171,9 @@ export function registerRoutinesFunction(sdk: IIIClient, kv: StateKV): void {
         if (!routine) {
           return { success: false, error: "routine not found" };
         }
+
+        const overrideError = validateOverrides(data.overrides, routine.steps);
+        if (overrideError) return { success: false, error: overrideError };
 
         const now = new Date().toISOString();
         const stepOrderToActionId = new Map<number, string>();

@@ -47,7 +47,7 @@ describe("terminal plugin distribution", () => {
     const [mcpFile] = plugin.mcpServers;
     const server = manifest(join("plugin", mcpFile)).mcpServers.agentmemory;
     expect(server.command).toBe("node");
-    expect(join("plugin", server.args[0])).toBe(bridge);
+    expect(join("plugin", server.args[0])).toBe(join(bridge));
     expect(existsSync(bridge)).toBe(true);
     expect(plugin.hooks).toBeUndefined();
   });

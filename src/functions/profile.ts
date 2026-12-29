@@ -50,6 +50,11 @@ export function registerProfileFunction(sdk: IIIClient, kv: StateKV): void {
       const errors: string[] = [];
       const recentActivity: string[] = [];
       let totalObs = 0;
+      let readFailed = false;
+      const onReadFailure = (): [] => {
+        readFailed = true;
+        return [];
+      };
 
       const sortedSessions = projectSessions.sort(
         (a, b) =>
@@ -61,7 +66,7 @@ export function registerProfileFunction(sdk: IIIClient, kv: StateKV): void {
         top20Sessions.map((s) =>
           kv
             .list<CompressedObservation>(KV.observations(s.id))
-            .catch(() => [] as CompressedObservation[]),
+            .catch(onReadFailure),
         ),
       );
 
@@ -93,7 +98,7 @@ export function registerProfileFunction(sdk: IIIClient, kv: StateKV): void {
       }
 
       const memories = await collectAll<Memory>(kv, KV.memories)
-        .catch(() => [] as Memory[]);
+        .catch(onReadFailure);
       for (const memory of memories) {
         if (memory.project !== project || memory.isLatest === false) continue;
         for (const concept of memory.concepts || []) {
@@ -127,7 +132,9 @@ export function registerProfileFunction(sdk: IIIClient, kv: StateKV): void {
         totalObservations: totalObs,
       };
 
-      await kv.set(KV.profiles, project, profile);
+      if (!readFailed) {
+        await kv.set(KV.profiles, project, profile);
+      }
 
       logger.info("Profile generated", {
         project,
