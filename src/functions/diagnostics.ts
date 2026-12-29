@@ -1,4 +1,5 @@
 import type { IIIClient } from "iii-sdk";
+import { logger } from "../logger.js";
 import type { StateKV } from "../state/kv.js";
 import { KV } from "../state/schema.js";
 import { withKeyedLock } from "../state/keyed-mutex.js";
@@ -62,6 +63,22 @@ function pinnedLegacyLessonFragments(lessons: Lesson[]): Lesson[] {
 
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 const ONE_HOUR_MS = 60 * 60 * 1000;
+
+async function restoreAfterExpiryAuditFailure(
+  kv: StateKV,
+  scope: typeof KV.leases | typeof KV.sentinels,
+  row: Lease | Sentinel,
+): Promise<void> {
+  try {
+    await kv.set(scope, row.id, row);
+  } catch (error) {
+    logger.warn("heal: failed to restore row after expiry audit failure", {
+      scope,
+      id: row.id,
+      error: error instanceof Error ? error.message : error,
+    });
+  }
+}
 
 export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
   sdk.registerFunction("mem::diagnose", 
@@ -853,7 +870,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                     newStatus: "expired",
                   });
                 } catch (error) {
-                  await kv.set(KV.leases, fresh.id, fresh);
+                  await restoreAfterExpiryAuditFailure(kv, KV.leases, fresh);
                   throw error;
                 }
 
@@ -935,7 +952,7 @@ export function registerDiagnosticsFunction(sdk: IIIClient, kv: StateKV): void {
                     newStatus: "expired",
                   });
                 } catch (error) {
-                  await kv.set(KV.sentinels, fresh.id, fresh);
+                  await restoreAfterExpiryAuditFailure(kv, KV.sentinels, fresh);
                   throw error;
                 }
                 return true;

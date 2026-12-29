@@ -7,6 +7,7 @@ vi.mock("../src/logger.js", () => ({
 import { queryAudit } from "../src/functions/audit.js";
 import { registerDiagnosticsFunction } from "../src/functions/diagnostics.js";
 import { isFacetStillOrphan } from "../src/functions/facets.js";
+import { logger } from "../src/logger.js";
 import type {
   Action,
   ActionEdge,
@@ -785,6 +786,33 @@ describe("Diagnostics Functions", () => {
       expect(entries).toEqual([
         expect.objectContaining({ targetIds: [sentinel.id], details: expect.objectContaining({ reason: "expired-sentinel" }) }),
       ]);
+    });
+
+    it.each([
+      { category: "leases", scope: KV.leases, makeRow: makeLease },
+      { category: "sentinels", scope: KV.sentinels, makeRow: makeSentinel },
+    ])("preserves the expiry audit error when restoring $category fails", async ({ category, scope, makeRow }) => {
+      const row = makeRow({ expiresAt: new Date(Date.now() - 60_000).toISOString() });
+      await kv.set(scope, row.id, row);
+      const auditError = new Error("expiration audit unavailable");
+      const restoreError = new Error("restore unavailable");
+      const set = kv.set;
+      const setSpy = vi.spyOn(kv, "set").mockImplementation(async (writeScope, id, value) => {
+        if (writeScope.startsWith(KV.auditMonth("")) && writeScope !== KV.auditMonths) {
+          throw auditError;
+        }
+        if (writeScope === scope && id === row.id && (value as Lease | Sentinel).status === row.status) {
+          throw restoreError;
+        }
+        return set(writeScope, id, value);
+      });
+
+      await expect(sdk.trigger("mem::heal", { categories: [category] })).rejects.toBe(auditError);
+      setSpy.mockRestore();
+      expect(logger.warn).toHaveBeenCalledWith(
+        "heal: failed to restore row after expiry audit failure",
+        { scope, id: row.id, error: restoreError.message },
+      );
     });
 
     it("dry run reports but does not fix", async () => {
