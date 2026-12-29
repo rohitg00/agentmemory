@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { chmodSync, closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir, platform } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isUtf8 } from "node:buffer";
@@ -950,7 +950,7 @@ function serialize(records) {
 	return records.map((rec) => encodeRecord(rec, !!rec.bootId)).join("\n") + (records.length ? "\n" : "");
 }
 function rewriteLocked(paths, contents, current, claim = false) {
-	const tmp = `${paths.file}.${process.pid}.tmp`;
+	const tmp = join(paths.dir, `.spool-${randomUUID()}.tmp`);
 	const fd = openSync(tmp, "wx", 384);
 	try {
 		try {

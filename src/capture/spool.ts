@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -457,7 +457,7 @@ function serialize(records: SpoolRecord[]): string {
 }
 
 function rewriteLocked(paths: SpoolPaths, contents: string | Buffer, current?: () => boolean, claim = false): void {
-  const tmp = `${paths.file}.${process.pid}.tmp`;
+  const tmp = join(paths.dir, `.spool-${randomUUID()}.tmp`);
   const fd = openSync(tmp, "wx", 0o600);
   try {
     try {

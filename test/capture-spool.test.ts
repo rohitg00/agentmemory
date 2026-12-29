@@ -53,6 +53,16 @@ describe("capture spool", () => {
     expect(spoolTargetName("http://localhost:3111")).toBe("local-3111");
     expect(spoolTargetName("http://127.0.0.1:3111/")).toBe("local-3111");
     expect(spoolTargetName("https://mem.example.com")).toBe("mem.example.com-443");
+    // A valid host can leave too little space for a UUID suffix on the queue
+    // basename. Expiry still needs a same-directory atomic replacement.
+    const url = "https://" + Array(4).fill("a".repeat(51)).join(".");
+    const { file } = spoolPaths(url, dir);
+    mkdirSync(dir, { recursive: true });
+    const stale = { v: 1, eventId: "old", spooledAt: new Date(0).toISOString(), body: body("old".repeat(300)) };
+    writeFileSync(file, JSON.stringify(stale) + "\n");
+    const budget = { ...policy, maxBytes: statSync(file).size };
+    expect(appendSpool(url, "new", body("new"), "offline", { dir, policy: budget }).spooled).toBe(true);
+    expect(lines(file).map(rec => rec.eventId)).toEqual(["new"]);
   });
 
   it("appends records to a private file in a private folder", () => {

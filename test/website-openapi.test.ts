@@ -85,6 +85,16 @@ describe("website OpenAPI description", () => {
 
   it("documents fields, statuses and auth from the handler source", () => {
     const spec = JSON.parse(rendered) as Spec;
+    for (const path of ["/agentmemory/observe", "/agentmemory/codex/observe"]) {
+      const op = spec.paths[path].post;
+      expect(op.requestBody?.content["application/json"].schema).toMatchObject({
+        properties: { legacySessionJson: { type: "string", description: expect.stringMatching(/JSON-encoded.*padded.*trim/i) } },
+        dependentSchemas: { legacySessionJson: {
+          required: ["data", "eventId"], properties: { hookType: { const: "prompt_submit" } },
+        } },
+      });
+      expect(op.responses).toHaveProperty("422");
+    }
     const remember = spec.paths["/agentmemory/remember"].post;
     expect(remember.requestBody?.content["application/json"].schema.properties.content).toEqual({ type: "string" });
     expect(Object.keys(remember.responses)).toEqual(expect.arrayContaining(["201", "400", "401", "403", "415"]));

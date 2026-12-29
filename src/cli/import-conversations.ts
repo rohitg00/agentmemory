@@ -397,7 +397,10 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
   const canonical = { project: toWellFormedUtf16(o.project.trim()), sessionId: safeSessionId(o.session.trim()) };
   const entries = rows(parseJsonLines(input));
   const lines = input.match(/[^\n]*\n/g) ?? [];
-  const events = new Map<string, { turn: string; rawTurn: string; index: number; digest: string; prefix: string; payload: HookPayload; legacyEventId?: string }>();
+  const events = new Map<string, {
+    turn: string; rawTurn: string; index: number; digest: string; prefix: string;
+    payload: HookPayload; legacyEventId?: string; promptRows?: number[];
+  }>();
   const cancelled = new Set<string>();
   let current: string | undefined;
   let sessionSeen = false;
@@ -456,6 +459,9 @@ async function readTurnSelection(o: TurnSelection, notePrompt?: (turn: string, m
       if (known.digest !== digest || String((known.payload.data as Row)[field]).trim() !== filtered.trim()) {
         throw new Error("Conflicting Codex turn records");
       }
+      // The preview and its cursor count canonical events. A pending repair
+      // also needs each eligible v1 spelling, including trailing whitespace.
+      if (user && notePrompt) (known.promptRows ??= [known.index]).push(index - 1);
       continue;
     }
     events.set(binding.eventId, {
@@ -495,20 +501,24 @@ export async function pendingPromptSelector(o: TurnSelection, expected: string, 
   // only if that exact copy is actually present in the selected queue.
   const matches = new Map<string, { eventId: string; sessionId: string; data: Row; at: number } | null>();
   const observations = new Map<string, string[]>();
-  for (const [eventId, { payload, index, turn, legacyEventId }] of selected) {
+  for (const [eventId, { payload, index, turn, legacyEventId, promptRows = [index] }] of selected) {
     if (!legacyEventId) continue;
-    const message = (entries[index]!.payload as Row).message as string;
-    const key = slot(turn, message);
-    if (!key) continue;
-    // A copied v1 preview can still contain the end of a credential.
-    const data = { turn_id: turn, ...scrubHookPrompt(message) };
-    if (spellings.get(key) !== message || message.includes("[REDACTED_SECRET]") ||
-        !data.maskKinds || data.maskKinds.includes("?") || data.maskKinds.length >= 4095 ||
-        codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId !== eventId) {
-      matches.set(key, null);
-      continue;
+    // A later equivalent delivery cannot move the event past a Forget fence.
+    const at = promptRows.reduce((min, i) => Math.min(min, instant(entries[i]!.timestamp)), readStartedAt);
+    for (const i of promptRows) {
+      const message = (entries[i]!.payload as Row).message as string;
+      const key = slot(turn, message);
+      if (!key || matches.has(key)) continue;
+      // A copied v1 preview can still contain the end of a credential.
+      const data = { turn_id: turn, ...scrubHookPrompt(message) };
+      if (spellings.get(key) !== message || message.includes("[REDACTED_SECRET]") ||
+          !data.maskKinds || data.maskKinds.includes("?") || data.maskKinds.length >= 4095 ||
+          codexEvent(payload.project, payload.sessionId, "prompt_submit", data)?.eventId !== eventId) {
+        matches.set(key, null);
+        continue;
+      }
+      matches.set(key, { eventId, sessionId: payload.sessionId, data, at });
     }
-    matches.set(key, { eventId, sessionId: payload.sessionId, data, at: Math.min(readStartedAt, instant(payload.timestamp)) });
     // A duplicate can have been committed at either v1 address.
     const rawSlot = legacyTurnPromptId(original.project, original.sessionId, turn);
     observations.set(eventId, [

@@ -1747,7 +1747,8 @@
                     "type": "string"
                   },
                   "legacySessionJson": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "JSON-encoded original padded session ID for a content-addressed Codex prompt_submit. Its trimmed value must resolve to the canonical sessionId. A mismatched legacy session returns HTTP 422."
                   },
                   "project": {
                     "type": "string"
@@ -1760,6 +1761,25 @@
                   },
                   "timestamp": {
                     "type": "string"
+                  }
+                },
+                "dependentSchemas": {
+                  "legacySessionJson": {
+                    "required": [
+                      "data",
+                      "eventId"
+                    ],
+                    "properties": {
+                      "hookType": {
+                        "const": "prompt_submit"
+                      },
+                      "eventId": {
+                        "pattern": "^evc_[a-f0-9]{32}$"
+                      },
+                      "sessionId": {
+                        "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+                      }
+                    }
                   }
                 },
                 "required": [
@@ -8656,7 +8676,8 @@
                     "type": "string"
                   },
                   "legacySessionJson": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "JSON-encoded original padded session ID for a content-addressed Codex prompt_submit. Its trimmed value must resolve to the canonical sessionId. A mismatched legacy session returns HTTP 422."
                   },
                   "project": {
                     "type": "string"
@@ -8669,6 +8690,25 @@
                   },
                   "timestamp": {
                     "type": "string"
+                  }
+                },
+                "dependentSchemas": {
+                  "legacySessionJson": {
+                    "required": [
+                      "data",
+                      "eventId"
+                    ],
+                    "properties": {
+                      "hookType": {
+                        "const": "prompt_submit"
+                      },
+                      "eventId": {
+                        "pattern": "^evc_[a-f0-9]{32}$"
+                      },
+                      "sessionId": {
+                        "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+                      }
+                    }
                   }
                 },
                 "required": [

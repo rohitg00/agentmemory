@@ -316,9 +316,20 @@ it("only recovers the selected owner's exact mask and leaves unrelated rows alon
     { data: { ...f.data, turn_id: "wrong" } }, { data: { ...f.data, prompt: f.data.prompt + "!" } },
     { eventId: f.target }, { data: { ...f.data, internal: true } }]) f.enqueue(override);
   f.enqueue();
-  expect(await f.run(await f.preview())).toBe(0);
-  expect(f.request).toHaveBeenCalledTimes(1);
-  expect(spoolSummary(base)).toMatchObject({ records: 7, retained: 1 });
+  // One preview event can represent several old, byte-distinct queue keys.
+  for (const suffix of [" ", "\n", "\r\n"]) {
+    appendFileSync(f.path, f.row(original + suffix));
+    f.enqueue({ data: { ...f.data, prompt: stripPrivateData(original + suffix) } });
+  }
+  appendFileSync(f.path, f.row(original + "  ", "2026-10-02T00:00:00Z"));
+  f.enqueue({ data: { ...f.data, prompt: stripPrivateData(original + "  ") } });
+  const flags = await f.preview();
+  expect(JSON.parse(f.output.at(-1)!).candidates).toBe(1);
+  expect(await f.run(flags)).toBe(0);
+  expect(JSON.parse(f.output.at(-1)!)).toMatchObject({ matched: 4, confirmed: 4 });
+  expect(f.request).toHaveBeenCalledTimes(4);
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(1);
+  expect(spoolSummary(base)).toMatchObject({ records: 8, retained: 4 });
 });
 
 it.each(["dbpassword=", "password=\n"])("blocks credentials that only the prefix scrubber recognizes (%j)", async field => {
@@ -381,7 +392,11 @@ it("preserves concurrent writes to a fresh queue while retrying only the matchin
   const snapshot = spoolSummary(base);
   expect(snapshot).toMatchObject({ records: 3, retained: 1 });
   const policy = { ...spoolPolicy(), maxBytes: snapshot.bytes };
+  // A previous process using this PID may have left its exclusive temp file.
+  const staleTmp = path + "." + process.pid + ".tmp";
+  writeFileSync(staleTmp, "earlier writer", { flag: "wx" });
   expect(appendSpool(base, "fresh", { data: {} }, "offline", { policy })).toEqual({ spooled: true });
+  expect(readFileSync(staleTmp, "utf8")).toBe("earlier writer");
   expect(readFileSync(path)).toEqual(Buffer.concat([prefix, tail]));
   expect(spoolSummary(base)).toMatchObject({ records: 3, retained: 1, stats: { expired: 1 } });
   // Evicting the only ACK would pay for the row, but not its delimiter.
