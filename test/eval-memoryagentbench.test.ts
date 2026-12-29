@@ -142,6 +142,22 @@ describe("MemoryAgentBench", () => {
     }
   });
 
+  it("keeps the actor and action together in the scene after the last event", () => {
+    const gap = "The forest grew quiet in the evening light. ";
+    const arrival = "Cam arrived at the cabin.";
+    const welcome = "Cam welcomed the lost hikers inside.";
+    const radio = "Cam checked the radio and tested the batteries.";
+    const read = eventReader([
+      "Cam was nearby as Nora checked the radio and tested the batteries.",
+      gap.repeat(74), arrival, gap.repeat(4),
+      "Cam welcomed the hikers and offered them a warm place by the stove.", gap.repeat(15),
+    ]);
+
+    for (const choices of [[radio, welcome], [welcome, radio]]) {
+      expect(read({ previous: [arrival], choices })).toBe(welcome);
+    }
+  });
+
   it("follows the supplied event history when both endings appear in the story", () => {
     const atSea = "Rowan climbed the lighthouse tower.";
     const onLand = "Rowan saddled the pony.";
