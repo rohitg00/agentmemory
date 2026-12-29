@@ -5,6 +5,7 @@ import { createWriteStream, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripPrivateData } from "../src/functions/privacy.js";
+import { BACKFILL_PROMPT_LIMIT, backfillPromptProof } from "../src/capture/event-id.js";
 
 let server: Server;
 let port: number;
@@ -261,6 +262,7 @@ describe("session-end transcript prompt backfill", () => {
   it("takes a message sent mid-turn from its queued record, not from the replayed API request", async () => {
     posts.length = 0;
     const transcript = join(dir, "t-cc-queued.jsonl");
+    const long = `${"pasted log line\n".repeat(600)}the end`;
     const queued = (prompt: unknown, extra: Record<string, unknown> = {}, line: Record<string, unknown> = {}) =>
       JSON.stringify({
         type: "attachment",
@@ -284,7 +286,7 @@ describe("session-end transcript prompt backfill", () => {
         }),
         queued("<command-name> is the tag to document"),
         queued([{ type: "text", text: "keep this <private>alpha" }, { type: "text", text: "beta</private> and this" }]),
-        queued("too long to match its live capture once cut ".repeat(200)),
+        queued(long),
         queued("queued by a tool", { origin: { kind: "tool" } }),
         queued("queued inside a subagent", {}, { isSidechain: true }),
         JSON.stringify({ type: "attachment", attachment: { type: "hook_additional_context", content: ["recalled text"] } }),
@@ -319,8 +321,11 @@ describe("session-end transcript prompt backfill", () => {
       "also update the cart tests",
       "keep this [REDACTED] and this",
       "match this screenshot",
+      long.slice(0, BACKFILL_PROMPT_LIMIT),
       "refactor the cart page",
     ]);
+    const cut = observes.find((p) => (p.body.data as { prompt_truncated?: boolean }).prompt_truncated);
+    expect(cut?.body.data).toMatchObject({ prompt_proof: backfillPromptProof(long) });
     const midTurn = observes.find((p) => (p.body.data as { prompt: string }).prompt === "also update the cart tests");
     expect(midTurn?.body.timestamp).toBe("2026-12-20T10:00:05.000Z");
   });

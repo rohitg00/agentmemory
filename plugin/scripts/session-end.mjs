@@ -382,16 +382,15 @@ function linePrompts(line, limit) {
 	const promptId = typeof msg.promptId === "string" ? msg.promptId : void 0;
 	const texts = (queued === void 0 ? turnTexts(msg.message?.content).map((text) => promptText(text, !promptId)) : [queued]).filter(Boolean);
 	const timestamp = typeof msg.timestamp === "string" ? msg.timestamp : void 0;
-	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).flatMap((text) => {
+	return (promptId ? [texts.join("\n\n")].filter(Boolean) : texts).slice(0, limit).map((text) => {
 		const scrubbed = text.length > 8e3 ? stripPrivateData(text) : text;
-		if (queued !== void 0 && scrubbed.length > 8e3) return [];
-		return [{
+		return {
 			prompt: truncateText(text, BACKFILL_PROMPT_LIMIT),
 			promptId,
 			fullText: text,
 			proof: scrubbed.length > 8e3 ? backfillPromptProof(scrubbed) : void 0,
 			timestamp
-		}];
+		};
 	});
 }
 function decodeRecord(parts) {

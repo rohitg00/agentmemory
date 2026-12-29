@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
 import { withEventId, type ObserveBody } from "../src/hooks/_capture.js";
-import { legacyPromptEventId } from "../src/capture/event-id.js";
+import { BACKFILL_PROMPT_LIMIT, backfillPromptProof, legacyPromptEventId } from "../src/capture/event-id.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -102,6 +102,22 @@ describe("transcript back-fill of prompts without a host prompt id", () => {
     await send(cursorLive("first prompt", "2026-10-03T10:00:00.000Z"));
     expect(await send(backfill("first prompt", 0))).toMatchObject({ status: "duplicate" });
     expect(await send(backfill("prompt lost while the service was down", 1))).toMatchObject({ status: "accepted" });
+    expect(prompts(kv)).toHaveLength(2);
+  });
+
+  it("matches a cut back-fill to the live capture of the same full prompt only", async () => {
+    const kv = mockKV();
+    const { send } = await boot(kv);
+    const captured = `${"pasted log line\n".repeat(600)}ends with a timeout`;
+    const missed = `${"pasted log line\n".repeat(600)}ends with a crash`;
+    const cut = (text: string, index: number) => {
+      const body = backfill(text.slice(0, BACKFILL_PROMPT_LIMIT), index);
+      Object.assign(body.data as object, { prompt_truncated: true, prompt_proof: backfillPromptProof(text) });
+      return body;
+    };
+    await send(cursorLive(captured, "2026-10-03T10:00:00.000Z"));
+    expect(await send(cut(missed, 0))).toMatchObject({ status: "accepted" });
+    expect(await send(cut(captured, 1))).toMatchObject({ status: "duplicate" });
     expect(prompts(kv)).toHaveLength(2);
   });
 

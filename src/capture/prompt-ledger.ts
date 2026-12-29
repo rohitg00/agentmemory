@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
+import { BACKFILL_PROMPT_LIMIT, backfillPromptProof } from "./event-id.js";
 
 export const PROMPT_LEDGER_MAX_KEYS = 1000;
 
@@ -45,6 +46,11 @@ export function promptContentKey(prompt: string): string | null {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 32);
 }
 
+// SessionEnd cuts a long prompt and sends the proof of its full text, so live captures of long prompts use that proof too.
+function promptKey(prompt: string): string | null {
+  return prompt.trim().length > BACKFILL_PROMPT_LIMIT ? backfillPromptProof(prompt) : promptContentKey(prompt);
+}
+
 function ledgerKey(sessionId: string): string {
   return `pl_${createHash("sha256").update(sessionId).digest("hex").slice(0, 40)}`;
 }
@@ -85,7 +91,7 @@ function bounded(list: string[]): string[] {
 }
 
 export async function recordLivePrompt(kv: StateKV, sessionId: string, prompt: string, ref: string): Promise<void> {
-  const key = promptContentKey(prompt);
+  const key = promptKey(prompt);
   if (!key) return;
   const ledger = await load(kv, sessionId);
   const current = ledger.prompts[key] ?? { live: [], claimed: [] };
@@ -95,8 +101,8 @@ export async function recordLivePrompt(kv: StateKV, sessionId: string, prompt: s
   await save(kv, ledger);
 }
 
-export async function claimBackfillPrompt(kv: StateKV, sessionId: string, prompt: string, ref: string): Promise<boolean> {
-  const key = promptContentKey(prompt);
+export async function claimBackfillPrompt(kv: StateKV, sessionId: string, prompt: string, ref: string, proof?: string): Promise<boolean> {
+  const key = proof ?? promptKey(prompt);
   if (!key) return false;
   const ledger = await load(kv, sessionId);
   const current = ledger.prompts[key];

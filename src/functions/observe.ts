@@ -288,6 +288,7 @@ export function registerObserveFunction(
       };
 
       let extractedImage: string | undefined;
+      let promptProof: string | undefined;
 
       if (typeof sanitizedRaw === "object" && sanitizedRaw !== null) {
         const d = sanitizedRaw as Record<string, unknown>;
@@ -304,7 +305,7 @@ export function registerObserveFunction(
           const proof = d["prompt_proof"];
           if (raw.origin && isBackfillPrompt(d) && d["prompt_truncated"] === true &&
               typeof proof === "string" && /^backfill:[0-9a-f]{32}$/.test(proof)) {
-            raw.origin.detail = proof;
+            raw.origin.detail = promptProof = proof;
           }
         }
         if (payload.hookType === "stop") {
@@ -384,7 +385,7 @@ export function registerObserveFunction(
         if (codexTurnsEnabled() && (maxObservationsPerSession !== MAX_IMPORT_OBS_PER_SESSION || existing.length >= MAX_IMPORT_OBS_PER_SESSION)) {
           return { success: false, code: "session_capacity", error: "Session full. Capture is pending." };
         }
-        if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef))) {
+        if (backfillPrompt && (await claimBackfillPrompt(kv, payload.sessionId, backfillPrompt, promptRef, promptProof))) {
           recordDedupSkip();
           return { deduplicated: true, sessionId: payload.sessionId };
         }
