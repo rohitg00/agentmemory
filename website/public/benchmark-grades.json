@@ -58,9 +58,9 @@
     },
     {
       "name": "Facts · multi-hop",
-      "score": 0.61,
+      "score": 0.62,
       "tokens": null,
-      "summary": "61 of 100 correct",
+      "summary": "62 of 100 correct",
       "protocol": "262K · substring match",
       "method": "The reader links the latest numbered statements before selecting an answer. This view covers only the longest history."
     },
@@ -214,12 +214,12 @@
         "sources": 3
       },
       "facts": {
-        "revision": "d48d148e6540bb3f35b36f95a4fe0829559f3ae2",
+        "revision": "d01fefe72f632d5e68e40e36c278eda9ea49694f",
         "metric": "substring_exact_match",
         "questions": 800,
-        "correct": 713,
-        "score": 0.89125,
-        "receiptsSha256": "4072c37cfe33a997de7055b3fc5f00fbff691a63d5d734d8fdd10d3ef63394d2",
+        "correct": 714,
+        "score": 0.8925,
+        "receiptsSha256": "fa570a78d4defa8d3fb26a208d56ad6bd7eda0b0057dbfdec41c0a5cac8bfd65",
         "sources": 8
       },
       "recommendations": {
@@ -355,7 +355,7 @@
         {
           "source": "factconsolidation_mh_262k",
           "questions": 100,
-          "correct": 61
+          "correct": 62
         },
         {
           "source": "factconsolidation_sh_6k",
