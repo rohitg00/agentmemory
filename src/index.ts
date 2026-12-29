@@ -529,7 +529,7 @@ async function main() {
     const activeDim = embeddingProvider?.dimensions ?? 0;
     const { mismatches, seenDimensions } =
       activeDim > 0 && loaded.vector
-        ? loaded.vector.validateDimensions(activeDim, embeddingProvider?.embeddingModel)
+        ? indexPersistence.validateCheckpoint(loaded.vector, activeDim)
         : { mismatches: [], seenDimensions: new Set<number>() };
 
     if (mismatches.length > 0 || pendingMismatch) {

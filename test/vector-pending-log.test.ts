@@ -105,6 +105,53 @@ describe("pending vector log", () => {
     reader.stop();
   });
 
+  it.each([
+    ["complete", []],
+    ["partial", ["b"]],
+    ["wrong width", ["b"]],
+    ["unreadable", ["b"]],
+    ["clear", []],
+  ] as const)("checks only checkpoint vectors that survive pending replay (%s)", async (mode, rejected) => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    for (const id of ["a", "b"]) first.vector.add(id, "s", v(1));
+    await first.persistence.save();
+    first.persistence.stop();
+
+    const active = "gemini-embedding-2";
+    const source = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, source, { embeddingModel: active });
+    source.add("a", "s", v(2));
+    if (mode === "clear") source.clear();
+    if (mode !== "partial") source.add("b", "s", mode === "wrong width" ? new Float32Array(2) : v(3));
+    await writer.flushPendingLog();
+    writer.stop();
+    if (mode === "unreadable") pendingRows(kv).get("b")!.e = "!";
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { embeddingModel: active, requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    expect(reader.pendingModelMismatch()).toBeUndefined();
+    const result = reader.validateCheckpoint(loaded.vector!, 3);
+    expect(result.mismatches.map(row => row.obsId)).toEqual(rejected);
+    if (rejected.length) {
+      reader.stop();
+      expect(pendingRows(kv).has("a")).toBe(true);
+      return;
+    }
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.get("a")?.embedding).toEqual(mode === "clear" ? undefined : v(2));
+    expect(vector.get("b")?.embedding).toEqual(v(3));
+    await reader.save();
+    const saved = await reader.load();
+    expect(saved.vector!.validateDimensions(3, active).mismatches).toEqual([]);
+    expect(saved.vector!.size).toBe(mode === "clear" ? 1 : 2);
+    expect(pendingRows(kv).size).toBe(0);
+    reader.stop();
+  });
+
   it("rejects an incompatible pending vector even without a checkpoint", async () => {
     const kv = mockKV();
     const source = new VectorIndex();

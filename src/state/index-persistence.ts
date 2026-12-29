@@ -196,6 +196,15 @@ function isPendingVectorRow(row: unknown): row is PendingVectorRow {
   return candidate.t === 1 || typeof candidate.e === "string";
 }
 
+function pendingEmbedding(row: PendingVectorRow, expectedDimensions: number): Float32Array | undefined {
+  try {
+    const embedding = base64ToFloat32(row.e!);
+    if (embedding.length && (expectedDimensions <= 0 || embedding.length === expectedDimensions)) return embedding;
+  } catch {
+    // A broken journal entry cannot replace a checkpoint vector.
+  }
+}
+
 function emptyLegStatus(): IndexLegStatus {
   return { lastSavedAt: null, lastError: null, lastErrorAt: null, dirtySince: null };
 }
@@ -344,6 +353,27 @@ export class IndexPersistence {
     return (Array.isArray(rows) ? rows : []).filter(isPendingVectorRow).sort((a, b) => a.q - b.q);
   }
 
+  validateCheckpoint(checkpoint: VectorIndex, expectedDimensions: number) {
+    const result = checkpoint.validateDimensions(expectedDimensions, this.embeddingModel);
+    if (!result.mismatches.length || !this.pendingReplay?.length) return result;
+
+    // A crash can leave the previous model on disk even after every replacement
+    // is durable. Ignore a checkpoint row only if replay will actually retire it.
+    const remaining = new Map(result.mismatches.map(m => [m.obsId, m]));
+    for (const row of this.pendingReplay) {
+      if (row.c === 1) {
+        remaining.clear();
+        break;
+      }
+      const id = row.id!;
+      if (!remaining.has(id) || (this.pendingLog.get(id) ?? -Infinity) > row.q) continue;
+      if (row.t === 1 || (matchesEmbeddingModel(row.model, this.embeddingModel) && pendingEmbedding(row, expectedDimensions))) {
+        remaining.delete(id);
+      }
+    }
+    return { ...result, mismatches: [...remaining.values()] };
+  }
+
   pendingModelMismatch(): string | undefined {
     // The journal is keyed by ID. A clear or a newer live write supersedes an older add.
     const rows = this.pendingReplay ?? [];
@@ -415,14 +445,8 @@ export class IndexPersistence {
           result.skipped++;
           continue;
         }
-        let embedding: Float32Array;
-        try {
-          embedding = base64ToFloat32(row.e!);
-        } catch {
-          result.skipped++;
-          continue;
-        }
-        if (embedding.length === 0 || (expectedDimensions > 0 && embedding.length !== expectedDimensions)) {
+        const embedding = pendingEmbedding(row, expectedDimensions);
+        if (!embedding) {
           result.skipped++;
           continue;
         }
