@@ -110,6 +110,7 @@ describe("pending vector log", () => {
     ["partial", ["b"]],
     ["wrong width", ["b"]],
     ["unreadable", ["b"]],
+    ["paused", ["a", "b"]],
     ["clear", []],
   ] as const)("checks only checkpoint vectors that survive pending replay (%s)", async (mode, rejected) => {
     const kv = mockKV();
@@ -131,7 +132,9 @@ describe("pending vector log", () => {
     const vector = new VectorIndex();
     const reader = new IndexPersistence(kv as never, vector, { embeddingModel: active, requireRecoveryPlan: true });
     const loaded = await reader.load();
+    if (mode === "paused") await kv.set(INDEX_SCOPE, "vectors:backfill", { v: 2, since: "invalid" });
     await reader.prepareBackfill(loaded);
+    expect(reader.isRecoveryPaused()).toBe(mode === "paused");
     expect(reader.pendingModelMismatch()).toBeUndefined();
     const result = reader.validateCheckpoint(loaded.vector!, 3);
     expect(result.mismatches.map(row => row.obsId)).toEqual(rejected);
@@ -209,13 +212,17 @@ describe("pending vector log", () => {
     const vector = new VectorIndex();
     const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
     const loaded = await reader.load();
-    await reader.prepareBackfill(loaded);
+    const preparing = reader.prepareBackfill(loaded);
+    vector.add("during", "s", v(6));
+    vector.add("updated", "s", v(7));
+    await preparing;
     vector.add("new", "s", v(4));
     vector.add("updated", "s", v(5));
     reader.removeWhileDisabled("forget");
     await reader.save();
     vector.restoreFrom(loaded.vector!);
     await reader.replayPendingLog(3);
+    expect(vector.get("during")?.embedding).toEqual(v(6));
     expect(vector.get("new")?.embedding).toEqual(v(4));
     expect(vector.get("updated")?.embedding).toEqual(v(5));
     expect(vector.has("saved")).toBe(true);
@@ -223,9 +230,46 @@ describe("pending vector log", () => {
     await reader.save();
     reader.stop();
     const restarted = await boot(kv);
+    expect(restarted.vector.get("during")?.embedding).toEqual(v(6));
     expect(restarted.vector.get("new")?.embedding).toEqual(v(4));
     expect(restarted.vector.has("forget")).toBe(false);
     restarted.persistence.stop();
+  });
+
+  it.each(["overwrite", "clear", "paused"])("orders captures during the journal read after persisted rows (%s)", async mode => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("saved", "s", v(1));
+    await first.persistence.save();
+    first.vector.add("pending", "s", v(2));
+    first.vector.add("deleted", "s", v(5));
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true, now: () => 1000 });
+    const loaded = await reader.load();
+    if (mode === "paused") await kv.set(INDEX_SCOPE, "vectors:backfill", { v: 2, since: "invalid" });
+    const preparing = reader.prepareBackfill(loaded);
+    vector.add("pending", "s", v(3));
+    reader.removeWhileDisabled("deleted");
+    if (mode === "clear") vector.clear();
+    vector.add("latest", "s", v(4));
+    await preparing;
+    await reader.flushPendingLog();
+    if (mode === "paused") {
+      expect(reader.isRecoveryPaused()).toBe(true);
+      expect(pendingRows(kv).has("latest")).toBe(false);
+      reader.stop();
+      return;
+    }
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.has("saved")).toBe(mode !== "clear");
+    expect(vector.has("deleted")).toBe(false);
+    expect(vector.get("pending")?.embedding).toEqual(mode === "clear" ? undefined : v(3));
+    expect(vector.get("latest")?.embedding).toEqual(v(4));
+    reader.stop();
   });
 
   it.each([false, true])("invalidates a superseded checkpoint on reset but respects a later live update (%s)", async live => {

@@ -239,6 +239,7 @@ export class IndexPersistence {
   private pendingLogUnknown = false;
   private offlineHistory?: Promise<boolean>;
   private readonly failedOfflineRemovals = new Set<string>();
+  private readonly startupChanges = new Map<string | null, boolean>();
   private pendingReplay?: PendingVectorRow[];
   private pendingLogError: string | null = null;
   private earlySaveQueued = false;
@@ -331,7 +332,7 @@ export class IndexPersistence {
   removeWhileDisabled(id: string): void {
     if (this.vector) {
       // An unread or unreplayed journal may hide an older add for this ID.
-      if (this.pendingLogUnknown || this.pendingReplay) this.logChange(id, false);
+      if (!this.recoveryReady || this.pendingLogUnknown || this.pendingReplay) this.logChange(id, false);
       return;
     }
     this.offlineHistory ??= this.hasVectorHistory().catch(() => true);
@@ -355,7 +356,7 @@ export class IndexPersistence {
 
   validateCheckpoint(checkpoint: VectorIndex, expectedDimensions: number) {
     const result = checkpoint.validateDimensions(expectedDimensions, this.embeddingModel);
-    if (!result.mismatches.length || !this.pendingReplay?.length) return result;
+    if (this.recoveryError || !result.mismatches.length || !this.pendingReplay?.length) return result;
 
     // A crash can leave the previous model on disk even after every replacement
     // is durable. Ignore a checkpoint row only if replay will actually retire it.
@@ -500,6 +501,7 @@ export class IndexPersistence {
 
   private pauseRecovery(error: unknown): void {
     this.recoveryReady = false;
+    this.startupChanges.clear();
     this.recoveryError = `Vector recovery paused until restart: ${errorMessage(error)}`;
     this.leg.lastError = this.recoveryError;
     this.leg.lastErrorAt = new Date(this.now()).toISOString();
@@ -540,6 +542,10 @@ export class IndexPersistence {
       await this.markBackfillSince(earliestBackfillSince(since, fallback)!);
       const marker = await this.readBackfillMarker();
       this.recoveryReady = true;
+      // Sequence live changes after every stored row, before restoreFrom
+      // can replace the live vectors. Never flush against an invalid marker.
+      for (const [id, present] of this.startupChanges) this.logChange(id, present);
+      this.startupChanges.clear();
       this.scheduleSave();
       return marker;
     } catch (err) {
@@ -615,6 +621,12 @@ export class IndexPersistence {
 
   private logChange(id: string | null, present: boolean): void {
     if (this.logSuppressed) return;
+    if (!this.recoveryReady && !this.recoveryError) {
+      // Keep only the latest change per ID while the journal is being read.
+      if (id === null) this.startupChanges.clear();
+      this.startupChanges.set(id, present);
+      return;
+    }
     // An unreadable journal blocks checkpoints and global clears. Individual
     // live writes can still update their own keys without replacing the index.
     if (this.isRecoveryPaused() && (!this.pendingLogUnknown || id === null)) return;
