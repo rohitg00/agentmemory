@@ -102,6 +102,33 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("keeps closing examples private after stray punctuation and code quotes", () => {
+    for (const q of ['"', "'", "`"]) {
+      for (const prefix of ["5" + q + " display", "an unmatched " + q + "quote"]) {
+        const code = prefix + " print(" + q + "</private>" + q + ")";
+        const input = "p <private>" + code + " HIDDEN";
+        expect(stripPrivateData(input)).toBe("p [REDACTED]");
+        expect(stripPrivateData(input + " " + q + "example" + q)).toBe("p [REDACTED]");
+        expect(stripPrivateData(input + "</private> z")).toBe("p [REDACTED] z");
+        expect(scrubHookPrompt(input + " " + q + "example" + q + "</private> z").prompt).toBe("p [REDACTED] z");
+      }
+    }
+    expect(stripPrivateData('p <private>"hidden"</private>"public continuing')).toBe('p [REDACTED]"public continuing');
+    expect(stripPrivateData('p <private>"one"</private>"public <private>two</private>" z')).toBe('p [REDACTED]"public [REDACTED]" z');
+  });
+
+  it("preserves complete private tags with punctuation in unquoted values", () => {
+    expect(stripPrivateData('p "<private note=demo" > 5')).toBe('p "<private note=demo" > 5');
+    expect(stripPrivateData('p "<private reason=a."-b more="ok>HIDDEN</private>HIDDEN"')).toBe('p "[REDACTED]');
+    for (const q of ['"', "'", "`"]) {
+      for (const value of ["a" + q + "-b", "a." + q + "b", "a" + q + ":", "a" + q + "-b flag=ok", "a" + q + "-b flag"]) {
+        const tag = q + "<private reason=" + value + ">HIDDEN";
+        expect(stripPrivateData(tag + "</private>" + q)).toBe(q + "[REDACTED]" + q);
+        expect(stripPrivateData(tag)).toBe(q + "[REDACTED]");
+      }
+    }
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
     for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);

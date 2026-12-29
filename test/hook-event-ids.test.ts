@@ -179,6 +179,27 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
+  it.each([
+    ['show <private>5" display, print("</private>") CANARY</private> ok', "show [REDACTED] ok"],
+    ["show '<private reason=users'-only>CANARY</private>' ok", "show '[REDACTED]' ok"],
+    ['show "<private reason=team."-only>CANARY</private>" ok', 'show "[REDACTED]" ok'],
+    ['show <private>"CANARY"</private>"public"', 'show [REDACTED]"public"'],
+    ['show "<private reason=test" when x > y', 'show "<private reason=test" when x > y'],
+  ])("protects the packaged prompt across ambiguous quotes (%#)", async (input, expected) => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const submit = (prompt: string) => send("prompt-submit.mjs", {
+        ...turn, hook_event_name: "UserPromptSubmit", turn_id: "private", prompt,
+      });
+      const live = await submit(input);
+      expect(JSON.stringify(live)).not.toContain("CANARY");
+      expect(live.data).toEqual({ turn_id: "private", prompt: expected });
+      expect(live.eventId).toEqual((await submit(expected)).eventId);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
   it("leaves a padded non-Codex prompt free of Codex address hints", async () => {
     const session_id = " " + SESSION + " ";
     const body = await send("prompt-submit.mjs", { ...turn, session_id, hook_event_name: "UserPromptSubmit", prompt: "note" });

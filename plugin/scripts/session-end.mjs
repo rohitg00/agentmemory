@@ -28,38 +28,52 @@ function quoteBefore(input, open) {
 	const quote = input[open - 1];
 	return quote === "\"" || quote === "'" || quote === "`" ? open - 1 : -1;
 }
-function insideWord(input, i) {
-	return /[\p{L}\p{N}_]/u.test(input[i - 1] ?? "") && /[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
+function closerFollows(input, start) {
+	const next = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+	next.lastIndex = start;
+	return next.exec(input)?.[0].startsWith("</") === true;
 }
 function privateContentStart(input, open, start) {
-	const attribute = /[^\s"'<>/=]+\s*=\s*(["'])/y;
+	const attribute = /[^\s"'<>/=]+\s*=\s*(["']|[^\s<>]+)/y;
 	const outer = input[quoteBefore(input, open)];
-	let valueEnd = -1;
+	let quotedValue = false;
+	let fragment = false;
 	for (let i = start; i < input.length; i++) {
-		if (input[i] === ">") return i + 1;
-		if (input[i] === "<") return valueEnd >= 0 ? input.length : -1;
-		if (input[i] === outer && !insideWord(input, i)) return -1;
+		if (input[i] === ">") return fragment && !closerFollows(input, i + 1) ? -1 : i + 1;
+		if (input[i] === "<") break;
+		if (input[i] === outer) return -1;
 		if (!/\s/.test(input[i])) continue;
 		attribute.lastIndex = i + 1;
-		const match = attribute.exec(input);
-		if (!match) continue;
-		i = input.indexOf(match[1], attribute.lastIndex);
+		const value = attribute.exec(input)?.[1];
+		if (!value) continue;
+		fragment = false;
+		if (value !== "\"" && value !== "'") {
+			fragment = !!outer && value.endsWith(outer) && /\s/.test(input[attribute.lastIndex] ?? "");
+			i = attribute.lastIndex - 1;
+			continue;
+		}
+		i = input.indexOf(value, attribute.lastIndex);
 		if (i === -1) return input.length;
-		valueEnd = i + 1;
+		quotedValue = true;
 	}
-	return valueEnd >= 0 ? input.length : -1;
+	return quotedValue && !fragment ? input.length : -1;
 }
-function quotedCloseEnd(input, from, open, end) {
+function quotedCloseEnd(input, from, open, end, depth) {
 	const left = quoteBefore(input, open);
 	if (left < from) return -1;
 	const quote = input[left];
 	while (end < input.length && /\s/.test(input[end])) end++;
 	if (input[end] !== quote) return -1;
-	if (left === from || /\s/.test(input[left - 1]) && /\s/.test(input[end + 1] ?? " ")) return end + 1;
-	let inString = false;
-	for (let i = from; i < open; i++) if (input[i] === "\\") i++;
-	else if (input[i] === quote && !insideWord(input, i)) inString = !inString;
-	return inString ? end + 1 : -1;
+	if (!/[\p{L}\p{N}_]/u.test((input[left - 1] ?? "") + (input[end + 1] ?? ""))) return end + 1;
+	if (depth === 1 && closerFollows(input, end + 1)) return end + 1;
+	let start = -1;
+	for (let i = from; i < left; i++) if (input[i] === "\\") i++;
+	else if (input[i] === quote) start = i;
+	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return end + 1;
+	if (start === from) return -1;
+	for (let i = end + 1; i < input.length && input[i] !== "<"; i++) if (input[i] === "\\") i++;
+	else if (input[i] === quote) return /[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") ? end + 1 : -1;
+	return end + 1;
 }
 function redactPrivateBlocks(input, legacy = false) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
@@ -70,7 +84,7 @@ function redactPrivateBlocks(input, legacy = false) {
 	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
 		const closing = match[0].startsWith("</");
 		if (closing && depth && !legacy) {
-			const end = quotedCloseEnd(input, contentStart, match.index, tokens.lastIndex);
+			const end = quotedCloseEnd(input, contentStart, match.index, tokens.lastIndex, depth);
 			if (end !== -1) {
 				contentStart = end;
 				tokens.lastIndex = end;

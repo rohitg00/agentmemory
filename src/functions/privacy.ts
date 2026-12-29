@@ -8,50 +8,69 @@ function quoteBefore(input: string, open: number): number {
   return quote === '"' || quote === "'" || quote === '`' ? open - 1 : -1;
 }
 
-// An apostrophe in don't (or a quote in an unquoted attribute) is data.
-function insideWord(input: string, i: number): boolean {
-  return /[\p{L}\p{N}_]/u.test(input[i - 1] ?? "") && /[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
+// Only look as far as the next private token. Consecutive ambiguous tags
+// never need to rescan the rest of the prompt.
+function closerFollows(input: string, start: number): boolean {
+  const next = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+  next.lastIndex = start;
+  return next.exec(input)?.[0].startsWith("</") === true;
 }
 
 function privateContentStart(input: string, open: number, start: number): number {
-  const attribute = /[^\s"'<>/=]+\s*=\s*(["'])/y;
+  const attribute = /[^\s"'<>/=]+\s*=\s*(["']|[^\s<>]+)/y;
   const outer = input[quoteBefore(input, open)];
-  let valueEnd = -1;
+  let quotedValue = false;
+  let fragment = false;
   for (let i = start; i < input.length; i++) {
-    if (input[i] === ">") return i + 1;
-    if (input[i] === "<") return valueEnd >= 0 ? input.length : -1;
-    // A code example can end immediately after an unquoted value.
-    if (input[i] === outer && !insideWord(input, i)) return -1;
+    if (input[i] === ">") return fragment && !closerFollows(input, i + 1) ? -1 : i + 1;
+    if (input[i] === "<") break;
+    if (input[i] === outer) return -1;
     if (!/\s/.test(input[i]!)) continue;
     attribute.lastIndex = i + 1;
-    const match = attribute.exec(input);
-    if (!match) continue;
+    const value = attribute.exec(input)?.[1];
+    if (!value) continue;
+    fragment = false;
+    if (value !== '"' && value !== "'") {
+      // Consume an entire unquoted value, punctuation included. A quote
+      // at its end followed by whitespace may instead delimit a snippet
+      // like '"<private a=b" when x > y'. Another attribute disambiguates it.
+      fragment = !!outer && value.endsWith(outer) && /\s/.test(input[attribute.lastIndex] ?? "");
+      i = attribute.lastIndex - 1;
+      continue;
+    }
     // Jump past the whole value so its delimiters cannot close the block.
-    i = input.indexOf(match[1]!, attribute.lastIndex);
+    i = input.indexOf(value, attribute.lastIndex);
     if (i === -1) return input.length;
-    valueEnd = i + 1;
+    quotedValue = true;
   }
   // A truncated attribute may contain private text. Keep bare prefixes literal.
-  return valueEnd >= 0 ? input.length : -1;
+  return quotedValue && !fragment ? input.length : -1;
 }
 
-// In '"secret"</private>"public"' the left quote ends a string. In
-// '"</private>"' it starts one. Only scan the text since the last tag
-// or consumed example so a long run of examples stays linear.
-function quotedCloseEnd(input: string, from: number, open: number, end: number): number {
+// A quote-wrapped closing example is private by default. An actual
+// boundary needs a quoted private value, not just an unmatched quote
+// somewhere earlier in the text.
+function quotedCloseEnd(input: string, from: number, open: number, end: number, depth: number): number {
   const left = quoteBefore(input, open);
   if (left < from) return -1;
-  const quote = input[left];
+  const quote = input[left]!;
   while (end < input.length && /\s/.test(input[end]!)) end++;
   if (input[end] !== quote) return -1;
-  // A standalone example stays private even after stray quotes (e.g. 5" monitor).
-  if (left === from || (/\s/.test(input[left - 1]!) && /\s/.test(input[end + 1] ?? " "))) return end + 1;
-  let inString = false;
-  for (let i = from; i < open; i++) {
+  // A standalone token, including print("</private>"), cannot end a block.
+  if (!/[\p{L}\p{N}_]/u.test((input[left - 1] ?? "") + (input[end + 1] ?? ""))) return end + 1;
+  if (depth === 1 && closerFollows(input, end + 1)) return end + 1;
+  let start = -1;
+  for (let i = from; i < left; i++) {
     if (input[i] === "\\") i++;
-    else if (input[i] === quote && !insideWord(input, i)) inString = !inString;
+    else if (input[i] === quote) start = i;
   }
-  return inString ? end + 1 : -1;
+  if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return end + 1;
+  if (start === from) return -1;
+  for (let i = end + 1; i < input.length && input[i] !== "<"; i++) {
+    if (input[i] === "\\") i++;
+    else if (input[i] === quote) return /[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") ? end + 1 : -1;
+  }
+  return end + 1;
 }
 
 function redactPrivateBlocks(input: string, legacy = false): string {
@@ -64,7 +83,7 @@ function redactPrivateBlocks(input: string, legacy = false): string {
     const closing = match[0].startsWith("</");
     // A quoted closing example cannot end an enclosing private block.
     if (closing && depth && !legacy) {
-      const end = quotedCloseEnd(input, contentStart, match.index, tokens.lastIndex);
+      const end = quotedCloseEnd(input, contentStart, match.index, tokens.lastIndex, depth);
       if (end !== -1) {
         contentStart = end;
         tokens.lastIndex = end;
