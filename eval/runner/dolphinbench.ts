@@ -32,15 +32,20 @@ export function parseDolphinArgs(args: string[]) {
     adapter: { type: "string" },
     smoke: { type: "boolean", default: false },
     "retrieval-only": { type: "boolean" },
+    "history-tokens": { type: "string" },
     k: { type: "string", default: "10" },
     out: { type: "string" },
   } });
   const k = Number(values.k);
   if (!Number.isInteger(k) || k < 1 || k > 100) throw new Error("--k must be an integer from 1 to 100");
+  const historyTokens = values["history-tokens"] === undefined ? undefined : Number(values["history-tokens"]);
+  if (historyTokens !== undefined && (!Number.isSafeInteger(historyTokens) || historyTokens < 1)) {
+    throw new Error("--history-tokens must be a positive integer");
+  }
   const mode = isEvidenceMode(values.adapter) ? values.adapter : workspaceMode(values.adapter);
   const retrievalOnly = values["retrieval-only"];
   if (values.smoke && retrievalOnly) throw new Error("Choose either --smoke or --retrieval-only");
-  return { smoke: values.smoke, k, out: values.out, ...(mode && { mode }), ...(retrievalOnly && { retrievalOnly }) };
+  return { smoke: values.smoke, k, out: values.out, ...(historyTokens && { historyTokens }), ...(mode && { mode }), ...(retrievalOnly && { retrievalOnly }) };
 }
 
 export function azureOrigin(value: string): string {
@@ -121,7 +126,8 @@ type WorkerMessage =
   | { action: "receipt"; receipt: Receipt };
 
 async function run(args: string[]) {
-  const { smoke, k, out, mode, retrievalOnly } = parseDolphinArgs(args);
+  const { smoke, k, out, mode, retrievalOnly, historyTokens } = parseDolphinArgs(args);
+  const pack = historyTokens ? (await import("./qa/dolphinbench/history.js")).packHistory : undefined;
   const keyless = smoke || retrievalOnly;
   const apiKey = keyless ? "" : process.env.AZURE_OPENAI_API_KEY;
   const endpoint = keyless ? "" : process.env.AZURE_OPENAI_ENDPOINT;
@@ -166,6 +172,7 @@ async function run(args: string[]) {
       ...(mode === "evidence-calendar" && {
         lexical: "Evidence index with bare-month query expansion, explicit local dates and adjacent days from the top k hits. Rerank up to 6 times k candidates. Check exact names, compound identifiers and dates in the top 2 times k messages.",
       }),
+      ...(historyTokens && { historyTokens, encoding: "o200k_base", historyOrder: "chronological", historyFormat: "jsonl" }),
       k, maxAgentTurns: 12 }, planned };
   writeFileSync(join(directory, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
   const receiptsPath = join(directory, "receipts.ndjson");
@@ -204,7 +211,9 @@ async function run(args: string[]) {
         const start = performance.now();
         try {
           const hits = await agentmemoryAdapter.query(message.query, active.state, k, message.timestamp);
-          child.stdin.write(JSON.stringify({ items: retrievedHistory(hits, active.corpus), durationMs: performance.now() - start }) + "\n");
+          const items = retrievedHistory(hits, active.corpus);
+          const result = pack && historyTokens ? pack(items, historyTokens) : { items };
+          child.stdin.write(JSON.stringify({ ...result, durationMs: performance.now() - start }) + "\n");
         } catch (error) {
           child.stdin.write(JSON.stringify({ error: redact(error instanceof Error ? error.message : String(error)) }) + "\n");
         }
@@ -233,9 +242,10 @@ async function run(args: string[]) {
       const failed = receipts.filter((r) => r.status === "error").length;
       const passed = receipts.filter((r) => r.score === 1).length;
       const sorted = receipts.map((r) => r.durationMs).sort((a, b) => a - b);
-      const comparable = completed && failed === 0 && !keyless && source.revision !== null && !source.dirty;
+      const comparable = completed && failed === 0 && !keyless && !historyTokens && source.revision !== null && !source.dirty;
       const valid = completed && failed === 0;
       const summary = { planned, recorded: receipts.length, failed, completed, comparable,
+        ...(historyTokens && { historyTokens }),
         ...(retrievalOnly
           ? { scope: "retrieval-only", coverage: valid ? dolphinCoverage(receipts, k) : null }
           : { passed }),

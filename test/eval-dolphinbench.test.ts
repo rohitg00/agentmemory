@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,8 @@ import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { evidenceAdapter } from "../eval/runner/adapters/evidence.js";
 import { azureOrigin, parseDolphinArgs, retrievedHistory, superviseDolphinWorker } from "../eval/runner/dolphinbench.js";
+import { countInput } from "../eval/runner/qa/compact-text.js";
+import { packHistory } from "../eval/runner/qa/dolphinbench/history.js";
 import { calendarEvidence } from "../eval/runner/qa/dolphinbench/calendar.js";
 import { ensureEngine } from "../eval/runner/qa/dolphinbench/release.js";
 import { III_PINNED_VERSION } from "../src/version.js";
@@ -64,6 +67,38 @@ describe("DolphinBench runner", () => {
     for (const k of ["0", "1.5", "101", "not-a-number"]) {
       expect(() => parseDolphinArgs(["--k", k])).toThrow("--k must be an integer");
     }
+  });
+
+  it("selects complete messages in rank order and measures the chronological JSON lines", () => {
+    const later = { id: "b", content: "two\nlines \"quoted\" 東京", timestamp: "2026-08-06", rank: 1, score: .9 };
+    const huge = { ...later, id: "long", content: "long message ".repeat(1024), rank: 2 };
+    const earlier = { ...later, id: "a", content: "🙂 first", timestamp: "2026-08-05", rank: 3 };
+    const last = { ...earlier, id: "c", content: "same day", rank: 4 };
+    const hits = [later, huge, earlier, last];
+    const text = [earlier, last, later].map(hit =>
+      JSON.stringify({ date: hit.timestamp, message: hit.content }) + "\n").join("");
+    const limit = countInput(text);
+    expect(packHistory(hits, limit)).toEqual({
+      items: [earlier, last, later],
+      history: { tokens: limit, limit, sha256: createHash("sha256").update(text).digest("hex") },
+    });
+    expect(packHistory(hits, limit - 1).items).toEqual([earlier, later]);
+    expect(hits.map(hit => hit.id)).toEqual(["b", "long", "a", "c"]);
+  });
+
+  it("accepts empty selections and rejects invalid history budgets", () => {
+    expect(parseDolphinArgs(["--history-tokens", "4950", "--retrieval-only"])).toMatchObject({
+      k: 10, historyTokens: 4950, retrievalOnly: true,
+    });
+    for (const value of ["0", "1.25", "NaN", "9007199254740992"]) {
+      expect(() => parseDolphinArgs(["--history-tokens", value])).toThrow(/positive integer/);
+      expect(() => packHistory([], Number(value))).toThrow(/token budget/);
+    }
+    const row = { id: "a", content: "<|endoftext|>", rank: 1, score: 1 };
+    expect(packHistory([row], 1)).toEqual({
+      items: [], history: { limit: 1, tokens: 0, sha256: createHash("sha256").digest("hex") },
+    });
+    expect(packHistory([row], 64).items).toEqual([row]);
   });
 
   it("accepts a shared Azure resource origin but rejects insecure URLs and embedded secrets", () => {

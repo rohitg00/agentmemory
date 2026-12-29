@@ -95,7 +95,7 @@ The optional **LongMemEval-S timeline** keeps whole messages. It prioritizes the
 
 **ATM-Bench** measures source recall at 10 by default. `atm-calendar` reranks evidence by requested medium, explicit dates and proximity to strong matches. Preparation uses the top 30 and caps each message at 5,267 tokens. It favors complete high-ranked records and keeps location and matching fields in excerpts. Check `fullRecordRecall` separately from `packedSourceRecall`, which credits a source even if only part was shown. The combined answer score needs numeric exact match, list Jaccard and open-answer judgments. The runner verifies the pinned Python scorer sources. Use `--score <receipts.ndjson>` without an adapter to replay saved answers and judgments locally. This verifies prompt hashes and recomputes the scores. Only `--answers` requests new model calls.
 
-**DolphinBench** uses the pinned upstream checkout and Python worker. The optional calendar adapter reranks messages using local dates and concrete identifiers. Check how many of the 600 tasks have all required facts at the same retrieval depth. Task success requires the action agent and judge.
+**DolphinBench** uses the pinned upstream checkout and Python worker. The optional calendar adapter reranks messages using local dates and concrete identifiers. Check how many of the 600 tasks have all required facts at the same retrieval depth. Task success requires the action agent and judge. To measure coverage under a history budget, replace `--k 10` with `--k 40 --history-tokens 4950`. Each receipt counts the tokens in the selected, dated messages. This changes both the retrieval depth and the message order.
 
 **BEAM** uses one run per tier. Set the tier, retrieval depth, cap and output directory for each run.
 
