@@ -80,7 +80,7 @@ import { getCaptureController, isSpoolTimestamp, type CaptureResult } from "../f
 import { withoutObservationSource } from "../functions/observation-source.js";
 import { clearSessionFinalize, scheduleSessionFinalize } from "../functions/session-finalize.js";
 import { SESSION_OWNER_ERROR, captureSessionFingerprint, sessionOwnerConflict } from "../functions/session-owner.js";
-import { givenTitle, sessionTitle, summaryTitle } from "../functions/session-title.js";
+import { explicitStart, givenTitle, retainedFirstPrompt, sessionTitle, summaryTitle } from "../functions/session-title.js";
 import { getSummaryTriggerTimeoutMs, requestSummaryRefresh } from "../functions/summary-state.js";
 import { registerCompressionApi } from "./compression.js";
 import {
@@ -1383,6 +1383,7 @@ export function registerApiTriggers(
         const legacyCopies = title && existing?.title && !existing.titleFromStart &&
           !existing.titleAt && !existing.agentTitleAt && !existing.firstPromptAt &&
           existing.firstPrompt === existing.title && existing.summary === existing.title;
+        const prompt = legacyCopies ? await retainedFirstPrompt(kv, sessionId) : existing;
         const firstCwd = existing?.firstCwd ?? existing?.cwd;
         const merged: Session = {
           ...freshSession,
@@ -1393,12 +1394,13 @@ export function registerApiTriggers(
           ...(existing?.replaySourceId ? { replaySourceId: existing.replaySourceId } : {}),
           observationCount: existing?.observationCount ?? freshSession.observationCount,
           title: title ?? existing?.title,
+          startTitle: title ? { text: title, at: freshSession.startedAt } : explicitStart(existing),
           titleFromStart: title ? true : existing?.titleFromStart,
           titleAt: title ? undefined : existing?.titleAt,
           agentTitleAt: title ? undefined : existing?.agentTitleAt,
           fallbackTitle: existing?.fallbackTitle,
-          firstPrompt: legacyCopies ? undefined : existing?.firstPrompt,
-          firstPromptAt: existing?.firstPromptAt,
+          firstPrompt: prompt?.firstPrompt,
+          firstPromptAt: prompt?.firstPromptAt,
           forgottenAt: existing?.forgottenAt,
           summary: legacyCopies ? undefined : existing?.summary,
           commitShas: existing?.commitShas ?? freshSession.commitShas,

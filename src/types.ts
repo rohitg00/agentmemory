@@ -27,6 +27,8 @@ export interface Session {
   agentTitleAt?: string;
   // An explicit name from session/start, independent of earlier rename events.
   titleFromStart?: boolean;
+  // Retain the last explicit start across renames and untitled resumes.
+  startTitle?: { text: string; at: string };
   // The files it edited, for a session whose prompts don't say what it is about.
   fallbackTitle?: string;
   firstPrompt?: string;
@@ -40,12 +42,12 @@ export interface Session {
 }
 
 // Keep the original path and recovery identities in restorable state only.
-export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint" | "titleFromStart"> {
-  if (session.titleFromStart === undefined && session.firstCwd === undefined && session.replayProfileId === undefined &&
+export function publicSession(session: Session): Omit<Session, "firstCwd" | "replayProfileId" | "replaySourceId" | "captureSessionFingerprint" | "titleFromStart" | "startTitle"> {
+  if (session.startTitle === undefined && session.titleFromStart === undefined && session.firstCwd === undefined && session.replayProfileId === undefined &&
       session.replaySourceId === undefined && session.captureSessionFingerprint === undefined) return session;
   const {
     firstCwd: _firstCwd, replayProfileId: _replayProfileId, replaySourceId: _replaySourceId,
-    captureSessionFingerprint: _captureSessionFingerprint, titleFromStart: _titleFromStart, ...visible
+    captureSessionFingerprint: _captureSessionFingerprint, titleFromStart: _titleFromStart, startTitle: _startTitle, ...visible
   } = session;
   return visible;
 }

@@ -1626,9 +1626,59 @@ describe("a session after one of its observations is forgotten", () => {
     const result = await sdk.trigger("api::session::start", {
       body: { sessionId: "s1", project: "app", cwd: "/src/app", title },
     }) as { body: { session: Session } };
+    expect(result.body.session).not.toHaveProperty("startTitle");
     expect(result.body.session).not.toHaveProperty("titleFromStart");
     return sdk;
   }
+
+  it("recovers a real prompt hidden by untimed legacy copies on a named resume", async () => {
+    const text = "Check the parser";
+    const kv = await store({ s1: [prompt(text, at(1))] }, { title: text, firstPrompt: text, summary: text });
+    const sdk = await restart(kv, "Handle escaped quotes");
+    await capture(kv).ask("Review the docs", at(2));
+    expect(await read(kv)).toMatchObject({ title: "Handle escaped quotes", firstPrompt: text, firstPromptAt: at(1) });
+    expect((await read(kv))?.summary).toBeUndefined();
+    const { body } = await sdk.trigger("api::sessions", { headers: {}, query_params: { q: text } }) as { body: { sessions: Session[] } };
+    expect(body.sessions.map(s => s.id)).toEqual(["s1"]);
+    await forget(kv, at(1));
+    expect((await read(kv))?.firstPrompt).toBe("Review the docs");
+  });
+
+  it.each([false, true])("recovers a start stored by the marker-only format (resumed: %s)", async resumed => {
+    const kv = await store({ s1: [] }, { title: "Stored name", titleFromStart: true, startedAt: at(1) });
+    if (resumed) await restart(kv, "");
+    const id = await capture(kv).rename("Next name", at(2));
+    expect((await read(kv))?.title).toBe("Next name");
+    await forget(kv, id);
+    expect((await read(kv))?.title).toBe("Stored name");
+  });
+
+  it("orders late renames against the named start even across an untitled resume", async () => {
+    const kv = await store({ s1: [] });
+    await restart(kv, "Release checklist");
+    const started = Date.parse((await read(kv))!.startedAt);
+    await restart(kv, "");
+    await capture(kv).rename("Stale name", new Date(started - 1000).toISOString());
+    expect((await read(kv))?.title).toBe("Release checklist");
+    const newer = await capture(kv).rename("Current name", new Date(started + 1000).toISOString());
+    expect((await read(kv))?.title).toBe("Current name");
+    await forget(kv, newer);
+    expect((await read(kv))?.title).toBe("Release checklist");
+  });
+
+  it("never restores a forgotten prompt from the start title hidden behind a rename", async () => {
+    const kv = await store({ s1: [] });
+    const name = "Check the parser";
+    await restart(kv, name);
+    const started = Date.parse((await read(kv))!.startedAt);
+    const original = await capture(kv).ask(name, new Date(started + 1000).toISOString());
+    const renamed = await capture(kv).rename("Current name", new Date(started + 2000).toISOString());
+    await forget(kv, original);
+    expect((await read(kv))?.title).toBe("Current name");
+    expect(JSON.stringify(await read(kv))).not.toContain(name);
+    await forget(kv, renamed);
+    expect(JSON.stringify(await read(kv))).not.toContain(name);
+  });
 
   it("drops old start copies from search and cannot restore them by forgetting the new prompt", async () => {
     const old = "Parser work";
@@ -1663,11 +1713,12 @@ describe("a session after one of its observations is forgotten", () => {
     await restart(kv, "New session - 2026-12-19T10:00:00.000Z");
     await forget(kv, name);
     expect((await read(kv))?.title).toBe(name);
-    const newer = await capture(kv).rename("Other name", at(4));
+    const started = Date.parse((await read(kv))!.startedAt);
+    const newer = await capture(kv).rename("Other name", new Date(started + 1000).toISOString());
     expect((await read(kv))?.title).toBe("Other name");
     expect((await read(kv))?.titleFromStart).toBeUndefined();
     await forget(kv, newer);
-    expect((await read(kv))?.title).not.toBe("Other name");
+    expect((await read(kv))?.title).toBe(name);
   });
 
   it("loses a name whose event no longer holds it", async () => {
