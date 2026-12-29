@@ -134,8 +134,12 @@
       "kind": "Retrieval",
       "mode": "count",
       "question": "When an answer spans several conversations, can the agent bring back every session it needs?",
-      "method": "The first five distinct sessions are scored against the same 470 answerable questions. All 500 ran. The other 30 lack a reference session and are excluded from both scores. Workspace groups results by session on the local server. BM25 runs in process.",
+      "method": "All 500 questions ran. Both metrics use the 470 with labeled sessions. BM25 + BGE combines keyword search with local embeddings of user turns and reranks related sessions. Workspace groups results on the local server. Each method returns five distinct sessions for scoring.",
       "rows": [
+        {
+          "label": "BM25 + BGE",
+          "revision": "8a7a7cf12e1b7f4b46a93c61eb67bd59821ff5a4"
+        },
         {
           "label": "BM25 e627b92",
           "revision": "e627b92a5b1ca63e5c89dec9f7ca2cec055ce14a"
@@ -157,11 +161,12 @@
           "n": 470,
           "unit": "questions",
           "values": [
+            450,
             411,
             408,
             404
           ],
-          "insight": "The latest BM25 search found every required session for 411 of 470 questions."
+          "insight": "The local ranker found every required session for 450 questions, 39 more than the newer BM25 run."
         },
         {
           "id": "hit",
@@ -170,11 +175,12 @@
           "n": 470,
           "unit": "questions",
           "values": [
+            465,
             459,
             460,
             457
           ],
-          "insight": "Of the 459 questions with a match in the latest BM25 run, 48 were missing at least one other required session."
+          "insight": "The top five included at least one required session for 465 questions. Of those, 15 were missing another required session."
         }
       ]
     },
@@ -423,10 +429,10 @@
           "n": 500,
           "unit": "examples",
           "values": [
-            0.898
+            0.916
           ],
-          "revision": "46fd64edea4047758ff92338736f3022dfa8a737",
-          "insight": "449 correct labels across five sources."
+          "revision": "bed3173347c984af42229d164cb5bf53f0a2cf62",
+          "insight": "458 correct labels across five datasets."
         },
         {
           "id": "events",
@@ -435,10 +441,10 @@
           "n": 1500,
           "unit": "questions",
           "values": [
-            0.9373333333333334
+            0.9446666666666667
           ],
-          "revision": "45f7198eefc97e4ed127e34fc701dc9db0419a79",
-          "insight": "1406 correct choices across three story lengths. The scorer checks the chosen continuation against the reference answer."
+          "revision": "ab7361876f9a70a02c33006d60353a95265bb693",
+          "insight": "AgentMemory chose the right continuation 1,417 times across three story lengths. The scorer checks each choice against the reference answer."
         },
         {
           "id": "facts",
@@ -459,9 +465,9 @@
           "n": 200,
           "unit": "questions",
           "values": [
-            0.14916666666666667
+            0.15583333333333335
           ],
-          "revision": "20f8bb923f37c6c6ec45e41f67cc744bd8c6d9cb",
+          "revision": "bed3173347c984af42229d164cb5bf53f0a2cf62",
           "insight": "Each question earns credit for the share of reference movies found among the first five recommendations."
         }
       ]

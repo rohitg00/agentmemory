@@ -174,3 +174,59 @@ test("recall and bounded source coverage stay separate from answer and action sc
   assert.deepEqual(suite("dolphinbench").views[0].values.slice(0, 2), [full.facts, full.k10Facts]);
   assert.deepEqual(suite("dolphinbench").views[1].values.slice(0, 2), [full.all, full.k10]);
 });
+
+test("LoCoMo counts capped answers as misses and the category totals reconstruct the chart", () => {
+  const run = grades.locomo;
+  const control = variants.find(row => row.bench === "LoCoMo");
+  assert.equal(run.sourceRevision, control.revision);
+  assert.equal(run.sortedPromptSetSha256, control.promptSetSha256);
+  assert.equal(run.questionCount, 1540);
+  assert.equal(run.retained, run.questionCount);
+  assert.equal(run.judgeCalls + run.truncated, run.retained);
+  assert.equal(run.truncated, run.retainedTruncated);
+  assert.ok(run.correct <= run.judgeCalls);
+  assert.equal(run.overall, run.correct / run.retained);
+  assert.equal(run.overall, run.allQuestions);
+  assert.equal(run.comparable, false);
+  assert.equal(run.tokenLimit, control.cap);
+  assert.equal(run.input.mean, control.inputTokens.mean);
+  assert.ok(run.input.max <= run.tokenLimit);
+  for (const digest of [run.reader.sha256, run.judge.sha256, run.responsesSha256, run.promptSetSha256]) {
+    assert.match(digest, /^[0-9a-f]{64}$/);
+  }
+  const rows = Object.entries(run.counts);
+  assert.equal(rows.length, 4);
+  assert.equal(rows.reduce((n, [, row]) => n + row.correct, 0), run.correct);
+  assert.equal(rows.reduce((n, [, row]) => n + row.questions, 0), run.retained);
+  for (const [key, row] of rows) assert.equal(run.byType[key], row.correct / row.questions);
+  assert.equal(comparison("LoCoMo").score, run.overall);
+  assert.equal(comparison("LoCoMo").tokens, run.input.mean);
+});
+
+test("LongMemEval-S retrieval and answer accuracy use separate cohorts and evidence", () => {
+  const r = grades.longMemEvalRetrieval;
+  const local = suite("longmemeval");
+  const index = local.rows.findIndex(row => row.revision === r.revision);
+  assert.ok(index >= 0);
+  assert.equal(r.questions, 500);
+  assert.equal(r.n, 470);
+  assert.equal(r.scoreAt, 5);
+  assert.ok(r.retrieved >= r.scoreAt && r.all <= r.any && r.any <= r.allRetrieved && r.allRetrieved <= r.n);
+  assert.equal(comparison("LongMemEval-S"), undefined);
+  assert.equal(comparison("LongMemEval-S retrieval").score, r.all / r.n);
+  assert.equal(comparison("LongMemEval-S retrieval").tokens, null);
+  for (const [key, view] of [["all", "all"], ["any", "hit"]]) {
+    const v = local.views.find(item => item.id === view);
+    assert.equal(v.n, r.n);
+    assert.equal(v.values[index], r[key]);
+  }
+  assert.equal(r.evidence.questions, r.n);
+  assert.equal(r.evidence.marked, 886);
+  assert.ok(r.evidence.touched <= r.evidence.marked && r.evidence.complete <= r.allRetrieved);
+  for (const field of ["n", "all", "any", "allRetrieved"]) {
+    assert.equal(Object.values(r.types).reduce((n, t) => n + t[field], 0), r[field]);
+  }
+  for (const hash of [r.dataset, r.receiptsSha256, r.rankedSessionsSha256]) {
+    assert.match(hash, /^[a-f0-9]{64}$/);
+  }
+});

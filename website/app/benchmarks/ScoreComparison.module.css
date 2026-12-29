@@ -210,7 +210,7 @@
 }
 .rangeRow {
   display: grid;
-  grid-template-columns: 10.75rem 4rem 1fr auto;
+  grid-template-columns: 12.25rem 4rem 1fr auto;
   gap: 0 20px;
   align-items: center;
   min-height: 42px;

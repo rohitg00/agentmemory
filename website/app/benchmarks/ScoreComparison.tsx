@@ -17,6 +17,7 @@ function visibleRows(b: Benchmark, peers: boolean) {
   return b.results.some(own) ? b.results.filter(r => own(r) || r.baseline) : [];
 }
 const groups: Record<string, { name: string; label: string }> = {
+  "#longmemeval-s": { name: "LongMemEval-S", label: "Metric" },
   "#beam": { name: "BEAM", label: "History size" },
   "#personamem": { name: "PersonaMem", label: "History size" },
   "#atmbench": { name: "ATM-Bench", label: "Metric" },
@@ -29,6 +30,7 @@ const families = [...new Set(benchmarks.map(b => b.local))].map(local => {
 });
 
 function optionLabel(b: Benchmark) {
+  if (b.local === "#longmemeval-s") return b === longMemEval ? "Answer accuracy" : "All sources at 5";
   if (b.local === "#atmbench") return b.name === "ATM-Bench" ? "Answer score" : "Recall@10";
   return b.name.replace(/^(BEAM|PersonaMem) /, "");
 }
@@ -37,6 +39,7 @@ type View = typeof views[number];
 const answerChart: { suite: Benchmark; view: View } = { suite: longMemEval, view: "Scores" };
 
 function Bars({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
+  const hasTokens = rows.some(row => row.tokens !== undefined);
   return (
     <div className={s.chart}>
       <div className={s.grid} aria-hidden="true">
@@ -49,7 +52,7 @@ function Bars({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
             <span className={s.bar}><strong>{displayScore(suite, row.score)}</strong></span>
             <span className={s.label}>
               <span className={s.name}>{row.name}<span aria-hidden="true">&nbsp;↗</span></span>
-              <span className={s.tokens}>{tokenLabel(row)}</span>
+              <span className={s.tokens}>{hasTokens && tokenLabel(row)}</span>
             </span>
           </a>
         ))}
@@ -145,7 +148,7 @@ function ScoreRange({ peers, choose }: { peers: boolean; choose: (suite: Benchma
       {measured.map(({ suite, local, best }) => (
         <div className={s.rangeRow} key={suite.name}>
           <button type="button" aria-label={"Compare " + suite.name} onClick={() => choose(suite)}>
-            {suite.name} <span aria-hidden="true">→</span>
+            {suite.name}&nbsp;<span aria-hidden="true">→</span>
           </button>
           <a className={s.ourScore} href={local.source} aria-label={"AgentMemory " + displayScore(suite, local.score)}>
             {displayScore(suite, local.score)}
@@ -183,7 +186,7 @@ function Overview({ peers, choose }: { peers: boolean; choose: (suite: Benchmark
       </div>
       {benchmarks.map(b => (
         <div className={s.mini} key={b.name}>
-          <h3><button type="button" onClick={() => choose(b)}>{b.name} <span aria-hidden="true">→</span></button></h3>
+          <h3><button type="button" onClick={() => choose(b)}>{b.name}&nbsp;<span aria-hidden="true">→</span></button></h3>
           <p>{b.local === "#memoryagentbench" ? "MemoryAgentBench · " : ""}{b.metric}</p>
           {visibleRows(b, peers).map(row => (
             <a key={row.name} className={s.smallBar} data-own={own(row)} href={row.source}>

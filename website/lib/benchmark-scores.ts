@@ -30,6 +30,7 @@ function compare(suite: Benchmark): Benchmark {
   return { ...suite, run, results: [local, ...suite.results].sort((a, b) => b.score - a.score) };
 }
 
+const gbrain = "https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-10-04-longmemeval-opaque-followups.md";
 const contextStream = "https://contextstream.io/benchmarks";
 const hindsight = "https://benchmarks.hindsight.ai/benchmarks";
 const mastra = "https://mastra.ai/research/observational-memory-beam";
@@ -190,6 +191,7 @@ export const memoryTasks = [
   memoryTask("ReDial", "Movie recall@5", [
     { name: "Claude 3.7", score: .183, source: mab },
     { name: "GPT-4.1 mini", score: .167, source: mab },
+    { name: "MiMo + NCM", score: .159, source: adaptiq },
     { name: "LongMemOS", score: .1408, source: longMemOS },
     { name: "BM25", score: .136, source: mab, baseline: true },
   ]),
@@ -197,6 +199,16 @@ export const memoryTasks = [
 
 export const benchmarks: Benchmark[] = [
   longMemEval,
+  compare({
+    name: "LongMemEval-S retrieval",
+    metric: "All@5",
+    local: "#longmemeval-s",
+    note: "Both studies checked for every required session on 470 questions. AgentMemory returns five distinct sessions. gbrain counts the sessions represented by its first five chunks, which can include repeats.",
+    results: [
+      { name: "gbrain + Voyage", score: 451 / 470, source: gbrain },
+      { name: "gbrain", score: 434 / 470, source: gbrain },
+    ],
+  }),
   compare({
     name: "LoCoMo",
     metric: "Answer accuracy",
