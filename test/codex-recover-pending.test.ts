@@ -264,7 +264,10 @@ it.each([
   expect(JSON.stringify([f.request.mock.calls, f.output, copies])).not.toMatch(/SECRET-TAIL|x{32}/);
 });
 
-it.each(['"<private note=\'example\' "', "'<private note=\"example\"'", '" <private note=\'example\' "'])(
+it.each([
+  '"<private note=\'example\' "', "'<private note=\"example\"'", '" <private note=\'example\' "',
+  '"<private note=example" when a > b', "'<private note=demo' when x > y",
+])(
   "preserves follow-up identity after a quoted tag fragment (%#)", async fragment => {
     const prompts = ["first", "second"].map(which => "Compare " + fragment + " in the " + which + " file");
     expect(prompts.map(prompt => stripPrivateData(prompt))).toEqual(prompts);
@@ -277,6 +280,17 @@ it.each(['"<private note=\'example\' "', "'<private note=\"example\"'", '" <priv
     expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(2);
   },
 );
+
+it("keeps distinct follow-ups after a quoted private value and real closing tag", async () => {
+  const f = fixture("first");
+  for (const which of ["first", "second"]) {
+    const data = { turn_id: "t", ...scrubHookPrompt('<private>"secret"</private>"' + which + '"') };
+    expect(data.prompt).toBe('[REDACTED]"' + which + '"');
+    const eventId = codexEvent("p", "s", "prompt_submit", data)!.eventId;
+    expect((await f.post({ ...f.body, data, eventId })).body).toMatchObject({ status: "accepted", eventId });
+  }
+  expect(await f.kv.listKeys(KV.observations("s"))).toHaveLength(2);
+});
 
 it.each([
   [false, "", ""], [true, "", ""], [false, "\nnext", "\r\nnext"], [true, "\uac00", "\u1100\u1161"],

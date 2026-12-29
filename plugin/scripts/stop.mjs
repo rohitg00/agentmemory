@@ -23,19 +23,22 @@ async function readHookInput(stream = process.stdin) {
 //#endregion
 //#region src/functions/privacy.ts
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
-function outerQuote(input, open) {
+function quoteBefore(input, open) {
 	while (open && /\s/.test(input[open - 1])) open--;
 	const quote = input[open - 1];
-	return quote === "\"" || quote === "'" || quote === "`" ? quote : void 0;
+	return quote === "\"" || quote === "'" || quote === "`" ? open - 1 : -1;
+}
+function insideWord(input, i) {
+	return /[\p{L}\p{N}_]/u.test(input[i - 1] ?? "") && /[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
 }
 function privateContentStart(input, open, start) {
 	const attribute = /[^\s"'<>/=]+\s*=\s*(["'])/y;
-	const outer = outerQuote(input, open);
+	const outer = input[quoteBefore(input, open)];
 	let valueEnd = -1;
 	for (let i = start; i < input.length; i++) {
 		if (input[i] === ">") return i + 1;
 		if (input[i] === "<") return valueEnd >= 0 ? input.length : -1;
-		if (input[i] === outer && (i === valueEnd || /\s/.test(input[i - 1]))) return -1;
+		if (input[i] === outer && !insideWord(input, i)) return -1;
 		if (!/\s/.test(input[i])) continue;
 		attribute.lastIndex = i + 1;
 		const match = attribute.exec(input);
@@ -46,18 +49,33 @@ function privateContentStart(input, open, start) {
 	}
 	return valueEnd >= 0 ? input.length : -1;
 }
+function quotedCloseEnd(input, from, open, end) {
+	const left = quoteBefore(input, open);
+	if (left < from) return -1;
+	const quote = input[left];
+	while (end < input.length && /\s/.test(input[end])) end++;
+	if (input[end] !== quote) return -1;
+	if (left === from || /\s/.test(input[left - 1]) && /\s/.test(input[end + 1] ?? " ")) return end + 1;
+	let inString = false;
+	for (let i = from; i < open; i++) if (input[i] === "\\") i++;
+	else if (input[i] === quote && !insideWord(input, i)) inString = !inString;
+	return inString ? end + 1 : -1;
+}
 function redactPrivateBlocks(input, legacy = false) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
 	let out = "";
 	let cursor = 0;
 	let depth = 0;
+	let contentStart = 0;
 	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
 		const closing = match[0].startsWith("</");
 		if (closing && depth && !legacy) {
-			const quote = outerQuote(input, match.index);
-			let end = tokens.lastIndex;
-			while (end < input.length && /\s/.test(input[end])) end++;
-			if (quote && input[end] === quote) continue;
+			const end = quotedCloseEnd(input, contentStart, match.index, tokens.lastIndex);
+			if (end !== -1) {
+				contentStart = end;
+				tokens.lastIndex = end;
+				continue;
+			}
 		}
 		if (!closing) if (legacy) {
 			const end = input.indexOf(">", tokens.lastIndex);
@@ -68,6 +86,7 @@ function redactPrivateBlocks(input, legacy = false) {
 			if (start === -1) continue;
 			tokens.lastIndex = start;
 		}
+		contentStart = tokens.lastIndex;
 		if (depth === 0) {
 			if (closing) continue;
 			out += input.slice(cursor, match.index);

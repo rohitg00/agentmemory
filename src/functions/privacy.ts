@@ -2,22 +2,26 @@ import type { IIIClient } from "iii-sdk";
 
 const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
 
-function outerQuote(input: string, open: number) {
+function quoteBefore(input: string, open: number): number {
   while (open && /\s/.test(input[open - 1]!)) open--;
   const quote = input[open - 1];
-  return quote === '"' || quote === "'" || quote === '`' ? quote : undefined;
+  return quote === '"' || quote === "'" || quote === '`' ? open - 1 : -1;
+}
+
+// An apostrophe in don't (or a quote in an unquoted attribute) is data.
+function insideWord(input: string, i: number): boolean {
+  return /[\p{L}\p{N}_]/u.test(input[i - 1] ?? "") && /[\p{L}\p{N}_]/u.test(input[i + 1] ?? "");
 }
 
 function privateContentStart(input: string, open: number, start: number): number {
   const attribute = /[^\s"'<>/=]+\s*=\s*(["'])/y;
-  const outer = outerQuote(input, open);
+  const outer = input[quoteBefore(input, open)];
   let valueEnd = -1;
   for (let i = start; i < input.length; i++) {
     if (input[i] === ">") return i + 1;
     if (input[i] === "<") return valueEnd >= 0 ? input.length : -1;
-    // Only a matching outer delimiter at an attribute boundary ends
-    // a quoted example. Apostrophes inside unquoted values are data.
-    if (input[i] === outer && (i === valueEnd || /\s/.test(input[i - 1]!))) return -1;
+    // A code example can end immediately after an unquoted value.
+    if (input[i] === outer && !insideWord(input, i)) return -1;
     if (!/\s/.test(input[i]!)) continue;
     attribute.lastIndex = i + 1;
     const match = attribute.exec(input);
@@ -31,19 +35,41 @@ function privateContentStart(input: string, open: number, start: number): number
   return valueEnd >= 0 ? input.length : -1;
 }
 
+// In '"secret"</private>"public"' the left quote ends a string. In
+// '"</private>"' it starts one. Only scan the text since the last tag
+// or consumed example so a long run of examples stays linear.
+function quotedCloseEnd(input: string, from: number, open: number, end: number): number {
+  const left = quoteBefore(input, open);
+  if (left < from) return -1;
+  const quote = input[left];
+  while (end < input.length && /\s/.test(input[end]!)) end++;
+  if (input[end] !== quote) return -1;
+  // A standalone example stays private even after stray quotes (e.g. 5" monitor).
+  if (left === from || (/\s/.test(input[left - 1]!) && /\s/.test(input[end + 1] ?? " "))) return end + 1;
+  let inString = false;
+  for (let i = from; i < open; i++) {
+    if (input[i] === "\\") i++;
+    else if (input[i] === quote && !insideWord(input, i)) inString = !inString;
+  }
+  return inString ? end + 1 : -1;
+}
+
 function redactPrivateBlocks(input: string, legacy = false): string {
   const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
   let out = "";
   let cursor = 0;
   let depth = 0;
+  let contentStart = 0;
   for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
     const closing = match[0].startsWith("</");
     // A quoted closing example cannot end an enclosing private block.
     if (closing && depth && !legacy) {
-      const quote = outerQuote(input, match.index);
-      let end = tokens.lastIndex;
-      while (end < input.length && /\s/.test(input[end]!)) end++;
-      if (quote && input[end] === quote) continue;
+      const end = quotedCloseEnd(input, contentStart, match.index, tokens.lastIndex);
+      if (end !== -1) {
+        contentStart = end;
+        tokens.lastIndex = end;
+        continue;
+      }
     }
     // Scan each attribute list once, even for many unterminated prefixes.
     if (!closing) {
@@ -57,6 +83,7 @@ function redactPrivateBlocks(input: string, legacy = false): string {
         tokens.lastIndex = start;
       }
     }
+    contentStart = tokens.lastIndex;
     if (depth === 0) {
       if (closing) continue;
       out += input.slice(cursor, match.index);

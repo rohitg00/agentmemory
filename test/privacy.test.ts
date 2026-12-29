@@ -75,6 +75,33 @@ describe("stripPrivateData", () => {
     expect(scrubRecord({ prompt: input })).toEqual({ prompt: "a [REDACTED] z" });
   });
 
+  it("distinguishes quoted closing examples from adjacent private and public strings", () => {
+    for (const q of ['"', "'", "`"]) {
+      for (const gap of ["", " "]) {
+        const suffix = gap + q + "public" + q;
+        const input = "a <private>" + q + "secret" + q + gap + "</private>" + suffix;
+        expect(stripPrivateData(input)).toBe("a [REDACTED]" + suffix);
+        const literal = q + gap + "</private>" + gap + q;
+        expect(stripPrivateData("a <private>don't echo " + literal + " hidden</private> z")).toBe("a [REDACTED] z");
+      }
+    }
+    expect(stripPrivateData('a <private>"say \\"yes\\""</private>"public"')).toBe('a [REDACTED]"public"');
+    expect(stripPrivateData('a <private>"secret "</private>"public"')).toBe('a [REDACTED]"public"');
+    for (const text of ['5" monitor', 'a `x="5` snippet', 'say "use']) {
+      expect(stripPrivateData('a <private>' + text + ' "</private>" hidden</private> z')).toBe("a [REDACTED] z");
+    }
+    expect(stripPrivateData('a <private>' + '"</private>" '.repeat(32_768) + "hidden</private> z")).toBe("a [REDACTED] z");
+  });
+
+  it("ends incomplete quoted examples after unquoted values before a later comparison", () => {
+    for (const q of ['"', "'", "`"]) {
+      const snippet = "Explain " + q + "<private note=example" + q + " when a > b";
+      expect(stripPrivateData(snippet + " <private>x</private> done")).toBe(snippet + " [REDACTED] done");
+      const tag = q + "<private reason=don" + q + "t-store>hidden</private>" + q;
+      expect(stripPrivateData(tag)).toBe(q + "[REDACTED]" + q);
+    }
+  });
+
   it("scans repeated private prefixes and quoted snippets in the hook budget", () => {
     for (const prefix of ["<private ", '<private a="1" ', 'const x = "<private " ', 'const x = "<private a=\'1\' " ']) {
       const text = prefix.repeat(32_768);
