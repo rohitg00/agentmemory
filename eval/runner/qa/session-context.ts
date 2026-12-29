@@ -74,19 +74,22 @@ const smallNumbers = "zero one two three four five six seven eight nine ten elev
 function relativeDay(question: string, timestamp?: string) {
   if (!timestamp || !/\b(?:ago|yesterday)\b/i.test(question)) return;
   const date = calendarDate(timestamp);
-  if (!date || question.match(/\b(?:ago|yesterday|today|tomorrow)\b/gi)?.length !== 1) return;
-  if (/\byesterday\b/i.test(question)) {
-    return /\b(?:before|after)\s+yesterday\b/i.test(question) ? undefined : date.getTime() - dayMs;
-  }
-  const offset = /(?:^|\s)([a-z]+|\d+)\s+(day|week)s?\s+ago\b/i.exec(question);
+  if (!date) return;
+  const offset = /\byesterday\b|(?:^|\s)([a-z]+|\d+)\s+(day|week)s?\s+ago\b/i.exec(question);
   if (!offset) return;
-  // Exclude ranges and compound numbers such as "twenty one days ago".
-  const prefix = question.slice(0, offset.index).trim().toLowerCase().split(/\s+/);
-  const last = prefix.at(-1) ?? "";
-  if (/^(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)$/.test(last)) return;
-  const prev = prefix.at(-2) ?? "";
-  if (/^(?:or|and|to)$/.test(last) && (smallNumbers.includes(prev) || /^\d+$/.test(prev))) return;
-  const word = offset[1].toLowerCase();
+
+  // Only an exact day can seed a match. Reject other time references, ranges,
+  // qualifiers and compound numbers rather than interpreting their suffix.
+  const before = question.slice(0, offset.index).trimEnd().toLowerCase().replace(/\s+/g, " ");
+  const rest = before + " " + question.slice(offset.index + offset[0].length);
+  if (/\b(?:or|ago|yesterday|today|tomorrow|(?:last|next|this|past|previous)\s+(?:week|month|year))\b/i.test(rest)) return;
+  if (/\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/i.test(rest)) return;
+  if (/(?:[-\u2012-\u2014±~<>≤≥]|\b(?:before|after|since|until|about|around|roughly|approximately|nearly|almost|over|under|than|at least|at most|at minimum|at maximum))$/.test(before)) return;
+  const prev = before.replace(/ (?:and|to|through)$/, "").split(" ").at(-1) ?? "";
+  if (smallNumbers.includes(prev) ||
+      /^(?:\d+|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million|hours?|days?|weeks?|months?|years?)$/.test(prev)) return;
+  const word = offset[1]?.toLowerCase();
+  if (!word) return date.getTime() - dayMs;
   const amount = word === "a" ? 1 : Number(word) || smallNumbers.indexOf(word);
   if (!Number.isSafeInteger(amount) || amount <= 0) return;
   return date.getTime() - amount * (/week/i.test(offset[2]) ? 7 : 1) * dayMs;
@@ -95,7 +98,15 @@ function relativeDay(question: string, timestamp?: string) {
 // The question can name a day when a related event was discussed. Compare
 // openers across days, so a busy date alone cannot promote unrelated sessions.
 function promoteRelated(pool: Match[], sessions: Map<string, Session>, target: number) {
-  const days = pool.map(m => calendarDate(sessions.get(m.sessionId)?.timestamp)?.getTime());
+  const days = pool.map(m => {
+    const session = sessions.get(m.sessionId);
+    let day = calendarDate(session?.timestamp)?.getTime();
+    for (const extra of session?.additionalTimestamps ?? []) {
+      if (day === target) break;
+      day = calendarDate(extra)?.getTime() ?? day;
+    }
+    return day;
+  });
   const pairs: [number, number][] = [];
   const scores: number[] = [];
   for (const [i, a] of pool.entries()) {

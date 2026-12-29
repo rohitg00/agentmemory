@@ -258,11 +258,11 @@ describe("LongMemEval compact reader", () => {
     });
     const adapter = contextAdapter(vectors);
     const state = await adapter.init(sessions);
-    async function ranked(question: string, asOf?: string) {
+    async function ranked(question: string, asOf?: string, index = state) {
       vectors.set(question, Float32Array.of(1, 0, 0, 0));
-      const rows = await adapter.query(question, state, sessions.length, asOf);
+      const rows = await adapter.query(question, index, sessions.length, asOf);
       expect(rows.every((r, i) => !i || rows[i - 1].score >= r.score)).toBe(true);
-      expect(await adapter.query(question, state, 5, asOf)).toEqual(rows.slice(0, 5));
+      expect(await adapter.query(question, index, 5, asOf)).toEqual(rows.slice(0, 5));
       return rows.slice(0, 5).map(r => r.sessionId);
     }
     const question = "Which occasion was a week ago?";
@@ -280,9 +280,22 @@ describe("LongMemEval compact reader", () => {
     }
     expect(await ranked("Which occasion was one or two weeks ago?", "2024-03-14")).toEqual(original);
     expect(await ranked("What happened the day before yesterday?", "2024-03-01")).toEqual(original);
-    for (const when of ["how many days ago", "1.5 weeks ago", "a week ago or yesterday", "twenty one weeks ago"]) {
+    for (const when of [
+      "how many days ago", "1.5 weeks ago", "a week ago or yesterday", "twenty one weeks ago",
+      "one hundred and seven days ago", "2 - 7 days ago", "at least a week ago", "about a week ago",
+      "more than a week ago", "6 to 7 days ago", "nearly seven days ago",
+    ]) {
       expect(await ranked("Which occasion was " + when + "?", "2024-03-07")).toEqual(original);
     }
+    expect(await ranked("Was it yesterday or last week?", "2024-03-01")).toEqual(original);
+    expect(await ranked("Was it seven days ago?", "2024-03-07")).toEqual(related);
+
+    const coalesced = sessions.map((s, i) => ({
+      ...s, timestamp: "2024-02-27", additionalTimestamps: i === 5 ? ["invalid", s.timestamp, "2024-02-28"] : [],
+    }));
+    expect(await ranked(question, "2024-03-07", await adapter.init(coalesced))).toEqual(related);
+    coalesced[6].additionalTimestamps.push("2024-02-29");
+    expect(await ranked(question, "2024-03-07", await adapter.init(coalesced))).toEqual(original);
   });
 
   it("keeps ties stable and falls back to keyword search for assistant-only histories", async () => {
