@@ -695,7 +695,7 @@ async function main() {
     `Ready. ${embeddingProvider && !vectorsOff ? "Triple-stream (BM25+Vector+Graph)" : "BM25+Graph"} search active.`,
   );
   bootLog(
-    `REST API: 151 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
+    `REST API: 152 endpoints at http://localhost:${config.restPort}/agentmemory/*`,
   );
   bootLog(
     `MCP surface (opt-in via \`npx @agentmemory/mcp\`): ${getAllTools().length} tools · 6 resources · 3 prompts`,

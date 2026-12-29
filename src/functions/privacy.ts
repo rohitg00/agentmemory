@@ -1,37 +1,240 @@
 import type { IIIClient } from "iii-sdk";
 
-const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
+const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
 
-function redactPrivateBlocks(input: string): string {
+function quoteBefore(input: string, open: number): number {
+  while (open && /\s/.test(input[open - 1]!)) open--;
+  const quote = input[open - 1];
+  return quote === '"' || quote === "'" || quote === '`' ? open - 1 : -1;
+}
+
+type PrivateTag = {
+  at: number;
+  end: number;
+  kind: "open" | "fragment" | "close" | "boundary";
+  valueEnd?: number;
+  comparison?: boolean;
+  bareOperator?: boolean;
+  spare?: number;
+};
+
+// Check the token before a quoted operand, even when a long run of
+// whitespace separates it from an operator or a return statement.
+function expectsOperand(input: string, left: number): boolean {
+  if (left < 0) return false;
+  while (left && /\s/.test(input[left - 1]!)) left--;
+  const lead = input.slice(Math.max(0, left - 16), left);
+  return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
+}
+
+function privateOpener(input: string, at: number, start: number): PrivateTag | undefined {
+  const left = quoteBefore(input, at);
+  const outer = input[left];
+  const expression = expectsOperand(input, left);
+  const assignment = /[^\s"'<>/=]+\s*=\s*/y;
+  let quotedValue = false;
+  let fragment = false;
+  let comparison = false;
+  let afterQuote = false;
+  let simpleOperand = false;
+  let clause = false;
+  for (let i = start; i < input.length;) {
+    if (input[i] === ">") {
+      // Never use the first token of a possible private body as evidence
+      // of a comparison. For a bare operator, require expression syntax
+      // to the left of the quoted operand.
+      if (fragment && (!afterQuote || simpleOperand)) comparison ||= expression;
+      return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison, bareOperator: fragment && !afterQuote };
+    }
+    if (input[i] === "<") break;
+    if (/\s/.test(input[i]!)) { i++; continue; }
+    if (input[i] === outer) return; // outer quote after a complete attribute or bare prefix
+    if (fragment) comparison ||= clause;
+    assignment.lastIndex = i;
+    const assigned = assignment.test(input);
+    if (assigned) {
+      if (fragment) {
+        simpleOperand = false;
+        afterQuote = true;
+      }
+      i = assignment.lastIndex;
+      const quote = input[i];
+      if (quote === '"' || quote === "'") {
+        const end = input.indexOf(quote, i + 1);
+        if (end === -1) return fragment ? undefined : { at, end: input.length, kind: "open" };
+        quotedValue = true;
+        i = end + 1;
+        continue;
+      }
+    }
+    // Bare labels and unquoted values are whole tokens, including
+    // apostrophes and punctuation. An outer quote ending a token may
+    // delimit an example. Later assignments in prose cannot undo it.
+    const word = i;
+    while (i < input.length && !/[\s<>]/.test(input[i]!)) i++;
+    if (fragment && !assigned) {
+      // A quoted example can be followed by a condition or expression.
+      // Treat ordinary flag attributes alike regardless of how the
+      // preceding value ends. Padding alone never proves a comparison.
+      const name = input.slice(word, i);
+      simpleOperand = !afterQuote && /^(?:[\p{L}_]|[+-]?\d+)$/u.test(name);
+      afterQuote = true;
+      clause = /^(?:if|when|then|where|while|unless|until|given|and|or|assert)$/i.test(name);
+      comparison ||= /[.()[\]+:*?!\\/]/u.test(name);
+    }
+    if (outer && (input[i] !== ">" || expression)) {
+      // A comma, period or closing bracket can follow a quoted snippet.
+      // An embedded apostrophe in a label like don't-copy stays data.
+      const token = input.slice(word, i);
+      const quote = token.lastIndexOf(outer);
+      if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) {
+        fragment = true;
+        comparison ||= quote < token.length - 1;
+      }
+    }
+  }
+  return quotedValue && !fragment ? { at, end: input.length, kind: "open" } : undefined;
+}
+
+// Return the next value's delimiter, Infinity for a clipped value, and
+// undefined for quoted examples such as print("</private>").
+function adjacentValueEnd(input: string, from: number, left: number, right: number): number | undefined {
+  const quote = input[left]!;
+  let start = -1;
+  for (let i = from; i < left; i++) {
+    if (input[i] === "\\") i++;
+    else if (input[i] === quote) start = i;
+  }
+  if (start < from || (start > from && !/[\s=:]/.test(input[start - 1]!))) return;
+  // Stop at the next unescaped delimiter, including the right quote
+  // of any later candidate using this delimiter.
+  let markup = false;
+  for (let i = right + 1; i < input.length; i++) {
+    if (input[i] === "\\") i++;
+    else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
+    else if (input[i] === ">") markup = false;
+    else if (input[i] === quote) {
+      // A quote starting an HTML attribute belongs to the public value.
+      if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") &&
+          !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
+      if (start !== from && /\s/.test(input[left - 1]!) && /\s/.test(input[right + 1] ?? "")) return Infinity;
+      return i;
+    }
+  }
+  // A whole quoted private value can precede a clipped public string.
+  if (start === from && !/\s/.test(input[left - 1]!) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return Infinity;
+  return undefined;
+}
+
+function privateTags(input: string, legacy: boolean) {
   const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+  const tags: PrivateTag[] = [];
+  let from = 0;
+  for (let m = tokens.exec(input); m; m = tokens.exec(input)) {
+    const at = m.index;
+    if (!m[0].startsWith("</")) {
+      if (legacy) {
+        const end = input.indexOf(">", tokens.lastIndex);
+        if (end === -1) break;
+        tags.push({ at, end: end + 1, kind: "open" });
+        tokens.lastIndex = end + 1;
+      } else {
+        const tag = privateOpener(input, at, tokens.lastIndex);
+        if (!tag) continue;
+        tags.push(tag);
+        tokens.lastIndex = tag.end;
+      }
+    } else {
+      const end = tokens.lastIndex;
+      const left = legacy ? -1 : quoteBefore(input, at);
+      let right = end;
+      while (right < input.length && /\s/.test(input[right]!)) right++;
+      if (left >= from && input[left] === input[right]) {
+        const valueEnd = adjacentValueEnd(input, from, left, right);
+        if (valueEnd !== undefined) {
+          tags.push({ at, end, kind: "boundary", valueEnd });
+        }
+        tokens.lastIndex = right + 1;
+      } else {
+        tags.push({ at, end, kind: "close" });
+      }
+    }
+    from = tokens.lastIndex;
+  }
+  // Reserve structural closes for active blocks. A later quoted fragment
+  // may claim a close ahead of a boundary only if the public value ends
+  // before that fragment and the latter has its own closing delimiter.
+  const operand = /\s*(?:[+-]?\d|=|[\p{L}_](?![\p{L}\p{N}_]))/uy;
+  let possible = 0;
+  let definite = 0;
+  let nextFragment = Infinity;
+  let independent = 0;
+  let tentative: PrivateTag | undefined;
+  for (let i = tags.length - 1; i >= 0; i--) {
+    const tag = tags[i]!;
+    if (tag.kind !== "fragment") tentative = undefined;
+    if (tag.kind === "close" || tag.kind === "boundary") {
+      if (tag.kind === "boundary") {
+        tag.spare = tag.valueEnd! < nextFragment ? independent : definite;
+      } else {
+        definite++;
+        independent++;
+      }
+      // A boundary with a spare real close is an alternative, not a
+      // second match for an earlier example.
+      if (!tag.spare) possible++;
+    } else {
+      // Allocate each available close once. A fragment followed by
+      // ordinary words holds a tentative match only until a stronger
+      // opener needs it. Never take an active block's sole close.
+      if (tag.kind === "fragment") {
+        if (!possible && tentative && !tag.comparison) {
+          tentative.spare = 0;
+          possible++;
+        }
+        // A plausible opener without a structural close still protects
+        // its body. Quoted closing examples cannot prove it complete.
+        tag.spare = tag.comparison ? possible : Math.max(1, possible);
+        nextFragment = quoteBefore(input, tag.at);
+        if (possible) tentative = tag.comparison ? tag : undefined;
+      } else {
+        definite = Math.max(0, definite - 1);
+      }
+      // A possible comparison inside an active block can only extend
+      // that block's protection. Never let its RHS unmask an opener.
+      operand.lastIndex = tag.end;
+      if (!tag.comparison && !(tag.bareOperator && operand.test(input))) independent = Math.max(0, independent - 1);
+      possible = Math.max(0, possible - 1);
+    }
+  }
+  return tags;
+}
+
+function redactPrivateBlocks(input: string, legacy = false): string {
   let out = "";
   let cursor = 0;
   let depth = 0;
-  for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
-    const closing = match[0].startsWith("</");
-    if (depth === 0) {
-      if (closing) continue;
-      out += input.slice(cursor, match.index);
-      depth = 1;
-    } else if (closing) {
-      depth -= 1;
-      if (depth === 0) {
+  for (const tag of privateTags(input, legacy)) {
+    if (tag.kind === "open" || tag.kind === "fragment") {
+      if (tag.kind === "fragment" && tag.spare! <= depth) continue;
+      if (depth++ === 0) out += input.slice(cursor, tag.at);
+    } else if (depth) {
+      if (tag.kind === "boundary" && tag.spare! >= depth) continue;
+      if (--depth === 0) {
         out += "[REDACTED]";
-        cursor = match.index + match[0].length;
+        cursor = tag.end;
       }
-    } else {
-      depth += 1;
     }
   }
-  if (depth > 0) return `${out}[REDACTED]`;
-  return out + input.slice(cursor);
+  return depth ? out + "[REDACTED]" : out + input.slice(cursor);
 }
 
 const JSON_CREDENTIAL_RE =
   /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
 
+const LEGACY_ASSIGNMENT = /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi;
 const SECRET_PATTERN_SOURCES = [
-  /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
+  LEGACY_ASSIGNMENT,
   /Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
   /(?<![\p{L}\p{N}\p{M}_])sk-proj-[A-Za-z0-9\-_]{20,}/gu,
   /(?<![\p{L}\p{N}\p{M}_])(?:sk|pk|rk|ak)-[A-Za-z0-9][A-Za-z0-9\-_]{19,}/gu,
@@ -58,28 +261,123 @@ export function stripPrivateData(input: string): string {
   return stripSecrets(redactPrivateBlocks(input));
 }
 
+// Comparison only. A v1 hook and its spool each stopped at the first
+// '>', even inside a quoted attribute. Never deliver this spelling.
+export function legacyPrivateSpelling(input: string): string {
+  const hook = stripSecrets(redactPrivateBlocks(input, true));
+  return stripSecrets(redactPrivateBlocks(hook, true));
+}
+
 export function stripImportData(input: string): string {
-  return redactSecrets(redactPrivateBlocks(input), true);
+  return redactSecrets(redactPrivateBlocks(input), "import");
+}
+
+// Character equivalence only. Callers comparing historical spellings
+// must not run the current private-tag parser over them a second time.
+export function normalizePromptCharacters(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").normalize("NFC");
+}
+
+function normalizeImportText(text: string): string {
+  // Control characters can delimit private tag attributes. Redact before
+  // removing them and scan again afterwards for newly joined tags.
+  return normalizePromptCharacters(redactPrivateBlocks(text));
+}
+
+export function scrubImportText(text: string): string {
+  return stripImportData(normalizeImportText(text));
+}
+
+// The hook, receiver, legacy comparison and transcript must derive the
+// same address. General imports retain the stricter credential rule.
+export function scrubCodexPrompt(text: string): string {
+  return redactSecrets(redactPrivateBlocks(normalizeImportText(text)), "codex");
+}
+
+// A clipped legacy source can end inside a credential name. Give the
+// receiver a kind per mask: qualified (q), bare (b), already scrubbed
+// (s), or a literal or unverified placeholder (?). An optional delimiter indicates
+// where a partially masked legacy value ends. No field names or values.
+export function scrubHookPrompt(text: string): { prompt: string; maskKinds?: string } {
+  // Hints may guide legacy comparisons, but must never affect the text
+  // used for identity or expose a suffix hidden by a later redaction pass.
+  const prompt = scrubCodexPrompt(text);
+  if (!prompt.includes("[REDACTED_SECRET]")) return { prompt };
+  const tagged = redactSecrets(redactPrivateBlocks(normalizeImportText(text)), "codex", true);
+  if (tagged.replace(/\0[qbs][12~]?/g, "") !== prompt) return { prompt };
+  let maskKinds = "";
+  for (const marker of tagged.matchAll(/\[REDACTED_SECRET(?:\0([qbs][12~]?))?\]/g)) {
+    // Even the shortest field takes more than four bytes in a 16 KiB preview.
+    if (maskKinds.length >= 4095) break;
+    maskKinds += marker[1]?.replace("1", '"').replace("2", "'") ?? "?";
+  }
+  return maskKinds ? { prompt, maskKinds } : { prompt };
 }
 
 export function stripSecrets(input: string): string {
-  return redactSecrets(input, false);
+  return redactPass(input, "legacy", false);
 }
 
-function redactSecrets(input: string, importing: boolean): string {
-  let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-  result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
-  result = result.replace(JSON_CREDENTIAL_RE, '$1[REDACTED_SECRET]"');
-  if (importing) {
-    // Match the complete value before the general token patterns can mask just its prefix.
+function redactSecrets(input: string, mode: "import" | "codex", classify = false): string {
+  // Masking one value can expose a word boundary for the next. The hook,
+  // worker and importer must agree even when the hook already scrubbed it.
+  let text = input;
+  for (let pass = 0; pass < 4; pass++) {
+    const clean = redactPass(text, mode, classify);
+    if (clean === text) return clean;
+    text = clean;
+  }
+  // Never return a partially scrubbed or unstable value.
+  return "[REDACTED_SECRET]";
+}
+
+// The legacy scrubber sometimes consumed only the alphanumeric prefix
+// of a value. Distinguish a quoted remainder from an unquoted one.
+function maskHint(field: string, qualified: boolean): string {
+  const kind = qualified ? "q" : "b";
+  if (field.length < 20) return kind;
+  const previous = stripSecrets(field);
+  const marker = "[REDACTED_SECRET]";
+  const at = previous.indexOf(marker);
+  if (at < 0 || at + marker.length === previous.length) return kind;
+  // A bare field with a mask inside its value still has a visible label.
+  // Only mark a legacy remainder when v1 swallowed the label itself.
+  if (!qualified && at > 0) return kind;
+  // Use neutral tags until all passes finish. A literal quote in a hint
+  // would prematurely terminate a surrounding credential on the next pass.
+  const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+  return kind + (quote === '"' ? "1" : quote === "'" ? "2" : "~");
+}
+
+// Only a complete, unqualified TypeScript annotation on the literal
+// identifier token. Quoted values, assignments and longer values stay masked.
+const TOKEN_ANNOTATION = /^token[ \t]*:[ \t]*(?:number|boolean|string|bigint|symbol|object|unknown|never|void|any)(?:\[\])*[)}\]]*`?\.?$/;
+
+export function isTokenAnnotation(field: string): boolean {
+  return TOKEN_ANNOTATION.test(field);
+}
+
+function redactPass(input: string, mode: "legacy" | "import" | "codex", classify: boolean): string {
+  const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
+  let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), standard);
+  result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), standard + "@");
+  result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + '"');
+  if (mode !== "legacy") {
+    // A preview can stop at the escape itself. Consume that last slash
+    // inside the quoted field instead of falling back to one bare word.
     result = result.replace(
-      /\b(?:[\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi,
-      "[REDACTED_SECRET]",
-    ).replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, "[REDACTED_SECRET]");
+      /\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi,
+      (field: string, qualifier: string | undefined) => {
+        if (mode === "codex" && isTokenAnnotation(field)) return field;
+        return classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]";
+      },
+    ).replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
   }
   for (const source of SECRET_PATTERN_SOURCES) {
     const pattern = new RegExp(source.source, source.flags);
-    result = result.replace(pattern, "[REDACTED_SECRET]");
+    // A match here escaped the complete assignment matcher above. V1
+    // can cover only a prefix, so never attest it as a complete token.
+    result = result.replace(pattern, classify && source === LEGACY_ASSIGNMENT ? "[REDACTED_SECRET]" : standard);
   }
   return result;
 }

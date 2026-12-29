@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
 import { KV } from "../src/state/schema.js";
+import { codexEvent } from "../src/capture/event-id.js";
+import { safeSessionId } from "../src/utils/utf16.js";
 
 vi.mock("../src/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -61,7 +63,11 @@ describe("hook event ids for distinct events under one prompt", () => {
           received.push(JSON.parse(raw));
         } catch {}
         res.writeHead(201, { "content-type": "application/json" });
-        res.end(JSON.stringify({ status: "accepted" }));
+        const event = received.at(-1);
+        const eventId = event?.hookType === "stop"
+          ? codexEvent(String(event.project).trim(), String(event.sessionId).trim(), "stop", event.data as Record<string, unknown>)?.eventId
+          : event?.eventId;
+        res.end(JSON.stringify({ status: "accepted", eventId }));
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -89,8 +95,8 @@ describe("hook event ids for distinct events under one prompt", () => {
       child.on("close", () => resolve());
       child.stdin.end(JSON.stringify(payload));
     });
-    expect(received).toHaveLength(before + 1);
-    return received[received.length - 1]!;
+    expect(received).toHaveLength(before + (script === "stop.mjs" ? 2 : 1));
+    return received[before]!;
   }
 
   it("gives two subagents that stop in the same prompt different ids", async () => {
@@ -157,6 +163,321 @@ describe("hook event ids for distinct events under one prompt", () => {
     const a = await send("notification.mjs", payload);
     const b = await send("notification.mjs", payload);
     expect(a.eventId).not.toBe(b.eventId);
+  });
+
+  it("removes private attributes before control characters are normalized in Codex prompts", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const submit = (prompt: string) => send("prompt-submit.mjs", {
+        ...turn, hook_event_name: "UserPromptSubmit", turn_id: "private", prompt,
+      });
+      const live = await submit('keep <private\freason="x">CANARY</private> rest');
+      expect(live.data).toEqual({ turn_id: "private", prompt: "keep [REDACTED] rest" });
+      expect(live.eventId).toEqual((await submit("keep [REDACTED] rest")).eventId);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  // Send the canonical spelling once per group, then check every variant
+  // against that real hook delivery and its content-addressed event ID.
+  it.each([
+    {
+      expected: 'show [REDACTED] ok',
+      prompts: [
+        'show <private>5" display, print("</private>") CANARY</private> ok',
+        'show <private>"mixed code: "</private>"token CANARY <private>nested</private> hidden</private> ok',
+        `show <private>"data"</private>"CANARY and '<private a=demo' when a > b</private> ok`,
+        'show <private>say "here "</private>" CANARY and "<private a=demo" when a > b</private> ok',
+      ],
+    },
+    {
+      expected: "show '[REDACTED]' ok",
+      prompts: [
+        "show '<private reason=users'-only>CANARY</private>' ok",
+        "show '<private don't-share>CANARY</private>' ok",
+        "show '<private reason=users.' >CANARY <private>nested</private> hidden</private>' ok",
+        "show '<private reason=ops.' flag extra>CANARY</private>' ok",
+        `show '<private name=ops.' > CANARY and "<private x=demo" when x>y</private>' ok`,
+      ],
+    },
+    { expected: 'show "[REDACTED]" ok', prompts: ['show "<private reason=team."-only>CANARY</private>" ok'] },
+    { expected: 'show [REDACTED]"public"', prompts: ['show <private>"CANARY"</private>"public"'] },
+    { expected: 'show "<private reason=test" when x > y', prompts: ['show "<private reason=test" when x > y'] },
+    { expected: 'show [REDACTED]"?" ok', prompts: ['show <private>"!"</private>"?" ok'] },
+    {
+      expected: 'show [REDACTED]"visible" and "</private>" ok',
+      prompts: [
+        'show <private>"CANARY"</private>"visible" and "</private>" ok',
+      ],
+    },
+    {
+      expected: 'show "<private flag=value" then set x=1 and test x > y',
+      prompts: [
+        'show "<private flag=value" then set x=1 and test x > y',
+      ],
+    },
+    {
+      expected: `show '[REDACTED]"visible"' ok`,
+      prompts: [
+        `show '<private reason=ops.' >"CANARY"</private>"visible"' ok`,
+        `show '<private reason=ops.' flag=ok>"CANARY"</private>"visible"' ok`,
+      ],
+    },
+    {
+      expected: "show '[REDACTED]",
+      prompts: [
+        `show '<private reason=ops.' >CANARY "</private>" tail`,
+        `show '<private reason=ops.' > CANARY "</private>" tail`,
+        `show '<private reason=ops.' other=ok > CANARY "</private>" tail`,
+        `show '<private reason=ops.' > CANARY <private>nested</private> "</private>" tail`,
+      ],
+    },
+    { expected: 'show [REDACTED]"<b>public</b>" ok', prompts: ['show <private>"CANARY"</private>"<b>public</b>" ok'] },
+    {
+      expected: 'show "<private flag=value", then set x=1 and test x > y',
+      prompts: [
+        'show "<private flag=value", then set x=1 and test x > y',
+      ],
+    },
+    {
+      expected: `show [REDACTED]"visible" and '[REDACTED]' ok`,
+      prompts: [
+        `show <private>"CANARY"</private>"visible" and '<private reason=ops.' flag=ok>CANARY</private>' ok`,
+      ],
+    },
+    {
+      expected: 'show [REDACTED]"<a href="foo">text</a>" ok',
+      prompts: [
+        'show <private>"CANARY"</private>"<a href="foo">text</a>" ok',
+      ],
+    },
+    {
+      expected: `show [REDACTED]"<b id="b">public</b>" and '[REDACTED]' ok`,
+      prompts: [
+        `show <private>"CANARY"</private>"<b id="b">public</b>" and '<private name=ops.' other=ok >CANARY</private>' ok`,
+      ],
+    },
+    {
+      expected: `show "<private x=demo" when a > b and '[REDACTED]' ok`,
+      prompts: [
+        `show "<private x=demo" when a > b and '<private reason=ops.' > CANARY</private>' ok`,
+      ],
+    },
+    {
+      expected: `show "<private x=demo" when a > b and '[REDACTED] ok`,
+      prompts: [
+        `show "<private x=demo" when a > b and '<private reason=ops.' > CANARY</private> ok`,
+      ],
+    },
+    {
+      expected: `show [REDACTED]"PUBLIC" then '[REDACTED] ok`,
+      prompts: [
+        `show <private>"data"</private>"PUBLIC" then '<private name=ops.' more=1 > CANARY</private> ok`,
+        `show <private>"data"</private>"PUBLIC" then '<private name=ops.' flag extra>CANARY</private> ok`,
+      ],
+    },
+    {
+      expected: 'show [REDACTED]" ok',
+      prompts: [
+        'show <private>say "x "</private>" CANARY "<private note=demo" when x > y</private>" ok',
+        'show <private>say "x "</private>" CANARY" with "<private note=demo" when x > y</private>" ok',
+      ],
+    },
+  ])("protects the packaged prompt across ambiguous quotes (%#)", async ({ expected, prompts }) => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const submit = (prompt: string) => send("prompt-submit.mjs", {
+        ...turn, hook_event_name: "UserPromptSubmit", turn_id: "private", prompt,
+      });
+      const canonical = await submit(expected);
+      expect(canonical.eventId).toEqual(expect.any(String));
+      expect(canonical.data).toEqual({ turn_id: "private", prompt: expected });
+      for (const input of prompts) {
+        const live = await submit(input);
+        expect(JSON.stringify(live), input).not.toContain("CANARY");
+        expect(live.data, input).toEqual(canonical.data);
+        expect(live.eventId, input).toEqual(canonical.eventId);
+      }
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  }, 30_000);
+
+  it("keeps follow-up identities across paired code examples without exposing a private marker", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const ids = new Set();
+      for (const tail of ["alpha", "beta"]) {
+        const prompt = 'Compare "<private note=demo" > 5 before <private>CANARY</private> then "</private>" in ' + tail;
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "quote-pair", prompt,
+        });
+        expect(body.data).toEqual({ turn_id: "quote-pair", prompt: prompt.replace("<private>CANARY</private>", "[REDACTED]") });
+        expect(body.eventId).toEqual(expect.any(String));
+        ids.add(body.eventId);
+      }
+      expect(ids.size).toBe(2);
+      for (const prompt of [
+        'show <private>"data"</private>"CANARY" and "<private note=demo" when x > y</private> ok',
+        'show <private>"data"</private>"CANARY" and "<private note=demo" > 5</private> ok',
+      ]) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "quote-pair", prompt,
+        });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        expect(body.data).toEqual({ turn_id: "quote-pair", prompt: "show [REDACTED] ok" });
+      }
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("scrubs a flagged private block and keeps the preceding comparison in the published prompt", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const prefix = 'Compare "<private name=ops." when x > 1 and "</private>" before ';
+      const secret = '"<private name=user" hidden owner=ops  >CANARY "</private>" tail';
+      for (const before of ["", prefix]) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "flags", prompt: before + secret,
+        });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        expect(body.data).toEqual({ turn_id: "flags", prompt: before + '"[REDACTED]' });
+      }
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("keeps plausible openers out of packaged hook payloads regardless of the first body token", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const example = 'Compare "<private note=demo" unless index > limit and "</private>" in file A. ';
+      for (const [before, content] of [["", ' 5 CANARY "</private>" tail'], [example, " x CANARY"]] as const) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "ambiguous",
+          prompt: before + "show '<private reason=ops.' >" + content,
+        });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        expect(body.data).toEqual({ turn_id: "ambiguous", prompt: before + "show '[REDACTED]" });
+      }
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("keeps JavaScript comparison thresholds distinct on the wire", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const ids = [];
+      for (const n of [10, 20, 10]) {
+        const expression = 'function check() { return "<private note=demo" > ' + n + "; }";
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "threshold",
+          prompt: expression + " <private>CANARY</private>",
+        });
+        expect(body.data).toEqual({ turn_id: "threshold", prompt: expression + " [REDACTED]" });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        ids.push(body.eventId);
+      }
+      expect(ids[0]).toEqual(expect.any(String));
+      expect(ids[0]).not.toBe(ids[1]);
+      expect(ids[0]).toBe(ids[2]);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("keeps primitive annotations distinct in same-turn packaged hook submissions", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const ids = [];
+      for (const prompt of ["token: number", "token: boolean", "token: number"]) {
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "types", prompt,
+        });
+        expect(body.data).toEqual({ turn_id: "types", prompt });
+        ids.push(body.eventId);
+      }
+      expect(ids[0]).not.toBe(ids[1]);
+      expect(ids[0]).toBe(ids[2]);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("leaves a padded non-Codex prompt free of Codex address hints", async () => {
+    const session_id = " " + SESSION + " ";
+    const body = await send("prompt-submit.mjs", { ...turn, session_id, hook_event_name: "UserPromptSubmit", prompt: "note" });
+    expect(body.sessionId).toBe(session_id);
+    expect(body).not.toHaveProperty("legacySessionJson");
+  });
+
+  it("keeps the original address and the canonical ID on a padded Codex prompt", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const prompt = { ...turn, hook_event_name: "UserPromptSubmit", turn_id: "padded", prompt: "follow up" };
+      const original = await send("prompt-submit.mjs", prompt);
+      const padded = await send("prompt-submit.mjs", { ...prompt, session_id: " " + SESSION + " ", cwd: "/work/ hook-ids " });
+      expect(padded).toMatchObject({ sessionId: SESSION, project: " hook-ids ", legacySessionJson: JSON.stringify(" " + SESSION + " ") });
+      expect(padded.eventId).toBe(original.eventId);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("keeps the old address for a padded final but ends the canonical Codex session", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const stop = { ...turn, hook_event_name: "Stop", turn_id: "padded", last_assistant_message: "done" };
+      const original = await send("stop.mjs", stop);
+      const padded = await send("stop.mjs", { ...stop, session_id: " " + SESSION + " ", cwd: "/work/ hook-ids " });
+      expect(original.eventId).toBe(codexEvent("hook-ids", SESSION, "stop", stop)?.eventId);
+      const sessionId = " " + SESSION + " ";
+      const project = " hook-ids ";
+      expect(padded).toMatchObject({ sessionId, project, eventId: codexEvent(project, sessionId, "stop", stop)?.eventId });
+      expect(received.at(-1)).toMatchObject({ sessionId: SESSION, project: "hook-ids" });
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("binds a UTF-16 repaired turn and the stable session ID before sending", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const submit = (session_id: string, turn_id: string) => send("prompt-submit.mjs", {
+        ...turn, hook_event_name: "UserPromptSubmit", session_id, turn_id, prompt: "follow up",
+      });
+      const first = await submit(" s\ud800 ", "t\udc00");
+      const canonical = await submit(safeSessionId("s\ud800"), "t\ufffd");
+      expect(first).toMatchObject({ sessionId: canonical.sessionId, eventId: canonical.eventId, data: canonical.data });
+      expect(first.legacySessionJson).toBe(JSON.stringify(" s\ud800 "));
+      expect(first.sessionId).not.toBe((await submit("s\ud801", "t\udc00")).sessionId);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
+  it("sends mask positions without disclosing credential labels or changing the prompt id", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const prompt = (text: string) => ({ ...turn, hook_event_name: "UserPromptSubmit", turn_id: "codex", prompt: text });
+      const original = await send("prompt-submit.mjs", prompt("inspect password=one then sample_token=canary"));
+      const clean = "inspect [REDACTED_SECRET] then [REDACTED_SECRET]";
+      expect(original.data).toEqual({ turn_id: "codex", prompt: clean, maskKinds: "bq" });
+      expect(JSON.stringify(original)).not.toMatch(/sample_token|canary|\\u0000/);
+      const replay = await send("prompt-submit.mjs", prompt(clean));
+      expect(original.eventId).toBeTruthy();
+      expect(replay.eventId).toBe(original.eventId);
+      expect(replay.data).toEqual({ turn_id: "codex", prompt: clean, maskKinds: "??" });
+      const bare = await send("prompt-submit.mjs", prompt("inspect password=canary"));
+      expect(bare.data).toEqual({ turn_id: "codex", prompt: "inspect [REDACTED_SECRET]", maskKinds: "b" });
+      const standalone = await send("prompt-submit.mjs", prompt("inspect sk-" + "x".repeat(25)));
+      expect(standalone.data).toEqual({ turn_id: "codex", prompt: "inspect [REDACTED_SECRET]", maskKinds: "s" });
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
   });
 
   it("gives two different prompts submitted under one prompt id different ids and keeps a redelivery stable", async () => {

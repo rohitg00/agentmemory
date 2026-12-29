@@ -3994,11 +3994,13 @@ async function runImport(): Promise<void> {
   }
   const url = process.env["AGENTMEMORY_URL"];
   const base = url && !hasExplicitLocalPortOverride ? url.replace(/\/+$/, "") : getBaseUrl();
-  const secret = !args.includes("--dry-run") && !args.includes("--reconcile-turns") && isLoopbackUrl(base)
+  const recover = source === "codex" && args.includes("--reconcile-turns") && args.includes("--recover-pending");
+  const secret = !args.includes("--dry-run") && (recover || !args.includes("--reconcile-turns")) && isLoopbackUrl(base)
     ? resolveClientSecret(base, cliClientEnv(base, shellEnv))
     : undefined;
   const options = { base, args: args.slice(2), secret, shellEnv };
-  process.exitCode = source === "entire" ? await runEntireImport(options) : await runFileImport({ ...options, source });
+  process.exitCode = source === "entire" ? await runEntireImport(options)
+    : await runFileImport({ ...options, source, dirs: recover ? captureSpoolDirs() : undefined });
 }
 
 const commands: Record<string, () => Promise<void>> = {

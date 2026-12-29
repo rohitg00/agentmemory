@@ -1,3 +1,4 @@
+import { codexEvent, legacyTurnPromptId } from "../capture/event-id.js";
 import { TriggerAction, type IIIClient } from "iii-sdk";
 import type { RawObservation, CompressedObservation, HookPayload, Origin, Session } from "../types.js";
 
@@ -12,7 +13,8 @@ import { DedupMap, recordDedupSkip } from "./dedup.js";
 import { afterKeyedLock, withKeyedLock } from "../state/keyed-mutex.js";
 import { codexTurnsEnabled, MAX_IMPORT_OBS_PER_SESSION, getAgentId, getEnvVar, getFinalizeIdleMs, isAutoCompressEnabled } from "../config.js";
 import { buildSyntheticCompression } from "./compress-synthetic.js";
-import { captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
+import { guardedRecovery, legacyPromptKey, captureEventScope, type CompletedEvent, wasForgotten, isCaptureKey, clearDeletedTurnPages, markCaptureEventDeleted } from "../capture/event-record.js";
+import { withTurnWriteLock } from "../capture/legacy-turn.js";
 import { claimBackfillPrompt, isBackfillPrompt, recordLivePrompt } from "../capture/prompt-ledger.js";
 import { getEmbeddingProvider, getSearchIndex, getVectorIndex, scheduleIndexSave, vectorIndexAddGuarded, vectorIndexRemove } from "./search.js";
 import { unindexObservationSession } from "../state/obs-index.js";
@@ -178,7 +180,8 @@ export function registerObserveFunction(
   dedupMap?: DedupMap,
   maxObservationsPerSession?: number,
 ): void {
-  sdk.registerFunction("mem::observe", 
+  const lockOne = withKeyedLock;
+  sdk.registerFunction("mem::observe",
     async (payload: HookPayload) => {
 
       if (
@@ -327,6 +330,16 @@ export function registerObserveFunction(
         }
       }
 
+      const prior = durable && raw.captureKey ? legacyPromptKey(payload) : undefined;
+      const origin = durable && raw.captureKey && payload.codexTurn ? payload.captureOrigin : undefined;
+      const withKeyedLock = prior || origin
+        ? <T>(key: string, run: () => Promise<T>) => withTurnWriteLock(kv, payload, prior, key, project => {
+            // Scope the write to the exact existing stop owner, without changing the inbox address.
+            if (project !== payload.project) payload = { ...payload, project };
+            return run();
+          }, restoreIndexEntries)
+        : lockOne;
+
       const pendingImageData = extractedImage;
       const submittedPrompt =
         payload.hookType === "prompt_submit" && typeof raw.userPrompt === "string" ? raw.userPrompt : undefined;
@@ -427,7 +440,23 @@ export function registerObserveFunction(
         const plannedIds = new Set(plannedVictims.map((o) => o.id));
         const unbudgeted = buildSyntheticCompression(raw, TOOL_HOOKS.has(payload.hookType) ? payload.cwd : undefined);
         const synthetic = budgetLiveObservationSource(unbudgeted, existing.filter((o) => !plannedIds.has(o?.id)));
-        if (payload.codexTurn) synthetic.codexTurn = payload.codexTurn;
+        if (payload.codexTurn) {
+          const turn = payload.codexTurn;
+          synthetic.codexTurn = turn;
+          if (turn.role === "user" && raw.captureKey) synthetic.captureProject = payload.project;
+          // Old inbox records have a turn-wide address. Save the canonical
+          // content address before the source is clipped or the ledger expires.
+          if (turn.role === "user" && submittedPrompt &&
+              payload.eventId === legacyTurnPromptId(payload.project, payload.sessionId, turn.turnId)) {
+            const binding = codexEvent(payload.project, payload.sessionId, payload.hookType,
+              { turn_id: turn.turnId, prompt: retained ?? submittedPrompt });
+            if (binding) {
+              const verifiedPromptEventId = raw.captureKey && guardedRecovery.verifiedPrompt(raw.captureKey, binding.eventId)?.eventId;
+              synthetic.codexTurn = { ...turn, promptEventId: binding.eventId,
+                ...(verifiedPromptEventId ? { verifiedPromptEventId } : {}) };
+            }
+          }
+        }
         if (retained) retained = await writeTurnText(kv, synthetic, retained);
         let autoCompress = isAutoCompressEnabled() && compressionRaw(synthetic) !== null;
         if (autoCompress) synthetic.compression = pendingCompression();

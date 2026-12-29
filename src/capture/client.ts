@@ -1,5 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { appendSpool, drainInProgress, drainSpool, parseSentMark, reconcileSent, retainSentOutcome, sendOutcome, spoolDir, spoolPolicy, spoolSummary, type Delivery, type SentMark, type SpoolRecord } from "./spool.js";
+import { versionedTurn } from "./event-id.js";
 import { scrubRecord, stripPrivateData } from "../functions/privacy.js";
 
 export function cleanCapture(value: unknown): unknown {
@@ -39,8 +40,11 @@ export function createCapture(
   let error: string | undefined;
 
   async function send(record: Pick<SpoolRecord, "eventId" | "body">): Promise<Delivery> {
+    // These adapters can post only to /observe. Keep a shared Codex
+    // prompt for its hook, the local daemon or the capture CLI.
+    if (versionedTurn(record.eventId, record.body)) return { outcome: "retry-record", mark: null };
     const result = await post(record.body);
-    const outcome = sendOutcome(result.status, result.body);
+    const outcome = sendOutcome(result.status, result.body, { ...record.body, eventId: record.eventId });
     const mark = outcome === "delivered" || outcome === "duplicate" ? parseSentMark(result.body) : null;
     if (mark) reconcileSent(url, mark.bootId);
     return { outcome, mark };
@@ -63,7 +67,7 @@ export function createCapture(
       track((async () => {
         const { outcome, mark } = await send({ eventId: body.eventId, body });
         if (mark && !(await retainLiveCapture(url, body.eventId, body, mark))) error = RECOVERY_WARNING;
-        if (outcome === "retry") {
+        if (outcome === "retry" || outcome === "retry-record") {
           const result = appendSpool(url, body.eventId, body, "client-delivery-failed");
           if (!result.spooled) error = "Capture could not be queued; check /agentmemory-status.";
         } else if (outcome === "rejected") error = "Capture was rejected; check the daemon URL and credentials.";

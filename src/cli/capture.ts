@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
-import { drainSpool, endpointSpoolDir, parseSentMark, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
+import { drainSpool, endpointSpoolDir, observePath, parseSentMark, sendOutcome, spoolPolicy, spoolSummary, type DrainResult, type SpoolRecord, type SpoolSummary } from "../capture/spool.js";
 import { isLoopbackUrl, secretTransportAllowed } from "../secret-store.js";
 import { CURL_AUTH_HEADER } from "../functions/status.js";
+import type { pendingPromptSelector } from "./import-conversations.js";
 
 interface CaptureCommandOptions {
   base: string;
@@ -15,6 +16,50 @@ function headers(secret?: string): Record<string, string> {
   const h: Record<string, string> = { "Content-Type": "application/json" };
   if (secret) h["Authorization"] = `Bearer ${secret}`;
   return h;
+}
+
+// This is a guarded retry of an existing hook delivery. Never submit a
+// recovery flag, the old mask or an arbitrary transcript to the worker.
+export async function recoverPendingPrompts(
+  base: string, secret: string | undefined, dirs: string[] | undefined, request: typeof fetch,
+  plan: Awaited<ReturnType<typeof pendingPromptSelector>>,
+) {
+  if (!secret?.trim()) throw new Error("No local AgentMemory credential. Check the selected server and its credentials.");
+  if (/[?#]/.test(base)) throw new Error("Use the local daemon URL without a query or fragment.");
+  const policy = spoolPolicy();
+  if (!policy.enabled) throw new Error("Enable the capture spool before recovery.");
+  let matched = 0, confirmed = 0;
+  for (const dir of dirs?.length ? dirs : [undefined]) {
+    const result = await drainSpool(base, async record => {
+      try {
+        const res = await request(`${base}/agentmemory/codex/observe`, {
+          method: "POST", redirect: "error", headers: headers(secret),
+          body: JSON.stringify(record.body), signal: AbortSignal.timeout(10_000),
+        });
+        const reply = await res.json();
+        const mark = parseSentMark(reply);
+        // A pending or retrying response alone must not consume the old copy.
+        if (!mark || reply.eventId !== record.eventId || reply.state !== "completed" || reply.deleted ||
+            typeof reply.observationId !== "string" || !plan.confirms(record.eventId, reply.observationId, reply.status === "duplicate")) return "retry-record";
+        if (res.status === 201 && reply.status === "accepted") return { outcome: "delivered", mark };
+        if (res.status === 200 && reply.status === "duplicate") return { outcome: "duplicate", mark };
+        return "retry-record";
+      } catch {
+        // Spool errors are persisted. Do not expose network or response text.
+        return "retry";
+      }
+    }, {
+      dir, policy, recoverPrompt(record) {
+        const prompt = plan.select(record);
+        if (prompt !== undefined) matched++;
+        return prompt ?? undefined;
+      },
+    });
+    if (result.error || result.skipped === "locked") throw new Error("Recovery incomplete. Check the queue and retry.");
+    confirmed += result.delivered + result.duplicates;
+  }
+  if (!matched) throw new Error("No matching masked prompts in the local queue.");
+  return { dryRun: false, matched, confirmed };
 }
 
 async function serverCapture(base: string, secret?: string): Promise<unknown> {
@@ -70,15 +115,16 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   const drainDir = (target?: string, scoped = false): Promise<DrainResult> =>
     drainSpool(spoolUrl, async (record: SpoolRecord) => {
       status = undefined;
-      const res = await fetch(`${options.base}/agentmemory/observe`, {
+      const body = { ...record.body, eventId: record.eventId };
+      const res = await fetch(`${options.base}/agentmemory${observePath(body)}`, {
         redirect: "error",
         method: "POST",
         headers: headers(options.secret),
-        body: JSON.stringify({ ...record.body, eventId: record.eventId }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(10_000),
       });
       const text = await res.text().catch(() => "");
-      const outcome = sendOutcome(res.status, text);
+      const outcome = sendOutcome(res.status, text, body);
       if (outcome === "delivered" || outcome === "duplicate") {
         let mark = null;
         try {
@@ -130,6 +176,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
   if (drain) log(drainLine(output["drain"] as DrainResult));
   log(`Local spool: ${spool.enabled ? `${spool.records} waiting, ${spool.bytes} bytes` : "off (AGENTMEMORY_CAPTURE_SPOOL=false)"}`);
   log(`  file: ${spool.path}`);
+  if (spool.promptPath) log(`  Codex prompt file: ${spool.promptPath}`);
   if (spool.retained) log(`  retained for recovery: ${spool.retained}`);
   log(`  limits: ${spool.maxBytes} bytes, ${spool.maxAgeHours} h`);
   log(`  totals: ${spool.stats.spooled} spooled, ${spool.stats.delivered} delivered, ${spool.stats.duplicates} duplicates, ${spool.stats.dropped} dropped, ${spool.stats.expired} expired`);
@@ -140,6 +187,7 @@ export async function runCaptureCommand(options: CaptureCommandOptions): Promise
     const label = scoped.includes(item) ? "Endpoint spool folder" : "Earlier spool folder";
     log(`${label}: ${item.spool.records} waiting, ${item.spool.bytes} bytes`);
     log(`  file: ${item.spool.path}`);
+    if (item.spool.promptPath) log(`  Codex prompt file: ${item.spool.promptPath}`);
     if (item.spool.retained) log(`  retained for recovery: ${item.spool.retained}`);
     if (item.drain) log(`  ${drainLine(item.drain)}`);
   }

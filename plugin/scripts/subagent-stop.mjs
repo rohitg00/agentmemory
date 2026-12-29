@@ -21,32 +21,205 @@ async function readHookInput(stream = process.stdin) {
 }
 //#endregion
 //#region src/functions/privacy.ts
-const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
-function redactPrivateBlocks(input) {
+const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)|<\/private\s*>/gi;
+function quoteBefore(input, open) {
+	while (open && /\s/.test(input[open - 1])) open--;
+	const quote = input[open - 1];
+	return quote === "\"" || quote === "'" || quote === "`" ? open - 1 : -1;
+}
+function expectsOperand(input, left) {
+	if (left < 0) return false;
+	while (left && /\s/.test(input[left - 1])) left--;
+	const lead = input.slice(Math.max(0, left - 16), left);
+	return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
+}
+function privateOpener(input, at, start) {
+	const left = quoteBefore(input, at);
+	const outer = input[left];
+	const expression = expectsOperand(input, left);
+	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
+	let quotedValue = false;
+	let fragment = false;
+	let comparison = false;
+	let afterQuote = false;
+	let simpleOperand = false;
+	let clause = false;
+	for (let i = start; i < input.length;) {
+		if (input[i] === ">") {
+			if (fragment && (!afterQuote || simpleOperand)) comparison ||= expression;
+			return {
+				at,
+				end: i + 1,
+				kind: fragment ? "fragment" : "open",
+				comparison,
+				bareOperator: fragment && !afterQuote
+			};
+		}
+		if (input[i] === "<") break;
+		if (/\s/.test(input[i])) {
+			i++;
+			continue;
+		}
+		if (input[i] === outer) return;
+		if (fragment) comparison ||= clause;
+		assignment.lastIndex = i;
+		const assigned = assignment.test(input);
+		if (assigned) {
+			if (fragment) {
+				simpleOperand = false;
+				afterQuote = true;
+			}
+			i = assignment.lastIndex;
+			const quote = input[i];
+			if (quote === "\"" || quote === "'") {
+				const end = input.indexOf(quote, i + 1);
+				if (end === -1) return fragment ? void 0 : {
+					at,
+					end: input.length,
+					kind: "open"
+				};
+				quotedValue = true;
+				i = end + 1;
+				continue;
+			}
+		}
+		const word = i;
+		while (i < input.length && !/[\s<>]/.test(input[i])) i++;
+		if (fragment && !assigned) {
+			const name = input.slice(word, i);
+			simpleOperand = !afterQuote && /^(?:[\p{L}_]|[+-]?\d+)$/u.test(name);
+			afterQuote = true;
+			clause = /^(?:if|when|then|where|while|unless|until|given|and|or|assert)$/i.test(name);
+			comparison ||= /[.()[\]+:*?!\\/]/u.test(name);
+		}
+		if (outer && (input[i] !== ">" || expression)) {
+			const token = input.slice(word, i);
+			const quote = token.lastIndexOf(outer);
+			if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) {
+				fragment = true;
+				comparison ||= quote < token.length - 1;
+			}
+		}
+	}
+	return quotedValue && !fragment ? {
+		at,
+		end: input.length,
+		kind: "open"
+	} : void 0;
+}
+function adjacentValueEnd(input, from, left, right) {
+	const quote = input[left];
+	let start = -1;
+	for (let i = from; i < left; i++) if (input[i] === "\\") i++;
+	else if (input[i] === quote) start = i;
+	if (start < from || start > from && !/[\s=:]/.test(input[start - 1])) return;
+	let markup = false;
+	for (let i = right + 1; i < input.length; i++) if (input[i] === "\\") i++;
+	else if (input[i] === "<") markup = /[a-z]/i.test(input[i + 1] ?? "");
+	else if (input[i] === ">") markup = false;
+	else if (input[i] === quote) {
+		if (/[\p{L}\p{N}_]/u.test(input[i + 1] ?? "") && !(markup && input.slice(right + 1, i).trimEnd().endsWith("="))) return;
+		if (start !== from && /\s/.test(input[left - 1]) && /\s/.test(input[right + 1] ?? "")) return Infinity;
+		return i;
+	}
+	if (start === from && !/\s/.test(input[left - 1]) && /[\p{L}\p{N}_]/u.test(input[right + 1] ?? "")) return Infinity;
+}
+function privateTags(input, legacy) {
 	const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+	const tags = [];
+	let from = 0;
+	for (let m = tokens.exec(input); m; m = tokens.exec(input)) {
+		const at = m.index;
+		if (!m[0].startsWith("</")) if (legacy) {
+			const end = input.indexOf(">", tokens.lastIndex);
+			if (end === -1) break;
+			tags.push({
+				at,
+				end: end + 1,
+				kind: "open"
+			});
+			tokens.lastIndex = end + 1;
+		} else {
+			const tag = privateOpener(input, at, tokens.lastIndex);
+			if (!tag) continue;
+			tags.push(tag);
+			tokens.lastIndex = tag.end;
+		}
+		else {
+			const end = tokens.lastIndex;
+			const left = legacy ? -1 : quoteBefore(input, at);
+			let right = end;
+			while (right < input.length && /\s/.test(input[right])) right++;
+			if (left >= from && input[left] === input[right]) {
+				const valueEnd = adjacentValueEnd(input, from, left, right);
+				if (valueEnd !== void 0) tags.push({
+					at,
+					end,
+					kind: "boundary",
+					valueEnd
+				});
+				tokens.lastIndex = right + 1;
+			} else tags.push({
+				at,
+				end,
+				kind: "close"
+			});
+		}
+		from = tokens.lastIndex;
+	}
+	const operand = /\s*(?:[+-]?\d|=|[\p{L}_](?![\p{L}\p{N}_]))/uy;
+	let possible = 0;
+	let definite = 0;
+	let nextFragment = Infinity;
+	let independent = 0;
+	let tentative;
+	for (let i = tags.length - 1; i >= 0; i--) {
+		const tag = tags[i];
+		if (tag.kind !== "fragment") tentative = void 0;
+		if (tag.kind === "close" || tag.kind === "boundary") {
+			if (tag.kind === "boundary") tag.spare = tag.valueEnd < nextFragment ? independent : definite;
+			else {
+				definite++;
+				independent++;
+			}
+			if (!tag.spare) possible++;
+		} else {
+			if (tag.kind === "fragment") {
+				if (!possible && tentative && !tag.comparison) {
+					tentative.spare = 0;
+					possible++;
+				}
+				tag.spare = tag.comparison ? possible : Math.max(1, possible);
+				nextFragment = quoteBefore(input, tag.at);
+				if (possible) tentative = tag.comparison ? tag : void 0;
+			} else definite = Math.max(0, definite - 1);
+			operand.lastIndex = tag.end;
+			if (!tag.comparison && !(tag.bareOperator && operand.test(input))) independent = Math.max(0, independent - 1);
+			possible = Math.max(0, possible - 1);
+		}
+	}
+	return tags;
+}
+function redactPrivateBlocks(input, legacy = false) {
 	let out = "";
 	let cursor = 0;
 	let depth = 0;
-	for (let match = tokens.exec(input); match; match = tokens.exec(input)) {
-		const closing = match[0].startsWith("</");
-		if (depth === 0) {
-			if (closing) continue;
-			out += input.slice(cursor, match.index);
-			depth = 1;
-		} else if (closing) {
-			depth -= 1;
-			if (depth === 0) {
-				out += "[REDACTED]";
-				cursor = match.index + match[0].length;
-			}
-		} else depth += 1;
+	for (const tag of privateTags(input, legacy)) if (tag.kind === "open" || tag.kind === "fragment") {
+		if (tag.kind === "fragment" && tag.spare <= depth) continue;
+		if (depth++ === 0) out += input.slice(cursor, tag.at);
+	} else if (depth) {
+		if (tag.kind === "boundary" && tag.spare >= depth) continue;
+		if (--depth === 0) {
+			out += "[REDACTED]";
+			cursor = tag.end;
+		}
 	}
-	if (depth > 0) return `${out}[REDACTED]`;
-	return out + input.slice(cursor);
+	return depth ? out + "[REDACTED]" : out + input.slice(cursor);
 }
 const JSON_CREDENTIAL_RE = /("(?:api[_-]?key|(?:access|refresh|auth)[_-]?token|client[_-]?secret|private[_-]?key|secret|token|password|credential|auth(?:orization)?)"\s*:\s*")(?:[^"\\]|\\.)*"/gi;
+const LEGACY_ASSIGNMENT = /(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi;
 const SECRET_PATTERN_SOURCES = [
-	/(?:api[_-]?key|secret|token|password|credential|auth)[\s]*[=:]\s*["']?[A-Za-z0-9_\-/.+]{20,}["']?/gi,
+	LEGACY_ASSIGNMENT,
 	/Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
 	/(?<![\p{L}\p{N}\p{M}_])sk-proj-[A-Za-z0-9\-_]{20,}/gu,
 	/(?<![\p{L}\p{N}\p{M}_])(?:sk|pk|rk|ak)-[A-Za-z0-9][A-Za-z0-9\-_]{19,}/gu,
@@ -67,16 +240,34 @@ function stripPrivateData$1(input) {
 	return stripSecrets(redactPrivateBlocks(input));
 }
 function stripSecrets(input) {
-	return redactSecrets(input, false);
+	return redactPass(input, "legacy", false);
 }
-function redactSecrets(input, importing) {
-	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), "[REDACTED_SECRET]");
-	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), "[REDACTED_SECRET]@");
-	result = result.replace(JSON_CREDENTIAL_RE, "$1[REDACTED_SECRET]\"");
-	if (importing) result = result.replace(/\b(?:[\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, "[REDACTED_SECRET]").replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, "[REDACTED_SECRET]");
+function maskHint(field, qualified) {
+	const kind = qualified ? "q" : "b";
+	if (field.length < 20) return kind;
+	const previous = stripSecrets(field);
+	const at = previous.indexOf("[REDACTED_SECRET]");
+	if (at < 0 || at + 17 === previous.length) return kind;
+	if (!qualified && at > 0) return kind;
+	const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
+	return kind + (quote === "\"" ? "1" : quote === "'" ? "2" : "~");
+}
+const TOKEN_ANNOTATION = /^token[ \t]*:[ \t]*(?:number|boolean|string|bigint|symbol|object|unknown|never|void|any)(?:\[\])*[)}\]]*`?\.?$/;
+function isTokenAnnotation(field) {
+	return TOKEN_ANNOTATION.test(field);
+}
+function redactPass(input, mode, classify) {
+	const standard = classify ? "[REDACTED_SECRET\0s]" : "[REDACTED_SECRET]";
+	let result = input.replace(new RegExp(PRIVATE_KEY_BLOCK_RE.source, PRIVATE_KEY_BLOCK_RE.flags), standard);
+	result = result.replace(new RegExp(URL_CREDENTIALS_RE.source, URL_CREDENTIALS_RE.flags), standard + "@");
+	result = result.replace(JSON_CREDENTIAL_RE, "$1" + standard + "\"");
+	if (mode !== "legacy") result = result.replace(/\b([\w-]{1,64}[_-])?(?:password|passwd|api[_-]?key|token|secret|credential|auth(?:orization)?)[ \t]*[:=][ \t]*(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|(?:Bearer|Basic)\s+[^\s,;]+|[^\s,;]+)/gi, (field, qualifier) => {
+		if (mode === "codex" && isTokenAnnotation(field)) return field;
+		return classify ? "[REDACTED_SECRET\0" + maskHint(field, !!qualifier) + "]" : "[REDACTED_SECRET]";
+	}).replace(/\b(?:Bearer|Basic)\s+[a-z0-9._~+\/=-]{8,}/gi, classify ? "[REDACTED_SECRET\0b]" : "[REDACTED_SECRET]");
 	for (const source of SECRET_PATTERN_SOURCES) {
 		const pattern = new RegExp(source.source, source.flags);
-		result = result.replace(pattern, "[REDACTED_SECRET]");
+		result = result.replace(pattern, classify && source === LEGACY_ASSIGNMENT ? "[REDACTED_SECRET]" : standard);
 	}
 	return result;
 }

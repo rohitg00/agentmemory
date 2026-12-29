@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { collectRestEndpoints, collectRestEndpointsInDirectory } from "../scripts/skills/rest-endpoints.js";
@@ -16,7 +16,8 @@ describe("generated REST endpoint methods", () => {
 
   it("documents HTTP routes from every trigger module", () => {
     const rows = collectRestEndpointsInDirectory(fileURLToPath(new URL("../src/triggers", import.meta.url)));
-    expect(rows).toHaveLength(151);
+    expect(rows).toHaveLength(152);
+    expect(rows).toContainEqual({ path: "/agentmemory/codex/observe", method: "POST" });
     expect(rows).toContainEqual({ path: "/agentmemory/workspace", method: "POST" });
     expect(rows).toEqual(expect.arrayContaining([
       { path: "/agentmemory/viewer/events", method: "GET" },
@@ -26,6 +27,22 @@ describe("generated REST endpoint methods", () => {
       { path: "/agentmemory/compression", method: "GET" },
       { path: "/agentmemory/compression/retry", method: "POST" },
     ]));
+  });
+
+  it("documents both POST routes in translated capture delivery instructions", () => {
+    const folder = new URL("../READMEs/", import.meta.url);
+    const translations = readdirSync(folder).filter(name => /^README\..+\.md$/.test(name));
+    expect(translations.length).toBeGreaterThan(0);
+    const missing = translations.filter(name => {
+      const text = readFileSync(new URL(name, folder), "utf8");
+      return !text.includes("`POST /agentmemory/observe`") || !text.includes("`POST /agentmemory/codex/observe`")
+        || !text.includes("| `POST` | `/agentmemory/codex/observe` |")
+        || !text.includes("`AGENTMEMORY_CODEX_TURNS=true`") || !text.includes("`MAX_OBS_PER_SESSION=5000`")
+        || !text.includes("<host>-<port>.prompts.jsonl") || !text.includes("<host>-<port>.jsonl")
+        || !text.split("\n").some(line => line.includes("`503`") && line.includes("ambiguous_prompt")
+          && line.includes("prompt_identity") && line.includes("handoff_capacity"));
+    });
+    expect(missing).toEqual([]);
   });
 
   it("handles either property order and ignores neighboring methods, comments and strings", () => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readHookInput } from "./_input.js";
-import { codexEvent, codexHost, hookSessionId, internalCodexHost } from "../capture/event-id.js";
+import { codexEvent, codexHost, hookSessionId, internalCodexHost, legacyTurnSlot, originalHookSessionId } from "../capture/event-id.js";
 import { resolveProject, hookCwd } from "./_project.js";
 import { isCaptureDeniedHere } from "./_capture-paths.js";
 import { codexHookEnabled, hookAgentId } from "./_endpoint.js";
@@ -44,7 +44,8 @@ async function main() {
   const enabled = codexHookEnabled("AGENTMEMORY_CODEX_TURNS");
   const sessionId = hookSessionId(data, enabled);
   const cwd = hookCwd(data) || process.cwd();
-  const project = resolveProject(cwd);
+  const folder = resolveProject(cwd);
+  const project = enabled ? folder.trim() : folder;
   const bound = enabled ? codexEvent(project, sessionId, "stop", data) : undefined;
   if (enabled && internalCodexHost(data)) return;
   const reply = data.last_assistant_message;
@@ -52,10 +53,13 @@ async function main() {
     const capture = setTimeout(() => process.exit(0), EXIT_CAP_MS).unref();
     const retain = bound && codexHookEnabled("AGENTMEMORY_RETAIN_TURN_TEXT");
     const bounded = retain ? { text: stripPrivateData(reply), bytes: undefined } : boundReply(reply);
+    // Preserve the old address on the versioned route. Only the worker
+    // can check a pre-upgrade final or its tombstone before canonicalizing.
+    const original = bound ? originalHookSessionId(data, enabled) : sessionId;
     const body = {
       hookType: "stop",
-      sessionId,
-      project,
+      sessionId: original !== original.trim() ? original : sessionId,
+      project: bound ? folder : project,
       cwd,
       timestamp: new Date().toISOString(),
       data: {
@@ -64,7 +68,8 @@ async function main() {
         ...(bounded.bytes === undefined ? {} : { last_assistant_message_bytes: bounded.bytes }),
       },
     };
-    await captureObservation(bound ? { ...body, eventId: bound.eventId } : withEventId(body, {}), OBSERVE_TIMEOUT_MS).catch(() => {});
+    const event = bound ? { ...body, eventId: legacyTurnSlot(bound.eventId, body) ?? bound.eventId } : withEventId(body, {});
+    await captureObservation(event, OBSERVE_TIMEOUT_MS).catch(() => {});
     clearTimeout(capture);
   }
 

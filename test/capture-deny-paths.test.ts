@@ -37,7 +37,7 @@ beforeAll(async () => {
     requests.set(run, (requests.get(run) ?? 0) + 1);
     req.resume();
     req.on("end", () => {
-      const status = req.url?.endsWith("/offline/agentmemory/observe") ? 503 : 200;
+      const status = req.url?.endsWith("/offline/agentmemory/observe") || req.url?.endsWith("/offline/agentmemory/codex/observe") ? 503 : 200;
       res.writeHead(status, { "content-type": "application/json" });
       res.end("{}");
     });
@@ -260,7 +260,8 @@ describe("hooks in a denied folder", () => {
     expect(await run(join(scratch, "run"), denied)).toBe(0);
     expect(readdirSync(denied)).toEqual([]);
     expect(await run(project, allowed)).toBe(hook === "stop" ? 2 : 1);
-    const file = join(allowed, `local-${(server.address() as AddressInfo).port}.jsonl`);
+    const suffix = hook === "stop" ? ".jsonl" : ".prompts.jsonl";
+    const file = join(allowed, `local-${(server.address() as AddressInfo).port}${suffix}`);
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
       reason: "server-error",
       body: { hookType: hook === "stop" ? "stop" : "prompt_submit", data: { turn_id: fields.turn_id } },

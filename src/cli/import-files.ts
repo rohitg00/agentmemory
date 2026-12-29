@@ -2,11 +2,13 @@ import { extname } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
 import { getAgentId } from "../config.js";
+import { hookAgentId } from "../hooks/_endpoint.js";
 import { fingerprintId } from "../state/schema.js";
 import type { Memory } from "../types.js";
 import { knownAgents } from "./connect/index.js";
 import { clean, importCommandEnv, importOptions, importProject, saveMemories, validateTarget } from "./import-common.js";
-import { conversationSources, parseConversation, reconcileTurns } from "./import-conversations.js";
+import { conversationSources, parseConversation, pendingPromptSelector, reconcileTurns } from "./import-conversations.js";
+import { recoverPendingPrompts } from "./capture.js";
 import { filterImportText, readImportFile, scrubImportText } from "./import-input.js";
 import { parseRecords, recordSources } from "./import-records.js";
 
@@ -25,7 +27,9 @@ export const IMPORT_HELP = `Usage: agentmemory import <source> <file> [options]
   Checkpoints    entire (run agentmemory import entire --help)
   Agent names    ${knownAgents().join(", ")}
 
-  --reconcile-turns    Preview Codex JSONL[.zst] with --project, --session, --from and --to (ISO timestamps)\n  --dry-run            Preview filtered text offline without writing
+  --reconcile-turns    Preview Codex JSONL[.zst] with --project, --session, --from and --to (ISO timestamps)
+  --recover-pending    Retry matching masked v1 prompts in the local queue with --reconcile-turns --expect-preview <fingerprint>
+  --dry-run            Preview filtered text offline without writing
   --json               Print counts and, for previews, the selected memories
   --file PATH          Alternative to the positional file path
   --project NAME       Override the current project
@@ -236,9 +240,9 @@ function integer(value: string | undefined, minimum: number, name: string) {
 }
 
 export async function runFileImport({
-  base, secret, source, args, shellEnv = process.env, request = fetch, log = console.log, error = console.error,
+  base, secret, source, args, dirs, shellEnv = process.env, request = fetch, log = console.log, error = console.error,
 }: {
-  base: string; secret?: string; source: string; args: string[]; shellEnv?: NodeJS.ProcessEnv;
+  base: string; secret?: string; source: string; args: string[]; dirs?: string[]; shellEnv?: NodeJS.ProcessEnv;
   request?: typeof fetch; log?: (line: string) => void; error?: (line: string) => void;
 }): Promise<number> {
   try {
@@ -247,7 +251,7 @@ export async function runFileImport({
     }
     const { values, positionals, tokens } = parseArgs({
       args, allowPositionals: true, tokens: true,
-      options: { ...importOptions, "reconcile-turns": { type: "boolean" }, session: { type: "string" },
+      options: { ...importOptions, "reconcile-turns": { type: "boolean" }, "recover-pending": { type: "boolean" }, session: { type: "string" },
         from: { type: "string" }, to: { type: "string" }, file: { type: "string" }, offset: { type: "string" }, "expect-preview": { type: "string" } },
     });
     const flags = tokens.flatMap(t => t.kind === "option" ? [t.name] : []);
@@ -257,13 +261,29 @@ export async function runFileImport({
       throw new Error("Specify one local file, e.g. agentmemory import markdown ./MEMORY.md --dry-run.");
     }
     if (values["reconcile-turns"]) {
+      const recover = values["recover-pending"];
+      const allowed = ["reconcile-turns", "session", "project", "from", "to", "file", "json",
+        ...(recover ? ["recover-pending", "expect-preview", "port", "instance"] : ["dry-run"])];
       if (source !== "codex" || !values.project || !values.session || !values.from || !values.to ||
-          flags.some(flag => !["reconcile-turns", "session", "project", "from", "to", "file", "json", "dry-run"].includes(flag))) {
+          flags.some(flag => !allowed.includes(flag))) {
         throw new Error("Specify codex, one file, --project, --session, --from and --to");
       }
-      log(JSON.stringify(await reconcileTurns({ path, session: values.session, project: values.project, from: values.from, to: values.to })));
+      const selection = { path, session: values.session, project: values.project, from: values.from, to: values.to };
+      if (recover) {
+        validateTarget(base, false, values.port, values.instance);
+        const expected = values["expect-preview"];
+        if (!expected) throw new Error("Recovery requires --expect-preview with the preview fingerprint.");
+        // Match exactly the owner the hook queued. The CLI's hydrated
+        // process.env can also contain an unrelated daemon-only AGENT_ID.
+        const plan = await pendingPromptSelector(selection, expected, hookAgentId(shellEnv));
+        const result = await recoverPendingPrompts(base, secret, dirs, request, plan);
+        log(JSON.stringify(result));
+        return result.confirmed === result.matched ? 0 : 1;
+      }
+      log(JSON.stringify(await reconcileTurns(selection)));
       return 0;
     }
+    if (values["recover-pending"]) throw new Error("--recover-pending requires --reconcile-turns");
     if (values.session !== undefined || values.from !== undefined || values.to !== undefined) throw new Error("Selection requires --reconcile-turns");
     const dryRun = !!values["dry-run"];
     validateTarget(base, dryRun, values.port, values.instance);

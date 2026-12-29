@@ -277,7 +277,7 @@ describe("hooks keep accepted observations until the server saved them", () => {
       const open = fs.openSync;
       let attempts = 0;
       fs.openSync = (path, flags, mode) => {
-        if (flags === "a" && String(path).includes(".sent-")) {
+        if ((flags === "a" || flags === "a+") && String(path).includes(".sent-")) {
           fs.writeFileSync(new URL("./attempts", import.meta.url), String(++attempts));
           if (attempts === 1) throw Object.assign(new Error("busy"), { code: "EBUSY" });
         }
