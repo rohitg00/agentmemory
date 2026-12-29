@@ -228,11 +228,11 @@ def relation_phrases(text):
         phrases[match.lastgroup].append(match.start())
         return " " * len(match[0])
 
-    # A workplace, employer and field of work are separate facts.
+    # A job can indicate a workplace in a city question. Leave the clue in
+    # the text so longer paths through the profession or employer still work.
     if re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text):
-        text = re.sub(r"\b(?:occupation|job)\b", "work", text)
-        if "employ" in text and not CLUES["hq"].search(text) and not CLUES["founded"].search(text):
-            text = re.sub(r"\b(?:employment|employed(?! by\b))\b", "work", text)
+        for clue in re.finditer(r"\b(?:occupation|job|employment|employed(?! by\b))\b", text):
+            phrases["work"].append(clue.start())
     return PHRASES.sub(reserve, text), phrases
 
 
