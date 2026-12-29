@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { EvidenceIndex } from "../src/state/evidence-index.js";
 import { evidenceAdapter } from "../eval/runner/adapters/evidence.js";
-import { createEvidenceLocal, evidenceLocalAdapter, evidenceMode, evidenceReceipt } from "../eval/runner/adapters/evidence-local.js";
+import { createEvidenceLocal, dot, evidenceLocalAdapter, evidenceMode, evidenceReceipt } from "../eval/runner/adapters/evidence-local.js";
 import { indexTurns, rankLinked } from "../eval/runner/passages.js";
 import { adapters } from "../eval/runner/cli.js";
 
@@ -12,6 +12,15 @@ const vector = (axis: number) => {
 };
 
 describe("evidence retrieval", () => {
+  it("preserves the original dot-product order, including slices and short tails", () => {
+    const a = Float32Array.from({ length: 390 }, (_, i) => [1e14, 1, -1e14, 0.25, 2][i % 5]);
+    const b = Float32Array.from(a, (_, i) => i % 3 ? 1 : 0.1);
+    for (const n of [0, 1, 2, 3, 4, 5, 7, 13, 383, 384, 385]) {
+      const x = a.subarray(1, n + 1), y = b.subarray(2, n + 2);
+      expect(dot(x, y)).toBe(x.reduce((s, v, j) => s + v * y[j], 0));
+    }
+  });
+
   it("uses structured roles for weighting but keeps assistant-only terms searchable", async () => {
     const quote = "[user] pinned " + "pinned ".repeat(200) + "nectarine";
     const state = await evidenceAdapter.init([

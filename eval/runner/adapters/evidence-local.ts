@@ -28,7 +28,15 @@ export async function checkedEmbeddings(encode: Encoder, texts: string[]) {
 
 export function dot(a: Float32Array, b: Float32Array) {
   let sum = 0;
-  for (let i = 0; i < a.length; i++) sum += a[i] * b[i];
+  // Keep the summation order stable for ties and dimensions with a short tail.
+  let j = 0;
+  for (; j + 3 < a.length; j += 4) {
+    sum += a[j] * b[j];
+    sum += a[j + 1] * b[j + 1];
+    sum += a[j + 2] * b[j + 2];
+    sum += a[j + 3] * b[j + 3];
+  }
+  for (; j < a.length; j++) sum += a[j] * b[j];
   return sum;
 }
 

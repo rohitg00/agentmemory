@@ -196,6 +196,53 @@ describe("LongMemEval compact reader", () => {
     await expect(adapter.query(question, state, 5)).rejects.toThrow(/turn embedding/);
   });
 
+  async function datedRanking(question: string, dates: string[], k = dates.length) {
+    const vectors = new Map([[question, Float32Array.of(1, 0)], ["opening", Float32Array.of(0, 1)]]);
+    const sessions = dates.map((timestamp, i) => {
+      const content = "note" + i;
+      const x = 1 - i / dates.length;
+      vectors.set(content, Float32Array.of(x, Math.sqrt(1 - x * x)));
+      const turns = ["opening", content].map(text => ({ role: "user", content: text }));
+      return { id: content, content, turns, timestamp };
+    });
+    const adapter = contextAdapter(vectors);
+    const rows = await adapter.query(question, await adapter.init(sessions), k);
+    expect(rows.every((r, i) => Number.isFinite(r.score) && (!i || rows[i - 1].score >= r.score))).toBe(true);
+    return rows.map(r => r.sessionId);
+  }
+
+  it("keeps the first two messages on a busy day and makes room for the rest of a sequence", async () => {
+    const dates = [
+      "2025-04-01", "2025/04/02", "2025-04-02T23:00-05:00", "2025-04-02",
+      "2025-04-02", "2025-04-03", "2025-04-04", "2025-04-05",
+    ];
+    const order = "What happened first on the hike?";
+    const original = await datedRanking("What happened on the hike?", dates);
+    const ranked = await datedRanking(order, dates);
+    expect(original.slice(0, 5)).not.toContain("note5");
+    expect(ranked.slice(0, 3)).toEqual(original.slice(0, 3));
+    expect(ranked.indexOf("note5")).toBeLessThan(ranked.indexOf("note3"));
+    expect(await datedRanking(order, dates, 5)).toEqual(ranked.slice(0, 5));
+    expect(await datedRanking(order, dates.map(() => dates[0]))).toEqual(original);
+  });
+
+  it("requires independent dates before promoting a named weekday within the top ten", async () => {
+    const dates = [
+      "2024/01/01 (Mon) 09:00", "2024-01-08", "2024-01-15", "2024-01-16", "2024-01-17", "2024-01-22",
+      "2024-01-18", "2024-01-19", "2024-01-20", "2024-01-21", "2024-01-29",
+    ];
+    const q = "Who visited last Monday?";
+    const original = await datedRanking("Who visited?", dates);
+    const ranked = await datedRanking(q, dates);
+    expect(ranked[0]).toBe(original[0]);
+    expect(ranked.slice(0, 5)).toContain("note5");
+    expect(ranked.slice(10)).toEqual(original.slice(10));
+    expect(await datedRanking("Who visited on Monday or Tuesday?", dates)).toEqual(original);
+    for (const date of [dates[1], "", "2024-02-30", "2024-01-09"]) {
+      expect(await datedRanking(q, [date, ...dates.slice(1)])).toEqual(original);
+    }
+  });
+
   it("keeps ties stable and falls back to keyword search for assistant-only histories", async () => {
     const texts = ["rent", "valley", "canal"];
     const adapter = contextAdapter(new Map(texts.map(s => [s, Float32Array.of(1, 0)])));

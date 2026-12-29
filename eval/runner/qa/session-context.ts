@@ -48,6 +48,48 @@ function rerank(matches: Match[]) {
   matches.sort((a, b) => b.score - a.score);
 }
 
+const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+function calendarDate(timestamp?: string) {
+  // Use the recorded day, independent of the machine's time zone.
+  const match = /^(\d{4})([/-])(\d{2})\2(\d{2})(?:$|T|\s)/.exec(timestamp ?? "");
+  if (!match) return;
+  const date = new Date(Date.UTC(+match[1], +match[3] - 1, +match[4]));
+  if (date.getUTCFullYear() === +match[1] && date.getUTCMonth() === +match[3] - 1 &&
+      date.getUTCDate() === +match[4]) return date;
+}
+
+function rankTimeline(question: string, hits: Match[], sessions: Map<string, Session>) {
+  const order = /\b(?:(?:what|which|the) order (?:of|did|was|were)|in (?:what|which) order|sequence of|chronolog(?:y|ical(?:ly)?)|from (?:earliest|latest)|(?:happened|came) (?:first|last|before|after))\b/i.test(question);
+  const named = question.match(/\b(?:on|this|last|past|that)\s+(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i);
+  if ((!order && !named) || hits.length <= 5 || hits[4].score === hits[5].score) return;
+  if (hits.length > 10 && hits[9].score === hits[10].score) return;
+  const pool = hits.slice(0, 10);
+  const dates = pool.map(hit => calendarDate(sessions.get(hit.sessionId)?.timestamp));
+  const leaders = new Set(dates.slice(0, 5).flatMap(d => d ? [d.getTime()] : []));
+  if (leaders.size < 2) return;
+  // One date can describe several related messages. Only trust a weekday
+  // when independent days among the leading results corroborate it.
+  const weekday = named && question.match(/\b\w+day\b/gi)?.length === 1 ? weekdays.indexOf(named[1].toLowerCase()) : -1;
+  const support = weekday < 0 ? 0 : [...leaders].filter(t => new Date(t).getUTCDay() === weekday).length;
+  if (!order && support < 3) return;
+  const prior = new Map<number, number>();
+  const floor = pool.at(-1)!.score;
+  for (const [i, date] of dates.entries()) {
+    if (!date) continue;
+    const day = date.getTime();
+    const seen = prior.get(day) ?? 0;
+    prior.set(day, seen + 1);
+    if (!i) continue;
+    const boost = support >= 3 && date.getUTCDay() === weekday ? support : 0;
+    // Keep two sessions per day at full weight when reconstructing a sequence.
+    const penalty = order ? Math.max(0, seen - 1) : 0;
+    pool[i].score = Math.max(floor, Math.min(pool[0].score, pool[i].score + boost - penalty));
+  }
+  pool.sort((a, b) => b.score - a.score);
+  hits.splice(0, pool.length, ...pool);
+}
+
 function searchable(session: Session) {
   if (!session.turns?.some(t => t.role === "user")) return session;
   // Bound the contribution of generated replies to BM25. The reader still sees the original session.
@@ -98,6 +140,7 @@ export function contextAdapter(vectors: Vectors): typeof bm25Adapter {
         sessionId: r.id, score: sparse[i] + dense[i] + support[i], opener: r.opener,
       })).sort((a, b) => b.score - a.score);
       rerank(hits);
+      rankTimeline(question, hits, state.sessions);
       return hits.slice(0, k).map(({ sessionId, score }) => ({ sessionId, score }));
     },
   };
