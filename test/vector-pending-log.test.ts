@@ -113,10 +113,101 @@ describe("pending vector log", () => {
     await old.flushPendingLog();
     old.stop();
     const target = new VectorIndex();
-    const current = new IndexPersistence(kv as never, target, { embeddingModel: "gemini-embedding-2" });
+    const current = new IndexPersistence(kv as never, target, {
+      embeddingModel: "gemini-embedding-2", requireRecoveryPlan: true,
+    });
+    await current.prepareBackfill(await current.load());
+    expect(current.pendingModelMismatch()).toBe("only");
     expect(await current.replayPendingLog(3)).toMatchObject({ added: 0, skipped: 1 });
     expect(target.has("only")).toBe(false);
+    await current.save();
     current.stop();
+
+    const rollback = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, rollback, { embeddingModel: "gemini-embedding-001" });
+    await reader.load();
+    expect(await reader.replayPendingLog(3)).toMatchObject({ added: 1 });
+    expect(rollback.get("only")?.embedding).toEqual(v(1));
+    reader.stop();
+  });
+
+  it("ignores pending model mismatches superseded by a clear", async () => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("before", "s", v(1));
+    first.vector.clear();
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+    const reader = new IndexPersistence(kv as never, new VectorIndex(), {
+      embeddingModel: "gemini-embedding-2", requireRecoveryPlan: true,
+    });
+    await reader.prepareBackfill(await reader.load());
+    expect(reader.pendingModelMismatch()).toBeUndefined();
+    await reader.replayPendingLog(3);
+    await reader.save();
+    expect(pendingRows(kv).size).toBe(0);
+    reader.stop();
+  });
+
+  it("merges captures and removals after the recovery snapshot into the restored checkpoint", async () => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("saved", "s", v(1));
+    first.vector.add("forget", "s", v(2));
+    await first.persistence.save();
+    first.vector.add("updated", "s", v(3));
+    await first.persistence.flushPendingLog();
+    first.persistence.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, { requireRecoveryPlan: true });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    vector.add("new", "s", v(4));
+    vector.add("updated", "s", v(5));
+    reader.removeWhileDisabled("forget");
+    await reader.save();
+    vector.restoreFrom(loaded.vector!);
+    await reader.replayPendingLog(3);
+    expect(vector.get("new")?.embedding).toEqual(v(4));
+    expect(vector.get("updated")?.embedding).toEqual(v(5));
+    expect(vector.has("saved")).toBe(true);
+    expect(vector.has("forget")).toBe(false);
+    await reader.save();
+    reader.stop();
+    const restarted = await boot(kv);
+    expect(restarted.vector.get("new")?.embedding).toEqual(v(4));
+    expect(restarted.vector.has("forget")).toBe(false);
+    restarted.persistence.stop();
+  });
+
+  it.each([false, true])("invalidates a superseded checkpoint on reset but respects a later live update (%s)", async live => {
+    const kv = mockKV();
+    const first = await boot(kv);
+    first.vector.add("same", "s", v(1));
+    await first.persistence.save();
+    first.persistence.stop();
+    const other = new VectorIndex();
+    const writer = new IndexPersistence(kv as never, other, { embeddingModel: "gemini-embedding-2" });
+    other.add("same", "s", v(2));
+    await writer.flushPendingLog();
+    writer.stop();
+
+    const vector = new VectorIndex();
+    const reader = new IndexPersistence(kv as never, vector, {
+      embeddingModel: "gemini-embedding-001", requireRecoveryPlan: true,
+    });
+    const loaded = await reader.load();
+    await reader.prepareBackfill(loaded);
+    vector.restoreFrom(loaded.vector!);
+    if (live) vector.add("same", "s", v(3));
+    expect(reader.pendingModelMismatch()).toBe(live ? undefined : "same");
+    await reader.replayPendingLog(3, true);
+    expect(vector.get("same")?.embedding).toEqual(live ? v(3) : undefined);
+    await reader.save();
+    expect(pendingRows(kv).size).toBe(0);
+    expect((await reader.load()).vector?.get("same")?.embedding).toEqual(live ? v(3) : undefined);
+    reader.stop();
   });
 
   it("writes a compact entry for every added vector and a tombstone for every removal", async () => {

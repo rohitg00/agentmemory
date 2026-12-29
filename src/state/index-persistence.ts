@@ -322,7 +322,7 @@ export class IndexPersistence {
   removeWhileDisabled(id: string): void {
     if (this.vector) {
       // An unread or unreplayed journal may hide an older add for this ID.
-      if (this.pendingLogUnknown || this.pendingReplay?.length) this.logChange(id, false);
+      if (this.pendingLogUnknown || this.pendingReplay) this.logChange(id, false);
       return;
     }
     this.offlineHistory ??= this.hasVectorHistory().catch(() => true);
@@ -344,7 +344,18 @@ export class IndexPersistence {
     return (Array.isArray(rows) ? rows : []).filter(isPendingVectorRow).sort((a, b) => a.q - b.q);
   }
 
-  async replayPendingLog(expectedDimensions = 0): Promise<PendingReplayResult> {
+  pendingModelMismatch(): string | undefined {
+    // The journal is keyed by ID. A clear or a newer live write supersedes an older add.
+    const rows = this.pendingReplay ?? [];
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i];
+      if (row.c === 1) break;
+      if (row.t === 1 || (this.pendingLog.get(row.id!) ?? -Infinity) > row.q) continue;
+      if (!matchesEmbeddingModel(row.model, this.embeddingModel)) return row.id;
+    }
+  }
+
+  async replayPendingLog(expectedDimensions = 0, dropStale = false): Promise<PendingReplayResult> {
     const result: PendingReplayResult = { entries: 0, added: 0, removed: 0, cleared: false, skipped: 0 };
     const vector = this.vector;
     if (!vector || this.recoveryError) return result;
@@ -359,16 +370,20 @@ export class IndexPersistence {
       return result;
     }
     const hasLiveWrites = this.pendingLog.size > 0;
+    const lastClear = rows.reduce((seq, row) => row.c === 1 ? row.q : seq, -Infinity);
     this.logSuppressed = true;
     try {
       for (const row of rows) {
         result.entries++;
         const key = row.c === 1 ? PENDING_CLEAR_KEY : row.id!;
         if ((this.pendingLog.get(key) ?? -Infinity) > row.q) continue;
-        this.pendingLog.set(key, row.q);
-        this.acknowledgedLog.set(key, row.q);
+        // Only persisted rows count as acknowledged. Live writes have their own callbacks.
+        if (this.pendingLog.get(key) !== row.q) {
+          this.pendingLog.set(key, row.q);
+          this.acknowledgedLog.set(key, row.q);
+        }
         if (row.q > this.seq) this.seq = row.q;
-        if ((this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
+        if (lastClear > row.q || (this.pendingLog.get(PENDING_CLEAR_KEY) ?? -Infinity) > row.q) continue;
         if (row.c === 1) {
           if (hasLiveWrites) {
             for (const id of vector.keys()) {
@@ -390,6 +405,13 @@ export class IndexPersistence {
           continue;
         }
         if (!matchesEmbeddingModel(row.model, this.embeddingModel)) {
+          // Never let a checkpoint retire a foreign journal entry without explicit reset.
+          if (!dropStale) {
+            this.pendingLog.delete(key);
+            this.acknowledgedLog.delete(key);
+          }
+          vector.remove(id);
+          vector.markRemoved(id);
           result.skipped++;
           continue;
         }
@@ -590,6 +612,12 @@ export class IndexPersistence {
       };
     } else {
       row = { q, id, t: 1 };
+    }
+    // restoreFrom replaces the live map. Replay captures and tombstones made
+    // during recovery too, even when their storage writes are still in flight.
+    // Metadata-only recovery has nothing to replay and must not delay the first save.
+    if (this.pendingReplay && (this.hasVectorCheckpoint || this.pendingReplay.length)) {
+      this.pendingReplay.push(row);
     }
     this.pendingLog.set(key, q);
     this.acknowledgedLog.delete(key);

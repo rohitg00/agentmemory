@@ -69,6 +69,15 @@ async function firstCapture() {
 }
 
 describe("vector recovery before the iii file store flush", () => {
+  it.each(["gemini-embedding-001", "gemini-embedding-2"])("reads legacy Gemini receipts only with the default model (%s)", async embeddingModel => {
+    const { obs } = await firstCapture();
+    const legacy = { ...provider, name: "gemini" };
+    await CaptureVectors.open(dir, secret, legacy, 5000)!.save(obs, legacy, vector);
+    const active = { ...legacy, embeddingModel };
+    const reopened = CaptureVectors.open(dir, secret, active, 5000)!;
+    expect(reopened.restore(new VectorIndex(), obs, active)).toBe(embeddingModel === "gemini-embedding-001");
+  });
+
   it.each(["gemini-embedding-001", "gemini-embedding-2"])("binds same-width Gemini receipts to the model (%s)", async model => {
     const { obs } = await firstCapture();
     const original = { ...provider, name: "gemini", embeddingModel: "gemini-embedding-001" };
