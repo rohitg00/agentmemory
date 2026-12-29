@@ -1,0 +1,72 @@
+{
+  "date": "2026-12-28",
+  "revision": "29dfab031b1e70b7713b5932ebd610b81f235a28",
+  "dirty": false,
+  "dataset": {
+    "name": "LongMemEval-S (cleaned)",
+    "url": "https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json",
+    "revision": "xiaowu0162/longmemeval-cleaned@98d7416c24c778c2fee6e6f3006e7a073259d48f",
+    "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
+  },
+  "scope": "Answer accuracy on the full 500-question split, including abstentions. The reader answers from dated excerpts selected across retrieved sessions. An LLM judge grades each answer.",
+  "adapter": "agentmemory-bm25-component",
+  "k": 30,
+  "reader": "claude-sonnet-5-5",
+  "readerMode": "compact-v1",
+  "judge": "gpt-4o-2024-08-06",
+  "comparable": false,
+  "comparableBlockers": [
+    "custom compact reader with a 5012 token input cap",
+    "retrieval k differs from the standard k=10"
+  ],
+  "questions": 500,
+  "correct": 463,
+  "failed": 0,
+  "accuracy": 0.926,
+  "byType": {
+    "single-session-user": {
+      "questions": 70,
+      "correct": 67,
+      "failed": 0,
+      "accuracy": 0.9571428571428572
+    },
+    "multi-session": {
+      "questions": 133,
+      "correct": 112,
+      "failed": 0,
+      "accuracy": 0.8421052631578947
+    },
+    "single-session-preference": {
+      "questions": 30,
+      "correct": 30,
+      "failed": 0,
+      "accuracy": 1
+    },
+    "temporal-reasoning": {
+      "questions": 133,
+      "correct": 121,
+      "failed": 0,
+      "accuracy": 0.9097744360902256
+    },
+    "knowledge-update": {
+      "questions": 78,
+      "correct": 77,
+      "failed": 0,
+      "accuracy": 0.9871794871794872
+    },
+    "single-session-assistant": {
+      "questions": 56,
+      "correct": 56,
+      "failed": 0,
+      "accuracy": 1
+    }
+  },
+  "prompt": {
+    "cap": 5012,
+    "mean": 4891.858,
+    "tokenizer": "o200k_base, complete user message"
+  },
+  "readerPromptTokens": 3701387,
+  "meanRetrievalMs": 1.6404763220005238,
+  "meanPackingMs": 10.301875346000532
+}

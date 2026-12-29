@@ -599,6 +599,28 @@ describe("SearchIndex", () => {
     expect(exact!.score).toBeGreaterThanOrEqual(prefix!.score);
   });
 
+  it("streams disjoint literal and prefix hits with the same scores and ties as a filtered search", () => {
+    for (let i = 0; i < 60; i++) {
+      index.add(makeObs({
+        id: "ticket_" + i,
+        narrative: ["comet", "cometary", "comet cometary", "cometary cometside"][i % 4],
+      }));
+    }
+    const reference = index.search("comet", 60, "all", () => true);
+    expect(new Set(reference.map(hit => hit.obsId)).size).toBe(60);
+    for (const k of [1, 3, 11, 30, 59, 60]) {
+      expect(index.search("comet", k)).toEqual(reference.slice(0, k));
+    }
+    const seen: string[] = [];
+    const kept = index.search("comet", 5, "all", id => {
+      seen.push(id);
+      return id.endsWith("1");
+    });
+    expect(kept).toEqual(reference.filter(hit => hit.obsId.endsWith("1")).slice(0, 5));
+    expect(seen).toHaveLength(60);
+    expect(new Set(seen).size).toBe(60);
+  });
+
   it("keeps a rare completion below equally long literal hits in a skewed corpus", () => {
     for (let i = 0; i < 20; i++) {
       index.add(makeObs({ id: "exact" + i, narrative: "port" }));

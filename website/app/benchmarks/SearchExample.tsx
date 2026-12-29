@@ -9,27 +9,30 @@ const searches = [
     question: "Find my photos from the university museum in Newcastle.",
     id: "500f1059-8d20-4bd7-be43-32ef39bee511",
     total: 6,
+    calendar: [1, 2, 3, 4, 5, 7],
     hybrid: [1, 2, 3, 5, 6, 7],
     lexical: [1, 3, 4, 5, 9],
-    note: "Both methods put a museum photo first. Only hybrid search found all six.",
+    note: "Calendar and local hybrid found all six photos. Scoped BM25 missed one.",
   },
   {
     label: "Food photos",
     question: "Which food photos did I take in Hengyang?",
     id: "0fba0d4e-f46d-4275-aca4-31a2e21673a2",
     total: 3,
+    calendar: [1, 6, 7],
     hybrid: [1, 4],
     lexical: [],
-    note: "Hybrid search recovered two of the three photos from their descriptions. Both methods missed the third.",
+    note: "Calendar returned all three photos. Local hybrid recovered two and scoped BM25 missed all three.",
   },
   {
     label: "Event date",
     question: "When is the next History Society event at Peterhouse?",
     id: "71f6ac4e-5534-4315-8d88-4fdf32fc4821",
     total: 1,
+    calendar: [1],
     hybrid: [],
     lexical: [1],
-    note: "Keyword search put the right email first. Hybrid search missed it entirely in the first ten results.",
+    note: "Calendar and scoped BM25 put the right email first. Local hybrid missed it in the top ten.",
   },
 ];
 
@@ -53,7 +56,7 @@ export function SearchExample() {
         </div>
         <div aria-live="polite">
           <h3>{query.question}</h3>
-          {([["Local hybrid", query.hybrid], ["Scoped BM25", query.lexical]] as const).map(([name, ranks]) => (
+          {([["Calendar", query.calendar], ["Local hybrid", query.hybrid], ["Scoped BM25", query.lexical]] as const).map(([name, ranks]) => (
             <div className={s.ranks} key={name}>
               {name}
               <div aria-hidden="true">
