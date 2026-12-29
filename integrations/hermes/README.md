@@ -61,6 +61,7 @@ URL precedence is the active Hermes scope's `AGENTMEMORY_URL`, the active home's
 | `AGENTMEMORY_SECRET` | Unset | Bearer credential resolved by Hermes |
 | `AGENTMEMORY_PROJECT_NAME` | Active workspace's repository or directory name | Explicit project scope |
 | `AGENTMEMORY_AGENT_ID` | Derived from the Hermes home and author | Deliberate shared identity override |
+| `AGENTMEMORY_PRE_COMPRESS` | On | Set `0` to skip pre-compress context so Hermes keeps prepared compaction |
 
 The default `agentId` is a deterministic hash of the canonical Hermes home and the local or gateway-author identity. Backend session IDs also include that identity, so equal Hermes session IDs in separate profiles or gateway authors do not collide. New sessions and restarts under the same profile retain the same default identity. Moving a profile to another directory creates a new default scope.
 
@@ -86,7 +87,7 @@ The names below are Hermes memory provider methods, not plugin hooks. The provid
 - `sync_turn` captures conversation text through Hermes's serialized background worker.
 - `on_session_switch` ends the previous session and binds later writes to the new session. When Hermes compresses a conversation, the child inherits the active identity's workspace unless it has an explicit or previously saved workspace of its own. After a gateway restart, the provider can recover an absent author's previous workspace from the compression history in the active Hermes profile. It reads that history through Hermes in read-only mode. Resets and branches start separately.
 - `on_session_end` completes the current session; failed completion requests remain retryable.
-- `on_pre_compress` returns bounded, scoped recall without changing the transcript.
+- `on_pre_compress` returns bounded, scoped recall without changing the transcript. Hermes disables its prepared (background) compaction for the rest of the agent's life once a provider returns context here, because a fresh in-turn summary is then required. Set `AGENTMEMORY_PRE_COMPRESS=0` to return nothing and keep prepared compaction.
 - `on_memory_write` mirrors native add and replacement content.
 
 Capture retains up to 500 user characters and 2,000 assistant characters per turn. It does not capture individual tool executions. Automatic recall, compression context, and the native `memory_recall` and `memory_search` tools exclude project-wide lessons because those records do not carry the provider's author scope. Lesson recall needs the MCP connection described below.

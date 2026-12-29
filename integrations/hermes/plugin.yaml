@@ -16,5 +16,8 @@ optional_env:
   - name: AGENTMEMORY_AGENT_ID
     description: "Optional shared identity; otherwise isolate this profile and author"
     password: false
+  - name: AGENTMEMORY_PRE_COMPRESS
+    description: "Set 0 to skip on_pre_compress recall and keep Hermes prepared compaction"
+    password: false
 requires_hermes: ">=0.21.6"
 provides_hooks: []
