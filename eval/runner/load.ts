@@ -122,16 +122,23 @@ function readRows(path: string, schema: typeof rawRow | typeof labeledRow,
   read(start, last);
 }
 
+const beyondLatin1 = /[\u0100-\uffff]/;
+
 function transcript(source: Turn[]) {
   // Slice from the rendered transcript so V8 can share its storage with long turns.
   const lines = source.map(t => "[" + t.role + "] " + t.content);
   const separator = "\n\n";
   const content = lines.join(separator);
+  const wide = beyondLatin1.test(content);
   let offset = 0;
   const turns = source.map((turn, i) => {
     const end = offset + lines[i].length;
     offset = end + separator.length;
-    return { role: turn.role, content: content.slice(end - turn.content.length, end) };
+    // A slice inherits the transcript's string width. Keep single-byte turns
+    // compact in mixed transcripts so scanning them stays fast.
+    const text = wide && !beyondLatin1.test(turn.content)
+      ? turn.content : content.slice(end - turn.content.length, end);
+    return { role: turn.role, content: text };
   });
   return { content, turns };
 }
