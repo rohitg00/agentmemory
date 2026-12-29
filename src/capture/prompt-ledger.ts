@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { KV } from "../state/schema.js";
 import type { StateKV } from "../state/kv.js";
-import { BACKFILL_PROMPT_LIMIT, backfillPromptProof } from "./event-id.js";
+import { backfillPromptProof } from "./event-id.js";
 
 export const PROMPT_LEDGER_MAX_KEYS = 1000;
 
@@ -10,6 +10,7 @@ export const PROMPT_LEDGER_MAX_REFS = 200;
 interface PromptRefs {
   live: string[];
   claimed: string[];
+  proof?: string;
 }
 
 export interface PromptLedger {
@@ -20,6 +21,13 @@ export interface PromptLedger {
 
 export function isBackfillPrompt(data: unknown): boolean {
   return typeof data === "object" && data !== null && (data as Record<string, unknown>)["backfill"] === true;
+}
+
+/** SessionEnd sends the proof of the full text with a prompt it cuts. */
+export function cutPromptProof(data: unknown): string | undefined {
+  if (!isBackfillPrompt(data)) return undefined;
+  const { prompt_truncated: truncated, prompt_proof: proof } = data as Record<string, unknown>;
+  return truncated === true && typeof proof === "string" && /^backfill:[0-9a-f]{32}$/.test(proof) ? proof : undefined;
 }
 
 const MIN_CUT_PREFIX_CHARS = 1000;
@@ -46,11 +54,6 @@ export function promptContentKey(prompt: string): string | null {
   return createHash("sha256").update(normalized).digest("hex").slice(0, 32);
 }
 
-// SessionEnd cuts a long prompt and sends the proof of its full text, so live captures of long prompts use that proof too.
-function promptKey(prompt: string): string | null {
-  return prompt.trim().length > BACKFILL_PROMPT_LIMIT ? backfillPromptProof(prompt) : promptContentKey(prompt);
-}
-
 function ledgerKey(sessionId: string): string {
   return `pl_${createHash("sha256").update(sessionId).digest("hex").slice(0, 40)}`;
 }
@@ -62,6 +65,7 @@ function refs(value: unknown): PromptRefs | null {
   return {
     live: v["live"].filter((x): x is string => typeof x === "string"),
     claimed: v["claimed"].filter((x): x is string => typeof x === "string"),
+    ...(typeof v["proof"] === "string" ? { proof: v["proof"] } : {}),
   };
 }
 
@@ -91,21 +95,21 @@ function bounded(list: string[]): string[] {
 }
 
 export async function recordLivePrompt(kv: StateKV, sessionId: string, prompt: string, ref: string): Promise<void> {
-  const key = promptKey(prompt);
+  const key = promptContentKey(prompt);
   if (!key) return;
   const ledger = await load(kv, sessionId);
   const current = ledger.prompts[key] ?? { live: [], claimed: [] };
   if (current.live.includes(ref)) return;
   delete ledger.prompts[key];
-  ledger.prompts[key] = { live: bounded([...current.live, ref]), claimed: current.claimed };
+  ledger.prompts[key] = { live: bounded([...current.live, ref]), claimed: current.claimed, proof: backfillPromptProof(prompt) };
   await save(kv, ledger);
 }
 
 export async function claimBackfillPrompt(kv: StateKV, sessionId: string, prompt: string, ref: string, proof?: string): Promise<boolean> {
-  const key = proof ?? promptKey(prompt);
+  const key = promptContentKey(prompt);
   if (!key) return false;
   const ledger = await load(kv, sessionId);
-  const current = ledger.prompts[key];
+  const current = proof ? Object.values(ledger.prompts).find((entry) => entry.proof === proof) : ledger.prompts[key];
   if (!current) return false;
   if (current.claimed.includes(ref)) return true;
   if (current.claimed.length >= current.live.length) return false;
