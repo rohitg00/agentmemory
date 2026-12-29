@@ -146,6 +146,10 @@ export async function isFacetStillOrphan(kv: StateKV, facet: Facet): Promise<boo
   return true;
 }
 
+function facetPairKey(dimension: string, value: string): string {
+  return JSON.stringify([dimension, value]);
+}
+
 export async function attachMemoryFacets(
   kv: StateKV,
   targetId: string,
@@ -165,15 +169,15 @@ export async function attachMemoryFacets(
   const existingKeys = new Set(
     existingAll
       .filter((f) => f.targetId === targetId && f.targetType === "memory")
-      .map((f) => `${f.dimension}:${f.value}`),
+      .map((f) => facetPairKey(f.dimension, f.value)),
   );
-  const desired: Array<{ dimension: string; value: string; key: string }> = [];
+  const desired: Array<{ dimension: string; value: string; pairKey: string; display: string }> = [];
   const seen = new Set<string>();
   const addDesired = (dimension: string, value: string) => {
-    const key = `${dimension}:${value}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    desired.push({ dimension, value, key });
+    const pairKey = facetPairKey(dimension, value);
+    if (seen.has(pairKey)) return;
+    seen.add(pairKey);
+    desired.push({ dimension, value, pairKey, display: `${dimension}:${value}` });
   };
 
   for (const prev of supersededFacets) {
@@ -185,11 +189,12 @@ export async function attachMemoryFacets(
 
   // Write the successor's facets before deleting the superseded ones so a
   // storage error mid-write can roll back without leaving the old version
-  // untagged.
+  // untagged. Record each id before awaiting set() so an ack-loss error after
+  // persistence still gets cleaned up.
   const createdIds: string[] = [];
   try {
     for (const entry of desired) {
-      if (existingKeys.has(entry.key)) continue;
+      if (existingKeys.has(entry.pairKey)) continue;
       const facet: Facet = {
         id: generateId("fct"),
         targetId,
@@ -198,8 +203,8 @@ export async function attachMemoryFacets(
         value: entry.value,
         createdAt: now,
       };
-      await kv.set(KV.facets, facet.id, facet);
       createdIds.push(facet.id);
+      await kv.set(KV.facets, facet.id, facet);
     }
   } catch (error) {
     await Promise.all(createdIds.map((id) => kv.delete(KV.facets, id).catch(() => {})));
@@ -220,7 +225,7 @@ export async function attachMemoryFacets(
     );
   }
 
-  return desired.map((entry) => entry.key);
+  return desired.map((entry) => entry.display);
 }
 
 export function registerFacetsFunction(sdk: IIIClient, kv: StateKV): void {

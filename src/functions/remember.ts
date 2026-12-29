@@ -57,7 +57,7 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
       if (data.concepts && !Array.isArray(data.concepts)) {
         return { success: false, error: "concepts must be an array" };
       }
-      const parsedFacets = parseFacetsInput(data.facets);
+      const parsedFacets = parseFacetsInput(data.facets, { allowRedacted: true });
       if (parsedFacets.error) {
         return { success: false, error: parsedFacets.error };
       }
@@ -195,14 +195,19 @@ export function registerRememberFunction(sdk: IIIClient, kv: StateKV): void {
           });
         } catch (err) {
           if (supersededMemory) {
-            const restored = await kv.set(KV.memories, supersededMemory.id, supersededMemory).then(
-              () => true,
-              () => false,
-            );
-            if (restored) await kv.delete(KV.memories, memory.id).catch(() => {});
-          } else {
-            await kv.delete(KV.memories, memory.id).catch(() => {});
+            await kv.set(KV.memories, supersededMemory.id, supersededMemory).catch((restoreErr) => {
+              logger.warn("Failed to restore superseded memory after facet error", {
+                supersededId: supersededMemory.id,
+                error: restoreErr instanceof Error ? restoreErr.message : String(restoreErr),
+              });
+            });
           }
+          await kv.delete(KV.memories, memory.id).catch((deleteErr) => {
+            logger.warn("Failed to delete new memory after facet error", {
+              memId: memory.id,
+              error: deleteErr instanceof Error ? deleteErr.message : String(deleteErr),
+            });
+          });
           throw err;
         }
 

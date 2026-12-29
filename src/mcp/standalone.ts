@@ -17,9 +17,10 @@ import { buildRecallResponse, MAX_RECALL_LIMIT } from "../functions/recall-respo
 import { buildEvidenceResponse, EVIDENCE_BUDGET_ERROR, invalidEvidenceBudget } from "../functions/recall-evidence.js";
 import { parseSearchExpansionIds, type SearchExpansionId } from "./search-arguments.js";
 import { parseSessionArguments } from "./session-arguments.js";
-import { normalizeRememberFields, normalizeStringList, parseFacetEntry, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
+import { normalizeRememberFields, normalizeStringList, parseFacetsInput, rememberFieldsError, ttlExpiry } from "./remember-arguments.js";
+import { stripPrivateData } from "../functions/privacy.js";
 import { pageAfterCursor, sortByKeyDesc } from "../state/list-query.js";
-import type { Memory, SearchResult, Session } from "../types.js";
+import type { Facet, Memory, SearchResult, Session } from "../types.js";
 import { publicSession } from "../types.js";
 import { VERSION } from "../version.js";
 import { workspaceArguments } from "./workspace-tools.js";
@@ -416,10 +417,13 @@ async function handleLocal(
         ...(v.project !== undefined && { project: v.project }),
         ...(savedAgentId !== undefined && savedAgentId !== "" && { agentId: savedAgentId }),
       });
+      const savedFacets: string[] = [];
       if (v.facets?.length) {
-        for (const key of v.facets) {
-          const parsed = parseFacetEntry(key);
-          if (!parsed) continue;
+        const scrubbedFacets = parseFacetsInput(
+          v.facets.map((entry) => stripPrivateData(entry)),
+          { allowRedacted: true },
+        ).facets;
+        for (const parsed of scrubbedFacets) {
           const facetId = generateId("fct");
           await kvInstance.set(KV.facets, facetId, {
             id: facetId,
@@ -429,12 +433,13 @@ async function handleLocal(
             value: parsed.value,
             createdAt: isoNow,
           });
+          savedFacets.push(parsed.key);
         }
       }
       const persisted = kvInstance.persist();
       return textResponse({
         saved: id,
-        ...(v.facets?.length ? { facets: v.facets } : {}),
+        ...(savedFacets.length > 0 ? { facets: savedFacets } : {}),
         ...localFallbackNotice(persisted, baseUrl),
       });
     }
@@ -535,7 +540,11 @@ async function handleLocal(
     case "memory_export": {
       const memories = await liveLocalMemories(kvInstance);
       const sessions = await kvInstance.list("mem:sessions");
-      return textResponse({ version: VERSION, memories, sessions }, true);
+      const memoryIds = new Set(memories.map((memory) => memory.id));
+      const facets = (await kvInstance.list<Facet>(KV.facets)).filter(
+        (facet) => facet && facet.targetType === "memory" && memoryIds.has(facet.targetId),
+      );
+      return textResponse({ version: VERSION, memories, sessions, observations: {}, summaries: [], facets }, true);
     }
 
     case "memory_audit": {

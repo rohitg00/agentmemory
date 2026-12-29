@@ -24,6 +24,41 @@ export const TTL_INVALID = "ttlDays must be a positive number of days";
 export const FACETS_INVALID_TYPE = 'facets must be a comma-separated string or an array of "dimension:value" strings';
 export const FACETS_INVALID_ENTRY = 'facets entries must be non-empty "dimension:value" strings';
 
+const PRIVATE_TAG_TOKEN_RE = /<private(?=\s|>)[^>]*>|<\/private\s*>/gi;
+const REDACTED_MARKER_RE = /\[REDACTED(?:_SECRET)?\]/;
+
+// Split comma-separated lists without breaking <private>...</private> blocks
+// whose interior contains commas; otherwise the trailing half would lose its
+// opening tag before write-scrubbing runs.
+function splitCommaRespectingPrivateTags(input: string): string[] {
+  const tokens = new RegExp(PRIVATE_TAG_TOKEN_RE.source, PRIVATE_TAG_TOKEN_RE.flags);
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let i = 0;
+  let nextToken = tokens.exec(input);
+
+  while (i < input.length) {
+    if (nextToken && i === nextToken.index) {
+      if (nextToken[0].startsWith("</")) {
+        if (depth > 0) depth -= 1;
+      } else {
+        depth += 1;
+      }
+      i = nextToken.index + nextToken[0].length;
+      nextToken = tokens.exec(input);
+      continue;
+    }
+    if (depth === 0 && input[i] === ",") {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+    i += 1;
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
 export function parseFacetEntry(raw: string): ParsedFacet | null {
   const sep = raw.indexOf(":");
   if (sep === -1) return null;
@@ -33,12 +68,15 @@ export function parseFacetEntry(raw: string): ParsedFacet | null {
   return { dimension, value, key: `${dimension}:${value}` };
 }
 
-export function parseFacetsInput(value: unknown): { facets: ParsedFacet[]; error?: string } {
+export function parseFacetsInput(
+  value: unknown,
+  options?: { allowRedacted?: boolean },
+): { facets: ParsedFacet[]; error?: string } {
   if (value === undefined || value === null) return { facets: [] };
   const rawItems: string[] = [];
   if (typeof value === "string") {
     if (!value.trim()) return { facets: [] };
-    for (const part of value.split(",")) {
+    for (const part of splitCommaRespectingPrivateTags(value)) {
       const trimmed = part.trim();
       if (trimmed) rawItems.push(trimmed);
     }
@@ -55,9 +93,13 @@ export function parseFacetsInput(value: unknown): { facets: ParsedFacet[]; error
   const seen = new Set<string>();
   for (const raw of rawItems) {
     const parsed = parseFacetEntry(raw);
-    if (!parsed) return { facets: [], error: FACETS_INVALID_ENTRY };
-    if (seen.has(parsed.key)) continue;
-    seen.add(parsed.key);
+    if (!parsed) {
+      if (options?.allowRedacted && REDACTED_MARKER_RE.test(raw)) continue;
+      return { facets: [], error: FACETS_INVALID_ENTRY };
+    }
+    const dedupKey = JSON.stringify([parsed.dimension, parsed.value]);
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
     facets.push(parsed);
   }
   return { facets };

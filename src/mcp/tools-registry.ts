@@ -164,10 +164,12 @@ export const CORE_TOOLS: McpToolDef[] = [
           description: "Comma-separated relevant file paths (an array of strings is also accepted)",
         },
         facets: {
-          type: "array",
-          items: { type: "string" },
+          anyOf: [
+            { type: "array", items: { type: "string" } },
+            { type: "string" },
+          ],
           description:
-            'Optional "dimension:value" facet tags to attach in the same call (a comma-separated string is also accepted), e.g. ["project:acme", "priority:high"].',
+            'Optional "dimension:value" facet tags to attach in the same call (array of strings or comma-separated string), e.g. ["project:acme", "priority:high"].',
         },
         ttlDays: {
           type: "number",

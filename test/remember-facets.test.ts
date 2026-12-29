@@ -1,3 +1,4 @@
+import { Check } from "typebox/schema";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 vi.mock("../src/logger.js", () => ({
@@ -6,6 +7,8 @@ vi.mock("../src/logger.js", () => ({
 
 import { registerRememberFunction } from "../src/functions/remember.js";
 import { registerFacetsFunction } from "../src/functions/facets.js";
+import { registerExportImportFunction } from "../src/functions/export-import.js";
+import { withWriteScrubbing } from "../src/functions/privacy.js";
 import { getSearchIndex, setIndexPersistence } from "../src/functions/search.js";
 import { registerMcpEndpoints } from "../src/mcp/server.js";
 import { registerApiTriggers } from "../src/triggers/api.js";
@@ -21,8 +24,9 @@ import { mockKV, mockSdk } from "./helpers/mocks.js";
 type Payload = Record<string, unknown>;
 type HttpRes = { status_code: number; body: Record<string, unknown> };
 
-function setupRuntime() {
-  const sdk = mockSdk({ looseTrigger: true });
+function setupRuntime(options?: { withScrubbing?: boolean }) {
+  const rawSdk = mockSdk({ looseTrigger: true });
+  const sdk = options?.withScrubbing ? withWriteScrubbing(rawSdk) : rawSdk;
   const kv = mockKV();
   registerRememberFunction(sdk as never, kv as never);
   registerFacetsFunction(sdk as never, kv as never);
@@ -372,8 +376,17 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
 
   it("forwards facets through standalone proxy, persists them in local fallback, and advertises them in schema", async () => {
     const tool = getAllTools().find((t) => t.name === "memory_save")!;
-    const props = tool.inputSchema.properties as Record<string, { type: string; items?: { type: string } }>;
-    expect(props["facets"]).toMatchObject({ type: "array", items: { type: "string" } });
+    const props = tool.inputSchema.properties as Record<string, { anyOf?: unknown[] }>;
+    expect(props["facets"]).toMatchObject({
+      anyOf: [
+        { type: "array", items: { type: "string" } },
+        { type: "string" },
+      ],
+    });
+    expect(Check(tool.inputSchema, { content: "note", facets: ["project:acme", "priority:high"] })).toBe(true);
+    expect(Check(tool.inputSchema, { content: "note", facets: "project:acme, priority:high" })).toBe(true);
+    expect(Check(tool.inputSchema, { content: "note", facets: [123] })).toBe(false);
+    expect(Check(tool.inputSchema, { content: "note", facets: 123 })).toBe(false);
 
     let sentBody: Payload | undefined;
     globalThis.fetch = vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -431,5 +444,284 @@ describe("memory_save / mem::remember inline facets (#1803)", () => {
       {},
     );
     expect(presented.entries[0].body).toContain("Facets: project:acme, priority:high");
+  });
+
+  it("exports local fallback facets via memory_export and restores them through mem::import for mem::facet-query", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error("ECONNREFUSED");
+    }) as unknown as typeof fetch;
+
+    const localKv = new InMemoryKV(undefined);
+    const saved = await handleToolCall(
+      "memory_save",
+      {
+        content: "Offline architectural note with facets",
+        type: "architecture",
+        project: "offline-app",
+        facets: ["project:offline-app", "priority:high"],
+      },
+      localKv,
+    );
+    const savedId = (JSON.parse(saved.content[0].text) as { saved: string }).saved;
+
+    // Seed an orphan facet pointing at a non-existent memory to ensure export only includes live memory facets.
+    await localKv.set(KV.facets, "fct_orphan", {
+      id: "fct_orphan",
+      targetId: "mem_deleted",
+      targetType: "memory",
+      dimension: "project",
+      value: "ghost",
+      createdAt: new Date().toISOString(),
+    });
+
+    const exportedRaw = await handleToolCall("memory_export", {}, localKv);
+    const exported = JSON.parse(exportedRaw.content[0].text) as {
+      version: string;
+      memories: Memory[];
+      sessions: unknown[];
+      observations: Record<string, unknown[]>;
+      summaries: unknown[];
+      facets: Facet[];
+    };
+
+    expect(exported.memories.map((m) => m.id)).toEqual([savedId]);
+    expect(exported.facets).toHaveLength(2);
+    expect(exported.facets.every((f) => f.targetId === savedId)).toBe(true);
+
+    // Import into a fresh daemon KV and verify mem::facet-query recalls the restored memory.
+    const daemonSdk = mockSdk({ looseTrigger: true });
+    const daemonKv = mockKV();
+    registerExportImportFunction(daemonSdk as never, daemonKv as never);
+    registerFacetsFunction(daemonSdk as never, daemonKv as never);
+
+    const imported = (await daemonSdk.trigger("mem::import", {
+      exportData: exported,
+      strategy: "merge",
+    })) as { success: boolean; error?: string };
+    expect(imported.success).toBe(true);
+
+    const queryRes = (await daemonSdk.trigger("mem::facet-query", {
+      matchAll: ["project:offline-app", "priority:high"],
+      targetType: "memory",
+    })) as { success: boolean; results: Array<{ targetId: string; targetType: string; matchedFacets: string[] }> };
+    expect(queryRes.success).toBe(true);
+    expect(queryRes.results).toEqual([
+      { targetId: savedId, targetType: "memory", matchedFacets: ["project:offline-app", "priority:high"] },
+    ]);
+  });
+
+  it("keeps commas inside <private> blocks intact before write-scrubbing and never leaks private text into facets", async () => {
+    const { sdk, kv } = setupRuntime({ withScrubbing: true });
+
+    const mcpRes = (await sdk.trigger("mcp::tools::call", {
+      headers: {},
+      body: {
+        name: "memory_save",
+        arguments: {
+          content: "Deploy note with private facet payload",
+          project: "vault",
+          facets: "project:vault, note:<private>secret,leak:value</private>, env:prod",
+        },
+      },
+    })) as HttpRes;
+
+    expect(mcpRes.status_code).toBe(200);
+    const saved = JSON.parse((mcpRes.body.content as Array<{ text: string }>)[0].text) as {
+      success: boolean;
+      memory: Memory;
+      facets?: string[];
+    };
+    expect(saved.success).toBe(true);
+    expect(saved.facets).toEqual(["project:vault", "note:[REDACTED]", "env:prod"]);
+
+    const storedFacets = await kv.list<Facet>(KV.facets);
+    expect(JSON.stringify(storedFacets)).not.toContain("secret");
+    expect(JSON.stringify(storedFacets)).not.toContain("leak");
+
+    // Unclosed <private> tag containing commas and colons must also stay intact until redacted.
+    const restRes = (await sdk.trigger("api::remember", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: {
+        content: "Second note with unclosed private facet block",
+        project: "vault",
+        facets: "project:vault, <private>unclosed,leak:secret",
+      },
+    })) as HttpRes;
+
+    expect(restRes.status_code).toBe(201);
+    const restBody = restRes.body as { success: boolean; memory: Memory; facets?: string[] };
+    expect(restBody.success).toBe(true);
+    expect(restBody.facets).toEqual(["project:vault"]);
+
+    const allStored = await kv.list<Facet>(KV.facets);
+    expect(JSON.stringify(allStored)).not.toContain("unclosed");
+    expect(JSON.stringify(allStored)).not.toContain("leak");
+
+    // Array input containing a fully private facet entry must be skipped after scrubbing without aborting the save.
+    const arrRes = (await sdk.trigger("api::remember", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: {
+        content: "Third note with array private facet",
+        project: "vault",
+        facets: ["project:vault", "<private>k:v</private>", "note:<private>hidden</private>"],
+      },
+    })) as HttpRes;
+
+    expect(arrRes.status_code).toBe(201);
+    const arrBody = arrRes.body as { success: boolean; facets?: string[] };
+    expect(arrBody.success).toBe(true);
+    expect(arrBody.facets).toEqual(["project:vault", "note:[REDACTED]"]);
+    expect(JSON.stringify(await kv.list<Facet>(KV.facets))).not.toContain("hidden");
+  });
+
+  it("does not abort saving when write-scrubbing redacts a secret facet and returns HTTP 400 when mem::remember fails", async () => {
+    const { sdk, kv } = setupRuntime({ withScrubbing: true });
+    const secretToken = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh";
+
+    const restRes = (await sdk.trigger("api::remember", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: {
+        content: "Remember API integration settings",
+        project: "billing",
+        facets: [`token:${secretToken}`, "project:billing"],
+      },
+    })) as HttpRes;
+
+    expect(restRes.status_code).toBe(201);
+    const body = restRes.body as { success: boolean; memory: Memory; facets?: string[] };
+    expect(body.success).toBe(true);
+    expect(body.facets).toEqual(["project:billing"]);
+
+    const facets = await kv.list<Facet>(KV.facets);
+    expect(facets).toHaveLength(1);
+    expect(`${facets[0].dimension}:${facets[0].value}`).toBe("project:billing");
+    expect(JSON.stringify(facets)).not.toContain(secretToken);
+
+    // When mem::remember returns { success: false }, REST must return 400 rather than 201.
+    const failSdk = mockSdk({ looseTrigger: true });
+    failSdk.registerFunction("mem::remember", async () => ({
+      success: false,
+      error: "rejected by remember",
+    }));
+    registerApiTriggers(failSdk as never, mockKV() as never);
+    const failRes = (await failSdk.trigger("api::remember", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: { content: "valid content" },
+    })) as HttpRes;
+    expect(failRes.status_code).toBe(400);
+    expect(failRes.body).toEqual({ success: false, error: "rejected by remember" });
+  });
+
+  it("preserves distinct (dimension, value) pairs that collide when concatenated with colons during supersession", async () => {
+    const { sdk } = setupRuntime();
+
+    const first = (await sdk.trigger("mem::remember", {
+      content: "cross compile release binaries with deterministic flags for all targets",
+      type: "workflow",
+      project: "ci",
+    })) as { memory: Memory };
+
+    await sdk.trigger("mem::facet-tag", {
+      targetId: first.memory.id,
+      targetType: "memory",
+      dimension: "build:target",
+      value: "linux",
+    });
+    await sdk.trigger("mem::facet-tag", {
+      targetId: first.memory.id,
+      targetType: "memory",
+      dimension: "build",
+      value: "target:linux",
+    });
+
+    const second = (await sdk.trigger("mem::remember", {
+      content: "cross compile release binaries with deterministic flags for all targets always",
+      type: "workflow",
+      project: "ci",
+    })) as { memory: Memory; supersededId?: string; facets?: string[] };
+
+    expect(second.supersededId).toBe(first.memory.id);
+    expect(second.facets).toEqual(["build:target:linux", "build:target:linux"]);
+
+    const migrated = (await sdk.trigger("mem::facet-get", {
+      targetId: second.memory.id,
+    })) as { success: boolean; dimensions: Array<{ dimension: string; values: string[] }> };
+
+    expect(migrated.success).toBe(true);
+    expect(migrated.dimensions).toEqual([
+      { dimension: "build:target", values: ["linux"] },
+      { dimension: "build", values: ["target:linux"] },
+    ]);
+
+    const oldFacets = (await sdk.trigger("mem::facet-get", {
+      targetId: first.memory.id,
+    })) as { dimensions: Array<{ dimension: string; values: string[] }> };
+    expect(oldFacets.dimensions).toEqual([]);
+  });
+
+  it("cleans up a facet written before an ack-loss error and deletes the successor even if restoring the predecessor fails", async () => {
+    // Case 1: kv.set writes the facet before throwing an ack-loss error.
+    {
+      const { sdk, kv } = setupRuntime();
+      const originalSet = kv.set.bind(kv);
+      kv.set = (async (scope: string, key: string, data: unknown) => {
+        if (scope === KV.facets) {
+          await originalSet(scope, key, data);
+          throw new Error("ack lost after write");
+        }
+        return originalSet(scope, key, data);
+      }) as typeof kv.set;
+
+      await expect(
+        sdk.trigger("mem::remember", {
+          content: "memory whose facet write loses its ack",
+          project: "ops",
+          facets: ["project:ops"],
+        }),
+      ).rejects.toThrow("ack lost after write");
+
+      expect(await kv.list(KV.memories)).toEqual([]);
+      expect(await kv.list(KV.facets)).toEqual([]);
+    }
+
+    // Case 2: predecessor restore fails during rollback; successor delete must still execute.
+    {
+      const { sdk, kv } = setupRuntime();
+      const first = (await sdk.trigger("mem::remember", {
+        content: "always pin lockfile integrity hashes during reproducible builds",
+        type: "workflow",
+        project: "ops",
+        facets: ["project:ops"],
+      })) as { memory: Memory };
+
+      const originalSet = kv.set.bind(kv);
+      let facetFailArmed = true;
+      kv.set = (async (scope: string, key: string, data: unknown) => {
+        if (scope === KV.facets && facetFailArmed) {
+          facetFailArmed = false;
+          throw new Error("facet storage failed");
+        }
+        if (scope === KV.memories && key === first.memory.id && (data as Memory).isLatest === true) {
+          throw new Error("predecessor restore failed");
+        }
+        return originalSet(scope, key, data);
+      }) as typeof kv.set;
+
+      await expect(
+        sdk.trigger("mem::remember", {
+          content: "always pin lockfile integrity hashes during reproducible builds now",
+          type: "workflow",
+          project: "ops",
+          facets: ["project:ops", "priority:high"],
+        }),
+      ).rejects.toThrow("facet storage failed");
+
+      const remaining = await kv.list<Memory>(KV.memories);
+      expect(remaining.map((m) => m.id)).toEqual([first.memory.id]);
+    }
   });
 });
