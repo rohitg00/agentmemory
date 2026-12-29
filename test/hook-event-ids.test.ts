@@ -367,6 +367,28 @@ describe("hook event ids for distinct events under one prompt", () => {
     }
   });
 
+  it("keeps JavaScript comparison thresholds distinct on the wire", async () => {
+    env.AGENTMEMORY_CODEX_TURNS = "true";
+    try {
+      const ids = [];
+      for (const n of [10, 20, 10]) {
+        const expression = 'function check() { return "<private note=demo" > ' + n + "; }";
+        const body = await send("prompt-submit.mjs", {
+          ...turn, hook_event_name: "UserPromptSubmit", turn_id: "threshold",
+          prompt: expression + " <private>CANARY</private>",
+        });
+        expect(body.data).toEqual({ turn_id: "threshold", prompt: expression + " [REDACTED]" });
+        expect(JSON.stringify(body)).not.toContain("CANARY");
+        ids.push(body.eventId);
+      }
+      expect(ids[0]).toEqual(expect.any(String));
+      expect(ids[0]).not.toBe(ids[1]);
+      expect(ids[0]).toBe(ids[2]);
+    } finally {
+      delete env.AGENTMEMORY_CODEX_TURNS;
+    }
+  });
+
   it("keeps primitive annotations distinct in same-turn packaged hook submissions", async () => {
     env.AGENTMEMORY_CODEX_TURNS = "true";
     try {

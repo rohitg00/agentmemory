@@ -274,6 +274,11 @@ function maskedPrefix(preview: string, prompt: string, maskKinds: unknown, compl
             continue;
           }
         }
+        // A remainder on a bare field means v1 already masked its label.
+        // Only a cut within the placeholder can still match here.
+        if (kind === "b" && (tail === '"' || tail === "'" || tail === "~")) {
+          return !complete && mask.startsWith(cut);
+        }
         // A preview can end at "token: number" inside "token: number|string".
         // A following space would end the field, so test the untrimmed cut.
         if (!complete && (!kind || kind === "b") && isTokenAnnotation(cut)) return true;

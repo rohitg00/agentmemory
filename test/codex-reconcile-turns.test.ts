@@ -1319,6 +1319,48 @@ it("defers a masked token union clipped at a complete type name without acceptin
   }
 });
 
+it.each(['"', "'", "~"])("admits a different masked value after a clipped annotation with a %s hint", async hint => {
+  const lead = "earlier context ".repeat(200);
+  const visible = lead + "fixture token: number";
+  const { kv, send } = await clippedBeforeUpgrade(visible + "|string next", visible);
+  const quote = hint === "~" ? "" : hint;
+  const hook = scrubHookPrompt(lead + "fixture password=" + quote + "x".repeat(24) + "!tail" + quote + " next");
+  expect(hook.maskKinds).toBe("b" + hint);
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "accepted" });
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "duplicate" });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(2);
+  for (const cut of ["pass", "token:"]) {
+    const label = lead + "fixture " + cut;
+    const previous = await clippedBeforeUpgrade(label + " more", label);
+    expect(await previous.send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "accepted" });
+  }
+  const raw = lead + "fixture [REDACTED_SECRET]!tail next";
+  const masked = await clippedBeforeUpgrade(raw, lead + "fixture [RED");
+  expect(await masked.send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "rejected", retryable: true });
+});
+
+it("keeps the replay guard for adjacent masks after a clipped annotation", async () => {
+  const visible = "earlier context ".repeat(200) + "token: number";
+  const input = visible + "|string password=short";
+  const { kv, send } = await clippedBeforeUpgrade(input, visible);
+  const hook = scrubHookPrompt(input);
+  expect(hook.maskKinds).toBe("bb");
+  expect(await send(hook.prompt, hook.maskKinds)).toMatchObject({ status: "rejected", retryable: true });
+  expect(await kv.listKeys(KV.observations("s"))).toHaveLength(1);
+  // A v1 mask can start inside the unquoted value. The visible prefix
+  // still identifies a possible replay even when the inner value is quoted.
+  for (const quote of ["", '"', "'"]) {
+    const nested = visible + "|password=" + quote + "x".repeat(24) + "!tail" + quote;
+    const stored = stripPrivateData(nested);
+    expect(stored.startsWith(visible + "|[REDACTED_SECRET]")).toBe(true);
+    const previous = await clippedBeforeUpgrade(stored, visible);
+    const current = scrubHookPrompt(nested);
+    expect(current.maskKinds).toBe("b");
+    expect(await previous.send(current.prompt, current.maskKinds)).toMatchObject({ status: "rejected", retryable: true });
+    expect(await previous.kv.listKeys(KV.observations("s"))).toHaveLength(1);
+  }
+});
+
 it.each(["actual", "unrelated", "README", "notes.txt", "authored", "next-step"])(
   "accepts a pre-scrubbed follow-up that replaces the ordinary last word %s", async word => {
     const prefix = "look here ";

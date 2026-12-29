@@ -18,9 +18,19 @@ type PrivateTag = {
   spare?: number;
 };
 
+// Check the token before a quoted operand, even when a long run of
+// whitespace separates it from an operator or a return statement.
+function expectsOperand(input: string, left: number): boolean {
+  if (left < 0) return false;
+  while (left && /\s/.test(input[left - 1]!)) left--;
+  const lead = input.slice(Math.max(0, left - 16), left);
+  return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
+}
+
 function privateOpener(input: string, at: number, start: number): PrivateTag | undefined {
   const left = quoteBefore(input, at);
   const outer = input[left];
+  const expression = expectsOperand(input, left);
   const assignment = /[^\s"'<>/=]+\s*=\s*/y;
   let quotedValue = false;
   let fragment = false;
@@ -33,10 +43,7 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
       // Never use the first token of a possible private body as evidence
       // of a comparison. For a bare operator, require expression syntax
       // to the left of the quoted operand.
-      if (fragment && (!afterQuote || simpleOperand)) {
-        const lead = input.slice(Math.max(0, left - 32), left);
-        comparison ||= /(?:\b(?:compare|if|when|unless|while|assert)|[=(])\s*$/i.test(lead);
-      }
+      if (fragment && (!afterQuote || simpleOperand)) comparison ||= expression;
       return { at, end: i + 1, kind: fragment ? "fragment" : "open", comparison, bareOperator: fragment && !afterQuote };
     }
     if (input[i] === "<") break;
@@ -75,7 +82,7 @@ function privateOpener(input: string, at: number, start: number): PrivateTag | u
       clause = /^(?:if|when|then|where|while|unless|until|given|and|or|assert)$/i.test(name);
       comparison ||= /[.()[\]+:*?!\\/]/u.test(name);
     }
-    if (outer && input[i] !== ">") {
+    if (outer && (input[i] !== ">" || expression)) {
       // A comma, period or closing bracket can follow a quoted snippet.
       // An embedded apostrophe in a label like don't-copy stays data.
       const token = input.slice(word, i);
@@ -333,6 +340,9 @@ function maskHint(field: string, qualified: boolean): string {
   const marker = "[REDACTED_SECRET]";
   const at = previous.indexOf(marker);
   if (at < 0 || at + marker.length === previous.length) return kind;
+  // A bare field with a mask inside its value still has a visible label.
+  // Only mark a legacy remainder when v1 swallowed the label itself.
+  if (!qualified && at > 0) return kind;
   // Use neutral tags until all passes finish. A literal quote in a hint
   // would prematurely terminate a surrounding credential on the next pass.
   const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];

@@ -323,6 +323,21 @@ describe("stripPrivateData", () => {
     }
   });
 
+  it("preserves quoted operands in JavaScript comparisons but still masks a real body", () => {
+    for (const q of ['"', "'", "`"]) {
+      for (const prefix of ["return ", "return" + " ".repeat(80), "const check = () => ", "if (ready && "]) {
+        const head = prefix + q + "<private note=demo" + q;
+        for (const op of [">", " > ", " >= "]) {
+          const expression = head + op + "10;";
+          expect(scrubHookPrompt(expression).prompt).toBe(expression);
+        }
+        expect(stripPrivateData(head + " >CANARY</private> end")).toBe(prefix + q + "[REDACTED] end");
+        expect(stripPrivateData(head + " flag >CANARY")).toBe(prefix + q + "[REDACTED]");
+        expect(stripPrivateData(prefix + q + "<private>CANARY")).toBe(prefix + q + "[REDACTED]");
+      }
+    }
+  });
+
   it("distinguishes primitive token annotations only in Codex prompts without exposing assignments", () => {
     for (const type of ["boolean", "number", "string"]) {
       for (const text of ["token: " + type, "Use (token: " + type + ") => void", "type T = { token: " + type + "; }",

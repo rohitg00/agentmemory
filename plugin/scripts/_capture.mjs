@@ -352,9 +352,16 @@ function quoteBefore(input, open) {
 	const quote = input[open - 1];
 	return quote === "\"" || quote === "'" || quote === "`" ? open - 1 : -1;
 }
+function expectsOperand(input, left) {
+	if (left < 0) return false;
+	while (left && /\s/.test(input[left - 1])) left--;
+	const lead = input.slice(Math.max(0, left - 16), left);
+	return /(?:\b(?:compare|if|when|unless|while|assert|return|throw|yield|case|await)|=>|&&|\|\||\?\?|[=(\[])$/i.test(lead);
+}
 function privateOpener(input, at, start) {
 	const left = quoteBefore(input, at);
 	const outer = input[left];
+	const expression = expectsOperand(input, left);
 	const assignment = /[^\s"'<>/=]+\s*=\s*/y;
 	let quotedValue = false;
 	let fragment = false;
@@ -364,10 +371,7 @@ function privateOpener(input, at, start) {
 	let clause = false;
 	for (let i = start; i < input.length;) {
 		if (input[i] === ">") {
-			if (fragment && (!afterQuote || simpleOperand)) {
-				const lead = input.slice(Math.max(0, left - 32), left);
-				comparison ||= /(?:\b(?:compare|if|when|unless|while|assert)|[=(])\s*$/i.test(lead);
-			}
+			if (fragment && (!afterQuote || simpleOperand)) comparison ||= expression;
 			return {
 				at,
 				end: i + 1,
@@ -413,7 +417,7 @@ function privateOpener(input, at, start) {
 			clause = /^(?:if|when|then|where|while|unless|until|given|and|or|assert)$/i.test(name);
 			comparison ||= /[.()[\]+:*?!\\/]/u.test(name);
 		}
-		if (outer && input[i] !== ">") {
+		if (outer && (input[i] !== ">" || expression)) {
 			const token = input.slice(word, i);
 			const quote = token.lastIndexOf(outer);
 			if (quote >= 0 && /^[\p{P}]*$/u.test(token.slice(quote + 1))) {
@@ -587,6 +591,7 @@ function maskHint(field, qualified) {
 	const previous = stripSecrets(field);
 	const at = previous.indexOf("[REDACTED_SECRET]");
 	if (at < 0 || at + 17 === previous.length) return kind;
+	if (!qualified && at > 0) return kind;
 	const quote = /[:=][ \t]*(["'])/.exec(field)?.[1];
 	return kind + (quote === "\"" ? "1" : quote === "'" ? "2" : "~");
 }
