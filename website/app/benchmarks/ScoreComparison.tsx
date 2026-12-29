@@ -25,7 +25,7 @@ const groups: Record<string, { name: string; label: string }> = {
 };
 const families = [...new Set(benchmarks.map(b => b.local))].map(local => {
   const items = benchmarks.filter(b => b.local === local);
-  const first = local === "#beam" ? items[items.length - 1] : items[0];
+  const first = local === "#beam" ? [...items].reverse().find(item => item.run) ?? items[items.length - 1] : items[0];
   return { local, items, first, name: groups[local]?.name ?? first.name, label: groups[local]?.label };
 });
 

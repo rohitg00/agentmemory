@@ -134,11 +134,11 @@
       "kind": "Retrieval",
       "mode": "count",
       "question": "When an answer spans several conversations, can the agent bring back every session it needs?",
-      "method": "All 500 questions ran. Both metrics use the 470 with labeled sessions. BM25 + BGE combines keyword search with local embeddings of user turns and reranks related sessions. Workspace groups results on the local server. Each method returns five distinct sessions for scoring.",
+      "method": "All 500 questions ran. Both metrics use the 470 with labeled sessions. BM25 + BGE combines keyword search with local embeddings of user turns and reranks related sessions. For questions about order or a weekday it also checks session dates. Workspace groups results on the local server. Each method returns five distinct sessions for scoring.",
       "rows": [
         {
           "label": "BM25 + BGE",
-          "revision": "8a7a7cf12e1b7f4b46a93c61eb67bd59821ff5a4"
+          "revision": "e55823c5c35f6020a7ba3a829add45e9354ea658"
         },
         {
           "label": "BM25 e627b92",
@@ -161,12 +161,12 @@
           "n": 470,
           "unit": "questions",
           "values": [
-            450,
+            452,
             411,
             408,
             404
           ],
-          "insight": "The local ranker found every required session for 450 questions, 39 more than the newer BM25 run."
+          "insight": "The local ranker found every required session for 452 questions, 41 more than the newer BM25 run."
         },
         {
           "id": "hit",
@@ -180,7 +180,7 @@
             460,
             457
           ],
-          "insight": "The top five included at least one required session for 465 questions. Of those, 15 were missing another required session."
+          "insight": "The top five included at least one required session for 465 questions. Of those, 13 were missing another required session."
         }
       ]
     },
@@ -320,11 +320,11 @@
       "kind": "Answer accuracy",
       "mode": "count",
       "question": "Can a small local model use a person’s history to choose the right answer?",
-      "method": "A lexical selector resolves clear matches. Gemma 4 E4B handles the remaining choices. The PersonaMem parser scores the complete tier. Invalid replies count as misses. We developed the routing rule on 32K, checked it on 128K and fixed the routing decisions before scoring 1M.",
+      "method": "The selector uses earlier user messages to choose an answer. Outside suggestion questions it needs two supporting messages and a clear lead. Gemma 4 E4B answers the rest. We tested the selector on examples from all three history sizes. Failed replies count as misses.",
       "rows": [
         {
           "label": "Hybrid reader",
-          "revision": "58e357b8933328ce259c82413c63496f561e2083"
+          "revision": "a9496f489e44b354c44192362e7bf3a737fcdf37"
         }
       ],
       "views": [
@@ -334,11 +334,11 @@
           "metric": "Accuracy",
           "n": 589,
           "unit": "questions",
-          "revision": "58e357b8933328ce259c82413c63496f561e2083",
+          "revision": "a9496f489e44b354c44192362e7bf3a737fcdf37",
           "values": [
-            409
+            411
           ],
-          "insight": "The local selector answered 176 questions directly. Gemma read 413. The score includes 5 failed responses."
+          "insight": "The selector answered 181 questions directly. Gemma read 408. We counted 5 failed responses as misses."
         },
         {
           "id": "128k",
@@ -346,11 +346,11 @@
           "metric": "Accuracy",
           "n": 2727,
           "unit": "questions",
-          "revision": "58e357b8933328ce259c82413c63496f561e2083",
+          "revision": "a9496f489e44b354c44192362e7bf3a737fcdf37",
           "values": [
-            1771
+            1779
           ],
-          "insight": "The local selector answered 1,046 questions directly. Gemma read 1,681. The score includes 21 failed responses."
+          "insight": "The selector answered 1,077 questions directly. Gemma read 1,650. We counted 21 failed responses as misses."
         },
         {
           "id": "1m",
@@ -358,11 +358,11 @@
           "metric": "Accuracy",
           "n": 2674,
           "unit": "questions",
-          "revision": "58e357b8933328ce259c82413c63496f561e2083",
+          "revision": "a9496f489e44b354c44192362e7bf3a737fcdf37",
           "values": [
-            1629
+            1643
           ],
-          "insight": "The local selector answered 1,105 questions directly. Gemma read 1,569. The score includes 15 failed responses."
+          "insight": "The selector answered 1,142 questions directly. Gemma read 1,532. We counted 15 failed responses as misses."
         }
       ]
     },

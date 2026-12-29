@@ -110,6 +110,40 @@ const grades = load("benchmark-grades");
 const suite = id => runs.suites.find(s => s.id === id);
 const comparison = name => grades.comparisons.find(c => c.name === name);
 
+test("BEAM answer charts require a complete graded tier with matching prompt receipts", () => {
+  const names = grades.beam.map(row => "BEAM " + row.tier);
+  assert.ok(names.length > 0);
+  assert.deepEqual(grades.comparisons.filter(row => row.name.startsWith("BEAM ")).map(row => row.name), names);
+  for (const run of grades.beam) {
+    const prep = runs.beamPreparation.tiers.find(t => t.tier === run.tier);
+    const chart = comparison("BEAM " + run.tier);
+    assert.equal(run.sourceRevision, prep.revision);
+    assert.equal(run.questionCount, prep.prepared);
+    assert.equal(run.retained, prep.prepared - prep.excluded);
+    assert.ok(run.retainedTruncated <= run.truncated && run.truncated <= run.questionCount);
+    assert.equal(run.tokenLimit, prep.cap);
+    assert.equal(run.tokenizer, "o200k_base");
+    assert.equal(run.input.mean, prep.mean);
+    assert.equal(run.input.max, prep.max);
+    assert.ok(run.nativeInput.mean > 0 && run.nativeInput.mean <= run.nativeInput.max);
+    assert.ok(run.output.mean > 0 && run.output.max <= run.readerMaxTokens);
+    assert.equal(run.comparable, false);
+    assert.equal(run.calibration.controls, 3);
+    for (const digest of [run.reader.sha256, run.judge.sha256, run.judge.setupSha256,
+      run.promptSetSha256, run.responsesSha256, run.calibration.controlsSha256]) {
+      assert.match(digest, /^[0-9a-f]{64}$/);
+    }
+    assert.ok(run.judgeCalls >= run.questionCount - run.truncated);
+    assert.equal(Object.values(run.gradeCounts).reduce((sum, count) => sum + count, 0), run.judgeCalls);
+    const abilities = Object.values(run.byType);
+    assert.equal(abilities.length, 10);
+    assert.ok(abilities.every(value => value >= 0 && value <= 1));
+    assert.ok(Math.abs(abilities.reduce((a, b) => a + b, 0) / abilities.length - run.overall) < 1e-12);
+    assert.equal(chart.score, run.overall);
+    assert.equal(chart.tokens, run.input.mean);
+  }
+});
+
 test("the charts count failed answers and use receipts for each PersonaMem tier", () => {
   const names = grades.comparisons.map(c => c.name);
   assert.equal(new Set(names).size, names.length);

@@ -647,6 +647,12 @@ describe("benchmark explorer", () => {
     const peers = chart.getByRole("switch", { name: "Show competitors" });
     const panel = chart.locator("#published-results");
     const toggle = (group, name) => group.getByRole("button", { name, exact: true }).click();
+    const grades = await (await get("/benchmark-grades.json")).json();
+    await toggle(controls, "BEAM");
+    const longest = grades.beam.at(-1);
+    await chart.getByRole("group", { name: "BEAM history size" })
+      .getByRole("button", { name: longest.tier, exact: true, pressed: true }).waitFor();
+    await panel.getByText(grades.comparisons.find(c => c.name === "BEAM " + longest.tier).summary, { exact: true }).waitFor();
     await toggle(controls, "PersonaMem");
     await toggle(chart.getByRole("group", { name: "PersonaMem history size" }), "1M");
     await panel.getByText("TreeMem", { exact: false }).first().waitFor();
@@ -654,7 +660,6 @@ describe("benchmark explorer", () => {
     await toggle(chart.getByRole("group", { name: "MemoryAgentBench task" }), "ReDial");
     await panel.locator("strong").filter({ hasText: /^Movie recall@5$/ }).waitFor();
     await peers.uncheck();
-    const grades = await (await get("/benchmark-grades.json")).json();
     await page.setViewportSize({ width: 390, height: 844 });
     const picker = chart.getByRole("combobox", { name: "Published benchmark" });
     for (const run of grades.comparisons) {
