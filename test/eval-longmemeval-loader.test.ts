@@ -52,6 +52,32 @@ describe("LongMemEval JSON loading", () => {
     expect(loadLongMemEval(file("[ \r\n\t]"))).toEqual([]);
   });
 
+  it("preserves individual turns even with empty text and embedded transcript delimiters", () => {
+    const sample = row("one", "");
+    const text = 'first\n\n[user] second 𝄞 東京 "quoted" \\';
+    sample.haystack_sessions[0].push(
+      { role: " assistant ", content: text, has_answer: false, extra: "ignored" },
+      { role: "user", content: "last", has_answer: true, extra: "" },
+    );
+    const [q] = loadLongMemEval(file(JSON.stringify([sample, row("two", "ok")])), 1);
+    const [s] = q.haystack;
+    expect(s.content).toBe("[user] \n\n[assistant] " + text + "\n\n[user] last");
+    expect(s.turns).toEqual([
+      { role: "user", content: "" }, { role: "assistant", content: text }, { role: "user", content: "last" },
+    ]);
+  });
+
+  it("publishes labels only after every question passes validation, including rows past the limit", () => {
+    const existing = new Map([["first", new Set(["untouched"])]]);
+    const first = row("first", "one");
+    const missing = { ...row("late", "two"), answer_session_ids: ["missing"] };
+    expect(() => loadLongMemEval(file(JSON.stringify([first, missing])), 1, existing)).toThrow(/absent/);
+    expect(existing).toEqual(new Map([["first", new Set(["untouched"])]]));
+    const qs = loadLongMemEval(file(JSON.stringify([first, row("late", "ok")])), 1, existing);
+    expect(qs.map(q => q.id)).toEqual(["first"]);
+    for (const id of ["first", "late"]) expect(existing.get(id)).toEqual(new Set([opaqueSessionId(id, "shared") + ":0"]));
+  });
+
   it.each(["true", "{}", '"[]"', "[1, false, null, [], {}]"])("preserves schema errors for %s", raw => {
     expect(() => loadLongMemEval(file(raw))).toThrow(ZodError);
   });

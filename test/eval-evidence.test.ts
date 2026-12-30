@@ -78,6 +78,27 @@ describe("evidence retrieval", () => {
     expect(packed.search("unique", 1)[0].id).toBe("8193");
   });
 
+  it("keeps late winners and stable ties after long runs below the cutoff", () => {
+    const docs = Array.from({ length: 2048 }, (_, i) => ({
+      id: String(i),
+      content: i < 512 ? "receipt zebra" : i < 1408 ? "receipt extra filler words" : "unrelated",
+    }));
+    docs[2044].content = "receipt apple";
+    docs[2045].content = "receipt apple";
+    docs[2047].content = "receipt priority";
+    const dense = new EvidenceIndex(docs);
+    // A projection uses the sparse path. Asking for all hits avoids pruning.
+    const sparse = new EvidenceIndex(docs, text => text);
+    for (const include of [undefined, (i: number) => i % 3 !== 0]) {
+      for (const query of ["receipt priority", "receipt", "priority", "absent", "receipt"]) {
+        const all = sparse.search(query, docs.length, include);
+        for (const limit of [1, 5, 60, 256, 513]) {
+          expect(dense.search(query, limit, include)).toEqual(all.slice(0, limit));
+        }
+      }
+    }
+  });
+
   it("keeps first-match order for identical sources indexed with different text", () => {
     const docs = Array.from({ length: 1024 }, (_, i) => ({ id: String(i), content: "receipt" }));
     const index = new EvidenceIndex(docs, (_, i) => i % 2 ? "pear" : "plum");

@@ -12,7 +12,7 @@
       "rows": [
         {
           "label": "Hybrid rerank",
-          "revision": "bc7fb5505a5123b97577bee3358e50ce2a80d43f"
+          "revision": "43c6fb711dc56de6503f6c2655212c0df324f494"
         },
         {
           "label": "Calendar",
@@ -55,7 +55,7 @@
             0.6883197010294739,
             0.6380905373008036
           ],
-          "insight": "Hybrid rerank found 82.81% of the required sources on average. It put at least one correct source first on 615 questions."
+          "insight": "Hybrid rerank found 82.81% of the required sources on average. It put at least one correct source first on 625 questions."
         },
         {
           "id": "list",
@@ -124,7 +124,7 @@
             0.1143093465674111
           ],
           "insight": "This separate split covers 31 questions. Small changes have a larger effect here.",
-          "revision": "b5661f52dfbd08629b46693342f09e994bc1925b"
+          "revision": "43c6fb711dc56de6503f6c2655212c0df324f494"
         }
       ]
     },
@@ -134,11 +134,11 @@
       "kind": "Retrieval",
       "mode": "count",
       "question": "When an answer spans several conversations, can the agent bring back every session it needs?",
-      "method": "All 500 questions ran. Both metrics use the 470 with labeled sessions. BM25 + BGE combines keyword search with local embeddings of user turns and reranks related sessions. For questions about order or a weekday it also checks session dates. Workspace groups results on the local server. Each method returns five distinct sessions for scoring.",
+      "method": "All 500 questions ran. Both metrics use the 470 with labeled sessions. BM25 + BGE combines keyword search with local embeddings of user turns and reranks related sessions. It checks session dates for questions about order, weekdays and relative dates such as yesterday. Workspace groups results on the local server. Each method returns five distinct sessions for scoring.",
       "rows": [
         {
           "label": "BM25 + BGE",
-          "revision": "e55823c5c35f6020a7ba3a829add45e9354ea658"
+          "revision": "0a04197acaa6b347d9c48be3e5a877c3539af543"
         },
         {
           "label": "BM25 e627b92",
@@ -161,12 +161,12 @@
           "n": 470,
           "unit": "questions",
           "values": [
-            452,
+            454,
             411,
             408,
             404
           ],
-          "insight": "The local ranker found every required session for 452 questions, 41 more than the newer BM25 run."
+          "insight": "The local ranker found every required session for 454 questions, 43 more than the newer BM25 run."
         },
         {
           "id": "hit",
@@ -175,12 +175,12 @@
           "n": 470,
           "unit": "questions",
           "values": [
-            465,
+            466,
             459,
             460,
             457
           ],
-          "insight": "The top five included at least one required session for 465 questions. Of those, 13 were missing another required session."
+          "insight": "The top five included at least one required session for 466 questions. Of those, 12 were missing another required session."
         }
       ]
     },
@@ -262,15 +262,15 @@
       "rows": [
         {
           "label": "Packed from 40",
-          "revision": "50ca5438c0790a28610aed3e6c92135f8eaf6b7b"
+          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
         },
         {
           "label": "First 10 of 40",
-          "revision": "50ca5438c0790a28610aed3e6c92135f8eaf6b7b"
+          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
         },
         {
           "label": "Calendar @10",
-          "revision": "95918c3c0827aa2e288415bfef0b3c9b38c43b54"
+          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
         },
         {
           "label": "Evidence @10",
@@ -289,9 +289,9 @@
           "n": 1247,
           "unit": "fact references",
           "values": [
-            1030,
-            897,
-            887,
+            1031,
+            912,
+            890,
             792,
             778
           ],
@@ -304,13 +304,13 @@
           "n": 600,
           "unit": "tasks",
           "values": [
-            463,
-            398,
-            391,
+            464,
+            404,
+            392,
             340,
             334
           ],
-          "insight": "Packing covered all required facts for 65 additional tasks compared with the first ten of the same 40 results. This measures evidence availability before an action."
+          "insight": "Packing covered all required facts for 60 additional tasks compared with the first ten of the same 40 results. This measures evidence availability before an action."
         }
       ]
     },
@@ -453,10 +453,10 @@
           "n": 800,
           "unit": "questions",
           "values": [
-            0.89125
+            0.8925
           ],
-          "revision": "d48d148e6540bb3f35b36f95a4fe0829559f3ae2",
-          "insight": "713 correct answers across four context sizes for single-hop and multi-hop questions."
+          "revision": "d01fefe72f632d5e68e40e36c278eda9ea49694f",
+          "insight": "714 correct answers across four context sizes for single-hop and multi-hop questions."
         },
         {
           "id": "recommend",

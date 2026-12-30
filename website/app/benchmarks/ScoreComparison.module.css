@@ -123,7 +123,8 @@
 .caption strong, .axis { text-transform: uppercase; font: 500 .75rem/1.5 var(--mono); letter-spacing: .06em; }
 .caption span { color: var(--warm); font-weight: 540; }
 .run { border-top: 1px solid var(--line); padding: 16px 0 10px; color: var(--ink-2); }
-.run a { margin-left: auto; }
+.run > :last-child { margin-left: auto; }
+.runLinks { display: flex; gap: 20px; }
 .run a, .missing a, .details a, .legend a { text-decoration: underline; text-underline-offset: 3px; }
 .note, .details, .missing, .axis { color: var(--quiet); font-size: .8125rem; }
 .note { margin: 0 0 16px; }
@@ -312,7 +313,7 @@
   .bar strong { grid-area: 1 / 3; position: static; margin: 0; padding: 0; justify-self: end; font-size: .9375rem; }
   .tokens { text-align: right; }
   .run { gap: 6px 14px; }
-  .run a { margin: 0; }
+  .run > :last-child { margin: 0; }
 }
 
 @media (max-width: 900px) {

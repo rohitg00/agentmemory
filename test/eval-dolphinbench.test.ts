@@ -137,11 +137,15 @@ describe("DolphinBench runner", () => {
     const index = await calendarEvidence.init([
       { id: "prior", timestamp: "2023-09-03T08:00:00+02:00", content: "Design review" },
       { id: "near", timestamp: "2024-09-02T08:00:00+02:00", content: "Design review" },
-      { id: "exact", timestamp: "2024-09-03T00:05:00+02:00", content: "Design review" },
+      { id: "exact", timestamp: "2024-09-03T00:05:00+02:00", content: "Design review final venue and accessibility checklist" },
+      { id: "report", content: "Monthly revenue report" },
+      { id: "invoice", content: "Invoice ready for payment" },
     ]);
-    for (const date of ["3 September 2024", "Sept. 3rd, 2024", "2024-09-03"]) {
-      const hits = await calendarEvidence.query("Design review on " + date, index, 1);
-      expect(hits.map(hit => hit.sessionId)).toEqual(["exact"]);
+    for (const date of ["3 September 2024", "Sept. 3rd, 2024", "2024-09-03", "Sept 3 (2024-09-03)"]) {
+      for (const depth of [1, 2]) {
+        const hits = await calendarEvidence.query("Design review on " + date, index, depth);
+        expect(hits[0].sessionId).toBe("exact");
+      }
     }
   });
 

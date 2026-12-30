@@ -127,17 +127,30 @@ ALIASES = {
     "coach": r"coached|coaching|manages?",
     "producer": r"manufacturer|manufactured|manufactures?"
 }
-PATTERNS = [(key, re.compile(statement, re.I)) for key, statement, _ in RELATIONS]
-# Most statements start with a name. Skip templates that require "The "
-# without reordering the remaining matches.
-UNPREFIXED = [(key, pattern) for key, pattern in PATTERNS if not pattern.pattern.startswith("The ")]
+
+
+def required_text(statement):
+    # Skip a regex only when the template has plain literals around two captures.
+    prefix, first, rest = statement.partition("(.+?)")
+    middle, second, suffix = rest.partition("(.+)")
+    if first and second and not suffix and re.fullmatch(r"[a-zA-Z -]+", prefix + middle):
+        return max(prefix, middle, key=len).lower()
+    return ""
+
+
+PATTERNS = [(key, re.compile(statement, re.I), required_text(statement)) for key, statement, _ in RELATIONS]
+UNPREFIXED = [entry for entry in PATTERNS if not entry[1].pattern.startswith("The ")]
 CLUES = {key: re.compile(clue, re.I) for key, _, clue in RELATIONS}
 INDIRECT = {key: re.compile(r"\b(?:" + value + r")\b", re.I) for key, value in ALIASES.items()}
 
 
+POSSESSIVE = re.compile(r"(?<=\w)['’]s\b")
+WORDS = re.compile(r"\w+")
+
+
 def normalize(text):
     folded = unicodedata.normalize("NFKC", text).casefold()
-    return " ".join(re.findall(r"\w+", re.sub(r"(?<=\w)['’]s\b", " ", folded)))
+    return " ".join(WORDS.findall(POSSESSIVE.sub(" ", folded)))
 
 
 def statements(chunks):
@@ -162,7 +175,11 @@ def fact_graph(chunks):
     graph = defaultdict(dict)
     for text in statements(chunks):
         choices = PATTERNS if text[:4].casefold() == "the " else UNPREFIXED
-        for relation, pattern in choices:
+        # re.IGNORECASE also matches non-ASCII letters with special case mappings.
+        lower = text.lower() if text.isascii() else ""
+        for relation, pattern, hint in choices:
+            if lower and hint not in lower:
+                continue
             match = pattern.fullmatch(text)
             if match:
                 graph[normalize(match[1])][relation] = match[2]
@@ -175,10 +192,11 @@ def fact_graph(chunks):
 def entity(graph, tokens):
     hits = []
     for start in range(len(tokens)):
-        for end in range(start + 1, min(len(tokens), start + 15) + 1):
-            key = " ".join(tokens[start:end])
+        key = ""
+        for width, token in enumerate(tokens[start:start + 15], 1):
+            key = key + " " + token if key else token
             if key in graph:
-                hits.append((end - start, len(key), start, key))
+                hits.append((width, len(key), start, key))
     if not hits:
         return None, ""
     width, _, start, seed = max(hits)
@@ -203,6 +221,24 @@ PHRASES = re.compile(
 )
 
 
+def location_clause(text, prefix_end):
+    parts = re.split(r"\b(?:before|after|since|until|while|prior to|if)\b", text, maxsplit=1)
+    if len(parts) == 1:
+        return text
+    main, qualifier = parts
+    if CLUES["birth"].search(main) or CLUES["died"].search(main):
+        return main
+    if not (CLUES["work"].search(main) or re.search(r"\b(?:employed|job|occupation)\b", main)):
+        return text
+    # In "was the firm ... before retiring founded?", only "founded" belongs
+    # to the outer question. A clause like "before the firm was founded" ends there.
+    if text.startswith((" was ", " is "), prefix_end):
+        predicate = re.search(r"\b(?:founded|established|formed|headquartered)(?: in)?$", qualifier)
+        if predicate and not re.search(r"\b(?:was|is|be|being|been)\s+$", qualifier[:predicate.start()]):
+            return main + predicate[0]
+    return main
+
+
 def relation_phrases(text):
     phrases = defaultdict(list)
 
@@ -210,8 +246,13 @@ def relation_phrases(text):
         phrases[match.lastgroup].append(match.start())
         return " " * len(match[0])
 
-    remainder = PHRASES.sub(reserve, text)
-    return remainder, phrases
+    location = re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text)
+    if location:
+        text = location_clause(text, location.end())
+        # Keep the underlying clue available for paths through the profession or employer.
+        for clue in re.finditer(r"\b(?:occupation|job|employment|employed(?! by\b))\b", text):
+            phrases["work"].append(clue.start())
+    return PHRASES.sub(reserve, text), phrases
 
 
 def clues(text, relation, used, phrases):
