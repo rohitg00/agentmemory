@@ -1,6 +1,6 @@
 {
-  "date": "2026-12-29",
-  "scope": "Local runs through 2026-12-29. Each row links to the tested revision unless a view specifies a later revision. Means are fractions. Counts show successes out of n. Prompt preparation measures input coverage.",
+  "date": "2026-12-30",
+  "scope": "Local runs through 2026-12-30. Each row links to the tested revision unless a view specifies a later revision. Means are fractions. Counts show successes out of n. Prompt preparation measures input coverage.",
   "suites": [
     {
       "id": "atmbench",
@@ -262,11 +262,11 @@
       "rows": [
         {
           "label": "Packed from 40",
-          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
+          "revision": "f32d4b92da4e080bbc271be003b5b64c8da15fce"
         },
         {
           "label": "First 10 of 40",
-          "revision": "f89cd65116c0a26f3f600f8b19002c362a165221"
+          "revision": "f32d4b92da4e080bbc271be003b5b64c8da15fce"
         },
         {
           "label": "Calendar @10",
@@ -289,13 +289,13 @@
           "n": 1247,
           "unit": "fact references",
           "values": [
-            1031,
+            1043,
             912,
             890,
             792,
             778
           ],
-          "insight": "A fact counts when the selected history contains at least one supporting source. The packed history holds 29.3 sources on average."
+          "insight": "A fact counts when the history includes a supporting source. Each history averaged 30.6 messages and 4,825 tokens."
         },
         {
           "id": "tasks",
@@ -304,13 +304,13 @@
           "n": 600,
           "unit": "tasks",
           "values": [
-            464,
+            467,
             404,
             392,
             340,
             334
           ],
-          "insight": "Packing covered all required facts for 60 additional tasks compared with the first ten of the same 40 results. This measures evidence availability before an action."
+          "insight": "The packed history contained all required evidence for 63 more tasks than the first ten results. All three gains over the previous run came from the development set. Held-out coverage stayed at 200 of 253."
         }
       ]
     },
@@ -453,10 +453,10 @@
           "n": 800,
           "unit": "questions",
           "values": [
-            0.8925
+            0.89625
           ],
-          "revision": "d01fefe72f632d5e68e40e36c278eda9ea49694f",
-          "insight": "714 correct answers across four context sizes for single-hop and multi-hop questions."
+          "revision": "e4cfcf939680b1092dad75b56c523a5f60ec9c43",
+          "insight": "The reader answered 717 of 800 questions correctly across four context sizes. We used some questions to refine the reader."
         },
         {
           "id": "recommend",

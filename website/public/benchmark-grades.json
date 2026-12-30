@@ -50,9 +50,9 @@
     },
     {
       "name": "Facts · single hop",
-      "score": 0.95,
+      "score": 0.97,
       "tokens": null,
-      "summary": "95 of 100 correct",
+      "summary": "97 of 100 correct",
       "protocol": "262K · substring match",
       "method": "The reader follows the latest numbered statement for each relation. This view covers only the longest history."
     },
@@ -222,12 +222,12 @@
         "sources": 3
       },
       "facts": {
-        "revision": "d01fefe72f632d5e68e40e36c278eda9ea49694f",
+        "revision": "e4cfcf939680b1092dad75b56c523a5f60ec9c43",
         "metric": "substring_exact_match",
         "questions": 800,
-        "correct": 714,
-        "score": 0.8925,
-        "receiptsSha256": "fa570a78d4defa8d3fb26a208d56ad6bd7eda0b0057dbfdec41c0a5cac8bfd65",
+        "correct": 717,
+        "score": 0.89625,
+        "receiptsSha256": "cdf16eec689bdca20526b7f4828c5dae7eafb177a3863d0ed103cfeea4196b72",
         "sources": 8
       },
       "recommendations": {
@@ -358,7 +358,7 @@
         {
           "source": "factconsolidation_mh_64k",
           "questions": 100,
-          "correct": 86
+          "correct": 87
         },
         {
           "source": "factconsolidation_mh_262k",
@@ -383,7 +383,7 @@
         {
           "source": "factconsolidation_sh_262k",
           "questions": 100,
-          "correct": 95
+          "correct": 97
         }
       ],
       "recommendations": [
@@ -420,7 +420,7 @@
     }
   },
   "dolphinBench": {
-    "revision": "f89cd65116c0a26f3f600f8b19002c362a165221",
+    "revision": "f32d4b92da4e080bbc271be003b5b64c8da15fce",
     "planned": 600,
     "depth": 40,
     "limit": 4950,
@@ -432,12 +432,12 @@
       "k10": 232,
       "raw40": 275,
       "raw40Facts": 616,
-      "facts": 592,
-      "all": 264,
+      "facts": 604,
+      "all": 267,
       "lost": 0,
-      "gain": 32,
-      "mean": 4866.35734870317,
-      "returned": 29.175792507204612,
+      "gain": 35,
+      "mean": 4825.195965417867,
+      "returned": 30.472622478386167,
       "max": 4950
     },
     "held": {
@@ -451,8 +451,8 @@
       "all": 200,
       "lost": 0,
       "gain": 28,
-      "mean": 4866.893280632411,
-      "returned": 29.434782608695652,
+      "mean": 4825.877470355731,
+      "returned": 30.727272727272727,
       "max": 4950
     },
     "full": {
@@ -462,16 +462,16 @@
       "k10": 404,
       "raw40": 478,
       "raw40Facts": 1060,
-      "facts": 1031,
-      "all": 464,
+      "facts": 1043,
+      "all": 467,
       "lost": 0,
-      "gain": 60,
-      "mean": 4866.583333333333,
-      "returned": 29.285,
+      "gain": 63,
+      "mean": 4825.483333333334,
+      "returned": 30.58,
       "max": 4950
     },
-    "hash": "d4af53fe1dd5c5dc903e6b87b80735d716bca5ce0e2a1a747c89e43b716bbfcd",
-    "receipts": "81d146c243366e0940a6dc75565522c4b5d38e2a6be6cbf8bb6b2d8d991bf9bb"
+    "hash": "486ec662a6a50acea2f05c07c8f64620a4d5df197f35a125e20e32f01c4e2a8d",
+    "receipts": "6c209580e617be663277447840355f532d1cdc5ef4f0a15ea7177c8f827fc3ce"
   },
   "locomo": {
     "benchmark": "locomo",
