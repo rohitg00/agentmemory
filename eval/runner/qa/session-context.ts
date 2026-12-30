@@ -81,13 +81,19 @@ function mentionsAnotherDate(text: string) {
     /\b(?:hours?|days?|weeks?|months?|years?)\s+(?:earlier|later|prior|before|after)\b/.test(text) ||
     /\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/.test(text) ||
     /\b\d{1,4}[-/]\d{1,2}[-/]\d{1,4}\b/.test(text) ||
-    /\b(?:or|and|on)\s+\d{1,2}[-/]\d{1,2}\b/.test(text) || namedDate.test(text);
+    // A short date can end a clause or introduce a time. A following noun can make it a quantity.
+    /\b(?:or|and|on) \d{1,2}[-/]\d{1,2}(?=\s*(?:$|[.,;?!)]|(?:at|by|instead|and|or)\b|\d{1,2}:))/.test(text) ||
+    namedDate.test(text);
 }
 
 // "By" normally marks a deadline. Require a visit question before interpreting it as a verb particle.
 function asksAboutVisit(before: string) {
-  return /\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/.test(before) &&
-    /^(?:where|who|(?:what|which)\b.*\bdid|did (?:i|we|you|they|he|she))\b/.test(before);
+  const visit = /\b(?:stop(?:ped|ping)?|drop(?:ped|ping)?|swing|swung|come|came) by$/.exec(before);
+  if (!visit) return false;
+  const lead = before.slice(0, visit.index).trimEnd();
+  if (/\b(?:who|where|whose)\b/.test(lead)) return true;
+  if (/\b(?:what|which)\b/.test(lead) && /\bdid\b/.test(lead)) return true;
+  return /\b(?:i|we|you|they|he|she)$/.test(lead) && !/\b(?:had|has|have) \w+$/.test(lead);
 }
 
 function relativeDay(question: string, timestamp?: string) {
