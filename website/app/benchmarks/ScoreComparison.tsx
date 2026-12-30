@@ -107,7 +107,7 @@ function Context({ suite, rows }: { suite: Benchmark; rows: Result[] }) {
 function LocalResult({ suite }: { suite: Benchmark }) {
   const beam = runs.beamPreparation.tiers.find(t => "BEAM " + t.tier === suite.name);
   if (beam) return (
-    <a className={s.localResult} href="#beam">
+    <a className={s.localResult} href="#beam/runs">
       <strong>AgentMemory · Prompts only</strong>
       <span>{integer(beam.prepared)} prepared · {integer(beam.mean)} tokens on average <span aria-hidden="true">↓</span></span>
     </a>
@@ -315,7 +315,10 @@ export function ScoreComparison() {
             </>}
             {run && <div className={s.run}>
               <span>{run.protocol}</span>
-              <a href={gradeReport} download>Run data ↓</a>
+              <span className={s.runLinks}>
+                {suite.local === "#beam" && <a href={"#beam/" + optionLabel(suite).toLowerCase()}>Ability scores ↓</a>}
+                <a href={gradeReport} download>Run data ↓</a>
+              </span>
             </div>}
             {suite === longMemEval && <div className={s.run}>
               <span>Claude Sonnet 5.5 · GPT-4o judge</span>

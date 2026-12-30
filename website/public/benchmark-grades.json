@@ -103,6 +103,14 @@
       "summary": "391 of 400 questions scored",
       "protocol": "Qwen 3.6 35B · Gemma 4 E4B judge",
       "method": "We ran all 400 questions and excluded 9 with disputed rubrics. Gemma scored each required fact in the answer, including events from ordering questions. We averaged scores by conversation and ability. The chart uses o200k_base for prompt length."
+    },
+    {
+      "name": "BEAM 500K",
+      "score": 0.6036728707800137,
+      "tokens": 6084.004285714285,
+      "summary": "680 of 700 questions scored",
+      "protocol": "Qwen 3.6 35B · Gemma 4 E4B judge",
+      "method": "We ran all 700 questions and excluded 20 with disputed rubrics. Gemma scored each required fact in the answer, including events from ordering questions. 2 capped answers counted as misses. We averaged scores by conversation and ability. The chart uses o200k_base for prompt length."
     }
   ],
   "personamem": [
@@ -660,7 +668,74 @@
         "summarization": 0.4591815476190476,
         "temporal_reasoning": 0.54375
       },
-      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d"
+      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
+      "scoringRevision": "39f0840aff342e2c2befbdc568b970218456ed40"
+    },
+    {
+      "benchmark": "beam",
+      "revision": "Mohammadta/BEAM@3205395e897e7318c7b094ef4e6047b9b82dbb03",
+      "files": [
+        "af05921c979355038e1761b7cde3d2dd713200dd3071b278de0200f6c7f30122"
+      ],
+      "tier": "500K",
+      "metric": "rubric coverage including event coverage",
+      "calibration": {
+        "controls": 3,
+        "controlsSha256": "7e6a97a54103c55b5f121b867c08e5c0b7910e7061544c91f894056ae6eebc29"
+      },
+      "gradeCounts": {
+        "0": 823,
+        "1": 860,
+        "0.5": 270
+      },
+      "readerMaxTokens": 1800,
+      "truncated": 2,
+      "retainedTruncated": 2,
+      "comparable": false,
+      "reader": {
+        "name": "qwen3.6:35b-a3b-mtp-q4_K_M",
+        "sha256": "096fdbd02fe620fc10cbeb6537e080f8041aece851e5d696aed024d4f70f2e47"
+      },
+      "judge": {
+        "name": "gemma-4-E4B-it-Q5_K_M",
+        "sha256": "a5d6e634db151368d2caa4270fd32ab604d96c2d1291950586989f46d8e17d36",
+        "setupSha256": "2097d61194267196345d12e8faa7c4f52f398a50a4dae72988747d370f850bab"
+      },
+      "questionCount": 700,
+      "tokenLimit": 6096,
+      "tokenizer": "o200k_base",
+      "input": {
+        "mean": 6084.004285714285,
+        "max": 6096
+      },
+      "promptSetSha256": "484f85ba791535bd82874e65c0efebff6dada7dd95a99c72a5426188a08bff06",
+      "retained": 680,
+      "judgeCalls": 1953,
+      "nativeInput": {
+        "mean": 6472.678571428572,
+        "max": 7145
+      },
+      "output": {
+        "mean": 210.9,
+        "max": 1800
+      },
+      "responsesSha256": "d9bd88ef9a3c4e157b023b0a8cb6354cb83a0586a4dd30c8cf7f152ffd37616d",
+      "allQuestions": 0.59236334697049,
+      "overall": 0.6036728707800137,
+      "byType": {
+        "abstention": 0.7642857142857142,
+        "contradiction_resolution": 0.3375,
+        "event_ordering": 0.37060451453308596,
+        "information_extraction": 0.7857993197278912,
+        "instruction_following": 0.6416666666666667,
+        "knowledge_update": 0.7083333333333334,
+        "multi_session_reasoning": 0.6213095238095239,
+        "preference_following": 0.8636904761904762,
+        "summarization": 0.45187249258677836,
+        "temporal_reasoning": 0.49166666666666675
+      },
+      "sourceRevision": "8348cd9f6bea231b5b6101cff4ec0e654a3c8b8d",
+      "scoringRevision": "39f0840aff342e2c2befbdc568b970218456ed40"
     }
   ]
 }
