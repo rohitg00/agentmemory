@@ -613,7 +613,7 @@ Without an argument, the CLI uses `$CLAUDE_CONFIG_DIR/projects` if configured. S
 
 **Hosted or containerized daemon** — Copy the transcript to the server or mount its directory read-only in the container. For example, if the daemon sees the directory as `/srv/transcripts`, include that directory in the daemon's `AGENTMEMORY_IMPORT_ROOT`. Restart a standalone daemon to load the change.
 
-Check that the daemon user (`node` in the supplied container) can traverse the parent directories, list the mounted directory and read the JSONL files. A read-only mount preserves host file permissions.
+For a single JSONL file, the daemon user (`node` in the supplied container) needs permission to traverse the parent directories and read the file. For a directory import, it also needs permission to list each directory it scans. A read-only mount preserves host file permissions.
 
 With the supplied Docker Compose file, recreate the container after changing the mount or `AGENTMEMORY_IMPORT_ROOT`. A restart keeps the previous configuration.
 
