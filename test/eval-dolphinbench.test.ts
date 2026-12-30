@@ -86,6 +86,40 @@ describe("DolphinBench runner", () => {
     expect(hits.map(hit => hit.id)).toEqual(["b", "long", "a", "c"]);
   });
 
+  it("uses lossless ISO timestamps to backfill without displacing shorter matches", () => {
+    const hits = [
+      { timestamp: "2026-10-07T04:05:06-03:30", content: "/東京\n\"first\" <|endoftext|>" },
+      { timestamp: "2026-06-03T01:00:00+05:45", content: "🙂 " + "longer ".repeat(12) },
+      { timestamp: "2026-06-02T00:00:00+00:00", content: "last" },
+      { timestamp: "2026-06-01", content: "////\n日本語" },
+    ].map((row, i) => ({ ...row, id: String(i), rank: i + 1, score: 1 }));
+    const line = (row: { timestamp?: string; content: string }) => JSON.stringify({ date: row.timestamp, message: row.content }) + "\n";
+    const full = hits.map(line).join("");
+    let gained = false;
+    for (let limit = 1; limit <= countInput(full); limit++) {
+      const original: string[] = [];
+      let used = 0;
+      for (const hit of hits) {
+        const cost = countInput(line(hit));
+        if (used + cost <= limit) {
+          original.push(hit.id);
+          used += cost;
+        }
+      }
+      const { items, history } = packHistory(hits, limit);
+      expect(items.map(hit => hit.id)).toEqual(expect.arrayContaining(original));
+      gained ||= items.length > original.length;
+      const text = items.map(line).join("");
+      expect(history).toEqual({ limit, tokens: countInput(text), sha256: createHash("sha256").update(text).digest("hex") });
+      expect(history.tokens).toBeLessThanOrEqual(limit);
+    }
+    expect(gained).toBe(true);
+    expect(packHistory(hits, countInput(full)).items.map(hit => hit.timestamp)).toEqual([
+      "2026-06-01", "20260602T000000+0000", "20260603T010000+0545", "20261007T040506-0330",
+    ]);
+    expect(hits.map(line).join("")).toBe(full);
+  });
+
   it("accepts empty selections and rejects invalid history budgets", () => {
     expect(parseDolphinArgs(["--history-tokens", "4950", "--retrieval-only"])).toMatchObject({
       k: 10, historyTokens: 4950, retrievalOnly: true,

@@ -188,10 +188,13 @@ To compare retrieval under a fixed history budget, run
 npm run eval:dolphinbench -- --retrieval-only --adapter evidence-calendar --k 40 --history-tokens 4950
 ```
 
-With `--history-tokens`, the runner considers up to `--k` hits in rank order,
-skips messages that do not fit and presents the rest chronologically as JSON
-lines. Each receipt records the history token count, limit and SHA-256. The
-Python worker checks the exact text before use. The budget uses `o200k_base`
+With `--history-tokens`, the runner first reserves space for messages in
+rank order, skipping any that do not fit. It then uses ISO 8601 basic form
+for whole-second timestamps with a numeric offset, such as
+`20261108T143000-0500`. It spends the saved tokens on skipped messages in
+rank order, preserving the first selection. Each receipt records the token
+count, limit and SHA-256 of the chronological JSON lines. The Python worker
+checks the exact text before use. The budget uses `o200k_base`
 and covers the dated messages only. Instructions, the task and tool calls
 consume additional context. These runs set `comparable` to false. Omit the
 option to retain the original ranked JSON array.
