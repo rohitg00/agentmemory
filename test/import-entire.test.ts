@@ -57,6 +57,14 @@ describe("import entire", () => {
   beforeEach(() => { vi.stubEnv("AGENTMEMORY_PROJECT_NAME", "repo"); });
   afterEach(() => { vi.unstubAllEnvs(); });
 
+  it("accepts a global data directory without forwarding it to Entire", async () => {
+    const f = fixture();
+    expect(await f.invoke(["--dry-run", "--json", "--data-dir=state dir"])).toBe(0);
+    expect(f.run).toHaveBeenCalledWith("entire", ["checkpoint", "explain", "--json", "--limit", "10"]);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.probe).not.toHaveBeenCalled();
+  });
+
   it("preserves the shell's Git trust file but excludes inline config and credentials", () => {
     const safe = {
       Path: "/bin", HOME: "/test", GIT_DIR: "repo.git", SystemRoot: "C:\\Windows",

@@ -25,6 +25,7 @@ export const importOptions = {
   project: { type: "string" }, limit: { type: "string" },
   "dry-run": { type: "boolean" }, "require-on-device": { type: "boolean" }, json: { type: "boolean" },
   port: { type: "string", multiple: true }, instance: { type: "string", multiple: true },
+  "data-dir": { type: "string" },
 } as const;
 
 export function validateTarget(base: string, dryRun: boolean, portValues?: string[], instances?: string[]) {
