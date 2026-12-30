@@ -136,20 +136,42 @@ describe("release gate machines", () => {
   const { jobs } = parse(readFileSync(".github/workflows/release-gate.yml", "utf8"));
 
   // Reads `pull_request && '<list>' || '<list>'` the way GitHub evaluates it for an event.
-  function machines(job: string, event: string): string[] {
-    const expression: string = jobs[job].strategy.matrix.os;
+  function matrix(job: string, key: string, event: string): string[] {
+    const expression: string = jobs[job].strategy.matrix[key];
     const lists = expression.match(/^\$\{\{ fromJSON\(github\.event_name == 'pull_request' && '(\[[^']+\])' \|\| '(\[[^']+\])'\) \}\}$/);
     expect(lists, expression).not.toBeNull();
     return JSON.parse(lists![event === "pull_request" ? 1 : 2]);
   }
 
   it("tests one machine per operating system on pull requests and both architectures before a release", () => {
-    expect(machines("packed-artifact", "pull_request")).toEqual(["ubuntu-latest", "macos-latest"]);
-    expect(machines("windows-smoke", "pull_request")).toEqual(["windows-latest"]);
+    expect(matrix("packed-artifact", "os", "pull_request")).toEqual(["ubuntu-latest", "macos-latest"]);
+    expect(matrix("windows-smoke", "os", "pull_request")).toEqual(["windows-latest"]);
     for (const event of ["push", "workflow_dispatch"]) {
-      expect(machines("packed-artifact", event)).toEqual(["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel"]);
-      expect(machines("windows-smoke", event)).toEqual(["windows-latest", "windows-11-arm"]);
+      expect(matrix("packed-artifact", "os", event)).toEqual(["ubuntu-latest", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel"]);
+      expect(matrix("windows-smoke", "os", event)).toEqual(["windows-latest", "windows-11-arm"]);
     }
+  });
+
+  it("runs each gate in one of two pull request jobs and all of them in one job before a release", () => {
+    const parts = [...matrix("packed-artifact", "part", "pull_request"), ...matrix("packed-artifact", "part", "push")];
+    expect(parts).toEqual(["runtime", "recovery", "all"]);
+    expect(matrix("packed-artifact", "part", "workflow_dispatch")).toEqual(["all"]);
+    const steps: { run?: string; if?: string }[] = jobs["packed-artifact"].steps;
+    const placement = steps.flatMap(({ run = "", if: condition = "" }) => {
+      const gate = run.includes("--only install") ? "engine only" : run.match(/release:gate|vitest run|test:[\w-]+:packaged/)?.[0];
+      const rules = [...condition.matchAll(/matrix\.part (==|!=) '(\w+)'/g)];
+      return gate ? [[gate, parts.filter((part) => rules.every(([, operator, name]) => (operator === "==") === (part === name)))]] : [];
+    });
+    expect(placement).toEqual([
+      ["release:gate", ["runtime", "all"]],
+      ["engine only", ["recovery"]],
+      ["vitest run", ["runtime", "all"]],
+      ["test:startup:packaged", ["runtime", "all"]],
+      ["test:vector-recovery:packaged", ["recovery", "all"]],
+      ["test:summary-recovery:packaged", ["recovery", "all"]],
+      ["test:cli-diagnostics:packaged", ["runtime", "all"]],
+      ["test:graph-index:packaged", ["runtime", "all"]],
+    ]);
   });
 
   it("uploads gate evidence without the dependencies installed beside it", () => {
