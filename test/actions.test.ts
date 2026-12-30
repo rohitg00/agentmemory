@@ -5,6 +5,7 @@ vi.mock("../src/logger.js", () => ({
 }));
 
 import { registerActionsFunction } from "../src/functions/actions.js";
+import { registerFrontierFunction } from "../src/functions/frontier.js";
 import { KV } from "../src/state/schema.js";
 import type { Action, ActionEdge } from "../src/types.js";
 import { mockKV, mockSdk } from "./helpers/mocks.js";
@@ -358,6 +359,28 @@ describe("Actions Functions", () => {
       expect(result.edge.sourceActionId).toBe(source.action.id);
       expect(result.edge.targetActionId).toBe(target.action.id);
       expect(result.edge.createdAt).toBeDefined();
+    });
+
+    it.each(["requires", "gated_by"])("rejects a %s self-loop and keeps the action on the frontier", async (type) => {
+      registerFrontierFunction(sdk as never, kv as never);
+      const { action } = (await sdk.trigger("mem::action-create", {
+        title: "Action with no prerequisites",
+      })) as { action: Action };
+      const before = await sdk.trigger("mem::frontier", {});
+      expect(before).toMatchObject({ frontier: [{ action: { id: action.id } }], totalUnblocked: 1 });
+
+      const result = (await sdk.trigger("mem::action-edge-create", {
+        sourceActionId: action.id,
+        targetActionId: action.id,
+        type,
+      })) as { success: boolean; error?: string };
+      const after = await sdk.trigger("mem::frontier", {});
+
+      expect({ result, after }).toMatchObject({
+        result: { success: false, error: "sourceActionId and targetActionId must be different" },
+        after: { frontier: [{ action: { id: action.id } }], totalUnblocked: 1 },
+      });
+      expect(await kv.list(KV.actionEdges)).toEqual([]);
     });
 
     it("returns error when required fields are missing", async () => {
