@@ -182,14 +182,15 @@ describe("Consistency checks", () => {
     const readme = readText("README.md");
     const counts = [
       guide?.match(/^- ([\d,]+\+?) tests\b/m),
-      readme.match(/alt="([\d,]+\+?) tests passing"/),
+      readme.match(/alt="([\d,]+\+?) tests"/),
       readme.match(/^npm test\s+# ([\d,]+\+?) tests\b/m),
     ];
     for (const match of counts) expect(match?.[1].replaceAll(",", "")).toBe(count);
     for (const folder of ["assets/tags", "assets/tags/light"]) {
       const badge = readText(`${folder}/stat-tests.svg`);
       expect(badge).toContain(`>${count}</text>`);
-      expect(badge).toContain(`aria-label="TESTS PASSING: ${count}"`);
+      expect(badge).toContain(`aria-label="TESTS: ${count}"`);
+      expect(badge).toContain(">TESTS</text>");
     }
   });
 

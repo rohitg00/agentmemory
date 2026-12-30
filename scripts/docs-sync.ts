@@ -105,7 +105,7 @@ function sourceFiles(): string[] {
   return trackedFiles().filter((f) => f.startsWith("src/") && f.endsWith(".ts"));
 }
 
-function countTests(): number | null {
+function countListedTests(): number | null {
   try {
     const out = execFileSync(
       process.execPath,
@@ -195,11 +195,11 @@ const FACTS: Fact[] = [
     label: "tests",
     legacyValues: ["3000+", "3400+"],
     value: () => {
-      const n = countTests();
+      const n = countListedTests();
       return n === null ? null : `${floorTo(n, 100)}+`;
     },
     nouns: [
-      "tests passing", "tests", "Tests", "test", "de teste", "个测试", "個測試", "testes", "pruebas", "тест", "テスト", "测试", "測試", "테스트", "bestandene Tests",
+      "tests", "Tests", "test", "de teste", "个测试", "個測試", "testes", "pruebas", "тест", "テスト", "测试", "測試", "테스트", "bestandene Tests",
       "beståede test", "godkända test", "zaliczonych test", "επιτυχημένες δοκιμ", "δοκιμ", "sikeres teszt", "teszt", "pengujian", "件のテスト", "개",
       "pumapasang test", "na test", "รายการ", "การทดสอบ", "בדיקות", "اختبار", "ٹیسٹس", "টেস্ট", "项测试", "項測試", "testů", "testiä",
     ],
@@ -449,6 +449,9 @@ function main(): void {
   const results = /<!-- benchmark-results -->[\s\S]*?<!-- \/benchmark-results -->/;
   let readme = files.get("README.md");
   if (!readme || !results.test(readme)) throw new Error("README.md is missing the benchmark-results block.");
+  const testCount = Number.parseInt(nextState.facts.tests[0], 10).toLocaleString("en-US");
+  readme = readme.replace(/(<img src="assets\/tags\/stat-tests\.svg" alt=")[^"]*"/g,
+    (_, prefix: string) => `${prefix}${testCount}+ tests"`);
   const anchor = releaseAnchor(changelog, version);
   if (releases[0]?.version === version && anchor) {
     readme = readme
