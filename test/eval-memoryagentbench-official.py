@@ -62,6 +62,14 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         self.assertEqual(fact_answer(graph, "In which city is Mara's place of employment?"), "Nairobi")
         self.assertEqual(fact_answer(graph, "In which city is the headquarters of Mara's place of employment?"), "Paris")
         self.assertEqual(fact_answer(graph, "What city was Mara's place of employment founded in?"), "Madrid")
+        for question, city in [
+            ("In which city was the company Mara worked for before retiring founded?", "Madrid"),
+            ("In which city was the company Mara worked for after graduation headquartered?", "Paris"),
+            ("In what city was Mara's place of employment before she retired founded?", "Madrid"),
+            ("In what city did Mara work before her company moved headquarters?", "Nairobi"),
+            ("In what city was Mara born before her company was founded?", "Dakar"),
+        ]:
+            self.assertEqual(fact_answer(graph, question), city, question)
 
     def test_event_choices_are_data_and_never_executed(self):
         prefix = "1. Mina boards a train.\nBelow is a list of possible subsequent events:\n"

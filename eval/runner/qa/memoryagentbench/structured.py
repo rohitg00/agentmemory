@@ -229,10 +229,13 @@ def relation_phrases(text):
         return " " * len(match[0])
 
     if re.match(r"(?:in )?(?:which|what) (?:city|town|location)\b", text):
-        # A later clause can describe a different event from the one being located.
+        # A time clause can qualify the employer rather than end the question.
         main = re.split(r"\b(?:before|after|since|until|while|prior to|if)\b", text, maxsplit=1)[0]
-        if any(CLUES[key].search(main) for key in ("birth", "died", "work")):
-            text = main
+        if len(main) < len(text):
+            workplace = CLUES["work"].search(main) or re.search(r"\bemployed\s*$", main)
+            nested = re.search(r"\b(?:for|by|employment)\s*$", main) or INDIRECT["company"].search(main)
+            if CLUES["birth"].search(main) or CLUES["died"].search(main) or (workplace and not nested):
+                text = main
         # Keep the underlying clue available for paths through the profession or employer.
         for clue in re.finditer(r"\b(?:occupation|job|employment|employed(?! by\b))\b", text):
             phrases["work"].append(clue.start())
