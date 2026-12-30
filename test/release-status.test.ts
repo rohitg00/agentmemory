@@ -44,9 +44,9 @@ describe("release status", () => {
   });
 
   it("never moves a public place back to the version of an old checkout", async () => {
-    const row = { name: "npm", fix: "publish", retag: async () => "move the tag back" };
+    const row = { name: "npm", fix: "publish", diagnose: async () => "move the tag back" };
     expect(await check({ ...row, find: async () => "1.10.0" }, "1.9.0")).toEqual({ name: "npm", state: "behind", found: "1.10.0", fix: "this checkout is older, so update it first" });
-    expect(await check({ ...row, retag: undefined, find: async () => undefined }, "1.9.0")).toMatchObject({ found: "missing", fix: "publish" });
+    expect(await check({ ...row, diagnose: undefined, find: async () => undefined }, "1.9.0")).toMatchObject({ found: "missing", fix: "publish" });
   });
 
   it("isolates a malformed MCP manifest to the registry check", async () => {
@@ -119,6 +119,39 @@ describe("release status", () => {
     expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "0.0.1" });
     serve([]);
     expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "missing" });
+  });
+
+  it("explains Orca indexer failures without mistaking a locked release for a listing", async () => {
+    const orca = surfaces("1.2.3", "0.1.0").find((row: { name: string }) => row.name === "Orca directory")!;
+    const files: Record<string, unknown> = {
+      "orca-catalog.json": { plugins: [] },
+      "status.json": { repos: {} },
+      "releases.lock.json": { [`rohitg00.agentmemory@${orca.want}`]: { commit: ours } },
+    };
+    const request = vi.fn(async (url: string) => Response.json(files[url.split("/").at(-1)!]));
+    vi.stubGlobal("fetch", request);
+    expect(await check(orca, "1.2.3")).toMatchObject({
+      state: "behind", found: "missing", fix: expect.stringContaining("reindex"),
+    });
+
+    files["releases.lock.json"] = { [`other.agentmemory@${orca.want}`]: { commit: other }, "rohitg00.agentmemory@0.0.1": { commit: ours } };
+    expect((await check(orca, "1.2.3")).fix).toBe(orca.fix);
+
+    files["status.json"] = { repos: { "rohitg00/agentmemory": { state: "rejected", ref: "v1.2.3", reasons: [{ category: "fetch-failed" }] } } };
+    request.mockClear();
+    expect(await check(orca, "1.2.3")).toMatchObject({
+      state: "behind", found: "missing", fix: expect.stringContaining("fetch-failed"),
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+
+    request.mockImplementationOnce(async () => Response.json(files["orca-catalog.json"]));
+    request.mockImplementationOnce(async () => new Response("invalid JSON"));
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "behind", found: "missing", fix: orca.fix });
+
+    files["orca-catalog.json"] = { plugins: [{ id: "rohitg00.agentmemory", releases: [{ version: orca.want }] }] };
+    request.mockClear();
+    expect(await check(orca, "1.2.3")).toMatchObject({ state: "ok", fix: "" });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the advice for the Docker kit when it has a newer engine", async () => {

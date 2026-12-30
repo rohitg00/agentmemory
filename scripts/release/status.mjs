@@ -42,6 +42,30 @@ export function imageVersion(tags) {
   return tags.find((tag) => tag.name !== "latest" && tag.digest === latest)?.name;
 }
 
+const ORCA_CATALOG = "https://raw.githubusercontent.com/stablyai/orca-community-plugins/HEAD";
+const ORCA_ID = "rohitg00.agentmemory";
+
+async function orcaDiagnosis(version) {
+  const page = `https://orca.dev/plugins/${REPO}`;
+  try {
+    const { repos } = await getJSON(`${ORCA_CATALOG}/status.json`);
+    const status = repos?.[REPO];
+    if (status?.state === "rejected") {
+      const reasons = status.reasons?.map((reason) => reason.category).filter((name) => /^[a-z-]+$/.test(name));
+      return `Orca rejected the plugin (${reasons?.join(", ") || "unknown reason"}). Check ${page}`;
+    }
+    if (!repos || status) return;
+
+    // The lock survives delisting. It establishes prior publication, never current availability.
+    const locked = await getJSON(`${ORCA_CATALOG}/releases.lock.json`);
+    if (locked?.[`${ORCA_ID}@${version}`]?.commit) {
+      return `Orca previously listed ${version}. Verify the orca-plugin topic and tagged download, then ask Orca to reindex ${page}`;
+    }
+  } catch {
+    // Preserve the live catalog result if either diagnostic is unavailable.
+  }
+}
+
 export function surfaces(version, engine) {
   const convex = read("integrations/convex/package.json");
   // A version used on npm or ClawHub cannot be used again, so publish only the files of the
@@ -61,7 +85,7 @@ export function surfaces(version, engine) {
         name,
         find: async () => (await getJSON(`${registry}/latest`)).version,
         // npm refuses a second upload of a version, so one it already has needs only the tag.
-        retag: async () => (await get(`${registry}/${version}`)) && `npm already has ${version}; unless you rolled back on purpose: npm dist-tag add ${name}@${version} latest`,
+        diagnose: async () => (await get(`${registry}/${version}`)) && `npm already has ${version}; unless you rolled back on purpose: npm dist-tag add ${name}@${version} latest`,
         // Maintainers publish by hand, and only CI can attach provenance.
         fix: fromTag(pack, `${test} ${file}`, `npm publish ${file} --access public --provenance=false`).replaceAll("<version>", version),
       };
@@ -117,10 +141,11 @@ export function surfaces(version, engine) {
       name: "Orca directory",
       want: read("integrations/orca/orca-plugin.json").version,
       find: async () => {
-        const catalog = await getJSON("https://raw.githubusercontent.com/stablyai/orca-community-plugins/HEAD/orca-catalog.json");
-        return catalog.plugins?.find((plugin) => plugin.id === "rohitg00.agentmemory")?.releases?.[0]?.version;
+        const catalog = await getJSON(`${ORCA_CATALOG}/orca-catalog.json`);
+        return catalog.plugins?.find((plugin) => plugin.id === ORCA_ID)?.releases?.[0]?.version;
       },
-      fix: "needs the orca-plugin topic and a release tag; its status.json explains a hold",
+      diagnose: orcaDiagnosis,
+      fix: `verify the orca-plugin topic and orca-catalog.json in the latest release tag, then check https://orca.dev/plugins/${REPO}`,
     },
     {
       name: "Docker kit engine",
@@ -131,13 +156,13 @@ export function surfaces(version, engine) {
   ];
 }
 
-export async function check({ name, want, find, fix, retag }, version) {
+export async function check({ name, want, find, fix, diagnose }, version) {
   const found = (await find()) ?? "missing";
   if (found === (want ?? version)) return { name, state: "ok", found, fix: "" };
   // A row with its own `want` does not follow the release, so a higher number there says nothing about this checkout.
   const older = !want && /^\d/.test(found) && version.localeCompare(found, "en", { numeric: true }) < 0;
   if (older) return { name, state: "behind", found, fix: "this checkout is older, so update it first" };
-  return { name, state: "behind", found, fix: (await retag?.()) || fix };
+  return { name, state: "behind", found, fix: (await diagnose?.(want)) || fix };
 }
 
 function releasedCommit(version) {
