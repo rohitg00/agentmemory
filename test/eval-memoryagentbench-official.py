@@ -28,6 +28,56 @@ class OfficialMemoryAgentBench(unittest.TestCase):
         with self.assertRaises(ValueError):
             fact_graph(["Unnumbered."])
 
+    def test_fact_filter_preserves_patterns_and_case_folding(self):
+        graph = fact_graph([
+            "0. The author of Journeys is Lee. 1. Lee IS A CITIZEN OF Ghana.",
+            "2. Lee worKed in the city of Accra. 3. Lee’s child is Mara.",
+            "4. The original broadcaster of Journeys is Radio One.",
+        ])
+        self.assertEqual(graph["journeys"], {"author": "Lee", "broadcast": "Radio One"})
+        self.assertEqual(graph["lee"], {"citizen": "Ghana", "work": "Accra", "child": "Mara"})
+
+    def test_work_city_is_distinct_from_profession_and_employer(self):
+        graph = fact_graph([
+            "0. The author of Night Train is Mara. 1. Mara worked in the city of Accra.",
+            "2. Mara works in the field of Medicine. 3. Mara is employed by Sunrise.",
+            "4. Mara worked in the city of Nairobi. 5. Mara was born in the city of Dakar.",
+            "6. The headquarters of Sunrise is located in the city of Paris.",
+            "7. Sunrise was founded in the city of Madrid.",
+            "8. Medicine was founded in the city of Oslo. 9. Mara died in the city of Geneva.",
+        ])
+        for question in [
+            "In what city did the author of Night Train have a job?",
+            "Which city did Mara have her occupation in?",
+            "In which city was Mara employed?",
+        ]:
+            self.assertEqual(fact_answer(graph, question), "Nairobi")
+        self.assertEqual(fact_answer(graph, "What is Mara's occupation?"), "Medicine")
+        self.assertEqual(fact_answer(graph, "Who is Mara employed by?"), "Sunrise")
+        self.assertEqual(fact_answer(graph, "Which city was Mara born in?"), "Dakar")
+        self.assertEqual(fact_answer(graph, "Which city was Mara born in before she was employed?"), "Dakar")
+        self.assertEqual(fact_answer(graph, "In which city did Mara die after leaving her job?"), "Geneva")
+        self.assertEqual(fact_answer(graph, "In which city was Mara employed before her death?"), "Nairobi")
+        self.assertEqual(fact_answer(graph, "In which city was Mara's occupation founded?"), "Oslo")
+        self.assertEqual(fact_answer(graph, "In which city is Mara's place of employment?"), "Nairobi")
+        self.assertEqual(fact_answer(graph, "In which city is the headquarters of Mara's place of employment?"), "Paris")
+        self.assertEqual(fact_answer(graph, "What city was Mara's place of employment founded in?"), "Madrid")
+        for question, city in [
+            ("In which city was the company Mara worked for before retiring founded?", "Madrid"),
+            ("In which city was the company Mara worked for after graduation headquartered?", "Paris"),
+            ("In what city was Mara's place of employment before she retired founded?", "Madrid"),
+            ("In what city did Mara work before her company moved headquarters?", "Nairobi"),
+            ("In what city was Mara born before her company was founded?", "Dakar"),
+            ("In what city was Mara's place of employment before her company moved headquarters?", "Nairobi"),
+            ("In which city did Mara work for her company before her employer moved headquarters?", "Nairobi"),
+            ("In which city was Mara employed before her company was founded?", "Nairobi"),
+            ("In which city was the business where Mara was employed before retiring founded?", "Madrid"),
+            ("In which city was the firm where Mara was employed after graduation headquartered?", "Paris"),
+            ("Which city was the firm Mara worked for before its headquarters moved established in?", "Madrid"),
+        ]:
+            with self.subTest(question=question):
+                self.assertEqual(fact_answer(graph, question), city)
+
     def test_event_choices_are_data_and_never_executed(self):
         prefix = "1. Mina boards a train.\nBelow is a list of possible subsequent events:\n"
         choices = "['She sat.', \"She didn't sit.\"] Your task is to choose one."
